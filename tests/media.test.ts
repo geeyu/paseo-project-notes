@@ -1,0 +1,106 @@
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { bodyMediaRefs, imageSize, parseMediaRef, sniffMedia, splitBody } from "../shared/media";
+import { readMedia, saveMedia } from "../server/media";
+
+const hash = "a".repeat(64);
+
+/** A minimal PNG header: signature, IHDR length/type, width, height. Enough for size and type sniffing. */
+function png(width: number, height: number): Buffer {
+  const bytes = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(bytes, 0);
+  bytes.writeUInt32BE(13, 8);
+  bytes.write("IHDR", 12, "ascii");
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return bytes;
+}
+
+function gif(width: number, height: number): Buffer {
+  const bytes = Buffer.alloc(13);
+  bytes.write("GIF89a", 0, "ascii");
+  bytes.writeUInt16LE(width, 6);
+  bytes.writeUInt16LE(height, 8);
+  return bytes;
+}
+
+function jpeg(width: number, height: number): Buffer {
+  // SOI, APP0 (4 bytes), then SOF0 with the frame size.
+  const bytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x00, 0x00, 0x00]);
+  bytes.writeUInt16BE(height, 13);
+  bytes.writeUInt16BE(width, 15);
+  return bytes;
+}
+
+function webp(width: number, height: number): Buffer {
+  const bytes = Buffer.alloc(30);
+  bytes.write("RIFF", 0, "ascii");
+  bytes.writeUInt32LE(22, 4);
+  bytes.write("WEBP", 8, "ascii");
+  bytes.write("VP8X", 12, "ascii");
+  bytes.writeUInt32LE(10, 16);
+  bytes.writeUIntLE(width - 1, 24, 3);
+  bytes.writeUIntLE(height - 1, 27, 3);
+  return bytes;
+}
+
+describe("media references", () => {
+  it("parses only the strict media/<hash>.<ext> shape", () => {
+    expect(parseMediaRef(`media/${hash}.png`)).toEqual({ hash, extension: "png" });
+    for (const bad of [`media/${hash}.svg`, `../media/${hash}.png`, `/media/${hash}.png`, `media/${hash}.png/x`, `media/${hash}`, "media/x.png"]) {
+      expect(parseMediaRef(bad)).toBeNull();
+    }
+  });
+
+  it("splits a body into text and image segments, keeping unknown refs as text", () => {
+    const body = `看这张图\n\n![截图](media/${hash}.png)\n\n以及旧格式 ![x](media/zzz.png)`;
+    expect(splitBody(body)).toEqual([
+      { kind: "text", text: `看这张图\n\n` },
+      { kind: "image", ref: `media/${hash}.png`, alt: "截图" },
+      { kind: "text", text: `\n\n以及旧格式 ![x](media/zzz.png)` },
+    ]);
+    expect(bodyMediaRefs(body)).toEqual([`media/${hash}.png`]);
+  });
+});
+
+describe("image sniffing and dimensions", () => {
+  it("measures every accepted format", () => {
+    expect(imageSize(png(640, 480))).toEqual({ width: 640, height: 480 });
+    expect(imageSize(gif(120, 90))).toEqual({ width: 120, height: 90 });
+    expect(imageSize(jpeg(1024, 768))).toEqual({ width: 1024, height: 768 });
+    expect(imageSize(webp(800, 600))).toEqual({ width: 800, height: 600 });
+  });
+
+  it("rejects a file whose bytes do not match its declared extension", () => {
+    const bytes = png(10, 10);
+    expect(sniffMedia(bytes, "png")).toBe(true);
+    expect(sniffMedia(bytes, "jpg")).toBe(false);
+    expect(sniffMedia(bytes, "gif")).toBe(false);
+    expect(sniffMedia(bytes, "webp")).toBe(false);
+  });
+});
+
+describe("media store", () => {
+  let root = "";
+  afterEach(async () => { if (root) await rm(root, { recursive: true, force: true }); });
+
+  it("stores by content hash, so the same image is written once, and reads it back", async () => {
+    root = await mkdtemp(join(tmpdir(), "project-notes-media-"));
+    const data = png(32, 16).toString("base64");
+    const ref = await saveMedia(root, "image/png", data);
+    expect(ref).toMatch(new RegExp(`^media/[a-f0-9]{64}\\.png$`));
+    expect(await saveMedia(root, "image/png", data)).toBe(ref);
+    expect(await readdir(join(root, "media"))).toEqual([ref.split("/")[1]]);
+    const image = await readMedia(root, ref);
+    expect(image).toMatchObject({ ref, width: 32, height: 16, dataUrl: `data:image/png;base64,${data}` });
+  });
+
+  it("refuses unsupported types, empty payloads and files that lie about their format", async () => {
+    root = await mkdtemp(join(tmpdir(), "project-notes-media-"));
+    await expect(saveMedia(root, "image/svg+xml", Buffer.from("<svg/>").toString("base64"))).rejects.toThrow("Unsupported image type");
+    await expect(saveMedia(root, "image/png", "")).rejects.toThrow("Empty image");
+    await expect(saveMedia(root, "image/png", Buffer.from("not a png").toString("base64"))).rejects.toThrow("File content is not");
+  });
+});

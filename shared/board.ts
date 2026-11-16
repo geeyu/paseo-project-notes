@@ -1,6 +1,7 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { dashboardUpdateSchema, noteVersionSchema, projectSchema, snapshotSchema, writeBoardInputSchema } from "./schema";
+import { MEDIA_REFS_PER_REQUEST, mediaRefSchema, mediaUploadInputSchema } from "./media";
 
 export * from "./schema";
 
@@ -23,6 +24,20 @@ export const writeBoardRpc = defineRpc({
   name: "project-notes.write",
   input: writeBoardInputSchema,
   output: z.object({ board: snapshotSchema, itemId: z.string(), replayed: z.boolean() }),
+});
+
+/** Stores one pasted image and returns the reference a body embeds. Idempotent: the file name is the content hash. */
+export const uploadMediaRpc = defineRpc({
+  name: "project-notes.media.upload",
+  input: mediaUploadInputSchema,
+  output: z.object({ ref: mediaRefSchema }),
+});
+
+/** Resolves body image references to data URLs, so clients render them without reaching the host's filesystem. */
+export const readMediaRpc = defineRpc({
+  name: "project-notes.media.read",
+  input: z.object({ refs: z.array(mediaRefSchema).max(MEDIA_REFS_PER_REQUEST) }),
+  output: z.object({ images: z.array(z.object({ ref: mediaRefSchema, dataUrl: z.string(), width: z.number().int().nonnegative(), height: z.number().int().nonnegative() })) }),
 });
 
 /** Full historical bodies are requested only when the detail view opens them. */

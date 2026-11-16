@@ -1,0 +1,97 @@
+import { useRpc } from "@getpaseo/plugin/client";
+import type { PluginTheme } from "@getpaseo/plugin";
+import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { Platform, Text, View } from "react-native";
+import { readMediaRpc, uploadMediaRpc } from "../shared/board";
+import { MEDIA_MAX_BYTES, splitBody } from "../shared/media";
+import { radius, space } from "./kit";
+
+export interface MediaImage { ref: string; dataUrl: string; width: number; height: number }
+
+/** Content-addressed refs never change, so one fetch per ref is enough for the life of the screen. */
+export function useMediaImages(refs: readonly string[], hostId: string): Map<string, MediaImage> {
+  const read = useRpc(readMediaRpc);
+  const list = useMemo(() => [...new Set(refs)], [refs]);
+  const query = useQuery({
+    queryKey: ["project-notes", "media", hostId, list],
+    queryFn: () => read({ refs: list }),
+    enabled: list.length > 0,
+    staleTime: Infinity,
+    gcTime: 30 * 60 * 1000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  return useMemo(() => new Map((query.data?.images ?? []).map(image => [image.ref, image])), [query.data]);
+}
+
+/** Web renders the data URL as a CSS background; native (RN 0.81) takes the same through its experimental prop. */
+function painted(url: string, aspectRatio: number) {
+  const background = `url("${url}")`;
+  return {
+    width: "100%" as const,
+    aspectRatio,
+    borderRadius: radius.md,
+    ...(Platform.OS === "web"
+      ? { backgroundImage: background, backgroundSize: "contain", backgroundRepeat: "no-repeat", backgroundPosition: "center" }
+      : { experimental_backgroundImage: background }),
+  };
+}
+
+/**
+ * A body with inline images: plain text stays one selectable Text per run, each `![](media/<hash>.<ext>)` becomes a
+ * picture above/below it. A ref whose file is gone falls back to its alt text, never to a broken frame.
+ */
+export function NoteBody({ theme, body, hostId, selectable = true, empty }: {
+  theme: PluginTheme; body: string; hostId: string; selectable?: boolean; empty?: string;
+}) {
+  const { colors } = theme;
+  const segments = useMemo(() => splitBody(body), [body]);
+  const images = useMediaImages(segments.flatMap(segment => (segment.kind === "image" ? [segment.ref] : [])), hostId);
+  const text = { color: colors.foreground, fontSize: 15, lineHeight: 24 };
+  if (!body.trim()) {
+    return empty ? <Text style={{ color: colors.foregroundMuted, fontSize: 13 }}>{empty}</Text> : null;
+  }
+  return <View style={{ gap: space.sm }}>
+    {segments.map((segment, index) => {
+      if (segment.kind === "text") return segment.text.trim() ? <Text key={index} selectable={selectable} style={text}>{segment.text}</Text> : null;
+      const image = images.get(segment.ref);
+      const ratio = image && image.width > 0 && image.height > 0 ? image.width / image.height : 16 / 10;
+      return image
+        ? <View key={index} accessibilityRole="image" accessibilityLabel={segment.alt || undefined} style={painted(image.dataUrl, Math.min(ratio, 4))} />
+        : <Text key={index} selectable={selectable} style={{ color: colors.foregroundMuted, fontSize: 13 }}>{segment.alt || segment.ref}</Text>;
+    })}
+  </View>;
+}
+
+export function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error ?? new Error("Could not read the image"));
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      const comma = result.indexOf(",");
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/** Uploads pasted images one at a time, stopping at the size cap the host enforces. */
+export function usePasteImages(reject: (message: string) => void) {
+  const upload = useRpc(uploadMediaRpc);
+  return async (files: readonly File[]): Promise<string[]> => {
+    const refs: string[] = [];
+    for (const file of files) {
+      if (!file.type.startsWith("image/") || file.type === "image/svg+xml") continue;
+      if (file.size > MEDIA_MAX_BYTES) { reject(`${file.type} ${(file.size / 1024 / 1024).toFixed(1)} MB`); continue; }
+      try {
+        const { ref } = await upload({ mime: file.type, data: await readFileAsBase64(file) });
+        refs.push(ref);
+      } catch (error) {
+        reject(error instanceof Error ? error.message : String(error));
+      }
+    }
+    return refs;
+  };
+}

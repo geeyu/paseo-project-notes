@@ -1,0 +1,82 @@
+import { createHash } from "node:crypto";
+import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import path from "node:path";
+import {
+  MEDIA_CONTENT_TYPE, MEDIA_DIR, MEDIA_MAX_BYTES, MEDIA_MIME_EXTENSION, imageSize, parseMediaRef, sniffMedia, type MediaExtension,
+} from "../shared/media";
+
+/** Media lives beside the boards, so one backup or one directory move carries notes and their images together. */
+export function mediaRoot(storageRoot: string): string {
+  return path.join(storageRoot, MEDIA_DIR);
+}
+
+async function writeAtomic(file: string, bytes: Uint8Array): Promise<void> {
+  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const handle = await open(temporary, "w", 0o600);
+  try {
+    await handle.writeFile(bytes);
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  try {
+    await rename(temporary, file);
+  } catch (error) {
+    await rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+/**
+ * Writes a pasted image under `media/<sha256>.<ext>` and returns its reference. The hash makes the write idempotent,
+ * so pasting the same screenshot twice costs one file, and a body reference stays valid after the note is edited.
+ */
+export async function saveMedia(storageRoot: string, mime: string, base64: string): Promise<string> {
+  const extension = MEDIA_MIME_EXTENSION[mime.trim().toLowerCase()];
+  if (!extension) throw new Error(`Unsupported image type: ${mime}`);
+  const bytes = Buffer.from(base64, "base64");
+  if (bytes.length === 0) throw new Error("Empty image");
+  if (bytes.length > MEDIA_MAX_BYTES) throw new Error("Image is larger than 5 MB");
+  if (!sniffMedia(bytes, extension)) throw new Error(`File content is not ${mime}`);
+  const directory = mediaRoot(storageRoot);
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  const ref = `${MEDIA_DIR}/${hash}.${extension}`;
+  const file = path.join(directory, `${hash}.${extension}`);
+  try {
+    await stat(file);
+  } catch {
+    await writeAtomic(file, bytes);
+  }
+  return ref;
+}
+
+/** Reads one reference back as a data URL shape. The ref is parsed strictly, so it can never point outside media/. */
+export interface MediaImage { ref: string; dataUrl: string; width: number; height: number }
+
+export async function readMedia(storageRoot: string, ref: string): Promise<MediaImage> {
+  const parsed = parseMediaRef(ref);
+  if (!parsed) throw new Error(`Unsupported media reference: ${ref}`);
+  const file = path.join(mediaRoot(storageRoot), `${parsed.hash}.${parsed.extension}`);
+  const info = await stat(file);
+  if (!info.isFile()) throw new Error(`Not a file: ${ref}`);
+  if (info.size > MEDIA_MAX_BYTES) throw new Error(`Image is larger than 5 MB: ${ref}`);
+  const bytes = await readFile(file);
+  const size = imageSize(bytes) ?? { width: 0, height: 0 };
+  return { ref, dataUrl: `data:${MEDIA_CONTENT_TYPE[parsed.extension]};base64,${bytes.toString("base64")}`, ...size };
+}
+
+/** Resolves refs one by one, skipping the ones that vanished (a hand-edited body, a deleted file). */
+export async function readMediaList(storageRoot: string, refs: string[]): Promise<MediaImage[]> {
+  const images: MediaImage[] = [];
+  for (const ref of [...new Set(refs)]) {
+    try {
+      images.push(await readMedia(storageRoot, ref));
+    } catch {
+      // A missing image renders as its alt text on the client.
+    }
+  }
+  return images;
+}
+
+export type { MediaExtension };

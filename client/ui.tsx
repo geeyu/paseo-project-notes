@@ -2,7 +2,7 @@ import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, TextInput } from "@getpaseo/plugin/client/react-native";
 import { memo, useEffect, useRef, type ReactNode } from "react";
-import { Pressable, StyleSheet, Text, View, type DimensionValue, type TextInput as NativeTextInput, type StyleProp, type ViewStyle } from "react-native";
+import { Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type TextInput as NativeTextInput, type StyleProp, type ViewStyle } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus } from "../shared/board";
 import { Button, IconButton, ProjectMark, control, fontSize, hairline, hue, radius, relativeTime, space, toneColor, type Hue, type Tone } from "./kit";
 import { LaunchChip, type LaunchLinks } from "./launch-ui";
@@ -217,19 +217,40 @@ export function StatusSegmented({ theme, value, onChange }: { theme: PluginTheme
 }
 
 /** Like the kit TextField, plus length limits, a bounded or filling (grow) multiline height and submit-on-enter. */
-export function FormField({ theme, label, value, onChangeText, placeholder, multiline = false, grow = false, minHeight, maxHeight, maxLength, autoFocus = false, editable = true, onSubmitEditing, accessibilityLabel }: {
+export function FormField({ theme, label, value, onChangeText, placeholder, multiline = false, grow = false, minHeight, maxHeight, maxLength, autoFocus = false, editable = true, onSubmitEditing, accessibilityLabel, onPasteImages, footer }: {
   theme: PluginTheme; label: string; value: string; onChangeText: (value: string) => void; placeholder?: string; multiline?: boolean; grow?: boolean; minHeight?: number; maxHeight?: number;
   maxLength?: number; autoFocus?: boolean; editable?: boolean; onSubmitEditing?: () => void; accessibilityLabel?: string;
+  /* Web only: image files pasted into this field. The default paste is cancelled so no filename text lands in the body. */
+  onPasteImages?: (files: File[]) => void;
+  /** One line under the field: paste progress, a rejection, or how to embed an image. */
+  footer?: { text: string; tone?: "muted" | "danger" } | null;
 }) {
   const { colors } = theme;
   const input = useRef<NativeTextInput>(null);
+  const wrapper = useRef<View>(null);
+  const paste = useRef(onPasteImages); paste.current = onPasteImages;
+  // React Native Web has no onPaste prop; the DOM node behind the field is the only place to hear the clipboard.
+  useEffect(() => {
+    if (Platform?.OS !== "web" || !onPasteImages) return;
+    const node = wrapper.current as unknown as HTMLElement | null;
+    if (!node || typeof node.addEventListener !== "function") return;
+    const handler = (event: ClipboardEvent) => {
+      const files = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
+      if (files.length === 0 || !paste.current) return;
+      event.preventDefault();
+      paste.current(files);
+    };
+    node.addEventListener("paste", handler, true);
+    return () => node.removeEventListener("paste", handler, true);
+  }, [onPasteImages]);
   // Focus once the sheet has settled: focusing mid-animation makes web scroll the half-laid-out form.
   useEffect(() => { if (!autoFocus) return; const timer = setTimeout(() => input.current?.focus(), 350); return () => clearTimeout(timer); }, [autoFocus]);
-  return <View style={{ gap: space.xs + 2, ...(grow ? { flexGrow: 1 } : {}) }}>
+  return <View ref={wrapper} style={{ gap: space.xs + 2, ...(grow ? { flexGrow: 1 } : {}) }}>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
     <TextInput ref={input} accessibilityLabel={accessibilityLabel ?? label} value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor={colors.foregroundMuted} multiline={multiline} editable={editable}
       maxLength={maxLength} onSubmitEditing={onSubmitEditing} returnKeyType={multiline ? "default" : "done"} blurOnSubmit={!multiline} textAlignVertical={multiline ? "top" : "center"}
       style={{ color: colors.foreground, backgroundColor: colors.surface2, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, minHeight: minHeight ?? (multiline ? 120 : 36), ...(maxHeight ? { maxHeight } : {}), ...(grow ? { flexGrow: 1 } : {}), paddingHorizontal: space.md, paddingVertical: space.sm, fontSize: fontSize.body, lineHeight: 20, opacity: editable ? 1 : 0.6 }} />
+    {footer ? <Text style={{ color: footer.tone === "danger" ? colors.statusDanger : colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{footer.text}</Text> : null}
   </View>;
 }
 

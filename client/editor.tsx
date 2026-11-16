@@ -7,6 +7,7 @@ import { View } from "react-native";
 import type { BoardItem, BoardProject, NoteFields, NoteKind } from "../shared/board";
 import { Banner, Button, Chip, Segmented, Spacer, hairline, space } from "./kit";
 import { ProjectList } from "./projects";
+import { usePasteImages } from "./media";
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
 import { FieldLabel, FormField, KINDS, KIND_ICONS, KIND_LABELS, KIND_TONES, MARK_HUES, PickerButton, ScopeMark, StatusSegmented } from "./ui";
 
@@ -29,9 +30,23 @@ export function EditorForm({ theme, editor, projects, projectName, busy, compact
   const probe = useRpc(promptEnvironmentRpc);
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceNotice, setEnhanceNotice] = useState<string | null>(null);
+  const [pasting, setPasting] = useState(false);
+  const [pasteNotice, setPasteNotice] = useState<string | null>(null);
+  const pasteImages = usePasteImages(message => setPasteNotice(t("editor.imageRejected", { message })));
   const latest = useRef(editor); latest.current = editor;
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  async function paste(files: File[]) {
+    if (pasting || busy) return;
+    setPasting(true); setPasteNotice(null);
+    try {
+      const refs = await pasteImages(files);
+      if (refs.length === 0 || !mounted.current) return;
+      const body = latest.current.fields.body.replace(/\s+$/, "");
+      const added = refs.map(ref => `![image](${ref})`).join("\n");
+      onChange({ body: (body ? `${body}\n\n${added}` : added).slice(0, 32000) });
+    } finally { if (mounted.current) setPasting(false); }
+  }
   async function enhance() {
     if (enhancing || busy) return;
     const draft = latest.current;
@@ -75,7 +90,8 @@ export function EditorForm({ theme, editor, projects, projectName, busy, compact
         </View> : null}
       </View>
       <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => onChange({ title })} maxLength={160} editable={!busy} autoFocus={creating} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? onSave : undefined} />
-      <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => onChange({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} />
+      <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => onChange({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteImages={files => { void paste(files); }}
+        footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : { text: t("editor.imageHint") }} />
       {fields.kind === "prompt" ? <View style={{ gap: space.sm }}>
         <Button theme={theme} label={t("editor.generateTemplate")} icon="WandSparkles" size="sm" busy={enhancing} disabled={busy || changedElsewhere} onPress={() => { void enhance(); }} />
         {enhanceNotice ? <Banner theme={theme} tone="info" message={enhanceNotice} /> : null}

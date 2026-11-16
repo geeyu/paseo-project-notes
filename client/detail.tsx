@@ -9,6 +9,7 @@ import { readHistoryRpc, type BoardItem, type BoardProject } from "../shared/boa
 import { Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, space, toneColor } from "./kit";
 import { MARK_HUES, NoteMeta, StatusSegmented, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
+import { NoteBody } from "./media";
 
 /** 一键发送 for a prompt in the detail: whether it is on, and turning it on or off. */
 export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
@@ -56,7 +57,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     </View>
     {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} /> : null}
     <Divider theme={theme} />
-    {item.body ? <Text selectable style={{ color: colors.foreground, fontSize: fontSize.content, lineHeight: 24 }}>{item.body}</Text>
+    {item.body ? <NoteBody theme={theme} body={item.body} hostId={hostId} />
       : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.noBody")}</Text>}
     {item.historyCount ? <View style={{ gap: space.sm }}>
       <Button theme={theme} label={historyOpen ? t("detail.collapseHistory") : t("detail.historySummary", { count: item.historyCount })} icon="History" onPress={() => setHistoryOpen(value => !value)} />
