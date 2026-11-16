@@ -10,7 +10,7 @@ export const languageSettings = defineSettings({
   id: LANGUAGE_SETTINGS_ID,
   scope: "host",
   version: 1,
-  schema: z.object({ language: z.string().max(40).default("auto") }),
+  schema: z.object({ language: z.string().max(40).default("zh-CN") }),
 });
 
 const device = z.string().max(80);

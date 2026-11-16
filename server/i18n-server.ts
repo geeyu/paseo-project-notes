@@ -156,7 +156,7 @@ export function createLocaleService(server: PluginServerContext, options: Locale
   const built = new Map<string, Built>();
   const byHash = new Map<string, Built>();
 
-  let setting = "auto", device = "";
+  let setting = "zh-CN", device = "";
   try {
     const saved = JSON.parse(readFileSync(statePath, "utf8")) as { device?: unknown; setting?: unknown };
     device = normalizeLanguage(saved.device);
@@ -277,7 +277,7 @@ export function createLocaleService(server: PluginServerContext, options: Locale
   bindServer(build(resolveLanguage(setting, device || undefined, builtinCodes), undefined));
   const settings = server.registerSettings(languageSettings);
   const adopt = (state: { status: string; values?: { language?: unknown } }) => {
-    const next = state.status === "ready" && typeof state.values?.language === "string" ? state.values.language : "auto";
+    const next = state.status === "ready" && typeof state.values?.language === "string" ? state.values.language : "zh-CN";
     if (next === setting) return;
     setting = next;
     remember();

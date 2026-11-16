@@ -99,8 +99,8 @@ describe("media store", () => {
 
   it("refuses unsupported types, empty payloads and files that lie about their format", async () => {
     root = await mkdtemp(join(tmpdir(), "project-notes-media-"));
-    await expect(saveMedia(root, "image/svg+xml", Buffer.from("<svg/>").toString("base64"))).rejects.toThrow("Unsupported image type");
-    await expect(saveMedia(root, "image/png", "")).rejects.toThrow("Empty image");
-    await expect(saveMedia(root, "image/png", Buffer.from("not a png").toString("base64"))).rejects.toThrow("File content is not");
+    await expect(saveMedia(root, "image/svg+xml", Buffer.from("<svg/>").toString("base64"))).rejects.toThrow("不支持的图片类型");
+    await expect(saveMedia(root, "image/png", "")).rejects.toThrow("图片内容为空");
+    await expect(saveMedia(root, "image/png", Buffer.from("not a png").toString("base64"))).rejects.toThrow("文件内容不是");
   });
 });

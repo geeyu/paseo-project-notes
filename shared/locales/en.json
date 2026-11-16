@@ -510,6 +510,14 @@
     "prompt": "Prompt",
     "idea": "Idea"
   },
+  "media": {
+    "unsupportedType": "Unsupported image type: {mime}",
+    "empty": "The image is empty",
+    "tooLarge": "The image is larger than 5 MB",
+    "notImage": "The file is not {mime}",
+    "badRef": "Unsupported image reference: {ref}",
+    "notFile": "Not a file: {ref}"
+  },
   "projectPicker": {
     "search": "Search projects",
     "searchHint": "Search projects or paths",

@@ -64,7 +64,7 @@ export function LanguageSettings() {
   };
 
   const data = listing.status === "ready" ? listing.data : null;
-  const value = settings.status === "ready" ? settings.values.language : data?.setting ?? "auto";
+  const value = settings.status === "ready" ? settings.values.language : data?.setting ?? "zh-CN";
   const languages = data?.languages ?? [];
   const nameOf = (code: string) => languages.find((language) => language.code === code)?.name ?? code;
   const options = [

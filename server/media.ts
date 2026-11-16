@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { t } from "../shared/text";
 import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import {
@@ -33,11 +34,11 @@ async function writeAtomic(file: string, bytes: Uint8Array): Promise<void> {
  */
 export async function saveMedia(storageRoot: string, mime: string, base64: string): Promise<string> {
   const extension = MEDIA_MIME_EXTENSION[mime.trim().toLowerCase()];
-  if (!extension) throw new Error(`Unsupported image type: ${mime}`);
+  if (!extension) throw new Error(t("media.unsupportedType", { mime }));
   const bytes = Buffer.from(base64, "base64");
-  if (bytes.length === 0) throw new Error("Empty image");
-  if (bytes.length > MEDIA_MAX_BYTES) throw new Error("Image is larger than 5 MB");
-  if (!sniffMedia(bytes, extension)) throw new Error(`File content is not ${mime}`);
+  if (bytes.length === 0) throw new Error(t("media.empty"));
+  if (bytes.length > MEDIA_MAX_BYTES) throw new Error(t("media.tooLarge"));
+  if (!sniffMedia(bytes, extension)) throw new Error(t("media.notImage", { mime }));
   const directory = mediaRoot(storageRoot);
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const hash = createHash("sha256").update(bytes).digest("hex");
@@ -56,11 +57,11 @@ export interface MediaImage { ref: string; dataUrl: string; width: number; heigh
 
 export async function readMedia(storageRoot: string, ref: string): Promise<MediaImage> {
   const parsed = parseMediaRef(ref);
-  if (!parsed) throw new Error(`Unsupported media reference: ${ref}`);
+  if (!parsed) throw new Error(t("media.badRef", { ref }));
   const file = path.join(mediaRoot(storageRoot), `${parsed.hash}.${parsed.extension}`);
   const info = await stat(file);
-  if (!info.isFile()) throw new Error(`Not a file: ${ref}`);
-  if (info.size > MEDIA_MAX_BYTES) throw new Error(`Image is larger than 5 MB: ${ref}`);
+  if (!info.isFile()) throw new Error(t("media.notFile", { ref }));
+  if (info.size > MEDIA_MAX_BYTES) throw new Error(t("media.tooLarge"));
   const bytes = await readFile(file);
   const size = imageSize(bytes) ?? { width: 0, height: 0 };
   return { ref, dataUrl: `data:${MEDIA_CONTENT_TYPE[parsed.extension]};base64,${bytes.toString("base64")}`, ...size };
