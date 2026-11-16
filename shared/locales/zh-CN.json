@@ -62,7 +62,11 @@
     "copyTitle": "复制：{title}",
     "collapseTitle": "收起 {title}",
     "expandTitle": "展开 {title}",
-    "metaSeparator": "·"
+    "metaSeparator": "·",
+    "overdue": "逾期",
+    "dueToday": "今天到期",
+    "tagMore": "还有其他标签",
+    "tagFilter": "按标签「{tag}」筛选"
   },
   "editor": {
     "taskTitleHint": "一句话说明要做什么",
@@ -94,7 +98,20 @@
     "pin": "置顶",
     "errorDraftKept": "{error} 草稿已保留。",
     "saveToProject": "保存到：{name}",
-    "fixedProject": "所属项目：{name}，不可更改"
+    "fixedProject": "所属项目：{name}，不可更改",
+    "due": "截止日期",
+    "dueHint": "不填就是没有截止",
+    "dueToday": "今天",
+    "dueTomorrow": "明天",
+    "dueThisWeek": "本周内",
+    "dueClear": "清除",
+    "tags": "标签",
+    "tagsHint": "用逗号分隔，最多 12 个；不同项目可共用同一批标签",
+    "tagsPlaceholder": "例如：线上问题, 待评审",
+    "dueCustom": "或填写具体日期",
+    "images": "正文里的图片",
+    "imageRemove": "从正文移除这张图片",
+    "imageMissing": "图片缺失"
   },
   "detail": {
     "start": "开始处理",
@@ -123,7 +140,13 @@
     "quickOff": "一键发送",
     "quickOn": "一键发送已开",
     "quickHint": "已显示在每个 Agent 的输入框上方，点按即发；会打断回合或取消审批时先问你。",
-    "quickTemplateHint": "含变量：点按胶囊会先打开填写。"
+    "quickTemplateHint": "含变量：点按胶囊会先打开填写。",
+    "due": "截止",
+    "dueNone": "无截止日期",
+    "tags": "标签",
+    "tagsNone": "没有标签",
+    "imageOpen": "查看大图",
+    "imageClose": "关闭"
   },
   "board": {
     "allProjects": "全部项目",
@@ -195,7 +218,18 @@
     "ideaNoun": "想法",
     "quickAdded": "已加入一键发送",
     "quickAddedTemplate": "已加入一键发送；含变量，点按时先填写",
-    "quickRemoved": "已取消一键发送"
+    "quickRemoved": "已取消一键发送",
+    "dueFilterLabel": "按截止日期筛选",
+    "dueAll": "全部",
+    "dueToday": "今天",
+    "dueOverdue": "逾期",
+    "dueWeek": "本周",
+    "tagsFilterLabel": "按标签筛选",
+    "clearFilters": "清除筛选",
+    "emptyToday": "今天没有到期的事",
+    "emptyOverdue": "没有逾期的事",
+    "emptyWeek": "本周没有到期的事",
+    "noTagged": "没有带「{tag}」标签的手记"
   },
   "composer": {
     "operationFailed": "操作未完成，请重试。",
@@ -397,7 +431,8 @@
   },
   "schema": {
     "inboxDescription": "暂不归入项目的想法",
-    "titleRequired": "请填写标题"
+    "titleRequired": "请填写标题",
+    "dueFormat": "截止日期要写成 YYYY-MM-DD。"
   },
   "serverStore": {
     "invalidFile": "记录文件校验失败，已保留原文件；请先备份检查，不会自动清空。",
@@ -522,7 +557,7 @@
     "ambiguousProjectName": "名称「{wanted}」匹配多个项目：{projects}。请写完整名称或项目 ID。",
     "projectNotFound": "找不到项目「{wanted}」。可用项目：{projects}",
     "none": "（无）",
-    "usage": "拾页 · 项目手记 命令行\n\n用法：node bin/notes.mjs <命令> [选项]\n\n命令：\n  projects                       列出可归属的项目（含 inbox 随手记）\n  list [--project <ref>] [--kind task|prompt|idea] [--status todo|doing|done] [--all] [--trash] [--limit N]\n                                 列出手记；默认排除已完成任务与回收站，--all 包含已完成\n  add --title <标题> [--project <ref>] [--kind task|prompt|idea] [--body <正文> | --body-file <路径|->]\n      [--status todo|doing|done] [--high] [--pinned] [--request-id <id>]\n                                 新增一条；省略 --project 时按当前目录（或 PASEO_AGENT_CWD）归属\n  show <itemId> [--history]      显示一条完整内容；--history 单独读取最近 10 版修改快照\n  update <itemId> [--title] [--body|--body-file] [--kind] [--status] [--high|--normal] [--pinned|--no-pinned]\n  done <itemId>                  标记任务完成\n  delete <itemId> / restore <itemId>\n                                 移入 / 移出回收站\n\n通用：--json 机器可读输出；--project 接受 inbox、prj_… ID、绝对路径或项目名称。\n正文最多 32000 字：--body-file 只读普通文件，- 读标准输入，都不超过 96000 字节。时间按 UTC 显示。\n数据目录：$PASEO_HOME/plugin-data/project-notes/boards（与插件界面同一份文件）。\n\n示例：\n  node bin/notes.mjs add --project inbox --title \"待整理的任务\" --body-file - <<'EOF'\n  ...多行设计说明...\n  EOF\n  node bin/notes.mjs list --project inbox --kind task\n  node bin/notes.mjs done 3f1c…\n",
+    "usage": "拾页 · 项目手记 命令行\n\n用法：node bin/notes.mjs <命令> [选项]\n\n命令：\n  projects                       列出可归属的项目（含 inbox 随手记）\n  list [--project <ref>] [--kind task|prompt|idea] [--status todo|doing|done] [--all] [--trash] [--limit N]\n                                 列出手记；默认排除已完成任务与回收站，--all 包含已完成\n  add --title <标题> [--project <ref>] [--kind task|prompt|idea] [--body <正文> | --body-file <路径|->]\n      [--status todo|doing|done] [--high] [--pinned] [--due today|tomorrow|+N|YYYY-MM-DD] [--tags 标签,标签]\n      [--request-id <id>]\n                                 新增一条；省略 --project 时按当前目录（或 PASEO_AGENT_CWD）归属\n  show <itemId> [--history]      显示一条完整内容；--history 单独读取最近 10 版修改快照\n  update <itemId> [--title] [--body|--body-file] [--kind] [--status] [--high|--normal] [--pinned|--no-pinned]\n                [--due …|--no-due] [--tags 标签,标签]\n  done <itemId>                  标记任务完成\n  delete <itemId> / restore <itemId>\n                                 移入 / 移出回收站\n\n通用：--json 机器可读输出；--project 接受 inbox、prj_… ID、绝对路径或项目名称。\n正文最多 32000 字：--body-file 只读普通文件，- 读标准输入，都不超过 96000 字节。时间按 UTC 显示。\n数据目录：$PASEO_HOME/plugin-data/project-notes/boards（与插件界面同一份文件）。\n\n示例：\n  node bin/notes.mjs add --project inbox --title \"待整理的任务\" --body-file - <<'EOF'\n  ...多行设计说明...\n  EOF\n  node bin/notes.mjs list --project inbox --kind task\n  node bin/notes.mjs done 3f1c…\n",
     "trash": " [回收站]",
     "item": "{kind} {status} {marks} {id}  {title}  · {project}{trash}  （第 {revision} 版，{time}）",
     "streamTooLarge": "{label}过大：超过 {maxBytes} 字节的上限。",
@@ -581,5 +616,22 @@
     "held": "「{title}」没有收到发送结果，请在「提示词」胶囊里确认",
     "template": "「{title}」现在含有变量，请再点一次胶囊填写",
     "askNext": "Agent 刚开始忙，「{title}」没有发出。再点一次胶囊，选择等这一轮结束或中断发送"
+  },
+  "projex": {
+    "setup": "还没配置云效 Projex。在 daemon 的环境里设置 PROJEX_ORGANIZATION_ID、PROJEX_PROJECT_ID 和 AccessKey（PROJEX_ACCESS_KEY_ID / PROJEX_ACCESS_KEY_SECRET，未设置时用 ALIYUN_ACCESS_KEY_ID / ALIYUN_ACCESS_KEY_SECRET），重启 daemon 后再试。",
+    "credentials": "AccessKey 无效或已过期，请检查 PROJEX_ACCESS_KEY_ID / PROJEX_ACCESS_KEY_SECRET。",
+    "forbidden": "这个 AccessKey 没有该云效项目的权限。请把对应的 RAM 用户加进项目成员，或换一个有权限的 AccessKey。",
+    "network": "连不上云效：{error}",
+    "http": "云效返回错误（HTTP {status}）：{detail}",
+    "title": "从云效同步",
+    "description": "只读取云效：新建缺少的工作项手记，并刷新没被本地改过的标题与正文。状态、优先级、标签和截止日期都以你在这里的修改为准。",
+    "preview": "检查可用工作项",
+    "previewing": "正在读取云效…",
+    "available": "可同步 {count} 条",
+    "empty": "云效上没有可同步的工作项",
+    "sync": "开始同步",
+    "syncing": "正在同步…",
+    "result": "新增 {created} 条，更新 {updated} 条，保留本地修改 {kept} 条，跳过 {skipped} 条",
+    "tag": "云效"
   }
 }

@@ -62,7 +62,11 @@
     "copyTitle": "Copy: {title}",
     "collapseTitle": "Collapse {title}",
     "expandTitle": "Expand {title}",
-    "metaSeparator": "·"
+    "metaSeparator": "·",
+    "overdue": "Overdue",
+    "dueToday": "Due today",
+    "tagMore": "More tags",
+    "tagFilter": "Filter by tag {tag}"
   },
   "editor": {
     "taskTitleHint": "Describe what needs to be done",
@@ -94,7 +98,20 @@
     "pin": "Pin",
     "errorDraftKept": "{error} Your draft has been kept.",
     "saveToProject": "Save to: {name}",
-    "fixedProject": "Project: {name}, cannot be changed"
+    "fixedProject": "Project: {name}, cannot be changed",
+    "due": "Deadline",
+    "dueHint": "Leave it empty for no deadline",
+    "dueToday": "Today",
+    "dueTomorrow": "Tomorrow",
+    "dueThisWeek": "This week",
+    "dueClear": "Clear",
+    "tags": "Tags",
+    "tagsHint": "Comma separated, up to 12; projects can share the same tags",
+    "tagsPlaceholder": "e.g. incident, needs review",
+    "dueCustom": "Or type a date",
+    "images": "Images in the body",
+    "imageRemove": "Remove this image from the body",
+    "imageMissing": "Image missing"
   },
   "detail": {
     "start": "Start work",
@@ -129,7 +146,13 @@
     "quickOff": "One-tap send",
     "quickOn": "One-tap send on",
     "quickHint": "Shown above every agent's composer. A tap sends it, and asks first when that would interrupt a turn or cancel an approval.",
-    "quickTemplateHint": "Has variables: tapping the pill opens the fill form first."
+    "quickTemplateHint": "Has variables: tapping the pill opens the fill form first.",
+    "due": "Due",
+    "dueNone": "No deadline",
+    "tags": "Tags",
+    "tagsNone": "No tags",
+    "imageOpen": "Open the image",
+    "imageClose": "Close"
   },
   "board": {
     "allProjects": "All projects",
@@ -213,7 +236,18 @@
     "ideaNoun": "idea",
     "quickAdded": "Added to one-tap prompts",
     "quickAddedTemplate": "Added to one-tap prompts. It has variables, so a tap opens the fill form",
-    "quickRemoved": "Removed from one-tap prompts"
+    "quickRemoved": "Removed from one-tap prompts",
+    "dueFilterLabel": "Filter by deadline",
+    "dueAll": "All",
+    "dueToday": "Today",
+    "dueOverdue": "Overdue",
+    "dueWeek": "This week",
+    "tagsFilterLabel": "Filter by tag",
+    "clearFilters": "Clear filters",
+    "emptyToday": "Nothing is due today",
+    "emptyOverdue": "Nothing is overdue",
+    "emptyWeek": "Nothing is due this week",
+    "noTagged": "No notes tagged {tag}"
   },
   "composer": {
     "operationFailed": "The action did not finish. Try again.",
@@ -430,7 +464,8 @@
   },
   "schema": {
     "inboxDescription": "Ideas not yet assigned to a project",
-    "titleRequired": "Enter a title"
+    "titleRequired": "Enter a title",
+    "dueFormat": "Use YYYY-MM-DD for the due date."
   },
   "serverStore": {
     "invalidFile": "The notes file failed validation. The original file is preserved; back it up and inspect it. It will not be cleared automatically.",
@@ -555,7 +590,7 @@
     "ambiguousProjectName": "The name \"{wanted}\" matches multiple projects: {projects}. Use the full name or project ID.",
     "projectNotFound": "Project \"{wanted}\" was not found. Available projects: {projects}",
     "none": "(none)",
-    "usage": "Project Notes CLI\n\nUsage: node bin/notes.mjs <command> [options]\n\nCommands:\n  projects                       List available projects, including inbox\n  list [--project <ref>] [--kind task|prompt|idea] [--status todo|doing|done] [--all] [--trash] [--limit N]\n                                 List notes; excludes completed tasks and trash by default. --all includes completed tasks\n  add --title <title> [--project <ref>] [--kind task|prompt|idea] [--body <text> | --body-file <path|->]\n      [--status todo|doing|done] [--high] [--pinned] [--request-id <id>]\n                                 Add a note; without --project, use the current directory or PASEO_AGENT_CWD\n  show <itemId> [--history]       Show a note in full; --history separately loads its last 10 snapshots\n  update <itemId> [--title] [--body|--body-file] [--kind] [--status] [--high|--normal] [--pinned|--no-pinned]\n  done <itemId>                   Mark a task as done\n  delete <itemId> / restore <itemId>\n                                 Move to or restore from trash\n\nCommon: --json for machine-readable output; --project accepts inbox, a prj_... ID, absolute path, or project name.\nBody limit: 32000 characters. --body-file reads regular files; - reads standard input. Both are limited to 96000 bytes. Times use UTC.\nData directory: $PASEO_HOME/plugin-data/project-notes/boards (the same files as the plugin UI).\n\nExamples:\n  node bin/notes.mjs add --project inbox --title \"Task to organize\" --body-file - <<'EOF'\n  ...multiline design notes...\n  EOF\n  node bin/notes.mjs list --project inbox --kind task\n  node bin/notes.mjs done 3f1c…\n",
+    "usage": "Project Notes CLI\n\nUsage: node bin/notes.mjs <command> [options]\n\nCommands:\n  projects                       List available projects, including inbox\n  list [--project <ref>] [--kind task|prompt|idea] [--status todo|doing|done] [--all] [--trash] [--limit N]\n                                 List notes; excludes completed tasks and trash by default. --all includes completed tasks\n  add --title <title> [--project <ref>] [--kind task|prompt|idea] [--body <text> | --body-file <path|->]\n      [--status todo|doing|done] [--high] [--pinned] [--due today|tomorrow|+N|YYYY-MM-DD] [--tags a,b]\n      [--request-id <id>]\n                                 Add a note; without --project, use the current directory or PASEO_AGENT_CWD\n  show <itemId> [--history]       Show a note in full; --history separately loads its last 10 snapshots\n  update <itemId> [--title] [--body|--body-file] [--kind] [--status] [--high|--normal] [--pinned|--no-pinned]\n                [--due …|--no-due] [--tags a,b]\n  done <itemId>                   Mark a task as done\n  delete <itemId> / restore <itemId>\n                                 Move to or restore from trash\n\nCommon: --json for machine-readable output; --project accepts inbox, a prj_... ID, absolute path, or project name.\nBody limit: 32000 characters. --body-file reads regular files; - reads standard input. Both are limited to 96000 bytes. Times use UTC.\nData directory: $PASEO_HOME/plugin-data/project-notes/boards (the same files as the plugin UI).\n\nExamples:\n  node bin/notes.mjs add --project inbox --title \"Task to organize\" --body-file - <<'EOF'\n  ...multiline design notes...\n  EOF\n  node bin/notes.mjs list --project inbox --kind task\n  node bin/notes.mjs done 3f1c…\n",
     "trash": " [Trash]",
     "item": "{kind} {status} {marks} {id}  {title}  · {project}{trash}  (rev {revision}, {time})",
     "streamTooLarge": "{label} is too large: exceeds the limit of {maxBytes} bytes.",
@@ -620,5 +655,22 @@
     "held": "No result came back for “{title}”. Check it in the Prompts pill",
     "template": "“{title}” now has variables. Tap the pill again to fill them in",
     "askNext": "The agent just became busy, so “{title}” was not sent. Tap the pill again to wait for the turn or interrupt it"
+  },
+  "projex": {
+    "setup": "Projex is not configured. Set PROJEX_ORGANIZATION_ID, PROJEX_PROJECT_ID and an AccessKey (PROJEX_ACCESS_KEY_ID / PROJEX_ACCESS_KEY_SECRET, falling back to ALIYUN_ACCESS_KEY_ID / ALIYUN_ACCESS_KEY_SECRET) in the daemon environment, then restart the daemon.",
+    "credentials": "The AccessKey is invalid or expired. Check PROJEX_ACCESS_KEY_ID / PROJEX_ACCESS_KEY_SECRET.",
+    "forbidden": "This AccessKey has no access to that Projex project. Add its RAM user as a project member, or use an AccessKey that has access.",
+    "network": "Cannot reach Projex: {error}",
+    "http": "Projex returned HTTP {status}: {detail}",
+    "title": "Sync from Projex",
+    "description": "Read-only against Projex: creates notes for work items it does not have yet, and refreshes titles and bodies that were not edited locally. Status, priority, tags and the deadline stay as you set them here.",
+    "preview": "Check available work items",
+    "previewing": "Reading Projex…",
+    "available": "{count} can be synced",
+    "empty": "No work items to sync",
+    "sync": "Start sync",
+    "syncing": "Syncing…",
+    "result": "{created} created, {updated} updated, {kept} kept local edits, {skipped} skipped",
+    "tag": "Projex"
   }
 }

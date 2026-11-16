@@ -4,6 +4,7 @@ import { Icon, TextInput } from "@getpaseo/plugin/client/react-native";
 import { memo, useEffect, useRef, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type TextInput as NativeTextInput, type StyleProp, type ViewStyle } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus } from "../shared/board";
+import { dueState, localDay } from "../shared/organize";
 import { Button, IconButton, ProjectMark, control, fontSize, hairline, hue, radius, relativeTime, space, toneColor, type Hue, type Tone } from "./kit";
 import { LaunchChip, type LaunchLinks } from "./launch-ui";
 
@@ -104,6 +105,37 @@ export function StatusToggle({ theme, item, onPress, disabled = false }: { theme
 
 const metaText = (theme: PluginTheme) => ({ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 });
 /** "📌 🚩重点 · ▣ 项目 · 2 小时前": pin and flag in their colors, the project's mark before its name. */
+/** `MM/DD` for a stored `YYYY-MM-DD`: short enough for a meta line and stable on every platform. */
+export function shortDay(due: string): string { return due.slice(5).replace("-", "/"); }
+
+/** A deadline chip. Late notes read red, today amber, later days muted; completed notes go quiet. */
+export function DueBadge({ theme, item, today = localDay() }: { theme: PluginTheme; item: BoardItem; today?: string }) {
+  const due = item.due ?? null;
+  if (!due) return null;
+  const state = dueState(due, today, item.status), done = item.status === "done";
+  const tone = state === "overdue" ? "danger" : state === "today" ? "warning" : null;
+  const color = tone ? toneColor(theme, tone, "text") : theme.colors.foregroundMuted;
+  const label = state === "overdue" ? t("ui.overdue") : state === "today" ? t("ui.dueToday") : shortDay(due);
+  return <View style={{ flexDirection: "row", alignItems: "center", gap: 3, opacity: done ? 0.6 : 1 }}>
+    <Icon name={state === "overdue" ? "TriangleAlert" : "CalendarClock"} size={12} color={color} />
+    <Text style={{ color, fontSize: fontSize.meta, fontWeight: tone ? "600" : "400", fontVariant: ["tabular-nums"] }}>{label}</Text>
+  </View>;
+}
+
+/** The first few tags of a note, muted; anything beyond the limit reports its count. */
+export function TagChips({ theme, tags, max = 3, onPress }: { theme: PluginTheme; tags?: readonly string[]; max?: number; onPress?: (tag: string) => void }) {
+  const list = tags ?? [];
+  if (!list.length) return null;
+  const shown = list.slice(0, max), rest = list.length - shown.length;
+  return <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4 }}>
+    {shown.map(tag => <Pressable key={tag} disabled={!onPress} accessibilityRole={onPress ? "button" : undefined} accessibilityLabel={onPress ? t("ui.tagFilter", { tag }) : undefined} onPress={onPress ? () => onPress(tag) : undefined}
+      style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.sm, backgroundColor: theme.colors.surface2, borderWidth: 1, borderColor: theme.colors.border }}>
+      <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{tag}</Text>
+    </Pressable>)}
+    {rest > 0 ? <Text accessibilityLabel={t("ui.tagMore")} style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>+{rest}</Text> : null}
+  </View>;
+}
+
 export function NoteMeta({ theme, item, project }: { theme: PluginTheme; item: BoardItem; project?: ScopeProject | null }) {
   const trashed = item.deletedAt !== null, high = item.priority === "high" && !trashed, text = metaText(theme);
   const dot = <Text style={text}>{t("ui.metaSeparator")}</Text>;
@@ -114,6 +146,7 @@ export function NoteMeta({ theme, item, project }: { theme: PluginTheme; item: B
       <Text style={[text, { color: hue(theme, MARK_HUES.high, "text"), fontWeight: "500" }]}>{t("ui.priority")}</Text>
     </View> : null}
     {high ? dot : null}
+    {!trashed && item.due ? <><DueBadge theme={theme} item={item} />{dot}</> : null}
     {project ? <>
       <ScopeMark theme={theme} project={project} size={14} />
       <Text numberOfLines={1} style={[text, { flexShrink: 1 }]}>{project.name}</Text>
@@ -143,6 +176,7 @@ function NoteText({ theme, item, project, previewLines }: { theme: PluginTheme; 
   // Grows without a zero basis: inside the column that also holds the launch line, `flex: 1` collapses on native (Yoga).
   return <View aria-hidden style={[touch.ignore, { flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 3 }]}>
     <Text numberOfLines={2} style={{ color: done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, lineHeight: 20, fontWeight: "500" }}>{item.title}</Text>
+    {!done && item.tags?.length ? <TagChips theme={theme} tags={item.tags} /> : null}
     {preview ? <Text numberOfLines={previewLines} style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{preview}</Text> : null}
     <View style={{ paddingTop: 1 }}><NoteMeta theme={theme} item={item} project={project} /></View>
   </View>;
@@ -217,13 +251,15 @@ export function StatusSegmented({ theme, value, onChange }: { theme: PluginTheme
 }
 
 /** Like the kit TextField, plus length limits, a bounded or filling (grow) multiline height and submit-on-enter. */
-export function FormField({ theme, label, value, onChangeText, placeholder, multiline = false, grow = false, minHeight, maxHeight, maxLength, autoFocus = false, editable = true, onSubmitEditing, accessibilityLabel, onPasteImages, footer }: {
+export function FormField({ theme, label, value, onChangeText, placeholder, multiline = false, grow = false, minHeight, maxHeight, maxLength, autoFocus = false, editable = true, onSubmitEditing, accessibilityLabel, onPasteImages, footer, onSelectionChange }: {
   theme: PluginTheme; label: string; value: string; onChangeText: (value: string) => void; placeholder?: string; multiline?: boolean; grow?: boolean; minHeight?: number; maxHeight?: number;
   maxLength?: number; autoFocus?: boolean; editable?: boolean; onSubmitEditing?: () => void; accessibilityLabel?: string;
   /* Web only: image files pasted into this field. The default paste is cancelled so no filename text lands in the body. */
   onPasteImages?: (files: File[]) => void;
   /** One line under the field: paste progress, a rejection, or how to embed an image. */
   footer?: { text: string; tone?: "muted" | "danger" } | null;
+  /** Caret position, so a pasted image lands where the cursor is. */
+  onSelectionChange?: (start: number, end: number) => void;
 }) {
   const { colors } = theme;
   const input = useRef<NativeTextInput>(null);
@@ -249,6 +285,7 @@ export function FormField({ theme, label, value, onChangeText, placeholder, mult
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
     <TextInput ref={input} accessibilityLabel={accessibilityLabel ?? label} value={value} onChangeText={onChangeText} placeholder={placeholder} placeholderTextColor={colors.foregroundMuted} multiline={multiline} editable={editable}
       maxLength={maxLength} onSubmitEditing={onSubmitEditing} returnKeyType={multiline ? "default" : "done"} blurOnSubmit={!multiline} textAlignVertical={multiline ? "top" : "center"}
+      onSelectionChange={onSelectionChange ? event => onSelectionChange(event.nativeEvent.selection.start, event.nativeEvent.selection.end) : undefined}
       style={{ color: colors.foreground, backgroundColor: colors.surface2, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, minHeight: minHeight ?? (multiline ? 120 : 36), ...(maxHeight ? { maxHeight } : {}), ...(grow ? { flexGrow: 1 } : {}), paddingHorizontal: space.md, paddingVertical: space.sm, fontSize: fontSize.body, lineHeight: 20, opacity: editable ? 1 : 0.6 }} />
     {footer ? <Text style={{ color: footer.tone === "danger" ? colors.statusDanger : colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{footer.text}</Text> : null}
   </View>;

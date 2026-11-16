@@ -4,12 +4,13 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useEffect, useState } from "react";
+import { Modal } from "@getpaseo/plugin/client/react-native";
 import { Text, View } from "react-native";
 import { readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, space, toneColor } from "./kit";
-import { MARK_HUES, NoteMeta, StatusSegmented, type NoteActions } from "./ui";
+import { DueBadge, MARK_HUES, NoteMeta, StatusSegmented, TagChips, shortDay, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
-import { NoteBody } from "./media";
+import { MediaPicture, NoteBody, type MediaImage } from "./media";
 
 /** 一键发送 for a prompt in the detail: whether it is on, and turning it on or off. */
 export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
@@ -23,6 +24,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const [historyOpen, setHistoryOpen] = useState(false);
   const [previewRevision, setPreviewRevision] = useState<number | null>(null);
   const [repairRevision, setRepairRevision] = useState<number | null>(null);
+  const [imagePreview, setImagePreview] = useState<MediaImage | null>(null);
   useEffect(() => { setRepairRevision(null); }, [item.id, item.revision]);
   const loadHistory = useRpc(readHistoryRpc);
   const history = useQuery({ queryKey: ["project-notes", "history", hostId, item.projectId, item.id, item.revision],
@@ -41,6 +43,19 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       <NoteMeta theme={theme} item={item} project={project} />
     </View>
     {item.kind === "task" && !trashed ? <StatusSegmented theme={theme} value={item.status} onChange={status => { if (status !== item.status && !busy) actions.status(item, status); }} /> : null}
+    {!trashed ? <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.md }}>
+      <View style={{ gap: space.xs }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("detail.due")}</Text>
+        {item.due ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
+          <DueBadge theme={theme} item={item} />
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, fontVariant: ["tabular-nums"] }}>{shortDay(item.due)}</Text>
+        </View> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.dueNone")}</Text>}
+      </View>
+      <View style={{ gap: space.xs, flexShrink: 1, minWidth: 0 }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("detail.tags")}</Text>
+        {item.tags?.length ? <TagChips theme={theme} tags={item.tags} max={12} /> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.tagsNone")}</Text>}
+      </View>
+    </View> : null}
     <View style={{ gap: space.md }}>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>{primaryRow}</View>
       {!trashed ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
@@ -57,7 +72,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     </View>
     {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} /> : null}
     <Divider theme={theme} />
-    {item.body ? <NoteBody theme={theme} body={item.body} hostId={hostId} />
+    {item.body ? <NoteBody theme={theme} body={item.body} hostId={hostId} onOpenImage={setImagePreview} />
       : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.noBody")}</Text>}
     {item.historyCount ? <View style={{ gap: space.sm }}>
       <Button theme={theme} label={historyOpen ? t("detail.collapseHistory") : t("detail.historySummary", { count: item.historyCount })} icon="History" onPress={() => setHistoryOpen(value => !value)} />
@@ -86,5 +101,11 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         </View> : null}
       </> : null}
     </View> : null}
+    <Modal title={imagePreview ? t("detail.imageOpen") : ""} open={imagePreview !== null} onOpenChange={open => { if (!open) setImagePreview(null); }}>
+      <Modal.Content contentContainerStyle={{ padding: space.md, gap: space.md }}>
+        {imagePreview ? <MediaPicture image={imagePreview} /> : null}
+        <Button theme={theme} label={t("detail.imageClose")} onPress={() => setImagePreview(null)} />
+      </Modal.Content>
+    </Modal>
   </View>;
 }

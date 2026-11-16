@@ -11,15 +11,17 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
+import { realpathSync } from "node:fs";
 import { open, realpath, readdir, stat, type FileHandle } from "node:fs/promises";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { z } from "zod";
 import {
-  BOARD_FILE_LIMIT_BYTES, BODY_MAX_LENGTH, getInboxDescription, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, fieldsSchema, kindSchema, statusSchema,
+  BOARD_FILE_LIMIT_BYTES, BODY_MAX_LENGTH, dueSchema, getInboxDescription, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, fieldsSchema, kindSchema, statusSchema,
   type BoardItem, type BoardProject, type NoteFields, type WriteBoardInput,
 } from "../shared/schema";
+import { addDays, localDay, normalizeTags } from "../shared/organize";
 import { BoardStore, defaultStorageRoot, paseoHome } from "./store";
 import { t } from "../shared/text";
 import { assembleCatalog, bindTranslator, checkCatalog, createTranslator, joinList, normalizeLanguage, resolveLanguage, type Catalog } from "../shared/i18n";
@@ -47,8 +49,8 @@ const inbox = (): BoardProject => ({ id: INBOX_PROJECT_ID, name: t("serverStore.
 const MAX_BODY_BYTES = BODY_MAX_LENGTH * 3;
 /** The same bound as the `paseo project ls` output that projects.json stands in for. */
 const MAX_PROJECTS_BYTES = 8 * 1024 * 1024;
-const VALUE_OPTIONS = new Set(["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "limit"]);
-const FLAG_OPTIONS = new Set(["json", "pinned", "no-pinned", "all", "trash", "help", "high", "normal", "history"]);
+const VALUE_OPTIONS = new Set(["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "limit", "due", "tags"]);
+const FLAG_OPTIONS = new Set(["json", "pinned", "no-pinned", "all", "trash", "help", "high", "normal", "history", "no-due"]);
 
 export interface ParsedArgs { command: string; positionals: string[]; values: Map<string, string>; flags: Set<string> }
 
@@ -150,6 +152,18 @@ function formatTime(value: string): string {
 
 const kindLabel = (kind: NoteFields["kind"]) => ({ task: t("cli.kindTask"), prompt: t("cli.kindPrompt"), idea: t("cli.kindIdea") })[kind];
 const statusLabel = (status: NoteFields["status"]) => ({ todo: t("cli.statusTodo"), doing: t("cli.statusDoing"), done: t("cli.statusDone") })[status];
+
+/** `--due today|tomorrow|+N|YYYY-MM-DD`; an empty value clears the deadline, omitting the flag leaves it alone. */
+function parseDue(raw: string | undefined): string | null | undefined {
+  if (raw === undefined) return undefined;
+  const value = raw.trim().toLowerCase();
+  if (!value) return null;
+  if (value === "today") return localDay();
+  if (value === "tomorrow") return addDays(localDay(), 1);
+  const offset = /^\+(\d{1,3})$/.exec(value);
+  if (offset) return addDays(localDay(), Number(offset[1]));
+  return dueSchema.parse(raw.trim());
+}
 
 function formatItem(item: BoardItem, projectName: string): string {
   const marks = `${item.pinned ? "📌" : " "}${item.priority === "high" ? "!" : " "}`;
@@ -296,6 +310,8 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
       status: args.values.get("status") ?? "todo",
       priority: args.flags.has("high") ? "high" : args.values.get("priority") ?? "normal",
       pinned: args.flags.has("pinned"),
+      due: parseDue(args.values.get("due")) ?? null,
+      tags: normalizeTags((args.values.get("tags") ?? "").split(",")),
     });
     const requestId = args.values.get("request-id") ?? `cli-${randomUUID()}`;
     const result = await deps.store.write({ projectId: project.id, requestId, operation: { type: "create", fields } });
@@ -329,6 +345,9 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
       if (args.flags.has("high")) partial.priority = "high"; else if (args.flags.has("normal")) partial.priority = "normal";
       else if (args.values.has("priority")) partial.priority = z.enum(["normal", "high"]).parse(args.values.get("priority"));
       if (args.flags.has("pinned")) partial.pinned = true; else if (args.flags.has("no-pinned")) partial.pinned = false;
+      if (args.flags.has("no-due")) partial.due = null;
+      const due = parseDue(args.values.get("due")); if (due !== undefined) partial.due = due;
+      if (args.values.has("tags")) partial.tags = normalizeTags(args.values.get("tags")!.split(","));
       if (Object.keys(partial).length === 0) throw new CliError(t("cli.updateFieldRequired"));
       operation = { type: "update", id, expectedRevision: item.revision, fields: fieldsSchema.partial().parse(partial) };
     }
@@ -443,7 +462,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
 }
 
+// Compare real paths: on macOS the temp folder is reached through /var, while the module URL carries /private/var.
 const invokedDirectly = (() => {
-  try { return process.argv[1] ? import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href : false; } catch { return false; }
+  try {
+    if (!process.argv[1]) return false;
+    const invoked = realpathSync(path.resolve(process.argv[1])), self = fileURLToPath(import.meta.url);
+    return invoked === self || realpathSync(self) === invoked;
+  } catch { return false; }
 })();
 if (invokedDirectly) void main();

@@ -23,14 +23,14 @@ describe("packaging", () => {
     const languageInputs = allInputs.filter(input => /^(server\/locales\.ts|shared\/(i18n\.ts|text\.ts|locales\/))/.test(input));
     expect(languageInputs.sort()).toEqual(["server/locales.ts", "shared/i18n.ts", "shared/locales/en.json", "shared/locales/kit/en.json", "shared/locales/kit/zh-CN.json", "shared/locales/zh-CN.json", "shared/text.ts"]);
     const inputs = allInputs.filter(input => !languageInputs.includes(input));
-    expect(inputs.filter(input => packageOf(input) === null).sort()).toEqual(["server/cli.ts", "server/store.ts", "shared/schema.ts"]);
+    expect(inputs.filter(input => packageOf(input) === null).sort()).toEqual(["server/cli.ts", "server/store.ts", "shared/organize.ts", "shared/schema.ts"]);
     expect([...new Set(inputs.map(packageOf).filter(Boolean))]).toEqual(["zod"]);
   });
 
   it("pins the Paseo SDK to the manifest minimum and resolves every package from the public registry", async () => {
     const manifest = await json("paseo-plugin.json"), pkg = await json("package.json"), lock = await json("package-lock.json");
     const minimum = /^>=(\d+\.\d+\.\d+)$/.exec(manifest.requirements.paseo)?.[1];
-    expect(minimum).toBe("0.11.1");
+    expect(minimum).toBe("0.15.4");
     for (const name of ["@getpaseo/plugin", "@getpaseo/client", "@getpaseo/protocol"]) {
       expect(pkg.devDependencies[name]).toBe(minimum);
       expect(lock.packages[`node_modules/${name}`].version).toBe(minimum);

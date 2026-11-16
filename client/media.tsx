@@ -1,8 +1,8 @@
 import { useRpc } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
-import { Platform, Text, View } from "react-native";
+import { useEffect, useMemo, useState } from "react";
+import { Platform, Pressable, Text, View } from "react-native";
 import { readMediaRpc, uploadMediaRpc } from "../shared/board";
 import { MEDIA_MAX_BYTES, splitBody } from "../shared/media";
 import { radius, space } from "./kit";
@@ -25,6 +25,24 @@ export function useMediaImages(refs: readonly string[], hostId: string): Map<str
   return useMemo(() => new Map((query.data?.images ?? []).map(image => [image.ref, image])), [query.data]);
 }
 
+/**
+ * Same fetch as `useMediaImages`, without React Query: the editor renders inside a plain tree in tests and in the
+ * host's sheet, where a query client is not guaranteed. Content-addressed refs never change, so one load is enough.
+ */
+export function useMediaImagesDirect(refs: readonly string[], _hostId: string): Map<string, MediaImage> {
+  const read = useRpc(readMediaRpc);
+  const [images, setImages] = useState<Map<string, MediaImage>>(() => new Map());
+  const list = useMemo(() => [...new Set(refs)], [refs]);
+  const key = list.join(",");
+  useEffect(() => {
+    if (!list.length) { setImages(new Map()); return; }
+    let cancelled = false;
+    void read({ refs: list }).then(reply => { if (!cancelled) setImages(new Map(reply.images.map(image => [image.ref, image]))); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [key]);
+  return images;
+}
+
 /** Web renders the data URL as a CSS background; native (RN 0.81) takes the same through its experimental prop. */
 function painted(url: string, aspectRatio: number) {
   const background = `url("${url}")`;
@@ -42,8 +60,15 @@ function painted(url: string, aspectRatio: number) {
  * A body with inline images: plain text stays one selectable Text per run, each `![](media/<hash>.<ext>)` becomes a
  * picture above/below it. A ref whose file is gone falls back to its alt text, never to a broken frame.
  */
-export function NoteBody({ theme, body, hostId, selectable = true, empty }: {
-  theme: PluginTheme; body: string; hostId: string; selectable?: boolean; empty?: string;
+/** One stored image at its own aspect ratio, capped so a tall screenshot never fills the pane. */
+export function MediaPicture({ image, onPress }: { image: MediaImage; onPress?: () => void }) {
+  const ratio = image.width > 0 && image.height > 0 ? image.width / image.height : 16 / 10;
+  const frame = <View style={painted(image.dataUrl, Math.min(ratio, 4))} />;
+  return onPress ? <Pressable accessibilityRole="button" onPress={onPress}>{frame}</Pressable> : frame;
+}
+
+export function NoteBody({ theme, body, hostId, selectable = true, empty, onOpenImage }: {
+  theme: PluginTheme; body: string; hostId: string; selectable?: boolean; empty?: string; onOpenImage?: (image: MediaImage) => void;
 }) {
   const { colors } = theme;
   const segments = useMemo(() => splitBody(body), [body]);
@@ -56,9 +81,8 @@ export function NoteBody({ theme, body, hostId, selectable = true, empty }: {
     {segments.map((segment, index) => {
       if (segment.kind === "text") return segment.text.trim() ? <Text key={index} selectable={selectable} style={text}>{segment.text}</Text> : null;
       const image = images.get(segment.ref);
-      const ratio = image && image.width > 0 && image.height > 0 ? image.width / image.height : 16 / 10;
       return image
-        ? <View key={index} accessibilityRole="image" accessibilityLabel={segment.alt || undefined} style={painted(image.dataUrl, Math.min(ratio, 4))} />
+        ? <View key={index} accessibilityLabel={segment.alt || undefined}><MediaPicture image={image} onPress={onOpenImage ? () => onOpenImage(image) : undefined} /></View>
         : <Text key={index} selectable={selectable} style={{ color: colors.foregroundMuted, fontSize: 13 }}>{segment.alt || segment.ref}</Text>;
     })}
   </View>;

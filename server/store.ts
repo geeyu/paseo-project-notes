@@ -6,11 +6,19 @@ import { homedir, hostname } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import { BOARD_FILE_LIMIT_BYTES, OVERVIEW_LIMIT_BYTES, fieldsSchema, noteVersionSchema, itemSchema, snapshotSchema, writeBoardInputSchema, type BoardSnapshot, type NoteVersion, type UnavailableBoard, type WriteBoardInput } from "../shared/schema";
+import { BOARD_FILE_LIMIT_BYTES, OVERVIEW_LIMIT_BYTES, fieldsSchema, noteVersionSchema, itemSchema, snapshotSchema, writeBoardInputSchema, type BoardSnapshot, type NoteFields, type NoteVersion, type UnavailableBoard, type WriteBoardInput } from "../shared/schema";
 
 const storedItemSchema = itemSchema.extend({ history: z.array(noteVersionSchema).optional(), historyKeys: z.array(z.string()).optional() });
 const historySchema = z.object({ projectId: z.string(), itemId: z.string().uuid(), versions: z.array(noteVersionSchema), protectedKeys: z.array(z.string()).default([]), committedKeys: z.array(z.string()).optional() });
-const documentSchema = snapshotSchema.extend({ items: z.array(storedItemSchema), version: z.union([z.literal(1), z.literal(2)]), pendingHistory: z.array(z.union([z.string().uuid(), z.object({ itemId: z.string().uuid(), keys: z.array(z.string()) })])).optional(), receipts: z.array(z.object({ requestId: z.string(), hash: z.string(), stableHash: z.string().optional(), itemId: z.string(), removedIds: z.array(z.string().uuid()).optional() })) });
+const documentSchema = snapshotSchema.extend({ items: z.array(storedItemSchema), version: z.union([z.literal(1), z.literal(2), z.literal(3)]), pendingHistory: z.array(z.union([z.string().uuid(), z.object({ itemId: z.string().uuid(), keys: z.array(z.string()) })])).optional(), receipts: z.array(z.object({ requestId: z.string(), hash: z.string(), stableHash: z.string().optional(), itemId: z.string(), removedIds: z.array(z.string().uuid()).optional() })) });
+/** Notes written before deadlines, tags and external sources carry none of them; keep one stable shape on disk. */
+function normalizeFields<T extends object>(fields: T): T {
+  const target = fields as Record<string, unknown>;
+  if (target.due === undefined) target.due = null;
+  if (target.tags === undefined) target.tags = [];
+  if (target.source === undefined) target.source = null;
+  return fields;
+}
 const versionKey = (version: NoteVersion) => createHash("sha256").update(JSON.stringify(version)).digest("hex");
 type BoardDocument = z.infer<typeof documentSchema>;
 /** Cross-process lock: the plugin subprocess and the CLI (bin/notes.mjs) may write the same board. */
@@ -132,7 +140,7 @@ export class BoardStore {
         raw = await h.readFile("utf8");
       } finally { await h.close(); }
     } catch (e) {
-      if (missing(e)) return { version: 2, projectId, revision: 0, items: [], receipts: [] };
+      if (missing(e)) return { version: 3, projectId, revision: 0, items: [], receipts: [] };
       throw e;
     }
     try {
@@ -170,7 +178,7 @@ export class BoardStore {
     await this.atomicWrite(this.historyFile(projectId, itemId), JSON.stringify({ projectId, itemId, versions: kept, protectedKeys, committedKeys }) + "\n", owned);
   }
   private needsMigration(doc: BoardDocument) {
-    return doc.version === 1 || doc.items.some(item => item.history !== undefined || item.historyKeys === undefined || item.historyCount === undefined);
+    return doc.version !== 3 || doc.items.some(item => item.history !== undefined || item.historyKeys === undefined || item.historyCount === undefined);
   }
   private async hasMissingReferences(doc: BoardDocument) {
     const empty = doc.items.filter(item => item.historyKeys?.length === 0);
@@ -184,7 +192,7 @@ export class BoardStore {
   /** Versions already embedded in v1 are committed. A sidecar is authoritative if the main file lost its references. */
   private async migrate(doc: BoardDocument, owned: () => Promise<void>) {
     if (!this.needsMigration(doc) && !await this.hasMissingReferences(doc)) return;
-    let changed = doc.version !== 2;
+    let changed = doc.version !== 3;
     // Empty references can also have been stripped by a writer. List names once; never read bodies for ordinary empty notes.
     const candidates = doc.items.some(item => item.historyKeys?.length === 0);
     const files = new Set(candidates ? await readdir(path.join(this.root, "history")).catch(error => { if (missing(error)) return []; throw error; }) : []);
@@ -202,6 +210,7 @@ export class BoardStore {
       }
       if (item.history !== undefined || JSON.stringify(item.historyKeys) !== JSON.stringify(keys) || item.historyCount !== Math.min(10, keys.length)) changed = true;
       item.historyKeys = keys; item.historyCount = Math.min(10, keys.length); delete item.history;
+      normalizeFields(item);
     }
     // Every sidecar and its directory is durable before v1 history is removed and the format is sealed against old writers.
     if (changed) await this.save(doc, owned, true);
@@ -355,7 +364,7 @@ export class BoardStore {
     } finally { await handle?.close().catch(() => {}); await unlink(tmp).catch(() => {}); }
   }
   private async save(doc: BoardDocument, owned: () => Promise<void>, cleanup = false, limitMessage = t("serverStore.storageLimit")): Promise<void> {
-    doc.version = 2;
+    doc.version = 3;
     // Compact main files hold only current content. Reserve enough room to trash every active note, even at the limit.
     const reserve = cleanup ? 0 : doc.items.filter(item => item.deletedAt === null).length * 32 + 384;
     let text = JSON.stringify(doc) + "\n";
@@ -459,7 +468,7 @@ export class BoardStore {
     let removedIds: string[] = [];
     if (op.type === "create") {
       if (doc.items.length >= 4000) throw new Error(t("serverStore.noteLimit"));
-      itemId = randomUUID(); doc.items.unshift(storedItemSchema.parse({ ...op.fields, id: itemId, projectId: input.projectId, revision: 1, createdAt: now, updatedAt: now, deletedAt: null, historyCount: 0, historyKeys: [] }));
+      itemId = randomUUID(); doc.items.unshift(storedItemSchema.parse({ ...normalizeFields(op.fields), id: itemId, projectId: input.projectId, revision: 1, createdAt: now, updatedAt: now, deletedAt: null, historyCount: 0, historyKeys: [] }));
     } else if (op.type === "emptyTrash") {
       if (doc.revision !== op.expectedRevision) throw new Error(t("serverStore.trashChanged"));
       removedIds = doc.items.filter(item => item.deletedAt !== null).map(item => item.id);
@@ -497,7 +506,11 @@ export class BoardStore {
           existing.historyCount = existing.historyKeys.length;
           doc.pendingHistory = [{ itemId, keys: [...existing.historyKeys] }];
         }
-        doc.items[index] = storedItemSchema.parse({ ...existing, ...changes, revision: existing.revision + 1, updatedAt: now });
+        // An edit to a mirrored note is remembered, so the next sync keeps it instead of overwriting the body.
+        const provided = "source" in changes ? (changes as Partial<NoteFields>).source : undefined;
+        const source = provided !== undefined ? provided : existing.source ? { ...existing.source, localEditedAt: now } : existing.source;
+        doc.items[index] = storedItemSchema.parse({ ...existing, ...changes, source, revision: existing.revision + 1, updatedAt: now });
+        normalizeFields(doc.items[index]!);
       }
     }
     doc.revision++; doc.receipts.push({ requestId: input.requestId, hash, stableHash, itemId, ...(removedIds.length ? { removedIds } : {}) }); doc.receipts = doc.receipts.slice(-300);

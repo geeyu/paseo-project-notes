@@ -4,11 +4,13 @@ import { useRpc, useWorkspace, type PluginScreenProps, type PluginSurfaceProps, 
 import { FlatList, Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Text, View, type LayoutChangeEvent } from "react-native";
+import { Platform, Text, View, type LayoutChangeEvent } from "react-native";
 import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, readDashboardRpc, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { NoteDetail, type QuickToggle } from "./detail";
+import { ProjexDialog } from "./projex-ui";
+import { DUE_FILTERS, collectTags, matchesDue, tagKey, type DueFilter } from "../shared/organize";
 import { EditorForm, editorFor, newFields, type Editor } from "./editor";
-import { ActionMenu, Banner, Button, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SplitView, SyncStatus, Toolbar, fontSize, hairline, radius, relativeTime, space, toneColor, type MenuAction } from "./kit";
+import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SplitView, SyncStatus, Toolbar, fontSize, hairline, radius, relativeTime, space, toneColor, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
 import { ProjectList } from "./projects";
 import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from "./sync";
@@ -120,6 +122,9 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const [kind, setKind] = useState<NoteKind>(params?.view === "quick" ? "prompt" : "task");
   const [search, setSearch] = useState("");
   const [trash, setTrash] = useState(false);
+  const [dueFilter, setDueFilter] = useState<DueFilter>("all");
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [projexOpen, setProjexOpen] = useState(false);
   const [groupByProject, setGroupByProject] = useState(false);
   const [closedSections, setClosedSections] = useState<ReadonlySet<string>>(() => new Set(["status:done"]));
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -268,19 +273,28 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const sorted = useMemo(() => (trash ? [...trashedItems] : activeItems.filter(item => item.kind === kind)).sort(trash ? byDeletion : compareItems), [activeItems, trashedItems, trash, kind]);
   const indexed = useMemo(() => sorted.map(item => ({ item, text: searchText(item) })), [sorted]);
   const items = useMemo(() => indexed.filter(entry => !needle || entry.text.includes(needle)).map(entry => entry.item), [indexed, needle]);
+  // A deadline narrows tasks only; tags apply to every note kind. Both are cleared when their control disappears.
+  const dueActive = kind === "task" && !trash;
+  const tagsInScope = useMemo(() => collectTags(activeItems.filter(item => item.kind === kind)), [activeItems, kind]);
+  useEffect(() => { if (!dueActive && dueFilter !== "all") setDueFilter("all"); }, [dueActive, dueFilter]);
+  useEffect(() => { if (tagFilter && !tagsInScope.some(entry => tagKey(entry.tag) === tagKey(tagFilter))) setTagFilter(null); }, [tagFilter, tagsInScope]);
+  const visibleItems = useMemo(() => items.filter(item =>
+    (!dueActive || matchesDue(item.due, dueFilter)) && (!tagFilter || (item.tags ?? []).some(tag => tagKey(tag) === tagKey(tagFilter)))), [items, dueActive, dueFilter, tagFilter]);
+  const filtersActive = (dueActive && dueFilter !== "all") || tagFilter !== null;
+  const clearFilters = () => { setDueFilter("all"); setTagFilter(null); };
   const boardView = kind === "task" && !trash && !groupByProject && !compact;
   const split = !compact && !boardView;
   const showProject = scopeId === ALL_PROJECT_ID;
   const byStatus = useMemo(() => {
     const columns: Record<TaskStatus, BoardItem[]> = { todo: [], doing: [], done: [] };
-    for (const item of items) columns[item.status].push(item);
+    for (const item of visibleItems) columns[item.status].push(item);
     return columns;
-  }, [items]);
+  }, [visibleItems]);
   const sections = useMemo<Section[]>(() => {
-    if (trash) return [{ key: "trash", title: "", items, collapsible: false }];
+    if (trash) return [{ key: "trash", title: "", items: visibleItems, collapsible: false }];
     if (groupByProject) {
       const groups = new Map<string, BoardItem[]>();
-      for (const item of items) { const group = groups.get(item.projectId); if (group) group.push(item); else groups.set(item.projectId, [item]); }
+      for (const item of visibleItems) { const group = groups.get(item.projectId); if (group) group.push(item); else groups.set(item.projectId, [item]); }
       const order = new Map(projects.map((project, index) => [project.id, index]));
       return [...groups].sort(([a], [b]) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity) || a.localeCompare(b)).map(([projectId, group]) => ({
         key: `project:${projectId}`, title: projectName(projectId), projectId, collapsible: true,
@@ -288,9 +302,9 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       }));
     }
     if (kind === "task") return COMPACT_ORDER.map(status => ({ key: `status:${status}`, title: STATUS_LABELS[status], status, items: byStatus[status], collapsible: true }));
-    return [{ key: "all", title: "", items, collapsible: false }];
-  }, [trash, groupByProject, kind, items, byStatus, projects, projectName]);
-  const selectedItem = split ? items.find(item => itemKey(item) === selectedKey) ?? sections.find(section => section.items.length)?.items[0] ?? null : null;
+    return [{ key: "all", title: "", items: visibleItems, collapsible: false }];
+  }, [trash, groupByProject, kind, visibleItems, byStatus, projects, projectName]);
+  const selectedItem = split ? visibleItems.find(item => itemKey(item) === selectedKey) ?? sections.find(section => section.items.length)?.items[0] ?? null : null;
   const sheetItem = sheet?.mode === "detail" ? allItems.find(item => itemKey(item) === sheet.key) ?? null : null;
   const editor = sheet?.mode === "editor" ? sheet.editor : null;
   const latestEditorItem = editor?.original ? allItems.find(item => item.id === editor.original?.id && item.projectId === editor.projectId) ?? null : null;
@@ -321,6 +335,20 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
     toast.show(draft.original ? t("board.saved") : t("board.savedTo", { project: projectName(draft.projectId) }), { variant: "success" });
   };
+  // Web shortcuts, ignored while typing: n creates, t toggles today's deadline filter, e clears filters.
+  useEffect(() => {
+    if (Platform?.OS !== "web" || typeof window === "undefined" || sheet !== null || projexOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
+      if (event.key === "n") { event.preventDefault(); openCreate(); }
+      else if (event.key === "t" && kind === "task" && !trash) { event.preventDefault(); setDueFilter(current => current === "today" ? "all" : "today"); }
+      else if (event.key === "Escape") clearFilters();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sheet, projexOpen, kind, trash]);
   const openMenu = () => {
     const syncedAt = queryClient.getQueryState(queryKey)?.dataUpdatedAt;
     setMenuHint(syncedAt ? t("board.storedAndSynced", { host: host.label, time: relativeTime(syncedAt) }) : t("board.storedAt", { host: host.label }));
@@ -386,6 +414,26 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     <View style={{ flexBasis: 200, flexShrink: 1, minWidth: 140 }}>{searchField}</View>
     {sync}{create}{more}
   </Toolbar>;
+  // Deadlines narrow tasks only; tags are collected from the notes in scope so the row never offers an empty filter.
+  const dueLabels: Record<DueFilter, string> = { all: t("board.dueAll"), today: t("board.dueToday"), overdue: t("board.dueOverdue"), week: t("board.dueWeek") };
+  const filtersBar = (dueActive || tagsInScope.length) ? <View style={{ borderBottomWidth: hairline, borderBottomColor: colors.border }}>
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} accessibilityLabel={dueActive ? t("board.dueFilterLabel") : t("board.tagsFilterLabel")}
+      contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.sm }}>
+      {dueActive ? <>
+        <Icon name="CalendarClock" size={13} color={colors.foregroundMuted} />
+        {DUE_FILTERS.filter(value => value !== "all" || dueFilter !== "all").map(value => <Chip key={value} theme={theme} label={value === "all" ? t("board.clearFilters") : dueLabels[value]}
+          selected={dueFilter === value} onPress={() => setDueFilter(dueFilter === value ? "all" : value)} />)}
+      </> : null}
+      {tagsInScope.length ? <>
+        {dueActive ? <View style={{ width: hairline, height: 16, backgroundColor: colors.border, marginHorizontal: space.xs }} /> : null}
+        <Icon name="Tag" size={13} color={colors.foregroundMuted} />
+        {tagsInScope.slice(0, 8).map(({ tag, count }) => <Chip key={tag} theme={theme} label={`${tag} ${count}`} selected={tagFilter !== null && tagKey(tagFilter) === tagKey(tag)}
+          onPress={() => setTagFilter(tagFilter && tagKey(tagFilter) === tagKey(tag) ? null : tag)} />)}
+        {tagsInScope.length > 8 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>+{tagsInScope.length - 8}</Text> : null}
+      </> : null}
+      {filtersActive ? <IconButton theme={theme} icon="X" size="sm" label={t("board.clearFilters")} onPress={clearFilters} /> : null}
+    </ScrollView>
+  </View> : null;
   const menuActions: MenuAction[] = trash ? [
     { key: "empty-trash", label: t("board.emptyTrash"), icon: "Trash2", tone: "danger", disabled: erasing || !trashedItems.length,
       hint: t("board.purgeCount", { count: trashedItems.length }), onPress: () => {
@@ -397,6 +445,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     { key: "trash", label: t("board.trash"), icon: "Trash2", tone: "red", hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setTrash(true); setSearch(""); } },
     groupByProject ? { key: "group", label: kind === "task" ? t("board.byStatus") : t("board.ungroup"), icon: kind === "task" ? "Columns3" : "List", onPress: () => setGroupByProject(false) }
       : { key: "group", label: t("board.group"), icon: "Folders", onPress: () => setGroupByProject(true) },
+    { key: "projex", label: t("projex.title"), icon: "CloudDownload", hint: t("projex.description"), onPress: () => setProjexOpen(true) },
     { key: "refresh", label: t("board.refresh"), icon: "RefreshCw", hint: menuHint, onPress: () => void refresh() },
   ];
 
@@ -405,6 +454,10 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const empty = () => {
     // Notes that exist but are too large to show must not read as an empty project.
     if (scopeUnavailable.length) return <EmptyState theme={theme} icon="TriangleAlert" tone="warning" title={t("board.unavailableProject", { project: scope.name })} message={t("board.unavailableAdvice", { reason: unavailableReason(scopeUnavailable) })} />;
+    if (!needle && filtersActive) {
+      const title = tagFilter ? t("board.noTagged", { tag: tagFilter }) : dueFilter === "today" ? t("board.emptyToday") : dueFilter === "overdue" ? t("board.emptyOverdue") : t("board.emptyWeek");
+      return <EmptyState theme={theme} icon={dueFilter === "overdue" ? "CalendarCheck" : "CalendarClock"} tone="neutral" title={title} action={{ label: t("board.clearFilters"), onPress: clearFilters }} />;
+    }
     if (needle) return <EmptyState theme={theme} icon="Search" tone={trash ? "neutral" : KIND_TONES[kind]} title={trash ? t("board.noMatchingNotes", { query: search.trim() }) : t("board.noMatchingKind", { query: search.trim(), kind: kindNoun(kind) })} action={{ label: t("board.clearSearch"), onPress: () => setSearch("") }} />;
     if (trash) return <EmptyState theme={theme} icon="Trash2" tone="neutral" title={t("board.trashEmpty")} />;
     return <EmptyState theme={theme} icon={KIND_ICONS[kind]} tone={KIND_TONES[kind]} title={scopeId === ALL_PROJECT_ID ? t("board.noKind", { kind: kindNoun(kind) }) : t("board.projectNoKind", { project: scope.name, kind: kindNoun(kind) })} action={{ label: createLabel, icon: "Plus", onPress: () => openCreate() }} />;
@@ -448,7 +501,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   let content: ReactNode;
   if (board.isPending) content = boardView ? <View style={{ flex: 1, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: 50 }}>{STATUSES.map(status => <View key={status} style={{ flex: 1 }}><Skeleton theme={theme} rows={3} /></View>)}</View> : <Skeleton theme={theme} rows={6} />;
   else if (!board.data) content = <EmptyState theme={theme} icon="CloudOff" tone="danger" title={t("board.readFailed")} message={errorText(board.error)} action={{ label: t("board.retry"), icon: "RefreshCw", onPress: () => void refresh() }} />;
-  else if (!items.length) content = <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: "center", paddingBottom: space.xxl }}>{empty()}</ScrollView>;
+  else if (!visibleItems.length) content = <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: "center", paddingBottom: space.xxl }}>{empty()}</ScrollView>;
   else if (boardView) content = <View style={{ flex: 1, minHeight: 0, flexDirection: "row", gap: space.md, paddingHorizontal: space.md }}>{STATUSES.map(column)}</View>;
   else if (split) content = <SplitView theme={theme} compact={false} showDetail listWidth={Math.round(Math.min(420, Math.max(320, width * 0.36)))} list={list}
     detail={selectedItem ? <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.xl, maxWidth: 760 }}>
@@ -459,6 +512,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const sheetTitle = sheet?.mode === "editor" ? (sheet.editor.original ? t("board.edit", { kind: kindNoun(sheet.editor.fields.kind) }) : t("board.create", { kind: kindNoun(sheet.editor.fields.kind) })) : sheetItem ? (sheetItem.deletedAt ? t("board.trashDetail", { kind: KIND_LABELS[sheetItem.kind] }) : t("board.detail", { kind: KIND_LABELS[sheetItem.kind] })) : "";
   return <View style={{ flex: 1, minHeight: 0 }}>
     {toolbar}
+    {filtersBar}
     {operationError && !sheet ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /></View> : null}
     {board.isError && board.data ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="warning" message={t("board.syncInterrupted")} action={{ label: t("board.retry"), onPress: () => void refresh() }} /></View> : null}
     {unavailable.length > 0 && scopeUnavailable.length === 0 ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="warning" message={unavailableText(unavailable, projectName)} /></View> : null}
@@ -472,7 +526,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
           {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
           <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} />
         </> : null}
-        {editor ? <EditorForm theme={theme} editor={editor} projects={projects} projectName={projectName} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
+        {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} projects={projects} projectName={projectName} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
           onChange={updateDraft} onProject={projectId => setSheet(current => current?.mode === "editor" && !current.editor.original ? { ...current, editor: { ...current.editor, projectId } } : current)}
           onCancel={cancelEditor} onSave={() => void save()} onCopyDraft={() => void copy(`${editor.fields.title}\n\n${editor.fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} /> : null}
@@ -494,6 +548,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       </Modal.Content>
     </Modal>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
+    <ProjexDialog theme={theme} projectId={scopeId === ALL_PROJECT_ID ? INBOX_PROJECT_ID : scopeId} open={projexOpen} onOpenChange={setProjexOpen} onSynced={() => void refresh()} />
     {services ? <QuickManager theme={theme} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} find={quickNote} busy={quickBusy} error={quickError}
       onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))} /> : null}
     {launchItem ? <LaunchDialog key={`${host.id}:${itemKey(launchItem)}`} theme={theme} host={host} layout={{ ...layout, compact }} navigation={navigation}

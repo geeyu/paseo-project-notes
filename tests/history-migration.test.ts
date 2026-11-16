@@ -304,7 +304,7 @@ describe("directory durability portability", () => {
     io.directoryError = { at, code };
     await store.read(projectId);
     const result = await store.write({ projectId, requestId: "portable-history-write", operation: { type: "update", id, expectedRevision: 11, fields: { body: "可移植写入" } } });
-    expect(result.board.items[0]!.body).toBe("可移植写入"); expect(JSON.parse(await readFile(file, "utf8")).version).toBe(2);
+    expect(result.board.items[0]!.body).toBe("可移植写入"); expect(JSON.parse(await readFile(file, "utf8")).version).toBe(3);
   });
 
   it("propagates real directory I/O failures and permission failures from file fsync", async () => {

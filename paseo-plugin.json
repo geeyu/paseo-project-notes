@@ -10,7 +10,7 @@
     "assets/screenshot-phone.png"
   ],
   "requirements": {
-    "paseo": ">=0.11.1"
+    "paseo": ">=0.15.4"
   },
   "build": [
     [

@@ -20,6 +20,25 @@ export const BOARD_FILE_LIMIT_BYTES = 32 * 1024 * 1024;
  * queue would pass 64 MiB. 32 MiB of boards is about 43 MiB there, which leaves room for the rest of the traffic.
  */
 export const OVERVIEW_LIMIT_BYTES = 32 * 1024 * 1024;
+/** A note that mirrors a work item in another system, so a later sync merges instead of duplicating. */
+export const sourceSchema = z.object({
+  system: z.literal("projex"),
+  organizationId: z.string().max(64).optional(),
+  projectId: z.string().max(128).optional(),
+  workitemId: z.string().min(1).max(128),
+  /** The human-facing number, e.g. `NSCM-579`. */
+  identifier: z.string().max(64).optional(),
+  url: z.string().max(512).optional(),
+  /** When the plugin last read the work item; older than `localEditedAt` means the note wins. */
+  syncedAt: z.string().max(40).optional(),
+  /** Set when the note is edited locally after a sync, so the next sync keeps those edits. */
+  localEditedAt: z.string().max(40).optional(),
+});
+/** Free-form labels, shared across a project so filtering stays meaningful. */
+export const tagsSchema = z.array(z.string().trim().min(1).max(24)).max(12);
+/** A calendar day, `YYYY-MM-DD`. No time of day: a note is due on a day, not at an instant. */
+export const dueSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, { error: () => t("schema.dueFormat") });
+
 export const kindSchema = z.enum(["task", "prompt", "idea"]);
 export const statusSchema = z.enum(["todo", "doing", "done"]);
 export const fieldsSchema = z.object({
@@ -29,6 +48,10 @@ export const fieldsSchema = z.object({
   status: statusSchema,
   priority: z.enum(["normal", "high"]),
   pinned: z.boolean(),
+  /** Absent on notes written before deadlines existed. */
+  due: dueSchema.nullable().optional(),
+  tags: tagsSchema.optional(),
+  source: sourceSchema.nullable().optional(),
 });
 export const noteVersionSchema = fieldsSchema.extend({
   revision: z.number().int().positive(),
