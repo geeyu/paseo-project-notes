@@ -52,6 +52,8 @@ export const fieldsSchema = z.object({
   due: dueSchema.nullable().optional(),
   tags: tagsSchema.optional(),
   source: sourceSchema.nullable().optional(),
+  /** The task this one belongs to. One level only: a subtask cannot itself have subtasks. */
+  parentId: z.string().uuid().nullable().optional(),
 });
 export const noteVersionSchema = fieldsSchema.extend({
   revision: z.number().int().positive(),

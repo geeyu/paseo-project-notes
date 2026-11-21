@@ -1,0 +1,82 @@
+import { t } from "../shared/text";
+import { useRpc } from "@getpaseo/plugin/client";
+import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/react-native";
+import { useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
+import { Image, Pressable, ScrollView, Text, View } from "react-native";
+import type { PluginTheme } from "@getpaseo/plugin";
+import { fileReferences, readFileRpc, type FileReference } from "../shared/files";
+import { Button, IconButton, fontSize, hairline, radius, space, toneColor } from "./kit";
+
+type Hover = { pressed: boolean; hovered?: boolean };
+const SIZE_UNITS = ["B", "KB", "MB", "GB"];
+export function fileSize(bytes: number): string {
+  let value = bytes, unit = 0;
+  while (value >= 1024 && unit < SIZE_UNITS.length - 1) { value /= 1024; unit++; }
+  return `${value < 10 && unit > 0 ? value.toFixed(1) : Math.round(value)} ${SIZE_UNITS[unit]}`;
+}
+
+/** One row per file link in a note body; pressing it opens the read-only preview. */
+export function NoteFiles({ theme, body, hostId }: { theme: PluginTheme; body: string; hostId: string }) {
+  const files = useMemo(() => fileReferences(body), [body]);
+  const [open, setOpen] = useState<FileReference | null>(null);
+  const toast = useToast();
+  if (!files.length) return null;
+  const { colors } = theme;
+  return <View style={{ gap: space.sm }}>
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("files.title", { count: files.length })}</Text>
+    {files.map(file => <View key={file.path} style={{ flexDirection: "row", alignItems: "center", borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface2 }}>
+      {/* The row opens the preview; the copy control is a sibling, because a button cannot contain another button. */}
+      <Pressable accessibilityRole="button" accessibilityLabel={t("files.open", { name: file.label })} onPress={() => setOpen(file)}
+        style={state => ({ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 44, paddingLeft: space.md, paddingRight: space.sm, paddingVertical: space.sm,
+          borderRadius: radius.md, backgroundColor: (state as Hover).hovered ? colors.surface1 : "transparent" })}>
+        <Icon name="FileText" size={15} color={toneColor(theme, "info", "mark")} />
+        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body }}>{file.label}</Text>
+          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{file.path}</Text>
+        </View>
+        <Icon name="ChevronRight" size={15} color={colors.foregroundMuted} />
+      </Pressable>
+      <View style={{ paddingRight: space.xs }}>
+        <IconButton theme={theme} icon="Copy" size="sm" label={t("files.copyPath")} onPress={() => { void copyText(file.path).then(() => toast.show(t("files.pathCopied"), { variant: "success" }), () => undefined); }} />
+      </View>
+    </View>)}
+    <FilePreviewDialog theme={theme} hostId={hostId} file={open} onClose={() => setOpen(null)} />
+  </View>;
+}
+
+/** Read-only file view: text and Markdown as text, pictures inline, anything else as its metadata and path. */
+export function FilePreviewDialog({ theme, hostId, file, onClose }: { theme: PluginTheme; hostId: string; file: FileReference | null; onClose: () => void }) {
+  const read = useRpc(readFileRpc);
+  const toast = useToast();
+  const { colors } = theme;
+  const query = useQuery({
+    queryKey: ["project-notes", "file", hostId, file?.path ?? ""],
+    queryFn: () => read({ path: file!.path }),
+    enabled: file !== null, retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
+  });
+  const data = query.data;
+  return <Modal title={file?.label ?? t("files.preview")} open={file !== null} onOpenChange={open => { if (!open) onClose(); }}>
+    <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.md }}>
+      {file ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <Text selectable numberOfLines={2} style={{ flex: 1, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{file.path}</Text>
+        <Button theme={theme} label={t("files.copyPath")} icon="Copy" size="sm" variant="ghost" onPress={() => { void copyText(file.path).then(() => toast.show(t("files.pathCopied"), { variant: "success" })); }} />
+      </View> : null}
+      {query.isPending ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body }}>{t("files.loading")}</Text> : null}
+      {query.isError ? <Text style={{ color: colors.statusDanger, fontSize: fontSize.body }}>{query.error instanceof Error ? query.error.message : t("files.failed")}</Text> : null}
+      {data ? <View style={{ gap: space.sm }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{data.mime} · {fileSize(data.size)}</Text>
+        {data.kind === "text" ? <>
+          <ScrollView style={{ maxHeight: 460, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface2 }}
+            contentContainerStyle={{ padding: space.md }}>
+            <Text selectable style={{ color: colors.foreground, fontSize: 12.5, lineHeight: 19, fontFamily: "Menlo, monospace" }}>{data.text}</Text>
+          </ScrollView>
+          {data.truncated ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("files.truncated")}</Text> : null}
+        </> : null}
+        {data.kind === "image" ? <Image source={{ uri: data.dataUrl }} resizeMode="contain" style={{ width: "100%", height: 380, borderRadius: radius.md, backgroundColor: colors.surface2 }} /> : null}
+        {data.kind === "binary" ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body, lineHeight: 21 }}>{t("files.binary")}</Text> : null}
+        <Button theme={theme} label={t("files.close")} onPress={onClose} />
+      </View> : null}
+    </Modal.Content>
+  </Modal>;
+}

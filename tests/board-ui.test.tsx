@@ -226,7 +226,7 @@ describe("NotesSurface actions", () => {
     expect(save().props.accessibilityState).toMatchObject({ disabled: false });
     await act(async () => { save().props.onPress(); });
     await advance(0);
-    expect(writes().map(call => call.input)).toEqual([expect.objectContaining({ projectId: "__inbox__", operation: { type: "create", fields: { kind: "task", status: "todo", title: "写周报", body: "", priority: "normal", pinned: false } } })]);
+    expect(writes().map(call => call.input)).toEqual([expect.objectContaining({ projectId: "__inbox__", operation: { type: "create", fields: { kind: "task", status: "todo", title: "写周报", body: "", priority: "normal", pinned: false, parentId: null } } })]);
     expect(host.toasts).toEqual(["已保存到「随手记」"]);
     expect(texts(root)).toContain("写周报");
     expect(pressables(root, "保存")).toHaveLength(0); // the sheet closed

@@ -25,7 +25,7 @@ function note(projectId, kind, title, body, { status = "todo", high = false, pin
 }
 
 const seed = [
-  note("prj_web", "task", "弱网时给购物车加上重试提示", "手机网络差时提交偶尔 30 秒超时，界面只显示「同步中断」。\n\n- 超时后保留购物车内容\n- 顶部一行提示 + 重试\n- 不要自动重复提交", { high: true, pinned: true, updated: hours(2) }),
+  note("prj_web", "task", "弱网时给购物车加上重试提示", "手机网络差时提交偶尔 30 秒超时，界面只显示「同步中断」。\n\n- 超时后保留购物车内容\n- 顶部一行提示 + 重试\n- 不要自动重复提交\n\n验收清单：[retry-checklist.md](</home/user/projects/web-app/docs/retry-checklist.md>)", { high: true, pinned: true, updated: hours(2) }),
   note("prj_web", "task", "整理 2.0 迁移后的发布清单", "列出各个包的版本号、CHANGELOG，以及需要在真机上核对的流程。", { updated: days(1) }),
   note("prj_checkout", "task", "复核 checkout-service 压测报告", "对比 9 月 18 日与 9 月 20 日两次压测的 P99，确认连接池调整是否生效。", { high: true, updated: days(3) }),
   note("__inbox__", "task", "从随手记里挑三条想法转成任务", "", { updated: days(2) }),
@@ -48,6 +48,14 @@ const seed = [
   note("__inbox__", "idea", "给每个项目配一张封面图", "", { updated: days(5), deleted: days(1) }),
   note("prj_docs", "prompt", "英文周报模板", "Summarize this week's progress in three bullet points…", { updated: days(20), deleted: days(7) }),
 ];
+
+// One task split into steps, so the board shows progress and the detail manages them.
+const camp = seed[0];
+for (const [title, status, updated] of [["复现 30 秒超时并录下 Network", "done", hours(4)], ["超时后保留购物车内容", "doing", hours(3)], ["顶部提示与重试按钮", "todo", hours(1)]]) {
+  const step = note("prj_web", "task", title, "", { status, updated });
+  step.parentId = camp.id;
+  seed.push(step);
+}
 
 const boards = new Map();
 function board(projectId) {
@@ -121,6 +129,8 @@ export async function call(method, input) {
   await wait(scenario === "slow" && method === "project-notes.dashboard" ? 3_600_000 : scenario === "slow-write" && method === "project-notes.write" ? 1_500 : 60);
   switch (method) {
     case "project-notes.prompt.environment": return { languages: input.projectId === "__inbox__" ? [] : ["TypeScript"], testCommands: input.projectId === "__inbox__" ? [] : ["npm run test"], notices: [] };
+    case "project-notes.file.read": return { kind: "text", name: input.path.split("/").at(-1), path: input.path, size: 412, mime: "text/markdown",
+      text: "# 弱网重试验收清单\n\n- [x] 断网后提交，购物车内容仍在\n- [x] 顶部提示可关闭\n- [ ] 重试成功后不再提示\n- [ ] 连续快速点按只提交一次\n", truncated: false };
     case "project-notes.history": return { versions: structuredClone(histories.get(input.itemId) ?? []), missing: false, missingCount: 0, itemRevision: board(input.projectId).items.find(item => item.id === input.itemId)?.revision ?? 1 };
     case "project-notes.dashboard": {
       dashboardCount++;

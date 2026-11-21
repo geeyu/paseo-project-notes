@@ -341,7 +341,11 @@ describe("prompt picker", () => {
       stopServer = async () => {
         await (cleanup as unknown as () => Promise<void> | void)();
         if (savedHome === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = savedHome;
-        await rm(home, { recursive: true, force: true });
+        // A background send can still close its ledger just after cleanup starts; retry a non-empty directory.
+        for (let attempt = 0; ; attempt++) {
+          try { await rm(home, { recursive: true, force: true }); break; }
+          catch (error) { if (attempt >= 5) throw error; await new Promise(resolve => setTimeout(resolve, 40)); }
+        }
       };
       return server;
     }

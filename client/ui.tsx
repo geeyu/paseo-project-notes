@@ -39,6 +39,21 @@ export interface NoteActions {
   open(item: BoardItem): void; start(item: BoardItem): void; edit(item: BoardItem): void; copy(item: BoardItem): void;
   remove(item: BoardItem): void; restore(item: BoardItem): void; status(item: BoardItem, status: TaskStatus): void;
   update(item: BoardItem, fields: Partial<NoteFields>): void;
+  /** Opens the editor on a new task under this one. */
+  addSubtask(item: BoardItem): void;
+}
+
+/** What a parent card shows about its subtasks without opening it. */
+export interface SubtaskSummary { total: number; done: number; next: string | null }
+
+function SubtaskLine({ theme, summary }: { theme: PluginTheme; summary: SubtaskSummary }) {
+  const { colors } = theme, complete = summary.done === summary.total;
+  return <View aria-hidden style={[touch.ignore, { flexDirection: "row", alignItems: "center", gap: space.xs + 2, minWidth: 0 }]}>
+    <Icon name="ListTree" size={12} color={complete ? toneColor(theme, "success", "mark") : colors.foregroundMuted} />
+    <Text numberOfLines={1} style={{ flexShrink: 1, color: complete ? toneColor(theme, "success", "mark") : colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
+      {t("subtasks.progress", { done: summary.done, total: summary.total })}{summary.next ? t("subtasks.nextInline", { title: summary.next }) : ""}
+    </Text>
+  </View>;
 }
 
 /** A secondary-button look with a trailing chevron: opens a picker (project scope, select fields). `leading` replaces `icon` (project marks). */
@@ -186,12 +201,13 @@ function NoteText({ theme, item, project, previewLines }: { theme: PluginTheme; 
  * Board card: status glyph (the one inline action), title, a short excerpt and the colored meta, then what the agents
  * it started are doing (pressing that opens the agent). Tap elsewhere opens the detail.
  */
-export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks }) {
+export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, subtasks }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; subtasks?: SubtaskSummary }) {
   const { colors } = theme;
   return <PressableFrame theme={theme} label={item.title} onPress={() => actions.open(item)} base={colors.surface1} hovered={colors.surface2} style={{ borderWidth: 1, borderColor: colors.border }}>
     <View style={{ paddingTop: space.md - 2, paddingLeft: space.md - 2 }}><StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} /></View>
     <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: space.md }]}>
       <NoteText theme={theme} item={item} project={project} previewLines={2} />
+      {subtasks ? <SubtaskLine theme={theme} summary={subtasks} /> : null}
       {launches && item.deletedAt === null ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
     </View>
   </PressableFrame>;
@@ -201,7 +217,7 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
  * List row (kit Row metrics): tasks lead with their status glyph, prompts and ideas with their colored kind icon (and
  * a copy button), the trash with the kind icon and a green 恢复. The selected row is tinted with the kind's color.
  */
-export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks }) {
+export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, subtasks }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; subtasks?: SubtaskSummary }) {
   const { colors } = theme, trashed = item.deletedAt !== null, task = item.kind === "task" && !trashed;
   const leading = task ? <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} /> : <KindIcon theme={theme} kind={item.kind} />;
   const trailing = trashed ? <View style={{ marginVertical: -space.xs }}><Button theme={theme} label={t("ui.restore")} icon="RotateCcw" size="sm" tone="success" disabled={busy} accessibilityLabel={t("ui.restoreTitle", { title: item.title })} onPress={() => actions.restore(item)} /></View>
@@ -210,6 +226,7 @@ export const NoteRow = memo(function NoteRow({ theme, item, project, selected = 
     <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{leading}</View>
     {launches && !trashed ? <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2 }]}>
       <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} />
+      {subtasks ? <SubtaskLine theme={theme} summary={subtasks} /> : null}
       <LaunchChip theme={theme} links={launches} itemId={item.id} />
     </View> : <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} />}
     {trailing ? <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{trailing}</View> : null}
@@ -251,11 +268,13 @@ export function StatusSegmented({ theme, value, onChange }: { theme: PluginTheme
 }
 
 /** Like the kit TextField, plus length limits, a bounded or filling (grow) multiline height and submit-on-enter. */
-export function FormField({ theme, label, value, onChangeText, placeholder, multiline = false, grow = false, minHeight, maxHeight, maxLength, autoFocus = false, editable = true, onSubmitEditing, accessibilityLabel, onPasteImages, footer, onSelectionChange }: {
+export function FormField({ theme, label, value, onChangeText, placeholder, multiline = false, grow = false, minHeight, maxHeight, maxLength, autoFocus = false, editable = true, onSubmitEditing, accessibilityLabel, onPasteImages, onPasteFiles, footer, onSelectionChange }: {
   theme: PluginTheme; label: string; value: string; onChangeText: (value: string) => void; placeholder?: string; multiline?: boolean; grow?: boolean; minHeight?: number; maxHeight?: number;
   maxLength?: number; autoFocus?: boolean; editable?: boolean; onSubmitEditing?: () => void; accessibilityLabel?: string;
   /* Web only: image files pasted into this field. The default paste is cancelled so no filename text lands in the body. */
   onPasteImages?: (files: File[]) => void;
+  /* Web only: any pasted files plus the clipboard text, so the field can insert a reference. Return true to consume the paste. */
+  onPasteFiles?: (files: File[], text: string) => boolean;
   /** One line under the field: paste progress, a rejection, or how to embed an image. */
   footer?: { text: string; tone?: "muted" | "danger" } | null;
   /** Caret position, so a pasted image lands where the cursor is. */
@@ -265,20 +284,29 @@ export function FormField({ theme, label, value, onChangeText, placeholder, mult
   const input = useRef<NativeTextInput>(null);
   const wrapper = useRef<View>(null);
   const paste = useRef(onPasteImages); paste.current = onPasteImages;
+  const pasteFiles = useRef(onPasteFiles); pasteFiles.current = onPasteFiles;
   // React Native Web has no onPaste prop; the DOM node behind the field is the only place to hear the clipboard.
   useEffect(() => {
-    if (Platform?.OS !== "web" || !onPasteImages) return;
+    if (Platform?.OS !== "web" || (!onPasteImages && !onPasteFiles)) return;
     const node = wrapper.current as unknown as HTMLElement | null;
     if (!node || typeof node.addEventListener !== "function") return;
     const handler = (event: ClipboardEvent) => {
-      const files = Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
+      const clipboard = event.clipboardData;
+      if (pasteFiles.current) {
+        const files = Array.from(clipboard?.files ?? []);
+        const text = clipboard?.getData("text/plain") ?? "";
+        if (files.length === 0 && !text.trim()) return;
+        if (pasteFiles.current(files, text)) event.preventDefault();
+        return;
+      }
+      const files = Array.from(clipboard?.files ?? []).filter(file => file.type.startsWith("image/"));
       if (files.length === 0 || !paste.current) return;
       event.preventDefault();
       paste.current(files);
     };
     node.addEventListener("paste", handler, true);
     return () => node.removeEventListener("paste", handler, true);
-  }, [onPasteImages]);
+  }, [onPasteImages, onPasteFiles]);
   // Focus once the sheet has settled: focusing mid-animation makes web scroll the half-laid-out form.
   useEffect(() => { if (!autoFocus) return; const timer = setTimeout(() => input.current?.focus(), 350); return () => clearTimeout(timer); }, [autoFocus]);
   return <View ref={wrapper} style={{ gap: space.xs + 2, ...(grow ? { flexGrow: 1 } : {}) }}>

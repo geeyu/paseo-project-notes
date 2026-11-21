@@ -159,10 +159,11 @@ describe("explicit launch intent", () => {
     expect(request).not.toHaveProperty("firstAgentContext");
     expect(request.title).toBe(input.title);
     if (isolation === "worktree") expect(request.source).toMatchObject({ branchName: `notes/${slugFor(input.launchId).slice(6)}`, worktreeSlug: slugFor(input.launchId) });
-    expect(h.send).toHaveBeenCalledWith(input.prompt, { messageId: `project-notes-${input.launchId}`, attachments: [{
-      type: "text", mimeType: "text/plain", contextKind: "project-notes", title: `手记 #${note.id.slice(0, 8)} · ${note.title}`,
-      text: `来源：手记 #${note.id}\n项目：示例项目\n标题：${note.title}\n状态：进行中\n重点：是`,
-    }] });
+    expect(h.createAgent).toHaveBeenCalledWith(expect.objectContaining({
+      prompt: expect.stringContaining(`来源：手记 #${note.id}\n项目：示例项目\n标题：${note.title}\n状态：进行中\n重点：是`),
+      clientMessageId: `project-notes-${input.launchId}`,
+    }));
+    expect(h.send).not.toHaveBeenCalled();
     expect(JSON.stringify([h.api.workspaces.create.mock.calls, h.createAgent.mock.calls, h.send.mock.calls])).not.toContain("PRIVATE_NOTE_ONLY");
     expect(await persisted(input.launchId)).toMatchObject({ projectId: note.projectId, isolation });
     expect(await service.status(input.launchId, h.paseo)).not.toHaveProperty("isolation");

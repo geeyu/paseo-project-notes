@@ -113,7 +113,16 @@ describe("what the picker draws", () => {
 
 describe("project-notes.deferred RPCs", () => {
   const homes: string[] = [];
-  afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); await Promise.all(homes.splice(0).map(home => rm(home, { recursive: true, force: true }))); });
+  afterEach(async () => {
+    vi.restoreAllMocks(); vi.unstubAllEnvs();
+    // A background send can still close its ledger just after cleanup starts; retry a non-empty directory.
+    await Promise.all(homes.splice(0).map(async home => {
+      for (let attempt = 0; ; attempt++) {
+        try { await rm(home, { recursive: true, force: true }); return; }
+        catch (error) { if (attempt >= 5) throw error; await new Promise(resolve => setTimeout(resolve, 40)); }
+      }
+    }));
+  });
   async function plugin(existing?: string) {
     const home = existing ?? await mkdtemp(join(tmpdir(), "notes-deferred-")); if (!existing) homes.push(home);
     vi.stubEnv("PASEO_HOME", home);

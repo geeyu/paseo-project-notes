@@ -88,7 +88,7 @@ describe("board RPCs", () => {
   it("registers every contract and serves dashboard deltas through validated RPCs", async () => {
     const paseo = fakePaseo();
     const { call, handlers, cleanup } = host(paseo);
-    expect([...handlers.keys()].sort()).toEqual(["project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.history", "project-notes.launch", "project-notes.launch-options", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.projects", "project-notes.projex.preview", "project-notes.projex.status", "project-notes.projex.sync", "project-notes.prompt.environment", "project-notes.quick.note", "project-notes.quick.send", "project-notes.read", "project-notes.write"]);
+    expect([...handlers.keys()].sort()).toEqual(["project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.file.read", "project-notes.history", "project-notes.launch", "project-notes.launch-options", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.projects", "project-notes.projex.preview", "project-notes.projex.status", "project-notes.projex.sync", "project-notes.prompt.environment", "project-notes.quick.note", "project-notes.quick.send", "project-notes.read", "project-notes.write"]);
     const empty = await call(readDashboardRpc, {});
     if (empty.unchanged) throw new Error("expected data");
     expect(empty.boards).toEqual([]);
@@ -200,7 +200,8 @@ describe("launch RPCs", () => {
     await call(launchRpc, launchInput(itemId, { launchId, provider: "example", model: "default", profileId: "profile-1", modeId: "plan", thinkingOptionId: null }));
     expect(await settle(call, launchId)).toMatchObject({ stage: "started" });
     expect(paseo.log.agents[0]!.config).toEqual({ provider: "example/default", modeId: "plan", featureValues: { fast: true } });
-    expect(paseo.log.sends).toHaveLength(1);
+    expect(paseo.log.agents[0]!.prompt).toContain("上线检查\n\n逐项核对");
+    expect(paseo.log.sends).toEqual([]);
   });
 
   it("creates one workspace and agent per launch with 0.9 idempotency keys", async () => {
@@ -215,13 +216,15 @@ describe("launch RPCs", () => {
       idempotencyKey: "project-notes:launch-test-0001:workspace", title: "上线检查",
       source: expect.objectContaining({ kind: "worktree", projectId: "prj_git", cwd: "/repo/git", action: "branch-off", baseBranch: "main", branchName: expect.stringMatching(/^notes\/[a-f0-9]{12}$/) }),
     }]);
+    const attachments = [{ type: "text", mimeType: "text/plain", contextKind: "project-notes", title: `手记 #${itemId.slice(0, 8)} · 上线检查`, text: `来源：手记 #${itemId}\n项目：随手记\n标题：上线检查\n状态：待办\n重点：是` }];
+    // The agent is created with its first task and attachments, so a launch is one daemon request, not create-then-send.
     expect(paseo.log.agents).toEqual([expect.objectContaining({
       idempotencyKey: "project-notes:launch-test-0001:agent", title: "上线检查", autoArchive: false,
       config: { provider: "claude/m1", modeId: "auto", thinkingOptionId: "high" },
       labels: { "project-notes.launch-id": "launch-test-0001", "project-notes.item-id": itemId },
+      prompt: expect.stringContaining(`${attachments[0]!.text}`), clientMessageId: "project-notes-launch-test-0001",
     })]);
-    const attachments = [{ type: "text", mimeType: "text/plain", contextKind: "project-notes", title: `手记 #${itemId.slice(0, 8)} · 上线检查`, text: `来源：手记 #${itemId}\n项目：随手记\n标题：上线检查\n状态：待办\n重点：是` }];
-    expect(paseo.log.sends).toEqual([["agent-1", "上线检查\n\n逐项核对", { messageId: "project-notes-launch-test-0001", attachments }]]);
+    expect(paseo.log.sends).toEqual([]);
     expect(paseo.log.workspaces[0]).not.toHaveProperty("firstAgentContext");
     // Double tap / retry: the same intent replays the receipt and creates nothing.
     expect(await call(launchRpc, launchInput(itemId))).toMatchObject({ stage: "started", replayed: true, agentId: "agent-1" });
@@ -252,12 +255,12 @@ describe("launch RPCs", () => {
     const itemId = created.board.items[0]!.id;
     await call(launchRpc, launchInput(itemId, { launchId: "launch-source-context", sourceProjectId: "prj_git", prompt: "只执行这个经过修改的任务", title: "新的工作区标题" }));
     expect(await settle(call, "launch-source-context")).toMatchObject({ stage: "started" });
-    const options = paseo.log.sends[0]![2] as { attachments: { title: string; text: string }[] };
-    expect(paseo.log.sends[0]![1]).toBe("只执行这个经过修改的任务");
-    expect(options.attachments[0]!.title).toBe(`手记 #${itemId.slice(0, 8)} · 上线检查`);
-    expect(Buffer.byteLength(options.attachments[0]!.text, "utf8")).toBeLessThanOrEqual(8192);
-    expect(options.attachments[0]!.text).not.toContain("中文😀");
-    expect(Buffer.from(options.attachments[0]!.text, "utf8").toString("utf8")).toBe(options.attachments[0]!.text);
+    const launchAgent = paseo.log.agents[0] as { prompt: string };
+    expect(launchAgent.prompt.startsWith("只执行这个经过修改的任务")).toBe(true);
+    // The source block carries the note's identity, status and priority, never its body.
+    expect(launchAgent.prompt).toContain("标题：上线检查");
+    expect(launchAgent.prompt).not.toContain("中文😀");
+    expect(Buffer.byteLength(launchAgent.prompt, "utf8")).toBeLessThanOrEqual(33000);
     expect(paseo.log.workspaces[0]).not.toHaveProperty("firstAgentContext");
   });
 

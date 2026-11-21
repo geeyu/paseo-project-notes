@@ -6,12 +6,16 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { BoardStore } from "./server/store";
 import { defaultStorageRoot } from "./server/store";
 import { readMediaList, saveMedia } from "./server/media";
+import { readFilePreview } from "./server/files";
+import { readFileRpc } from "./shared/files";
 import { fieldsFor, listWorkitems, mappedItem, readConfig, statusOf, syncedFields } from "./server/projex";
 import { projexPreviewRpc, projexStatusRpc, projexSyncRpc } from "./shared/projex";
 import type { ProjexWorkItem } from "./shared/projex";
 import { DashboardService, ProjectDirectory, boardProjects } from "./server/dashboard";
 import { projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
 import { LaunchService, loadLaunchOptions } from "./server/launch";
+import { TaskLifecycle } from "./server/lifecycle";
+import { lifecycleSettings } from "./shared/lifecycle";
 import { launchesRpc, launchOptionsRpc, launchRpc, launchStatusRpc } from "./shared/launch";
 import { ComposerLibrary } from "./server/composer";
 import { probeProject } from "./server/enhance";
@@ -29,6 +33,11 @@ export default function contribute(server: PluginServerContext) {
   const projects = new ProjectDirectory();
   const dashboard = new DashboardService(store, projects);
   const launches = new LaunchService(store, projects);
+  const lifecycleState = typeof server.registerSettings === "function" ? server.registerSettings(lifecycleSettings) : null;
+  const lifecycle = new TaskLifecycle(launches, async () => {
+    const state = lifecycleState ? await lifecycleState.read() : null;
+    return state?.status === "ready" ? state.values : { archiveOnDone: true, restoreOnReopen: true };
+  });
   const composer = new ComposerLibrary(store, projects);
   // One ledger for every prompt sent to an existing agent, sent now or queued for 「等这一轮结束再发」, in one file beside
   // the boards, kept across reloads. It plans a send now again from the daemon's provider config. After a reload it has
@@ -65,6 +74,7 @@ export default function contribute(server: PluginServerContext) {
   handle(readBoardRpc, async ({ projectId }) => store.read(projectId));
   handle(uploadMediaRpc, async ({ mime, data }) => ({ ref: await saveMedia(defaultStorageRoot(), mime, data) }));
   handle(readMediaRpc, async ({ refs }) => ({ images: await readMediaList(defaultStorageRoot(), refs) }));
+  handle(readFileRpc, ({ path }) => readFilePreview(path));
   handle(readDashboardRpc, (input, { paseo }) => dashboard.read(paseo, input.revision, input.refreshProjectIds));
   handle(readHistoryRpc, input => store.readHistory(input.projectId, input.itemId));
   // 云效 Projex: read-only against the source system. Credentials come from the daemon environment, never from disk.
@@ -109,6 +119,19 @@ export default function contribute(server: PluginServerContext) {
     }
     return { configured: true, ...counts };
   });
-  handle(writeBoardRpc, async input => store.write(input));
-  return async () => { locales.dispose(); deferred.stop(); await launches.stop(); projects.stop(); };
+  handle(writeBoardRpc, async (input, { paseo }) => {
+    const before = await store.read(input.projectId);
+    const result = await store.write(input);
+    const previous = before.items.find(item => item.id === result.itemId), current = result.board.items.find(item => item.id === result.itemId);
+    if (current && previous && previous.status !== current.status && current.kind === "task") {
+      lifecycle.schedule(current.id, current.status, paseo);
+      // Finishing a task puts its subtasks away too; reopening restores only the subtasks that are not done themselves.
+      for (const child of result.board.items) {
+        if (child.parentId !== current.id || child.deletedAt !== null) continue;
+        lifecycle.schedule(child.id, current.status === "done" ? "done" : child.status, paseo);
+      }
+    }
+    return result;
+  });
+  return async () => { locales.dispose(); await lifecycle.stop(); deferred.stop(); await launches.stop(); projects.stop(); };
 }

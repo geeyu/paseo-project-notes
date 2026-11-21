@@ -90,7 +90,7 @@
     "body": "Body",
     "imagePasting": "Adding image…",
     "imageRejected": "Image not added: {message}",
-    "imageHint": "Paste an image to place it at the end of the body",
+    "imageHint": "Paste images or files: images are stored in the note, files stay as path references.",
     "generateTemplate": "Generate four-part template",
     "status": "Status",
     "marks": "Marks",
@@ -460,7 +460,8 @@
     "providerLoading": "Loading",
     "providerError": "Error",
     "providerUnavailable": "Unavailable",
-    "providerDisabled": "Disabled"
+    "providerDisabled": "Disabled",
+    "filesAttached": "{count} referenced file(s) will be attached by path, not copied"
   },
   "schema": {
     "inboxDescription": "Ideas not yet assigned to a project",
@@ -493,7 +494,12 @@
     "projectsTimeout": "Reading the Paseo project list timed out. Refresh again shortly.",
     "inbox": "Inbox",
     "removedProject": "Project removed; notes are preserved",
-    "historicalProject": "Past project · {id}"
+    "historicalProject": "Past project · {id}",
+    "parentMissing": "The parent task is gone. Refresh the board.",
+    "parentNotTask": "Only a task can hold subtasks, and a subtask must be a task too.",
+    "parentSelf": "A task cannot be its own subtask.",
+    "parentDepth": "Subtasks are one level deep; this one cannot go deeper.",
+    "hasChildren": "This task has subtasks, so it cannot become another kind or move under another task."
   },
   "serverEnhance": {
     "inboxNoDirectory": "Inbox has no project directory. Enter the scope and test commands.",
@@ -533,7 +539,10 @@
     "no": "No",
     "sourceTitle": "Note #{id} · {title}",
     "failedBeforeCreate": "{cause}. No workspace or agent was created. Adjust the options and retry.",
-    "failedUncertain": "{cause}. A workspace or session may already exist. Check it first; the launch will not be retried automatically."
+    "failedUncertain": "{cause}. A workspace or session may already exist. Check it first; the launch will not be retried automatically.",
+    "subtasks": "Subtasks:",
+    "filesMissing": "These files were missing at launch and were not attached for the agent:\n{files}",
+    "parentTask": "Parent task: {title}"
   },
   "serverComposer": {
     "historicalProject": "Past project",
@@ -672,5 +681,53 @@
     "syncing": "Syncing…",
     "result": "{created} created, {updated} updated, {kept} kept local edits, {skipped} skipped",
     "tag": "Projex"
+  },
+  "serverFiles": {
+    "missing": "The file is missing, or it is not a regular file.",
+    "imageTooLarge": "The image is over 8 MB, so the detail cannot preview it; an agent can still read its path."
+  },
+  "files": {
+    "title": "Referenced files ({count})",
+    "open": "Preview {name}",
+    "preview": "File preview",
+    "copyPath": "Copy path",
+    "pathCopied": "File path copied",
+    "loading": "Reading the file…",
+    "failed": "Could not read the file. Check that it still exists.",
+    "truncated": "The file is large; only its beginning is shown. An agent can still read the whole file.",
+    "binary": "This file cannot be previewed here. Copy its path and hand it to an agent, which can read it directly.",
+    "close": "Close",
+    "insert": "Reference a file",
+    "insertPath": "File path",
+    "insertPlaceholder": "/Users/you/doc.md",
+    "insertAction": "Insert reference",
+    "insertHint": "An absolute path or a file:// link works; pasting a file or a path inserts a Markdown reference without copying the file.",
+    "noPath": "The browser did not expose the file path. Copy the path and paste it into File path.",
+    "missing": "Enter the path of a file to reference."
+  },
+  "lifecycle": {
+    "title": "Finished tasks and their sessions",
+    "info": "Archive on done: finishing a task archives the sessions it started and their workspaces, and Paseo removes the worktree; undoing completion restores the workspace and conversation without sending the agent a message.",
+    "archiveLabel": "Archive linked sessions when a task is done",
+    "archiveHint": "Archiving a workspace lets Paseo remove its worktree, freeing the disk node_modules and build output use.",
+    "restoreLabel": "Restore sessions and workspaces when completion is undone",
+    "restoreHint": "Restoring recreates the worktree at its original path and reopens the conversation.",
+    "saveFailed": "The setting was not saved. Try again.",
+    "archivedToast": "Done; linked sessions archived",
+    "restoredToast": "Reopened; linked sessions are being restored"
+  },
+  "subtasks": {
+    "progress": "{done}/{total} subtasks",
+    "nextInline": " · next: {title}",
+    "title": "Subtasks",
+    "add": "Add subtask",
+    "addTitle": "Add a subtask to {title}",
+    "empty": "No subtasks yet. Split the work into steps that can each start an agent.",
+    "openParent": "Open parent task {title}",
+    "created": "Subtask added",
+    "detached": "Moved out of the parent task",
+    "isSubtask": "This is a subtask",
+    "detach": "Move out",
+    "parentLabel": "Parent task: {title}"
   }
 }

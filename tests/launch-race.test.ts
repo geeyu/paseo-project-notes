@@ -95,7 +95,8 @@ describe("launch journal completion races", () => {
     expect(JSON.parse(await readFile(io.file, "utf8")).agentId).toBe(result!.agentId);
     expect(h.api.agents.list).toHaveBeenCalledTimes(stage === "uncertain" ? 1 : 0);
     expect(h.api.workspaces.create).toHaveBeenCalledTimes(stage === "rejected" ? 0 : 1);
-    expect(h.send).toHaveBeenCalledTimes(stage === "started" ? 1 : 0);
+    expect(h.createAgent).toHaveBeenCalledTimes(stage === "rejected" ? 0 : 1);
+    expect(h.send).not.toHaveBeenCalled();
   });
 
   it("rereads a started journal when its directory fsync fails and run writes uncertain", async () => {
@@ -107,7 +108,8 @@ describe("launch journal completion races", () => {
     await observed.promise; await nextTurn(); release();
     expect(await status).toMatchObject({ stage: "uncertain", agentId: "created-agent", error: expect.stringContaining("目录同步失败") });
     expect(JSON.parse(await readFile(io.file, "utf8")).stage).toBe("uncertain");
-    expect(h.send).toHaveBeenCalledTimes(1);
+    expect(h.createAgent).toHaveBeenCalledTimes(1);
+    expect(h.send).not.toHaveBeenCalled();
   });
 
   it("still reports an intermediate phase without waiting for the run", async () => {

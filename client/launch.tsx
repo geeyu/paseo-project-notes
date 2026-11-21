@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { launchOptionsRpc, launchRpc, launchStatusRpc, type LaunchInput, type LaunchOptions, type LaunchReceipt } from "../shared/launch";
+import { fileReferences } from "../shared/files";
 import { Banner, Button, Divider, aria, MetaLine, ProjectMark, SearchField, Segmented, Skeleton, Spacer, fontSize, hairline, radius, space, toneColor, type Tone } from "./kit";
 import { FieldLabel, FormField, PickerButton } from "./ui";
 import { useForeground } from "./visibility";
@@ -121,7 +122,9 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const toast = useToast();
   const statusKey = useMemo(() => ["project-notes", "launch-status", host.id, launchId], [host.id, launchId]);
   const optionsProjectId = form.projectId;
-  const options = useQuery({ queryKey: ["project-notes", "launch-options", host.id, currentLanguage(), optionsProjectId], queryFn: () => optionsRpc(optionsProjectId ? { projectId: optionsProjectId } : {}), enabled: open && !submitted, retry: false, refetchOnWindowFocus: false, staleTime: 0 });
+  const options = useQuery({ queryKey: ["project-notes", "launch-options", host.id, currentLanguage(), optionsProjectId], queryFn: () => optionsRpc(optionsProjectId ? { projectId: optionsProjectId } : {}), enabled: open && !submitted, retry: false, refetchOnWindowFocus: false,
+    // The catalog changes when a provider starts or a profile is edited, not between two launches; a cached dialog opens at once.
+    staleTime: 5 * 60_000, placeholderData: session.optionsProjectId === optionsProjectId ? session.options ?? undefined : undefined });
   const status = useQuery({ queryKey: statusKey, queryFn: async () => {
     const value = await getStatus({ launchId });
     // A previous receipt query may settle after an explicit new intent began.
@@ -249,6 +252,10 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
         <Select theme={theme} label={t("launchUi.targetProject")} value={form.projectId} options={projects.map(project => ({ id: project.id, label: project.name, detail: project.path, leading: <ProjectMark theme={theme} name={project.name} /> }))} onChange={projectId => { const project = projects.find(value => value.id === projectId); update({ projectId, isolation: project?.kind === "git" ? "worktree" : "local", baseBranch: "" }); }} hint={!form.projectId ? t("launchUi.inboxHint") : undefined} />
         <FormField theme={theme} label={t("launchUi.workspaceTitle")} value={form.title} onChangeText={title => update({ title })} maxLength={160} />
         <FormField theme={theme} label={t("launchUi.initialTask")} value={form.prompt} onChangeText={prompt => update({ prompt })} maxLength={32500} multiline minHeight={layout.compact ? 140 : 180} maxHeight={300} />
+        {fileReferences(item.body).length ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
+          <Icon name="Paperclip" size={13} color={theme.colors.foregroundMuted} />
+          <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("launchUi.filesAttached", { count: fileReferences(item.body).length })}</Text>
+        </View> : null}
         <View style={{ gap: space.xs + 2 }}>
           <FieldLabel theme={theme}>{t("launchUi.workspace")}</FieldLabel>
           {selectedProject && selectedProject.kind !== "git" ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 28 }}>

@@ -1,6 +1,6 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { ScrollView } from "@getpaseo/plugin/client/react-native";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
@@ -9,13 +9,14 @@ import { Banner, Button, Chip, IconButton, Segmented, Spacer, fontSize, hairline
 import { ProjectList } from "./projects";
 import { addDays, localDay, normalizeTags, weekBounds } from "../shared/organize";
 import { bodyMediaRefs } from "../shared/media";
+import { basename, fileLinkMarkdown, filePathFromLink } from "../shared/files";
 import { MediaPicture, useMediaImagesDirect, usePasteImages } from "./media";
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
 import { DueBadge, FieldLabel, FormField, KINDS, KIND_ICONS, KIND_LABELS, KIND_TONES, MARK_HUES, PickerButton, ScopeMark, StatusSegmented, TagChips, shortDay } from "./ui";
 
 export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
-export function newFields(kind: NoteKind, status: NoteFields["status"] = "todo"): NoteFields { return { kind, status, title: "", body: "", priority: "normal", pinned: false }; }
-export function editorFor(item: BoardItem): Editor { return { original: item, projectId: item.projectId, fields: { kind: item.kind, title: item.title, body: item.body, status: item.status, priority: item.priority, pinned: item.pinned } }; }
+export function newFields(kind: NoteKind, status: NoteFields["status"] = "todo", parentId: string | null = null): NoteFields { return { kind, status, title: "", body: "", priority: "normal", pinned: false, parentId }; }
+export function editorFor(item: BoardItem): Editor { return { original: item, projectId: item.projectId, fields: { kind: item.kind, title: item.title, body: item.body, status: item.status, priority: item.priority, pinned: item.pinned, parentId: item.parentId ?? null } }; }
 
 const TITLE_HINTS: Record<NoteKind, string> = { get task() { return t("editor.taskTitleHint"); }, get prompt() { return t("editor.promptTitleHint"); }, get idea() { return t("editor.ideaTitleHint"); } };
 const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.taskBodyHint"); }, get prompt() { return t("editor.promptBodyHint"); }, get idea() { return t("editor.ideaBodyHint"); } };
@@ -33,6 +34,8 @@ export function EditorForm({ theme, hostId, editor, projects, projectName, busy,
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceNotice, setEnhanceNotice] = useState<string | null>(null);
   const [pasting, setPasting] = useState(false);
+  const [fileOpen, setFileOpen] = useState(false);
+  const [filePath, setFilePath] = useState("");
   const [dueText, setDueText] = useState(editor.fields.due ?? "");
   const [tagText, setTagText] = useState((editor.fields.tags ?? []).join(", "));
   const caret = useRef({ start: -1, end: -1 });
@@ -41,21 +44,48 @@ export function EditorForm({ theme, hostId, editor, projects, projectName, busy,
   const latest = useRef(editor); latest.current = editor;
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  async function paste(files: File[]) {
-    if (pasting || busy) return;
-    setPasting(true); setPasteNotice(null);
-    try {
-      const refs = await pasteImages(files);
-      if (refs.length === 0 || !mounted.current) return;
-      const body = latest.current.fields.body;
-      // Insert where the caret was; a value past the end (a shrinking body) falls back to appending.
-      const at = caret.current.start >= 0 && caret.current.start <= body.length ? caret.current.start : body.length;
-      const head = body.slice(0, at), tail = body.slice(at);
-      const added = refs.map(ref => `![image](${ref})`).join("\n");
-      const prefix = head && !head.endsWith("\n") ? "\n\n" : "";
-      const suffix = tail && !tail.startsWith("\n") ? "\n\n" : "";
-      onChange({ body: `${head}${prefix}${added}${suffix}${tail}`.slice(0, 32000) });
-    } finally { if (mounted.current) setPasting(false); }
+  /** Insert text where the caret was; a value past the end (a shrinking body) falls back to appending. */
+  function insertLines(lines: string[]) {
+    if (!lines.length) return;
+    const body = latest.current.fields.body;
+    const at = caret.current.start >= 0 && caret.current.start <= body.length ? caret.current.start : body.length;
+    const head = body.slice(0, at), tail = body.slice(at);
+    const added = lines.join("\n");
+    const prefix = head && !head.endsWith("\n") ? "\n\n" : "";
+    const suffix = tail && !tail.startsWith("\n") ? "\n\n" : "";
+    onChange({ body: `${head}${prefix}${added}${suffix}${tail}`.slice(0, 32000) });
+  }
+  /**
+   * A paste carries pictures (stored as media), files (referenced by their on-disk path, never copied) or the text of
+   * a path. The clipboard handler consumes the paste, so no filename noise lands in the body.
+   */
+  function paste(files: File[], text: string): boolean {
+    if (pasting || busy) return false;
+    const images = files.filter(file => file.type.startsWith("image/") && file.type !== "image/svg+xml");
+    const links: string[] = [];
+    for (const file of files) {
+      if (images.includes(file)) continue;
+      // Electron's File carries the on-disk path; a browser's does not. Only the path is useful as a reference.
+      const electronPath = (file as File & { path?: unknown }).path;
+      if (typeof electronPath === "string" && electronPath.trim()) links.push(fileLinkMarkdown(file.name, electronPath.trim()));
+    }
+    const trimmed = text.trim();
+    const linked = trimmed && !trimmed.includes("\n") ? filePathFromLink(trimmed) : null;
+    if (linked) links.push(fileLinkMarkdown(basename(linked), linked));
+    if (!images.length && !links.length) {
+      if (files.length) setPasteNotice(t("files.noPath"));
+      return files.length > 0;
+    }
+    setPasteNotice(null);
+    void (async () => {
+      setPasting(true);
+      try {
+        const refs = await pasteImages(images);
+        if (!mounted.current) return;
+        insertLines([...refs.map(ref => `![image](${ref})`), ...links]);
+      } finally { if (mounted.current) setPasting(false); }
+    })();
+    return true;
   }
   async function enhance() {
     if (enhancing || busy) return;
@@ -103,9 +133,32 @@ export function EditorForm({ theme, hostId, editor, projects, projectName, busy,
           <ProjectList theme={theme} projects={projects} selectedId={editor.projectId} searchLabel={t("editor.searchProject")} onSelect={project => { onProject(project.id); setPicking(false); }} />
         </View> : null}
       </View>
+      {fields.parentId ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <Icon name="ListTree" size={14} color={colors.foregroundMuted} />
+        <Text style={{ flexShrink: 1, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("subtasks.isSubtask")}</Text>
+        <Chip theme={theme} icon="X" label={t("subtasks.detach")} onPress={() => { if (!busy) onChange({ parentId: null }); }} />
+      </View> : null}
       <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => onChange({ title })} maxLength={160} editable={!busy} autoFocus={creating} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? onSave : undefined} />
-      <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => onChange({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteImages={files => { void paste(files); }} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
+      <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => onChange({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
         footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : { text: t("editor.imageHint") }} />
+      <View style={{ gap: space.sm }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <Button theme={theme} label={t("files.insert")} icon="Paperclip" size="sm" disabled={busy} onPress={() => setFileOpen(value => !value)} />
+        </View>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("files.insertHint")}</Text>
+        {fileOpen ? <View style={{ gap: space.sm }}>
+          <FormField theme={theme} label={t("files.insertPath")} value={filePath} onChangeText={setFilePath} placeholder={t("files.insertPlaceholder")} multiline={false} editable={!busy} maxLength={4096} />
+          <View style={{ flexDirection: "row", gap: space.sm }}>
+            <Button theme={theme} label={t("files.insertAction")} icon="FilePlus2" size="sm" variant="secondary" disabled={busy} onPress={() => {
+              const linked = filePathFromLink(filePath.trim());
+              if (!linked) { setPasteNotice(t("files.missing")); return; }
+              insertLines([fileLinkMarkdown(basename(linked), linked)]);
+              setFilePath(""); setFileOpen(false);
+            }} />
+            <Button theme={theme} label={t("editor.cancel")} size="sm" variant="ghost" onPress={() => { setFileOpen(false); setFilePath(""); }} />
+          </View>
+        </View> : null}
+      </View>
       {bodyRefs.length ? <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.images")}</FieldLabel>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>

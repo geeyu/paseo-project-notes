@@ -1,7 +1,7 @@
 {
   "name": "paseo-project-notes",
   "private": true,
-  "version": "0.12.1",
+  "version": "0.13.0",
   "description": "按项目记录任务、提示词和想法的手记插件：可粘贴图文、一键发送提示词、从任务启动智能体，并附带给智能体用的命令行工具。",
   "license": "MIT",
   "scripts": {

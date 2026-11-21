@@ -58,6 +58,8 @@ export const launchRecordSchema = z.object({
   error: z.string().nullable(),
   /** When it started (the record's file time for records written before 0.12). */
   at: z.string(),
+  /** Set when finishing the task archived this launch's workspace; null while it is still around. */
+  archivedAt: z.string().nullable().optional(),
 });
 /** An agent a note started, as the agent directory lists it (archived ones included): found by its note label. */
 export const launchAgentSchema = z.object({

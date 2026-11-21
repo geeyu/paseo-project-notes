@@ -90,7 +90,7 @@
     "body": "正文",
     "imagePasting": "正在添加图片…",
     "imageRejected": "图片未能加入：{message}",
-    "imageHint": "可直接粘贴图片，会插到正文末尾",
+    "imageHint": "可直接粘贴图片或文件：图片存进手记，文件只保留路径引用。",
     "generateTemplate": "生成四段模板",
     "status": "状态",
     "marks": "标记",
@@ -427,7 +427,8 @@
     "providerLoading": "加载中",
     "providerError": "出错",
     "providerUnavailable": "不可用",
-    "providerDisabled": "已禁用"
+    "providerDisabled": "已禁用",
+    "filesAttached": "会附带 {count} 个关联文件（只传路径，不复制内容）"
   },
   "schema": {
     "inboxDescription": "暂不归入项目的想法",
@@ -460,7 +461,12 @@
     "projectsTimeout": "读取 Paseo 项目列表超时，请稍后刷新。",
     "inbox": "随手记",
     "removedProject": "项目已移除，手记仍保留",
-    "historicalProject": "历史项目 · {id}"
+    "historicalProject": "历史项目 · {id}",
+    "parentMissing": "父任务已不存在，请刷新。",
+    "parentNotTask": "只有任务可以作为父任务，子任务也必须是任务。",
+    "parentSelf": "任务不能成为自己的子任务。",
+    "parentDepth": "子任务只支持一层，不能再往下挂。",
+    "hasChildren": "这条任务已有子任务，不能再改成非任务或挂到别的任务下。"
   },
   "serverEnhance": {
     "inboxNoDirectory": "随手记没有项目目录，请填写范围和测试命令。",
@@ -500,7 +506,10 @@
     "no": "否",
     "sourceTitle": "手记 #{id} · {title}",
     "failedBeforeCreate": "{cause}。尚未创建工作区或代理，可以修改选项后重试。",
-    "failedUncertain": "{cause}。工作区或会话可能已经创建，请先检查，不会自动重复启动。"
+    "failedUncertain": "{cause}。工作区或会话可能已经创建，请先检查，不会自动重复启动。",
+    "subtasks": "子任务：",
+    "filesMissing": "以下文件在启动时找不到，未附带给 Agent：\n{files}",
+    "parentTask": "父任务：{title}"
   },
   "serverComposer": {
     "historicalProject": "历史项目",
@@ -633,5 +642,53 @@
     "syncing": "正在同步…",
     "result": "新增 {created} 条，更新 {updated} 条，保留本地修改 {kept} 条，跳过 {skipped} 条",
     "tag": "云效"
+  },
+  "serverFiles": {
+    "missing": "文件不存在，或不是普通文件。",
+    "imageTooLarge": "图片超过 8 MB，无法在详情里预览；Agent 仍可按路径读取。"
+  },
+  "files": {
+    "title": "关联文件（{count}）",
+    "open": "预览 {name}",
+    "preview": "文件预览",
+    "copyPath": "复制路径",
+    "pathCopied": "文件路径已复制",
+    "loading": "正在读取文件…",
+    "failed": "读取失败，请检查文件是否存在。",
+    "truncated": "文件较大，只显示开头部分；Agent 仍可读取完整文件。",
+    "binary": "这个文件无法在详情里预览。点、复制路径后交给 Agent，它可以直接读取。",
+    "close": "关闭",
+    "insert": "引用文件",
+    "insertPath": "文件路径",
+    "insertPlaceholder": "/Users/you/doc.md",
+    "insertAction": "插入引用",
+    "insertHint": "支持绝对路径或 file:// 链接；粘贴文件或路径会自动插入 Markdown 引用，文件本身不复制。",
+    "noPath": "浏览器没有给出文件路径，请复制路径后粘贴到「文件路径」里。",
+    "missing": "请填写要引用的文件路径。"
+  },
+  "lifecycle": {
+    "title": "任务完成后的会话",
+    "info": "完成即归档：任务标记为完成后，归档它启动的会话及其工作区，worktree 随之移除；取消完成会还原工作区和对话，不会给 Agent 发消息。",
+    "archiveLabel": "完成后自动归档关联会话",
+    "archiveHint": "归档工作区后 Paseo 会移除对应 worktree，释放 node_modules 等占用的磁盘。",
+    "restoreLabel": "取消完成时还原会话与工作区",
+    "restoreHint": "还原会按原路径重建 worktree，并重新打开对话。",
+    "saveFailed": "设置没有保存，请重试。",
+    "archivedToast": "已完成，关联会话已归档",
+    "restoredToast": "已恢复，关联会话正在还原"
+  },
+  "subtasks": {
+    "progress": "{done}/{total} 子任务",
+    "nextInline": " · 下一步 {title}",
+    "title": "子任务",
+    "add": "添加子任务",
+    "addTitle": "为「{title}」添加子任务",
+    "empty": "还没有子任务。把一件事拆成几步，每一步都能单独启动 Agent。",
+    "openParent": "打开父任务「{title}」",
+    "created": "子任务已添加",
+    "detached": "已从父任务移出",
+    "isSubtask": "这是一个子任务",
+    "detach": "移出父任务",
+    "parentLabel": "父任务：{title}"
   }
 }

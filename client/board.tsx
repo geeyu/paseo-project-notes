@@ -14,7 +14,7 @@ import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, 
 import { LaunchDialog } from "./launch";
 import { ProjectList } from "./projects";
 import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from "./sync";
-import { ALL_PROJECT_ID, GroupHeader, KINDS, KIND_ICONS, KIND_LABELS, KIND_TONES, NoteCard, NoteRow, PickerButton, PrimaryIconButton, STATUSES, STATUS_LABELS, STATUS_TONES, ScopeMark, StatusGlyph, itemKey, statusColor, statusText, type NoteActions } from "./ui";
+import { ALL_PROJECT_ID, GroupHeader, KINDS, KIND_ICONS, KIND_LABELS, KIND_TONES, NoteCard, NoteRow, PickerButton, PrimaryIconButton, STATUSES, STATUS_LABELS, STATUS_TONES, ScopeMark, StatusGlyph, itemKey, statusColor, statusText, type NoteActions, type SubtaskSummary } from "./ui";
 import { useForeground } from "./visibility";
 import { searchText } from "./search";
 import type { AgentDirectory } from "./agent-directory";
@@ -256,26 +256,53 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   // A project that disappeared from the list (removed elsewhere) falls back to the overview.
   useEffect(() => { if (board.data && scopeId !== ALL_PROJECT_ID && !projects.some(project => project.id === scopeId)) setScopeId(ALL_PROJECT_ID); }, [board.data, projects, scopeId]);
   const allItems = useMemo(() => boards.flatMap(snapshot => snapshot.items), [boards]);
+  // Subtasks live inside their task: the board lists top-level notes only, and a card says how far its steps got.
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string, BoardItem[]>();
+    for (const item of allItems) {
+      if (!item.parentId) continue;
+      const group = map.get(item.parentId);
+      if (group) group.push(item); else map.set(item.parentId, [item]);
+    }
+    return map;
+  }, [allItems]);
+  const activeIds = useMemo(() => new Set(allItems.filter(item => item.deletedAt === null).map(item => item.id)), [allItems]);
   const { activeItems, trashedItems, counts, perProject } = useMemo(() => {
     const active: BoardItem[] = [], trashed: BoardItem[] = [], tally: Record<NoteKind, number> = { task: 0, prompt: 0, idea: 0 }, perProject = new Map<string, number>();
     let total = 0;
     for (const item of allItems) {
-      if (item.deletedAt === null) { perProject.set(item.projectId, (perProject.get(item.projectId) ?? 0) + 1); total++; }
+      const top = !item.parentId || !activeIds.has(item.parentId);
+      if (item.deletedAt === null) { if (top) { perProject.set(item.projectId, (perProject.get(item.projectId) ?? 0) + 1); total++; } }
       if (scopeId !== ALL_PROJECT_ID && item.projectId !== scopeId) continue;
-      if (item.deletedAt === null) { active.push(item); tally[item.kind]++; } else trashed.push(item);
+      if (item.deletedAt === null) { active.push(item); if (top) tally[item.kind]++; } else trashed.push(item);
     }
     perProject.set(ALL_PROJECT_ID, total);
     return { activeItems: active, trashedItems: trashed, counts: tally, perProject };
-  }, [allItems, scopeId]);
+  }, [allItems, activeIds, scopeId]);
+  /** A note drawn in the list: no parent, or a parent that is gone (purged or filtered out). */
+  const isTopLevel = (item: BoardItem) => !item.parentId || !activeIds.has(item.parentId);
+  const trashedParentIds = useMemo(() => new Set(allItems.filter(item => item.deletedAt !== null).map(item => item.id)), [allItems]);
+  const trashTopLevel = (item: BoardItem) => !item.parentId || !trashedParentIds.has(item.parentId);
+  const summaries = useMemo(() => {
+    const map = new Map<string, SubtaskSummary>();
+    for (const [parentId, children] of childrenByParent) {
+      const active = children.filter(child => child.deletedAt === null);
+      if (!active.length) continue;
+      const ordered = [...active].sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || compareItems(a, b));
+      map.set(parentId, { total: active.length, done: active.filter(child => child.status === "done").length, next: ordered.find(child => child.status !== "done")?.title ?? null });
+    }
+    return map;
+  }, [childrenByParent]);
   const [settledSearch, setSettledSearch] = useState("");
   useEffect(() => { const timer = setTimeout(() => setSettledSearch(search), 160); return () => clearTimeout(timer); }, [search]);
   const needle = settledSearch.trim().toLowerCase();
-  const sorted = useMemo(() => (trash ? [...trashedItems] : activeItems.filter(item => item.kind === kind)).sort(trash ? byDeletion : compareItems), [activeItems, trashedItems, trash, kind]);
-  const indexed = useMemo(() => sorted.map(item => ({ item, text: searchText(item) })), [sorted]);
+  const sorted = useMemo(() => (trash ? trashedItems.filter(trashTopLevel) : activeItems.filter(item => item.kind === kind && isTopLevel(item))).sort(trash ? byDeletion : compareItems), [activeItems, trashedItems, trash, kind, activeIds, trashedParentIds]);
+  // Searching a step's title surfaces the task that owns it.
+  const indexed = useMemo(() => sorted.map(item => ({ item, text: [searchText(item), ...(childrenByParent.get(item.id) ?? []).map(searchText)].join(" ") })), [sorted, childrenByParent]);
   const items = useMemo(() => indexed.filter(entry => !needle || entry.text.includes(needle)).map(entry => entry.item), [indexed, needle]);
   // A deadline narrows tasks only; tags apply to every note kind. Both are cleared when their control disappears.
   const dueActive = kind === "task" && !trash;
-  const tagsInScope = useMemo(() => collectTags(activeItems.filter(item => item.kind === kind)), [activeItems, kind]);
+  const tagsInScope = useMemo(() => collectTags(activeItems.filter(item => item.kind === kind && isTopLevel(item))), [activeItems, kind, activeIds]);
   useEffect(() => { if (!dueActive && dueFilter !== "all") setDueFilter("all"); }, [dueActive, dueFilter]);
   useEffect(() => { if (tagFilter && !tagsInScope.some(entry => tagKey(entry.tag) === tagKey(tagFilter))) setTagFilter(null); }, [tagFilter, tagsInScope]);
   const visibleItems = useMemo(() => items.filter(item =>
@@ -312,10 +339,10 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
 
   const openSection = (key: string) => setClosedSections(current => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
   const toggleSection = (key: string) => setClosedSections(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
-  const openCreate = (status: TaskStatus = "todo") => {
+  const openCreate = (status: TaskStatus = "todo", parent: BoardItem | null = null, returnTo: string | null = null) => {
     setOperationError(null);
-    const suggested = scopeId !== ALL_PROJECT_ID ? scopeId : defaultProjectId ?? INBOX_PROJECT_ID;
-    setSheet({ mode: "editor", returnTo: null, editor: { original: null, projectId: projects.some(project => project.id === suggested) ? suggested : INBOX_PROJECT_ID, fields: newFields(kind, status) } });
+    const suggested = parent?.projectId ?? (scopeId !== ALL_PROJECT_ID ? scopeId : defaultProjectId ?? INBOX_PROJECT_ID);
+    setSheet({ mode: "editor", returnTo, editor: { original: null, projectId: projects.some(project => project.id === suggested) ? suggested : INBOX_PROJECT_ID, fields: newFields(parent ? "task" : kind, status, parent?.id ?? null) } });
   };
   const closeSheet = () => { if (sheet?.mode === "editor" && inFlight.current) return; setSheet(null); setOperationError(null); };
   const cancelEditor = () => { setSheet(current => current?.mode === "editor" && current.returnTo ? { mode: "detail", key: current.returnTo } : null); setOperationError(null); };
@@ -333,7 +360,9 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (fields.kind === "task") openSection(`status:${fields.status}`);
     if (!draft.original) { setSearch(""); setSelectedKey(`${draft.projectId}:${result.itemId}`); }
     setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
-    toast.show(draft.original ? t("board.saved") : t("board.savedTo", { project: projectName(draft.projectId) }), { variant: "success" });
+    if (!draft.original && fields.parentId) toast.show(t("subtasks.created"), { variant: "success" });
+    else if (draft.original?.parentId && !fields.parentId) toast.show(t("subtasks.detached"), { variant: "success" });
+    else toast.show(draft.original ? t("board.saved") : t("board.savedTo", { project: projectName(draft.projectId) }), { variant: "success" });
   };
   // Web shortcuts, ignored while typing: n creates, t toggles today's deadline filter, e clears filters.
   useEffect(() => {
@@ -373,14 +402,19 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       toast.show(t("board.restoredKind", { kind: KIND_LABELS[item.kind] }), { variant: "success" });
     }),
     status: (item, next) => void perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields: { status: next } }, itemKey(item)).then(result => {
+      if (!result || !mounted.current) return;
+      if (next === "done") { toast.show(t("lifecycle.archivedToast"), { variant: "success" }); return; }
+      if (item.status === "done") { toast.show(t("lifecycle.restoredToast"), { variant: "success" }); return; }
       // On the board the card visibly changes column; in a list it may leave a collapsed section.
-      if (result && mounted.current && !boardView && sheet === null) toast.show(t("board.movedStatus", { status: STATUS_LABELS[next] }), { variant: "success" });
+      if (!boardView && sheet === null) toast.show(t("board.movedStatus", { status: STATUS_LABELS[next] }), { variant: "success" });
     }),
     update: (item, fields) => void perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields }, itemKey(item)),
+    addSubtask: item => openCreate("todo", item, sheet?.mode === "detail" ? itemKey(item) : null),
   };
   const actions = useMemo<NoteActions>(() => ({
     open: item => latest.current.open(item), start: item => latest.current.start(item), edit: item => latest.current.edit(item), copy: item => latest.current.copy(item),
     remove: item => latest.current.remove(item), restore: item => latest.current.restore(item), status: (item, next) => latest.current.status(item, next), update: (item, fields) => latest.current.update(item, fields),
+    addSubtask: item => latest.current.addSubtask(item),
   }), []);
 
   // ── Toolbar ────────────────────────────────────────────────────────────────────────────────────────────
@@ -462,7 +496,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (trash) return <EmptyState theme={theme} icon="Trash2" tone="neutral" title={t("board.trashEmpty")} />;
     return <EmptyState theme={theme} icon={KIND_ICONS[kind]} tone={KIND_TONES[kind]} title={scopeId === ALL_PROJECT_ID ? t("board.noKind", { kind: kindNoun(kind) }) : t("board.projectNoKind", { project: scope.name, kind: kindNoun(kind) })} action={{ label: createLabel, icon: "Plus", onPress: () => openCreate() }} />;
   };
-  const row = (item: BoardItem) => <NoteRow key={itemKey(item)} theme={theme} item={item} project={showProject && !groupByProject ? projectOf(item.projectId) : null} selected={selectedItem !== null && itemKey(item) === itemKey(selectedItem)} busy={pendingKey === itemKey(item)} actions={actions} launches={launches} />;
+  const row = (item: BoardItem) => <NoteRow key={itemKey(item)} theme={theme} item={item} project={showProject && !groupByProject ? projectOf(item.projectId) : null} selected={selectedItem !== null && itemKey(item) === itemKey(selectedItem)} busy={pendingKey === itemKey(item)} actions={actions} launches={launches} subtasks={summaries.get(item.id)} />;
   type ListEntry = { key: string; item: BoardItem } | { key: string; section: Section; open: boolean } | { key: string; empty: true };
   const listEntries = useMemo<ListEntry[]>(() => sections.flatMap(section => {
     const open = !section.collapsible || Boolean(needle) || !closedSections.has(section.key);
@@ -493,7 +527,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     <View style={{ height: 2, marginBottom: space.sm, borderRadius: 1, backgroundColor: status === "todo" ? colors.border : statusColor(theme, status) }} />
     <FlatList data={byStatus[status]} keyExtractor={itemKey} initialNumToRender={10} maxToRenderPerBatch={10} windowSize={5}
       style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: space.xl }} ItemSeparatorComponent={() => <View style={{ height: space.sm }} />}
-      renderItem={({ item }) => <NoteCard theme={theme} item={item} project={showProject ? projectOf(item.projectId) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches} />}
+      renderItem={({ item }) => <NoteCard theme={theme} item={item} project={showProject ? projectOf(item.projectId) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches} subtasks={summaries.get(item.id)} />}
       ListEmptyComponent={<View style={{ minHeight: 64, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: toneColor(theme, STATUS_TONES[status], "line") }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("board.none")}</Text>
       </View>} />
@@ -505,7 +539,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   else if (boardView) content = <View style={{ flex: 1, minHeight: 0, flexDirection: "row", gap: space.md, paddingHorizontal: space.md }}>{STATUSES.map(column)}</View>;
   else if (split) content = <SplitView theme={theme} compact={false} showDetail listWidth={Math.round(Math.min(420, Math.max(320, width * 0.36)))} list={list}
     detail={selectedItem ? <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.xl, maxWidth: 760 }}>
-      <NoteDetail key={itemKey(selectedItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: selectedItem }); }} item={selectedItem} project={projectOf(selectedItem.projectId)} actions={actions} busy={pendingKey === itemKey(selectedItem) || quickBusy} compact={false} onRestoreVersion={revision => restoreVersion(selectedItem, revision)} onRepairHistory={revision => repairHistory(selectedItem, revision)} quick={quickFor(selectedItem)} launches={launches} />
+      <NoteDetail key={itemKey(selectedItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: selectedItem }); }} item={selectedItem} project={projectOf(selectedItem.projectId)} actions={actions} busy={pendingKey === itemKey(selectedItem) || quickBusy} compact={false} onRestoreVersion={revision => restoreVersion(selectedItem, revision)} onRepairHistory={revision => repairHistory(selectedItem, revision)} quick={quickFor(selectedItem)} launches={launches} subtasks={childrenByParent.get(selectedItem.id)} parent={selectedItem.parentId ? allItems.find(entry => entry.id === selectedItem.parentId) ?? null : null} onAddSubtask={() => openCreate("todo", selectedItem, itemKey(selectedItem))} onOpenSubtask={actions.open} />
     </ScrollView> : null} />;
   else content = list;
 
@@ -524,7 +558,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       <Modal.Content scrollable={!editor} contentContainerStyle={editor ? { padding: 0, gap: 0 } : { padding: space.xl, gap: space.lg }}>
         {sheet?.mode === "detail" && sheetItem ? <>
           {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
-          <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} />
+          <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} subtasks={childrenByParent.get(sheetItem.id)} parent={sheetItem.parentId ? allItems.find(entry => entry.id === sheetItem.parentId) ?? null : null} onAddSubtask={() => openCreate("todo", sheetItem, itemKey(sheetItem))} onOpenSubtask={actions.open} />
         </> : null}
         {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} projects={projects} projectName={projectName} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
           onChange={updateDraft} onProject={projectId => setSheet(current => current?.mode === "editor" && !current.editor.original ? { ...current, editor: { ...current.editor, projectId } } : current)}

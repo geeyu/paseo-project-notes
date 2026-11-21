@@ -7,6 +7,8 @@ import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { launchInputSchema, launchReceiptSchema, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchReceipt, type LaunchRecord } from "../shared/launch";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
+import { fileReferences } from "../shared/files";
+import { fileMeta } from "./files";
 import { ProjectDirectory, withTimeout, type PaseoProject } from "./dashboard";
 import { BoardStore, defaultStorageRoot } from "./store";
 
@@ -16,9 +18,12 @@ const journalSchema = launchReceiptSchema.omit({ replayed: true }).extend({
   inputHash: z.string(), projectId: launchInputSchema.shape.projectId.optional(), isolation: launchInputSchema.shape.isolation.optional(),
   // Since 0.12: the note it started from and when, for the status on task cards. Older records lack them.
   itemId: launchInputSchema.shape.itemId.optional(), sourceProjectId: launchInputSchema.shape.sourceProjectId.optional(), createdAt: z.string().max(40).optional(),
+  /** When finishing its task archived this launch, so undoing completion knows what to bring back. */
+  archivedAt: z.string().max(40).nullable().optional(),
 });
 type Journal = z.infer<typeof journalSchema>;
-type Prepared = { project: LaunchOptions["projects"][number]; attachment: ReturnType<typeof sourceAttachment>; featureValues?: Record<string, unknown> };
+type Attachment = { type: "text"; mimeType: "text/plain"; contextKind?: string; title?: string; text: string } | { type: "uploaded_file"; id: string; fileName: string; mimeType: string; size: number; path: string };
+type Prepared = { project: LaunchOptions["projects"][number]; attachments: Attachment[]; featureValues?: Record<string, unknown> };
 const message = (e: unknown) => e instanceof Error ? e.message : t("serverLaunch.operationFailed");
 /**
  * Provider and launch errors come from the daemon and the providers as they are. The dialog shows them in full and every
@@ -37,10 +42,18 @@ function absoluteDirectory(value: string) {
   return value;
 }
 
-function sourceAttachment(note: BoardItem, projectName: string) {
+/** The text a first prompt carries for a non-text attachment; the daemon renders uploaded_file the same way. */
+function attachmentText(attachment: Attachment): string {
+  return attachment.type === "text" ? attachment.text
+    : [`Uploaded file: ${attachment.fileName}`, `Path: ${attachment.path}`, `MIME: ${attachment.mimeType}`, `Size: ${attachment.size} bytes`].join("\n");
+}
+
+function sourceAttachment(note: BoardItem, projectName: string, steps: readonly BoardItem[], parent: BoardItem | null) {
   // The task is the user's edited prompt. Source metadata must not reintroduce deleted note content.
-  const text = t("serverLaunch.sourceText", { id: note.id, project: projectName, title: note.title, status: { todo: t("serverLaunch.todo"), doing: t("serverLaunch.doing"), done: t("serverLaunch.done") }[note.status], priority: note.priority === "high" ? t("serverLaunch.yes") : t("serverLaunch.no") });
-  return { type: "text" as const, mimeType: "text/plain" as const, contextKind: "project-notes", title: t("serverLaunch.sourceTitle", { id: note.id.slice(0, 8), title: note.title }), text };
+  const lines = [t("serverLaunch.sourceText", { id: note.id, project: projectName, title: note.title, status: { todo: t("serverLaunch.todo"), doing: t("serverLaunch.doing"), done: t("serverLaunch.done") }[note.status], priority: note.priority === "high" ? t("serverLaunch.yes") : t("serverLaunch.no") })];
+  if (parent) lines.push(t("serverLaunch.parentTask", { title: parent.title }));
+  if (steps.length) lines.push("", t("serverLaunch.subtasks"), ...steps.map(task => `- [${task.status === "done" ? "x" : " "}] ${task.title}`));
+  return { type: "text" as const, mimeType: "text/plain" as const, contextKind: "project-notes", title: t("serverLaunch.sourceTitle", { id: note.id.slice(0, 8), title: note.title }), text: lines.join("\n") };
 }
 
 const launchSuffix = (id: string) => createHash("sha256").update(id).digest("hex").slice(0, 12);
@@ -123,7 +136,7 @@ export class LaunchService {
     } finally { await unlink(tmp).catch(() => {}); }
   }
   private receipt(record: Journal, replayed = false): LaunchReceipt {
-    const { inputHash: _hash, projectId: _project, isolation: _isolation, itemId: _item, sourceProjectId: _source, createdAt: _created, ...receipt } = record;
+    const { inputHash: _hash, projectId: _project, isolation: _isolation, itemId: _item, sourceProjectId: _source, createdAt: _created, archivedAt: _archived, ...receipt } = record;
     // Room for the capped cause plus the guidance after it; also caps records written before the cap existed.
     return { ...receipt, error: receipt.error === null ? null : clip(receipt.error, MAX_ERROR_CHARS + 100), replayed };
   }
@@ -242,7 +255,22 @@ export class LaunchService {
     if (input.modeId && !provider.modes.some(m => m.id === input.modeId)) throw new Error(t("serverLaunch.modeUnavailable"));
     if (input.thinkingOptionId && !model.thinkingOptions.some(m => m.id === input.thinkingOptionId)) throw new Error(t("serverLaunch.thinkingUnavailable"));
     const sourceProject = input.sourceProjectId === INBOX_PROJECT_ID ? t("serverLaunch.inbox") : options.projects.find(project => project.id === input.sourceProjectId)?.name ?? input.sourceProjectId;
-    const prepared: Prepared = { project: options.project, attachment: sourceAttachment(note, sourceProject) };
+    const parent = note.parentId ? board.items.find(item => item.id === note.parentId && item.deletedAt === null) ?? null : null;
+    // A task's documents belong to the whole effort: a step inherits the files its parent links, and sees its siblings.
+    const steps = parent ? board.items.filter(item => item.parentId === parent.id && item.deletedAt === null)
+      : board.items.filter(item => item.parentId === note.id && item.deletedAt === null);
+    const attachments: Attachment[] = [sourceAttachment(note, sourceProject, steps, parent)];
+    const missing: string[] = [];
+    const seenFiles = new Set<string>();
+    for (const reference of [...fileReferences(note.body), ...(parent ? fileReferences(parent.body) : [])]) {
+      if (seenFiles.has(reference.path)) continue;
+      seenFiles.add(reference.path);
+      const meta = await fileMeta(reference.path);
+      if (!meta) { missing.push(reference.path); continue; }
+      attachments.push({ type: "uploaded_file", id: createHash("sha256").update(meta.path).digest("hex").slice(0, 16), fileName: meta.name, mimeType: meta.mime, size: meta.size, path: meta.path });
+    }
+    if (missing.length) attachments.push({ type: "text", mimeType: "text/plain", text: t("serverLaunch.filesMissing", { files: missing.join("\n") }) });
+    const prepared: Prepared = { project: options.project, attachments };
     if (input.profileId) {
       const { config } = await paseo.config.get();
       const profile = config.agentProfiles?.find(p => p.id === input.profileId);
@@ -281,11 +309,14 @@ export class LaunchService {
         },
         title: input.title, autoArchive: false,
         labels: { [LAUNCH_LABEL]: input.launchId, [ITEM_LABEL]: input.itemId },
+        // One request creates the agent and starts its first turn: one wait instead of create-then-send, and the
+        // daemon's idempotency key keeps a retried launch from starting the same task twice. The source note and the
+        // files go into the prompt text: a creation request reaches every provider with its text, while structured
+        // attachments are dropped by the daemon's creation lifecycle.
+        prompt: [input.prompt, ...prepared.attachments.map(attachmentText)].join("\n\n"),
+        clientMessageId: `project-notes-${input.launchId}`,
       });
-      record.agentId = agent.id; record.stage = "agent_ready"; await this.save(record);
-      this.checkAlive(); record.stage = "sending"; await this.save(record); this.checkAlive();
-      await agent.send(input.prompt, { messageId: `project-notes-${input.launchId}`, attachments: [prepared.attachment] });
-      record.stage = "started"; record.error = null; await this.save(record);
+      record.agentId = agent.id; record.stage = "started"; record.error = null; await this.save(record);
     } catch (e) {
       const noMutation = record.stage === "prepared";
       record.stage = noMutation ? "rejected" : "uncertain";
@@ -340,7 +371,7 @@ export class LaunchService {
         const journal = journalSchema.parse(JSON.parse(await handle.readFile("utf8")));
         if (`${journal.launchId}.json` === name) {
           record = { launchId: journal.launchId, itemId: journal.itemId ?? null, stage: journal.stage, workspaceId: journal.workspaceId, agentId: journal.agentId,
-            error: journal.error === null ? null : clip(journal.error, MAX_ERROR_CHARS + 100), at: journal.createdAt ?? info.mtime.toISOString() };
+            error: journal.error === null ? null : clip(journal.error, MAX_ERROR_CHARS + 100), at: journal.createdAt ?? info.mtime.toISOString(), archivedAt: journal.archivedAt ?? null };
         }
       } catch { /* Not a launch record (or half written by an older version): leave it out. */ }
       this.scanned.set(name, { key, record });
@@ -353,6 +384,13 @@ export class LaunchService {
       agentId: agent.id, launchId: agent.labels?.[LAUNCH_LABEL] ?? null, workspaceId: agent.workspaceId ?? null, title: agent.title ?? null,
       provider: agent.provider, status: agent.status, archivedAt: agent.archivedAt ?? null, createdAt: agent.createdAt, updatedAt: agent.updatedAt,
     }));
+  }
+  /** Records the archive/restore a finished task caused, so undoing completion acts once per launch. */
+  async markArchived(launchId: string, archived: boolean): Promise<void> {
+    const record = await this.read(launchId);
+    if (!record) return;
+    record.archivedAt = archived ? new Date().toISOString() : null;
+    await this.save(record);
   }
   async stop() {
     this.stopping = true;
