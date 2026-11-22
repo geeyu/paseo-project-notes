@@ -92,24 +92,32 @@ function FilterDialog({ theme, open, onClose, pools, modules, filters, busy, app
   apply(operation: TaxonomyOperation): Promise<boolean>;
 }) {
   const { colors } = theme;
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [poolId, setPoolId] = useState<string | null>(null);
   const [moduleId, setModuleId] = useState<string | null>(null);
   const [workType, setWorkType] = useState<SavedFilter["workType"]>(null);
   const [status, setStatus] = useState<SavedFilter["status"]>(null);
-  useEffect(() => { if (!open) return; setName(""); setPoolId(null); setModuleId(null); setWorkType(null); setStatus(null); }, [open]);
+  const reset = () => { setEditingId(null); setName(""); setPoolId(null); setModuleId(null); setWorkType(null); setStatus(null); };
+  useEffect(() => { if (open) reset(); }, [open]);
+  const edit = (filter: SavedFilter) => {
+    setEditingId(filter.id); setName(filter.name); setPoolId(filter.poolId); setModuleId(filter.moduleId);
+    setWorkType(filter.workType); setStatus(filter.status);
+  };
   const save = async () => {
     if (!name.trim() || busy) return;
-    if (await apply({ type: "filter.create", filter: { name: name.trim(), poolId, moduleId, workType, status } })) onClose();
+    const filter = { name: name.trim(), poolId, moduleId, workType, status };
+    const saved = editingId ? await apply({ type: "filter.update", id: editingId, filter }) : await apply({ type: "filter.create", filter });
+    if (saved) onClose();
   };
   const row = (label: string, children: ReactNode) => <View style={{ gap: space.xs }}>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>{children}</View>
   </View>;
   const none = (selected: boolean, onPress: () => void) => <Chip theme={theme} label={t("library.filterAny")} selected={selected} onPress={onPress} />;
-  return <Modal title={t("library.newFilter")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
+  return <Modal title={editingId ? t("library.editFilter") : t("library.newFilter")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-      <TextInput value={name} onChangeText={setName} autoFocus placeholder={t("library.filterName")} maxLength={40}
+      <TextInput value={name} onChangeText={setName} autoFocus placeholder={t("library.filterName")} maxLength={40} onSubmitEditing={() => void save()}
         style={{ minHeight: 38, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground, backgroundColor: colors.surface1 }} />
       {row(t("library.filterPool"), <>
         {none(poolId === null, () => { setPoolId(null); setModuleId(null); })}
@@ -128,13 +136,22 @@ function FilterDialog({ theme, open, onClose, pools, modules, filters, busy, app
         {none(status === null, () => setStatus(null))}
         {(["todo", "doing", "done"] as const).map(value => <Chip key={value} theme={theme} label={STATUS_LABELS[value]} selected={status === value} onPress={() => setStatus(value)} />)}
       </>)}
-      <Button theme={theme} label={t("editor.save")} variant="primary" disabled={!name.trim() || busy} onPress={() => void save()} />
+      <View style={{ flexDirection: "row", gap: space.sm }}>
+        <Button theme={theme} label={t("editor.save")} variant="primary" disabled={!name.trim() || busy} onPress={() => void save()} />
+        {editingId ? <Button theme={theme} label={t("board.cancel")} onPress={reset} /> : null}
+      </View>
       {filters.length ? <View style={{ gap: space.xs, borderTopWidth: hairline, borderTopColor: colors.border, paddingTop: space.sm }}>
-        {filters.map(filter => <View key={filter.id} style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <Icon name="Filter" size={13} color={colors.foregroundMuted} />
-          <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small }}>{filter.name}</Text>
+        {filters.map(filter => <View key={filter.id} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, borderRadius: radius.sm,
+          backgroundColor: editingId === filter.id ? colors.surface1 : "transparent" }}>
+          <Pressable accessibilityRole="button" accessibilityLabel={t("library.editFilterNamed", { name: filter.name })} onPress={() => edit(filter)}
+            style={state => ({ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 36, paddingHorizontal: space.sm, borderRadius: radius.sm,
+              backgroundColor: (state as { hovered?: boolean }).hovered ? colors.surface1 : "transparent" })}>
+            <Icon name="Filter" size={13} color={colors.foregroundMuted} />
+            <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small }}>{filter.name}</Text>
+            <Icon name="Pencil" size={13} color={colors.foregroundMuted} />
+          </Pressable>
           <IconButton theme={theme} icon="Trash2" size="sm" label={t("library.deleteFilter", { name: filter.name })} disabled={busy}
-            onPress={() => void apply({ type: "filter.delete", id: filter.id })} />
+            onPress={() => { if (editingId === filter.id) reset(); void apply({ type: "filter.delete", id: filter.id }); }} />
         </View>)}
       </View> : null}
     </Modal.Content>
@@ -635,7 +652,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const poolModules = activePoolId ? modules.filter(module => module.poolId === activePoolId) : [];
   const ungroupedCount = activePoolId ? Math.max(0, (stats.pool.get(activePoolId) ?? 0) - poolModules.reduce((sum, module) => sum + (stats.module.get(module.id) ?? 0), 0)) : 0;
   const moduleTabs = kind === "task" && !trash ? <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 40, flexGrow: 0, flexShrink: 0 }} contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingBottom: space.sm }}>
-    {activePoolId ? <TabChip theme={theme} label={t("library.filterAny")} selected={selection.kind === "pool"} onPress={() => setSelection({ kind: "pool", poolId: activePoolId })} /> : null}
+    {activePoolId ? <TabChip theme={theme} label={t("library.moduleAll")} selected={selection.kind === "pool"} onPress={() => setSelection({ kind: "pool", poolId: activePoolId })} /> : null}
     {poolModules.map(module => <TabChip theme={theme} key={module.id} label={module.name} count={stats.module.get(module.id) ?? 0} selected={selection.kind === "module" && selection.moduleId === module.id}
       onPress={() => setSelection({ kind: "module", poolId: activePoolId!, moduleId: module.id })} />)}
     {activePoolId && ungroupedCount > 0 ? <TabChip theme={theme} label={t("checklist.ungrouped")} count={ungroupedCount} selected={selection.kind === "module" && selection.moduleId === "__ungrouped__"}
@@ -645,7 +662,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       onPress={() => setSelection({ kind: "filter", filterId: filter.id })} />)}
     <TabChip theme={theme} icon="Plus" label={t("library.filters")} selected={false} onPress={() => setFilterOpen(true)} />
     <View style={{ width: hairline, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />
-    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.workType")}</Text>
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("library.typeLabel")}</Text>
     <Chip theme={theme} label={t("library.typeAll")} selected={typeFilter === "all"} onPress={() => setTypeFilter("all")} />
     {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={typeFilter === type}
       onPress={() => setTypeFilter(typeFilter === type ? "all" : type)} />)}
@@ -654,16 +671,25 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const create = trash ? null : compact ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={!board.data} onPress={() => openCreate()} />
     : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={!board.data} onPress={() => openCreate()} />;
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
+  // Icons appear only while there is room; the same actions stay in 「···」 below that width.
+  const wide = width >= 1120, medium = width >= 900;
+  const viewButton = <IconButton theme={theme} icon={boardLayout ? "List" : "Columns3"} label={boardLayout ? t("board.viewList") : t("board.viewBoard")} active={!boardLayout} onPress={() => setBoardLayout(value => !value)} />;
+  const filterButton = <IconButton theme={theme} icon="Filter" label={t("library.newFilter")} active={typeFilter !== "all"} badge={typeFilter !== "all"} onPress={() => setFilterOpen(true)} />;
+  const manageButton = <IconButton theme={theme} icon="FolderTree" label={t("library.manage")} onPress={() => setManageOpen(true)} />;
   const toolbar = compact ? <>
-    <Toolbar theme={theme} border={false}>{titleBlock}<Spacer />{sync}{create}{more}</Toolbar>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingBottom: space.xs }}>
-      <View style={{ flex: 1, minWidth: 0 }}>{searchField}</View>
-    </View>
+    <Toolbar theme={theme} border={false}>
+      {trash ? titleBlock : <View style={{ flex: 1, minWidth: 0 }}>{searchField}</View>}
+      <Spacer />{sync}{create}{more}
+    </Toolbar>
+    {trash ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm }}>{searchField}</View> : null}
   </> : <Toolbar theme={theme}>
-    {titleBlock}
+    {trash ? titleBlock : null}
+    <View style={{ flexBasis: 240, flexShrink: 1, minWidth: 160 }}>{searchField}</View>
     <Spacer />
-    <View style={{ flexBasis: 200, flexShrink: 1, minWidth: 140 }}>{searchField}</View>
     {kindTabs}
+    {medium ? viewButton : null}
+    {medium ? filterButton : null}
+    {wide ? manageButton : null}
     {sync}{create}{more}
   </Toolbar>;
   // Deadlines narrow tasks only; tags are collected from the notes in scope so the row never offers an empty filter.
@@ -694,15 +720,15 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     { key: "back", label: t("board.backToNotes"), icon: "ArrowLeft", onPress: () => { setTrash(false); setSearch(""); } },
     { key: "refresh", label: t("board.refresh"), icon: "RefreshCw", hint: menuHint, onPress: () => void refresh() },
   ] : [
-    { key: "trash", label: t("board.trash"), icon: "Trash2", tone: "red", hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setTrash(true); setSearch(""); } },
-    ...(kind === "task" ? [{ key: "layout", label: boardLayout ? t("board.viewList") : t("board.viewBoard"), icon: boardLayout ? "List" : "Columns3", onPress: () => setBoardLayout(value => !value) }] : []),
-    ...(kind !== "task" ? [{ key: "tasks", label: t("board.taskNoun"), icon: "ListChecks", onPress: () => { setKind("task"); setSelection({ kind: "all" }); } }] : []),
-    ...(kind !== "prompt" ? [{ key: "prompts", label: t("library.prompts"), icon: "Quote", onPress: () => { setKind("prompt"); setTrash(false); setSelection({ kind: "all" }); } }] : []),
-    ...(kind !== "idea" ? [{ key: "ideas", label: t("library.ideas"), icon: "Lightbulb", onPress: () => { setKind("idea"); setTrash(false); setSelection({ kind: "all" }); } }] : []),
-    { key: "filters", label: t("library.newFilter"), icon: "Filter", onPress: () => setFilterOpen(true) },
-    { key: "manage", label: t("library.manage"), icon: "FolderTree", onPress: () => setManageOpen(true) },
-    { key: "projex", label: t("projex.title"), icon: "CloudDownload", hint: t("projex.description"), onPress: () => setProjexOpen(true) },
-    { key: "refresh", label: t("board.refresh"), icon: "RefreshCw", hint: menuHint, onPress: () => void refresh() },
+    ...(compact && kind !== "task" ? [{ key: "tasks", section: t("board.sectionContent"), label: t("board.taskNoun"), icon: "ListChecks", onPress: () => { setKind("task"); setSelection({ kind: "all" }); } }] : []),
+    ...(compact && kind !== "prompt" ? [{ key: "prompts", section: t("board.sectionContent"), label: t("library.prompts"), icon: "Quote", onPress: () => { setKind("prompt"); setTrash(false); setSelection({ kind: "all" }); } }] : []),
+    ...(compact && kind !== "idea" ? [{ key: "ideas", section: t("board.sectionContent"), label: t("library.ideas"), icon: "Lightbulb", onPress: () => { setKind("idea"); setTrash(false); setSelection({ kind: "all" }); } }] : []),
+    ...(!medium && kind === "task" ? [{ key: "layout", section: t("board.sectionView"), label: boardLayout ? t("board.viewList") : t("board.viewBoard"), icon: boardLayout ? "List" : "Columns3", onPress: () => setBoardLayout(value => !value) }] : []),
+    ...(!medium ? [{ key: "filters", section: t("board.sectionView"), label: t("library.filters"), icon: "Filter", onPress: () => setFilterOpen(true) }] : []),
+    ...(!wide ? [{ key: "manage", section: t("board.sectionManage"), label: t("library.manage"), icon: "FolderTree", onPress: () => setManageOpen(true) }] : []),
+    { key: "projex", section: t("board.sectionSync"), label: t("projex.title"), icon: "CloudDownload", hint: t("projex.description"), onPress: () => setProjexOpen(true) },
+    { key: "trash", section: t("board.sectionMaintain"), label: t("board.trash"), icon: "Trash2", tone: "red", hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setTrash(true); setSearch(""); } },
+    { key: "refresh", section: t("board.sectionMaintain"), label: t("board.refresh"), icon: "RefreshCw", hint: menuHint, onPress: () => void refresh() },
   ];
 
   // ── Content ────────────────────────────────────────────────────────────────────────────────────────────
@@ -713,6 +739,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       const title = tagFilter ? t("board.noTagged", { tag: tagFilter }) : dueFilter === "today" ? t("board.emptyToday") : dueFilter === "overdue" ? t("board.emptyOverdue") : t("board.emptyWeek");
       return <EmptyState theme={theme} icon={dueFilter === "overdue" ? "CalendarCheck" : "CalendarClock"} tone="neutral" title={title} action={{ label: t("board.clearFilters"), onPress: clearFilters }} />;
     }
+    if (activeFilter) return <EmptyState theme={theme} icon="Filter" tone="violet" title={t("board.emptyFilter", { name: activeFilter.name })}
+      action={{ label: t("library.editFilter"), icon: "Pencil", onPress: () => setFilterOpen(true) }} />;
     if (needle) return <EmptyState theme={theme} icon="Search" tone={trash ? "neutral" : KIND_TONES[kind]} title={trash ? t("board.noMatchingNotes", { query: search.trim() }) : t("board.noMatchingKind", { query: search.trim(), kind: kindNoun(kind) })} action={{ label: t("board.clearSearch"), onPress: () => setSearch("") }} />;
     if (trash) return <EmptyState theme={theme} icon="Trash2" tone="neutral" title={t("board.trashEmpty")} />;
     return <EmptyState theme={theme} icon={KIND_ICONS[kind]} tone={KIND_TONES[kind]} title={t("board.noKind", { kind: kindNoun(kind) })} action={{ label: createLabel, icon: "Plus", onPress: () => openCreate() }} />;

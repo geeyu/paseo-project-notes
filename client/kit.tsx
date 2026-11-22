@@ -402,22 +402,25 @@ export function Sheet({ title, open, onClose, children, scrollable = true }: { t
   </Modal>;
 }
 
-export type MenuAction = { key: string; label: string; icon?: string; onPress: () => void; tone?: Tone; disabled?: boolean; hint?: string };
+export type MenuAction = { key: string; label: string; icon?: string; onPress: () => void; tone?: Tone; disabled?: boolean; hint?: string; section?: string };
 /** Overflow ("···") actions. Keep frequent actions out of here — they belong in the toolbar. */
 export function ActionMenu({ theme, title, open, onClose, actions }: { theme: PluginTheme; title: string; open: boolean; onClose: () => void; actions: readonly MenuAction[] }) {
   const { colors } = theme;
   return <Modal title={title} open={open} onOpenChange={next => { if (!next) onClose(); }}>
     <Modal.Content contentContainerStyle={{ paddingHorizontal: space.sm, paddingVertical: space.sm, gap: 0 }}>
-      {actions.map(action => {
+      {actions.map((action, index) => {
         const color = action.tone === "danger" ? toneColor(theme, "danger") : colors.foreground;
-        return <Pressable key={action.key} accessibilityRole="button" accessibilityLabel={action.label} accessibilityState={{ disabled: !!action.disabled }} disabled={action.disabled} onPress={() => { onClose(); action.onPress(); }}
+        const heading = action.section && action.section !== actions[index - 1]?.section ? <View style={{ paddingHorizontal: space.md, paddingTop: index === 0 ? 0 : space.sm, paddingBottom: 2 }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{action.section}</Text>
+        </View> : null;
+        return <View key={action.key}>{heading}<Pressable accessibilityRole="button" accessibilityLabel={action.label} accessibilityState={{ disabled: !!action.disabled }} disabled={action.disabled} onPress={() => { onClose(); action.onPress(); }}
           style={state => ({ flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md, backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface1 : "transparent", opacity: action.disabled ? 0.45 : 1 })}>
           {action.icon ? <Icon name={action.icon} size={16} color={action.tone && action.tone !== "neutral" ? toneColor(theme, action.tone, "mark") : colors.foregroundMuted} /> : null}
           <View style={{ flex: 1, gap: 2 }}>
             <Text style={{ color, fontSize: fontSize.body }}>{action.label}</Text>
             {action.hint ? <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{action.hint}</Text> : null}
           </View>
-        </Pressable>;
+        </Pressable></View>;
       })}
     </Modal.Content>
   </Modal>;

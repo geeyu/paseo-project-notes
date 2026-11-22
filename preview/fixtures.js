@@ -169,8 +169,12 @@ export async function call(method, input) {
       if (op.type === "module.update") { const module = next.modules.find(value => value.id === op.id); if (module) module.name = op.name; }
       if (op.type === "module.delete") next.modules = next.modules.filter(value => value.id !== op.id);
       if (op.type === "filter.create") next.filters.push({ ...op.filter, id: `filter:${uuid(++sequence + 900)}` });
+      if (op.type === "filter.update") next.filters = next.filters.map(value => value.id === op.id ? { ...op.filter, id: op.id } : value);
       if (op.type === "filter.delete") next.filters = next.filters.filter(value => value.id !== op.id);
-      return next;
+      // The write lands, so a second change in the same session sees the first (the real store behaves this way).
+      next.revision = taxonomy.revision + 1;
+      Object.assign(taxonomy, next);
+      return structuredClone(next);
     }
     case "project-notes.history": return { versions: structuredClone(histories.get(input.itemId) ?? []), missing: false, missingCount: 0, itemRevision: board(input.projectId).items.find(item => item.id === input.itemId)?.revision ?? 1 };
     case "project-notes.dashboard": {

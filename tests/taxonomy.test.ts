@@ -42,7 +42,10 @@ describe("library tree", () => {
     expect(saved.filters).toHaveLength(1);
     expect(saved.filters[0]!).toMatchObject({ name: "本池缺陷", poolId, workType: "bug", status: null });
     expect(saved.pools).toHaveLength(1);
-    const deleted = await tree.write(saved.revision, value => applyTaxonomyOperation(value, { type: "filter.delete", id: saved.filters[0]!.id }));
+    const renamed = await tree.write(saved.revision, value => applyTaxonomyOperation(value, { type: "filter.update", id: saved.filters[0]!.id,
+      filter: { name: "待修复", poolId, moduleId: null, workType: "bug", status: "todo" } }));
+    expect(renamed.filters[0]!).toMatchObject({ id: saved.filters[0]!.id, name: "待修复", status: "todo" });
+    const deleted = await tree.write(renamed.revision, value => applyTaxonomyOperation(value, { type: "filter.delete", id: saved.filters[0]!.id }));
     expect(deleted.filters).toEqual([]);
   });
 

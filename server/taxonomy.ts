@@ -100,6 +100,10 @@ export function applyTaxonomyOperation(taxonomy: Taxonomy, operation: Operation)
   } else if (operation.type === "filter.create") {
     if (filters.length >= 40) throw new Error(t("tree.filterLimit"));
     filters.push({ ...operation.filter, id: `filter:${randomUUID()}` });
+  } else if (operation.type === "filter.update") {
+    const index = filters.findIndex(value => value.id === operation.id);
+    if (index < 0) throw new Error(t("tree.filterMissing"));
+    filters[index] = { ...operation.filter, id: operation.id };
   } else {
     filters.splice(filters.findIndex(value => value.id === operation.id), 1);
   }

@@ -240,7 +240,13 @@
     "emptyWeek": "Nothing is due this week",
     "noTagged": "No notes tagged {tag}",
     "viewBoard": "Board view",
-    "viewList": "List view"
+    "viewList": "List view",
+    "sectionContent": "Content",
+    "sectionView": "View",
+    "sectionManage": "Manage",
+    "sectionSync": "Sync",
+    "sectionMaintain": "Maintain",
+    "emptyFilter": "No tasks in {name} yet"
   },
   "composer": {
     "operationFailed": "The action did not finish. Try again.",
@@ -742,7 +748,11 @@
     "filterPool": "Pool",
     "filterModule": "Module",
     "filterAny": "Any",
-    "deleteFilter": "Delete view: {name}"
+    "deleteFilter": "Delete view: {name}",
+    "editFilter": "Edit saved view",
+    "editFilterNamed": "Edit saved view: {name}",
+    "moduleAll": "All",
+    "typeLabel": "Type"
   },
   "tree": {
     "poolMissing": "The pool is gone. Refresh the library.",
@@ -751,6 +761,7 @@
     "moduleLimit": "Modules are limited to 300.",
     "revision": "The library changed elsewhere. Try again.",
     "poolInUse": "This pool still has tasks. Move or delete them first.",
-    "filterLimit": "Saved views are limited to 40."
+    "filterLimit": "Saved views are limited to 40.",
+    "filterMissing": "That saved view is gone. Refresh the library."
   }
 }

@@ -222,7 +222,13 @@
     "emptyWeek": "本周没有到期的事",
     "noTagged": "没有带「{tag}」标签的手记",
     "viewBoard": "看板视图",
-    "viewList": "列表视图"
+    "viewList": "列表视图",
+    "sectionContent": "内容",
+    "sectionView": "视图",
+    "sectionManage": "管理",
+    "sectionSync": "同步",
+    "sectionMaintain": "维护",
+    "emptyFilter": "「{name}」里还没有任务"
   },
   "composer": {
     "operationFailed": "操作未完成，请重试。",
@@ -703,7 +709,11 @@
     "filterPool": "需求池",
     "filterModule": "模块",
     "filterAny": "不限",
-    "deleteFilter": "删除筛选：{name}"
+    "deleteFilter": "删除筛选：{name}",
+    "editFilter": "编辑筛选",
+    "editFilterNamed": "编辑筛选：{name}",
+    "moduleAll": "全部",
+    "typeLabel": "类型"
   },
   "tree": {
     "poolMissing": "需求池已不存在，请刷新。",
@@ -712,6 +722,7 @@
     "moduleLimit": "模块最多 300 个。",
     "revision": "需求池已在另一处更新，请重试。",
     "poolInUse": "这个需求池里还有任务，先移走或删除它们。",
-    "filterLimit": "筛选最多 40 个。"
+    "filterLimit": "筛选最多 40 个。",
+    "filterMissing": "筛选已不存在，请刷新。"
   }
 }
