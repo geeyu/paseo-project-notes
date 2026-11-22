@@ -61,6 +61,7 @@ const taxonomy = {
     { id: "prj_docs", name: "设计文档", color: "cyan", order: 4, createdAt: new Date(NOW).toISOString() },
     { id: "__inbox__", name: "收集箱", color: "gray", order: 5, createdAt: new Date(NOW).toISOString() },
   ],
+  filters: [],
   modules: [
     { id: "mod_camp", poolId: "prj_web", name: "训练营模块", order: 0, createdAt: new Date(NOW).toISOString() },
     { id: "mod_bank", poolId: "prj_web", name: "题库模块", order: 1, createdAt: new Date(NOW).toISOString() },
@@ -167,6 +168,8 @@ export async function call(method, input) {
       if (op.type === "module.create") next.modules.push({ id: uuid(++sequence + 700), poolId: op.poolId, name: op.name, order: next.modules.length, createdAt: NOW });
       if (op.type === "module.update") { const module = next.modules.find(value => value.id === op.id); if (module) module.name = op.name; }
       if (op.type === "module.delete") next.modules = next.modules.filter(value => value.id !== op.id);
+      if (op.type === "filter.create") next.filters.push({ ...op.filter, id: `filter:${uuid(++sequence + 900)}` });
+      if (op.type === "filter.delete") next.filters = next.filters.filter(value => value.id !== op.id);
       return next;
     }
     case "project-notes.history": return { versions: structuredClone(histories.get(input.itemId) ?? []), missing: false, missingCount: 0, itemRevision: board(input.projectId).items.find(item => item.id === input.itemId)?.revision ?? 1 };

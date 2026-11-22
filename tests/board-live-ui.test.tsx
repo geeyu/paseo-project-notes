@@ -127,8 +127,8 @@ describe("task cards follow the agents their notes started", () => {
     const root = await mount({ directory: live.directory, quick: fakeQuick([]) });
     expect(texts(root)).toContain("运行中");
     expect(texts(root)).toContain("1 个子 Agent·3 分钟前");
-    // One records read for the board, one for the open detail; never a timeline or a per-agent read.
-    expect(calls("project-notes.launches")).toEqual([{}, { itemId: taskId }]);
+    // One records read for the board; never a timeline or a per-agent read.
+    expect(calls("project-notes.launches")).toEqual([{}]);
     expect(host.calls.map(call => call.method).filter(method => !["project-notes.dashboard", "project-notes.launches", "project-notes.taxonomy.read"].includes(method))).toEqual([]);
     await press(root, /^打开 Agent（运行中/);
     expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });

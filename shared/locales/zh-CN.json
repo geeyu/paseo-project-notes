@@ -169,9 +169,6 @@
     "emptyTrash": "清空回收站",
     "refresh": "刷新",
     "empty": "空",
-    "byStatus": "按状态查看",
-    "ungroup": "取消按项目分组",
-    "group": "按项目分组",
     "clearSearch": "清除搜索",
     "trashEmpty": "回收站是空的",
     "none": "暂无",
@@ -224,7 +221,8 @@
     "emptyOverdue": "没有逾期的事",
     "emptyWeek": "本周没有到期的事",
     "noTagged": "没有带「{tag}」标签的手记",
-    "viewBoard": "看板视图"
+    "viewBoard": "看板视图",
+    "viewList": "列表视图"
   },
   "composer": {
     "operationFailed": "操作未完成，请重试。",
@@ -686,7 +684,6 @@
     "prompts": "提示词",
     "ideas": "想法",
     "trash": "回收站",
-    "pools": "需求池",
     "newPool": "新建需求池",
     "poolName": "需求池名称",
     "newModule": "新建模块",
@@ -694,14 +691,19 @@
     "manage": "管理需求池与模块",
     "manageHint": "需求池是想法的大类，模块是里面的一堆事；任务只属于一个模块。",
     "emptyPools": "还没有需求池。先建一个，比如「AI 伴学」。",
-    "emptyModules": "这个需求池还没有模块。",
-    "backToPools": "返回需求池",
     "rename": "重命名",
     "deletePool": "删除需求池",
     "deleteModule": "删除模块",
     "saved": "已保存",
     "typeAll": "全部",
-    "needs": "需要我"
+    "needs": "需要我",
+    "filters": "筛选",
+    "newFilter": "新建筛选",
+    "filterName": "筛选名称",
+    "filterPool": "需求池",
+    "filterModule": "模块",
+    "filterAny": "不限",
+    "deleteFilter": "删除筛选：{name}"
   },
   "tree": {
     "poolMissing": "需求池已不存在，请刷新。",
@@ -709,6 +711,7 @@
     "poolLimit": "需求池最多 60 个。",
     "moduleLimit": "模块最多 300 个。",
     "revision": "需求池已在另一处更新，请重试。",
-    "poolInUse": "这个需求池里还有任务，先移走或删除它们。"
+    "poolInUse": "这个需求池里还有任务，先移走或删除它们。",
+    "filterLimit": "筛选最多 40 个。"
   }
 }

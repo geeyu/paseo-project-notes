@@ -8,7 +8,7 @@ import type { z } from "zod";
 import type { taxonomyOperationSchema } from "../shared/taxonomy";
 
 const COLORS = poolColorSchema.options;
-const EMPTY: Taxonomy = { revision: 0, pools: [], modules: [] };
+const EMPTY: Taxonomy = { revision: 0, pools: [], modules: [], filters: [] };
 
 /**
  * Pools and modules are one small JSON file for the whole plugin. Writes are serialized in-process and land with a
@@ -66,7 +66,7 @@ type Operation = z.infer<typeof taxonomyOperationSchema>;
 /** One operation on the tree, validated by the shared schema before it reaches here. */
 export function applyTaxonomyOperation(taxonomy: Taxonomy, operation: Operation): Taxonomy {
   const now = new Date().toISOString();
-  const pools = [...taxonomy.pools], modules = [...taxonomy.modules];
+  const pools = [...taxonomy.pools], modules = [...taxonomy.modules], filters = [...taxonomy.filters];
   if (operation.type === "pool.create") {
     if (pools.length >= 60) throw new Error(t("tree.poolLimit"));
     pools.push({ id: `pool:${randomUUID()}`, name: operation.name, color: operation.color ?? COLORS[pools.length % COLORS.length]!, order: pools.length, createdAt: now });
@@ -93,10 +93,15 @@ export function applyTaxonomyOperation(taxonomy: Taxonomy, operation: Operation)
     if (!module) throw new Error(t("tree.moduleMissing"));
     if (!pools.some(pool => pool.id === operation.poolId)) throw new Error(t("tree.poolMissing"));
     module.poolId = operation.poolId;
-  } else {
+  } else if (operation.type === "module.delete") {
     const index = modules.findIndex(value => value.id === operation.id);
     if (index < 0) throw new Error(t("tree.moduleMissing"));
     modules.splice(index, 1);
+  } else if (operation.type === "filter.create") {
+    if (filters.length >= 40) throw new Error(t("tree.filterLimit"));
+    filters.push({ ...operation.filter, id: `filter:${randomUUID()}` });
+  } else {
+    filters.splice(filters.findIndex(value => value.id === operation.id), 1);
   }
-  return { ...taxonomy, pools, modules };
+  return { ...taxonomy, pools, modules, filters };
 }

@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { statusSchema, workTypeSchema } from "./schema";
 
 /**
  * Pools (需求池) and modules (模块) are the library's tree: AI 伴学 → 训练营 → tasks. They are stored once for the host,
@@ -20,14 +21,26 @@ export const moduleSchema = z.object({
   order: z.number().int(),
   createdAt: z.string(),
 });
+/** A saved view: the filters a person uses often, kept as a tab rather than retyped. */
+export const savedFilterSchema = z.object({
+  id: z.string().min(1).max(128),
+  name: z.string().trim().min(1).max(40),
+  poolId: z.string().max(512).nullable(),
+  moduleId: z.string().max(128).nullable(),
+  workType: workTypeSchema.nullable(),
+  status: statusSchema.nullable(),
+});
 export const taxonomySchema = z.object({
   revision: z.number().int().nonnegative(),
   pools: z.array(poolSchema),
   modules: z.array(moduleSchema),
+  /** Absent on files written before saved views existed. */
+  filters: z.array(savedFilterSchema).max(40).default([]),
 });
 export type Taxonomy = z.infer<typeof taxonomySchema>;
 export type Pool = z.infer<typeof poolSchema>;
 export type Module = z.infer<typeof moduleSchema>;
+export type SavedFilter = z.infer<typeof savedFilterSchema>;
 
 export const taxonomyOperationSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("pool.create"), name: z.string().trim().min(1).max(60), color: poolColorSchema.optional() }),
@@ -37,6 +50,8 @@ export const taxonomyOperationSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("module.update"), id: z.string().min(1).max(128), name: z.string().trim().min(1).max(60) }),
   z.object({ type: z.literal("module.move"), id: z.string().min(1).max(128), poolId: z.string().min(1).max(512) }),
   z.object({ type: z.literal("module.delete"), id: z.string().min(1).max(128) }),
+  z.object({ type: z.literal("filter.create"), filter: savedFilterSchema.omit({ id: true }) }),
+  z.object({ type: z.literal("filter.delete"), id: z.string().min(1).max(128) }),
 ]);
 
 export type TaxonomyOperation = z.infer<typeof taxonomyOperationSchema>;

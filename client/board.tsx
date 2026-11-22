@@ -11,9 +11,8 @@ import { NoteDetail, type QuickToggle } from "./detail";
 import { ProjexDialog } from "./projex-ui";
 import { DUE_FILTERS, collectTags, matchesDue, tagKey, type DueFilter } from "../shared/organize";
 import { EditorForm, editorFor, newFields, type Editor } from "./editor";
-import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SplitView, SyncStatus, Toolbar, fontSize, hairline, radius, relativeTime, space, toneColor, type MenuAction } from "./kit";
+import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, radius, relativeTime, space, toneColor, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
-import { ProjectList } from "./projects";
 import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from "./sync";
 import { GroupHeader, KIND_ICONS, KIND_LABELS, KIND_TONES, NoteCard, NoteRow, PrimaryIconButton, STATUSES, STATUS_LABELS, STATUS_TONES, StatusGlyph, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, workTypeOf, itemKey, statusColor, statusText, type NoteActions } from "./ui";
 import { useForeground } from "./visibility";
@@ -24,7 +23,7 @@ import type { QuickStore } from "./quick-store";
 import { useLaunchLinks } from "./launch-ui";
 import { QuickManager, QuickStrip, isTemplate, quickChanges, quickCorrections, useQuickList, useQuickSave } from "./quick-ui";
 import { quickRef, type QuickEntry } from "../shared/quick";
-import { readTaxonomyRpc, writeTaxonomyRpc, type Module, type Pool, type Taxonomy, type TaxonomyOperation } from "../shared/taxonomy";
+import { readTaxonomyRpc, writeTaxonomyRpc, type Module, type Pool, type SavedFilter, type Taxonomy, type TaxonomyOperation } from "../shared/taxonomy";
 
 /** Live copies the resident plugin keeps for the board: the agent directory and the quick prompt list. */
 export interface NotesServices { directory: AgentDirectory; quick: QuickStore }
@@ -34,7 +33,7 @@ const kindNoun = (kind: NoteKind) => kind === "task" ? t("board.taskNoun") : kin
 type HostProps = PluginSurfaceProps & { services?: NotesServices; params?: PluginScreenProps["params"] };
 type Sheet = { mode: "detail"; key: string } | { mode: "editor"; editor: Editor; returnTo: string | null };
 type Section = { key: string; title: string; items: BoardItem[]; collapsible: boolean; status?: TaskStatus; projectId?: string };
-type Selection = { kind: "all" } | { kind: "needs" } | { kind: "doing" } | { kind: "bugs" } | { kind: "pool"; poolId: string } | { kind: "module"; poolId: string; moduleId: string };
+type Selection = { kind: "all" } | { kind: "needs" } | { kind: "doing" } | { kind: "bugs" } | { kind: "pool"; poolId: string } | { kind: "module"; poolId: string; moduleId: string } | { kind: "filter"; filterId: string };
 const NO_PROJECTS: BoardProject[] = [];
 const NO_BOARDS: BoardSnapshot[] = [];
 const NO_UNAVAILABLE: UnavailableBoard[] = [];
@@ -43,6 +42,7 @@ const COMPACT_BELOW = 760;
 /** Phones read what is running first; the wide board keeps the 待办 → 已完成 flow. */
 const COMPACT_ORDER: TaskStatus[] = ["doing", "todo", "done"];
 const NO_POOLS: Pool[] = [];
+const NO_FILTERS: SavedFilter[] = [];
 const NO_MODULES: Module[] = [];
 const STATUS_RANK: Record<TaskStatus, number> = { doing: 0, todo: 1, done: 2 };
 let localRequestSequence = 0;
@@ -71,62 +71,74 @@ export function NotesWorkspacePanel(props: PluginWorkspacePanelProps & { service
   return <NotesApp key={props.host.id} {...props} defaultProjectId={workspace?.projectId} />;
 }
 
-type RailProps = {
-  theme: PluginTheme; pools: readonly Pool[]; modules: readonly Module[]; stats: { pool: Map<string, number>; module: Map<string, number>; doing: number; bugs: number; all: number };
-  selection: Selection; kind: NoteKind; trash: boolean; counts: Record<NoteKind, number>; trashed: number; needs: number;
-  onSelection(selection: Selection): void; onKind(kind: NoteKind): void; onTrash(): void; onManage(): void;
-};
-
-function RailRow({ theme, label, count, selected, icon, tone, onPress, indent = 0 }: {
-  theme: PluginTheme; label: string; count?: number; selected: boolean; icon?: string; tone?: "info" | "violet" | "success"; onPress(): void; indent?: number;
+/** One tab of the two-level filter: a pool, a module, or a saved view. */
+function TabChip({ theme, label, count, selected, icon, tone, onPress }: {
+  theme: PluginTheme; label: string; count?: number; selected: boolean; icon?: string; tone?: "info" | "violet" | "success"; onPress(): void;
 }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected }} onPress={onPress}
-    style={state => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 34, paddingLeft: space.sm + indent, paddingRight: space.sm, borderRadius: radius.sm,
-      backgroundColor: selected ? toneColor(theme, tone ?? "info", "soft") : (state as { hovered?: boolean }).hovered ? theme.colors.surface2 : "transparent" })}>
-    {icon ? <Icon name={icon} size={14} color={selected ? toneColor(theme, tone ?? "info", "mark") : theme.colors.foregroundMuted} /> : <View style={{ width: 14 }} />}
-    <Text numberOfLines={1} style={{ flex: 1, color: selected ? theme.colors.foreground : theme.colors.foregroundMuted, fontSize: fontSize.body, fontWeight: selected ? "600" : "400" }}>{label}</Text>
-    {count !== undefined ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{count}</Text> : null}
+  const { colors } = theme;
+  return <Pressable accessibilityRole="tab" accessibilityLabel={label} accessibilityState={{ selected }} onPress={onPress}
+    style={state => ({ flexDirection: "row", alignItems: "center", gap: 6, height: 32, paddingHorizontal: space.sm + 2, borderRadius: 9, borderWidth: hairline,
+      borderColor: selected ? toneColor(theme, tone ?? "info", "line") : colors.border,
+      backgroundColor: selected ? toneColor(theme, tone ?? "info", "soft") : (state as { hovered?: boolean }).hovered ? colors.surface2 : "transparent" })}>
+    {icon ? <Icon name={icon} size={13} color={selected ? toneColor(theme, tone ?? "info", "mark") : colors.foregroundMuted} /> : null}
+    <Text numberOfLines={1} style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{label}</Text>
+    {count !== undefined ? <Text style={{ color: selected ? toneColor(theme, tone ?? "info", "mark") : colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{count}</Text> : null}
   </Pressable>;
 }
 
-/** Desktop navigation: the fixed views, then pools with their modules, then the note kinds. */
-function LibraryRail({ theme, pools, modules, stats, selection, kind, trash, counts, trashed, needs, onSelection, onKind, onTrash, onManage }: RailProps) {
+/** Creates and deletes saved views: a name plus any of pool, module, type and status. */
+function FilterDialog({ theme, open, onClose, pools, modules, filters, busy, apply }: {
+  theme: PluginTheme; open: boolean; onClose(): void; pools: readonly Pool[]; modules: readonly Module[]; filters: readonly SavedFilter[]; busy: boolean;
+  apply(operation: TaxonomyOperation): Promise<boolean>;
+}) {
   const { colors } = theme;
-  const is = (value: Selection) => !trash && kind === "task" && JSON.stringify(selection) === JSON.stringify(value);
-  return <View style={{ width: 216, flexShrink: 0, borderRightWidth: hairline, borderRightColor: colors.border, backgroundColor: colors.surface1, paddingVertical: space.sm, paddingHorizontal: space.xs }}>
-    <RailRow theme={theme} icon="Layers" label={t("library.all")} count={stats.all} selected={is({ kind: "all" })} onPress={() => { onSelection({ kind: "all" }); onKind("task"); }} />
-    <RailRow theme={theme} icon="BellRing" label={t("library.needs")} count={needs} tone="violet" selected={is({ kind: "needs" })} onPress={() => { onSelection({ kind: "needs" }); onKind("task"); }} />
-    <RailRow theme={theme} icon="PlayCircle" label={t("library.doing")} count={stats.doing} selected={is({ kind: "doing" })} onPress={() => { onSelection({ kind: "doing" }); onKind("task"); }} />
-    <RailRow theme={theme} icon="Bug" label={t("library.bugs")} count={stats.bugs} tone="info" selected={is({ kind: "bugs" })} onPress={() => { onSelection({ kind: "bugs" }); onKind("task"); }} />
-    <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.sm, marginHorizontal: space.sm }} />
-    <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: space.sm, paddingBottom: 2 }}>
-      <Text style={{ flex: 1, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("library.pools")}</Text>
-      <IconButton theme={theme} icon="Settings2" size="sm" label={t("library.manage")} onPress={onManage} />
-    </View>
-    {!pools.length ? <Text style={{ paddingHorizontal: space.sm, paddingVertical: space.sm, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.emptyPools")}</Text> : null}
-    {pools.map(pool => {
-      const poolSelection: Selection = { kind: "pool", poolId: pool.id };
-      return <View key={pool.id}>
-        <RailRow theme={theme} icon="Folder" label={pool.name} count={stats.pool.get(pool.id) ?? 0} selected={is(poolSelection)} onPress={() => { onSelection(poolSelection); onKind("task"); }} />
-        {is(poolSelection) || selection.kind === "module" && selection.poolId === pool.id ? <>
-          {modules.filter(module => module.poolId === pool.id).map(module =>
-            <RailRow key={module.id} theme={theme} label={module.name} count={stats.module.get(module.id) ?? 0} indent={18} selected={is({ kind: "module", poolId: pool.id, moduleId: module.id })}
-              onPress={() => { onSelection({ kind: "module", poolId: pool.id, moduleId: module.id }); onKind("task"); }} />)}
-          {(() => {
-            const grouped = modules.filter(module => module.poolId === pool.id).reduce((sum, module) => sum + (stats.module.get(module.id) ?? 0), 0);
-            const ungrouped = (stats.pool.get(pool.id) ?? 0) - grouped;
-            return ungrouped > 0 ? <RailRow theme={theme} label={t("checklist.ungrouped")} count={ungrouped} indent={18}
-              selected={is({ kind: "module", poolId: pool.id, moduleId: "__ungrouped__" })}
-              onPress={() => { onSelection({ kind: "module", poolId: pool.id, moduleId: "__ungrouped__" }); onKind("task"); }} /> : null;
-          })()}
-        </> : null}
-      </View>;
-    })}
-    <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.sm, marginHorizontal: space.sm }} />
-    <RailRow theme={theme} icon="Quote" label={t("library.prompts")} count={counts.prompt} selected={kind === "prompt" && !trash} onPress={() => onKind("prompt")} />
-    <RailRow theme={theme} icon="Lightbulb" label={t("library.ideas")} count={counts.idea} selected={kind === "idea" && !trash} onPress={() => onKind("idea")} />
-    <RailRow theme={theme} icon="Trash2" label={t("library.trash")} count={trashed} selected={trash} onPress={onTrash} />
+  const [name, setName] = useState("");
+  const [poolId, setPoolId] = useState<string | null>(null);
+  const [moduleId, setModuleId] = useState<string | null>(null);
+  const [workType, setWorkType] = useState<SavedFilter["workType"]>(null);
+  const [status, setStatus] = useState<SavedFilter["status"]>(null);
+  useEffect(() => { if (!open) return; setName(""); setPoolId(null); setModuleId(null); setWorkType(null); setStatus(null); }, [open]);
+  const save = async () => {
+    if (!name.trim() || busy) return;
+    if (await apply({ type: "filter.create", filter: { name: name.trim(), poolId, moduleId, workType, status } })) onClose();
+  };
+  const row = (label: string, children: ReactNode) => <View style={{ gap: space.xs }}>
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>{children}</View>
   </View>;
+  const none = (selected: boolean, onPress: () => void) => <Chip theme={theme} label={t("library.filterAny")} selected={selected} onPress={onPress} />;
+  return <Modal title={t("library.newFilter")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
+    <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+      <TextInput value={name} onChangeText={setName} autoFocus placeholder={t("library.filterName")} maxLength={40}
+        style={{ minHeight: 38, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground, backgroundColor: colors.surface1 }} />
+      {row(t("library.filterPool"), <>
+        {none(poolId === null, () => { setPoolId(null); setModuleId(null); })}
+        {pools.map(pool => <Chip key={pool.id} theme={theme} label={pool.name} selected={poolId === pool.id} onPress={() => { setPoolId(pool.id); setModuleId(null); }} />)}
+      </>)}
+      {row(t("library.filterModule"), <>
+        {none(moduleId === null, () => setModuleId(null))}
+        {modules.filter(module => !poolId || module.poolId === poolId).map(module => <Chip key={module.id} theme={theme} label={module.name} selected={moduleId === module.id} onPress={() => setModuleId(module.id)} />)}
+        <Chip theme={theme} label={t("checklist.ungrouped")} selected={moduleId === "__ungrouped__"} onPress={() => setModuleId("__ungrouped__")} />
+      </>)}
+      {row(t("editor.workType"), <>
+        {none(workType === null, () => setWorkType(null))}
+        {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={workType === type} onPress={() => setWorkType(type)} />)}
+      </>)}
+      {row(t("editor.status"), <>
+        {none(status === null, () => setStatus(null))}
+        {(["todo", "doing", "done"] as const).map(value => <Chip key={value} theme={theme} label={STATUS_LABELS[value]} selected={status === value} onPress={() => setStatus(value)} />)}
+      </>)}
+      <Button theme={theme} label={t("editor.save")} variant="primary" disabled={!name.trim() || busy} onPress={() => void save()} />
+      {filters.length ? <View style={{ gap: space.xs, borderTopWidth: hairline, borderTopColor: colors.border, paddingTop: space.sm }}>
+        {filters.map(filter => <View key={filter.id} style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <Icon name="Filter" size={13} color={colors.foregroundMuted} />
+          <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small }}>{filter.name}</Text>
+          <IconButton theme={theme} icon="Trash2" size="sm" label={t("library.deleteFilter", { name: filter.name })} disabled={busy}
+            onPress={() => void apply({ type: "filter.delete", id: filter.id })} />
+        </View>)}
+      </View> : null}
+    </Modal.Content>
+  </Modal>;
 }
 
 function NotesApp(props: HostProps & { defaultProjectId?: string }) {
@@ -252,14 +264,13 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const [dueFilter, setDueFilter] = useState<DueFilter>("all");
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [projexOpen, setProjexOpen] = useState(false);
-  const [groupByProject, setGroupByProject] = useState(false);
-  const [boardLayout, setBoardLayout] = useState(false);
+  const [boardLayout, setBoardLayout] = useState(true);
   const [closedSections, setClosedSections] = useState<ReadonlySet<string>>(() => new Set(["status:done"]));
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuHint, setMenuHint] = useState("");
   const [manageOpen, setManageOpen] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
   const [operationError, setOperationError] = useState<string | null>(null);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
   const [erase, setErase] = useState<{ item: BoardItem } | { boards: BoardSnapshot[]; count: number } | null>(null);
@@ -280,6 +291,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const taxonomy = useQuery({ queryKey: taxKey, retry: false, staleTime: Infinity, refetchOnWindowFocus: false, queryFn: () => loadTaxonomy({}) });
   const pools = taxonomy.data?.pools ?? NO_POOLS;
   const modules = taxonomy.data?.modules ?? NO_MODULES;
+  const filters = taxonomy.data?.filters ?? NO_FILTERS;
   const applyTaxonomy = async (operation: TaxonomyOperation) => {
     const current = taxonomy.data;
     if (!current) return false;
@@ -397,6 +409,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   /** A task's pool: set when filed, else the board it was written to (every legacy board became a pool). */
   const poolOf = useCallback((item: BoardItem) => item.poolId ?? item.projectId, []);
   const poolById = useMemo(() => new Map(pools.map(pool => [pool.id, pool])), [pools]);
+  const filterById = useMemo(() => new Map(filters.map(filter => [filter.id, filter])), [filters]);
+  const activeFilter = selection.kind === "filter" ? filterById.get(selection.filterId) ?? null : null;
   const moduleById = useMemo(() => new Map(modules.map(module => [module.id, module])), [modules]);
   const poolLabel = useCallback((item: BoardItem) => poolById.get(poolOf(item))?.name ?? (poolOf(item) === INBOX_PROJECT_ID ? t("board.inbox") : t("board.unnamedProject")), [poolById, poolOf]);
   const moduleLabel = useCallback((item: BoardItem) => item.moduleId ? moduleById.get(item.moduleId)?.name ?? null : null, [moduleById]);
@@ -414,7 +428,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (!taxonomy.data) return;
     if ((selection.kind === "pool" || selection.kind === "module") && !pools.some(pool => pool.id === selection.poolId)) setSelection({ kind: "all" });
     else if (selection.kind === "module" && selection.moduleId !== "__ungrouped__" && !modules.some(module => module.id === selection.moduleId)) setSelection({ kind: "pool", poolId: selection.poolId });
-  }, [taxonomy.data, pools, modules, selection]);
+    else if (selection.kind === "filter" && !filters.some(filter => filter.id === selection.filterId)) setSelection({ kind: "all" });
+  }, [taxonomy.data, pools, modules, filters, selection]);
   const stats = useMemo(() => {
     const pool = new Map<string, number>(), module = new Map<string, number>();
     let doing = 0, bugs = 0;
@@ -440,9 +455,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     const poolId = poolOf(item);
     setKind("task"); setTrash(false); setOperationError(null);
     setSelection(item.moduleId ? { kind: "module", poolId, moduleId: item.moduleId } : { kind: "pool", poolId });
-    setSelectedKey(itemKey(item));
-    if (compact) setSheet({ mode: "detail", key: itemKey(item) });
-  }, [params, allItems, compact, poolOf]);
+    setSheet({ mode: "detail", key: itemKey(item) });
+  }, [params, allItems, poolOf]);
   const [needsTick, setNeedsTick] = useState(0);
   const foreground = useForeground();
   useEffect(() => foreground && launches?.directory ? launches.directory.subscribe(() => setNeedsTick(value => value + 1)) : undefined, [foreground, launches?.directory]);
@@ -459,6 +473,11 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const [settledSearch, setSettledSearch] = useState("");
   useEffect(() => { const timer = setTimeout(() => setSettledSearch(search), 160); return () => clearTimeout(timer); }, [search]);
   const needle = settledSearch.trim().toLowerCase();
+  const matchesFilter = (item: BoardItem, filter: SavedFilter) =>
+    (!filter.poolId || poolOf(item) === filter.poolId) &&
+    (!filter.moduleId || (filter.moduleId === "__ungrouped__" ? !item.moduleId : item.moduleId === filter.moduleId)) &&
+    (!filter.workType || workTypeOf(item) === filter.workType) &&
+    (!filter.status || item.status === filter.status);
   const inSelection = (item: BoardItem) => {
     if (kind !== "task") return true;
     if (selection.kind === "pool") return poolOf(item) === selection.poolId;
@@ -466,6 +485,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (selection.kind === "needs") return needsIds.has(item.id);
     if (selection.kind === "doing") return item.status === "doing";
     if (selection.kind === "bugs") return workTypeOf(item) === "bug";
+    if (selection.kind === "filter") { const filter = filterById.get(selection.filterId); return filter ? matchesFilter(item, filter) : false; }
     return true;
   };
   const sorted = useMemo(() => (trash ? trashedItems : activeItems.filter(item => item.kind === kind && inSelection(item) && (kind !== "task" || typeFilter === "all" || workTypeOf(item) === typeFilter))).sort(trash ? byDeletion : compareItems), [activeItems, trashedItems, trash, kind, selection, typeFilter]);
@@ -480,10 +500,9 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     (!dueActive || matchesDue(item.due, dueFilter)) && (!tagFilter || (item.tags ?? []).some(tag => tagKey(tag) === tagKey(tagFilter)))), [items, dueActive, dueFilter, tagFilter]);
   const filtersActive = (dueActive && dueFilter !== "all") || tagFilter !== null;
   const clearFilters = () => { setDueFilter("all"); setTagFilter(null); };
-  const boardView = kind === "task" && !trash && !groupByProject && !compact && boardLayout;
-  const split = !compact && !boardView;
+  const boardView = kind === "task" && !trash && !compact && boardLayout;
   // Cross-cutting views say which pool a task came from; a pool or module view already says it.
-  const showPool = kind === "task" && (selection.kind === "all" || selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs");
+  const showPool = kind === "task" && (selection.kind === "all" || selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs" || (selection.kind === "filter" && !activeFilter?.poolId));
   const byStatus = useMemo(() => {
     const columns: Record<TaskStatus, BoardItem[]> = { todo: [], doing: [], done: [] };
     for (const item of visibleItems) columns[item.status].push(item);
@@ -491,19 +510,9 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   }, [visibleItems]);
   const sections = useMemo<Section[]>(() => {
     if (trash) return [{ key: "trash", title: "", items: visibleItems, collapsible: false }];
-    if (groupByProject) {
-      const groups = new Map<string, BoardItem[]>();
-      for (const item of visibleItems) { const poolId = kind === "task" ? poolOf(item) : item.projectId; const group = groups.get(poolId); if (group) group.push(item); else groups.set(poolId, [item]); }
-      const order = new Map(pools.map((pool, index) => [pool.id, index]));
-      return [...groups].sort(([a], [b]) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity) || a.localeCompare(b)).map(([poolId, group]) => ({
-        key: `pool:${poolId}`, title: kind === "task" ? poolById.get(poolId)?.name ?? poolLabel(group[0]!) : projectName(poolId), projectId: poolId, collapsible: true,
-        items: kind === "task" ? [...group].sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || compareItems(a, b)) : group,
-      }));
-    }
     if (kind === "task") return COMPACT_ORDER.map(status => ({ key: `status:${status}`, title: STATUS_LABELS[status], status, items: byStatus[status], collapsible: true }));
     return [{ key: "all", title: "", items: visibleItems, collapsible: false }];
-  }, [trash, groupByProject, kind, visibleItems, byStatus, projects, projectName, pools, poolById, poolOf, poolLabel]);
-  const selectedItem = split ? visibleItems.find(item => itemKey(item) === selectedKey) ?? sections.find(section => section.items.length)?.items[0] ?? null : null;
+  }, [trash, kind, visibleItems, byStatus]);
   const sheetItem = sheet?.mode === "detail" ? allItems.find(item => itemKey(item) === sheet.key) ?? null : null;
   const editor = sheet?.mode === "editor" ? sheet.editor : null;
   const latestEditorItem = editor?.original ? allItems.find(item => item.id === editor.original?.id && item.projectId === editor.projectId) ?? null : null;
@@ -513,10 +522,12 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const toggleSection = (key: string) => setClosedSections(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
   const openCreate = (status: TaskStatus = "todo", returnTo: string | null = null) => {
     setOperationError(null);
-    const filedPool = kind === "task" && (selection.kind === "pool" || selection.kind === "module") ? selection.poolId : null;
+    const activeFilter = selection.kind === "filter" ? filterById.get(selection.filterId) ?? null : null;
+    const filedPool = kind === "task" && (selection.kind === "pool" || selection.kind === "module") ? selection.poolId : activeFilter?.poolId ?? null;
     const suggested = defaultProjectId && projects.some(project => project.id === defaultProjectId) ? defaultProjectId : INBOX_PROJECT_ID;
     const poolId = filedPool ?? (projects.some(project => project.id === suggested) ? suggested : INBOX_PROJECT_ID);
-    const moduleId = kind === "task" && selection.kind === "module" && selection.moduleId !== "__ungrouped__" ? selection.moduleId : null;
+    const selectedModule = kind === "task" && selection.kind === "module" ? selection.moduleId : activeFilter?.moduleId ?? null;
+    const moduleId = selectedModule && selectedModule !== "__ungrouped__" ? selectedModule : null;
     setSheet({ mode: "editor", returnTo, editor: { original: null, projectId: suggested, fields: newFields(kind, status, { poolId, moduleId }) } });
   };
   const closeSheet = () => { if (sheet?.mode === "editor" && inFlight.current) return; setSheet(null); setOperationError(null); };
@@ -532,7 +543,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (!result || !mounted.current) return;
     setKind(fields.kind); setTrash(false);
     if (fields.kind === "task") openSection(`status:${fields.status}`);
-    if (!draft.original) { setSearch(""); setSelectedKey(`${draft.projectId}:${result.itemId}`); }
+    if (!draft.original) setSearch("");
     setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
     toast.show(draft.original ? t("board.saved") : t("library.saved"), { variant: "success" });
   };
@@ -559,7 +570,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   // Stable row callbacks that always run the latest handlers, so memoized rows skip unrelated re-renders.
   const latest = useRef<NoteActions>(null as unknown as NoteActions);
   latest.current = {
-    open: item => { setOperationError(null); if (split) setSelectedKey(itemKey(item)); else setSheet({ mode: "detail", key: itemKey(item) }); },
+    open: item => { setOperationError(null); setSheet({ mode: "detail", key: itemKey(item) }); },
     start: item => { setSheet(null); setLaunchItem(item); setLaunchOpen(true); },
     edit: item => { setOperationError(null); setSheet({ mode: "editor", editor: editorFor(item), returnTo: sheet?.mode === "detail" ? itemKey(item) : null }); },
     copy: item => void copy(item.body || item.title),
@@ -596,27 +607,45 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const syncState = board.isError ? (board.data ? "stale" : "error") : refreshing ? "syncing" : null;
   const createLabel = t("board.create", { kind: kindNoun(kind) });
   const searchField = <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={trash ? t("board.searchTrash") : t("board.search", { kind: kindNoun(kind) })} />;
-  const selectionPool = selection.kind === "pool" || selection.kind === "module" ? poolById.get(selection.poolId) ?? null : null;
+  const activePoolId = selection.kind === "pool" || selection.kind === "module" ? selection.poolId : activeFilter?.poolId ?? null;
+  const selectionPool = activePoolId ? poolById.get(activePoolId) ?? null : null;
   const selectionModule = selection.kind === "module" ? moduleById.get(selection.moduleId) ?? null : null;
   const title = trash ? t("library.trash") : kind === "prompt" ? t("board.promptNoun") : kind === "idea" ? t("board.ideaNoun")
-    : selection.kind === "needs" ? t("library.needs") : selection.kind === "doing" ? t("library.doing") : selection.kind === "bugs" ? t("library.bugs")
-      : selection.kind === "module" && selection.moduleId === "__ungrouped__" ? t("checklist.ungrouped")
-        : selectionModule ? selectionModule.name : selectionPool ? selectionPool.name : t("library.all");
-  const crumb = selectionModule && selectionPool ? selectionPool.name : null;
-  const back = compact && !trash ? (kind !== "task" ? () => { setKind("task"); setSelection({ kind: "all" }); }
-    : selection.kind === "module" ? () => setSelection({ kind: "pool", poolId: selection.poolId })
-      : selection.kind === "pool" ? () => setSelection({ kind: "all" }) : null) : null;
+    : activeFilter ? activeFilter.name
+      : selection.kind === "needs" ? t("library.needs") : selection.kind === "bugs" ? t("library.bugs")
+        : selection.kind === "module" && selection.moduleId === "__ungrouped__" ? t("checklist.ungrouped")
+          : selectionModule ? selectionModule.name : selectionPool ? selectionPool.name : t("library.all");
   const titleBlock = <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexShrink: 1, minWidth: 0 }}>
-    {trash ? <IconButton theme={theme} icon="ChevronLeft" label={t("board.backToNotes")} onPress={() => { setTrash(false); setSearch(""); }} />
-      : back ? <IconButton theme={theme} icon="ChevronLeft" label={t("library.backToPools")} onPress={back} /> : null}
-    <View style={{ flexShrink: 1, minWidth: 0 }}>
-      {crumb ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{crumb}</Text> : null}
-      <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: compact ? fontSize.body : fontSize.heading, fontWeight: "600" }}>{title}</Text>
-    </View>
+    {trash ? <IconButton theme={theme} icon="ChevronLeft" label={t("board.backToNotes")} onPress={() => { setTrash(false); setSearch(""); }} /> : null}
+    <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: compact ? fontSize.body : fontSize.heading, fontWeight: "600" }}>{title}</Text>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{visibleItems.length}</Text>
   </View>;
-  const drill = compact && kind === "task" && !trash && (selection.kind === "all" || selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs" || selection.kind === "pool");
-  const typeChips = kind === "task" && !trash && !drill ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: "row", gap: space.xs + 2 }}>
+  const kindTabs = <Segmented theme={theme} size="sm" value={kind} accessibilityLabel={t("library.prompts")} onChange={value => { setKind(value); setTrash(false); if (value !== "task") setSelection({ kind: "all" }); }}
+    options={(["task", "prompt", "idea"] as const).map(value => ({ value, label: KIND_LABELS[value] }))} />;
+  // Level one: the fixed views and the pools. Level two: that pool's modules, saved views and the type chips.
+  const scopeTabs = kind === "task" && !trash ? <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 48, flexGrow: 0, flexShrink: 0 }} contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.sm }}>
+    <TabChip theme={theme} label={t("library.all")} count={stats.all} selected={selection.kind === "all"} onPress={() => setSelection({ kind: "all" })} />
+    <TabChip theme={theme} icon="BellRing" tone="violet" label={t("library.needs")} count={needsIds.size} selected={selection.kind === "needs"} onPress={() => setSelection({ kind: "needs" })} />
+    <TabChip theme={theme} icon="Bug" label={t("library.bugs")} count={stats.bugs} selected={selection.kind === "bugs"} onPress={() => setSelection({ kind: "bugs" })} />
+    <View style={{ width: hairline, height: 18, backgroundColor: colors.border }} />
+    {pools.map(pool => <TabChip key={pool.id} theme={theme} icon="Folder" label={pool.name} count={stats.pool.get(pool.id) ?? 0}
+      selected={activePoolId === pool.id} onPress={() => setSelection({ kind: "pool", poolId: pool.id })} />)}
+    <IconButton theme={theme} icon="Settings2" size="sm" label={t("library.manage")} onPress={() => setManageOpen(true)} />
+  </ScrollView> : null;
+  const poolModules = activePoolId ? modules.filter(module => module.poolId === activePoolId) : [];
+  const ungroupedCount = activePoolId ? Math.max(0, (stats.pool.get(activePoolId) ?? 0) - poolModules.reduce((sum, module) => sum + (stats.module.get(module.id) ?? 0), 0)) : 0;
+  const moduleTabs = kind === "task" && !trash ? <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 40, flexGrow: 0, flexShrink: 0 }} contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingBottom: space.sm }}>
+    {activePoolId ? <TabChip theme={theme} label={t("library.filterAny")} selected={selection.kind === "pool"} onPress={() => setSelection({ kind: "pool", poolId: activePoolId })} /> : null}
+    {poolModules.map(module => <TabChip theme={theme} key={module.id} label={module.name} count={stats.module.get(module.id) ?? 0} selected={selection.kind === "module" && selection.moduleId === module.id}
+      onPress={() => setSelection({ kind: "module", poolId: activePoolId!, moduleId: module.id })} />)}
+    {activePoolId && ungroupedCount > 0 ? <TabChip theme={theme} label={t("checklist.ungrouped")} count={ungroupedCount} selected={selection.kind === "module" && selection.moduleId === "__ungrouped__"}
+      onPress={() => setSelection({ kind: "module", poolId: activePoolId, moduleId: "__ungrouped__" })} /> : null}
+    {activePoolId || filters.length ? <View style={{ width: hairline, height: 18, backgroundColor: colors.border }} /> : null}
+    {filters.map(filter => <TabChip theme={theme} key={filter.id} tone="violet" icon="Filter" label={filter.name} selected={selection.kind === "filter" && selection.filterId === filter.id}
+      onPress={() => setSelection({ kind: "filter", filterId: filter.id })} />)}
+    <TabChip theme={theme} icon="Plus" label={t("library.filters")} selected={false} onPress={() => setFilterOpen(true)} />
+    <View style={{ width: hairline, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.workType")}</Text>
     <Chip theme={theme} label={t("library.typeAll")} selected={typeFilter === "all"} onPress={() => setTypeFilter("all")} />
     {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={typeFilter === type}
       onPress={() => setTypeFilter(typeFilter === type ? "all" : type)} />)}
@@ -627,21 +656,20 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
   const toolbar = compact ? <>
     <Toolbar theme={theme} border={false}>{titleBlock}<Spacer />{sync}{create}{more}</Toolbar>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingBottom: space.xs, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingBottom: space.xs }}>
       <View style={{ flex: 1, minWidth: 0 }}>{searchField}</View>
     </View>
-    {typeChips ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>{typeChips}</View> : null}
   </> : <Toolbar theme={theme}>
     {titleBlock}
-    {typeChips}
     <Spacer />
-    <View style={{ flexBasis: 220, flexShrink: 1, minWidth: 150 }}>{searchField}</View>
+    <View style={{ flexBasis: 200, flexShrink: 1, minWidth: 140 }}>{searchField}</View>
+    {kindTabs}
     {sync}{create}{more}
   </Toolbar>;
   // Deadlines narrow tasks only; tags are collected from the notes in scope so the row never offers an empty filter.
   const dueLabels: Record<DueFilter, string> = { all: t("board.dueAll"), today: t("board.dueToday"), overdue: t("board.dueOverdue"), week: t("board.dueWeek") };
-  const filtersBar = !compact && !drill && (dueActive || tagsInScope.length) ? <View style={{ borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} accessibilityLabel={dueActive ? t("board.dueFilterLabel") : t("board.tagsFilterLabel")}
+  const filtersBar = !compact && (dueActive || tagsInScope.length) ? <View style={{ borderBottomWidth: hairline, borderBottomColor: colors.border }}>
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 40, flexGrow: 0, flexShrink: 0 }} accessibilityLabel={dueActive ? t("board.dueFilterLabel") : t("board.tagsFilterLabel")}
       contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.sm }}>
       {dueActive ? <>
         <Icon name="CalendarClock" size={13} color={colors.foregroundMuted} />
@@ -667,9 +695,11 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     { key: "refresh", label: t("board.refresh"), icon: "RefreshCw", hint: menuHint, onPress: () => void refresh() },
   ] : [
     { key: "trash", label: t("board.trash"), icon: "Trash2", tone: "red", hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setTrash(true); setSearch(""); } },
-    ...(kind === "task" ? [{ key: "layout", label: boardLayout ? t("board.byStatus") : t("board.viewBoard"), icon: boardLayout ? "List" : "Columns3", onPress: () => setBoardLayout(value => !value) }] : []),
-    groupByProject ? { key: "group", label: kind === "task" ? t("board.byStatus") : t("board.ungroup"), icon: kind === "task" ? "Columns3" : "List", onPress: () => setGroupByProject(false) }
-      : { key: "group", label: t("board.group"), icon: "Folders", onPress: () => setGroupByProject(true) },
+    ...(kind === "task" ? [{ key: "layout", label: boardLayout ? t("board.viewList") : t("board.viewBoard"), icon: boardLayout ? "List" : "Columns3", onPress: () => setBoardLayout(value => !value) }] : []),
+    ...(kind !== "task" ? [{ key: "tasks", label: t("board.taskNoun"), icon: "ListChecks", onPress: () => { setKind("task"); setSelection({ kind: "all" }); } }] : []),
+    ...(kind !== "prompt" ? [{ key: "prompts", label: t("library.prompts"), icon: "Quote", onPress: () => { setKind("prompt"); setTrash(false); setSelection({ kind: "all" }); } }] : []),
+    ...(kind !== "idea" ? [{ key: "ideas", label: t("library.ideas"), icon: "Lightbulb", onPress: () => { setKind("idea"); setTrash(false); setSelection({ kind: "all" }); } }] : []),
+    { key: "filters", label: t("library.newFilter"), icon: "Filter", onPress: () => setFilterOpen(true) },
     { key: "manage", label: t("library.manage"), icon: "FolderTree", onPress: () => setManageOpen(true) },
     { key: "projex", label: t("projex.title"), icon: "CloudDownload", hint: t("projex.description"), onPress: () => setProjexOpen(true) },
     { key: "refresh", label: t("board.refresh"), icon: "RefreshCw", hint: menuHint, onPress: () => void refresh() },
@@ -687,7 +717,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (trash) return <EmptyState theme={theme} icon="Trash2" tone="neutral" title={t("board.trashEmpty")} />;
     return <EmptyState theme={theme} icon={KIND_ICONS[kind]} tone={KIND_TONES[kind]} title={t("board.noKind", { kind: kindNoun(kind) })} action={{ label: createLabel, icon: "Plus", onPress: () => openCreate() }} />;
   };
-  const row = (item: BoardItem) => <NoteRow key={itemKey(item)} theme={theme} item={item} project={showPool && !groupByProject ? asProject(item) : null} selected={selectedItem !== null && itemKey(item) === itemKey(selectedItem)} busy={pendingKey === itemKey(item)} actions={actions} launches={launches} />;
+  const row = (item: BoardItem) => <NoteRow key={itemKey(item)} theme={theme} item={item} project={showPool ? asProject(item) : null} selected={false} busy={pendingKey === itemKey(item)} actions={actions} launches={launches} />;
   type ListEntry = { key: string; item: BoardItem } | { key: string; section: Section; open: boolean } | { key: string; empty: true };
   const listEntries = useMemo<ListEntry[]>(() => sections.flatMap(section => {
     const open = !section.collapsible || Boolean(needle) || !closedSections.has(section.key);
@@ -723,74 +753,21 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("board.none")}</Text>
       </View>} />
   </View>;
-  const mobileNavRow = (label: string, detail: string, count: number, onPress: () => void, icon: string, tone?: "info" | "violet" | "success") =>
-    <Pressable key={`${label}:${detail}`} accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
-      style={state => ({ flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 56, paddingHorizontal: space.md, borderBottomWidth: hairline, borderBottomColor: colors.border,
-        backgroundColor: (state as { hovered?: boolean }).hovered ? colors.surface2 : "transparent" })}>
-      <View style={{ width: 34, height: 34, borderRadius: radius.md, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, tone ?? "info", "soft") }}>
-        <Icon name={icon} size={16} color={toneColor(theme, tone ?? "info", "mark")} />
-      </View>
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{label}</Text>
-        {detail ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{detail}</Text> : null}
-      </View>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, fontVariant: ["tabular-nums"] }}>{count}</Text>
-      <Icon name="ChevronRight" size={15} color={colors.foregroundMuted} />
-    </Pressable>;
-  const mobilePools = <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: space.xxl }}>
-    <Text style={{ paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.sm, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("library.pools")}</Text>
-    {mobileNavRow(t("library.needs"), "", needsIds.size, () => setSelection({ kind: "needs" }), "BellRing")}
-    {mobileNavRow(t("library.doing"), "", stats.doing, () => setSelection({ kind: "doing" }), "PlayCircle")}
-    {mobileNavRow(t("library.bugs"), "", stats.bugs, () => setSelection({ kind: "bugs" }), "Bug")}
-    <View style={{ height: space.sm }} />
-    {pools.map(pool => mobileNavRow(pool.name, "", stats.pool.get(pool.id) ?? 0, () => setSelection({ kind: "pool", poolId: pool.id }), "Folder"))}
-    {!pools.length ? <Text style={{ padding: space.md, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.emptyPools")}</Text> : null}
-    <View style={{ height: space.sm }} />
-    {mobileNavRow(t("library.prompts"), "", counts.prompt, () => { setKind("prompt"); setTrash(false); }, "Quote")}
-    {mobileNavRow(t("library.ideas"), "", counts.idea, () => { setKind("idea"); setTrash(false); }, "Lightbulb")}
-    {mobileNavRow(t("library.trash"), "", trashedItems.length, () => setTrash(true), "Trash2")}
-    <Pressable accessibilityRole="button" accessibilityLabel={t("library.newPool")} onPress={() => setManageOpen(true)} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.md }}>
-      <Icon name="Plus" size={15} color={colors.accent} /><Text style={{ color: colors.accent, fontSize: fontSize.body }}>{t("library.newPool")}</Text>
-    </Pressable>
-  </ScrollView>;
-  const mobileModules = (() => {
-    if (selection.kind !== "pool") return null;
-    const pool = poolById.get(selection.poolId);
-    const inPool = modules.filter(module => module.poolId === selection.poolId);
-    const grouped = inPool.reduce((sum, module) => sum + (stats.module.get(module.id) ?? 0), 0);
-    return <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: space.xxl }}>
-      {inPool.map(module => mobileNavRow(module.name, "", stats.module.get(module.id) ?? 0, () => setSelection({ kind: "module", poolId: selection.poolId, moduleId: module.id }), "LayoutList"))}
-      {mobileNavRow(t("checklist.ungrouped"), "", Math.max(0, (stats.pool.get(selection.poolId) ?? 0) - grouped), () => setSelection({ kind: "module", poolId: selection.poolId, moduleId: "__ungrouped__" }), "Inbox")}
-      <Pressable accessibilityRole="button" onPress={() => setManageOpen(true)} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.md }}>
-        <Icon name="Plus" size={15} color={colors.accent} /><Text style={{ color: colors.accent, fontSize: fontSize.body }}>{t("library.newModule")}</Text>
-      </Pressable>
-      {!inPool.length ? <Text style={{ paddingHorizontal: space.md, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.emptyModules")}</Text> : null}
-    </ScrollView>;
-  })();
   let content: ReactNode;
-  if (compact && kind === "task" && !trash && (selection.kind === "all" || selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs")) content = mobilePools;
-  else if (compact && kind === "task" && !trash && selection.kind === "pool") content = mobileModules ?? mobilePools;
-  else if (board.isPending) content = boardView ? <View style={{ flex: 1, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: 50 }}>{STATUSES.map(status => <View key={status} style={{ flex: 1 }}><Skeleton theme={theme} rows={3} /></View>)}</View> : <Skeleton theme={theme} rows={6} />;
+  if (board.isPending) content = boardView ? <View style={{ flex: 1, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: 50 }}>{STATUSES.map(status => <View key={status} style={{ flex: 1 }}><Skeleton theme={theme} rows={3} /></View>)}</View> : <Skeleton theme={theme} rows={6} />;
   else if (!board.data) content = <EmptyState theme={theme} icon="CloudOff" tone="danger" title={t("board.readFailed")} message={errorText(board.error)} action={{ label: t("board.retry"), icon: "RefreshCw", onPress: () => void refresh() }} />;
   else if (!visibleItems.length) content = <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: "center", paddingBottom: space.xxl }}>{empty()}</ScrollView>;
   else if (boardView) content = <View style={{ flex: 1, minHeight: 0, flexDirection: "row", gap: space.md, paddingHorizontal: space.md }}>{STATUSES.map(column)}</View>;
-  else if (split) content = <SplitView theme={theme} compact={false} showDetail listWidth={Math.round(Math.min(420, Math.max(320, width * 0.36)))} list={list}
-    detail={selectedItem ? <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.xl, maxWidth: 760 }}>
-      <NoteDetail key={itemKey(selectedItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: selectedItem }); }} item={selectedItem} project={projectOf(selectedItem.projectId)} actions={actions} busy={pendingKey === itemKey(selectedItem) || quickBusy} compact={false} onRestoreVersion={revision => restoreVersion(selectedItem, revision)} onRepairHistory={revision => repairHistory(selectedItem, revision)} quick={quickFor(selectedItem)} launches={launches} {...filing(selectedItem)} />
-    </ScrollView> : null} />;
   else content = list;
 
-  const createHere = selection.kind === "module" ? selectionModule?.name : selection.kind === "pool" ? selectionPool?.name : null;
+  const createHere = selection.kind === "module" ? selectionModule?.name : selection.kind === "pool" ? selectionPool?.name : activeFilter?.poolId ? poolById.get(activeFilter.poolId)?.name ?? null : null;
   const sheetTitle = sheet?.mode === "editor" ? (sheet.editor.original ? t("board.edit", { kind: kindNoun(sheet.editor.fields.kind) })
     : sheet.editor.fields.kind === "task" && createHere ? t("editor.newIn", { name: createHere }) : t("board.create", { kind: kindNoun(sheet.editor.fields.kind) }))
     : sheetItem ? (sheetItem.deletedAt ? t("board.trashDetail", { kind: KIND_LABELS[sheetItem.kind] }) : t("board.detail", { kind: KIND_LABELS[sheetItem.kind] })) : "";
-  return <View style={{ flex: 1, minHeight: 0, flexDirection: compact ? "column" : "row" }}>
-    {compact ? null : <LibraryRail theme={theme} pools={pools} modules={modules} stats={stats} selection={selection} kind={kind} trash={trash}
-      counts={counts} trashed={trashedItems.length} needs={needsIds.size} onSelection={setSelection}
-      onKind={value => { setKind(value); setTrash(false); if (value !== "task") setSelection({ kind: "all" }); }}
-      onTrash={() => { setTrash(true); setSearch(""); }} onManage={() => setManageOpen(true)} />}
-    <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
+  return <View style={{ flex: 1, minHeight: 0 }}>
     {toolbar}
+    {scopeTabs}
+    {moduleTabs}
     {filtersBar}
     {operationError && !sheet ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /></View> : null}
     {board.isError && board.data ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="warning" message={t("board.syncInterrupted")} action={{ label: t("board.retry"), onPress: () => void refresh() }} /></View> : null}
@@ -847,6 +824,6 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     </View> : null}
     <TaxonomyManager theme={theme} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} modules={modules} stats={stats} apply={applyTaxonomy}
       error={operationError} onDismiss={() => setOperationError(null)} />
-    </View>
+    <FilterDialog theme={theme} open={filterOpen} onClose={() => setFilterOpen(false)} pools={pools} modules={modules} filters={filters} busy={false} apply={applyTaxonomy} />
   </View>;
 }

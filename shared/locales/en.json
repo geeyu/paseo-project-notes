@@ -175,9 +175,6 @@
     "emptyTrash": "Empty trash",
     "refresh": "Refresh",
     "empty": "Empty",
-    "byStatus": "View by status",
-    "ungroup": "Ungroup projects",
-    "group": "Group by project",
     "clearSearch": "Clear search",
     "trashEmpty": "Trash is empty",
     "none": "None yet",
@@ -242,7 +239,8 @@
     "emptyOverdue": "Nothing is overdue",
     "emptyWeek": "Nothing is due this week",
     "noTagged": "No notes tagged {tag}",
-    "viewBoard": "Board view"
+    "viewBoard": "Board view",
+    "viewList": "List view"
   },
   "composer": {
     "operationFailed": "The action did not finish. Try again.",
@@ -725,7 +723,6 @@
     "prompts": "Prompts",
     "ideas": "Ideas",
     "trash": "Trash",
-    "pools": "Pools",
     "newPool": "New pool",
     "poolName": "Pool name",
     "newModule": "New module",
@@ -733,14 +730,19 @@
     "manage": "Manage pools and modules",
     "manageHint": "A pool is a big area; a module is a pile of work inside it. A task belongs to one module.",
     "emptyPools": "No pools yet. Create one, such as AI Tutoring.",
-    "emptyModules": "This pool has no modules yet.",
-    "backToPools": "Back to pools",
     "rename": "Rename",
     "deletePool": "Delete pool",
     "deleteModule": "Delete module",
     "saved": "Saved",
     "typeAll": "All",
-    "needs": "Needs you"
+    "needs": "Needs you",
+    "filters": "Views",
+    "newFilter": "New saved view",
+    "filterName": "View name",
+    "filterPool": "Pool",
+    "filterModule": "Module",
+    "filterAny": "Any",
+    "deleteFilter": "Delete view: {name}"
   },
   "tree": {
     "poolMissing": "The pool is gone. Refresh the library.",
@@ -748,6 +750,7 @@
     "poolLimit": "Pools are limited to 60.",
     "moduleLimit": "Modules are limited to 300.",
     "revision": "The library changed elsewhere. Try again.",
-    "poolInUse": "This pool still has tasks. Move or delete them first."
+    "poolInUse": "This pool still has tasks. Move or delete them first.",
+    "filterLimit": "Saved views are limited to 40."
   }
 }

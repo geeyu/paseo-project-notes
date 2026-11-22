@@ -34,6 +34,18 @@ describe("library tree", () => {
     expect(deleted.modules).toEqual([]);
   });
 
+  it("saves and deletes custom views without touching pools or modules", async () => {
+    const dir = await root(), tree = new TaxonomyStore(dir);
+    const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "AI 伴学" }));
+    const poolId = base.pools[0]!.id;
+    const saved = await tree.write(base.revision, value => applyTaxonomyOperation(value, { type: "filter.create", filter: { name: "本池缺陷", poolId, moduleId: null, workType: "bug", status: null } }));
+    expect(saved.filters).toHaveLength(1);
+    expect(saved.filters[0]!).toMatchObject({ name: "本池缺陷", poolId, workType: "bug", status: null });
+    expect(saved.pools).toHaveLength(1);
+    const deleted = await tree.write(saved.revision, value => applyTaxonomyOperation(value, { type: "filter.delete", id: saved.filters[0]!.id }));
+    expect(deleted.filters).toEqual([]);
+  });
+
   it("refuses a write based on an outdated revision and leaves the file intact", async () => {
     const dir = await root(), tree = new TaxonomyStore(dir);
     const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "A" }));
