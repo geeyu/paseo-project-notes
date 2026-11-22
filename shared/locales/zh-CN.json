@@ -44,9 +44,9 @@
     "quickManage": "管理一键发送…",
     "backToNotes": "回到项目手记",
     "backToNotesLabel": "项目手记",
-    "dotDoing": "执行中 {count} 个",
-    "dotDone": "已完成 {count} 个",
-    "dotNeeds": "需要我 {count} 个"
+    "dotNeeds": "需要我 {count} 个",
+    "dotRunning": "运行中 {count} 个",
+    "dotReview": "待查看 {count} 个"
   },
   "settings": {
     "description": "按项目整理任务、提示词和想法。"

@@ -44,9 +44,9 @@
     "quickManage": "Manage one-tap prompts…",
     "backToNotes": "Back to Project Notes",
     "backToNotesLabel": "Project notes",
-    "dotDoing": "{count} in progress",
-    "dotDone": "{count} done",
-    "dotNeeds": "{count} need you"
+    "dotNeeds": "{count} need you",
+    "dotRunning": "{count} running",
+    "dotReview": "{count} to review"
   },
   "settings": {
     "description": "Tasks, prompts and ideas organized by project."

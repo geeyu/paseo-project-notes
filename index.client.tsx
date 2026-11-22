@@ -14,10 +14,8 @@ import { showComposerNotice } from "./client/composer-notice";
 import { createAgentDirectory } from "./client/agent-directory";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
-import { createElement, useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
-import { useRpc } from "@getpaseo/plugin/client";
+import { createElement, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
 import { Animated, Easing, Platform, Text, View } from "react-native";
-import { taskCountsRpc } from "./shared/counts";
 import type { AgentDirectory } from "./client/agent-directory";
 
 /** A spinner for work that is moving: an arc turning around the state's dot. */
@@ -46,24 +44,18 @@ function Dot({ color, ring, spin, count, label }: { color: string; ring?: boolea
 /** Sidebar row with the work that is moving and the work that is done, so the tab reports without opening it. */
 function NotesSidebar({ currentScreen, openScreen, directory }: PluginSidebarItemProps & { directory: AgentDirectory }) {
   useI18n();
-  const loadCounts = useRpc(taskCountsRpc);
-  const [counts, setCounts] = useState({ todo: 0, doing: 0, done: 0, total: 0 });
-  useEffect(() => {
-    let alive = true;
-    const tick = () => void loadCounts({}).then(value => { if (alive) setCounts(value); }, () => undefined);
-    tick();
-    const timer = setInterval(tick, 15_000);
-    return () => { alive = false; clearInterval(timer); };
-  }, [loadCounts]);
-  const version = useSyncExternalStore(listener => directory.subscribe(listener), () => directory.version(), () => directory.version());
+  // Same three states Better Paseo's Tasks row counts, read from the live agent directory: no board polling, and the
+  // spinner exists only while an agent is actually running.
+  useSyncExternalStore(listener => directory.subscribe(listener), () => directory.version(), () => directory.version());
   const agents = directory.ready() ? directory.list() : [];
-  // `version` is the subscription: the counts below are recomputed whenever the agent directory changes.
-  void version;
-  const needs = new Set(agents.filter(agent => agent.itemId && (agent.pending.length > 0 || agent.attention === "permission")).map(agent => agent.itemId)).size;
-  const trailing = counts.doing || counts.done || needs ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-    {counts.doing ? <Dot color="#3B82F6" ring spin count={counts.doing} label={t("boot.dotDoing", { count: counts.doing })} /> : null}
+  const count = (match: (agent: (typeof agents)[number]) => boolean) => new Set(agents.filter(agent => agent.itemId && match(agent)).map(agent => agent.itemId)).size;
+  const running = count(agent => agent.status === "running" || agent.status === "initializing");
+  const needs = count(agent => agent.pending.length > 0 || agent.attention === "permission");
+  const review = count(agent => agent.attention !== null && agent.attention !== "permission");
+  const trailing = running || needs || review ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
     {needs ? <Dot color="#F59E0B" count={needs} label={t("boot.dotNeeds", { count: needs })} /> : null}
-    {counts.done ? <Dot color="#22C55E" count={counts.done} label={t("boot.dotDone", { count: counts.done })} /> : null}
+    {running ? <Dot color="#3B82F6" ring spin count={running} label={t("boot.dotRunning", { count: running })} /> : null}
+    {review ? <Dot color="#22C55E" count={review} label={t("boot.dotReview", { count: review })} /> : null}
   </View> : undefined;
   return <SidebarRow label={t("boot.screenTitle")} icon="NotebookPen" active={currentScreen?.screenId === "notes"} trailing={trailing} onPress={() => openScreen({ screenId: "notes" })} />;
 }
