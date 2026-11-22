@@ -3,7 +3,6 @@ import { boot as bootEn } from "./shared/locales/en.json";
 import { boot as bootZh } from "./shared/locales/zh-CN.json";
 import { t } from "./shared/text";
 import type { PluginClientContext, PluginCommandCapabilities, PluginSidebarItemProps } from "@getpaseo/plugin/client";
-import { Platform } from "react-native";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { createChunkLoader, lazySurfaces } from "./client/lazy-chunk";
 import { getClientChunk } from "./shared/ui-chunk";
@@ -15,16 +14,31 @@ import { showComposerNotice } from "./client/composer-notice";
 import { createAgentDirectory } from "./client/agent-directory";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
-import { createElement, useEffect, useState, useSyncExternalStore, type ComponentType } from "react";
+import { createElement, useEffect, useRef, useState, useSyncExternalStore, type ComponentType } from "react";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Text, View } from "react-native";
+import { Animated, Easing, Platform, Text, View } from "react-native";
 import { taskCountsRpc } from "./shared/counts";
 import type { AgentDirectory } from "./client/agent-directory";
 
+/** A spinner for work that is moving: an arc turning around the state's dot. */
+function SpinningDot({ color }: { color: string }) {
+  const turn = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const loop = Animated.loop(Animated.timing(turn, { toValue: 1, duration: 1100, easing: Easing.linear, useNativeDriver: Platform.OS !== "web" }));
+    loop.start();
+    return () => loop.stop();
+  }, [turn]);
+  const rotate = turn.interpolate({ inputRange: [0, 1], outputRange: ["0deg", "360deg"] });
+  return <View style={{ width: 12, height: 12, alignItems: "center", justifyContent: "center" }}>
+    <Animated.View style={{ position: "absolute", width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: "transparent", borderTopColor: color, borderRightColor: color, transform: [{ rotate }] }} />
+    <View style={{ width: 4, height: 4, borderRadius: 2, backgroundColor: color }} />
+  </View>;
+}
+
 /** A count with its state dot; the ring reads as "in progress", a filled dot as a settled state. */
-function Dot({ color, ring, count, label }: { color: string; ring?: boolean; count: number; label: string }) {
+function Dot({ color, ring, spin, count, label }: { color: string; ring?: boolean; spin?: boolean; count: number; label: string }) {
   return <View accessibilityLabel={label} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
-    <View style={{ width: 8, height: 8, borderRadius: 4, borderWidth: ring ? 2 : 0, borderColor: color, backgroundColor: ring ? "transparent" : color }} />
+    {spin ? <SpinningDot color={color} /> : <View style={{ width: 8, height: 8, borderRadius: 4, borderWidth: ring ? 2 : 0, borderColor: color, backgroundColor: ring ? "transparent" : color }} />}
     <Text style={{ fontSize: 11, color: "#8A8F98", fontVariant: ["tabular-nums"] }}>{count}</Text>
   </View>;
 }
@@ -47,7 +61,7 @@ function NotesSidebar({ currentScreen, openScreen, directory }: PluginSidebarIte
   void version;
   const needs = new Set(agents.filter(agent => agent.itemId && (agent.pending.length > 0 || agent.attention === "permission")).map(agent => agent.itemId)).size;
   const trailing = counts.doing || counts.done || needs ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-    {counts.doing ? <Dot color="#3B82F6" ring count={counts.doing} label={t("boot.dotDoing", { count: counts.doing })} /> : null}
+    {counts.doing ? <Dot color="#3B82F6" ring spin count={counts.doing} label={t("boot.dotDoing", { count: counts.doing })} /> : null}
     {needs ? <Dot color="#F59E0B" count={needs} label={t("boot.dotNeeds", { count: needs })} /> : null}
     {counts.done ? <Dot color="#22C55E" count={counts.done} label={t("boot.dotDone", { count: counts.done })} /> : null}
   </View> : undefined;
