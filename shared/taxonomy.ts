@@ -52,6 +52,7 @@ export const taxonomyOperationSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("module.delete"), id: z.string().min(1).max(128) }),
   z.object({ type: z.literal("filter.create"), filter: savedFilterSchema.omit({ id: true }) }),
   z.object({ type: z.literal("filter.update"), id: z.string().min(1).max(128), filter: savedFilterSchema.omit({ id: true }) }),
+  z.object({ type: z.literal("filter.move"), id: z.string().min(1).max(128), delta: z.union([z.literal(-1), z.literal(1)]) }),
   z.object({ type: z.literal("filter.delete"), id: z.string().min(1).max(128) }),
 ]);
 

@@ -104,6 +104,12 @@ export function applyTaxonomyOperation(taxonomy: Taxonomy, operation: Operation)
     const index = filters.findIndex(value => value.id === operation.id);
     if (index < 0) throw new Error(t("tree.filterMissing"));
     filters[index] = { ...operation.filter, id: operation.id };
+  } else if (operation.type === "filter.move") {
+    const index = filters.findIndex(value => value.id === operation.id);
+    if (index < 0) throw new Error(t("tree.filterMissing"));
+    const target = Math.min(filters.length - 1, Math.max(0, index + operation.delta));
+    const [moved] = filters.splice(index, 1);
+    filters.splice(target, 0, moved!);
   } else {
     filters.splice(filters.findIndex(value => value.id === operation.id), 1);
   }

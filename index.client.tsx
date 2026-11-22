@@ -15,11 +15,43 @@ import { showComposerNotice } from "./client/composer-notice";
 import { createAgentDirectory } from "./client/agent-directory";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
-import { createElement, type ComponentType } from "react";
+import { createElement, useEffect, useState, useSyncExternalStore, type ComponentType } from "react";
+import { useRpc } from "@getpaseo/plugin/client";
+import { Text, View } from "react-native";
+import { taskCountsRpc } from "./shared/counts";
+import type { AgentDirectory } from "./client/agent-directory";
 
-function NotesSidebar({ currentScreen, openScreen }: PluginSidebarItemProps) {
+/** A count with its state dot; the ring reads as "in progress", a filled dot as a settled state. */
+function Dot({ color, ring, count, label }: { color: string; ring?: boolean; count: number; label: string }) {
+  return <View accessibilityLabel={label} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
+    <View style={{ width: 8, height: 8, borderRadius: 4, borderWidth: ring ? 2 : 0, borderColor: color, backgroundColor: ring ? "transparent" : color }} />
+    <Text style={{ fontSize: 11, color: "#8A8F98", fontVariant: ["tabular-nums"] }}>{count}</Text>
+  </View>;
+}
+
+/** Sidebar row with the work that is moving and the work that is done, so the tab reports without opening it. */
+function NotesSidebar({ currentScreen, openScreen, directory }: PluginSidebarItemProps & { directory: AgentDirectory }) {
   useI18n();
-  return <SidebarRow label={t("boot.screenTitle")} icon="NotebookPen" active={currentScreen?.screenId === "notes"} onPress={() => openScreen({ screenId: "notes" })} />;
+  const loadCounts = useRpc(taskCountsRpc);
+  const [counts, setCounts] = useState({ todo: 0, doing: 0, done: 0, total: 0 });
+  useEffect(() => {
+    let alive = true;
+    const tick = () => void loadCounts({}).then(value => { if (alive) setCounts(value); }, () => undefined);
+    tick();
+    const timer = setInterval(tick, 15_000);
+    return () => { alive = false; clearInterval(timer); };
+  }, [loadCounts]);
+  const version = useSyncExternalStore(listener => directory.subscribe(listener), () => directory.version(), () => directory.version());
+  const agents = directory.ready() ? directory.list() : [];
+  // `version` is the subscription: the counts below are recomputed whenever the agent directory changes.
+  void version;
+  const needs = new Set(agents.filter(agent => agent.itemId && (agent.pending.length > 0 || agent.attention === "permission")).map(agent => agent.itemId)).size;
+  const trailing = counts.doing || counts.done || needs ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+    {counts.doing ? <Dot color="#3B82F6" ring count={counts.doing} label={t("boot.dotDoing", { count: counts.doing })} /> : null}
+    {needs ? <Dot color="#F59E0B" count={needs} label={t("boot.dotNeeds", { count: needs })} /> : null}
+    {counts.done ? <Dot color="#22C55E" count={counts.done} label={t("boot.dotDone", { count: counts.done })} /> : null}
+  </View> : undefined;
+  return <SidebarRow label={t("boot.screenTitle")} icon="NotebookPen" active={currentScreen?.screenId === "notes"} trailing={trailing} onPress={() => openScreen({ screenId: "notes" })} />;
 }
 function openNotes(host: PluginCommandCapabilities) {
   if (typeof host.openScreen === "function") host.openScreen({ screenId: "notes" }); else host.openSurface("notes");
@@ -47,7 +79,8 @@ export default function contribute(client: PluginClientContext) {
     own(client.addSurface("notes", NotesSurface));
     own(client.addSurface("prompts", props => <PromptScreen {...props} params={{}} />));
   }
-  if (typeof client.addSidebarHeaderItem === "function") own(client.addSidebarHeaderItem({ id: "notes", title: t("boot.screenTitle"), Component: NotesSidebar }));
+  const Sidebar = (props: PluginSidebarItemProps) => <NotesSidebar {...props} directory={services.directory} />;
+  if (typeof client.addSidebarHeaderItem === "function") own(client.addSidebarHeaderItem({ id: "notes", title: t("boot.screenTitle"), Component: Sidebar }));
   else own(client.addSidebarItem({ id: "notes", title: t("boot.screenTitle"), icon: "NotebookPen", surface: "notes" }));
   // The Explorer only on web: Paseo 0.13 phones host Explorer tabs too, but a closed Explorer stays mounted there, so the board
   // would keep polling out of sight.

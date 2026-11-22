@@ -111,7 +111,8 @@ beforeEach(() => {
   host.appState.currentState = "active"; host.calls.length = 0; host.handlers.clear(); host.toasts.length = 0; host.copies.length = 0; commits = 0;
   serverBoard = board(1); serverRevision = "rev-1";
   host.handlers.set("project-notes.dashboard", async input => dashboardHandler(input));
-  host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [{ id: "prj_git", name: "Git 项目", color: "blue", order: 0, createdAt: now }], modules: [] }));
+  host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [{ id: "prj_git", name: "Git 项目", color: "blue", order: 0, createdAt: now }],
+    modules: [{ id: "mod_one", poolId: "prj_git", name: "模块一", order: 0, createdAt: now }], filters: [] }));
   host.handlers.set("project-notes.taxonomy.write", async () => ({ revision: 2, pools: [], modules: [] }));
 });
 afterEach(async () => { await act(async () => renderer?.unmount()); vi.useRealTimers(); });
@@ -251,6 +252,18 @@ describe("NotesSurface actions", () => {
     expect(writes().at(-1)!.input.operation).toEqual({ type: "restore", id: itemId, expectedRevision: 2 });
     expect(writes()).toHaveLength(2);
     expect(host.toasts.at(-1)).toBe("已恢复到「任务」");
+  });
+
+  it("selects tasks and moves them to a module in one pass", async () => {
+    applyWrites(); const root = await mount();
+    await press(root, "更多操作"); await press(root, "多选");
+    await press(root, "选择：上线检查");
+    expect(texts(root)).toContain("已选 1");
+    await press(root, "移动到…");
+    await press(root, "模块一");
+    expect(writes().at(-1)!.input.operation).toMatchObject({ type: "update", id: itemId, fields: { poolId: "prj_git", moduleId: "mod_one" } });
+    expect(host.toasts.at(-1)).toBe("已移动 1 项");
+    expect(texts(root)).not.toContain("已选 1");
   });
 
   it("fetches history only on opening it, retries failures and restores the selected version", async () => {

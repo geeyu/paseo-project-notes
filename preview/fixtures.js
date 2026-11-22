@@ -170,6 +170,11 @@ export async function call(method, input) {
       if (op.type === "module.delete") next.modules = next.modules.filter(value => value.id !== op.id);
       if (op.type === "filter.create") next.filters.push({ ...op.filter, id: `filter:${uuid(++sequence + 900)}` });
       if (op.type === "filter.update") next.filters = next.filters.map(value => value.id === op.id ? { ...op.filter, id: op.id } : value);
+      if (op.type === "filter.move") {
+        const index = next.filters.findIndex(value => value.id === op.id);
+        const [moved] = next.filters.splice(index, 1);
+        next.filters.splice(Math.min(next.filters.length, Math.max(0, index + op.delta)), 0, moved);
+      }
       if (op.type === "filter.delete") next.filters = next.filters.filter(value => value.id !== op.id);
       // The write lands, so a second change in the same session sees the first (the real store behaves this way).
       next.revision = taxonomy.revision + 1;

@@ -1,7 +1,7 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, TextInput } from "@getpaseo/plugin/client/react-native";
-import { memo, useEffect, useRef, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type TextInput as NativeTextInput, type StyleProp, type ViewStyle } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus } from "../shared/board";
 import { dueState, localDay } from "../shared/organize";
@@ -208,31 +208,56 @@ function NoteText({ theme, item, project, previewLines }: { theme: PluginTheme; 
   </View>;
 }
 
+/** Multi-select box: replaces the status glyph while a selection is running. */
+function SelectBox({ theme, item, selected, onPress }: { theme: PluginTheme; item: BoardItem; selected: boolean; onPress(): void }) {
+  const color = selected ? toneColor(theme, "info", "mark") : theme.colors.border;
+  return <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: selected }} accessibilityLabel={t("ui.selectTitle", { title: item.title })} onPress={onPress}
+    style={{ width: 20, height: 20, alignItems: "center", justifyContent: "center" }}>
+    <View style={{ width: 18, height: 18, borderRadius: 5, borderWidth: 1.5, borderColor: color, backgroundColor: selected ? color : "transparent", alignItems: "center", justifyContent: "center" }}>
+      {selected ? <Icon name="Check" size={12} color={theme.colors.surface0} /> : null}
+    </View>
+  </Pressable>;
+}
+
 /**
  * Board card: status glyph (the one inline action), title, a short excerpt and the colored meta, then what the agents
  * it started are doing (pressing that opens the agent). Tap elsewhere opens the detail.
  */
-export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks }) {
-  const { colors } = theme;
-  return <PressableFrame theme={theme} label={item.title} onPress={() => actions.open(item)} base={colors.surface1} hovered={colors.surface2} style={{ borderWidth: 1, borderColor: colors.border }}>
-    <View style={{ paddingTop: space.md - 2, paddingLeft: space.md - 2 }}><StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} /></View>
-    <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: space.md }]}>
-      <NoteText theme={theme} item={item} project={project} previewLines={2} />
-      {launches && item.deletedAt === null ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
-    </View>
-  </PressableFrame>;
+export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, onMore, selectable = false, selected = false, onSelect }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; onMore?: () => void; selectable?: boolean; selected?: boolean; onSelect?: () => void }) {
+  const { colors } = theme, [hovered, setHovered] = useState(false), trashed = item.deletedAt !== null;
+  const toggle = (fields: Partial<NoteFields>) => { if (!busy) actions.update(item, fields); };
+  const quick = !trashed && !selectable && (hovered || onMore) ? <View style={{ position: "absolute", top: 6, right: 6, flexDirection: "row", alignItems: "center", gap: 2, borderRadius: radius.sm, backgroundColor: colors.surface1, borderWidth: hairline, borderColor: colors.border }}>
+    {hovered ? <IconButton theme={theme} icon="Flag" size="sm" label={item.priority === "high" ? t("ui.clearPriority", { title: item.title }) : t("ui.markPriority", { title: item.title })}
+      active={item.priority === "high"} onPress={() => toggle({ priority: item.priority === "high" ? "normal" : "high" })} /> : null}
+    {hovered ? <IconButton theme={theme} icon="Pin" size="sm" label={item.pinned ? t("ui.unpin", { title: item.title }) : t("ui.pinTitle", { title: item.title })}
+      active={item.pinned} onPress={() => toggle({ pinned: !item.pinned })} /> : null}
+    {onMore ? <IconButton theme={theme} icon="Ellipsis" size="sm" label={t("ui.moreTitle", { title: item.title })} onPress={onMore} /> : null}
+  </View> : null;
+  return <View {...(Platform.OS === "web" ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {})}>
+    <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={colors.surface1} hovered={colors.surface2} style={{ borderWidth: 1, borderColor: selected ? toneColor(theme, KIND_TONES[item.kind], "line") : colors.border }}>
+      <View style={{ paddingTop: space.md - 2, paddingLeft: space.md - 2 }}>{selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} />}</View>
+      <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: space.md }]}>
+        <NoteText theme={theme} item={item} project={project} previewLines={2} />
+        {launches && item.deletedAt === null ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
+      </View>
+      {quick}
+    </PressableFrame>
+  </View>;
 });
 
 /**
  * List row (kit Row metrics): tasks lead with their status glyph, prompts and ideas with their colored kind icon (and
  * a copy button), the trash with the kind icon and a green 恢复. The selected row is tinted with the kind's color.
  */
-export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks }) {
+export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, onMore, selectable = false, onSelect }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; onMore?: () => void; selectable?: boolean; onSelect?: () => void }) {
   const { colors } = theme, trashed = item.deletedAt !== null, task = item.kind === "task" && !trashed;
-  const leading = task ? <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} /> : <KindIcon theme={theme} kind={item.kind} />;
+  const leading = selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : task ? <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} /> : <KindIcon theme={theme} kind={item.kind} />;
   const trailing = trashed ? <View style={{ marginVertical: -space.xs }}><Button theme={theme} label={t("ui.restore")} icon="RotateCcw" size="sm" tone="success" disabled={busy} accessibilityLabel={t("ui.restoreTitle", { title: item.title })} onPress={() => actions.restore(item)} /></View>
-    : task ? null : <View style={{ marginVertical: -space.xs, marginRight: -space.xs }}><IconButton theme={theme} icon="Copy" size="sm" label={t("ui.copyTitle", { title: item.title })} onPress={() => actions.copy(item)} /></View>;
-  return <PressableFrame theme={theme} label={item.title} onPress={() => actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} hovered={colors.surface1} style={{ paddingVertical: 10, paddingHorizontal: space.md }}>
+    : <View style={{ flexDirection: "row", alignItems: "center", marginVertical: -space.xs, marginRight: -space.xs }}>
+      {task ? null : <IconButton theme={theme} icon="Copy" size="sm" label={t("ui.copyTitle", { title: item.title })} onPress={() => actions.copy(item)} />}
+      {onMore ? <IconButton theme={theme} icon="Ellipsis" size="sm" label={t("ui.moreTitle", { title: item.title })} onPress={onMore} /> : null}
+    </View>;
+  return <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} hovered={colors.surface1} style={{ paddingVertical: 10, paddingHorizontal: space.md }}>
     <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{leading}</View>
     {launches && !trashed ? <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2 }]}>
       <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} />

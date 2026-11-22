@@ -43,7 +43,10 @@
     "quickMenuNarrow": "{count}",
     "quickManage": "Manage one-tap prompts…",
     "backToNotes": "Back to Project Notes",
-    "backToNotesLabel": "Project notes"
+    "backToNotesLabel": "Project notes",
+    "dotDoing": "{count} in progress",
+    "dotDone": "{count} done",
+    "dotNeeds": "{count} need you"
   },
   "settings": {
     "description": "Tasks, prompts and ideas organized by project."
@@ -68,7 +71,13 @@
     "overdue": "Overdue",
     "dueToday": "Due today",
     "tagMore": "More tags",
-    "tagFilter": "Filter by tag {tag}"
+    "tagFilter": "Filter by tag {tag}",
+    "clearPriority": "Clear important: {title}",
+    "markPriority": "Mark important: {title}",
+    "unpin": "Unpin: {title}",
+    "pinTitle": "Pin: {title}",
+    "moreTitle": "More actions: {title}",
+    "selectTitle": "Select: {title}"
   },
   "editor": {
     "taskTitleHint": "Describe what needs to be done",
@@ -752,7 +761,20 @@
     "editFilter": "Edit saved view",
     "editFilterNamed": "Edit saved view: {name}",
     "moduleAll": "All",
-    "typeLabel": "Type"
+    "typeLabel": "Type",
+    "moveFilterUp": "Move view up: {name}",
+    "moveFilterDown": "Move view down: {name}",
+    "moveTo": "Move to module ({count})",
+    "moveHint": "Pick a pool, then a module; Unsorted files under the pool only.",
+    "moved": "Moved {count}",
+    "updated": "Updated {count}",
+    "select": "Select",
+    "selectAll": "Select all",
+    "cancelSelect": "Cancel",
+    "selectedCount": "{count} selected",
+    "moveToShort": "Move to…",
+    "archiveDone": "Done & archive",
+    "openTask": "Open task"
   },
   "tree": {
     "poolMissing": "The pool is gone. Refresh the library.",

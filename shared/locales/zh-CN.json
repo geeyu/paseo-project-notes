@@ -43,7 +43,10 @@
     "quickMenuNarrow": "一键 {count}",
     "quickManage": "管理一键发送…",
     "backToNotes": "回到项目手记",
-    "backToNotesLabel": "项目手记"
+    "backToNotesLabel": "项目手记",
+    "dotDoing": "执行中 {count} 个",
+    "dotDone": "已完成 {count} 个",
+    "dotNeeds": "需要我 {count} 个"
   },
   "settings": {
     "description": "按项目整理任务、提示词和想法。"
@@ -68,7 +71,13 @@
     "overdue": "逾期",
     "dueToday": "今天到期",
     "tagMore": "还有其他标签",
-    "tagFilter": "按标签「{tag}」筛选"
+    "tagFilter": "按标签「{tag}」筛选",
+    "clearPriority": "取消重点：{title}",
+    "markPriority": "标记重点：{title}",
+    "unpin": "取消置顶：{title}",
+    "pinTitle": "置顶：{title}",
+    "moreTitle": "更多操作：{title}",
+    "selectTitle": "选择：{title}"
   },
   "editor": {
     "taskTitleHint": "一句话说明要做什么",
@@ -713,7 +722,20 @@
     "editFilter": "编辑筛选",
     "editFilterNamed": "编辑筛选：{name}",
     "moduleAll": "全部",
-    "typeLabel": "类型"
+    "typeLabel": "类型",
+    "moveFilterUp": "上移筛选：{name}",
+    "moveFilterDown": "下移筛选：{name}",
+    "moveTo": "移动到模块（{count} 项）",
+    "moveHint": "选一个需求池，再点模块；点「未分组」只归到池。",
+    "moved": "已移动 {count} 项",
+    "updated": "已更新 {count} 项",
+    "select": "多选",
+    "selectAll": "全选",
+    "cancelSelect": "取消选择",
+    "selectedCount": "已选 {count}",
+    "moveToShort": "移动到…",
+    "archiveDone": "完成并归档",
+    "openTask": "打开任务"
   },
   "tree": {
     "poolMissing": "需求池已不存在，请刷新。",

@@ -9,6 +9,7 @@ import { readMediaList, saveMedia } from "./server/media";
 import { readFilePreview } from "./server/files";
 import { readFileRpc } from "./shared/files";
 import { readTaxonomyRpc, writeTaxonomyRpc } from "./shared/taxonomy";
+import { taskCountsRpc } from "./shared/counts";
 import { TaxonomyStore, applyTaxonomyOperation } from "./server/taxonomy";
 import { t } from "./shared/text";
 import { fieldsFor, listWorkitems, mappedItem, readConfig, statusOf, syncedFields } from "./server/projex";
@@ -60,6 +61,16 @@ export default function contribute(server: PluginServerContext) {
     // The inbox always exists, even before the first board file, so the first task has a home.
     return [{ id: INBOX_PROJECT_ID, name: t("serverStore.inbox") }, ...snapshots.map(snapshot => ({ id: snapshot.projectId, name: names.get(snapshot.projectId) ?? t("serverStore.historicalProject", { id: snapshot.projectId.slice(0, 12) }) }))];
   };
+  handle(taskCountsRpc, async () => {
+    const counts = { todo: 0, doing: 0, done: 0, total: 0 };
+    for (const board of await store.readAll()) {
+      for (const item of board.items) {
+        if (item.deletedAt !== null || item.kind !== "task") continue;
+        counts[item.status]++; counts.total++;
+      }
+    }
+    return counts;
+  });
   handle(readTaxonomyRpc, async (_input, { paseo }) => taxonomy.read(await legacyPools(paseo)));
   handle(writeTaxonomyRpc, async (input, { paseo }) => {
     const current = await taxonomy.read(await legacyPools(paseo));

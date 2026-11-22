@@ -45,8 +45,11 @@ describe("library tree", () => {
     const renamed = await tree.write(saved.revision, value => applyTaxonomyOperation(value, { type: "filter.update", id: saved.filters[0]!.id,
       filter: { name: "待修复", poolId, moduleId: null, workType: "bug", status: "todo" } }));
     expect(renamed.filters[0]!).toMatchObject({ id: saved.filters[0]!.id, name: "待修复", status: "todo" });
-    const deleted = await tree.write(renamed.revision, value => applyTaxonomyOperation(value, { type: "filter.delete", id: saved.filters[0]!.id }));
-    expect(deleted.filters).toEqual([]);
+    const second = await tree.write(renamed.revision, value => applyTaxonomyOperation(value, { type: "filter.create", filter: { name: "第二个", poolId: null, moduleId: null, workType: null, status: null } }));
+    const moved = await tree.write(second.revision, value => applyTaxonomyOperation(value, { type: "filter.move", id: second.filters[1]!.id, delta: -1 }));
+    expect(moved.filters.map(filter => filter.name)).toEqual(["第二个", "待修复"]);
+    const deleted = await tree.write(moved.revision, value => applyTaxonomyOperation(value, { type: "filter.delete", id: saved.filters[0]!.id }));
+    expect(deleted.filters.map(filter => filter.name)).toEqual(["第二个"]);
   });
 
   it("refuses a write based on an outdated revision and leaves the file intact", async () => {
