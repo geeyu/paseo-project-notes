@@ -745,7 +745,8 @@
     "deletePool": "Delete pool",
     "deleteModule": "Delete module",
     "saved": "Saved",
-    "typeAll": "All"
+    "typeAll": "All",
+    "needs": "Needs you"
   },
   "tree": {
     "poolMissing": "The pool is gone. Refresh the library.",

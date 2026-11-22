@@ -19,6 +19,7 @@ import { GroupHeader, KIND_ICONS, KIND_LABELS, KIND_TONES, NoteCard, NoteRow, Pr
 import { useForeground } from "./visibility";
 import { searchText } from "./search";
 import type { AgentDirectory } from "./agent-directory";
+import { launchEntries, primaryLaunch } from "./launch-status";
 import type { QuickStore } from "./quick-store";
 import { useLaunchLinks } from "./launch-ui";
 import { QuickManager, QuickStrip, isTemplate, quickChanges, quickCorrections, useQuickList, useQuickSave } from "./quick-ui";
@@ -33,7 +34,7 @@ const kindNoun = (kind: NoteKind) => kind === "task" ? t("board.taskNoun") : kin
 type HostProps = PluginSurfaceProps & { services?: NotesServices; params?: PluginScreenProps["params"] };
 type Sheet = { mode: "detail"; key: string } | { mode: "editor"; editor: Editor; returnTo: string | null };
 type Section = { key: string; title: string; items: BoardItem[]; collapsible: boolean; status?: TaskStatus; projectId?: string };
-type Selection = { kind: "all" } | { kind: "doing" } | { kind: "bugs" } | { kind: "pool"; poolId: string } | { kind: "module"; poolId: string; moduleId: string };
+type Selection = { kind: "all" } | { kind: "needs" } | { kind: "doing" } | { kind: "bugs" } | { kind: "pool"; poolId: string } | { kind: "module"; poolId: string; moduleId: string };
 const NO_PROJECTS: BoardProject[] = [];
 const NO_BOARDS: BoardSnapshot[] = [];
 const NO_UNAVAILABLE: UnavailableBoard[] = [];
@@ -72,7 +73,7 @@ export function NotesWorkspacePanel(props: PluginWorkspacePanelProps & { service
 
 type RailProps = {
   theme: PluginTheme; pools: readonly Pool[]; modules: readonly Module[]; stats: { pool: Map<string, number>; module: Map<string, number>; doing: number; bugs: number; all: number };
-  selection: Selection; kind: NoteKind; trash: boolean; counts: Record<NoteKind, number>; trashed: number;
+  selection: Selection; kind: NoteKind; trash: boolean; counts: Record<NoteKind, number>; trashed: number; needs: number;
   onSelection(selection: Selection): void; onKind(kind: NoteKind): void; onTrash(): void; onManage(): void;
 };
 
@@ -89,11 +90,12 @@ function RailRow({ theme, label, count, selected, icon, tone, onPress, indent = 
 }
 
 /** Desktop navigation: the fixed views, then pools with their modules, then the note kinds. */
-function LibraryRail({ theme, pools, modules, stats, selection, kind, trash, counts, trashed, onSelection, onKind, onTrash, onManage }: RailProps) {
+function LibraryRail({ theme, pools, modules, stats, selection, kind, trash, counts, trashed, needs, onSelection, onKind, onTrash, onManage }: RailProps) {
   const { colors } = theme;
   const is = (value: Selection) => !trash && kind === "task" && JSON.stringify(selection) === JSON.stringify(value);
   return <View style={{ width: 216, flexShrink: 0, borderRightWidth: hairline, borderRightColor: colors.border, backgroundColor: colors.surface1, paddingVertical: space.sm, paddingHorizontal: space.xs }}>
     <RailRow theme={theme} icon="Layers" label={t("library.all")} count={stats.all} selected={is({ kind: "all" })} onPress={() => { onSelection({ kind: "all" }); onKind("task"); }} />
+    <RailRow theme={theme} icon="BellRing" label={t("library.needs")} count={needs} tone="violet" selected={is({ kind: "needs" })} onPress={() => { onSelection({ kind: "needs" }); onKind("task"); }} />
     <RailRow theme={theme} icon="PlayCircle" label={t("library.doing")} count={stats.doing} selected={is({ kind: "doing" })} onPress={() => { onSelection({ kind: "doing" }); onKind("task"); }} />
     <RailRow theme={theme} icon="Bug" label={t("library.bugs")} count={stats.bugs} tone="info" selected={is({ kind: "bugs" })} onPress={() => { onSelection({ kind: "bugs" }); onKind("task"); }} />
     <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.sm, marginHorizontal: space.sm }} />
@@ -426,6 +428,20 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     }
     return { pool, module, doing, bugs, all: [...pool.values()].reduce((sum, value) => sum + value, 0) };
   }, [activeItems, poolOf]);
+  // Tasks whose agents wait for a person (approval, question) or failed: the rail's 需要我.
+  const [needsTick, setNeedsTick] = useState(0);
+  const foreground = useForeground();
+  useEffect(() => foreground && launches?.directory ? launches.directory.subscribe(() => setNeedsTick(value => value + 1)) : undefined, [foreground, launches?.directory]);
+  const needsIds = useMemo(() => {
+    const ids = new Set<string>(), directory = launches?.directory;
+    if (!directory?.ready()) return ids;
+    for (const item of activeItems) {
+      if (item.kind !== "task") continue;
+      const phase = primaryLaunch(launchEntries(directory, item.id, launches!.records(item.id)))?.phase;
+      if (phase === "needs" || phase === "check" || phase === "failed") ids.add(item.id);
+    }
+    return ids;
+  }, [activeItems, launches, needsTick]);
   const [settledSearch, setSettledSearch] = useState("");
   useEffect(() => { const timer = setTimeout(() => setSettledSearch(search), 160); return () => clearTimeout(timer); }, [search]);
   const needle = settledSearch.trim().toLowerCase();
@@ -433,6 +449,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (kind !== "task") return true;
     if (selection.kind === "pool") return poolOf(item) === selection.poolId;
     if (selection.kind === "module") return poolOf(item) === selection.poolId && (selection.moduleId === "__ungrouped__" ? !item.moduleId : item.moduleId === selection.moduleId);
+    if (selection.kind === "needs") return needsIds.has(item.id);
     if (selection.kind === "doing") return item.status === "doing";
     if (selection.kind === "bugs") return workTypeOf(item) === "bug";
     return true;
@@ -452,7 +469,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const boardView = kind === "task" && !trash && !groupByProject && !compact && boardLayout;
   const split = !compact && !boardView;
   // Cross-cutting views say which pool a task came from; a pool or module view already says it.
-  const showPool = kind === "task" && (selection.kind === "all" || selection.kind === "doing" || selection.kind === "bugs");
+  const showPool = kind === "task" && (selection.kind === "all" || selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs");
   const byStatus = useMemo(() => {
     const columns: Record<TaskStatus, BoardItem[]> = { todo: [], doing: [], done: [] };
     for (const item of visibleItems) columns[item.status].push(item);
@@ -568,7 +585,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const selectionPool = selection.kind === "pool" || selection.kind === "module" ? poolById.get(selection.poolId) ?? null : null;
   const selectionModule = selection.kind === "module" ? moduleById.get(selection.moduleId) ?? null : null;
   const title = trash ? t("library.trash") : kind === "prompt" ? t("board.promptNoun") : kind === "idea" ? t("board.ideaNoun")
-    : selection.kind === "doing" ? t("library.doing") : selection.kind === "bugs" ? t("library.bugs")
+    : selection.kind === "needs" ? t("library.needs") : selection.kind === "doing" ? t("library.doing") : selection.kind === "bugs" ? t("library.bugs")
       : selection.kind === "module" && selection.moduleId === "__ungrouped__" ? t("checklist.ungrouped")
         : selectionModule ? selectionModule.name : selectionPool ? selectionPool.name : t("library.all");
   const crumb = selectionModule && selectionPool ? selectionPool.name : null;
@@ -584,7 +601,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     </View>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{visibleItems.length}</Text>
   </View>;
-  const drill = compact && kind === "task" && !trash && (selection.kind === "all" || selection.kind === "doing" || selection.kind === "bugs" || selection.kind === "pool");
+  const drill = compact && kind === "task" && !trash && (selection.kind === "all" || selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs" || selection.kind === "pool");
   const typeChips = kind === "task" && !trash && !drill ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: "row", gap: space.xs + 2 }}>
     <Chip theme={theme} label={t("library.typeAll")} selected={typeFilter === "all"} onPress={() => setTypeFilter("all")} />
     {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={typeFilter === type}
@@ -708,6 +725,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     </Pressable>;
   const mobilePools = <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: space.xxl }}>
     <Text style={{ paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.sm, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("library.pools")}</Text>
+    {mobileNavRow(t("library.needs"), "", needsIds.size, () => setSelection({ kind: "needs" }), "BellRing")}
     {mobileNavRow(t("library.doing"), "", stats.doing, () => setSelection({ kind: "doing" }), "PlayCircle")}
     {mobileNavRow(t("library.bugs"), "", stats.bugs, () => setSelection({ kind: "bugs" }), "Bug")}
     <View style={{ height: space.sm }} />
@@ -736,7 +754,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     </ScrollView>;
   })();
   let content: ReactNode;
-  if (compact && kind === "task" && !trash && (selection.kind === "all" || selection.kind === "doing" || selection.kind === "bugs")) content = mobilePools;
+  if (compact && kind === "task" && !trash && (selection.kind === "all" || selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs")) content = mobilePools;
   else if (compact && kind === "task" && !trash && selection.kind === "pool") content = mobileModules ?? mobilePools;
   else if (board.isPending) content = boardView ? <View style={{ flex: 1, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: 50 }}>{STATUSES.map(status => <View key={status} style={{ flex: 1 }}><Skeleton theme={theme} rows={3} /></View>)}</View> : <Skeleton theme={theme} rows={6} />;
   else if (!board.data) content = <EmptyState theme={theme} icon="CloudOff" tone="danger" title={t("board.readFailed")} message={errorText(board.error)} action={{ label: t("board.retry"), icon: "RefreshCw", onPress: () => void refresh() }} />;
@@ -751,7 +769,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const sheetTitle = sheet?.mode === "editor" ? (sheet.editor.original ? t("board.edit", { kind: kindNoun(sheet.editor.fields.kind) }) : t("board.create", { kind: kindNoun(sheet.editor.fields.kind) })) : sheetItem ? (sheetItem.deletedAt ? t("board.trashDetail", { kind: KIND_LABELS[sheetItem.kind] }) : t("board.detail", { kind: KIND_LABELS[sheetItem.kind] })) : "";
   return <View style={{ flex: 1, minHeight: 0, flexDirection: compact ? "column" : "row" }}>
     {compact ? null : <LibraryRail theme={theme} pools={pools} modules={modules} stats={stats} selection={selection} kind={kind} trash={trash}
-      counts={counts} trashed={trashedItems.length} onSelection={setSelection}
+      counts={counts} trashed={trashedItems.length} needs={needsIds.size} onSelection={setSelection}
       onKind={value => { setKind(value); setTrash(false); if (value !== "task") setSelection({ kind: "all" }); }}
       onTrash={() => { setTrash(true); setSearch(""); }} onManage={() => setManageOpen(true)} />}
     <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>

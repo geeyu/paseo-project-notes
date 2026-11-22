@@ -706,7 +706,8 @@
     "deletePool": "删除需求池",
     "deleteModule": "删除模块",
     "saved": "已保存",
-    "typeAll": "全部"
+    "typeAll": "全部",
+    "needs": "需要我"
   },
   "tree": {
     "poolMissing": "需求池已不存在，请刷新。",
