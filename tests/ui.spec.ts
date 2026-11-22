@@ -32,7 +32,7 @@ test("create: 保存 stays disabled until there is a title, then one create writ
   const created = await writes(page);
   expect(created).toHaveLength(1);
   expect(created[0]!.input).toMatchObject({ projectId: "__inbox__", operation: { type: "create", fields: { kind: "task", status: "todo", title: "整理周报", body: "按项目分组。", priority: "normal", pinned: false } } });
-  expect(await toasts(page)).toContain("已保存到「随手记」");
+  expect(await toasts(page)).toContain("已保存");
 });
 
 test("keyboard: Enter in 标题 saves", async ({ page }) => {
@@ -119,15 +119,16 @@ test("launch: the dialog opens prefilled and launches only on confirm, then open
   expect(launches[0]!.input).toMatchObject({ projectId: "prj_web", isolation: "worktree", provider: "claude", model: "opus-5.5", title: "弱网时给购物车加上重试提示" });
 });
 
-test("scope: picking a project filters the notes and new notes default to it", async ({ page }) => {
+test("library: a module filters its tasks and a new task is filed there", async ({ page }) => {
   await open(page);
-  await button(page, "筛选项目：全部项目").click();
-  await page.getByRole("dialog", { name: "选择项目" }).getByRole("button", { name: "checkout-service", exact: true }).click();
-  await expect(button(page, "筛选项目：checkout-service")).toBeVisible();
-  await expect(button(page, "复核 checkout-service 压测报告")).toBeVisible();
-  await expect(button(page, "弱网时给购物车加上重试提示")).toHaveCount(0);
+  await button(page, "AI 伴学").click();
+  await button(page, "训练营模块").click();
+  await expect(button(page, "弱网时给购物车加上重试提示")).toBeVisible();
+  await expect(button(page, "复核 checkout-service 压测报告")).toHaveCount(0);
   await button(page, "新建任务").click();
-  await expect(page.getByRole("dialog", { name: "新建任务" }).getByRole("button", { name: "保存到：checkout-service" })).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: /新建任务/ });
+  await expect(dialog.getByText("AI 伴学 / 训练营模块")).toBeVisible();
+  await expect(dialog.getByText("检查项 0/0")).toBeVisible();
 });
 
 test("layout: first item near the top and no horizontal overflow", async ({ page }, info) => {

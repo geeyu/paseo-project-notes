@@ -766,7 +766,10 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     </ScrollView> : null} />;
   else content = list;
 
-  const sheetTitle = sheet?.mode === "editor" ? (sheet.editor.original ? t("board.edit", { kind: kindNoun(sheet.editor.fields.kind) }) : t("board.create", { kind: kindNoun(sheet.editor.fields.kind) })) : sheetItem ? (sheetItem.deletedAt ? t("board.trashDetail", { kind: KIND_LABELS[sheetItem.kind] }) : t("board.detail", { kind: KIND_LABELS[sheetItem.kind] })) : "";
+  const createHere = selection.kind === "module" ? selectionModule?.name : selection.kind === "pool" ? selectionPool?.name : null;
+  const sheetTitle = sheet?.mode === "editor" ? (sheet.editor.original ? t("board.edit", { kind: kindNoun(sheet.editor.fields.kind) })
+    : sheet.editor.fields.kind === "task" && createHere ? t("editor.newIn", { name: createHere }) : t("board.create", { kind: kindNoun(sheet.editor.fields.kind) }))
+    : sheetItem ? (sheetItem.deletedAt ? t("board.trashDetail", { kind: KIND_LABELS[sheetItem.kind] }) : t("board.detail", { kind: KIND_LABELS[sheetItem.kind] })) : "";
   return <View style={{ flex: 1, minHeight: 0, flexDirection: compact ? "column" : "row" }}>
     {compact ? null : <LibraryRail theme={theme} pools={pools} modules={modules} stats={stats} selection={selection} kind={kind} trash={trash}
       counts={counts} trashed={trashedItems.length} needs={needsIds.size} onSelection={setSelection}
@@ -788,9 +791,9 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
           {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
           <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} {...filing(sheetItem)} />
         </> : null}
-        {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} projects={projects} projectName={projectName} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
-          onChange={updateDraft} onProject={projectId => setSheet(current => current?.mode === "editor" && !current.editor.original ? { ...current, editor: { ...current.editor, projectId } } : current)}
-          onCancel={cancelEditor} onSave={() => void save()} onCopyDraft={() => void copy(`${editor.fields.title}\n\n${editor.fields.body}`.trim())}
+        {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
+          pools={pools} modules={modules} onFiling={(poolId, moduleId) => updateDraft({ poolId, moduleId })} onManage={() => setManageOpen(true)}
+          onChange={updateDraft} onCancel={cancelEditor} onSave={() => void save()} onCopyDraft={() => void copy(`${editor.fields.title}\n\n${editor.fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} /> : null}
       </Modal.Content>
     </Modal>

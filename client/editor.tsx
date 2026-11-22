@@ -3,16 +3,16 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Text, View } from "react-native";
-import type { BoardItem, BoardProject, NoteFields, NoteKind } from "../shared/board";
-import { Banner, Button, Chip, IconButton, Segmented, Spacer, fontSize, hairline, radius, space } from "./kit";
-import { ProjectList } from "./projects";
+import { Pressable, Text, TextInput, View } from "react-native";
+import type { BoardItem, NoteFields, NoteKind } from "../shared/board";
+import { Banner, Button, Chip, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { newChecklistId } from "./checklist";
 import { addDays, localDay, normalizeTags, weekBounds } from "../shared/organize";
 import { bodyMediaRefs } from "../shared/media";
 import { basename, fileLinkMarkdown, filePathFromLink } from "../shared/files";
 import { MediaPicture, useMediaImagesDirect, usePasteImages } from "./media";
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
-import { DueBadge, FieldLabel, FormField, KINDS, KIND_ICONS, KIND_LABELS, KIND_TONES, MARK_HUES, PickerButton, ScopeMark, StatusSegmented, TagChips, shortDay } from "./ui";
+import { FieldLabel, FormField, MARK_HUES, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, workTypeOf, shortDay } from "./ui";
 
 export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
 export function newFields(kind: NoteKind, status: NoteFields["status"] = "todo", filing: { poolId?: string | null; moduleId?: string | null; workType?: NoteFields["workType"] } = {}): NoteFields {
@@ -28,11 +28,15 @@ const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.tas
  * New / edit form for a bounded sheet body (Modal.Content scrollable={false}): the fields scroll on their own and
  * 保存 stays pinned — above the keyboard on phones, in the footer on desktop. The project is fixed after creation.
  */
-export function EditorForm({ theme, hostId, editor, projects, projectName, busy, compact, error, changedElsewhere, onChange, onProject, onCancel, onSave, onCopyDraft, onLoadLatest }: {
-  theme: PluginTheme; hostId: string; editor: Editor; projects: readonly BoardProject[]; projectName: (projectId: string) => string; busy: boolean; compact: boolean; error: string | null; changedElsewhere: boolean;
-  onChange: (fields: Partial<NoteFields>) => void; onProject: (projectId: string) => void; onCancel: () => void; onSave: () => void; onCopyDraft: () => void; onLoadLatest: () => void;
+export function EditorForm({ theme, hostId, editor, busy, compact, error, changedElsewhere, pools = [], modules = [], onFiling, onManage, onChange, onCancel, onSave, onCopyDraft, onLoadLatest }: {
+  theme: PluginTheme; hostId: string; editor: Editor; busy: boolean; compact: boolean; error: string | null; changedElsewhere: boolean;
+  /** The library tree: a task is filed under a pool and one of its modules; the Paseo project only matters at launch. */
+  pools?: readonly { id: string; name: string }[]; modules?: readonly { id: string; poolId: string; name: string }[];
+  onFiling?: (poolId: string, moduleId: string | null) => void; onManage?: () => void;
+  onChange: (fields: Partial<NoteFields>) => void; onCancel: () => void; onSave: () => void; onCopyDraft: () => void; onLoadLatest: () => void;
 }) {
-  const [picking, setPicking] = useState(false);
+  const [filingOpen, setFilingOpen] = useState(false);
+  const [stepText, setStepText] = useState("");
   const probe = useRpc(promptEnvironmentRpc);
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceNotice, setEnhanceNotice] = useState<string | null>(null);
@@ -107,12 +111,19 @@ export function EditorForm({ theme, hostId, editor, projects, projectName, busy,
     finally { if (mounted.current) setEnhancing(false); }
   }
   const today = localDay();
-  const { fields } = editor, creating = editor.original === null, name = projectName(editor.projectId), { colors } = theme;
+  const { fields } = editor, creating = editor.original === null, { colors } = theme;
+  const pool = pools.find(value => value.id === fields.poolId) ?? null;
+  const module = modules.find(value => value.id === fields.moduleId) ?? null;
   const bodyRefs = useMemo(() => bodyMediaRefs(fields.body), [fields.body]);
   const pastedImages = useMediaImagesDirect(bodyRefs, hostId);
   const removeImage = (ref: string) => onChange({ body: fields.body.split(`![image](${ref})`).join("").replace(/\n{3,}/g, "\n\n").trimEnd() });
-  const canSave = !busy && !enhancing && !changedElsewhere && fields.title.trim().length > 0 && projects.some(project => project.id === editor.projectId);
-  const kinds = <Segmented theme={theme} value={fields.kind} accessibilityLabel={t("editor.type")} options={KINDS.map(kind => ({ value: kind, label: KIND_LABELS[kind], icon: KIND_ICONS[kind], tone: KIND_TONES[kind] }))} onChange={kind => { if (!busy) onChange({ kind }); }} />;
+  const canSave = !busy && !enhancing && !changedElsewhere && fields.title.trim().length > 0;
+  const addStep = () => {
+    const text = stepText.trim();
+    if (!text || busy) return;
+    setStepText("");
+    onChange({ checklist: [...(fields.checklist ?? []), { id: newChecklistId(), text, done: false }] });
+  };
   const save = <Button theme={theme} label={t("editor.save")} variant="primary" busy={busy} disabled={!canSave} onPress={onSave} />;
   const copyDraft = <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" size="sm" onPress={onCopyDraft} />;
   const cancel = <Button theme={theme} label={t("editor.cancel")} disabled={busy} onPress={onCancel} />;
@@ -123,22 +134,68 @@ export function EditorForm({ theme, hostId, editor, projects, projectName, busy,
   const bar = { gap: space.md, paddingHorizontal: space.xl, paddingVertical: space.md, borderColor: colors.surface2 };
   return <View style={{ flex: 1, minHeight: 0 }}>
     {compact ? <View style={[bar, { borderBottomWidth: hairline }]}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>{kinds}<Spacer />{save}</View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}><Text numberOfLines={1} style={{ flex: 1, color: colors.foregroundMuted, fontSize: fontSize.small }}>{fields.kind === "task" ? `${pool?.name ?? t("board.unnamedProject")} / ${module?.name ?? t("checklist.ungrouped")}` : ""}</Text>{save}</View>
       {banners}
     </View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: space.lg, padding: space.xl }}>
-      {compact ? null : kinds}
-      <View style={{ gap: space.xs + 2 }}>
-        <FieldLabel theme={theme}>{t("editor.saveTo")}</FieldLabel>
-        <PickerButton theme={theme} block leading={<ScopeMark theme={theme} project={projects.find(project => project.id === editor.projectId) ?? { id: editor.projectId, name, path: "" }} />} label={name} disabled={!creating || busy}
-          trailingIcon={creating ? (picking ? "ChevronUp" : "ChevronDown") : "LockKeyhole"} accessibilityLabel={creating ? t("editor.saveToProject", { name }) : t("editor.fixedProject", { name })} expanded={creating ? picking : undefined} onPress={() => setPicking(!picking)} />
-        {picking && creating ? <View style={{ marginHorizontal: -space.md }}>
-          <ProjectList theme={theme} projects={projects} selectedId={editor.projectId} searchLabel={t("editor.searchProject")} onSelect={project => { onProject(project.id); setPicking(false); }} />
+      {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
+        <FieldLabel theme={theme}>{t("editor.filing")}</FieldLabel>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <Icon name="FolderTree" size={15} color={colors.foregroundMuted} />
+          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body }}>
+            {pool?.name ?? t("board.unnamedProject")}<Text style={{ color: colors.foregroundMuted }}> / </Text>{module?.name ?? t("checklist.ungrouped")}
+          </Text>
+          <Button theme={theme} label={t("editor.changeFiling")} icon="FolderInput" size="sm" variant="ghost" disabled={busy || !pools.length} onPress={() => setFilingOpen(value => !value)} />
+        </View>
+        {!pools.length ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.emptyPools")}</Text>
+          {onManage ? <Button theme={theme} label={t("library.manage")} size="sm" variant="ghost" onPress={onManage} /> : null}
         </View> : null}
-      </View>
+        {filingOpen ? <View style={{ gap: 2, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, padding: space.xs }}>
+          {pools.map(value => <View key={value.id} style={{ gap: 1 }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", paddingHorizontal: space.sm, paddingTop: space.xs }}>{value.name}</Text>
+            <Pressable accessibilityRole="button" onPress={() => { onFiling?.(value.id, null); setFilingOpen(false); }}
+              style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: value.id === fields.poolId && !fields.moduleId ? toneColor(theme, "info", "soft") : "transparent" }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("checklist.ungrouped")}</Text>
+            </Pressable>
+            {modules.filter(entry => entry.poolId === value.id).map(entry => <Pressable key={entry.id} accessibilityRole="button" onPress={() => { onFiling?.(value.id, entry.id); setFilingOpen(false); }}
+              style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: entry.id === fields.moduleId ? toneColor(theme, "info", "soft") : "transparent" }}>
+              <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{entry.name}</Text>
+            </Pressable>)}
+          </View>)}
+        </View> : null}
+      </View> : null}
       <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => onChange({ title })} maxLength={160} editable={!busy} autoFocus={creating} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? onSave : undefined} />
+      {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
+        <FieldLabel theme={theme}>{t("editor.workType")}</FieldLabel>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
+          {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={(fields.workType ?? workTypeOf(fields)) === type}
+            onPress={() => { if (!busy) onChange({ workType: type }); }} />)}
+        </View>
+      </View> : null}
       <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => onChange({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
         footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : { text: t("editor.imageHint") }} />
+      {fields.kind === "task" ? <View style={{ gap: space.sm }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <Icon name="ListChecks" size={14} color={colors.foregroundMuted} />
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("checklist.title", { done: (fields.checklist ?? []).filter(step => step.done).length, total: (fields.checklist ?? []).length })}</Text>
+        </View>
+        {(fields.checklist ?? []).map(step => <View key={step.id} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32 }}>
+          <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: step.done }} accessibilityLabel={step.text} disabled={busy}
+            onPress={() => onChange({ checklist: (fields.checklist ?? []).map(value => value.id === step.id ? { ...value, done: !value.done } : value) })}
+            style={{ width: 19, height: 19, borderRadius: 6, borderWidth: 1.5, alignItems: "center", justifyContent: "center", borderColor: step.done ? toneColor(theme, "success", "mark") : colors.border, backgroundColor: step.done ? toneColor(theme, "success", "mark") : "transparent" }}>
+            {step.done ? <Icon name="Check" size={12} color={colors.surface0} /> : null}
+          </Pressable>
+          <Text style={{ flex: 1, color: step.done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, textDecorationLine: step.done ? "line-through" : "none" }}>{step.text}</Text>
+          <IconButton theme={theme} icon="X" size="sm" label={t("checklist.remove", { text: step.text })} disabled={busy}
+            onPress={() => onChange({ checklist: (fields.checklist ?? []).filter(value => value.id !== step.id) })} />
+        </View>)}
+        {(fields.checklist ?? []).length < 50 ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <TextInput value={stepText} onChangeText={setStepText} editable={!busy} maxLength={200} placeholder={t("checklist.placeholder")} onSubmitEditing={addStep}
+            style={{ flex: 1, minHeight: 36, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground, backgroundColor: colors.surface1 }} />
+          <Button theme={theme} label={t("checklist.add")} icon="Plus" size="sm" disabled={busy || !stepText.trim()} onPress={addStep} />
+        </View> : null}
+      </View> : null}
       <View style={{ gap: space.sm }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
           <Button theme={theme} label={t("files.insert")} icon="Paperclip" size="sm" disabled={busy} onPress={() => setFileOpen(value => !value)} />
