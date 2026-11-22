@@ -42,7 +42,7 @@ function host() {
   const removers: ReturnType<typeof vi.fn>[] = [];
   const removal = () => { const remove = vi.fn(); removers.push(remove); return remove; };
   const client = {
-    paseo: { agents: { list } }, rpc: vi.fn(async (..._args: unknown[]) => ({})),
+    paseo: { agents: { list } }, rpc: vi.fn(async (..._args: unknown[]) => ({})), openScreen: vi.fn(),
     addScreen: vi.fn(screen => { screens.push({ ...screen, title: typeof screen.title === "function" ? screen.title({}) : screen.title }); return removal(); }), addSurface: vi.fn(removal), addSidebarHeaderItem: vi.fn(removal), addSidebarItem: vi.fn(removal),
     addWorkspacePanel: vi.fn(removal), addCommandCenterItem: vi.fn(removal), addAttachmentSource: vi.fn(removal),
     addSlashCommand: vi.fn(command => { slashes.push(command); return removal(); }),
@@ -54,7 +54,7 @@ describe("composer contributions", () => {
   it("registers named screens and preserves the legacy registration path", async () => {
     const modern = host(); const stop = contribute(modern.client as unknown as PluginClientContext);
     await Promise.resolve();
-    expect(modern.screens.map(screen => [screen.id, screen.title])).toEqual([["notes", "拾页 · 项目手记"], ["prompts", "拾页 · 提示词库"]]);
+    expect(modern.screens.map(screen => [screen.id, screen.title])).toEqual([["notes", "项目手记"], ["prompts", "提示词库"]]);
     expect(modern.client.addSurface).not.toHaveBeenCalled();
     expect(modern.client.addSidebarHeaderItem).toHaveBeenCalledTimes(1);
     expect(modern.client.addAttachmentSource).toHaveBeenCalledTimes(1);
@@ -118,6 +118,19 @@ describe("composer contributions", () => {
     stop(); shared.directory.dispose(); shared.quick.dispose();
     expect(h.unsubscribe).toHaveBeenCalledTimes(1);
     expect(h.release).toHaveBeenCalledTimes(1);
+  });
+  it("adds a back-to-task pill for agents started from a note", async () => {
+    const h = host(), shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
+    await Promise.resolve();
+    h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-1", workspaceId: "workspace-1", labels: { "project-notes.item-id": "task-1" } } } });
+    const pill = h.pills.find(entry => entry.id === "note-task");
+    expect(pill).toBeDefined();
+    expect(pill.button.behavior.kind).toBe("action");
+    pill.button.behavior.onPress();
+    expect(h.client.openScreen).toHaveBeenCalledWith({ screenId: "notes", params: { itemId: "task-1" } });
+    h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-1", workspaceId: "workspace-1" } } });
+    expect(pill.registration.remove).toHaveBeenCalledTimes(1);
+    stop(); shared.directory.dispose(); shared.quick.dispose();
   });
   it("reads subsequent metadata pages and preserves an update that arrives during pagination", async () => {
     const h = host();

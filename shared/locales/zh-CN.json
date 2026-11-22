@@ -4,12 +4,12 @@
   },
   "boot": {
     "name": "项目手记",
-    "screenTitle": "拾页 · 项目手记",
-    "promptsTitle": "拾页 · 提示词库",
+    "screenTitle": "项目手记",
+    "promptsTitle": "提示词库",
     "settingsTitle": "语言",
-    "openNotes": "打开拾页 · 项目手记",
-    "openProjects": "打开拾页 · 全部项目",
-    "keywordBrand": "拾页",
+    "openNotes": "打开项目手记",
+    "openProjects": "打开项目手记 · 全部项目",
+    "keywordBrand": "项目手记",
     "keywordNotes": "手记",
     "keywordProjects": "项目",
     "keywordTasks": "任务",
@@ -41,7 +41,9 @@
     "quickMenuTitle": "一键发送",
     "quickMenuLabel": "一键 {count}",
     "quickMenuNarrow": "一键 {count}",
-    "quickManage": "管理一键发送…"
+    "quickManage": "管理一键发送…",
+    "backToNotes": "回到项目手记",
+    "backToNotesLabel": "项目手记"
   },
   "settings": {
     "description": "按项目整理任务、提示词和想法。"
@@ -454,12 +456,7 @@
     "projectsTimeout": "读取 Paseo 项目列表超时，请稍后刷新。",
     "inbox": "随手记",
     "removedProject": "项目已移除，手记仍保留",
-    "historicalProject": "历史项目 · {id}",
-    "parentMissing": "父任务已不存在，请刷新。",
-    "parentNotTask": "只有任务可以作为父任务，子任务也必须是任务。",
-    "parentSelf": "任务不能成为自己的子任务。",
-    "parentDepth": "子任务只支持一层，不能再往下挂。",
-    "hasChildren": "这条任务已有子任务，不能再改成非任务或挂到别的任务下。"
+    "historicalProject": "历史项目 · {id}"
   },
   "serverEnhance": {
     "inboxNoDirectory": "随手记没有项目目录，请填写范围和测试命令。",
@@ -500,9 +497,7 @@
     "sourceTitle": "手记 #{id} · {title}",
     "failedBeforeCreate": "{cause}。尚未创建工作区或代理，可以修改选项后重试。",
     "failedUncertain": "{cause}。工作区或会话可能已经创建，请先检查，不会自动重复启动。",
-    "subtasks": "子任务：",
-    "filesMissing": "以下文件在启动时找不到，未附带给 Agent：\n{files}",
-    "parentTask": "父任务：{title}"
+    "filesMissing": "以下文件在启动时找不到，未附带给 Agent：\n{files}"
   },
   "serverComposer": {
     "historicalProject": "历史项目",
@@ -559,7 +554,7 @@
     "ambiguousProjectName": "名称「{wanted}」匹配多个项目：{projects}。请写完整名称或项目 ID。",
     "projectNotFound": "找不到项目「{wanted}」。可用项目：{projects}",
     "none": "（无）",
-    "usage": "拾页 · 项目手记 命令行\n\n用法：node bin/notes.mjs <命令> [选项]\n\n命令：\n  projects                       列出可归属的项目（含 inbox 随手记）\n  list [--project <ref>] [--kind task|prompt|idea] [--status todo|doing|done] [--all] [--trash] [--limit N]\n                                 列出手记；默认排除已完成任务与回收站，--all 包含已完成\n  add --title <标题> [--project <ref>] [--kind task|prompt|idea] [--body <正文> | --body-file <路径|->]\n      [--status todo|doing|done] [--high] [--pinned] [--due today|tomorrow|+N|YYYY-MM-DD] [--tags 标签,标签]\n      [--request-id <id>]\n                                 新增一条；省略 --project 时按当前目录（或 PASEO_AGENT_CWD）归属\n  show <itemId> [--history]      显示一条完整内容；--history 单独读取最近 10 版修改快照\n  update <itemId> [--title] [--body|--body-file] [--kind] [--status] [--high|--normal] [--pinned|--no-pinned]\n                [--due …|--no-due] [--tags 标签,标签]\n  done <itemId>                  标记任务完成\n  delete <itemId> / restore <itemId>\n                                 移入 / 移出回收站\n\n通用：--json 机器可读输出；--project 接受 inbox、prj_… ID、绝对路径或项目名称。\n正文最多 32000 字：--body-file 只读普通文件，- 读标准输入，都不超过 96000 字节。时间按 UTC 显示。\n数据目录：$PASEO_HOME/plugin-data/project-notes/boards（与插件界面同一份文件）。\n\n示例：\n  node bin/notes.mjs add --project inbox --title \"待整理的任务\" --body-file - <<'EOF'\n  ...多行设计说明...\n  EOF\n  node bin/notes.mjs list --project inbox --kind task\n  node bin/notes.mjs done 3f1c…\n",
+    "usage": "项目手记 命令行\n\n用法：node bin/notes.mjs <命令> [选项]\n\n命令：\n  projects                       列出可归属的项目（含 inbox 随手记）\n  list [--project <ref>] [--kind task|prompt|idea] [--status todo|doing|done] [--all] [--trash] [--limit N]\n                                 列出手记；默认排除已完成任务与回收站，--all 包含已完成\n  add --title <标题> [--project <ref>] [--kind task|prompt|idea] [--body <正文> | --body-file <路径|->]\n      [--status todo|doing|done] [--high] [--pinned] [--due today|tomorrow|+N|YYYY-MM-DD] [--tags 标签,标签]\n      [--request-id <id>]\n                                 新增一条；省略 --project 时按当前目录（或 PASEO_AGENT_CWD）归属\n  show <itemId> [--history]      显示一条完整内容；--history 单独读取最近 10 版修改快照\n  update <itemId> [--title] [--body|--body-file] [--kind] [--status] [--high|--normal] [--pinned|--no-pinned]\n                [--due …|--no-due] [--tags 标签,标签]\n  done <itemId>                  标记任务完成\n  delete <itemId> / restore <itemId>\n                                 移入 / 移出回收站\n\n通用：--json 机器可读输出；--project 接受 inbox、prj_… ID、绝对路径或项目名称。\n正文最多 32000 字：--body-file 只读普通文件，- 读标准输入，都不超过 96000 字节。时间按 UTC 显示。\n数据目录：$PASEO_HOME/plugin-data/project-notes/boards（与插件界面同一份文件）。\n\n示例：\n  node bin/notes.mjs add --project inbox --title \"待整理的任务\" --body-file - <<'EOF'\n  ...多行设计说明...\n  EOF\n  node bin/notes.mjs list --project inbox --kind task\n  node bin/notes.mjs done 3f1c…\n",
     "trash": " [回收站]",
     "item": "{kind} {status} {marks} {id}  {title}  · {project}{trash}  （第 {revision} 版，{time}）",
     "streamTooLarge": "{label}过大：超过 {maxBytes} 字节的上限。",

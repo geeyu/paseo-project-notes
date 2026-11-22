@@ -22,8 +22,8 @@ function markColor(surface: string, light: string, dark: string): string {
   const luminance = 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
   return 1.05 / (luminance + 0.05) > (luminance + 0.05) / 0.05 ? dark : light;
 }
-/** The kit's violet (prompts) and amber (waits for something) marks. */
-const VIOLET: [string, string] = ["#8B5CF6", "#A78BFA"], AMBER: [string, string] = ["#D97706", "#FBBF24"];
+/** The kit's violet (prompts), amber (waits for something) and blue (the notes screen) marks. */
+const VIOLET: [string, string] = ["#8B5CF6", "#A78BFA"], AMBER: [string, string] = ["#D97706", "#FBBF24"], BLUE: [string, string] = ["#2563EB", "#60A5FA"];
 const mark = (name: string, colors: [string, string]) => function PillMark({ theme, size }: PluginButtonIconProps) {
   return <Icon name={name} color={markColor(theme.colors.surface0, colors[0], colors[1])} size={size} />;
 };
@@ -36,6 +36,9 @@ const mark = (name: string, colors: [string, string]) => function PillMark({ the
 export function contributePromptPills(client: PluginClientContext, PromptPopover: ComponentType<PluginButtonContentProps & { quick?: QuickEntry }>, services: { directory: AgentDirectory; quick: QuickStore }, actions: () => Promise<QuickActions>) {
   if (typeof client.addComposerPill !== "function") return () => {};
   const { directory, quick: store } = services;
+  function NotesIcon({ theme, size }: PluginButtonIconProps) {
+    return <Icon name="NotebookPen" color={markColor(theme.colors.surface0, BLUE[0], BLUE[1])} size={size} />;
+  }
   function PromptIcon({ theme, size }: PluginButtonIconProps) {
     useI18n();
     const toast = useToast();
@@ -71,6 +74,12 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   quick.setNarrow(narrow());
   const resized = Dimensions.addEventListener?.("change", () => quick.setNarrow(narrow()));
   const library = new Map<string, { workspaceId: string; registration: PluginButtonRegistration }>();
+  // Agents started from a task carry its id: a second pill returns to that task's note, so the workspace never traps you.
+  const back = new Map<string, { workspaceId: string; itemId: string; registration: PluginButtonRegistration }>();
+  const openNotes = (itemId: string) => {
+    if (typeof client.openScreen === "function") client.openScreen({ screenId: "notes", params: { itemId } });
+    else if (typeof client.openSurface === "function") client.openSurface("notes");
+  };
   let stopped = false, capabilities: "none" | "loading" | "loaded" = "none";
   // Whether a running agent takes a message mid-turn depends on the daemon's provider config: read it once a prompt shows.
   const loadCapabilities = () => {
@@ -78,7 +87,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     capabilities = "loading";
     client.rpc(composerCapabilitiesRpc, {}).then(result => { if (stopped) return; capabilities = "loaded"; quick.setSteerable(result.steerableProviders); }, () => { capabilities = "none"; });
   };
-  function remove(id: string) { library.get(id)?.registration.remove(); library.delete(id); quick.removeAgent(id); }
+  function remove(id: string) { library.get(id)?.registration.remove(); library.delete(id); back.get(id)?.registration.remove(); back.delete(id); quick.removeAgent(id); }
   function put(agent: AgentLite) {
     if (stopped) return;
     if (!agent.workspaceId) { remove(agent.id); return; }
@@ -86,7 +95,15 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
       remove(agent.id);
       library.set(agent.id, { workspaceId: agent.workspaceId, registration: client.addComposerPill({ id: "note-prompts", workspaceId: agent.workspaceId, agentId: agent.id, button: { title: t("boot.pillTitle"), label: t("boot.pillLabel"), icon: PromptIcon, behavior: { kind: "popover", Content: PromptPopover } } }) });
     }
-    // After the library pill: registration order is display order.
+    const known = back.get(agent.id);
+    if (agent.itemId) {
+      if (known?.workspaceId !== agent.workspaceId || known?.itemId !== agent.itemId) {
+        known?.registration.remove();
+        back.set(agent.id, { workspaceId: agent.workspaceId, itemId: agent.itemId, registration: client.addComposerPill({ id: "note-task", workspaceId: agent.workspaceId, agentId: agent.id,
+          button: { title: t("boot.backToNotes"), label: t("boot.backToNotesLabel"), icon: NotesIcon, behavior: { kind: "action", onPress: () => openNotes(agent.itemId!) } } }) });
+      }
+    } else if (known) { known.registration.remove(); back.delete(agent.id); }
+    // After the library and task pills: registration order is display order.
     quick.setAgent(agent);
   }
   const stopDirectory = directory.subscribe(changed => {
@@ -106,6 +123,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   const stopText = onTextChange(() => {
     // Presentation only (no behavior): an open library popover stays open.
     for (const pill of library.values()) pill.registration.update({ title: t("boot.pillTitle"), label: t("boot.pillLabel") });
+    for (const pill of back.values()) pill.registration.update({ title: t("boot.backToNotes"), label: t("boot.backToNotesLabel") });
     quick.refreshText();
   });
   return () => {
@@ -113,5 +131,6 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     stopText(); stopStore(); stopDirectory(); resized?.remove();
     quick.removeAll();
     for (const id of [...library.keys()]) remove(id);
+    for (const id of [...back.keys()]) remove(id);
   };
 }

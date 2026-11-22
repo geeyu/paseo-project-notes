@@ -41,7 +41,9 @@
     "quickMenuTitle": "One-tap prompts",
     "quickMenuLabel": "One-tap {count}",
     "quickMenuNarrow": "{count}",
-    "quickManage": "Manage one-tap prompts…"
+    "quickManage": "Manage one-tap prompts…",
+    "backToNotes": "Back to Project Notes",
+    "backToNotesLabel": "Project notes"
   },
   "settings": {
     "description": "Tasks, prompts and ideas organized by project."
@@ -487,12 +489,7 @@
     "projectsTimeout": "Reading the Paseo project list timed out. Refresh again shortly.",
     "inbox": "Inbox",
     "removedProject": "Project removed; notes are preserved",
-    "historicalProject": "Past project · {id}",
-    "parentMissing": "The parent task is gone. Refresh the board.",
-    "parentNotTask": "Only a task can hold subtasks, and a subtask must be a task too.",
-    "parentSelf": "A task cannot be its own subtask.",
-    "parentDepth": "Subtasks are one level deep; this one cannot go deeper.",
-    "hasChildren": "This task has subtasks, so it cannot become another kind or move under another task."
+    "historicalProject": "Past project · {id}"
   },
   "serverEnhance": {
     "inboxNoDirectory": "Inbox has no project directory. Enter the scope and test commands.",
@@ -533,9 +530,7 @@
     "sourceTitle": "Note #{id} · {title}",
     "failedBeforeCreate": "{cause}. No workspace or agent was created. Adjust the options and retry.",
     "failedUncertain": "{cause}. A workspace or session may already exist. Check it first; the launch will not be retried automatically.",
-    "subtasks": "Subtasks:",
-    "filesMissing": "These files were missing at launch and were not attached for the agent:\n{files}",
-    "parentTask": "Parent task: {title}"
+    "filesMissing": "These files were missing at launch and were not attached for the agent:\n{files}"
   },
   "serverComposer": {
     "historicalProject": "Past project",

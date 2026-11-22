@@ -48,11 +48,9 @@ function attachmentText(attachment: Attachment): string {
     : [`Uploaded file: ${attachment.fileName}`, `Path: ${attachment.path}`, `MIME: ${attachment.mimeType}`, `Size: ${attachment.size} bytes`].join("\n");
 }
 
-function sourceAttachment(note: BoardItem, projectName: string, steps: readonly BoardItem[], parent: BoardItem | null) {
+function sourceAttachment(note: BoardItem, projectName: string) {
   // The task is the user's edited prompt. Source metadata must not reintroduce deleted note content.
   const lines = [t("serverLaunch.sourceText", { id: note.id, project: projectName, title: note.title, status: { todo: t("serverLaunch.todo"), doing: t("serverLaunch.doing"), done: t("serverLaunch.done") }[note.status], priority: note.priority === "high" ? t("serverLaunch.yes") : t("serverLaunch.no") })];
-  if (parent) lines.push(t("serverLaunch.parentTask", { title: parent.title }));
-  if (steps.length) lines.push("", t("serverLaunch.subtasks"), ...steps.map(task => `- [${task.status === "done" ? "x" : " "}] ${task.title}`));
   return { type: "text" as const, mimeType: "text/plain" as const, contextKind: "project-notes", title: t("serverLaunch.sourceTitle", { id: note.id.slice(0, 8), title: note.title }), text: lines.join("\n") };
 }
 
@@ -255,14 +253,10 @@ export class LaunchService {
     if (input.modeId && !provider.modes.some(m => m.id === input.modeId)) throw new Error(t("serverLaunch.modeUnavailable"));
     if (input.thinkingOptionId && !model.thinkingOptions.some(m => m.id === input.thinkingOptionId)) throw new Error(t("serverLaunch.thinkingUnavailable"));
     const sourceProject = input.sourceProjectId === INBOX_PROJECT_ID ? t("serverLaunch.inbox") : options.projects.find(project => project.id === input.sourceProjectId)?.name ?? input.sourceProjectId;
-    const parent = note.parentId ? board.items.find(item => item.id === note.parentId && item.deletedAt === null) ?? null : null;
-    // A task's documents belong to the whole effort: a step inherits the files its parent links, and sees its siblings.
-    const steps = parent ? board.items.filter(item => item.parentId === parent.id && item.deletedAt === null)
-      : board.items.filter(item => item.parentId === note.id && item.deletedAt === null);
-    const attachments: Attachment[] = [sourceAttachment(note, sourceProject, steps, parent)];
+    const attachments: Attachment[] = [sourceAttachment(note, sourceProject)];
     const missing: string[] = [];
     const seenFiles = new Set<string>();
-    for (const reference of [...fileReferences(note.body), ...(parent ? fileReferences(parent.body) : [])]) {
+    for (const reference of fileReferences(note.body)) {
       if (seenFiles.has(reference.path)) continue;
       seenFiles.add(reference.path);
       const meta = await fileMeta(reference.path);

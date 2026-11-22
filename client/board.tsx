@@ -429,6 +429,20 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     return { pool, module, doing, bugs, all: [...pool.values()].reduce((sum, value) => sum + value, 0) };
   }, [activeItems, poolOf]);
   // Tasks whose agents wait for a person (approval, question) or failed: the rail's 需要我.
+  // Opened from an agent's 项目手记 pill: land on that task, in its module, with the detail already open.
+  const appliedTask = useRef<string | null>(null);
+  useEffect(() => {
+    const itemId = typeof params?.itemId === "string" ? params.itemId : null;
+    if (!itemId || appliedTask.current === itemId) return;
+    const item = allItems.find(entry => entry.id === itemId && entry.deletedAt === null && entry.kind === "task");
+    if (!item) return;
+    appliedTask.current = itemId;
+    const poolId = poolOf(item);
+    setKind("task"); setTrash(false); setOperationError(null);
+    setSelection(item.moduleId ? { kind: "module", poolId, moduleId: item.moduleId } : { kind: "pool", poolId });
+    setSelectedKey(itemKey(item));
+    if (compact) setSheet({ mode: "detail", key: itemKey(item) });
+  }, [params, allItems, compact, poolOf]);
   const [needsTick, setNeedsTick] = useState(0);
   const foreground = useForeground();
   useEffect(() => foreground && launches?.directory ? launches.directory.subscribe(() => setNeedsTick(value => value + 1)) : undefined, [foreground, launches?.directory]);

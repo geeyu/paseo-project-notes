@@ -11,7 +11,7 @@ import { BOARD_FILE_LIMIT_BYTES, OVERVIEW_LIMIT_BYTES, fieldsSchema, noteVersion
 const storedItemSchema = itemSchema.extend({ history: z.array(noteVersionSchema).optional(), historyKeys: z.array(z.string()).optional() });
 const historySchema = z.object({ projectId: z.string(), itemId: z.string().uuid(), versions: z.array(noteVersionSchema), protectedKeys: z.array(z.string()).default([]), committedKeys: z.array(z.string()).optional() });
 const documentSchema = snapshotSchema.extend({ items: z.array(storedItemSchema), version: z.union([z.literal(1), z.literal(2), z.literal(3)]), pendingHistory: z.array(z.union([z.string().uuid(), z.object({ itemId: z.string().uuid(), keys: z.array(z.string()) })])).optional(), receipts: z.array(z.object({ requestId: z.string(), hash: z.string(), stableHash: z.string().optional(), itemId: z.string(), removedIds: z.array(z.string().uuid()).optional() })) });
-/** Notes written before deadlines, tags, sources or subtasks carry none of them; keep one stable shape on disk. */
+/** Notes written before deadlines, tags, sources or the library carry none of them; keep one stable shape on disk. */
 function normalizeFields<T extends object>(fields: T): T {
   const target = fields as Record<string, unknown>;
   if (target.due === undefined) target.due = null;
@@ -30,26 +30,6 @@ function normalizeFields<T extends object>(fields: T): T {
 }
 const versionKey = (version: NoteVersion) => createHash("sha256").update(JSON.stringify(version)).digest("hex");
 type BoardDocument = z.infer<typeof documentSchema>;
-type StoredItem = z.infer<typeof storedItemSchema>;
-const parentOf = (item: Pick<StoredItem, "parentId">) => item.parentId ?? null;
-const childIds = (doc: BoardDocument, itemId: string) => doc.items.filter(item => parentOf(item) === itemId).map(item => item.id);
-/**
- * Subtasks are one level deep, live in the same board, and only tasks have them. A note that already has subtasks
- * cannot become anything else, so a subtask never ends up under a prompt or an idea.
- */
-function assertParent(doc: BoardDocument, itemId: string | null, parentId: string | null | undefined, kind: NoteFields["kind"]) {
-  if (!parentId) return;
-  if (kind !== "task") throw new Error(t("serverStore.parentNotTask"));
-  if (itemId && parentId === itemId) throw new Error(t("serverStore.parentSelf"));
-  const parent = doc.items.find(item => item.id === parentId);
-  if (!parent || parent.deletedAt) throw new Error(t("serverStore.parentMissing"));
-  if (parent.kind !== "task") throw new Error(t("serverStore.parentNotTask"));
-  if (parentOf(parent)) throw new Error(t("serverStore.parentDepth"));
-  if (itemId && childIds(doc, itemId).length) throw new Error(t("serverStore.hasChildren"));
-}
-function assertKind(doc: BoardDocument, itemId: string | null, kind: NoteFields["kind"]) {
-  if (itemId && kind !== "task" && childIds(doc, itemId).length) throw new Error(t("serverStore.hasChildren"));
-}
 /** Cross-process lock: the plugin subprocess and the CLI (bin/notes.mjs) may write the same board. */
 const LOCK_WAIT_MS = 10_000;
 /**
@@ -495,11 +475,8 @@ export class BoardStore {
     const beforeContentBytes = contentSize();
     const now = new Date().toISOString(), op = input.operation; let itemId: string;
     let removedIds: string[] = [];
-    /** The deletion a restore undoes, so only subtasks trashed with this task come back. */
-    let restoredFrom: string | null = null;
     if (op.type === "create") {
       if (doc.items.length >= 4000) throw new Error(t("serverStore.noteLimit"));
-      assertParent(doc, null, op.fields.parentId, op.fields.kind);
       itemId = randomUUID(); doc.items.unshift(storedItemSchema.parse({ ...normalizeFields(op.fields), id: itemId, projectId: input.projectId, revision: 1, createdAt: now, updatedAt: now, deletedAt: null, historyCount: 0, historyKeys: [] }));
     } else if (op.type === "emptyTrash") {
       if (doc.revision !== op.expectedRevision) throw new Error(t("serverStore.trashChanged"));
@@ -512,13 +489,10 @@ export class BoardStore {
       if (existing.revision !== op.expectedRevision) throw new Error(t("serverStore.noteChanged"));
       if (op.type !== "restore" && op.type !== "purge" && op.type !== "repairHistory" && existing.deletedAt) throw new Error(t("serverStore.noteTrashed"));
       if (op.type === "restore" && !existing.deletedAt) throw new Error(t("serverStore.alreadyRestored"));
-      if (op.type === "restore") restoredFrom = existing.deletedAt;
       if (op.type === "purge") {
         if (!existing.deletedAt) throw new Error(t("serverStore.trashFirst"));
-        // A subtask goes with its task; leaving it behind would turn it into a top-level task nobody asked for.
-        const removed = new Set([itemId, ...childIds(doc, itemId)]);
-        removedIds.push(...removed);
-        doc.items = doc.items.filter(item => !removed.has(item.id));
+        removedIds.push(itemId);
+        doc.items.splice(index, 1);
       } else if (op.type === "repairHistory") {
         const saved = await this.historyData(input.projectId, itemId), present = new Set(saved.versions.map(versionKey));
         existing.historyKeys = (existing.historyKeys ?? saved.committedKeys ?? []).filter(key => present.has(key));
@@ -531,12 +505,6 @@ export class BoardStore {
         const version = versions.find(entry => entry.revision === (op.type === "restoreVersion" ? op.revision : -1));
         if (op.type === "restoreVersion" && !version) throw new Error(t("serverStore.versionMissing"));
         const changes = op.type === "update" ? op.fields : version ? fieldsSchema.parse(version) : { deletedAt: op.type === "delete" ? now : null };
-        if (op.type === "update" || op.type === "restoreVersion") {
-          const nextKind = "kind" in changes ? (changes.kind as NoteFields["kind"]) : existing.kind;
-          const nextParent = "parentId" in changes ? ((changes as Partial<NoteFields>).parentId ?? null) : parentOf(existing);
-          assertKind(doc, itemId, nextKind);
-          assertParent(doc, itemId, nextParent, nextKind);
-        }
         const contentChanged = ("title" in changes && changes.title !== existing.title) || ("body" in changes && changes.body !== existing.body) || ("kind" in changes && changes.kind !== existing.kind);
         if (contentChanged) {
           const history = await this.history(input.projectId, itemId, existing.historyKeys);
@@ -553,15 +521,6 @@ export class BoardStore {
         const source = provided !== undefined ? provided : existing.source ? { ...existing.source, localEditedAt: now } : existing.source;
         doc.items[index] = storedItemSchema.parse({ ...existing, ...changes, source, revision: existing.revision + 1, updatedAt: now });
         normalizeFields(doc.items[index]!);
-      }
-    }
-    // A task's subtasks share its trash: they disappear with it and come back only if this very deletion put them there.
-    if (op.type === "delete" || op.type === "restore") {
-      const trashing = op.type === "delete";
-      for (const child of doc.items) {
-        if (parentOf(child) !== itemId || (trashing ? child.deletedAt !== null : child.deletedAt !== restoredFrom)) continue;
-        child.deletedAt = trashing ? now : null;
-        child.revision++; child.updatedAt = now;
       }
     }
     doc.revision++; doc.receipts.push({ requestId: input.requestId, hash, stableHash, itemId, ...(removedIds.length ? { removedIds } : {}) }); doc.receipts = doc.receipts.slice(-300);

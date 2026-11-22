@@ -145,14 +145,7 @@ export default function contribute(server: PluginServerContext) {
     const before = await store.read(input.projectId);
     const result = await store.write(input);
     const previous = before.items.find(item => item.id === result.itemId), current = result.board.items.find(item => item.id === result.itemId);
-    if (current && previous && previous.status !== current.status && current.kind === "task") {
-      lifecycle.schedule(current.id, current.status, paseo);
-      // Finishing a task puts its subtasks away too; reopening restores only the subtasks that are not done themselves.
-      for (const child of result.board.items) {
-        if (child.parentId !== current.id || child.deletedAt !== null) continue;
-        lifecycle.schedule(child.id, current.status === "done" ? "done" : child.status, paseo);
-      }
-    }
+    if (current && previous && previous.status !== current.status && current.kind === "task") lifecycle.schedule(current.id, current.status, paseo);
     return result;
   });
   return async () => { locales.dispose(); await lifecycle.stop(); deferred.stop(); await launches.stop(); projects.stop(); };
