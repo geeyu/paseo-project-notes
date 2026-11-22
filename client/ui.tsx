@@ -39,20 +39,24 @@ export interface NoteActions {
   open(item: BoardItem): void; start(item: BoardItem): void; edit(item: BoardItem): void; copy(item: BoardItem): void;
   remove(item: BoardItem): void; restore(item: BoardItem): void; status(item: BoardItem, status: TaskStatus): void;
   update(item: BoardItem, fields: Partial<NoteFields>): void;
-  /** Opens the editor on a new task under this one. */
-  addSubtask(item: BoardItem): void;
 }
 
-/** What a parent card shows about its subtasks without opening it. */
-export interface SubtaskSummary { total: number; done: number; next: string | null }
+export const WORK_TYPES = ["requirement", "bug", "chore"] as const;
+export const WORK_TYPE_TONES: Record<(typeof WORK_TYPES)[number], Tone> = { requirement: "info", bug: "warning", chore: "neutral" };
+export const WORK_TYPE_LABELS = { get requirement() { return t("workType.requirement"); }, get bug() { return t("workType.bug"); }, get chore() { return t("workType.chore"); } };
+/** A task's type, with notes written before types existed read from their tags. */
+export function workTypeOf(item: Pick<BoardItem, "workType" | "tags">): (typeof WORK_TYPES)[number] {
+  if (item.workType) return item.workType;
+  if (item.tags?.some(tag => /缺陷|bug/i.test(tag))) return "bug";
+  if (item.tags?.some(tag => /杂项|chore/i.test(tag))) return "chore";
+  return "requirement";
+}
 
-function SubtaskLine({ theme, summary }: { theme: PluginTheme; summary: SubtaskSummary }) {
-  const { colors } = theme, complete = summary.done === summary.total;
-  return <View aria-hidden style={[touch.ignore, { flexDirection: "row", alignItems: "center", gap: space.xs + 2, minWidth: 0 }]}>
-    <Icon name="ListTree" size={12} color={complete ? toneColor(theme, "success", "mark") : colors.foregroundMuted} />
-    <Text numberOfLines={1} style={{ flexShrink: 1, color: complete ? toneColor(theme, "success", "mark") : colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
-      {t("subtasks.progress", { done: summary.done, total: summary.total })}{summary.next ? t("subtasks.nextInline", { title: summary.next }) : ""}
-    </Text>
+/** 需求 / 缺陷 / 杂项: what the work is, not where it lives. */
+export function WorkTypeBadge({ theme, type }: { theme: PluginTheme; type: (typeof WORK_TYPES)[number] }) {
+  const tone = WORK_TYPE_TONES[type];
+  return <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5, borderWidth: hairline, borderColor: toneColor(theme, tone, "line"), backgroundColor: toneColor(theme, tone, "soft") }}>
+    <Text style={{ color: toneColor(theme, tone, "mark"), fontSize: 10.5, fontWeight: "600" }}>{WORK_TYPE_LABELS[type]}</Text>
   </View>;
 }
 
@@ -190,8 +194,15 @@ function NoteText({ theme, item, project, previewLines }: { theme: PluginTheme; 
   const preview = done ? "" : excerpt(item.body);
   // Grows without a zero basis: inside the column that also holds the launch line, `flex: 1` collapses on native (Yoga).
   return <View aria-hidden style={[touch.ignore, { flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 3 }]}>
-    <Text numberOfLines={2} style={{ color: done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, lineHeight: 20, fontWeight: "500" }}>{item.title}</Text>
+    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs + 2 }}>
+      {item.kind === "task" ? <WorkTypeBadge theme={theme} type={workTypeOf(item)} /> : null}
+      <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, lineHeight: 20, fontWeight: "500" }}>{item.title}</Text>
+    </View>
     {!done && item.tags?.length ? <TagChips theme={theme} tags={item.tags} /> : null}
+    {!done && item.checklist?.length ? <View aria-hidden style={[touch.ignore, { flexDirection: "row", alignItems: "center", gap: 4 }]}>
+      <Icon name="ListChecks" size={12} color={colors.foregroundMuted} />
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{t("checklist.progress", { done: item.checklist.filter(step => step.done).length, total: item.checklist.length })}</Text>
+    </View> : null}
     {preview ? <Text numberOfLines={previewLines} style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{preview}</Text> : null}
     <View style={{ paddingTop: 1 }}><NoteMeta theme={theme} item={item} project={project} /></View>
   </View>;
@@ -201,13 +212,12 @@ function NoteText({ theme, item, project, previewLines }: { theme: PluginTheme; 
  * Board card: status glyph (the one inline action), title, a short excerpt and the colored meta, then what the agents
  * it started are doing (pressing that opens the agent). Tap elsewhere opens the detail.
  */
-export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, subtasks }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; subtasks?: SubtaskSummary }) {
+export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks }) {
   const { colors } = theme;
   return <PressableFrame theme={theme} label={item.title} onPress={() => actions.open(item)} base={colors.surface1} hovered={colors.surface2} style={{ borderWidth: 1, borderColor: colors.border }}>
     <View style={{ paddingTop: space.md - 2, paddingLeft: space.md - 2 }}><StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} /></View>
     <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: space.md }]}>
       <NoteText theme={theme} item={item} project={project} previewLines={2} />
-      {subtasks ? <SubtaskLine theme={theme} summary={subtasks} /> : null}
       {launches && item.deletedAt === null ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
     </View>
   </PressableFrame>;
@@ -217,7 +227,7 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
  * List row (kit Row metrics): tasks lead with their status glyph, prompts and ideas with their colored kind icon (and
  * a copy button), the trash with the kind icon and a green 恢复. The selected row is tinted with the kind's color.
  */
-export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, subtasks }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; subtasks?: SubtaskSummary }) {
+export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks }) {
   const { colors } = theme, trashed = item.deletedAt !== null, task = item.kind === "task" && !trashed;
   const leading = task ? <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} /> : <KindIcon theme={theme} kind={item.kind} />;
   const trailing = trashed ? <View style={{ marginVertical: -space.xs }}><Button theme={theme} label={t("ui.restore")} icon="RotateCcw" size="sm" tone="success" disabled={busy} accessibilityLabel={t("ui.restoreTitle", { title: item.title })} onPress={() => actions.restore(item)} /></View>
@@ -226,7 +236,6 @@ export const NoteRow = memo(function NoteRow({ theme, item, project, selected = 
     <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{leading}</View>
     {launches && !trashed ? <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2 }]}>
       <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} />
-      {subtasks ? <SubtaskLine theme={theme} summary={subtasks} /> : null}
       <LaunchChip theme={theme} links={launches} itemId={item.id} />
     </View> : <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} />}
     {trailing ? <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{trailing}</View> : null}

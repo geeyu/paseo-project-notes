@@ -146,10 +146,10 @@
     "tags": "标签",
     "tagsNone": "没有标签",
     "imageOpen": "查看大图",
-    "imageClose": "关闭"
+    "imageClose": "关闭",
+    "move": "移动到模块"
   },
   "board": {
-    "allProjects": "全部项目",
     "operationFailed": "操作没有完成，请重试。",
     "dataTooLarge": "手记数据超过上限",
     "deleted": "已彻底删除",
@@ -161,7 +161,6 @@
     "saved": "已保存",
     "trashed": "已移到回收站",
     "searchTrash": "搜索回收站",
-    "type": "类型",
     "backToNotes": "返回手记",
     "trash": "回收站",
     "syncing": "同步中",
@@ -178,7 +177,6 @@
     "readFailed": "暂时无法读取手记",
     "retry": "重试",
     "syncInterrupted": "同步中断，当前显示上次读取的内容。",
-    "selectProject": "选择项目",
     "purgeNote": "彻底删除手记",
     "cancel": "取消",
     "confirmPurge": "确认彻底删除",
@@ -191,16 +189,12 @@
     "unavailableProjects": "{projects}的手记暂时无法显示：{reason}。其余项目照常显示；请先备份，再精简这些手记。",
     "copyFailed": "复制失败：{error}",
     "restoredRevision": "已恢复第 {revision} 版",
-    "savedTo": "已保存到「{project}」",
     "restoredKind": "已恢复到「{kind}」",
     "movedStatus": "已移到{status}",
     "create": "新建{kind}",
-    "filterProject": "筛选项目：{project}",
     "search": "搜索{kind}",
     "purgeCount": "{count} 条，将彻底删除",
     "recoverableCount": "{count} 条，可恢复",
-    "unavailableProject": "「{project}」的手记暂时无法显示",
-    "unavailableAdvice": "{reason}。其余项目照常显示；请先备份，再精简这些手记。",
     "createStatusTask": "新建{status}任务",
     "purgeWarning": "将彻底删除「{title}」及其全部修改快照，无法恢复。",
     "emptyTrashWarning": "将彻底删除当前范围回收站内全部 {count} 条手记（含搜索未显示的）及其全部修改快照，无法恢复。",
@@ -209,7 +203,6 @@
     "noMatchingNotes": "没有匹配「{query}」的手记",
     "noMatchingKind": "没有匹配「{query}」的{kind}",
     "noKind": "还没有{kind}",
-    "projectNoKind": "「{project}」还没有{kind}",
     "edit": "编辑{kind}",
     "detail": "{kind}详情",
     "trashDetail": "回收站 · {kind}详情",
@@ -229,7 +222,8 @@
     "emptyToday": "今天没有到期的事",
     "emptyOverdue": "没有逾期的事",
     "emptyWeek": "本周没有到期的事",
-    "noTagged": "没有带「{tag}」标签的手记"
+    "noTagged": "没有带「{tag}」标签的手记",
+    "viewBoard": "看板视图"
   },
   "composer": {
     "operationFailed": "操作未完成，请重试。",
@@ -677,18 +671,49 @@
     "archivedToast": "已完成，关联会话已归档",
     "restoredToast": "已恢复，关联会话正在还原"
   },
-  "subtasks": {
-    "progress": "{done}/{total} 子任务",
-    "nextInline": " · 下一步 {title}",
-    "title": "子任务",
-    "add": "添加子任务",
-    "addTitle": "为「{title}」添加子任务",
-    "empty": "还没有子任务。把一件事拆成几步，每一步都能单独启动 Agent。",
-    "openParent": "打开父任务「{title}」",
-    "created": "子任务已添加",
-    "detached": "已从父任务移出",
-    "isSubtask": "这是一个子任务",
-    "detach": "移出父任务",
-    "parentLabel": "父任务：{title}"
+  "workType": {
+    "requirement": "需求",
+    "bug": "缺陷",
+    "chore": "杂项"
+  },
+  "checklist": {
+    "progress": "检查项 {done}/{total}",
+    "title": "检查项 {done}/{total}",
+    "empty": "还没有检查项。这里只勾选步骤，不单独开 Agent。",
+    "placeholder": "加一条检查项",
+    "add": "添加",
+    "remove": "删除检查项：{text}",
+    "ungrouped": "未分组"
+  },
+  "library": {
+    "all": "全部任务",
+    "doing": "进行中",
+    "bugs": "全部缺陷",
+    "prompts": "提示词",
+    "ideas": "想法",
+    "trash": "回收站",
+    "pools": "需求池",
+    "newPool": "新建需求池",
+    "poolName": "需求池名称",
+    "newModule": "新建模块",
+    "moduleName": "模块名称",
+    "manage": "管理需求池与模块",
+    "manageHint": "需求池是想法的大类，模块是里面的一堆事；任务只属于一个模块。",
+    "emptyPools": "还没有需求池。先建一个，比如「AI 伴学」。",
+    "emptyModules": "这个需求池还没有模块。",
+    "backToPools": "返回需求池",
+    "rename": "重命名",
+    "deletePool": "删除需求池",
+    "deleteModule": "删除模块",
+    "saved": "已保存",
+    "typeAll": "全部"
+  },
+  "tree": {
+    "poolMissing": "需求池已不存在，请刷新。",
+    "moduleMissing": "模块已不存在，请刷新。",
+    "poolLimit": "需求池最多 60 个。",
+    "moduleLimit": "模块最多 300 个。",
+    "revision": "需求池已在另一处更新，请重试。",
+    "poolInUse": "这个需求池里还有任务，先移走或删除它们。"
   }
 }

@@ -18,6 +18,14 @@ function normalizeFields<T extends object>(fields: T): T {
   if (target.tags === undefined) target.tags = [];
   if (target.source === undefined) target.source = null;
   if (target.parentId === undefined) target.parentId = null;
+  if (target.poolId === undefined) target.poolId = null;
+  if (target.moduleId === undefined) target.moduleId = null;
+  if (target.checklist === undefined) target.checklist = [];
+  if (target.workType === undefined && target.kind === "task") {
+    // Notes written before types existed carry the same distinction as tags; keep it on the first edit.
+    const tags = Array.isArray(target.tags) ? target.tags as string[] : [];
+    target.workType = tags.some(tag => /缺陷|bug/i.test(tag)) ? "bug" : tags.some(tag => /杂项|chore/i.test(tag)) ? "chore" : "requirement";
+  }
   return fields;
 }
 const versionKey = (version: NoteVersion) => createHash("sha256").update(JSON.stringify(version)).digest("hex");

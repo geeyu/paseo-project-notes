@@ -8,11 +8,14 @@ import { defaultStorageRoot } from "./server/store";
 import { readMediaList, saveMedia } from "./server/media";
 import { readFilePreview } from "./server/files";
 import { readFileRpc } from "./shared/files";
+import { readTaxonomyRpc, writeTaxonomyRpc } from "./shared/taxonomy";
+import { TaxonomyStore, applyTaxonomyOperation } from "./server/taxonomy";
+import { t } from "./shared/text";
 import { fieldsFor, listWorkitems, mappedItem, readConfig, statusOf, syncedFields } from "./server/projex";
 import { projexPreviewRpc, projexStatusRpc, projexSyncRpc } from "./shared/projex";
 import type { ProjexWorkItem } from "./shared/projex";
 import { DashboardService, ProjectDirectory, boardProjects } from "./server/dashboard";
-import { projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
+import { INBOX_PROJECT_ID, projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
 import { LaunchService, loadLaunchOptions } from "./server/launch";
 import { TaskLifecycle } from "./server/lifecycle";
 import { lifecycleSettings } from "./shared/lifecycle";
@@ -32,6 +35,7 @@ export default function contribute(server: PluginServerContext) {
   const store = new BoardStore();
   const projects = new ProjectDirectory();
   const dashboard = new DashboardService(store, projects);
+  const taxonomy = new TaxonomyStore();
   const launches = new LaunchService(store, projects);
   const lifecycleState = typeof server.registerSettings === "function" ? server.registerSettings(lifecycleSettings) : null;
   const lifecycle = new TaskLifecycle(launches, async () => {
@@ -49,6 +53,24 @@ export default function contribute(server: PluginServerContext) {
   if (typeof server.registerSettings === "function") server.registerSettings(quickSettings);
   const quick = new QuickPrompts(store, deferred, projects);
   registerClientChunks({ handle });
+  // A board older than the library becomes a pool with its Paseo project's name, so no note is orphaned.
+  const legacyPools = async (paseo: Parameters<typeof projects.list>[0]) => {
+    const [snapshots, listed] = await Promise.all([store.readAll().catch(() => []), projects.list(paseo).catch(() => [])]);
+    const names = new Map(boardProjects(listed).map(project => [project.id, project.name]));
+    // The inbox always exists, even before the first board file, so the first task has a home.
+    return [{ id: INBOX_PROJECT_ID, name: t("serverStore.inbox") }, ...snapshots.map(snapshot => ({ id: snapshot.projectId, name: names.get(snapshot.projectId) ?? t("serverStore.historicalProject", { id: snapshot.projectId.slice(0, 12) }) }))];
+  };
+  handle(readTaxonomyRpc, async (_input, { paseo }) => taxonomy.read(await legacyPools(paseo)));
+  handle(writeTaxonomyRpc, async (input, { paseo }) => {
+    const current = await taxonomy.read(await legacyPools(paseo));
+    const operation = input.operation;
+    if (operation.type === "pool.delete") {
+      const boards = await store.readAll();
+      const used = boards.some(board => board.items.some(item => item.deletedAt === null && (item.poolId ?? item.projectId) === operation.id));
+      if (used) throw new Error(t("tree.poolInUse"));
+    }
+    return taxonomy.write(current.revision, value => applyTaxonomyOperation(value, operation));
+  });
   handle(promptEnvironmentRpc, ({ projectId }, { paseo }) => probeProject(projectId, paseo, projects));
   handle(composerSearchRpc, (input, { paseo }) => composer.search(paseo, input.query, input.promptsOnly));
   handle(composerAttachmentsRpc, (input, { paseo }) => composer.attachments(paseo, input.query));

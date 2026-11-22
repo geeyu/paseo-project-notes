@@ -1,6 +1,6 @@
 Project Notes keeps tasks, prompts and ideas for each Paseo project on the daemon host. Tasks move through to do, doing and done; prompts support reusable variables; unassigned notes go to an inbox. Start work from a note by choosing a project and an agent, then editing its initial task. One-tap prompt pills and live agent status on task cards are included.
 
-A task can hold one level of subtasks, and its card shows step progress. File paths in a note become previewable references and travel with the agent's first message; a subtask inherits its parent's files. Finishing a task archives the workspaces it started and removes their worktrees, and undoing completion restores them with the conversation intact. Open Project Notes from the sidebar, the workspace panel, or the Command Center. `/notes` opens the panel, `/notes <text>` saves an inbox idea, and `/prompt` opens the prompt library.
+Tasks live in pools and modules, and a card shows checklist progress. File paths in a note become previewable references and travel with the agent's first message; a task passes its referenced files along when it starts an agent. Finishing a task archives the workspaces it started and removes their worktrees, and undoing completion restores them with the conversation intact. Open Project Notes from the sidebar, the workspace panel, or the Command Center. `/notes` opens the panel, `/notes <text>` saves an inbox idea, and `/prompt` opens the prompt library.
 
 ## Setup
 

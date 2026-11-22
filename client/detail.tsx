@@ -5,15 +5,24 @@ import { useQuery } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useEffect, useState } from "react";
 import { Modal, Icon } from "@getpaseo/plugin/client/react-native";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import { readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
-import { DueBadge, MARK_HUES, NEXT_STATUS, NoteMeta, StatusSegmented, StatusToggle, TagChips, shortDay, type NoteActions } from "./ui";
+import { DueBadge, MARK_HUES, NoteMeta, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, WorkTypeBadge, workTypeOf, shortDay, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
 import { NoteFiles } from "./files";
 
-const STEP_ORDER: Record<BoardItem["status"], number> = { doing: 0, todo: 1, done: 2 };
+/** A stable UUID for a checklist row; Hermes has no crypto.randomUUID, so fall back to Math.random there. */
+function checklistId(): string {
+  const crypto = (globalThis as { crypto?: { randomUUID?: () => string; getRandomValues?: (values: Uint8Array) => void } }).crypto;
+  if (crypto?.randomUUID) return crypto.randomUUID();
+  const bytes = new Uint8Array(16);
+  if (crypto?.getRandomValues) crypto.getRandomValues(bytes); else for (let index = 0; index < 16; index++) bytes[index] = Math.floor(Math.random() * 256);
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40; bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = [...bytes].map(value => value.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
 
 /** 一键发送 for a prompt in the detail: whether it is on, and turning it on or off. */
 export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
@@ -22,14 +31,18 @@ export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
  * Full text and every action of one note: the detail sheet on the board and phones, the right pane of list views.
  * Frequent actions come first (开始处理 / 复制 / 编辑, status); pin, priority and delete sit on a quieter second row.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, subtasks, parent, onAddSubtask, onOpenSubtask }: { theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string; onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>; quick?: QuickToggle; launches?: LaunchLinks;
-  /** A task's subtasks, in board order; the parent task when this note is one of its steps. */
-  subtasks?: readonly BoardItem[]; parent?: BoardItem | null; onAddSubtask?: () => void; onOpenSubtask?: (item: BoardItem) => void }) {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, poolName, moduleName, pools, modules, onFiling, hideStart = false }: { theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string; onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>; quick?: QuickToggle; launches?: LaunchLinks;
+  /** Where the task is filed, and the tree to move it in. */
+  poolName?: string; moduleName?: string | null; pools?: readonly { id: string; name: string }[]; modules?: readonly { id: string; poolId: string; name: string }[]; onFiling?: (poolId: string, moduleId: string | null) => void;
+  /** The phone layout has its own sticky action bar, so the inline start button would be a duplicate. */
+  hideStart?: boolean }) {
   const { colors } = theme, trashed = item.deletedAt !== null, grow = compact, high = item.priority === "high";
   const [historyOpen, setHistoryOpen] = useState(false);
   const [previewRevision, setPreviewRevision] = useState<number | null>(null);
   const [repairRevision, setRepairRevision] = useState<number | null>(null);
   const [imagePreview, setImagePreview] = useState<MediaImage | null>(null);
+  const [filingOpen, setFilingOpen] = useState(false);
+  const [stepText, setStepText] = useState("");
   useEffect(() => { setRepairRevision(null); }, [item.id, item.revision]);
   const loadHistory = useRpc(readHistoryRpc);
   const history = useQuery({ queryKey: ["project-notes", "history", hostId, item.projectId, item.id, item.revision],
@@ -37,41 +50,64 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
   const versions = history.data?.versions ?? [];
   const preview = versions.find(version => version.revision === previewRevision);
+  const addStep = () => {
+    const text = stepText.trim();
+    if (!text || busy) return;
+    const checklist = [...(item.checklist ?? []), { id: checklistId(), text, done: false }];
+    setStepText("");
+    actions.update(item, { checklist });
+  };
   const start = <Button key="start" theme={theme} label={t("detail.start")} icon="Play" variant={item.kind === "prompt" ? "secondary" : "primary"} tone={item.kind === "prompt" ? "info" : undefined} grow={grow} onPress={() => actions.start(item)} />;
   const copy = <Button key="copy" theme={theme} label={t("detail.copy")} icon="Copy" variant={item.kind === "prompt" && !trashed ? "primary" : "secondary"} grow={grow} onPress={() => actions.copy(item)} />;
   const edit = <Button key="edit" theme={theme} label={t("detail.edit")} icon="Pencil" grow={grow} disabled={busy} onPress={() => actions.edit(item)} />;
   const primaryRow = trashed ? [<Button key="restore" theme={theme} label={t("detail.restore")} icon="RotateCcw" variant="primary" grow={grow} busy={busy} onPress={() => actions.restore(item)} />, copy]
-    : item.kind === "prompt" ? [copy, edit, start] : [start, edit, copy];
+    : item.kind === "prompt" ? [copy, edit, start] : hideStart ? [edit, copy] : [start, edit, copy];
   return <View style={{ gap: space.lg }}>
     <View style={{ gap: space.xs + 2 }}>
       <Text selectable style={{ color: colors.foreground, fontSize: fontSize.heading, lineHeight: 26, fontWeight: "600" }}>{item.title}</Text>
       <NoteMeta theme={theme} item={item} project={project} />
     </View>
     {item.kind === "task" && !trashed ? <StatusSegmented theme={theme} value={item.status} onChange={status => { if (status !== item.status && !busy) actions.status(item, status); }} /> : null}
-    {parent ? <Pressable accessibilityRole="button" accessibilityLabel={t("subtasks.openParent", { title: parent.title })} onPress={() => onOpenSubtask?.(parent)}
-      style={state => ({ flexDirection: "row", alignItems: "center", gap: space.sm, alignSelf: "flex-start", paddingVertical: space.xs, paddingHorizontal: space.sm, borderRadius: radius.sm,
-        backgroundColor: (state as { hovered?: boolean }).hovered ? theme.colors.surface2 : "transparent" })}>
-      <Icon name="CornerUpLeft" size={13} color={colors.foregroundMuted} />
-      <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("subtasks.parentLabel", { title: parent.title })}</Text>
-    </Pressable> : null}
-    {item.kind === "task" && !trashed ? <View style={{ gap: space.sm }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-        <Icon name="ListTree" size={14} color={colors.foregroundMuted} />
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("subtasks.title")}{subtasks?.length ? ` · ${subtasks.filter(child => child.status === "done").length}/${subtasks.length}` : ""}</Text>
-        <Spacer />
-        {onAddSubtask ? <Button theme={theme} label={t("subtasks.add")} icon="Plus" size="sm" variant="secondary" disabled={busy} accessibilityLabel={t("subtasks.addTitle", { title: item.title })} onPress={onAddSubtask} /> : null}
+    {item.kind === "task" && !trashed ? <>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
+        {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} selected={workTypeOf(item) === type}
+          tone={WORK_TYPE_TONES[type]} onPress={() => { if (!busy && workTypeOf(item) !== type) actions.update(item, { workType: type }); }} />)}
       </View>
-      {subtasks?.length ? <View style={{ gap: space.xs, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, overflow: "hidden" }}>
-        {[...subtasks].sort((a, b) => STEP_ORDER[a.status] - STEP_ORDER[b.status] || a.updatedAt.localeCompare(b.updatedAt)).map(child =>
-          <View key={child.id} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.sm, paddingHorizontal: space.sm, borderTopWidth: hairline, borderTopColor: colors.border, opacity: child.status === "done" ? 0.72 : 1 }}>
-            <StatusToggle theme={theme} item={child} disabled={busy} onPress={() => actions.status(child, NEXT_STATUS[child.status])} />
-            <Pressable style={{ flex: 1, minWidth: 0 }} accessibilityRole="button" onPress={() => onOpenSubtask?.(child)}>
-              <Text numberOfLines={2} style={{ color: child.status === "done" ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, textDecorationLine: child.status === "done" ? "line-through" : "none" }}>{child.title}</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
+        <Icon name="FolderTree" size={14} color={colors.foregroundMuted} />
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foregroundMuted, fontSize: fontSize.small }}>
+          {poolName ?? t("board.unnamedProject")}{" / "}{moduleName ?? t("checklist.ungrouped")}
+        </Text>
+        <Spacer />
+        {onFiling ? <Button theme={theme} label={t("detail.move")} icon="FolderInput" size="sm" variant="ghost" disabled={busy} onPress={() => setFilingOpen(true)} /> : null}
+      </View>
+      <View style={{ gap: space.sm }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <Icon name="ListChecks" size={14} color={colors.foregroundMuted} />
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>
+            {t("checklist.title", { done: (item.checklist ?? []).filter(step => step.done).length, total: (item.checklist ?? []).length })}
+          </Text>
+        </View>
+        {(item.checklist ?? []).length ? <View style={{ gap: 2 }}>
+          {(item.checklist ?? []).map(step => <View key={step.id} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 34 }}>
+            <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: step.done }} accessibilityLabel={step.text} disabled={busy}
+              onPress={() => actions.update(item, { checklist: (item.checklist ?? []).map(value => value.id === step.id ? { ...value, done: !value.done } : value) })}
+              style={{ width: 20, height: 20, borderRadius: 6, borderWidth: 1.5, alignItems: "center", justifyContent: "center",
+                borderColor: step.done ? toneColor(theme, "success", "mark") : colors.border, backgroundColor: step.done ? toneColor(theme, "success", "mark") : "transparent" }}>
+              {step.done ? <Icon name="Check" size={13} color={colors.surface0} /> : null}
             </Pressable>
-            <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />
+            <Text style={{ flex: 1, color: step.done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, textDecorationLine: step.done ? "line-through" : "none" }}>{step.text}</Text>
+            <IconButton theme={theme} icon="X" size="sm" label={t("checklist.remove", { text: step.text })} disabled={busy}
+              onPress={() => actions.update(item, { checklist: (item.checklist ?? []).filter(value => value.id !== step.id) })} />
           </View>)}
-      </View> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{t("subtasks.empty")}</Text>}
-    </View> : null}
+        </View> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("checklist.empty")}</Text>}
+        {(item.checklist ?? []).length < 50 ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <TextInput value={stepText} onChangeText={setStepText} editable={!busy} maxLength={200} placeholder={t("checklist.placeholder")} onSubmitEditing={addStep}
+            style={{ flex: 1, minHeight: 36, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground, backgroundColor: colors.surface1 }} />
+          <Button theme={theme} label={t("checklist.add")} icon="Plus" size="sm" disabled={busy || !stepText.trim()} onPress={addStep} />
+        </View> : null}
+      </View>
+    </> : null}
     {!trashed ? <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.md }}>
       <View style={{ gap: space.xs }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("detail.due")}</Text>
@@ -131,6 +167,21 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         </View> : null}
       </> : null}
     </View> : null}
+    <Modal title={t("detail.move")} open={filingOpen} onOpenChange={setFilingOpen}>
+      <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.xs }}>
+        {pools?.map(pool => <View key={pool.id} style={{ gap: 2 }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", paddingTop: space.sm }}>{pool.name}</Text>
+          <Pressable accessibilityRole="button" onPress={() => { onFiling?.(pool.id, null); setFilingOpen(false); }}
+            style={{ paddingVertical: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: colors.surface2 }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body }}>{t("checklist.ungrouped")}</Text>
+          </Pressable>
+          {modules?.filter(module => module.poolId === pool.id).map(module => <Pressable key={module.id} accessibilityRole="button" onPress={() => { onFiling?.(pool.id, module.id); setFilingOpen(false); }}
+            style={{ paddingVertical: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: module.id === item.moduleId ? toneColor(theme, "info", "soft") : "transparent" }}>
+            <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{module.name}</Text>
+          </Pressable>)}
+        </View>)}
+      </Modal.Content>
+    </Modal>
     <Modal title={imagePreview ? t("detail.imageOpen") : ""} open={imagePreview !== null} onOpenChange={open => { if (!open) setImagePreview(null); }}>
       <Modal.Content contentContainerStyle={{ padding: space.md, gap: space.md }}>
         {imagePreview ? <MediaPicture image={imagePreview} /> : null}

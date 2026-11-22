@@ -18,7 +18,7 @@ const host = vi.hoisted(() => {
   return { appState, handlers: new Map<string, (input: any) => Promise<unknown>>(), calls: [] as { method: string; input: any }[], toasts, toast: { show: (message: string) => { toasts.push(message); }, error: (message: string) => { toasts.push(message); } } };
 });
 vi.mock("react-native", () => ({
-  View: "View", Text: "Text", Pressable: "Pressable", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, AppState: host.appState,
 }));
 vi.mock("../client/motion", () => ({ Ping: () => null, Breathe: ({ children }: { children: unknown }) => children, Flash: () => null, useChangeCount: () => 0 }));
@@ -91,7 +91,9 @@ const is = (node: ReactTestInstance, type: string) => (node.type as unknown) ===
 const texts = (root: ReactTestInstance) => root.findAll(node => is(node, "Text")).flatMap(node => node.children).filter((child): child is string => typeof child === "string");
 const labels = (root: ReactTestInstance) => root.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
 const press = (root: ReactTestInstance, label: string | RegExp) => act(async () => {
-  root.find(node => is(node, "Pressable") && (typeof label === "string" ? node.props.accessibilityLabel === label : label.test(node.props.accessibilityLabel ?? ""))).props.onPress();
+  const targets = root.findAll(node => is(node, "Pressable") && (typeof label === "string" ? node.props.accessibilityLabel === label : label.test(node.props.accessibilityLabel ?? "")));
+  if (!targets.length) throw new Error(`No Pressable labelled ${String(label)}`);
+  targets[0]!.props.onPress();
 });
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const calls = (method: string) => host.calls.filter(call => call.method === method).map(call => call.input);
@@ -112,6 +114,7 @@ beforeEach(() => {
   host.appState.currentState = "active"; host.calls.length = 0; host.handlers.clear(); host.toasts.length = 0; navigation.openAgent.mockReset();
   serverBoard = { projectId: "prj_git", revision: 1, items: [note({})] };
   host.handlers.set("project-notes.dashboard", async input => dashboard(input));
+  host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [], modules: [] }));
   host.handlers.set("project-notes.launches", async input => input.itemId
     ? { revision: "r-item", records: [{ launchId: "launch-0001", itemId: taskId, stage: "started", workspaceId: "ws-1", agentId: "agent-1", error: null, at: now }], agents: [] }
     : input.revision === "r-1" ? { unchanged: true, revision: "r-1" } : { revision: "r-1", records: [{ launchId: "launch-0001", itemId: taskId, stage: "started", workspaceId: "ws-1", agentId: "agent-1", error: null, at: now }] });
@@ -124,9 +127,9 @@ describe("task cards follow the agents their notes started", () => {
     const root = await mount({ directory: live.directory, quick: fakeQuick([]) });
     expect(texts(root)).toContain("运行中");
     expect(texts(root)).toContain("1 个子 Agent·3 分钟前");
-    // One records read for the whole board; never a timeline or a per-agent read.
-    expect(calls("project-notes.launches")).toEqual([{}]);
-    expect(host.calls.map(call => call.method).filter(method => !["project-notes.dashboard", "project-notes.launches"].includes(method))).toEqual([]);
+    // One records read for the board, one for the open detail; never a timeline or a per-agent read.
+    expect(calls("project-notes.launches")).toEqual([{}, { itemId: taskId }]);
+    expect(host.calls.map(call => call.method).filter(method => !["project-notes.dashboard", "project-notes.launches", "project-notes.taxonomy.read"].includes(method))).toEqual([]);
     await press(root, /^打开 Agent（运行中/);
     expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
     // The agent waits for an approval: amber 等你处理.

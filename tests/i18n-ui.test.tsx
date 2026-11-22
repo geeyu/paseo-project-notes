@@ -17,7 +17,7 @@ const host = vi.hoisted(() => ({
   calls: [] as { method: string; input: any }[], copies: [] as string[], toasts: [] as string[], refresh: vi.fn(),
 }));
 vi.mock("react-native", () => ({
-  View: "View", Text: "Text", Pressable: "Pressable", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
   useWindowDimensions: () => ({ width: 1120, height: 760 }),
@@ -80,6 +80,7 @@ beforeEach(() => {
   host.handlers.clear(); host.calls.length = 0; host.copies.length = 0; host.toasts.length = 0;
   host.refresh.mockResolvedValue({ agent: { id: "agent-i18n", provider: "example-provider", status: "running", activeTurn: { turnId: "turn-i18n" }, pendingPermissions: [], archivedAt: null } });
   host.handlers.set("project-notes.dashboard", async () => ({ projects: [project], boards: [{ projectId: project.id, revision: 1, items: [note] }] }));
+  host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [{ id: project.id, name: project.name, color: "blue", order: 0, createdAt: "2026-09-22T00:00:00.000Z" }], modules: [] }));
   host.handlers.set("project-notes.composer.search", async () => ({ items: [prompt], unavailable: 0, truncated: false }));
   host.handlers.set("project-notes.composer.capabilities", async () => ({ steerableProviders: [], slashSteerableProviders: [] }));
   host.handlers.set("project-notes.deferred.list", async () => []);
@@ -94,7 +95,7 @@ afterEach(async () => {
 describe("English views", () => {
   it("renders board actions and editor labels in English while preserving user content", async () => {
     await mount(createElement(NotesSurface, props));
-    expect(buttons()).toEqual(expect.arrayContaining(["New task", "Filter project: All projects", "用户原始标题: Move to In progress"]));
+    expect(buttons()).toEqual(expect.arrayContaining(["New task", "All tasks", "用户原始标题: Move to In progress"]));
     expect(texts()).toContain("用户原始标题");
     expect(texts()).toContain("To do");
     await press("New task");

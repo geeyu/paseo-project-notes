@@ -49,14 +49,41 @@ const seed = [
   note("prj_docs", "prompt", "英文周报模板", "Summarize this week's progress in three bullet points…", { updated: days(20), deleted: days(7) }),
 ];
 
-// One task split into steps, so the board shows progress and the detail manages them.
-const camp = seed[0];
-for (const [title, status, updated] of [["复现 30 秒超时并录下 Network", "done", hours(4)], ["超时后保留购物车内容", "doing", hours(3)], ["顶部提示与重试按钮", "todo", hours(1)]]) {
-  const step = note("prj_web", "task", title, "", { status, updated });
-  step.parentId = camp.id;
-  seed.push(step);
+const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+// The library tree. Pool ids equal legacy board ids, which is exactly how a real board becomes a pool.
+const taxonomy = {
+  revision: 1,
+  pools: [
+    { id: "prj_web", name: "AI 伴学", color: "blue", order: 0, createdAt: new Date(NOW).toISOString() },
+    { id: "prj_checkout", name: "教研云", color: "violet", order: 1, createdAt: new Date(NOW).toISOString() },
+    { id: "prj_monitor", name: "监控", color: "green", order: 2, createdAt: new Date(NOW).toISOString() },
+    { id: "prj_release", name: "发布流程", color: "amber", order: 3, createdAt: new Date(NOW).toISOString() },
+    { id: "prj_docs", name: "设计文档", color: "cyan", order: 4, createdAt: new Date(NOW).toISOString() },
+    { id: "__inbox__", name: "收集箱", color: "gray", order: 5, createdAt: new Date(NOW).toISOString() },
+  ],
+  modules: [
+    { id: "mod_camp", poolId: "prj_web", name: "训练营模块", order: 0, createdAt: new Date(NOW).toISOString() },
+    { id: "mod_bank", poolId: "prj_web", name: "题库模块", order: 1, createdAt: new Date(NOW).toISOString() },
+    { id: "mod_paper", poolId: "prj_checkout", name: "试卷模块", order: 0, createdAt: new Date(NOW).toISOString() },
+    { id: "mod_alert", poolId: "prj_monitor", name: "告警", order: 0, createdAt: new Date(NOW).toISOString() },
+  ],
+};
+const CAMP_STEPS = [
+  { id: uuid(901), text: "课程大纲", done: true },
+  { id: uuid(902), text: "讲师排期", done: true },
+  { id: uuid(903), text: "报名页与海报", done: false },
+  { id: uuid(904), text: "作业批改流程", done: false },
+  { id: uuid(905), text: "结营证明配置", done: false },
+];
+for (const item of seed) {
+  if (item.kind !== "task") continue;
+  item.poolId = item.projectId;
+  item.workType = /失败|修复|超时|告警|偶发|错误/.test(item.title) ? "bug" : /清单|文档|整理/.test(item.title) ? "chore" : "requirement";
+  if (item.projectId === "prj_web") item.moduleId = /CLI|发布清单/.test(item.title) ? "mod_bank" : "mod_camp";
+  if (item.projectId === "prj_checkout") item.moduleId = "mod_paper";
+  if (item.projectId === "prj_monitor") item.moduleId = "mod_alert";
+  item.checklist = item.title === "弱网时给购物车加上重试提示" ? CAMP_STEPS : [];
 }
-
 const boards = new Map();
 function board(projectId) {
   let value = boards.get(projectId);
@@ -73,7 +100,6 @@ if (scenario === "many") {
 }
 
 let revisionCounter = 1;
-const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 /** The one-tap prompt setting (a host setting in Paseo). */
 export const quickState = { revision: "quick-1", prompts: scenario === "empty" ? [] : [
   { projectId: "__inbox__", itemId: uuid(10), label: "代码评审：只看正确性", template: false, hidden: false, revision: 1 },
@@ -131,6 +157,18 @@ export async function call(method, input) {
     case "project-notes.prompt.environment": return { languages: input.projectId === "__inbox__" ? [] : ["TypeScript"], testCommands: input.projectId === "__inbox__" ? [] : ["npm run test"], notices: [] };
     case "project-notes.file.read": return { kind: "text", name: input.path.split("/").at(-1), path: input.path, size: 412, mime: "text/markdown",
       text: "# 弱网重试验收清单\n\n- [x] 断网后提交，购物车内容仍在\n- [x] 顶部提示可关闭\n- [ ] 重试成功后不再提示\n- [ ] 连续快速点按只提交一次\n", truncated: false };
+    case "project-notes.taxonomy.read": return structuredClone(taxonomy);
+    case "project-notes.taxonomy.write": {
+      const next = structuredClone(taxonomy);
+      const op = input.operation;
+      if (op.type === "pool.create") next.pools.push({ id: `pool:${uuid(++sequence + 500)}`, name: op.name, color: op.color ?? "blue", order: next.pools.length, createdAt: NOW });
+      if (op.type === "pool.update") { const pool = next.pools.find(value => value.id === op.id); if (pool && op.name) pool.name = op.name; }
+      if (op.type === "pool.delete") { next.pools = next.pools.filter(value => value.id !== op.id); next.modules = next.modules.filter(value => value.poolId !== op.id); }
+      if (op.type === "module.create") next.modules.push({ id: uuid(++sequence + 700), poolId: op.poolId, name: op.name, order: next.modules.length, createdAt: NOW });
+      if (op.type === "module.update") { const module = next.modules.find(value => value.id === op.id); if (module) module.name = op.name; }
+      if (op.type === "module.delete") next.modules = next.modules.filter(value => value.id !== op.id);
+      return next;
+    }
     case "project-notes.history": return { versions: structuredClone(histories.get(input.itemId) ?? []), missing: false, missingCount: 0, itemRevision: board(input.projectId).items.find(item => item.id === input.itemId)?.revision ?? 1 };
     case "project-notes.dashboard": {
       dashboardCount++;

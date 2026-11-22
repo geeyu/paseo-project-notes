@@ -15,8 +15,11 @@ import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
 import { DueBadge, FieldLabel, FormField, KINDS, KIND_ICONS, KIND_LABELS, KIND_TONES, MARK_HUES, PickerButton, ScopeMark, StatusSegmented, TagChips, shortDay } from "./ui";
 
 export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
-export function newFields(kind: NoteKind, status: NoteFields["status"] = "todo", parentId: string | null = null): NoteFields { return { kind, status, title: "", body: "", priority: "normal", pinned: false, parentId }; }
-export function editorFor(item: BoardItem): Editor { return { original: item, projectId: item.projectId, fields: { kind: item.kind, title: item.title, body: item.body, status: item.status, priority: item.priority, pinned: item.pinned, parentId: item.parentId ?? null } }; }
+export function newFields(kind: NoteKind, status: NoteFields["status"] = "todo", filing: { poolId?: string | null; moduleId?: string | null; workType?: NoteFields["workType"] } = {}): NoteFields {
+  return { kind, status, title: "", body: "", priority: "normal", pinned: false, parentId: null, checklist: [],
+    ...(kind === "task" ? { poolId: filing.poolId ?? null, moduleId: filing.moduleId ?? null, workType: filing.workType ?? "requirement" } : {}) };
+}
+export function editorFor(item: BoardItem): Editor { return { original: item, projectId: item.projectId, fields: { ...item, parentId: item.parentId ?? null, poolId: item.poolId ?? null, moduleId: item.moduleId ?? null, checklist: item.checklist ?? [] } }; }
 
 const TITLE_HINTS: Record<NoteKind, string> = { get task() { return t("editor.taskTitleHint"); }, get prompt() { return t("editor.promptTitleHint"); }, get idea() { return t("editor.ideaTitleHint"); } };
 const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.taskBodyHint"); }, get prompt() { return t("editor.promptBodyHint"); }, get idea() { return t("editor.ideaBodyHint"); } };
@@ -133,11 +136,6 @@ export function EditorForm({ theme, hostId, editor, projects, projectName, busy,
           <ProjectList theme={theme} projects={projects} selectedId={editor.projectId} searchLabel={t("editor.searchProject")} onSelect={project => { onProject(project.id); setPicking(false); }} />
         </View> : null}
       </View>
-      {fields.parentId ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-        <Icon name="ListTree" size={14} color={colors.foregroundMuted} />
-        <Text style={{ flexShrink: 1, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("subtasks.isSubtask")}</Text>
-        <Chip theme={theme} icon="X" label={t("subtasks.detach")} onPress={() => { if (!busy) onChange({ parentId: null }); }} />
-      </View> : null}
       <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => onChange({ title })} maxLength={160} editable={!busy} autoFocus={creating} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? onSave : undefined} />
       <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => onChange({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
         footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : { text: t("editor.imageHint") }} />

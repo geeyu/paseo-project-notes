@@ -152,10 +152,10 @@
     "tags": "Tags",
     "tagsNone": "No tags",
     "imageOpen": "Open the image",
-    "imageClose": "Close"
+    "imageClose": "Close",
+    "move": "Move to module"
   },
   "board": {
-    "allProjects": "All projects",
     "operationFailed": "The operation did not finish. Try again.",
     "dataTooLarge": "Notes exceed the size limit",
     "deleted": "Deleted permanently",
@@ -167,7 +167,6 @@
     "saved": "Saved",
     "trashed": "Moved to trash",
     "searchTrash": "Search trash",
-    "type": "Type",
     "backToNotes": "Back to notes",
     "trash": "Trash",
     "syncing": "Syncing",
@@ -184,7 +183,6 @@
     "readFailed": "Notes are temporarily unavailable",
     "retry": "Retry",
     "syncInterrupted": "Sync was interrupted. Showing the last loaded content.",
-    "selectProject": "Select project",
     "purgeNote": "Delete note permanently",
     "cancel": "Cancel",
     "confirmPurge": "Confirm permanent deletion",
@@ -200,11 +198,9 @@
     "unavailableProjects": "Notes for {projects} are temporarily unavailable: {reason}. Other projects are shown normally. Back up these notes, then reduce their size.",
     "copyFailed": "Copy failed: {error}",
     "restoredRevision": "Restored version {revision}",
-    "savedTo": "Saved to \"{project}\"",
     "restoredKind": "Restored to \"{kind}\"",
     "movedStatus": "Moved to {status}",
     "create": "New {kind}",
-    "filterProject": "Filter project: {project}",
     "search": "Search {kind}",
     "purgeCount": {
       "one": "{count} note will be deleted permanently",
@@ -214,8 +210,6 @@
       "one": "{count} note, can be restored",
       "other": "{count} notes, can be restored"
     },
-    "unavailableProject": "Notes for \"{project}\" are temporarily unavailable",
-    "unavailableAdvice": "{reason}. Other projects are shown normally. Back up these notes, then reduce their size.",
     "createStatusTask": "New task ({status})",
     "purgeWarning": "\"{title}\" and all its revision snapshots will be deleted permanently. This cannot be undone.",
     "emptyTrashWarning": {
@@ -227,7 +221,6 @@
     "noMatchingNotes": "No notes match \"{query}\"",
     "noMatchingKind": "No {kind} matches \"{query}\"",
     "noKind": "No {kind} yet",
-    "projectNoKind": "No {kind} in \"{project}\" yet",
     "edit": "Edit {kind}",
     "detail": "{kind} details",
     "trashDetail": "Trash · {kind} details",
@@ -247,7 +240,8 @@
     "emptyToday": "Nothing is due today",
     "emptyOverdue": "Nothing is overdue",
     "emptyWeek": "Nothing is due this week",
-    "noTagged": "No notes tagged {tag}"
+    "noTagged": "No notes tagged {tag}",
+    "viewBoard": "Board view"
   },
   "composer": {
     "operationFailed": "The action did not finish. Try again.",
@@ -716,18 +710,49 @@
     "archivedToast": "Done; linked sessions archived",
     "restoredToast": "Reopened; linked sessions are being restored"
   },
-  "subtasks": {
-    "progress": "{done}/{total} subtasks",
-    "nextInline": " · next: {title}",
-    "title": "Subtasks",
-    "add": "Add subtask",
-    "addTitle": "Add a subtask to {title}",
-    "empty": "No subtasks yet. Split the work into steps that can each start an agent.",
-    "openParent": "Open parent task {title}",
-    "created": "Subtask added",
-    "detached": "Moved out of the parent task",
-    "isSubtask": "This is a subtask",
-    "detach": "Move out",
-    "parentLabel": "Parent task: {title}"
+  "workType": {
+    "requirement": "Requirement",
+    "bug": "Bug",
+    "chore": "Chore"
+  },
+  "checklist": {
+    "progress": "{done}/{total} steps",
+    "title": "Steps {done}/{total}",
+    "empty": "No steps yet. They are ticked off; they do not start agents.",
+    "placeholder": "Add a step",
+    "add": "Add",
+    "remove": "Remove step: {text}",
+    "ungrouped": "Unsorted"
+  },
+  "library": {
+    "all": "All tasks",
+    "doing": "In progress",
+    "bugs": "All bugs",
+    "prompts": "Prompts",
+    "ideas": "Ideas",
+    "trash": "Trash",
+    "pools": "Pools",
+    "newPool": "New pool",
+    "poolName": "Pool name",
+    "newModule": "New module",
+    "moduleName": "Module name",
+    "manage": "Manage pools and modules",
+    "manageHint": "A pool is a big area; a module is a pile of work inside it. A task belongs to one module.",
+    "emptyPools": "No pools yet. Create one, such as AI Tutoring.",
+    "emptyModules": "This pool has no modules yet.",
+    "backToPools": "Back to pools",
+    "rename": "Rename",
+    "deletePool": "Delete pool",
+    "deleteModule": "Delete module",
+    "saved": "Saved",
+    "typeAll": "All"
+  },
+  "tree": {
+    "poolMissing": "The pool is gone. Refresh the library.",
+    "moduleMissing": "The module is gone. Refresh the library.",
+    "poolLimit": "Pools are limited to 60.",
+    "moduleLimit": "Modules are limited to 300.",
+    "revision": "The library changed elsewhere. Try again.",
+    "poolInUse": "This pool still has tasks. Move or delete them first."
   }
 }
