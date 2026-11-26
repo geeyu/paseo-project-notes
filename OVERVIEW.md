@@ -4,7 +4,7 @@ Tasks live in pools and modules, and a card shows checklist progress. File paths
 
 ## Setup
 
-Requires Paseo 0.11.1 or later on both daemon and app. No accounts or tokens are needed. Git preparation downloads the locked esbuild and zod dependencies from npm and builds the CLI, so the host needs npm and registry access. Starting work requires a configured provider; available models and profiles come from Paseo.
+Requires Paseo 0.15.4 or later on both daemon and app. No accounts or tokens are needed. Git preparation downloads the locked esbuild and zod dependencies from npm and builds the CLI, so the host needs npm and registry access. Starting work requires a configured provider; available models and profiles come from Paseo.
 
 ## Languages
 

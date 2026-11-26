@@ -4,7 +4,7 @@
 
 ## 准备工作
 
-需要 Paseo 0.11.1 或更新版本，daemon 和 App 都要满足。不需要账号或 token。从 Git 安装时，准备步骤会按锁文件从 npm 下载 esbuild 和 zod 依赖并构建 CLI，因此主机需要有 npm，并能访问 npm 仓库。「开始处理」需要已配置的 provider；可选的模型和 profile 来自 Paseo。
+需要 Paseo 0.15.4 或更新版本，daemon 和 App 都要满足。不需要账号或 token。从 Git 安装时，准备步骤会按锁文件从 npm 下载 esbuild 和 zod 依赖并构建 CLI，因此主机需要有 npm，并能访问 npm 仓库。「开始处理」需要已配置的 provider；可选的模型和 profile 来自 Paseo。
 
 ## 语言
 

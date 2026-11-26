@@ -1,6 +1,6 @@
 # 项目手记（Project Notes）
 
-Paseo 项目看板，版本 **0.14.0**，插件 ID `project-notes`。按项目记录任务、提示词和想法，并能从一条手记直接开工：新建工作区和 Agent，把手记作为第一条消息发出去；常用提示词可设为一键发送，任务卡上能看到它启动的 Agent 现在怎样。需要 Paseo 0.11.1 或更新版本（daemon 与 App 都要满足，旧版本会拒绝加载）。内置英文和简体中文，默认跟随系统，也支持用户自定义语言。
+Paseo 项目看板，版本 **0.15.2**，插件 ID `project-notes`。按项目记录任务、提示词和想法，并能从一条手记直接开工：新建工作区和 Agent，把手记作为第一条消息发出去；常用提示词可设为一键发送，任务卡上能看到它启动的 Agent 现在怎样。需要 Paseo 0.15.4 或更新版本（daemon 与 App 都要满足，旧版本会拒绝加载）。内置英文和简体中文，默认跟随系统，也支持用户自定义语言。
 
 插件市场的说明页见 [OVERVIEW.md](OVERVIEW.md)，版本变化见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -82,16 +82,33 @@ Paseo 项目看板，版本 **0.14.0**，插件 ID `project-notes`。按项目�
 
 ## 安装
 
-本目录是插件集合仓库里的一个插件。从 Git 安装时指定子目录 `project-notes`，把 `<owner>/<repo>` 换成发布这个集合的仓库：
+需要 Paseo 0.15.4 或更新版本（daemon 与 App 都要满足，旧版本会拒绝加载）。本插件不需要账号或 token，运行时只用 Paseo 自带的库，不必安装依赖。
 
-```sh
-paseo plugin add git:<owner>/<repo>:project-notes
-paseo plugin ls project-notes
-```
+1. 解压到**长期保留**的目录。目录安装是原地引用，装好后删除或移动这个目录，插件就加载不到了：
 
-Git 安装会在插件目录执行 manifest 里的两步准备：`npm ci --omit=dev --ignore-scripts --no-audit --no-fund` 按锁文件只安装生产依赖 esbuild 和 zod（约 20 MB），`npm run build` 生成命令行工具 `bin/notes.mjs`。daemon 主机需要 npm，并能访问 npm 仓库。插件本身只用 Paseo 提供的库。
+   ```sh
+   mkdir -p ~/paseo-plugins
+   unzip paseo-project-notes-0.15.2.zip -d ~/paseo-plugins
+   ls ~/paseo-plugins/project-notes/paseo-plugin.json
+   ```
 
-也可以从本机目录安装：`paseo plugin install /绝对路径/project-notes`。目录安装不会执行上述准备步骤；需要命令行工具时，先在插件目录运行 `npm ci --omit=dev --ignore-scripts` 和 `npm run build`（开发时用完整的 `npm ci` 即可）。
+2. 安装并启用：
+
+   ```sh
+   paseo plugin install ~/paseo-plugins/project-notes
+   paseo plugin ls project-notes     # STATUS 应为 running
+   ```
+
+   显示 `disabled` 时先打开 Paseo「设置 → 插件」里的插件开关，再 `paseo plugin enable project-notes`；`ERROR` 一列非空则按提示排查（多半是目录被移动或包不完整）。
+
+3. 打开 Paseo：侧栏出现「项目手记」，输入框上方出现「提示词」胶囊，命令中心里有 `/notes`。没出现就重启 Paseo 再试。
+
+包内已经带好构建产物：`bin/notes.mjs`（命令行工具，直接 `node ~/paseo-plugins/project-notes/bin/notes.mjs --help`）和 `server/generated/*-chunk.txt`（界面与胶囊的客户端代码）。目录安装不会执行构建，所以这些文件必须随包提供，也不要删。
+
+- **升级**：用新包覆盖同一目录的内容，再 `paseo plugin reload project-notes`（或重启 Paseo）。手记数据在 `$PASEO_HOME/plugin-data/project-notes/`，与插件目录分开，覆盖目录不影响数据。
+- **卸载**：`paseo plugin remove project-notes` 只移除插件配置，不删除手记数据；确需清理时手动删除上面那个数据目录。
+- **从 Git 安装**（可选）：`paseo plugin add git:<owner>/<repo>`。这种方式会在插件目录执行 `paseo-plugin.json` 里的准备步骤：`npm ci --omit=dev --ignore-scripts --no-audit --no-fund` 按锁文件安装 esbuild 和 zod（约 20 MB），再 `npm run build` 生成 `bin/notes.mjs`；daemon 主机需要 npm，并能访问 npm 仓库。
+- **开发**：在本目录运行 `npm ci --ignore-scripts`、`npm run build`、`npm run typecheck`、`npm test`。
 
 ## 让 Agent 记录：命令行
 
