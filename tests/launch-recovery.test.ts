@@ -187,7 +187,7 @@ describe("explicit launch intent", () => {
     checkout.create.mockResolvedValueOnce({ name: `notes-${suffix}`, path: `/checkouts/notes-${suffix}` });
     await service.start(input, h.paseo);
     expect(await settle(input.launchId, h.paseo)).toMatchObject({ stage: "started" });
-    expect(checkout.create).toHaveBeenCalledWith({ name: `notes-${suffix}`, projectPath: "/repo/example", branch: `notes/${suffix}`, baseBranch: undefined });
+    expect(checkout.create).toHaveBeenCalledWith({ name: `notes-${suffix}`, projectPath: "/repo/example", baseBranch: undefined });
     expect((h.api.workspaces.create.mock.calls[0]![0] as { source: unknown }).source).toEqual({ kind: "directory", projectId: note.projectId, path: `/checkouts/notes-${suffix}` });
     expect(await persisted(input.launchId)).toMatchObject({ checkout: { name: `notes-${suffix}`, path: `/checkouts/notes-${suffix}` } });
   });

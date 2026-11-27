@@ -67,6 +67,7 @@ const PENDING_STAGES = new Set<LaunchReceipt["stage"]>(["prepared", "creating_wo
 /** The labels `start()` puts on the agent it creates. */
 export const LAUNCH_LABEL = "project-notes.launch-id", ITEM_LABEL = "project-notes.item-id";
 const terminal = (stage: LaunchReceipt["stage"]) => stage === "started" || stage === "rejected" || stage === "uncertain";
+let warnedNoCheckout = false;
 
 /**
  * Provider catalogues change when a provider starts, stops, or is reconfigured. One catalogue per project directory is
@@ -356,10 +357,12 @@ export class LaunchService {
       let checkout: { name: string; path: string } | null = null;
       if (input.isolation === "worktree") {
         try {
-          checkout = await this.checkout.create({ name: `notes-${suffix}`, projectPath: project.path, branch: `notes/${suffix}`, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) });
+          checkout = await this.checkout.create({ name: `notes-${suffix}`, projectPath: project.path, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) });
           record.checkout = checkout; await this.save(record);
         } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn(`[project-notes] ovnfs checkout failed; using a Git worktree: ${message(error)}`);
+          const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+          if (!missing) console.warn(`[project-notes] ovnfs checkout failed; using a Git worktree: ${message(error)}`);
+          else if (!warnedNoCheckout) { warnedNoCheckout = true; console.warn("[project-notes] ovnfs was not found; worktree launches fall back to a slow Git worktree"); }
         }
       }
       // Daemon-side idempotency (0.9): replaying this launch can never create a second workspace or agent.
@@ -375,8 +378,15 @@ export class LaunchService {
       });
       record.workspaceId = workspace.id; record.stage = "workspace_ready"; await this.save(record);
       this.checkAlive(); record.stage = "creating_agent"; await this.save(record); this.checkAlive();
+      // The creation lifecycle names the agent before the provider is ready. Persist that id at once so the board can
+      // open an initializing agent instead of waiting out the provider startup.
       const agent = await workspace.agents.create({
         idempotencyKey: `project-notes:${input.launchId}:agent`,
+        onEvent: snapshot => {
+          if (!snapshot.agentId || snapshot.agentId === record.agentId) return;
+          record.agentId = snapshot.agentId;
+          if (record.stage !== "started") { record.stage = "agent_ready"; void this.save(record); }
+        },
         config: {
           provider: `${input.provider}/${input.model}`,
           ...(input.modeId ? { modeId: input.modeId } : {}),

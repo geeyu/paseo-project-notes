@@ -94,7 +94,7 @@ export function useLaunchLinks({ directory, hostId, enabled, open }: { directory
       const full = await load({});
       return full.unchanged ? { revision: full.revision, records: [] } : { revision: full.revision, records: full.records };
     },
-    refetchInterval: current => active && current.state.data?.records.some(launchPending) ? 4_000 : false,
+    refetchInterval: current => active && current.state.data?.records.some(launchPending) ? 1_500 : false,
   });
   const records = query.data?.records ?? NO_RECORDS;
   const byItem = useMemo(() => {
