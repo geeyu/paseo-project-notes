@@ -6,7 +6,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useEffect, useState } from "react";
 import { Modal, Icon } from "@getpaseo/plugin/client/react-native";
 import { Pressable, Text, TextInput, View } from "react-native";
-import { readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
+import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { DueBadge, MARK_HUES, NoteMeta, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, WorkTypeBadge, workTypeOf, shortDay, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
@@ -46,7 +46,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     setStepText("");
     actions.update(item, { checklist });
   };
-  const start = <Button key="start" theme={theme} label={t("detail.start")} icon="Play" variant={item.kind === "prompt" ? "secondary" : "primary"} tone={item.kind === "prompt" ? "info" : undefined} grow={grow} onPress={() => actions.start(item)} />;
+  const start = <Button key="start" theme={theme} label={item.kind === "task" && item.projectId !== INBOX_PROJECT_ID ? t("detail.orchestrate") : t("detail.start")} icon="Play" variant={item.kind === "prompt" ? "secondary" : "primary"} tone={item.kind === "prompt" ? "info" : undefined} grow={grow} busy={busy} onPress={() => actions.start(item)} />;
   const copy = <Button key="copy" theme={theme} label={t("detail.copy")} icon="Copy" variant={item.kind === "prompt" && !trashed ? "primary" : "secondary"} grow={grow} onPress={() => actions.copy(item)} />;
   const edit = <Button key="edit" theme={theme} label={t("detail.edit")} icon="Pencil" grow={grow} disabled={busy} onPress={() => actions.edit(item)} />;
   const primaryRow = trashed ? [<Button key="restore" theme={theme} label={t("detail.restore")} icon="RotateCcw" variant="primary" grow={grow} busy={busy} onPress={() => actions.restore(item)} />, copy]

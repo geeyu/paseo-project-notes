@@ -386,38 +386,21 @@ describe("NotesSurface actions", () => {
   });
 });
 
-describe("LaunchDialog", () => {
-  it("polls launch status only in the foreground and opens the agent on this host", async () => {
-    let status: LaunchReceipt = { launchId: "x", stage: "creating_workspace", workspaceId: null, agentId: null, error: null, replayed: true };
-    host.handlers.set("project-notes.launch-options", async () => ({
-      projects: [{ id: "prj_git", name: "Git 项目", path: "/repo/git", kind: "git" }], project: { id: "prj_git", name: "Git 项目", path: "/repo/git", kind: "git" },
-      providers: [{ id: "claude", label: "Claude", status: "ready", error: null, models: [{ id: "m1", label: "M1", isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null }], modes: [], defaultModeId: null }],
-    }));
-    host.handlers.set("project-notes.launch", async (input: { launchId: string }) => { status = { ...status, launchId: input.launchId }; return { ...status, stage: "prepared", replayed: false }; });
-    host.handlers.set("project-notes.launch-status", async () => status);
+describe("one-click orchestration", () => {
+  it("hands a filed task to omp in one click and refreshes its launch record", async () => {
+    host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "prepared", workspaceId: null, agentId: null, error: null, replayed: false }));
     const root = await mount();
-    await press(root, "上线检查"); // the card opens its detail sheet
-    await press(root, "开始处理");
+    await press(root, "上线检查");
+    await press(root, "中控 omp");
     await advance(0);
-    await press(root, "创建工作区并开始");
-    const launch = host.calls.find(call => call.method === "project-notes.launch")!.input;
-    expect(launch).toMatchObject({ sourceProjectId: "prj_git", itemId, projectId: "prj_git", isolation: "worktree", provider: "claude", model: "m1" });
-    const statusCalls = () => host.calls.filter(call => call.method === "project-notes.launch-status").length;
-    await advance(2_000);
-    const polled = statusCalls();
-    expect(polled).toBeGreaterThan(0);
-    await act(async () => host.appState.set("background"));
-    await advance(20_000);
-    expect(statusCalls()).toBe(polled);
-    status = { ...status, stage: "started", workspaceId: "wks_0000000000000001", agentId: "agent-1" };
-    await act(async () => host.appState.set("active"));
-    await advance(2_000);
-    expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
-    const settled = statusCalls();
-    await advance(20_000);
-    expect(statusCalls()).toBe(settled);
+    const calls = host.calls.filter(call => call.method === "project-notes.orchestrate");
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.input).toMatchObject({ sourceProjectId: "prj_git", itemId, projectId: "prj_git" });
+    expect(host.toasts).toContain("已交给 omp 中控，进度看这条会话");
+    expect(host.calls.some(call => call.method === "project-notes.launch")).toBe(false);
   });
 });
+
 
 describe("colour semantics", () => {
   it("keeps kinds, statuses and marks on their fixed colours", () => {

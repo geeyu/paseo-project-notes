@@ -163,7 +163,8 @@
     "tagsNone": "No tags",
     "imageOpen": "Open the image",
     "imageClose": "Close",
-    "move": "Move to module"
+    "move": "Move to module",
+    "orchestrate": "Orchestrate with omp"
   },
   "board": {
     "operationFailed": "The operation did not finish. Try again.",
@@ -255,7 +256,8 @@
     "sectionManage": "Manage",
     "sectionSync": "Sync",
     "sectionMaintain": "Maintain",
-    "emptyFilter": "No tasks in {name} yet"
+    "emptyFilter": "No tasks in {name} yet",
+    "orchestrated": "Handed to omp orchestration; follow this session for progress"
   },
   "composer": {
     "operationFailed": "The action did not finish. Try again.",
@@ -530,7 +532,11 @@
     "sourceTitle": "Note #{id} · {title}",
     "failedBeforeCreate": "{cause}. No workspace or agent was created. Adjust the options and retry.",
     "failedUncertain": "{cause}. A workspace or session may already exist. Check it first; the launch will not be retried automatically.",
-    "filesMissing": "These files were missing at launch and were not attached for the agent:\n{files}"
+    "filesMissing": "These files were missing at launch and were not attached for the agent:\n{files}",
+    "ompUnavailable": "The omp provider is unavailable. Enable it in Paseo and wait until it is ready.",
+    "orchestrationPrompt": "[Orchestration]\nYou are the orchestrator for this note; follow skill://zhongkong-architect.\n- Delegate every subtask to omp's own subagents (agents / task tools). Never call Paseo's create_agent or create Paseo subagents.\n- This Paseo session is the only mainline: after each stage, report the conclusion, evidence and next step in one or two sentences. Do not flood the thread.\n- When the user must decide, list the questions on the main thread instead of guessing.\n{sync}- When everything is done or clearly blocked, state the conclusion in the last message. Do not mark the task done; the user confirms that.",
+    "orchestrationSync": "- At the start, run `node \"{cli}\" update {itemId} --status doing` so the note moves to In progress.\n",
+    "orchestrationTask": "[Task] Note #{id} · {title}\n{body}"
   },
   "serverComposer": {
     "historicalProject": "Past project",

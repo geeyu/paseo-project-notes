@@ -103,21 +103,17 @@ test("copy: a prompt row copies its body without any RPC", async ({ page }) => {
   expect((await calls(page)).slice(before).filter(call => call.method !== "project-notes.dashboard")).toEqual([]);
 });
 
-test("launch: the dialog opens prefilled and launches only on confirm, then opens the agent", async ({ page }) => {
+test("orchestrate: one click hands the task to an omp session", async ({ page }) => {
   await open(page);
   await button(page, "弱网时给购物车加上重试提示").click();
-  await button(page, "开始处理").click();
-  const dialog = page.getByRole("dialog", { name: "开始处理" });
-  await expect(dialog.getByText("Claude Code · Opus 5.5 · 默认 · 中")).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "目标项目" })).toContainText("web-app");
-  expect((await calls(page)).map(call => call.method)).not.toContain("project-notes.launch");
-  await dialog.getByRole("button", { name: "创建工作区并开始" }).click();
-  await expect.poll(() => page.evaluate(() => globalThis.__notesNavigation), { timeout: 8_000 }).toEqual([{ type: "agent", agentId: "agent_0f41c9d2", serverId: "fixture-host" }]);
-  await expect(dialog).toBeHidden();
-  const launches = (await calls(page)).filter(call => call.method === "project-notes.launch");
-  expect(launches).toHaveLength(1);
-  expect(launches[0]!.input).toMatchObject({ projectId: "prj_web", isolation: "worktree", provider: "claude", model: "opus-5.5", title: "弱网时给购物车加上重试提示" });
+  await button(page, "中控 omp").click();
+  await expect.poll(() => toasts(page)).toContain("已交给 omp 中控，进度看这条会话");
+  const orchestrations = (await calls(page)).filter(call => call.method === "project-notes.orchestrate");
+  expect(orchestrations).toHaveLength(1);
+  expect(orchestrations[0]!.input).toMatchObject({ sourceProjectId: "prj_web", projectId: "prj_web" });
+  expect((await calls(page)).some(call => call.method === "project-notes.launch")).toBe(false);
 });
+
 
 test("library: a module filters its tasks and a new task is filed there", async ({ page }) => {
   await open(page);

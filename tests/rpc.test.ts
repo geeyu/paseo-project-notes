@@ -11,7 +11,7 @@ import type { input as ZodInput } from "zod";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
 import { INBOX_DESCRIPTION, projectsRpc, readBoardRpc, readDashboardRpc, writeBoardRpc, type NoteFields } from "../shared/board";
-import { launchOptionsRpc, launchRpc, launchStatusRpc, type LaunchInput } from "../shared/launch";
+import { launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, type LaunchInput } from "../shared/launch";
 
 const fields: NoteFields = { kind: "task", title: "上线检查", body: "逐项核对", status: "todo", priority: "high", pinned: false };
 const ready = (provider: string) => ({
@@ -50,6 +50,7 @@ function fakePaseo() {
       waitForReady: vi.fn(async () => paseo.catalog),
       subscribe: vi.fn((listener: () => void) => { providerListeners.add(listener); return () => providerListeners.delete(listener); }),
     },
+    config: { get: vi.fn(async () => ({ requestId: "r", config: { plugins: { "project-notes": { source: "directory" as const, path: "/plugin" } } } })) },
     workspaces: {
       list: vi.fn(async () => ({ requestId: "r", entries: [] as { id: string; worktreeSlug: string }[], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } })),
       create: vi.fn(async (options: Record<string, unknown>) => once(options.idempotencyKey, () => {
@@ -87,7 +88,7 @@ describe("board RPCs", () => {
   it("registers every contract and serves dashboard deltas through validated RPCs", async () => {
     const paseo = fakePaseo();
     const { call, handlers, cleanup } = host(paseo);
-    expect([...handlers.keys()].sort()).toEqual(["project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.file.read", "project-notes.history", "project-notes.launch", "project-notes.launch-options", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.projects", "project-notes.projex.preview", "project-notes.projex.status", "project-notes.projex.sync", "project-notes.prompt.environment", "project-notes.quick.note", "project-notes.quick.send", "project-notes.read", "project-notes.taxonomy.read", "project-notes.taxonomy.write", "project-notes.write"]);
+    expect([...handlers.keys()].sort()).toEqual(["project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.file.read", "project-notes.history", "project-notes.launch", "project-notes.launch-options", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.orchestrate", "project-notes.projects", "project-notes.projex.preview", "project-notes.projex.status", "project-notes.projex.sync", "project-notes.prompt.environment", "project-notes.quick.note", "project-notes.quick.send", "project-notes.read", "project-notes.taxonomy.read", "project-notes.taxonomy.write", "project-notes.write"]);
     const empty = await call(readDashboardRpc, {});
     if (empty.unchanged) throw new Error("expected data");
     expect(empty.boards).toEqual([]);
@@ -295,6 +296,34 @@ describe("launch RPCs", () => {
     const launches = join(home, "plugin-data", "project-notes", "launches");
     await writeFile(join(launches, "launch-old-error.json"), JSON.stringify({ launchId: "launch-old-error", inputHash: "x", stage: "uncertain", workspaceId: null, agentId: null, error: "旧".repeat(5_000) }));
     expect(Array.from((await call(launchStatusRpc, { launchId: "launch-old-error" }))!.error!).length).toBeLessThanOrEqual(600);
+  });
+
+  it("hands a filed task to one omp session that orchestrates with its own subagents", async () => {
+    const paseo = fakePaseo();
+    paseo.catalog = { entries: [{ ...ready("omp"), label: "Oh My Pi", models: [
+      { id: "xwv5/deepseek-v4.1-flash", label: "deepseek-v4.1-flash", isDefault: true, thinkingOptions: [{ id: "max", label: "Max" }], defaultThinkingOptionId: "max" },
+    ], modes: [{ id: "full", label: "Full Access" }], defaultModeId: "full" }] } as never;
+    const { call } = host(paseo);
+    const created = await call(writeBoardRpc, { projectId: "prj_git", requestId: "orchestrate-seed", operation: { type: "create", fields } });
+    const itemId = created.itemId;
+    const accepted = await call(orchestrateRpc, { launchId: "launch-orchestrate-01", sourceProjectId: "prj_git", itemId, projectId: "prj_git" });
+    expect(accepted).toMatchObject({ stage: "prepared", replayed: false });
+    expect(await settle(call, "launch-orchestrate-01")).toMatchObject({ stage: "started" });
+    expect(paseo.log.workspaces[0]!.source).toMatchObject({ kind: "worktree", projectId: "prj_git" });
+    expect(paseo.log.agents[0]!.config).toEqual({ provider: "omp/xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max" });
+    const prompt = String(paseo.log.agents[0]!.prompt);
+    expect(prompt).toContain("【中控模式】");
+    expect(prompt).toContain("不要调用 Paseo 的 create_agent");
+    expect(prompt).toContain(`node "/plugin/bin/notes.mjs" update ${itemId} --status doing`);
+    expect(prompt).toContain("不要自行把任务标记为完成");
+  });
+
+  it("refuses orchestration when omp is not ready instead of silently using another provider", async () => {
+    const paseo = fakePaseo();
+    const { call } = host(paseo);
+    const created = await call(writeBoardRpc, { projectId: "prj_git", requestId: "orchestrate-no-omp", operation: { type: "create", fields } });
+    await expect(call(orchestrateRpc, { launchId: "launch-orchestrate-02", sourceProjectId: "prj_git", itemId: created.itemId, projectId: "prj_git" })).rejects.toThrow(/omp/);
+    expect(paseo.log.workspaces).toHaveLength(0);
   });
 
   it("reports an interrupted launch as uncertain and looks up, never creates, what already exists", async () => {

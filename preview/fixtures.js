@@ -236,6 +236,14 @@ export async function call(method, input) {
       if (scenario === "options-error" && project) throw new Error("读取代理选项超时，请稍后重新读取。");
       return project ? { projects: launchable, project, providers } : { projects: launchable, project: null, providers: [] };
     }
+    case "project-notes.orchestrate": {
+      const existing = launches.get(input.launchId);
+      if (existing) return { ...existing, replayed: true };
+      const launch = { launchId: input.launchId, stage: "prepared", workspaceId: null, agentId: null, error: null };
+      launches.set(input.launchId, launch);
+      progress(launch);
+      return { ...launch, replayed: false };
+    }
     case "project-notes.launch": {
       const existing = launches.get(input.launchId);
       if (existing) return { ...existing, replayed: true };

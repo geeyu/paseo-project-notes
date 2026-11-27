@@ -37,6 +37,17 @@ export const launchReceiptSchema = z.object({
   error: z.string().nullable(), replayed: z.boolean(),
 });
 export const launchRpc = defineRpc({ name: "project-notes.launch", input: launchInputSchema, output: launchReceiptSchema });
+/** One-click 中控: one omp session orchestrates with its own subagents; the server picks the project preset. */
+export const orchestrateRpc = defineRpc({
+  name: "project-notes.orchestrate",
+  input: z.object({
+    launchId: launchInputSchema.shape.launchId,
+    sourceProjectId: launchInputSchema.shape.sourceProjectId,
+    itemId: launchInputSchema.shape.itemId,
+    projectId: launchInputSchema.shape.projectId,
+  }),
+  output: launchReceiptSchema,
+});
 export const launchStatusRpc = defineRpc({
   name: "project-notes.launch-status", input: z.object({ launchId: z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/) }),
   output: launchReceiptSchema.nullable(),
@@ -82,5 +93,6 @@ export type LaunchRecord = z.infer<typeof launchRecordSchema>;
 export type LaunchAgent = z.infer<typeof launchAgentSchema>;
 export type LaunchesUpdate = z.infer<typeof launchesRpc.output>;
 export type LaunchOptions = z.infer<typeof launchOptionsRpc.output>;
+export type OrchestrateInput = z.infer<typeof orchestrateRpc.input>;
 export type LaunchInput = z.infer<typeof launchInputSchema>;
 export type LaunchReceipt = z.infer<typeof launchReceiptSchema>;

@@ -157,7 +157,8 @@
     "tagsNone": "没有标签",
     "imageOpen": "查看大图",
     "imageClose": "关闭",
-    "move": "移动到模块"
+    "move": "移动到模块",
+    "orchestrate": "中控 omp"
   },
   "board": {
     "operationFailed": "操作没有完成，请重试。",
@@ -237,7 +238,8 @@
     "sectionManage": "管理",
     "sectionSync": "同步",
     "sectionMaintain": "维护",
-    "emptyFilter": "「{name}」里还没有任务"
+    "emptyFilter": "「{name}」里还没有任务",
+    "orchestrated": "已交给 omp 中控，进度看这条会话"
   },
   "composer": {
     "operationFailed": "操作未完成，请重试。",
@@ -497,7 +499,11 @@
     "sourceTitle": "手记 #{id} · {title}",
     "failedBeforeCreate": "{cause}。尚未创建工作区或代理，可以修改选项后重试。",
     "failedUncertain": "{cause}。工作区或会话可能已经创建，请先检查，不会自动重复启动。",
-    "filesMissing": "以下文件在启动时找不到，未附带给 Agent：\n{files}"
+    "filesMissing": "以下文件在启动时找不到，未附带给 Agent：\n{files}",
+    "ompUnavailable": "omp provider 当前不可用，请先在 Paseo 里启用并等待它就绪。",
+    "orchestrationPrompt": "【中控模式】\n你是这条手记的中控，按 skill://zhongkong-architect 的流程推进。\n- 子任务一律交给 omp 内置的子 agent（agents / task 工具）执行；不要调用 Paseo 的 create_agent，也不要在 Paseo 里创建子 agent。\n- 这次 Paseo 会话就是唯一主线：每个阶段结束用一两句话汇报结论、证据与下一步，不要刷屏。\n- 需要用户决策时直接在主线程列出问题，不要自己猜。\n{sync}- 全部完成或明确受阻后，在最后一条消息给出结论；不要自行把任务标记为完成，由用户确认。",
+    "orchestrationSync": "- 开始时执行 `node \"{cli}\" update {itemId} --status doing`，让手记进入「进行中」。\n",
+    "orchestrationTask": "【任务】手记 #{id} · {title}\n{body}"
   },
   "serverComposer": {
     "historicalProject": "历史项目",

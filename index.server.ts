@@ -17,9 +17,10 @@ import type { ProjexWorkItem } from "./shared/projex";
 import { DashboardService, ProjectDirectory, boardProjects } from "./server/dashboard";
 import { INBOX_PROJECT_ID, projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
 import { LaunchService, loadLaunchOptions } from "./server/launch";
+import { notesCliPath, orchestrationInput } from "./server/orchestrate";
 import { TaskLifecycle } from "./server/lifecycle";
 import { lifecycleSettings } from "./shared/lifecycle";
-import { launchesRpc, launchOptionsRpc, launchRpc, launchStatusRpc } from "./shared/launch";
+import { launchesRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc } from "./shared/launch";
 import { ComposerLibrary } from "./server/composer";
 import { probeProject } from "./server/enhance";
 import { promptEnvironmentRpc } from "./shared/enhance";
@@ -87,6 +88,13 @@ export default function contribute(server: PluginServerContext) {
   handle(quickNoteRpc, ({ projectId, itemId }, { paseo }) => quick.note(paseo, projectId, itemId));
   handle(launchOptionsRpc, (input, { paseo }) => loadLaunchOptions(paseo, input.projectId, () => projects.list(paseo)));
   handle(launchRpc, (input, { paseo }) => launches.start(input, paseo));
+  handle(orchestrateRpc, async (input, { paseo }) => {
+    const board = await store.read(input.sourceProjectId);
+    const note = board.items.find(item => item.id === input.itemId && !item.deletedAt);
+    if (!note) throw new Error(t("serverLaunch.noteMissing"));
+    const options = await loadLaunchOptions(paseo, input.projectId, () => projects.list(paseo));
+    return launches.start(orchestrationInput(input, note, options, await notesCliPath(paseo)), paseo);
+  });
   handle(launchStatusRpc, (input, { paseo }) => launches.status(input.launchId, paseo));
   handle(launchesRpc, async ({ revision, itemId }, { paseo }) => {
     const result = await launches.records(itemId ? { itemId, paseo } : {});

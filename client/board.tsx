@@ -13,6 +13,7 @@ import { DUE_FILTERS, collectTags, matchesDue, tagKey, type DueFilter } from "..
 import { EditorForm, editorFor, newFields, type Editor } from "./editor";
 import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, radius, relativeTime, space, toneColor, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
+import { orchestrateRpc } from "../shared/launch";
 import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from "./sync";
 import { GroupHeader, KIND_ICONS, KIND_LABELS, KIND_TONES, NoteCard, NoteRow, PrimaryIconButton, STATUSES, STATUS_LABELS, STATUS_TONES, StatusGlyph, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, workTypeOf, itemKey, statusColor, statusText, type NoteActions } from "./ui";
 import { useForeground } from "./visibility";
@@ -313,10 +314,12 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
 }) {
   const { colors } = theme;
   const write = useRpc(writeBoardRpc);
+  const orchestrate = useRpc(orchestrateRpc);
   const toast = useToast();
   const queryClient = useQueryClient();
   const mounted = useRef(true);
   const inFlight = useRef(false);
+  const starting = useRef(new Set<string>());
   const lastRequest = useRef<{ fingerprint: string; id: string } | null>(null);
   const initialView = useMemo(() => readViewState(host.id), [host.id]);
   const [selection, setSelection] = useState<Selection>(initialView?.selection ?? { kind: "all" });
@@ -670,7 +673,26 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const latest = useRef<NoteActions>(null as unknown as NoteActions);
   latest.current = {
     open: item => { setOperationError(null); setSheet({ mode: "detail", key: itemKey(item) }); },
-    start: item => { setSheet(null); setLaunchItem(item); setLaunchOpen(true); },
+    start: item => {
+      setOperationError(null);
+      // Only filed tasks hand off in one click. Prompts keep their own text, and the inbox has no code directory.
+      if (item.kind !== "task" || item.projectId === INBOX_PROJECT_ID) { setSheet(null); setLaunchItem(item); setLaunchOpen(true); return; }
+      if (starting.current.has(item.id)) return;
+      starting.current.add(item.id);
+      void (async () => {
+        setPendingKey(itemKey(item));
+        try {
+          const result = await orchestrate({ launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`, sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId });
+          void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", host.id] });
+          if (!mounted.current) return;
+          setSheet(null);
+          if (result.error) setOperationError(result.error);
+          else toast.show(t("board.orchestrated"), { variant: "success" });
+        } catch (error) {
+          if (mounted.current) setOperationError(error instanceof Error ? error.message : t("launchUi.requestFailed"));
+        } finally { starting.current.delete(item.id); if (mounted.current) setPendingKey(null); }
+      })();
+    },
     edit: item => { setOperationError(null); setSheet({ mode: "editor", editor: editorFor(item), returnTo: sheet?.mode === "detail" ? itemKey(item) : null }); },
     copy: item => void copy(item.body || item.title),
     remove: item => void perform(item.projectId, { type: "delete", id: item.id, expectedRevision: item.revision }, itemKey(item)).then(result => {
@@ -944,7 +966,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
         {sheetItem.deletedAt ? <Button theme={theme} label={t("detail.restore")} icon="RotateCcw" grow onPress={() => actions.restore(sheetItem)} />
           : <Button theme={theme} variant="primary" icon={sheetItem.status === "done" ? "RotateCcw" : "Check"} label={sheetItem.status === "done" ? t("library.doing") : STATUS_LABELS.done} grow busy={pendingKey === itemKey(sheetItem) || quickBusy}
             onPress={() => actions.status(sheetItem, sheetItem.status === "done" ? "todo" : "done")} />}
-        {sheetItem.kind === "task" && !sheetItem.deletedAt ? <Button theme={theme} label={t("detail.start")} icon="Play" grow onPress={() => actions.start(sheetItem)} /> : null}
+        {sheetItem.kind === "task" && !sheetItem.deletedAt ? <Button theme={theme} label={sheetItem.projectId === INBOX_PROJECT_ID ? t("detail.start") : t("detail.orchestrate")} icon="Play" grow busy={pendingKey === itemKey(sheetItem)} onPress={() => actions.start(sheetItem)} /> : null}
       </View>
     </View> : null}
     <TaxonomyManager theme={theme} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} modules={modules} stats={stats} apply={applyTaxonomy}
