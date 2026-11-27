@@ -67,7 +67,9 @@ const PENDING_STAGES = new Set<LaunchReceipt["stage"]>(["prepared", "creating_wo
 /** The labels `start()` puts on the agent it creates. */
 export const LAUNCH_LABEL = "project-notes.launch-id", ITEM_LABEL = "project-notes.item-id";
 const terminal = (stage: LaunchReceipt["stage"]) => stage === "started" || stage === "rejected" || stage === "uncertain";
-let warnedNoCheckout = false;
+let warnedNoCheckout = false, warnedUnreadable = false;
+/** Once this host proves it cannot read an ovnfs checkout, skip the attempt for a while instead of paying it on every launch. */
+let checkoutUnavailableUntil = 0;
 
 /**
  * Provider catalogues change when a provider starts, stops, or is reconfigured. One catalogue per project directory is
@@ -355,7 +357,7 @@ export class LaunchService {
       // A worktree is a copy-on-write ovnfs checkout registered as a directory workspace: opening one takes milliseconds
       // where a Git worktree copies the whole repository. Machines without ovnfs fall back to the daemon's worktree.
       let checkout: { name: string; path: string } | null = null;
-      if (input.isolation === "worktree") {
+      if (input.isolation === "worktree" && Date.now() >= checkoutUnavailableUntil) {
         try {
           checkout = await this.checkout.create({ name: `notes-${suffix}`, projectPath: project.path, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) });
           record.checkout = checkout; await this.save(record);
@@ -363,6 +365,10 @@ export class LaunchService {
           const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
           if (!missing) console.warn(`[project-notes] ovnfs checkout failed; using a Git worktree: ${message(error)}`);
           else if (!warnedNoCheckout) { warnedNoCheckout = true; console.warn("[project-notes] ovnfs was not found; worktree launches fall back to a slow Git worktree"); }
+          if ((error as NodeJS.ErrnoException).code === "EACCES") {
+            checkoutUnavailableUntil = Date.now() + 10 * 60_000;
+            if (!warnedUnreadable) { warnedUnreadable = true; console.warn("[project-notes] ovnfs checkout is unreadable by Paseo; worktree launches fall back to a Git worktree"); }
+          }
         }
       }
       // Daemon-side idempotency (0.9): replaying this launch can never create a second workspace or agent.

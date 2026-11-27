@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { access } from "node:fs/promises";
+import { access, readdir } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -57,6 +57,13 @@ export const systemCheckout: CheckoutPort = {
     if (!path) throw new Error("ovnfs did not report a checkout path");
     // The checkout keeps the source branch; `ovnfs land` puts its commits on the folder's branch. Creating a branch
     // here needs git to enter the fresh NFS mount, which can race the mount and fail; nothing downstream needs it.
+    // Paseo's helpers can be denied the NFS mount entirely (macOS), so prove the directory is readable before an agent
+    // is pointed at it; an unreadable checkout must fall back to a Git worktree instead of failing the agent later.
+    try { await readdir(path); }
+    catch (error) {
+      await run(["rm", name, "--sticky-snapshots", "--force"]).catch(() => undefined);
+      throw Object.assign(new Error("ovnfs checkout is not readable by Paseo"), { code: "EACCES", cause: error });
+    }
     return { name, path };
   },
   async snapshot(name) {

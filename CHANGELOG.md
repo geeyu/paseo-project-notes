@@ -4,6 +4,7 @@
 
 - **中控一键派发**：已归档项目里的任务，详情按钮变为「中控 omp」。点一下只创建一个 omp 会话，由 omp 用它内置的子 agent 并行推进；Paseo 不再层层创建子 agent。
 - **一条主线看进度**：omp 会话就是进度主线；开始时通过 `bin/notes.mjs` 把手记置为「进行中」，结束在最后一条消息给结论。随时点开该会话即可看实时进度。
+- **ovnfs 可读性守卫**：Paseo 的 helper 在 macOS 上可能无权读取 `~/checkouts` 的 NFS 挂载。现在创建副本后先验证可读；不可读就立即移除并回退 Git worktree，并在 10 分钟内跳过重试，避免 cursor 等 agent 等 20 多秒后才报 `EPERM`。
 - **启动提速**：ovnfs 改为在 PATH 与常见安装位置解析（daemon 的 PATH 常缺 Tern 目录），并去掉会与 NFS 挂载竞争的分支创建；Agent id 在创建生命周期一出现就写回，卡片约 0.5 秒内即可打开初始化的会话。实测：请求 25 ms 返回、475 ms 拿到 agentId、2.2 s 完成创建（此前回退 Git worktree 时单次 agent 创建可达 12 s）。
 - **Agent 选择改回 Paseo 配置**：对话框与中控都读 Paseo 的 `daemon.agentProfiles`（实现 / 审查…），不再自己按 provider 拼组合；审查配置的 `featureValues` 会随启动传入。
 - **范围收敛**：随手记与提示词仍保留原对话框，可选项目、Local/worktree 与 Agent 配置；omp 不可用时明确报错，不静默换 provider。
