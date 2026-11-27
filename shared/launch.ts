@@ -10,14 +10,11 @@ const providerSchema = z.object({
   models: z.array(modelSchema), modes: z.array(optionSchema), defaultModeId: z.string().nullable(),
 });
 const launchProjectSchema = z.object({ id: z.string(), name: z.string(), path: z.string(), kind: z.string() });
-const profileSchema = z.object({
-  id: z.string(), name: z.string(), provider: z.string(), model: z.string().nullable(),
-  modeId: z.string().nullable(), thinkingOptionId: z.string().nullable(),
-});
+/** Ready providers and their default model, mode and thinking level: the presets the dialog offers as whole agents. */
 export const launchOptionsRpc = defineRpc({
   name: "project-notes.launch-options",
   input: z.object({ projectId: z.string().max(512).optional() }),
-  output: z.object({ projects: z.array(launchProjectSchema), project: launchProjectSchema.nullable(), providers: z.array(providerSchema), profiles: z.array(profileSchema) }),
+  output: z.object({ projects: z.array(launchProjectSchema), project: launchProjectSchema.nullable(), providers: z.array(providerSchema) }),
 });
 export const launchInputSchema = z.object({
   launchId: z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/),
@@ -28,7 +25,6 @@ export const launchInputSchema = z.object({
   prompt: z.string().trim().min(1).max(32500),
   isolation: z.enum(["local", "worktree"]),
   baseBranch: z.string().trim().max(200).optional(),
-  profileId: z.string().max(512).nullable().optional(),
   provider: z.string().min(1).max(512),
   model: z.string().min(1).max(512),
   modeId: z.string().max(256).nullable().optional(),
@@ -58,6 +54,8 @@ export const launchRecordSchema = z.object({
   error: z.string().nullable(),
   /** When it started (the record's file time for records written before 0.12). */
   at: z.string(),
+  /** The ovnfs checkout a worktree launch opened; null for directory launches and Git worktrees. */
+  checkout: z.object({ name: z.string(), path: z.string(), snapshotId: z.string().nullable().optional() }).nullable().optional(),
   /** Set when finishing the task archived this launch's workspace; null while it is still around. */
   archivedAt: z.string().nullable().optional(),
 });

@@ -8,6 +8,7 @@ import type { BoardItem } from "../shared/board";
 import type { LaunchInput, LaunchReceipt } from "../shared/launch";
 import { ProjectDirectory } from "../server/dashboard";
 import { LaunchService } from "../server/launch";
+import type { CheckoutPort } from "../server/checkout";
 import type { BoardStore } from "../server/store";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -40,10 +41,20 @@ function fakePaseo(workspaces: Workspace[] = []) {
   return { api, paseo: api as unknown as Paseo, send, createAgent };
 }
 
+const missing = () => Object.assign(new Error("ovnfs is not installed"), { code: "ENOENT" });
+const checkout = {
+  create: vi.fn<CheckoutPort["create"]>(async () => { throw missing(); }),
+  snapshot: vi.fn<CheckoutPort["snapshot"]>(async () => "s1"),
+  remove: vi.fn<CheckoutPort["remove"]>(async () => undefined),
+  restore: vi.fn<CheckoutPort["restore"]>(async () => "/checkouts/notes-restored"),
+  exists: vi.fn<CheckoutPort["exists"]>(async () => false),
+};
 let root: string, service: LaunchService, projects: ProjectDirectory;
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "notes-launch-recovery-")); projects = new ProjectDirectory();
-  service = new LaunchService({ read: async () => ({ items: [note] }) } as unknown as BoardStore, projects, root);
+  checkout.create.mockReset().mockImplementation(async () => { throw missing(); });
+  checkout.snapshot.mockClear(); checkout.remove.mockClear(); checkout.restore.mockClear(); checkout.exists.mockClear();
+  service = new LaunchService({ read: async () => ({ items: [note] }) } as unknown as BoardStore, projects, root, checkout);
 });
 afterEach(async () => { await service.stop(); projects.stop(); await rm(root, { recursive: true, force: true }); });
 async function journal(launchId: string, stage: LaunchReceipt["stage"], metadata: Record<string, unknown> = {}) {
@@ -77,7 +88,7 @@ describe("interrupted workspace recovery", () => {
       { filter: { projectId: note.projectId }, page: { limit: 100, cursor: "4" } },
     ]);
     expect(await persisted(launchId)).toMatchObject({ stage: "uncertain", workspaceId: workspace.id, projectId: note.projectId, isolation: "worktree" });
-    const fresh = new LaunchService({} as BoardStore, projects, root);
+    const fresh = new LaunchService({} as BoardStore, projects, root, checkout);
     expect(await fresh.status(launchId, h.paseo)).toMatchObject({ workspaceId: workspace.id });
     expect(h.api.workspaces.list).toHaveBeenCalledTimes(3);
     expect(h.api.workspaces.create).not.toHaveBeenCalled(); expect(h.send).not.toHaveBeenCalled();
@@ -168,5 +179,16 @@ describe("explicit launch intent", () => {
     expect(await persisted(input.launchId)).toMatchObject({ projectId: note.projectId, isolation });
     expect(await service.status(input.launchId, h.paseo)).not.toHaveProperty("isolation");
     expect(await service.status(input.launchId, h.paseo)).not.toHaveProperty("projectId");
+  });
+
+  it("registers a worktree launch as an ovnfs checkout and records it for cleanup", async () => {
+    const h = fakePaseo(), input = inputFor("explicit-checkout");
+    const suffix = slugFor(input.launchId).slice(6);
+    checkout.create.mockResolvedValueOnce({ name: `notes-${suffix}`, path: `/checkouts/notes-${suffix}` });
+    await service.start(input, h.paseo);
+    expect(await settle(input.launchId, h.paseo)).toMatchObject({ stage: "started" });
+    expect(checkout.create).toHaveBeenCalledWith({ name: `notes-${suffix}`, projectPath: "/repo/example", branch: `notes/${suffix}`, baseBranch: undefined });
+    expect((h.api.workspaces.create.mock.calls[0]![0] as { source: unknown }).source).toEqual({ kind: "directory", projectId: note.projectId, path: `/checkouts/notes-${suffix}` });
+    expect(await persisted(input.launchId)).toMatchObject({ checkout: { name: `notes-${suffix}`, path: `/checkouts/notes-${suffix}` } });
   });
 });

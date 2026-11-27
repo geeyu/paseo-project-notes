@@ -132,10 +132,6 @@ const providers = [
     modes: [{ id: "auto", label: "自动" }, { id: "read-only", label: "只读" }] },
   { id: "opencode", label: "OpenCode", status: "unavailable", error: "找不到 opencode 命令，请先在这台主机上安装。", models: [], modes: [], defaultModeId: null },
 ];
-const profiles = [
-  { id: "review", name: "代码评审", provider: "claude", model: "opus-5.5", modeId: "default", thinkingOptionId: "high" },
-  { id: "quick-fix", name: "快速修复", provider: "codex", model: "gpt-5.5", modeId: null, thinkingOptionId: null },
-];
 function progress(launch) {
   const stages = scenario === "launch-hold" ? ["creating_workspace", "workspace_ready", "creating_agent"] : ["creating_workspace", "workspace_ready", "creating_agent", "agent_ready", "sending", "started"];
   let index = 0;
@@ -238,7 +234,7 @@ export async function call(method, input) {
       const launchable = projects.filter(project => project.kind).map(({ id: projectId, name, path, kind }) => ({ id: projectId, name, path, kind }));
       const project = launchable.find(value => value.id === input.projectId) ?? null;
       if (scenario === "options-error" && project) throw new Error("读取代理选项超时，请稍后重新读取。");
-      return project ? { projects: launchable, project, providers, profiles } : { projects: launchable, project: null, providers: [], profiles: [] };
+      return project ? { projects: launchable, project, providers } : { projects: launchable, project: null, providers: [] };
     }
     case "project-notes.launch": {
       const existing = launches.get(input.launchId);

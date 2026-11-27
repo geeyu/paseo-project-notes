@@ -12,7 +12,7 @@ import { Banner, Button, Divider, aria, MetaLine, ProjectMark, SearchField, Segm
 import { FieldLabel, FormField, PickerButton } from "./ui";
 import { useForeground } from "./visibility";
 
-type Form = { projectId: string; title: string; prompt: string; isolation: "local" | "worktree"; baseBranch: string; profileId: string | null; provider: string; model: string; modeId: string; thinkingOptionId: string };
+type Form = { projectId: string; title: string; prompt: string; isolation: "local" | "worktree"; baseBranch: string; provider: string; model: string; modeId: string; thinkingOptionId: string };
 type LaunchSession = { launchId: string; form: Form; input: LaunchInput | null; receipt: LaunchReceipt | null; error: string | null; initialized: boolean; autoOpened: boolean; options: LaunchOptions | null; optionsProjectId: string | null; catalogProjectId: string | null; sourceRevision: number; sourceTitle: string; sourceBody: string; emptyStatusCount: number };
 const sessions = new Map<string, LaunchSession>();
 let launchSequence = 0;
@@ -44,7 +44,7 @@ function sessionFor(hostId: string, item: BoardItem): LaunchSession {
   if (existing) return existing;
   const session: LaunchSession = {
     launchId: newLaunchId(),
-    form: { projectId: item.projectId === INBOX_PROJECT_ID ? "" : item.projectId, title: item.title, prompt: `${item.title}\n\n${item.body}`.trim(), isolation: "local", baseBranch: "", profileId: null, provider: "", model: "", modeId: "", thinkingOptionId: "" },
+    form: { projectId: item.projectId === INBOX_PROJECT_ID ? "" : item.projectId, title: item.title, prompt: `${item.title}\n\n${item.body}`.trim(), isolation: "local", baseBranch: "", provider: "", model: "", modeId: "", thinkingOptionId: "" },
     input: null, receipt: null, error: null, initialized: false, autoOpened: false, options: null, optionsProjectId: null, catalogProjectId: null, sourceRevision: item.revision, sourceTitle: item.title, sourceBody: item.body, emptyStatusCount: 0,
   };
   sessions.set(key, session);
@@ -111,7 +111,6 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(session.error);
   const [notice, setNotice] = useState<string | null>(null);
-  const [agentExpanded, setAgentExpanded] = useState(false);
   const mounted = useRef(true);
   const submitting = useRef(false);
   const optionsRpc = useRpc(launchOptionsRpc);
@@ -123,7 +122,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const statusKey = useMemo(() => ["project-notes", "launch-status", host.id, launchId], [host.id, launchId]);
   const optionsProjectId = form.projectId;
   const options = useQuery({ queryKey: ["project-notes", "launch-options", host.id, currentLanguage(), optionsProjectId], queryFn: () => optionsRpc(optionsProjectId ? { projectId: optionsProjectId } : {}), enabled: open && !submitted, retry: false, refetchOnWindowFocus: false,
-    // The catalog changes when a provider starts or a profile is edited, not between two launches; a cached dialog opens at once.
+    // The catalog changes when a provider starts or stops, not between two launches; a cached dialog opens at once.
     staleTime: 5 * 60_000, placeholderData: session.optionsProjectId === optionsProjectId ? session.options ?? undefined : undefined });
   const status = useQuery({ queryKey: statusKey, queryFn: async () => {
     const value = await getStatus({ launchId });
@@ -145,7 +144,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     if (session.initialized && session.catalogProjectId === optionsProjectId) return;
     const project = options.data.projects.find(value => value.id === optionsProjectId && value.id !== INBOX_PROJECT_ID && value.path.trim());
     const provider = project ? options.data.providers.find(value => value.status === "ready" && value.models.length > 0) ?? options.data.providers.find(value => value.models.length > 0) : undefined;
-    const initial = { ...session.form, ...providerDefaults(provider), profileId: null, projectId: project?.id ?? "", isolation: project?.kind === "git" ? "worktree" as const : "local" as const };
+    const initial = { ...session.form, ...providerDefaults(provider), projectId: project?.id ?? "", isolation: project?.kind === "git" ? "worktree" as const : "local" as const };
     session.form = initial; session.initialized = true; session.catalogProjectId = optionsProjectId; setForm(initial);
   }, [options.data, optionsProjectId, session]);
   const sourceChanged = session.sourceTitle !== item.title || session.sourceBody !== item.body;
@@ -170,10 +169,10 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     session.autoOpened = true;
     openResult(receipt, true);
   }, [receipt, open, navigation, session]);
-  const update = (patch: Partial<Form>, clearProfile = false) => {
+  const update = (patch: Partial<Form>) => {
     if (session.input || submitting.current) return;
     setError(null);
-    setForm(previous => { const next = { ...previous, ...patch, ...(clearProfile ? { profileId: null } : {}) }; session.form = next; return next; });
+    setForm(previous => { const next = { ...previous, ...patch }; session.form = next; return next; });
   };
   const available = options.data ?? (session.optionsProjectId === optionsProjectId ? session.options : null);
   const projects = available?.projects.filter(project => project.id !== INBOX_PROJECT_ID && project.path.trim()) ?? [];
@@ -183,17 +182,9 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const modeAvailable = !form.modeId || selectedProvider?.modes.some(mode => mode.id === form.modeId);
   const thinkingAvailable = !form.thinkingOptionId || selectedModel?.thinkingOptions.some(option => option.id === form.thinkingOptionId);
   const canLaunch = Boolean(session.catalogProjectId === optionsProjectId && !options.isFetching && selectedProject && selectedProvider && selectedModel && modeAvailable && thinkingAvailable && form.title.trim() && form.prompt.trim() && !["error", "unavailable", "disabled"].includes(selectedProvider.status));
-  const selectProfile = (id: string) => {
-    if (!id) { update({ profileId: null }); return; }
-    const profile = options.data?.profiles.find(value => value.id === id);
-    if (!profile) return;
-    const provider = options.data?.providers.find(value => value.id === profile.provider);
-    const defaults = providerDefaults(provider);
-    update({ provider: profile.provider, model: profile.model ?? defaults.model, modeId: profile.modeId ?? "", thinkingOptionId: profile.thinkingOptionId ?? "", profileId: profile.id });
-  };
   const submit = async () => {
     if (submitting.current || (!session.input && !canLaunch)) return;
-    const input: LaunchInput = session.input ?? { launchId, sourceProjectId: item.projectId, itemId: item.id, projectId: form.projectId, title: form.title.trim(), prompt: form.prompt.trim(), isolation: form.isolation, ...(form.isolation === "worktree" && form.baseBranch.trim() ? { baseBranch: form.baseBranch.trim() } : {}), profileId: form.profileId, provider: form.provider, model: form.model, modeId: form.modeId || null, thinkingOptionId: form.thinkingOptionId || null };
+    const input: LaunchInput = session.input ?? { launchId, sourceProjectId: item.projectId, itemId: item.id, projectId: form.projectId, title: form.title.trim(), prompt: form.prompt.trim(), isolation: form.isolation, ...(form.isolation === "worktree" && form.baseBranch.trim() ? { baseBranch: form.baseBranch.trim() } : {}), provider: form.provider, model: form.model, modeId: form.modeId || null, thinkingOptionId: form.thinkingOptionId || null };
     // A retry replays the sealed input, even if the first response was lost after acceptance.
     session.input = input; session.emptyStatusCount = 0; session.error = null;
     submitting.current = true; setSubmitted(true); setLaunching(true); setError(null);
@@ -230,14 +221,17 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const worktree = form.isolation === "worktree";
   const openable = Boolean((receipt?.agentId && navigation?.openAgent) || (receipt?.workspaceId && navigation?.openWorkspace));
   const identifiers = [receipt?.workspaceId ? t("launchUi.workspaceId", { id: receipt.workspaceId }) : "", receipt?.agentId ? t("launchUi.agentId", { id: receipt.agentId }) : "", t("launchUi.launchId", { id: session.launchId })].filter(Boolean);
-  // Defaults are usually right, so the agent choices fold into one line unless something needs attention.
-  const agentNeedsAttention = Boolean(available) && (!selectedProvider || !selectedModel || !modeAvailable || !thinkingAvailable || ["error", "unavailable", "disabled"].includes(selectedProvider.status));
-  const agentOpen = agentExpanded || (agentNeedsAttention && !submitted);
-  const agentSummary = [form.profileId ? available?.profiles.find(profile => profile.id === form.profileId)?.name : null, selectedProvider?.label, selectedModel?.label,
-    selectedProvider?.modes.find(mode => mode.id === form.modeId)?.label, selectedModel?.thinkingOptions.find(option => option.id === form.thinkingOptionId)?.label].filter(Boolean).join(t("launchUi.summarySeparator"));
-  // Two selects side by side when the dialog is wide enough; each wraps to its own line on phones.
-  const pair = { flexDirection: "row" as const, flexWrap: "wrap" as const, gap: space.md };
-  const half = { flexGrow: 1, flexBasis: 200, minWidth: 0 };
+  // Each preset is a whole agent: one provider with its default model, permission mode and thinking level.
+  const presets = useMemo(() => (available?.providers ?? []).filter(provider => provider.models.length > 0).map(provider => {
+    const defaults = providerDefaults(provider);
+    const model = provider.models.find(value => value.id === defaults.model);
+    const detail = [provider.status === "ready" ? null : providerStatus(provider.status), provider.error,
+      provider.modes.find(mode => mode.id === defaults.modeId)?.label,
+      model?.thinkingOptions.find(option => option.id === defaults.thinkingOptionId)?.label].filter(Boolean).join(t("launchUi.summarySeparator"));
+    return { id: provider.id, label: [provider.label, model?.label].filter(Boolean).join(t("launchUi.summarySeparator")), detail, defaults };
+  }), [available]);
+  const preset = presets.find(value => value.id === form.provider);
+  const agentSummary = preset ? [preset.label, preset.detail].filter(Boolean).join(t("launchUi.summarySeparator")) : "";
   return <Modal title={t("launchUi.title")} open={open} onOpenChange={onOpenChange}>
     <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
       <Hint theme={theme}>{t("launchUi.description", { host: host.label })}</Hint>
@@ -268,25 +262,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
         </View>
         {worktree ? <FormField theme={theme} label={t("launchUi.baseBranch")} value={form.baseBranch} onChangeText={baseBranch => update({ baseBranch })} maxLength={200} placeholder={t("launchUi.basePlaceholder")} /> : null}
         <Divider theme={theme} />
-        <Pressable accessibilityRole="button" accessibilityLabel={t("launchUi.agentSettings")} accessibilityState={{ expanded: agentOpen }} {...aria({ expanded: agentOpen })} onPress={() => setAgentExpanded(!agentOpen)} hitSlop={{ top: 6, bottom: 6 }}
-          style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32 }}>
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            <FieldLabel theme={theme}>{t("launchUi.agent")}</FieldLabel>
-            <Text numberOfLines={1} style={{ color: theme.colors.foreground, fontSize: fontSize.body }}>{agentSummary || t("launchUi.choose")}</Text>
-          </View>
-          <Icon name={agentOpen ? "ChevronUp" : "ChevronDown"} size={16} color={theme.colors.foregroundMuted} />
-        </Pressable>
-        {agentOpen ? <>
-          <Select theme={theme} label={t("launchUi.profile")} value={form.profileId ?? ""} options={[{ id: "", label: t("launchUi.custom") }, ...(available?.profiles ?? []).map(profile => ({ id: profile.id, label: profile.name, detail: t("launchUi.profileSummary", { provider: profile.provider, model: profile.model ? t("launchUi.modelSuffix", { model: profile.model }) : "" }) }))]} onChange={selectProfile} hint={form.profileId ? t("launchUi.profileHint") : undefined} />
-          <View style={pair}>
-            <View style={half}><Select theme={theme} label={t("launchUi.provider")} value={form.provider} options={(available?.providers ?? []).map(provider => ({ id: provider.id, label: provider.label, detail: provider.error ?? providerStatus(provider.status) }))} onChange={id => update(providerDefaults(available?.providers.find(provider => provider.id === id)), true)} /></View>
-            <View style={half}><Select theme={theme} label={t("launchUi.model")} value={form.model} options={(selectedProvider?.models ?? []).map(model => ({ id: model.id, label: model.label }))} onChange={id => { const model = selectedProvider?.models.find(value => value.id === id); update({ model: id, thinkingOptionId: model?.defaultThinkingOptionId ?? "" }, true); }} /></View>
-          </View>
-          <View style={pair}>
-            <View style={half}><Select theme={theme} label={t("launchUi.permissionMode")} value={form.modeId} options={[{ id: "", label: form.profileId ? t("launchUi.profileDefault") : t("launchUi.providerDefault") }, ...(selectedProvider?.modes ?? [])]} onChange={modeId => update({ modeId }, true)} /></View>
-            {(selectedModel?.thinkingOptions.length ?? 0) > 0 || form.thinkingOptionId ? <View style={half}><Select theme={theme} label={t("launchUi.thinking")} value={form.thinkingOptionId} options={[{ id: "", label: form.profileId ? t("launchUi.profileDefault") : t("launchUi.modelDefault") }, ...(selectedModel?.thinkingOptions ?? [])]} onChange={thinkingOptionId => update({ thinkingOptionId }, true)} /></View> : null}
-          </View>
-        </> : null}
+        <Select theme={theme} label={t("launchUi.agent")} value={form.provider} options={presets.map(value => ({ id: value.id, label: value.label, detail: value.detail }))} onChange={id => { const next = presets.find(value => value.id === id); if (next) update(next.defaults); }} hint={t("launchUi.agentHint")} />
         {selectedProvider?.error && !submitted ? <Banner theme={theme} tone="danger" message={selectedProvider.error} /> : null}
       </> : null}
       {submitted ? <View style={{ gap: space.md, padding: space.lg, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, stageTone, "line"), backgroundColor: toneColor(theme, stageTone, "soft") }}>

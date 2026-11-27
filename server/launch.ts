@@ -11,6 +11,7 @@ import { fileReferences } from "../shared/files";
 import { fileMeta } from "./files";
 import { ProjectDirectory, withTimeout, type PaseoProject } from "./dashboard";
 import { BoardStore, defaultStorageRoot } from "./store";
+import { systemCheckout, type CheckoutPort } from "./checkout";
 
 type Paseo = PluginHandlerContext["paseo"];
 type ListProjects = () => Promise<PaseoProject[]>;
@@ -20,10 +21,12 @@ const journalSchema = launchReceiptSchema.omit({ replayed: true }).extend({
   itemId: launchInputSchema.shape.itemId.optional(), sourceProjectId: launchInputSchema.shape.sourceProjectId.optional(), createdAt: z.string().max(40).optional(),
   /** When finishing its task archived this launch, so undoing completion knows what to bring back. */
   archivedAt: z.string().max(40).nullable().optional(),
+  /** The ovnfs checkout a worktree launch opened; the snapshot keeps its work after the checkout is removed. */
+  checkout: z.object({ name: z.string().max(200), path: z.string().max(2_000), snapshotId: z.string().max(200).nullable().optional() }).nullable().optional(),
 });
 type Journal = z.infer<typeof journalSchema>;
 type Attachment = { type: "text"; mimeType: "text/plain"; contextKind?: string; title?: string; text: string } | { type: "uploaded_file"; id: string; fileName: string; mimeType: string; size: number; path: string };
-type Prepared = { project: LaunchOptions["projects"][number]; attachments: Attachment[]; featureValues?: Record<string, unknown> };
+type Prepared = { project: LaunchOptions["projects"][number]; attachments: Attachment[] };
 const message = (e: unknown) => e instanceof Error ? e.message : t("serverLaunch.operationFailed");
 /**
  * Provider and launch errors come from the daemon and the providers as they are. The dialog shows them in full and every
@@ -65,44 +68,63 @@ const PENDING_STAGES = new Set<LaunchReceipt["stage"]>(["prepared", "creating_wo
 export const LAUNCH_LABEL = "project-notes.launch-id", ITEM_LABEL = "project-notes.item-id";
 const terminal = (stage: LaunchReceipt["stage"]) => stage === "started" || stage === "rejected" || stage === "uncertain";
 
+/**
+ * Provider catalogues change when a provider starts, stops, or is reconfigured. One catalogue per project directory is
+ * reused across dialog opens and launch validation; a provider snapshot update or a short TTL brings it back.
+ */
+const CATALOG_TTL_MS = 5 * 60_000;
+type Catalog = LaunchOptions["providers"];
+const catalogs = new WeakMap<Paseo, Map<string, { at: number; value: Promise<Catalog> }>>();
+
+function catalogState(paseo: Paseo) {
+  let state = catalogs.get(paseo);
+  if (!state) {
+    state = new Map();
+    catalogs.set(paseo, state);
+    try { paseo.providers.subscribe(() => state!.clear()); } catch { /* Without updates the TTL still expires it. */ }
+  }
+  return state;
+}
+
+async function readCatalog(paseo: Paseo, cwd: string, left: (maxMs: number) => number): Promise<Catalog> {
+  const timedOut = t("serverLaunch.optionsTimeout");
+  let catalog = await withTimeout(paseo.providers.snapshot({ cwd }), left(9_000), timedOut);
+  if (!catalog.entries.some(p => p.enabled !== false && p.status === "ready")) {
+    const waitMs = Math.max(1, left(8_000) - 500);
+    catalog = await withTimeout(paseo.providers.waitForReady({ cwd, timeoutMs: waitMs }), waitMs + 500, timedOut)
+      .catch(() => withTimeout(paseo.providers.snapshot({ cwd }), left(5_000), timedOut));
+  }
+  return catalog.entries.filter(p => p.enabled !== false).map(p => {
+    const models = (p.models ?? []).filter(m => m.isSelectable !== false).map(m => ({
+      id: m.id, label: m.label || m.id, isDefault: Boolean(m.isDefault),
+      thinkingOptions: (m.thinkingOptions ?? []).map(o => ({ id: o.id, label: o.label })),
+      defaultThinkingOptionId: m.defaultThinkingOptionId ?? m.thinkingOptions?.find(o => o.isDefault)?.id ?? null,
+    }));
+    // The SDK requires provider/model; the daemon normalizes "default" to the provider's configured model.
+    if (p.status === "ready" && !models.length) models.push({ id: "default", label: t("serverLaunch.defaultModel"), isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null });
+    return {
+      id: p.provider, label: p.label || p.provider, status: p.status, error: p.error ? clip(p.error) : null, models,
+      modes: (p.modes ?? []).map(m => ({ id: m.id, label: m.label })), defaultModeId: p.defaultModeId ?? null,
+    };
+  });
+}
+
+async function providerCatalog(paseo: Paseo, cwd: string, left: (maxMs: number) => number): Promise<Catalog> {
+  const state = catalogState(paseo), cached = state.get(cwd);
+  if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.value;
+  const value = readCatalog(paseo, cwd, left);
+  state.set(cwd, { at: Date.now(), value });
+  value.catch(() => { if (state.get(cwd)?.value === value) state.delete(cwd); });
+  return value;
+}
+
 export async function loadLaunchOptions(paseo: Paseo, projectId?: string, listProjects: ListProjects = async () => (await paseo.projects.list()).projects): Promise<LaunchOptions> {
   const left = budget(24_000);
   const projects = (await listProjects()).map(p => ({ id: p.projectId, name: p.projectDisplayName, path: p.projectRootPath, kind: p.projectKind }));
   const project = projects.find(p => p.id === projectId) ?? null;
-  if (!project) return { projects, project: null, providers: [], profiles: [] };
+  if (!project) return { projects, project: null, providers: [] };
   absoluteDirectory(project.path);
-  const timedOut = t("serverLaunch.optionsTimeout");
-  const [initialCatalog, settings] = await Promise.all([
-    withTimeout(paseo.providers.snapshot({ cwd: project.path }), left(9_000), timedOut),
-    withTimeout(paseo.config.get(), left(6_000), timedOut),
-  ]);
-  let catalog = initialCatalog;
-  if (!catalog.entries.some(p => p.enabled !== false && p.status === "ready")) {
-    const waitMs = Math.max(1, left(8_000) - 500);
-    catalog = await withTimeout(paseo.providers.waitForReady({ cwd: project.path, timeoutMs: waitMs }), waitMs + 500, timedOut)
-      .catch(() => withTimeout(paseo.providers.snapshot({ cwd: project.path }), left(5_000), timedOut));
-  }
-  return {
-    projects, project,
-    providers: catalog.entries.filter(p => p.enabled !== false).map(p => {
-      const models = (p.models ?? []).filter(m => m.isSelectable !== false).map(m => ({
-        id: m.id, label: m.label || m.id, isDefault: Boolean(m.isDefault),
-        thinkingOptions: (m.thinkingOptions ?? []).map(o => ({ id: o.id, label: o.label })),
-        defaultThinkingOptionId: m.defaultThinkingOptionId ?? m.thinkingOptions?.find(o => o.isDefault)?.id ?? null,
-      }));
-      // The SDK requires provider/model; the daemon normalizes "default" to the provider's configured model.
-      if (p.status === "ready" && !models.length) models.push({ id: "default", label: t("serverLaunch.defaultModel"), isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null });
-      return {
-        id: p.provider, label: p.label || p.provider, status: p.status, error: p.error ? clip(p.error) : null, models,
-        modes: (p.modes ?? []).map(m => ({ id: m.id, label: m.label })), defaultModeId: p.defaultModeId ?? null,
-      };
-    }),
-    // Never return daemon credentials, environment, or provider config to the client.
-    profiles: (settings.config.agentProfiles ?? []).map(p => ({
-      id: p.id, name: p.name, provider: p.provider, model: p.model ?? null,
-      modeId: p.modeId ?? null, thinkingOptionId: p.thinkingOptionId ?? null,
-    })),
-  };
+  return { projects, project, providers: await providerCatalog(paseo, project.path, left) };
 }
 
 /** A launch is asynchronous, journaled before mutations, and never blindly retried. */
@@ -110,7 +132,7 @@ export class LaunchService {
   private accepting = new Map<string, Promise<LaunchReceipt>>();
   private active = new Map<string, { record: Journal; done: Promise<void> }>();
   private stopping = false;
-  constructor(private readonly boards: BoardStore, private readonly projects = new ProjectDirectory(), private readonly root = path.join(defaultStorageRoot(), "..", "launches")) {}
+  constructor(private readonly boards: BoardStore, private readonly projects = new ProjectDirectory(), private readonly root = path.join(defaultStorageRoot(), "..", "launches"), private readonly checkout: CheckoutPort = systemCheckout) {}
 
   private file(id: string) {
     if (!/^[a-zA-Z0-9_-]{8,100}$/.test(id)) throw new Error(t("serverLaunch.invalidId"));
@@ -134,7 +156,7 @@ export class LaunchService {
     } finally { await unlink(tmp).catch(() => {}); }
   }
   private receipt(record: Journal, replayed = false): LaunchReceipt {
-    const { inputHash: _hash, projectId: _project, isolation: _isolation, itemId: _item, sourceProjectId: _source, createdAt: _created, archivedAt: _archived, ...receipt } = record;
+    const { inputHash: _hash, projectId: _project, isolation: _isolation, itemId: _item, sourceProjectId: _source, createdAt: _created, archivedAt: _archived, checkout: _checkout, ...receipt } = record;
     // Room for the capped cause plus the guidance after it; also caps records written before the cap existed.
     return { ...receipt, error: receipt.error === null ? null : clip(receipt.error, MAX_ERROR_CHARS + 100), replayed };
   }
@@ -161,7 +183,14 @@ export class LaunchService {
           agentLookupComplete = true;
         } catch { /* A failed lookup is not proof that no resource exists. */ }
       }
-      if (paseo && !workspaceId && !found && !record.agentId && isolation !== "local") {
+      if (paseo && !workspaceId && !found && !record.agentId && record.checkout) {
+        try {
+          const result = await this.findCheckoutWorkspace(paseo, record.checkout.path, projectId);
+          workspaceId = result.workspace?.id ?? null;
+          if (result.workspace) { projectId = result.workspace.projectId; isolation = "worktree"; }
+          lookupComplete = agentLookupComplete && result.complete;
+        } catch { /* Keep uncertain when a complete read-only scan is unavailable. */ }
+      } else if (paseo && !workspaceId && !found && !record.agentId && isolation !== "local") {
         try {
           const result = await this.findWorkspace(paseo, id, projectId);
           workspaceId = result.workspace?.id ?? null;
@@ -187,6 +216,24 @@ export class LaunchService {
     const result = await withTimeout(paseo.agents.list({ filter: { labels: { [LAUNCH_LABEL]: id }, includeArchived: true }, page: { limit: 5 } }), 5_000, t("serverLaunch.agentLookupTimeout"));
     const agent = result.entries.find(entry => entry.agent.labels?.[LAUNCH_LABEL] === id)?.agent;
     return agent ? { agentId: agent.id, workspaceId: agent.workspaceId ?? null } : null;
+  }
+  /** A checkout workspace is a directory workspace; its path is what ties it to the launch. */
+  private async findCheckoutWorkspace(paseo: Paseo, directory: string, projectId?: string) {
+    const end = Date.now() + 12_000;
+    let cursor: string | undefined;
+    const visited = new Set<string>();
+    for (let page = 0; page < 100 && Date.now() < end; page++) {
+      const result = await withTimeout(paseo.workspaces.list({
+        ...(projectId ? { filter: { projectId } } : {}), page: { limit: 100, ...(cursor ? { cursor } : {}) },
+      }), Math.min(5_000, end - Date.now()), t("serverLaunch.workspaceLookupTimeout"));
+      const workspace = result.entries.find(entry => entry.workspaceDirectory === directory && (!projectId || entry.projectId === projectId));
+      if (workspace) return { workspace, complete: true };
+      if (!result.pageInfo.hasMore) return { workspace: null, complete: true };
+      const next = result.pageInfo.nextCursor;
+      if (!next || visited.has(next)) break;
+      visited.add(next); cursor = next;
+    }
+    return { workspace: null, complete: false };
   }
   private async findWorkspace(paseo: Paseo, id: string, projectId?: string) {
     const end = Date.now() + 12_000, slug = `notes-${launchSuffix(id)}`;
@@ -242,7 +289,7 @@ export class LaunchService {
     const board = await this.boards.read(input.sourceProjectId);
     const note = board.items.find(x => x.id === input.itemId && !x.deletedAt);
     if (!note) throw new Error(t("serverLaunch.noteMissing"));
-    const options = await loadLaunchOptions(paseo, input.projectId, () => this.projects.list(paseo, true));
+    const options = await loadLaunchOptions(paseo, input.projectId, () => this.projects.list(paseo));
     if (!options.project) throw new Error(t("serverLaunch.projectMissing"));
     if (input.isolation === "worktree" && options.project.kind !== "git") throw new Error(t("serverLaunch.worktreeUnsupported"));
     if (input.baseBranch && (input.baseBranch.startsWith("-") || /[\r\n\0]/.test(input.baseBranch))) throw new Error(t("serverLaunch.invalidBranch"));
@@ -255,41 +302,43 @@ export class LaunchService {
     const sourceProject = input.sourceProjectId === INBOX_PROJECT_ID ? t("serverLaunch.inbox") : options.projects.find(project => project.id === input.sourceProjectId)?.name ?? input.sourceProjectId;
     const attachments: Attachment[] = [sourceAttachment(note, sourceProject)];
     const missing: string[] = [];
-    const seenFiles = new Set<string>();
-    for (const reference of fileReferences(note.body)) {
-      if (seenFiles.has(reference.path)) continue;
-      seenFiles.add(reference.path);
-      const meta = await fileMeta(reference.path);
+    const references = [...new Map(fileReferences(note.body).map(reference => [reference.path, reference])).values()];
+    const metas = await Promise.all(references.map(reference => fileMeta(reference.path)));
+    for (const [index, reference] of references.entries()) {
+      const meta = metas[index];
       if (!meta) { missing.push(reference.path); continue; }
       attachments.push({ type: "uploaded_file", id: createHash("sha256").update(meta.path).digest("hex").slice(0, 16), fileName: meta.name, mimeType: meta.mime, size: meta.size, path: meta.path });
     }
     if (missing.length) attachments.push({ type: "text", mimeType: "text/plain", text: t("serverLaunch.filesMissing", { files: missing.join("\n") }) });
-    const prepared: Prepared = { project: options.project, attachments };
-    if (input.profileId) {
-      const { config } = await paseo.config.get();
-      const profile = config.agentProfiles?.find(p => p.id === input.profileId);
-      if (!profile || profile.provider !== input.provider || (profile.model && profile.model !== input.model) || (profile.modeId ?? null) !== (input.modeId ?? null) || (profile.thinkingOptionId ?? null) !== (input.thinkingOptionId ?? null)) {
-        throw new Error(t("serverLaunch.profileChanged"));
-      }
-      prepared.featureValues = profile.featureValues;
-    }
-    return prepared;
+    return { project: options.project, attachments };
   }
 
   private async run(record: Journal, input: LaunchInput, paseo: Paseo): Promise<void> {
     try {
       const prepared = await this.validate(input, paseo);
       this.checkAlive(); record.stage = "creating_workspace"; await this.save(record); this.checkAlive();
-      const suffix = launchSuffix(input.launchId);
+      const suffix = launchSuffix(input.launchId), project = prepared.project;
+      // A worktree is a copy-on-write ovnfs checkout registered as a directory workspace: opening one takes milliseconds
+      // where a Git worktree copies the whole repository. Machines without ovnfs fall back to the daemon's worktree.
+      let checkout: { name: string; path: string } | null = null;
+      if (input.isolation === "worktree") {
+        try {
+          checkout = await this.checkout.create({ name: `notes-${suffix}`, projectPath: project.path, branch: `notes/${suffix}`, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) });
+          record.checkout = checkout; await this.save(record);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn(`[project-notes] ovnfs checkout failed; using a Git worktree: ${message(error)}`);
+        }
+      }
       // Daemon-side idempotency (0.9): replaying this launch can never create a second workspace or agent.
       const workspace = await paseo.workspaces.create({
         idempotencyKey: `project-notes:${input.launchId}:workspace`,
         title: input.title,
-        source: input.isolation === "worktree" ? {
-          kind: "worktree", projectId: prepared.project.id, cwd: prepared.project.path,
-          action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
-          ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
-        } : { kind: "directory", projectId: prepared.project.id, path: prepared.project.path },
+        source: checkout ? { kind: "directory", projectId: project.id, path: checkout.path }
+          : input.isolation === "worktree" ? {
+            kind: "worktree", projectId: project.id, cwd: project.path,
+            action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
+            ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
+          } : { kind: "directory", projectId: project.id, path: project.path },
       });
       record.workspaceId = workspace.id; record.stage = "workspace_ready"; await this.save(record);
       this.checkAlive(); record.stage = "creating_agent"; await this.save(record); this.checkAlive();
@@ -299,7 +348,6 @@ export class LaunchService {
           provider: `${input.provider}/${input.model}`,
           ...(input.modeId ? { modeId: input.modeId } : {}),
           ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
-          ...(prepared.featureValues ? { featureValues: prepared.featureValues } : {}),
         },
         title: input.title, autoArchive: false,
         labels: { [LAUNCH_LABEL]: input.launchId, [ITEM_LABEL]: input.itemId },
@@ -365,7 +413,8 @@ export class LaunchService {
         const journal = journalSchema.parse(JSON.parse(await handle.readFile("utf8")));
         if (`${journal.launchId}.json` === name) {
           record = { launchId: journal.launchId, itemId: journal.itemId ?? null, stage: journal.stage, workspaceId: journal.workspaceId, agentId: journal.agentId,
-            error: journal.error === null ? null : clip(journal.error, MAX_ERROR_CHARS + 100), at: journal.createdAt ?? info.mtime.toISOString(), archivedAt: journal.archivedAt ?? null };
+            error: journal.error === null ? null : clip(journal.error, MAX_ERROR_CHARS + 100), at: journal.createdAt ?? info.mtime.toISOString(), archivedAt: journal.archivedAt ?? null,
+            checkout: journal.checkout ?? null };
         }
       } catch { /* Not a launch record (or half written by an older version): leave it out. */ }
       this.scanned.set(name, { key, record });
@@ -380,10 +429,11 @@ export class LaunchService {
     }));
   }
   /** Records the archive/restore a finished task caused, so undoing completion acts once per launch. */
-  async markArchived(launchId: string, archived: boolean): Promise<void> {
+  async markArchived(launchId: string, archived: boolean, snapshotId?: string): Promise<void> {
     const record = await this.read(launchId);
     if (!record) return;
     record.archivedAt = archived ? new Date().toISOString() : null;
+    if (snapshotId && record.checkout) record.checkout = { ...record.checkout, snapshotId };
     await this.save(record);
   }
   async stop() {

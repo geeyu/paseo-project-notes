@@ -26,6 +26,7 @@ const ready = (provider: string) => ({
 /** A PaseoApi double. Creation is deduplicated by idempotency key, like a 0.9 daemon. */
 function fakePaseo() {
   const projectListeners = new Set<() => void>();
+  const providerListeners = new Set<() => void>();
   const keys = new Map<string, unknown>();
   const log = { workspaces: [] as Record<string, unknown>[], agents: [] as Record<string, unknown>[], sends: [] as unknown[][] };
   let sequence = 0;
@@ -35,7 +36,7 @@ function fakePaseo() {
   };
   const agentHandle = (id: string) => ({ id, send: vi.fn(async (...args: unknown[]) => { log.sends.push([id, ...args]); }) });
   const paseo = {
-    log, projectListeners,
+    log, projectListeners, providerListeners,
     catalog: { entries: [ready("claude"), { ...ready("codex"), enabled: false }, { ...ready("gemini"), status: "loading", models: [] }] },
     projects: {
       list: vi.fn(async () => ({ requestId: "r", projects: [
@@ -47,10 +48,8 @@ function fakePaseo() {
     providers: {
       snapshot: vi.fn(async () => paseo.catalog),
       waitForReady: vi.fn(async () => paseo.catalog),
+      subscribe: vi.fn((listener: () => void) => { providerListeners.add(listener); return () => providerListeners.delete(listener); }),
     },
-    config: { get: vi.fn(async () => ({ requestId: "r", config: { agentProfiles: [
-      { id: "profile-1", name: "日常", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high", featureValues: { fast: true }, env: { SECRET_TOKEN: "do-not-leak" } },
-    ] } })) },
     workspaces: {
       list: vi.fn(async () => ({ requestId: "r", entries: [] as { id: string; worktreeSlug: string }[], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } })),
       create: vi.fn(async (options: Record<string, unknown>) => once(options.idempotencyKey, () => {
@@ -81,7 +80,7 @@ function host(paseo: FakePaseo) {
 }
 
 let home = "";
-beforeEach(async () => { home = await mkdtemp(join(tmpdir(), "project-notes-rpc-")); process.env.PASEO_HOME = home; await mkdir(join(home, "plugin-data/project-notes"), { recursive: true }); await writeFile(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" })); });
+beforeEach(async () => { home = await mkdtemp(join(tmpdir(), "project-notes-rpc-")); process.env.PASEO_HOME = home; process.env.OVNFS_BIN = join(home, "no-ovnfs"); await mkdir(join(home, "plugin-data/project-notes"), { recursive: true }); await writeFile(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" })); });
 afterEach(async () => { await rm(home, { recursive: true, force: true }); });
 
 describe("board RPCs", () => {
@@ -140,7 +139,7 @@ describe("launch RPCs", () => {
   }
   const launchInput = (itemId: string, overrides: Partial<LaunchInput> = {}): LaunchInput => ({
     launchId: "launch-test-0001", sourceProjectId: "__inbox__", itemId, projectId: "prj_git", title: "上线检查", prompt: "上线检查\n\n逐项核对",
-    isolation: "worktree", baseBranch: "main", profileId: null, provider: "claude", model: "m1", modeId: "auto", thinkingOptionId: "high", ...overrides,
+    isolation: "worktree", baseBranch: "main", provider: "claude", model: "m1", modeId: "auto", thinkingOptionId: "high", ...overrides,
   });
   async function settle(call: ReturnType<typeof host>["call"], launchId: string) {
     // By time, not by count: a loaded full run (plugins tested in parallel) can take longer than 50 short polls.
@@ -153,20 +152,23 @@ describe("launch RPCs", () => {
     throw new Error("launch did not settle");
   }
 
-  it("lists options without leaking daemon config and waits for provider discovery", async () => {
+  it("reuses one provider catalogue until Paseo reports an update", async () => {
     const paseo = fakePaseo();
     const { call } = host(paseo);
     const none = await call(launchOptionsRpc, {});
-    expect(none).toMatchObject({ project: null, providers: [], profiles: [] });
+    expect(none).toMatchObject({ project: null, providers: [] });
     expect(none.projects.map(p => p.kind)).toEqual(["git", "non_git"]);
     const options = await call(launchOptionsRpc, { projectId: "prj_git" });
     expect(options.providers.map(p => p.id)).toEqual(["claude", "gemini"]);
     expect(options.providers[0]!.models).toEqual([{ id: "m1", label: "Model 1", isDefault: true, thinkingOptions: [{ id: "high", label: "High" }], defaultThinkingOptionId: "high" }]);
-    expect(JSON.stringify(options)).not.toContain("do-not-leak");
-    expect(options.profiles).toEqual([{ id: "profile-1", name: "日常", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high" }]);
     expect(paseo.providers.waitForReady).not.toHaveBeenCalled();
-    paseo.catalog = { entries: [{ ...ready("gemini"), status: "loading", models: [] }] };
+    // The dialog's open and the launch's validation share one catalogue instead of querying the daemon twice.
     await call(launchOptionsRpc, { projectId: "prj_git" });
+    expect(paseo.providers.snapshot).toHaveBeenCalledTimes(1);
+    paseo.catalog = { entries: [{ ...ready("gemini"), status: "loading", models: [] }] };
+    for (const listener of paseo.providerListeners) listener();
+    await call(launchOptionsRpc, { projectId: "prj_git" });
+    expect(paseo.providers.snapshot).toHaveBeenCalledTimes(2);
     expect(paseo.providers.waitForReady).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo/git" }));
   });
 
@@ -188,18 +190,16 @@ describe("launch RPCs", () => {
     expect(paseo.providers.waitForReady).not.toHaveBeenCalled();
   });
 
-  it("launches a model-less profile through provider/default", async () => {
+  it("launches the provider's default model without a custom profile", async () => {
     const paseo = fakePaseo();
     paseo.catalog = { entries: [{ ...ready("example"), models: [] }] };
-    paseo.config.get.mockResolvedValue({ requestId: "r", config: { agentProfiles: [
-      { id: "profile-1", name: "默认配置", provider: "example", modeId: "plan", featureValues: { fast: true } },
-    ] } } as never);
     const { call } = host(paseo);
-    expect((await call(launchOptionsRpc, { projectId: "prj_git" })).profiles[0]).toMatchObject({ model: null });
-    const itemId = await seed(call), launchId = "launch-default-profile";
-    await call(launchRpc, launchInput(itemId, { launchId, provider: "example", model: "default", profileId: "profile-1", modeId: "plan", thinkingOptionId: null }));
+    const options = await call(launchOptionsRpc, { projectId: "prj_git" });
+    expect(options.providers[0]!.models[0]).toMatchObject({ id: "default", isDefault: true });
+    const itemId = await seed(call), launchId = "launch-default-model";
+    await call(launchRpc, launchInput(itemId, { launchId, provider: "example", model: "default", modeId: "plan", thinkingOptionId: null }));
     expect(await settle(call, launchId)).toMatchObject({ stage: "started" });
-    expect(paseo.log.agents[0]!.config).toEqual({ provider: "example/default", modeId: "plan", featureValues: { fast: true } });
+    expect(paseo.log.agents[0]!.config).toEqual({ provider: "example/default", modeId: "plan" });
     expect(paseo.log.agents[0]!.prompt).toContain("上线检查\n\n逐项核对");
     expect(paseo.log.sends).toEqual([]);
   });
@@ -272,8 +272,6 @@ describe("launch RPCs", () => {
     expect(await settle(call, "launch-bad-provider")).toMatchObject({ stage: "rejected", workspaceId: null, error: expect.stringMatching(/provider 当前不可用.*尚未创建工作区/) });
     await call(launchRpc, launchInput(itemId, { launchId: "launch-bad-worktree", projectId: "prj_dir" }));
     expect(await settle(call, "launch-bad-worktree")).toMatchObject({ stage: "rejected", error: expect.stringMatching(/不支持 Git worktree/) });
-    await call(launchRpc, launchInput(itemId, { launchId: "launch-bad-profile", profileId: "profile-1" }));
-    expect(await settle(call, "launch-bad-profile")).toMatchObject({ stage: "rejected", error: expect.stringMatching(/Profile 已变化/) });
     expect(paseo.log.workspaces).toHaveLength(0);
     paseo.workspaces.create.mockImplementationOnce(async () => ({ id: "wks_ffffffffffffffff", agents: { create: vi.fn(async () => { throw new Error("provider 启动失败"); }) } }) as never);
     await call(launchRpc, launchInput(itemId, { launchId: "launch-agent-fails" }));
@@ -297,15 +295,6 @@ describe("launch RPCs", () => {
     const launches = join(home, "plugin-data", "project-notes", "launches");
     await writeFile(join(launches, "launch-old-error.json"), JSON.stringify({ launchId: "launch-old-error", inputHash: "x", stage: "uncertain", workspaceId: null, agentId: null, error: "旧".repeat(5_000) }));
     expect(Array.from((await call(launchStatusRpc, { launchId: "launch-old-error" }))!.error!).length).toBeLessThanOrEqual(600);
-  });
-
-  it("passes the profile's feature values when the profile matches", async () => {
-    const paseo = fakePaseo();
-    const { call } = host(paseo);
-    const itemId = await seed(call);
-    await call(launchRpc, launchInput(itemId, { launchId: "launch-profile-ok", profileId: "profile-1", modeId: "plan" }));
-    await settle(call, "launch-profile-ok");
-    expect(paseo.log.agents[0]!.config).toEqual({ provider: "claude/m1", modeId: "plan", thinkingOptionId: "high", featureValues: { fast: true } });
   });
 
   it("reports an interrupted launch as uncertain and looks up, never creates, what already exists", async () => {

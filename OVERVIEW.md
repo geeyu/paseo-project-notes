@@ -29,9 +29,9 @@ Task cards show the agents started from them: running (blue), needs you (amber),
 
 ## Starting work
 
-Choose a project directory or new Git worktree, workspace title, provider, model and agent settings. Nothing is created before confirmation. The edited initial task is sent to the chosen provider. Its source attachment contains only the note ID, title, project, status and importance; it does not repeat the saved body. The separate composer attachment picker still attaches note content when explicitly selected.
+Choose a project directory or a new isolated checkout (an ovnfs copy-on-write view that opens in moments), a workspace title, and one preset agent (provider with its default model, permission mode and thinking level). Nothing is created before confirmation. The edited initial task is sent to the chosen provider. Its source attachment contains only the note ID, title, project, status and importance; it does not repeat the saved body. The separate composer attachment picker still attaches note content when explicitly selected.
 
-The workspace keeps your title, and a worktree uses `notes/<id>`; no automatic naming call is made. Repeated requests reuse creation keys. After an interruption, recovery finds existing resources by agent labels and worktree slugs instead of creating new ones; only a confirmed rejection before creation allows starting again with new options. Unresolved results require checking Paseo.
+The workspace keeps your title, and a checkout uses a `notes/<id>` branch; without ovnfs the daemon's Git worktree is used. No automatic naming call is made. Repeated requests reuse creation keys. After an interruption, recovery finds existing resources by agent labels, worktree slugs or checkout paths instead of creating new ones; only a confirmed rejection before creation allows starting again with new options. Unresolved results require checking Paseo.
 
 ## Data and command line
 

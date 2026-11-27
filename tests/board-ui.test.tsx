@@ -391,7 +391,7 @@ describe("LaunchDialog", () => {
     let status: LaunchReceipt = { launchId: "x", stage: "creating_workspace", workspaceId: null, agentId: null, error: null, replayed: true };
     host.handlers.set("project-notes.launch-options", async () => ({
       projects: [{ id: "prj_git", name: "Git 项目", path: "/repo/git", kind: "git" }], project: { id: "prj_git", name: "Git 项目", path: "/repo/git", kind: "git" },
-      providers: [{ id: "claude", label: "Claude", status: "ready", error: null, models: [{ id: "m1", label: "M1", isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null }], modes: [], defaultModeId: null }], profiles: [],
+      providers: [{ id: "claude", label: "Claude", status: "ready", error: null, models: [{ id: "m1", label: "M1", isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null }], modes: [], defaultModeId: null }],
     }));
     host.handlers.set("project-notes.launch", async (input: { launchId: string }) => { status = { ...status, launchId: input.launchId }; return { ...status, stage: "prepared", replayed: false }; });
     host.handlers.set("project-notes.launch-status", async () => status);
