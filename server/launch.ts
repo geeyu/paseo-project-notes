@@ -26,7 +26,7 @@ const journalSchema = launchReceiptSchema.omit({ replayed: true }).extend({
 });
 type Journal = z.infer<typeof journalSchema>;
 type Attachment = { type: "text"; mimeType: "text/plain"; contextKind?: string; title?: string; text: string } | { type: "uploaded_file"; id: string; fileName: string; mimeType: string; size: number; path: string };
-type Prepared = { project: LaunchOptions["projects"][number]; attachments: Attachment[] };
+type Prepared = { project: LaunchOptions["projects"][number]; attachments: Attachment[]; featureValues?: Record<string, unknown> };
 const message = (e: unknown) => e instanceof Error ? e.message : t("serverLaunch.operationFailed");
 /**
  * Provider and launch errors come from the daemon and the providers as they are. The dialog shows them in full and every
@@ -74,6 +74,25 @@ const terminal = (stage: LaunchReceipt["stage"]) => stage === "started" || stage
  */
 const CATALOG_TTL_MS = 5 * 60_000;
 type Catalog = LaunchOptions["providers"];
+/** The Paseo Agent 配置 a launch can pick; featureValues stay server-side. */
+export type AgentPreset = { id: string; name: string; provider: string; model: string | null; modeId: string | null; thinkingOptionId: string | null; featureValues?: Record<string, unknown> };
+const agentsCache = new WeakMap<Paseo, { at: number; value: Promise<AgentPreset[]> }>();
+
+/** Paseo's configured agents, one cache for the dialog and launch validation. */
+export function agentPresets(paseo: Paseo): Promise<AgentPreset[]> {
+  const cached = agentsCache.get(paseo);
+  if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.value;
+  const value = paseo.config.get().then(({ config }) => (((config as { daemon?: { agentProfiles?: unknown } }).daemon?.agentProfiles ?? (config as { agentProfiles?: unknown }).agentProfiles ?? []) as {
+    id: string; name: string; provider: string; model?: string; modeId?: string; thinkingOptionId?: string; featureValues?: Record<string, unknown>;
+  }[]).map(profile => ({
+    id: profile.id, name: profile.name, provider: profile.provider, model: profile.model ?? null,
+    modeId: profile.modeId ?? null, thinkingOptionId: profile.thinkingOptionId ?? null,
+    ...(profile.featureValues ? { featureValues: profile.featureValues } : {}),
+  })));
+  agentsCache.set(paseo, { at: Date.now(), value });
+  value.catch(() => { if (agentsCache.get(paseo)?.value === value) agentsCache.delete(paseo); });
+  return value;
+}
 const catalogs = new WeakMap<Paseo, Map<string, { at: number; value: Promise<Catalog> }>>();
 
 function catalogState(paseo: Paseo) {
@@ -122,9 +141,13 @@ export async function loadLaunchOptions(paseo: Paseo, projectId?: string, listPr
   const left = budget(24_000);
   const projects = (await listProjects()).map(p => ({ id: p.projectId, name: p.projectDisplayName, path: p.projectRootPath, kind: p.projectKind }));
   const project = projects.find(p => p.id === projectId) ?? null;
-  if (!project) return { projects, project: null, providers: [] };
+  if (!project) return { projects, project: null, providers: [], agents: [] };
   absoluteDirectory(project.path);
-  return { projects, project, providers: await providerCatalog(paseo, project.path, left) };
+  const [providers, agents] = await Promise.all([providerCatalog(paseo, project.path, left), agentPresets(paseo)]);
+  return {
+    projects, project, providers,
+    agents: agents.map(({ id, name, provider, model, modeId, thinkingOptionId }) => ({ id, name, provider, model, modeId, thinkingOptionId })),
+  };
 }
 
 /** A launch is asynchronous, journaled before mutations, and never blindly retried. */
@@ -300,6 +323,16 @@ export class LaunchService {
     if (input.modeId && !provider.modes.some(m => m.id === input.modeId)) throw new Error(t("serverLaunch.modeUnavailable"));
     if (input.thinkingOptionId && !model.thinkingOptions.some(m => m.id === input.thinkingOptionId)) throw new Error(t("serverLaunch.thinkingUnavailable"));
     const sourceProject = input.sourceProjectId === INBOX_PROJECT_ID ? t("serverLaunch.inbox") : options.projects.find(project => project.id === input.sourceProjectId)?.name ?? input.sourceProjectId;
+    let featureValues: Record<string, unknown> | undefined;
+    if (input.profileId) {
+      const presets = await agentPresets(paseo);
+      const preset = presets.find(value => value.id === input.profileId);
+      if (!preset || preset.provider !== input.provider || (preset.model && preset.model !== input.model)
+        || (preset.modeId ?? null) !== (input.modeId ?? null) || (preset.thinkingOptionId ?? null) !== (input.thinkingOptionId ?? null)) {
+        throw new Error(t("serverLaunch.profileChanged"));
+      }
+      featureValues = preset.featureValues;
+    }
     const attachments: Attachment[] = [sourceAttachment(note, sourceProject)];
     const missing: string[] = [];
     const references = [...new Map(fileReferences(note.body).map(reference => [reference.path, reference])).values()];
@@ -310,7 +343,7 @@ export class LaunchService {
       attachments.push({ type: "uploaded_file", id: createHash("sha256").update(meta.path).digest("hex").slice(0, 16), fileName: meta.name, mimeType: meta.mime, size: meta.size, path: meta.path });
     }
     if (missing.length) attachments.push({ type: "text", mimeType: "text/plain", text: t("serverLaunch.filesMissing", { files: missing.join("\n") }) });
-    return { project: options.project, attachments };
+    return { project: options.project, attachments, ...(featureValues ? { featureValues } : {}) };
   }
 
   private async run(record: Journal, input: LaunchInput, paseo: Paseo): Promise<void> {
@@ -348,6 +381,7 @@ export class LaunchService {
           provider: `${input.provider}/${input.model}`,
           ...(input.modeId ? { modeId: input.modeId } : {}),
           ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
+          ...(prepared.featureValues ? { featureValues: prepared.featureValues } : {}),
         },
         title: input.title, autoArchive: false,
         labels: { [LAUNCH_LABEL]: input.launchId, [ITEM_LABEL]: input.itemId },

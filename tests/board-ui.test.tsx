@@ -377,7 +377,7 @@ describe("NotesSurface actions", () => {
     serverBoard = { ...board(1), items: [...board(1).items, { ...board(1).items[0]!, id: "5b2c3d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", kind: "prompt", title: "评审提示词", body: "只看正确性" }] };
     const root = await mount();
     const before = host.calls.length;
-    await press(root, "提示词");
+    await press(root, "提示词 1");
     await press(root, "复制：评审提示词");
     expect(host.copies).toEqual(["只看正确性"]);
     expect(host.toasts).toEqual(["已复制"]);

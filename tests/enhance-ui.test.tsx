@@ -15,7 +15,7 @@ let renderer: ReactTestRenderer | undefined;
 afterEach(async () => { if (renderer) await act(async () => renderer!.unmount()); renderer = undefined; vi.resetAllMocks(); });
 const draft: Editor = { original: null, projectId: "project", fields: { kind: "prompt", title: "检查项目", body: "已有草稿", status: "todo", pinned: false, priority: "normal" } };
 function props(editor = draft) {
-  return { theme: { colors: {} }, editor, projects: [{ id: "project", name: "项目", path: "/example" }], projectName: () => "项目", busy: false, compact: false, error: null, changedElsewhere: false, onChange: vi.fn(), onProject: vi.fn(), onCancel: vi.fn(), onSave: vi.fn(), onCopyDraft: vi.fn(), onLoadLatest: vi.fn() } as unknown as Parameters<typeof EditorForm>[0];
+  return { theme: { colors: {} }, editor, projects: [{ id: "project", name: "项目", path: "/example" }], projectName: "项目", busy: false, compact: false, error: null, changedElsewhere: false, onChange: vi.fn(), onProject: vi.fn(), onCancel: vi.fn(), onSave: vi.fn(), onCopyDraft: vi.fn(), onLoadLatest: vi.fn() } as unknown as Parameters<typeof EditorForm>[0];
 }
 async function mount(value: Parameters<typeof EditorForm>[0]) { await act(async () => { renderer = create(createElement(EditorForm, value)); }); }
 const button = () => renderer!.root.find(node => (node.type as unknown) === "Button" && node.props.label === "生成四段模板");

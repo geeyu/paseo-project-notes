@@ -121,7 +121,8 @@
     "workType": "Type",
     "filing": "Filed under",
     "changeFiling": "Change",
-    "newIn": "New task in {name}"
+    "newIn": "New task in {name}",
+    "projectLocked": "Project: {name} (fixed)"
   },
   "detail": {
     "start": "Start work",
@@ -257,7 +258,8 @@
     "sectionSync": "Sync",
     "sectionMaintain": "Maintain",
     "emptyFilter": "No tasks in {name} yet",
-    "orchestrated": "Handed to omp orchestration; follow this session for progress"
+    "orchestrated": "Handed to omp orchestration; follow this session for progress",
+    "moreFilters": "More filters"
   },
   "composer": {
     "operationFailed": "The action did not finish. Try again.",
@@ -459,7 +461,7 @@
     "providerUnavailable": "Unavailable",
     "providerDisabled": "Disabled",
     "filesAttached": "{count} referenced file(s) will be attached by path, not copied",
-    "agentHint": "Presets use the agents Paseo currently offers, each with its default model."
+    "agentHint": "Presets come from your Paseo Agent profiles (implementation, review, …); no per-field customisation."
   },
   "schema": {
     "inboxDescription": "Ideas not yet assigned to a project",
@@ -536,7 +538,8 @@
     "ompUnavailable": "The omp provider is unavailable. Enable it in Paseo and wait until it is ready.",
     "orchestrationPrompt": "[Orchestration]\nYou are the orchestrator for this note; follow skill://zhongkong-architect.\n- Delegate every subtask to omp's own subagents (agents / task tools). Never call Paseo's create_agent or create Paseo subagents.\n- This Paseo session is the only mainline: after each stage, report the conclusion, evidence and next step in one or two sentences. Do not flood the thread.\n- When the user must decide, list the questions on the main thread instead of guessing.\n{sync}- When everything is done or clearly blocked, state the conclusion in the last message. Do not mark the task done; the user confirms that.",
     "orchestrationSync": "- At the start, run `node \"{cli}\" update {itemId} --status doing` so the note moves to In progress.\n",
-    "orchestrationTask": "[Task] Note #{id} · {title}\n{body}"
+    "orchestrationTask": "[Task] Note #{id} · {title}\n{body}",
+    "profileChanged": "The agent profile changed or no longer matches the selected model or mode. Select it again."
   },
   "serverComposer": {
     "historicalProject": "Past project",

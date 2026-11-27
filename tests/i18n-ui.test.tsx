@@ -84,7 +84,7 @@ beforeEach(() => {
   host.handlers.set("project-notes.composer.search", async () => ({ items: [prompt], unavailable: 0, truncated: false }));
   host.handlers.set("project-notes.composer.capabilities", async () => ({ steerableProviders: [], slashSteerableProviders: [] }));
   host.handlers.set("project-notes.deferred.list", async () => []);
-  host.handlers.set("project-notes.launch-options", async () => ({ projects: [project], project, providers: [{ id: "claude", label: "Claude", status: "ready", error: null, models: [{ id: "default", label: "Default model", isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null }], modes: [], defaultModeId: null }] }));
+  host.handlers.set("project-notes.launch-options", async () => ({ projects: [project], project, providers: [{ id: "claude", label: "Claude", status: "ready", error: null, models: [{ id: "default", label: "Default model", isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null }], modes: [], defaultModeId: null }], agents: [] }));
 });
 afterEach(async () => {
   await act(async () => renderer?.unmount()); renderer = undefined; client?.clear();

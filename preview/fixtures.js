@@ -122,6 +122,10 @@ const launches = new Map();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 let dashboardCount = 0;
 
+const agents = [
+  { id: "implementation", name: "实现", provider: "claude", model: "opus-5.5", modeId: "default", thinkingOptionId: "high" },
+  { id: "review", name: "审查", provider: "codex", model: "gpt-5.5", modeId: "auto", thinkingOptionId: null },
+];
 const providers = [
   { id: "claude", label: "Claude Code", status: "ready", error: null, defaultModeId: "default",
     models: [{ id: "opus-5.5", label: "Opus 5.5", isDefault: true, thinkingOptions: [{ id: "low", label: "低" }, { id: "medium", label: "中" }, { id: "high", label: "高" }], defaultThinkingOptionId: "medium" },
@@ -234,7 +238,7 @@ export async function call(method, input) {
       const launchable = projects.filter(project => project.kind).map(({ id: projectId, name, path, kind }) => ({ id: projectId, name, path, kind }));
       const project = launchable.find(value => value.id === input.projectId) ?? null;
       if (scenario === "options-error" && project) throw new Error("读取代理选项超时，请稍后重新读取。");
-      return project ? { projects: launchable, project, providers } : { projects: launchable, project: null, providers: [] };
+      return project ? { projects: launchable, project, providers, agents } : { projects: launchable, project: null, providers: [], agents: [] };
     }
     case "project-notes.orchestrate": {
       const existing = launches.get(input.launchId);

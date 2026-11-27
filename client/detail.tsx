@@ -20,11 +20,11 @@ export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
  * Full text and every action of one note: the detail sheet on the board and phones, the right pane of list views.
  * Frequent actions come first (开始处理 / 复制 / 编辑, status); pin, priority and delete sit on a quieter second row.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, poolName, moduleName, pools, modules, onFiling, hideStart = false }: { theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string; onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>; quick?: QuickToggle; launches?: LaunchLinks;
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, poolName, moduleName, pools, modules, onFiling, hideStart = false, hideEdit = false }: { theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string; onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>; quick?: QuickToggle; launches?: LaunchLinks;
   /** Where the task is filed, and the tree to move it in. */
   poolName?: string; moduleName?: string | null; pools?: readonly { id: string; name: string }[]; modules?: readonly { id: string; poolId: string; name: string }[]; onFiling?: (poolId: string, moduleId: string | null) => void;
-  /** The phone layout has its own sticky action bar, so the inline start button would be a duplicate. */
-  hideStart?: boolean }) {
+  /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
+  hideStart?: boolean; hideEdit?: boolean }) {
   const { colors } = theme, trashed = item.deletedAt !== null, grow = compact, high = item.priority === "high";
   const [historyOpen, setHistoryOpen] = useState(false);
   const [previewRevision, setPreviewRevision] = useState<number | null>(null);
@@ -50,7 +50,8 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const copy = <Button key="copy" theme={theme} label={t("detail.copy")} icon="Copy" variant={item.kind === "prompt" && !trashed ? "primary" : "secondary"} grow={grow} onPress={() => actions.copy(item)} />;
   const edit = <Button key="edit" theme={theme} label={t("detail.edit")} icon="Pencil" grow={grow} disabled={busy} onPress={() => actions.edit(item)} />;
   const primaryRow = trashed ? [<Button key="restore" theme={theme} label={t("detail.restore")} icon="RotateCcw" variant="primary" grow={grow} busy={busy} onPress={() => actions.restore(item)} />, copy]
-    : item.kind === "prompt" ? [copy, edit, start] : hideStart ? [edit, copy] : [start, edit, copy];
+    : (item.kind === "prompt" ? [copy, edit, start] : [start, edit, copy]).filter(button =>
+      !(hideStart && button.key === "start") && !(hideEdit && button.key === "edit"));
   return <View style={{ gap: space.lg }}>
     <View style={{ gap: space.xs + 2 }}>
       <Text selectable style={{ color: colors.foreground, fontSize: fontSize.heading, lineHeight: 26, fontWeight: "600" }}>{item.title}</Text>

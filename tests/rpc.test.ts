@@ -50,7 +50,13 @@ function fakePaseo() {
       waitForReady: vi.fn(async () => paseo.catalog),
       subscribe: vi.fn((listener: () => void) => { providerListeners.add(listener); return () => providerListeners.delete(listener); }),
     },
-    config: { get: vi.fn(async () => ({ requestId: "r", config: { plugins: { "project-notes": { source: "directory" as const, path: "/plugin" } } } })) },
+    config: { get: vi.fn(async () => ({ requestId: "r", config: {
+      plugins: { "project-notes": { source: "directory" as const, path: "/plugin" } },
+      daemon: { agentProfiles: [
+        { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max" },
+        { id: "review", name: "审查", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high", featureValues: { fast: true } },
+      ] },
+    } })) },
     workspaces: {
       list: vi.fn(async () => ({ requestId: "r", entries: [] as { id: string; worktreeSlug: string }[], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } })),
       create: vi.fn(async (options: Record<string, unknown>) => once(options.idempotencyKey, () => {
@@ -162,6 +168,10 @@ describe("launch RPCs", () => {
     const options = await call(launchOptionsRpc, { projectId: "prj_git" });
     expect(options.providers.map(p => p.id)).toEqual(["claude", "gemini"]);
     expect(options.providers[0]!.models).toEqual([{ id: "m1", label: "Model 1", isDefault: true, thinkingOptions: [{ id: "high", label: "High" }], defaultThinkingOptionId: "high" }]);
+    expect(options.agents).toEqual([
+      { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max" },
+      { id: "review", name: "审查", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high" },
+    ]);
     expect(paseo.providers.waitForReady).not.toHaveBeenCalled();
     // The dialog's open and the launch's validation share one catalogue instead of querying the daemon twice.
     await call(launchOptionsRpc, { projectId: "prj_git" });
@@ -273,6 +283,8 @@ describe("launch RPCs", () => {
     expect(await settle(call, "launch-bad-provider")).toMatchObject({ stage: "rejected", workspaceId: null, error: expect.stringMatching(/provider 当前不可用.*尚未创建工作区/) });
     await call(launchRpc, launchInput(itemId, { launchId: "launch-bad-worktree", projectId: "prj_dir" }));
     expect(await settle(call, "launch-bad-worktree")).toMatchObject({ stage: "rejected", error: expect.stringMatching(/不支持 Git worktree/) });
+    await call(launchRpc, launchInput(itemId, { launchId: "launch-bad-profile", profileId: "review", modeId: "auto" }));
+    expect(await settle(call, "launch-bad-profile")).toMatchObject({ stage: "rejected", error: expect.stringMatching(/Agent 配置已变化/) });
     expect(paseo.log.workspaces).toHaveLength(0);
     paseo.workspaces.create.mockImplementationOnce(async () => ({ id: "wks_ffffffffffffffff", agents: { create: vi.fn(async () => { throw new Error("provider 启动失败"); }) } }) as never);
     await call(launchRpc, launchInput(itemId, { launchId: "launch-agent-fails" }));
@@ -296,6 +308,15 @@ describe("launch RPCs", () => {
     const launches = join(home, "plugin-data", "project-notes", "launches");
     await writeFile(join(launches, "launch-old-error.json"), JSON.stringify({ launchId: "launch-old-error", inputHash: "x", stage: "uncertain", workspaceId: null, agentId: null, error: "旧".repeat(5_000) }));
     expect(Array.from((await call(launchStatusRpc, { launchId: "launch-old-error" }))!.error!).length).toBeLessThanOrEqual(600);
+  });
+
+  it("launches a Paseo Agent 配置 and passes its feature values", async () => {
+    const paseo = fakePaseo();
+    const { call } = host(paseo);
+    const itemId = await seed(call);
+    await call(launchRpc, launchInput(itemId, { launchId: "launch-profile-review", profileId: "review", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high" }));
+    expect(await settle(call, "launch-profile-review")).toMatchObject({ stage: "started" });
+    expect(paseo.log.agents[0]!.config).toEqual({ provider: "claude/m1", modeId: "plan", thinkingOptionId: "high", featureValues: { fast: true } });
   });
 
   it("hands a filed task to one omp session that orchestrates with its own subagents", async () => {

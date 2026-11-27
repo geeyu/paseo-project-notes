@@ -6,8 +6,6 @@ import { t } from "../shared/text";
 
 type Paseo = PluginHandlerContext["paseo"];
 
-/** The model the 中控 skill standardises on; the provider default is the fallback. */
-const OMP_MODEL = "xwv5/deepseek-v4.1-flash";
 const PROMPT_LIMIT = 32_000;
 
 /** Where the note CLI sits for the agent that updates the note; null when the daemon does not report the plugin path. */
@@ -26,11 +24,14 @@ export async function notesCliPath(paseo: Paseo): Promise<string | null> {
 export function orchestrationInput(input: OrchestrateInput, note: BoardItem, options: LaunchOptions, cli: string | null): LaunchInput {
   const project = options.project;
   if (!project) throw new Error(t("serverLaunch.projectMissing"));
-  const provider = options.providers.find(value => value.id === "omp" && value.status === "ready" && value.models.length > 0);
+  // The Paseo Agent 配置 named 实现, else any omp profile: the user picked these agents in Paseo, not here.
+  const preset = options.agents.find(value => value.id === "implementation" && value.provider === "omp") ?? options.agents.find(value => value.provider === "omp");
+  if (!preset) throw new Error(t("serverLaunch.ompUnavailable"));
+  const provider = options.providers.find(value => value.id === preset.provider && value.status === "ready" && value.models.length > 0);
   if (!provider) throw new Error(t("serverLaunch.ompUnavailable"));
-  const model = provider.models.find(value => value.id === OMP_MODEL) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
-  const modeId = provider.modes.some(value => value.id === "full") ? "full" : provider.defaultModeId;
-  const thinkingOptionId = model.thinkingOptions.some(value => value.id === "max") ? "max" : model.defaultThinkingOptionId;
+  const model = provider.models.find(value => value.id === preset.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
+  const modeId = preset.modeId ?? provider.defaultModeId;
+  const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset.thinkingOptionId) ? preset.thinkingOptionId : model.defaultThinkingOptionId;
   const instructions = t("serverLaunch.orchestrationPrompt", { sync: cli ? t("serverLaunch.orchestrationSync", { cli, itemId: note.id }) : "" });
   const room = Math.max(1, PROMPT_LIMIT - instructions.length - note.title.length - 32);
   const body = note.body.length <= room ? note.body : note.body.slice(0, room - 1) + "…";
@@ -42,6 +43,7 @@ export function orchestrationInput(input: OrchestrateInput, note: BoardItem, opt
     title: note.title,
     prompt: `${instructions}\n\n${t("serverLaunch.orchestrationTask", { id: note.id.slice(0, 8), title: note.title, body })}`,
     isolation: project.kind === "git" ? "worktree" : "local",
+    profileId: preset.id,
     provider: provider.id,
     model: model.id,
     modeId: modeId || null,

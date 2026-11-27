@@ -39,7 +39,9 @@ const NO_PROJECTS: BoardProject[] = [];
 const NO_BOARDS: BoardSnapshot[] = [];
 const NO_UNAVAILABLE: UnavailableBoard[] = [];
 /** Below this width (or when the host says so) one pane at a time: lists with collapsible sections, sheets for detail. */
-const COMPACT_BELOW = 760;
+const COMPACT_BELOW = 560;
+/** Three status columns need this much width; below it the list stays the readable fallback. */
+const BOARD_MIN_WIDTH = 620;
 /** Phones read what is running first; the wide board keeps the 待办 → 已完成 flow. */
 const COMPACT_ORDER: TaskStatus[] = ["doing", "todo", "done"];
 type ViewState = { kind: NoteKind; selection: Selection; boardLayout: boolean; typeFilter: "all" | "requirement" | "bug" | "chore" };
@@ -240,7 +242,9 @@ function NotesApp(props: HostProps & { defaultProjectId?: string }) {
     setCollapsed(next <= 0 || height <= 0);
     if (next > 0) setWidth(next);
   }, []);
-  const compact = layout.compact || (width > 0 && width < COMPACT_BELOW);
+  // The host's own "compact" hint also covers side panels; the measured width decides, so a desktop panel keeps the
+  // three-column board unless it is genuinely phone-sized.
+  const compact = width > 0 ? width < COMPACT_BELOW : layout.compact;
   return <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }} onLayout={onLayout}>
     <Board {...props} dashboard={dashboard} queryKey={queryKey} patchBoard={patchBoard} compact={compact} width={width} visible={visible} />
   </View>;
@@ -337,6 +341,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const [menuHint, setMenuHint] = useState("");
   const [manageOpen, setManageOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string> | null>(null);
   const [moving, setMoving] = useState<BoardItem[] | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
@@ -574,7 +579,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     (!dueActive || matchesDue(item.due, dueFilter)) && (!tagFilter || (item.tags ?? []).some(tag => tagKey(tag) === tagKey(tagFilter)))), [items, dueActive, dueFilter, tagFilter]);
   const filtersActive = (dueActive && dueFilter !== "all") || tagFilter !== null;
   const clearFilters = () => { setDueFilter("all"); setTagFilter(null); };
-  const boardView = kind === "task" && !trash && !compact && boardLayout && width >= 980;
+  const kindCounts = useMemo(() => { const counts: Record<NoteKind, number> = { task: 0, prompt: 0, idea: 0 }; for (const item of activeItems) counts[item.kind]++; return counts; }, [activeItems]);
+  const boardView = kind === "task" && !trash && !compact && boardLayout && width >= BOARD_MIN_WIDTH;
   // Cross-cutting views say which pool a task came from; a pool or module view already says it.
   const showPool = kind === "task" && (selection.kind === "all" || selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs" || (selection.kind === "filter" && !activeFilter?.poolId));
   const byStatus = useMemo(() => {
@@ -742,7 +748,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{visibleItems.length}</Text>
   </View>;
   const kindTabs = <Segmented theme={theme} size="sm" value={kind} accessibilityLabel={t("library.prompts")} onChange={value => { setKind(value); setTrash(false); if (value !== "task") setSelection({ kind: "all" }); }}
-    options={(["task", "prompt", "idea"] as const).map(value => ({ value, label: KIND_LABELS[value] }))} />;
+    options={(["task", "prompt", "idea"] as const).map(value => ({ value, label: `${KIND_LABELS[value]} ${kindCounts[value]}` }))} />;
   // Level one: the fixed views and the pools. Level two: that pool's modules, saved views and the type chips.
   const scopeTabs = kind === "task" && !trash ? <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 48, flexGrow: 0, flexShrink: 0 }} contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.sm }}>
     <TabChip theme={theme} label={t("library.all")} count={stats.all} selected={selection.kind === "all"} onPress={() => setSelection({ kind: "all" })} />
@@ -755,6 +761,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   </ScrollView> : null;
   const poolModules = activePoolId ? modules.filter(module => module.poolId === activePoolId) : [];
   const ungroupedCount = activePoolId ? Math.max(0, (stats.pool.get(activePoolId) ?? 0) - poolModules.reduce((sum, module) => sum + (stats.module.get(module.id) ?? 0), 0)) : 0;
+  const filtersVisible = !compact && (filtersOpen || filtersActive);
   const moduleTabs = kind === "task" && !trash ? <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 40, flexGrow: 0, flexShrink: 0 }} contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingBottom: space.sm }}>
     {activePoolId ? <TabChip theme={theme} label={t("library.moduleAll")} selected={selection.kind === "pool"} onPress={() => setSelection({ kind: "pool", poolId: activePoolId })} /> : null}
     {poolModules.map(module => <TabChip theme={theme} key={module.id} label={module.name} count={stats.module.get(module.id) ?? 0} selected={selection.kind === "module" && selection.moduleId === module.id}
@@ -765,6 +772,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     {filters.map(filter => <TabChip theme={theme} key={filter.id} tone="violet" icon="Filter" label={filter.name} selected={selection.kind === "filter" && selection.filterId === filter.id}
       onPress={() => setSelection({ kind: "filter", filterId: filter.id })} />)}
     <TabChip theme={theme} icon="Plus" label={t("library.filters")} selected={false} onPress={() => setFilterOpen(true)} />
+    <TabChip theme={theme} icon="Filter" label={t("board.moreFilters")} selected={filtersVisible} onPress={() => setFiltersOpen(value => !value)} />
     <View style={{ width: hairline, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("library.typeLabel")}</Text>
     <Chip theme={theme} label={t("library.typeAll")} selected={typeFilter === "all"} onPress={() => setTypeFilter("all")} />
@@ -801,7 +809,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   </Toolbar>;
   // Deadlines narrow tasks only; tags are collected from the notes in scope so the row never offers an empty filter.
   const dueLabels: Record<DueFilter, string> = { all: t("board.dueAll"), today: t("board.dueToday"), overdue: t("board.dueOverdue"), week: t("board.dueWeek") };
-  const filtersBar = !compact && (dueActive || tagsInScope.length) ? <View style={{ borderBottomWidth: hairline, borderBottomColor: colors.border }}>
+  const filtersBar = filtersVisible && (dueActive || tagsInScope.length) ? <View style={{ borderBottomWidth: hairline, borderBottomColor: colors.border }}>
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 40, flexGrow: 0, flexShrink: 0 }} accessibilityLabel={dueActive ? t("board.dueFilterLabel") : t("board.tagsFilterLabel")}
       contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.sm }}>
       {dueActive ? <>
@@ -929,7 +937,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
           {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
           <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} {...filing(sheetItem)} />
         </> : null}
-        {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
+        {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
           pools={pools} modules={modules} onFiling={(poolId, moduleId) => updateDraft({ poolId, moduleId })} onManage={() => setManageOpen(true)}
           onChange={updateDraft} onCancel={cancelEditor} onSave={() => void save()} onCopyDraft={() => void copy(`${editor.fields.title}\n\n${editor.fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} /> : null}
@@ -960,7 +968,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, paddingBottom: 96 }}>
         {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
         <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact
-          onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} hideStart {...filing(sheetItem)} />
+          onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} hideStart hideEdit {...filing(sheetItem)} />
       </ScrollView>
       <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
         {sheetItem.deletedAt ? <Button theme={theme} label={t("detail.restore")} icon="RotateCcw" grow onPress={() => actions.restore(sheetItem)} />

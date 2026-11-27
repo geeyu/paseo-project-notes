@@ -28,8 +28,8 @@ const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.tas
  * New / edit form for a bounded sheet body (Modal.Content scrollable={false}): the fields scroll on their own and
  * 保存 stays pinned — above the keyboard on phones, in the footer on desktop. The project is fixed after creation.
  */
-export function EditorForm({ theme, hostId, editor, busy, compact, error, changedElsewhere, pools = [], modules = [], onFiling, onManage, onChange, onCancel, onSave, onCopyDraft, onLoadLatest }: {
-  theme: PluginTheme; hostId: string; editor: Editor; busy: boolean; compact: boolean; error: string | null; changedElsewhere: boolean;
+export function EditorForm({ theme, hostId, editor, projectName, busy, compact, error, changedElsewhere, pools = [], modules = [], onFiling, onManage, onChange, onCancel, onSave, onCopyDraft, onLoadLatest }: {
+  theme: PluginTheme; hostId: string; editor: Editor; projectName: string; busy: boolean; compact: boolean; error: string | null; changedElsewhere: boolean;
   /** The library tree: a task is filed under a pool and one of its modules; the Paseo project only matters at launch. */
   pools?: readonly { id: string; name: string }[]; modules?: readonly { id: string; poolId: string; name: string }[];
   onFiling?: (poolId: string, moduleId: string | null) => void; onManage?: () => void;
@@ -138,6 +138,7 @@ export function EditorForm({ theme, hostId, editor, busy, compact, error, change
       {banners}
     </View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: space.lg, padding: space.xl }}>
+      <Button theme={theme} label={t("editor.projectLocked", { name: projectName })} icon="Folder" disabled onPress={() => undefined} />
       {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.filing")}</FieldLabel>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>

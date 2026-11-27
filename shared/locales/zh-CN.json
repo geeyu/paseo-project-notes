@@ -121,7 +121,8 @@
     "workType": "任务类型",
     "filing": "归属",
     "changeFiling": "更改",
-    "newIn": "在「{name}」新建任务"
+    "newIn": "在「{name}」新建任务",
+    "projectLocked": "所属项目：{name}，不可更改"
   },
   "detail": {
     "start": "开始处理",
@@ -239,7 +240,8 @@
     "sectionSync": "同步",
     "sectionMaintain": "维护",
     "emptyFilter": "「{name}」里还没有任务",
-    "orchestrated": "已交给 omp 中控，进度看这条会话"
+    "orchestrated": "已交给 omp 中控，进度看这条会话",
+    "moreFilters": "更多筛选"
   },
   "composer": {
     "operationFailed": "操作未完成，请重试。",
@@ -426,7 +428,7 @@
     "providerUnavailable": "不可用",
     "providerDisabled": "已禁用",
     "filesAttached": "会附带 {count} 个关联文件（只传路径，不复制内容）",
-    "agentHint": "预设来自 Paseo 当前可用的 Agent 及其默认模型。"
+    "agentHint": "预设来自 Paseo 的 Agent 配置（实现 / 审查），不再逐项自定义。"
   },
   "schema": {
     "inboxDescription": "暂不归入项目的想法",
@@ -503,7 +505,8 @@
     "ompUnavailable": "omp provider 当前不可用，请先在 Paseo 里启用并等待它就绪。",
     "orchestrationPrompt": "【中控模式】\n你是这条手记的中控，按 skill://zhongkong-architect 的流程推进。\n- 子任务一律交给 omp 内置的子 agent（agents / task 工具）执行；不要调用 Paseo 的 create_agent，也不要在 Paseo 里创建子 agent。\n- 这次 Paseo 会话就是唯一主线：每个阶段结束用一两句话汇报结论、证据与下一步，不要刷屏。\n- 需要用户决策时直接在主线程列出问题，不要自己猜。\n{sync}- 全部完成或明确受阻后，在最后一条消息给出结论；不要自行把任务标记为完成，由用户确认。",
     "orchestrationSync": "- 开始时执行 `node \"{cli}\" update {itemId} --status doing`，让手记进入「进行中」。\n",
-    "orchestrationTask": "【任务】手记 #{id} · {title}\n{body}"
+    "orchestrationTask": "【任务】手记 #{id} · {title}\n{body}",
+    "profileChanged": "Agent 配置已变化，或与所选模型/模式不一致，请重新选择。"
   },
   "serverComposer": {
     "historicalProject": "历史项目",

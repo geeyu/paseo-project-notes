@@ -5,6 +5,11 @@ const optionSchema = z.object({ id: z.string(), label: z.string() });
 const modelSchema = optionSchema.extend({
   isDefault: z.boolean(), thinkingOptions: z.array(optionSchema), defaultThinkingOptionId: z.string().nullable(),
 });
+/** A Paseo Agent 配置 (`daemon.agentProfiles`): the preset the dialog offers instead of custom provider knobs. */
+const agentSchema = z.object({
+  id: z.string(), name: z.string(), provider: z.string(), model: z.string().nullable(),
+  modeId: z.string().nullable(), thinkingOptionId: z.string().nullable(),
+});
 const providerSchema = z.object({
   id: z.string(), label: z.string(), status: z.string(), error: z.string().nullable(),
   models: z.array(modelSchema), modes: z.array(optionSchema), defaultModeId: z.string().nullable(),
@@ -14,7 +19,7 @@ const launchProjectSchema = z.object({ id: z.string(), name: z.string(), path: z
 export const launchOptionsRpc = defineRpc({
   name: "project-notes.launch-options",
   input: z.object({ projectId: z.string().max(512).optional() }),
-  output: z.object({ projects: z.array(launchProjectSchema), project: launchProjectSchema.nullable(), providers: z.array(providerSchema) }),
+  output: z.object({ projects: z.array(launchProjectSchema), project: launchProjectSchema.nullable(), providers: z.array(providerSchema), agents: z.array(agentSchema) }),
 });
 export const launchInputSchema = z.object({
   launchId: z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/),
@@ -25,6 +30,8 @@ export const launchInputSchema = z.object({
   prompt: z.string().trim().min(1).max(32500),
   isolation: z.enum(["local", "worktree"]),
   baseBranch: z.string().trim().max(200).optional(),
+  /** The Paseo Agent 配置 it was launched as; null for provider-default launches. */
+  profileId: z.string().max(512).nullable().optional(),
   provider: z.string().min(1).max(512),
   model: z.string().min(1).max(512),
   modeId: z.string().max(256).nullable().optional(),

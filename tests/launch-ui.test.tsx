@@ -58,7 +58,7 @@ beforeEach(() => {
   (globalThis as Record<string, unknown>).IS_REACT_NATIVE_TEST_ENVIRONMENT = true;
   vi.useFakeTimers(); host.calls.length = 0; host.handlers.clear();
   item = { id: `00000000-0000-4000-8000-${(++sequence).toString().padStart(12, "0")}`, projectId: project.id, revision: 1, kind: "task", title: "原始标题", body: "原始任务", status: "todo", priority: "normal", pinned: false, createdAt: now, updatedAt: now, deletedAt: null };
-  host.handlers.set("project-notes.launch-options", async () => ({ projects: [project], project, providers: [{ id: "claude", label: "Claude", status: "ready", error: null, models: [{ id: "default", label: "默认模型", isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null }], modes: [], defaultModeId: null }] }));
+  host.handlers.set("project-notes.launch-options", async () => ({ projects: [project], project, providers: [{ id: "claude", label: "Claude", status: "ready", error: null, models: [{ id: "default", label: "默认模型", isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null }], modes: [], defaultModeId: null }], agents: [] }));
   host.handlers.set("project-notes.launch-status", async () => null);
 });
 afterEach(async () => { await act(async () => renderer?.unmount()); client?.clear(); vi.useRealTimers(); });

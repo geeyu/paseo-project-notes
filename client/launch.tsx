@@ -12,7 +12,7 @@ import { Banner, Button, Divider, aria, MetaLine, ProjectMark, SearchField, Segm
 import { FieldLabel, FormField, PickerButton } from "./ui";
 import { useForeground } from "./visibility";
 
-type Form = { projectId: string; title: string; prompt: string; isolation: "local" | "worktree"; baseBranch: string; provider: string; model: string; modeId: string; thinkingOptionId: string };
+type Form = { projectId: string; title: string; prompt: string; isolation: "local" | "worktree"; baseBranch: string; profileId: string | null; provider: string; model: string; modeId: string; thinkingOptionId: string };
 type LaunchSession = { launchId: string; form: Form; input: LaunchInput | null; receipt: LaunchReceipt | null; error: string | null; initialized: boolean; autoOpened: boolean; options: LaunchOptions | null; optionsProjectId: string | null; catalogProjectId: string | null; sourceRevision: number; sourceTitle: string; sourceBody: string; emptyStatusCount: number };
 const sessions = new Map<string, LaunchSession>();
 let launchSequence = 0;
@@ -44,7 +44,7 @@ function sessionFor(hostId: string, item: BoardItem): LaunchSession {
   if (existing) return existing;
   const session: LaunchSession = {
     launchId: newLaunchId(),
-    form: { projectId: item.projectId === INBOX_PROJECT_ID ? "" : item.projectId, title: item.title, prompt: `${item.title}\n\n${item.body}`.trim(), isolation: "local", baseBranch: "", provider: "", model: "", modeId: "", thinkingOptionId: "" },
+    form: { projectId: item.projectId === INBOX_PROJECT_ID ? "" : item.projectId, title: item.title, prompt: `${item.title}\n\n${item.body}`.trim(), isolation: "local", baseBranch: "", profileId: null, provider: "", model: "", modeId: "", thinkingOptionId: "" },
     input: null, receipt: null, error: null, initialized: false, autoOpened: false, options: null, optionsProjectId: null, catalogProjectId: null, sourceRevision: item.revision, sourceTitle: item.title, sourceBody: item.body, emptyStatusCount: 0,
   };
   sessions.set(key, session);
@@ -60,6 +60,17 @@ function mergeReceipt(previous: LaunchReceipt | null, incoming: LaunchReceipt | 
 function providerDefaults(provider: LaunchOptions["providers"][number] | undefined) {
   const model = provider?.models.find(value => value.isDefault) ?? provider?.models[0];
   return { provider: provider?.id ?? "", model: model?.id ?? "", modeId: provider?.defaultModeId ?? "", thinkingOptionId: model?.defaultThinkingOptionId ?? "" };
+}
+
+/** Fill an Agent 配置's missing pieces from the provider defaults; the profile keeps its own provider/model/mode. */
+function profileDefaults(agent: LaunchOptions["agents"][number], providers: LaunchOptions["providers"]) {
+  const provider = providers.find(value => value.id === agent.provider);
+  const defaults = providerDefaults(provider);
+  const model = agent.model ?? defaults.model;
+  return {
+    provider: agent.provider, model, modeId: agent.modeId ?? defaults.modeId,
+    thinkingOptionId: agent.thinkingOptionId ?? provider?.models.find(value => value.id === model)?.defaultThinkingOptionId ?? "",
+  };
 }
 
 type Theme = PluginSurfaceProps["theme"];
@@ -144,7 +155,8 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     if (session.initialized && session.catalogProjectId === optionsProjectId) return;
     const project = options.data.projects.find(value => value.id === optionsProjectId && value.id !== INBOX_PROJECT_ID && value.path.trim());
     const provider = project ? options.data.providers.find(value => value.status === "ready" && value.models.length > 0) ?? options.data.providers.find(value => value.models.length > 0) : undefined;
-    const initial = { ...session.form, ...providerDefaults(provider), projectId: project?.id ?? "", isolation: project?.kind === "git" ? "worktree" as const : "local" as const };
+    const agent = project ? options.data.agents[0] : undefined;
+    const initial = { ...session.form, ...(agent ? profileDefaults(agent, options.data.providers) : providerDefaults(provider)), profileId: agent?.id ?? null, projectId: project?.id ?? "", isolation: project?.kind === "git" ? "worktree" as const : "local" as const };
     session.form = initial; session.initialized = true; session.catalogProjectId = optionsProjectId; setForm(initial);
   }, [options.data, optionsProjectId, session]);
   const sourceChanged = session.sourceTitle !== item.title || session.sourceBody !== item.body;
@@ -184,7 +196,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const canLaunch = Boolean(session.catalogProjectId === optionsProjectId && !options.isFetching && selectedProject && selectedProvider && selectedModel && modeAvailable && thinkingAvailable && form.title.trim() && form.prompt.trim() && !["error", "unavailable", "disabled"].includes(selectedProvider.status));
   const submit = async () => {
     if (submitting.current || (!session.input && !canLaunch)) return;
-    const input: LaunchInput = session.input ?? { launchId, sourceProjectId: item.projectId, itemId: item.id, projectId: form.projectId, title: form.title.trim(), prompt: form.prompt.trim(), isolation: form.isolation, ...(form.isolation === "worktree" && form.baseBranch.trim() ? { baseBranch: form.baseBranch.trim() } : {}), provider: form.provider, model: form.model, modeId: form.modeId || null, thinkingOptionId: form.thinkingOptionId || null };
+    const input: LaunchInput = session.input ?? { launchId, sourceProjectId: item.projectId, itemId: item.id, projectId: form.projectId, title: form.title.trim(), prompt: form.prompt.trim(), isolation: form.isolation, ...(form.isolation === "worktree" && form.baseBranch.trim() ? { baseBranch: form.baseBranch.trim() } : {}), profileId: form.profileId, provider: form.provider, model: form.model, modeId: form.modeId || null, thinkingOptionId: form.thinkingOptionId || null };
     // A retry replays the sealed input, even if the first response was lost after acceptance.
     session.input = input; session.emptyStatusCount = 0; session.error = null;
     submitting.current = true; setSubmitted(true); setLaunching(true); setError(null);
@@ -221,16 +233,28 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const worktree = form.isolation === "worktree";
   const openable = Boolean((receipt?.agentId && navigation?.openAgent) || (receipt?.workspaceId && navigation?.openWorkspace));
   const identifiers = [receipt?.workspaceId ? t("launchUi.workspaceId", { id: receipt.workspaceId }) : "", receipt?.agentId ? t("launchUi.agentId", { id: receipt.agentId }) : "", t("launchUi.launchId", { id: session.launchId })].filter(Boolean);
-  // Each preset is a whole agent: one provider with its default model, permission mode and thinking level.
-  const presets = useMemo(() => (available?.providers ?? []).filter(provider => provider.models.length > 0).map(provider => {
-    const defaults = providerDefaults(provider);
-    const model = provider.models.find(value => value.id === defaults.model);
-    const detail = [provider.status === "ready" ? null : providerStatus(provider.status), provider.error,
-      provider.modes.find(mode => mode.id === defaults.modeId)?.label,
-      model?.thinkingOptions.find(option => option.id === defaults.thinkingOptionId)?.label].filter(Boolean).join(t("launchUi.summarySeparator"));
-    return { id: provider.id, label: [provider.label, model?.label].filter(Boolean).join(t("launchUi.summarySeparator")), detail, defaults };
-  }), [available]);
-  const preset = presets.find(value => value.id === form.provider);
+  // One preset per Paseo Agent 配置 (实现 / 审查 …): name plus its provider, model, mode and thinking level.
+  const presets = useMemo(() => {
+    const agents = available?.agents ?? [], providers = available?.providers ?? [];
+    if (agents.length) return agents.map(agent => {
+      const defaults = profileDefaults(agent, providers), provider = providers.find(value => value.id === agent.provider);
+      const model = provider?.models.find(value => value.id === defaults.model);
+      const detail = [provider?.label ?? agent.provider, model?.label ?? defaults.model,
+        provider?.modes.find(value => value.id === defaults.modeId)?.label,
+        model?.thinkingOptions.find(value => value.id === defaults.thinkingOptionId)?.label,
+        provider && provider.status !== "ready" ? providerStatus(provider.status) : null].filter(Boolean).join(t("launchUi.summarySeparator"));
+      return { id: agent.id, label: agent.name, detail, profileId: agent.id, defaults };
+    });
+    // No configured Agent: fall back to one provider-default preset each, so a first launch is still possible.
+    return providers.filter(provider => provider.models.length > 0).map(provider => {
+      const defaults = providerDefaults(provider), model = provider.models.find(value => value.id === defaults.model);
+      const detail = [provider.status === "ready" ? null : providerStatus(provider.status), provider.error, model?.label,
+        provider.modes.find(value => value.id === defaults.modeId)?.label,
+        model?.thinkingOptions.find(value => value.id === defaults.thinkingOptionId)?.label].filter(Boolean).join(t("launchUi.summarySeparator"));
+      return { id: provider.id, label: provider.label, detail, profileId: null, defaults };
+    });
+  }, [available]);
+  const preset = presets.find(value => value.id === (form.profileId ?? form.provider));
   const agentSummary = preset ? [preset.label, preset.detail].filter(Boolean).join(t("launchUi.summarySeparator")) : "";
   return <Modal title={t("launchUi.title")} open={open} onOpenChange={onOpenChange}>
     <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
@@ -262,7 +286,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
         </View>
         {worktree ? <FormField theme={theme} label={t("launchUi.baseBranch")} value={form.baseBranch} onChangeText={baseBranch => update({ baseBranch })} maxLength={200} placeholder={t("launchUi.basePlaceholder")} /> : null}
         <Divider theme={theme} />
-        <Select theme={theme} label={t("launchUi.agent")} value={form.provider} options={presets.map(value => ({ id: value.id, label: value.label, detail: value.detail }))} onChange={id => { const next = presets.find(value => value.id === id); if (next) update(next.defaults); }} hint={t("launchUi.agentHint")} />
+        <Select theme={theme} label={t("launchUi.agent")} value={form.profileId ?? form.provider} options={presets.map(value => ({ id: value.id, label: value.label, detail: value.detail }))} onChange={id => { const next = presets.find(value => value.id === id); if (next) update({ ...next.defaults, profileId: next.profileId }); }} hint={t("launchUi.agentHint")} />
         {selectedProvider?.error && !submitted ? <Banner theme={theme} tone="danger" message={selectedProvider.error} /> : null}
       </> : null}
       {submitted ? <View style={{ gap: space.md, padding: space.lg, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, stageTone, "line"), backgroundColor: toneColor(theme, stageTone, "soft") }}>
