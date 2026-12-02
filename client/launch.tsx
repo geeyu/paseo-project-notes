@@ -24,6 +24,10 @@ const stageIcons = { started: "CircleCheck", uncertain: "TriangleAlert", rejecte
 /** Worktree and project directory keep their colors wherever the choice shows. */
 const isolationTones = { worktree: "teal", local: "indigo" } as const;
 function newLaunchId() { return `launch-${Date.now().toString(36)}-${(++launchSequence).toString(36)}-${Math.random().toString(36).slice(2, 11)}`; }
+/** The Agent 配置 picked last time; a dialog opens on it instead of the first preset the catalog happens to list. */
+const LAST_AGENT_KEY = "project-notes.launch-agent";
+function lastAgentId() { try { return globalThis.localStorage?.getItem(LAST_AGENT_KEY) || null; } catch { return null; } }
+function rememberAgentId(id: string | null) { try { if (id) globalThis.localStorage?.setItem(LAST_AGENT_KEY, id); } catch { /* storage unavailable: the next launch starts at the first preset */ } }
 function message(error: unknown) { return error instanceof Error ? error.message : t("launchUi.requestFailed"); }
 /** Provider ids and errors come from Paseo; known status words are plugin display text. */
 function providerStatus(status: string): string {
@@ -155,7 +159,8 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     if (session.initialized && session.catalogProjectId === optionsProjectId) return;
     const project = options.data.projects.find(value => value.id === optionsProjectId && value.id !== INBOX_PROJECT_ID && value.path.trim());
     const provider = project ? options.data.providers.find(value => value.status === "ready" && value.models.length > 0) ?? options.data.providers.find(value => value.models.length > 0) : undefined;
-    const agent = project ? options.data.agents[0] : undefined;
+    const preferred = lastAgentId(), agents = options.data.agents;
+    const agent = project ? agents.find(value => value.id === preferred) ?? agents[0] : undefined;
     const initial = { ...session.form, ...(agent ? profileDefaults(agent, options.data.providers) : providerDefaults(provider)), profileId: agent?.id ?? null, projectId: project?.id ?? "", isolation: project?.kind === "git" ? "worktree" as const : "local" as const };
     session.form = initial; session.initialized = true; session.catalogProjectId = optionsProjectId; setForm(initial);
   }, [options.data, optionsProjectId, session]);
@@ -267,7 +272,6 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
       </View> : null}
       {sourceChanged && !submitted ? <Banner theme={theme} tone="warning" message={t("launchUi.sourceChanged")} action={{ label: t("launchUi.loadLatest"), onPress: loadSource }} /> : null}
       {options.data && !submitted ? <>
-        <Select theme={theme} label={t("launchUi.targetProject")} value={form.projectId} options={projects.map(project => ({ id: project.id, label: project.name, detail: project.path, leading: <ProjectMark theme={theme} name={project.name} /> }))} onChange={projectId => { const project = projects.find(value => value.id === projectId); update({ projectId, isolation: project?.kind === "git" ? "worktree" : "local", baseBranch: "" }); }} hint={!form.projectId ? t("launchUi.inboxHint") : undefined} />
         <FormField theme={theme} label={t("launchUi.workspaceTitle")} value={form.title} onChangeText={title => update({ title })} maxLength={160} />
         <FormField theme={theme} label={t("launchUi.initialTask")} value={form.prompt} onChangeText={prompt => update({ prompt })} maxLength={32500} multiline minHeight={layout.compact ? 140 : 180} maxHeight={300} />
         {fileReferences(item.body).length ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
@@ -286,7 +290,9 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
         </View>
         {worktree ? <FormField theme={theme} label={t("launchUi.baseBranch")} value={form.baseBranch} onChangeText={baseBranch => update({ baseBranch })} maxLength={200} placeholder={t("launchUi.basePlaceholder")} /> : null}
         <Divider theme={theme} />
-        <Select theme={theme} label={t("launchUi.agent")} value={form.profileId ?? form.provider} options={presets.map(value => ({ id: value.id, label: value.label, detail: value.detail }))} onChange={id => { const next = presets.find(value => value.id === id); if (next) update({ ...next.defaults, profileId: next.profileId }); }} hint={t("launchUi.agentHint")} />
+        <Select theme={theme} label={t("launchUi.agent")} value={form.profileId ?? form.provider} options={presets.map(value => ({ id: value.id, label: value.label, detail: value.detail }))} onChange={id => { const next = presets.find(value => value.id === id); if (next) { rememberAgentId(next.profileId ?? next.id); update({ ...next.defaults, profileId: next.profileId }); } }} hint={t("launchUi.agentHint")} />
+        {/* The target project last: it is where the session runs, not what the session does. */}
+        <Select theme={theme} label={t("launchUi.targetProject")} value={form.projectId} options={projects.map(project => ({ id: project.id, label: project.name, detail: project.path, leading: <ProjectMark theme={theme} name={project.name} /> }))} onChange={projectId => { const project = projects.find(value => value.id === projectId); update({ projectId, isolation: project?.kind === "git" ? "worktree" : "local", baseBranch: "" }); }} hint={!form.projectId ? t("launchUi.inboxHint") : undefined} />
         {selectedProvider?.error && !submitted ? <Banner theme={theme} tone="danger" message={selectedProvider.error} /> : null}
       </> : null}
       {submitted ? <View style={{ gap: space.md, padding: space.lg, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, stageTone, "line"), backgroundColor: toneColor(theme, stageTone, "soft") }}>

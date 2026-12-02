@@ -70,7 +70,7 @@ test("status: the glyph advances a task with one write and does not open the car
   expect(changed.map(call => call.input.operation)).toEqual([expect.objectContaining({ type: "update", expectedRevision: 1, fields: { status: "doing" } })]);
   // In the detail sheet the same change is one tap on the status control.
   await button(page, "整理 2.0 迁移后的发布清单").click();
-  await page.getByRole("tab", { name: "已完成", exact: true }).click();
+  await page.getByRole("tablist", { name: "状态", exact: true }).getByRole("tab", { name: "已完成", exact: true }).click();
   await expect.poll(async () => (await writes(page)).length).toBe(2);
   expect((await writes(page))[1]!.input.operation).toMatchObject({ expectedRevision: 2, fields: { status: "done" } });
 });
@@ -135,6 +135,57 @@ test("layout: first item near the top and no horizontal overflow", async ({ page
   expect((await first.boundingBox())!.y).toBeLessThanOrEqual(phone ? 200 : 210);
   // Evaluated as a string: this tsconfig has no DOM lib.
   expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth && document.getElementById('root').scrollWidth <= innerWidth")).toBe(true);
+});
+
+test("phone: status tabs page through 进行中 / 待办 / 已完成 on tinted grounds", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "phone layout only");
+  await open(page);
+  const tabs = page.getByRole("tablist", { name: "任务状态" });
+  const doing = tabs.getByRole("tab", { name: /^进行中/ }), todo = tabs.getByRole("tab", { name: /^待办/ }), done = tabs.getByRole("tab", { name: /^已完成/ });
+  await expect(doing).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByTestId("status-pager")).toBeVisible();
+  await todo.click();
+  await expect(todo).toHaveAttribute("aria-selected", "true");
+  await expect.poll(() => page.evaluate("document.querySelector('[data-testid=\"status-pager\"]').scrollLeft")).toBeGreaterThan(0);
+  // Each status keeps its own light ground, so a page says which column it is.
+  const grounds = await page.evaluate("['进行中', '待办', '已完成'].map(name => getComputedStyle([...document.querySelectorAll('[role=\"tab\"]')].find(tab => tab.getAttribute('aria-label') === name)).backgroundColor)");
+  expect(new Set(grounds as string[]).size).toBe(3);
+  await done.click();
+  await expect(done).toHaveAttribute("aria-selected", "true");
+});
+
+test("sessions: a note's launch history starts a new session", async ({ page }) => {
+  await open(page);
+  await button(page, "重写 infra-monitor 的告警分级").click();
+  const history = page.getByTestId("launch-history");
+  await expect(history).toBeVisible();
+  await history.getByRole("button", { name: "新建会话" }).click();
+  await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.orchestrate").length).toBe(1);
+});
+
+test("launch: 目标项目 sits below the Agent, and the chosen Agent is remembered", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "one layout check is enough");
+  await open(page);
+  await page.getByRole("tab", { name: /^提示词/ }).click();
+  await button(page, "写一条 CHANGELOG").click();
+  await button(page, "开始处理").click();
+  let dialog = page.getByRole("dialog", { name: "开始处理" });
+  const agent = dialog.getByRole("button", { name: "智能体" });
+  const project = dialog.getByRole("button", { name: "目标项目" });
+  await expect(agent).toContainText("实现");
+  const [agentBox, projectBox] = await Promise.all([agent.boundingBox(), project.boundingBox()]);
+  expect(projectBox!.y).toBeGreaterThan(agentBox!.y);
+  await agent.click();
+  await dialog.getByRole("button", { name: "审查", exact: true }).click();
+  await expect(agent).toContainText("审查");
+  await button(page, "取消").click();
+  // A reload loses in-memory sessions; the remembered Agent 配置 survives in storage.
+  await page.reload();
+  await page.getByRole("tab", { name: /^提示词/ }).click();
+  await button(page, "生成 k6 压测脚本").click();
+  await button(page, "开始处理").click();
+  dialog = page.getByRole("dialog", { name: "开始处理" });
+  await expect(dialog.getByRole("button", { name: "智能体" })).toContainText("审查");
 });
 
 test("states: skeleton while loading, a retry when the host is unreachable", async ({ page }) => {

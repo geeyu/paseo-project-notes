@@ -37,10 +37,12 @@ export function unarchiveAgent(agentId: string): Promise<void> {
 }
 
 async function request(build: (requestId: string) => Record<string, unknown>, settle: (type: string, reply: z.infer<typeof ReplySchema>) => string | null | undefined): Promise<void> {
+  // Read the endpoint and password before opening the socket: handlers attach in the same synchronous block, so the
+  // dial can never complete (and fire `open`) while this function is still awaiting the password file.
   const url = await daemonWebSocketUrl();
+  const password = (await readFile(join(paseoHome(), "cli-password"), "utf8").catch(() => "")).trim();
   const requestId = randomUUID();
   const socket = new WebSocket(url);
-  const password = (await readFile(join(paseoHome(), "cli-password"), "utf8").catch(() => "")).trim();
   let settleOutcome: (error: Error | null) => void = () => undefined;
   const promise = new Promise<void>((resolve, reject) => { settleOutcome = error => { if (error) reject(error); else resolve(); }; });
   const timer = setTimeout(() => settleOutcome(new Error("Timed out waiting for the daemon")), REQUEST_TIMEOUT_MS);

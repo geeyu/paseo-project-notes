@@ -4,7 +4,7 @@ import { useRpc, useWorkspace, type PluginScreenProps, type PluginSurfaceProps, 
 import { FlatList, Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type ReactNode } from "react";
 import { Platform, Pressable, Text, TextInput, View, type LayoutChangeEvent } from "react-native";
 import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, readDashboardRpc, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { NoteDetail, type QuickToggle } from "./detail";
@@ -335,6 +335,10 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [projexOpen, setProjexOpen] = useState(false);
   const [boardLayout, setBoardLayout] = useState(initialView?.boardLayout ?? true);
+  // Phones: one status page at a time behind three tabs, swiped or tapped.
+  const [mobileStatus, setMobileStatus] = useState<TaskStatus>("doing");
+  const [pagerWidth, setPagerWidth] = useState(0);
+  const pagerRef = useRef<ElementRef<typeof ScrollView>>(null);
   const [closedSections, setClosedSections] = useState<ReadonlySet<string>>(() => new Set(["status:done"]));
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -581,6 +585,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const clearFilters = () => { setDueFilter("all"); setTagFilter(null); };
   const kindCounts = useMemo(() => { const counts: Record<NoteKind, number> = { task: 0, prompt: 0, idea: 0 }; for (const item of activeItems) counts[item.kind]++; return counts; }, [activeItems]);
   const boardView = kind === "task" && !trash && !compact && boardLayout && width >= BOARD_MIN_WIDTH;
+  // The phone keeps the same three statuses: tabs, swipeable pages, a tinted page per status.
+  const mobileBoard = kind === "task" && !trash && compact && boardLayout;
   // Cross-cutting views say which pool a task came from; a pool or module view already says it.
   const showPool = kind === "task" && (selection.kind === "all" || selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs" || (selection.kind === "filter" && !activeFilter?.poolId));
   const byStatus = useMemo(() => {
@@ -588,6 +594,38 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     for (const item of visibleItems) columns[item.status].push(item);
     return columns;
   }, [visibleItems]);
+  // Tabs and pages share one selection: tapping scrolls, swiping moves the highlight.
+  const jumpStatus = (status: TaskStatus) => {
+    setMobileStatus(status);
+    if (pagerWidth > 0) pagerRef.current?.scrollTo({ x: COMPACT_ORDER.indexOf(status) * pagerWidth, animated: true });
+  };
+  const statusTab = (status: TaskStatus) => {
+    const selected = mobileStatus === status, tone = STATUS_TONES[status];
+    return <Pressable key={status} accessibilityRole="tab" accessibilityLabel={STATUS_LABELS[status]} aria-selected={selected} onPress={() => jumpStatus(status)}
+      style={{ flex: 1, minWidth: 0, minHeight: 38, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 1, paddingHorizontal: space.xs,
+        borderRadius: radius.md, borderWidth: selected ? 1.5 : hairline, borderColor: status === "todo" ? colors.border : toneColor(theme, tone, "line"),
+        backgroundColor: toneColor(theme, tone, "soft"), opacity: selected ? 1 : 0.72 }}>
+      <StatusGlyph theme={theme} status={status} size={13} />
+      <Text numberOfLines={1} style={{ color: statusText(theme, status), fontSize: fontSize.meta, fontWeight: selected ? "600" : "500" }}>{STATUS_LABELS[status]}</Text>
+      <Text style={{ color: status === "todo" ? colors.foregroundMuted : toneColor(theme, tone), fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{byStatus[status].length}</Text>
+    </Pressable>;
+  };
+  const mobileTabs = mobileBoard ? <View accessibilityRole="tablist" accessibilityLabel={t("board.statusTabs")} style={{ flexDirection: "row", gap: space.xs, paddingHorizontal: space.md, paddingBottom: space.sm }}>{COMPACT_ORDER.map(statusTab)}</View> : null;
+  const mobilePage = (status: TaskStatus) => <View key={status} style={{ width: pagerWidth, flexGrow: 1, minHeight: 0, borderRadius: radius.md, backgroundColor: toneColor(theme, STATUS_TONES[status], "soft") }}>
+    <FlatList data={byStatus[status]} keyExtractor={itemKey} initialNumToRender={10} maxToRenderPerBatch={10} windowSize={5}
+      style={{ flex: 1 }} contentContainerStyle={{ padding: space.sm, paddingBottom: space.xl, flexGrow: 1 }} ItemSeparatorComponent={() => <View style={{ height: space.sm }} />}
+      renderItem={({ item }) => <NoteCard theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches}
+        selectable={selectedIds !== null} selected={selectedIds?.has(item.id)} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />}
+      ListEmptyComponent={<View style={{ flexGrow: 1, minHeight: 96, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: toneColor(theme, STATUS_TONES[status], "line") }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("board.none")}</Text>
+      </View>} />
+  </View>;
+  // pagingEnabled snaps on web and native; scroll events keep the tab bar in step while the finger moves.
+  const mobilePager = <View style={{ flex: 1, minHeight: 0 }} onLayout={event => { const next = Math.round(event.nativeEvent.layout.width); if (next !== pagerWidth) setPagerWidth(next); }}>
+    {pagerWidth > 0 ? <ScrollView testID="status-pager" ref={pagerRef} horizontal pagingEnabled snapToInterval={pagerWidth} decelerationRate="fast" showsHorizontalScrollIndicator={false}
+      onScroll={event => { const status = COMPACT_ORDER[Math.round(event.nativeEvent.contentOffset.x / pagerWidth)]; if (status && status !== mobileStatus) setMobileStatus(status); }} scrollEventThrottle={16}
+      style={{ flex: 1 }} contentContainerStyle={{ flexDirection: "row" }}>{COMPACT_ORDER.map(mobilePage)}</ScrollView> : null}
+  </View>;
   const sections = useMemo<Section[]>(() => {
     if (trash) return [{ key: "trash", title: "", items: visibleItems, collapsible: false }];
     if (kind === "task") return COMPACT_ORDER.map(status => ({ key: `status:${status}`, title: STATUS_LABELS[status], status, items: byStatus[status], collapsible: true }));
@@ -902,6 +940,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   let content: ReactNode;
   if (board.isPending) content = boardView ? <View style={{ flex: 1, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: 50 }}>{STATUSES.map(status => <View key={status} style={{ flex: 1 }}><Skeleton theme={theme} rows={3} /></View>)}</View> : <Skeleton theme={theme} rows={6} />;
   else if (!board.data) content = <EmptyState theme={theme} icon="CloudOff" tone="danger" title={t("board.readFailed")} message={errorText(board.error)} action={{ label: t("board.retry"), icon: "RefreshCw", onPress: () => void refresh() }} />;
+  else if (mobileBoard) content = mobilePager;
   else if (!visibleItems.length) content = <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: "center", paddingBottom: space.xxl }}>{empty()}</ScrollView>;
   else if (boardView) content = <View style={{ flex: 1, minHeight: 0, flexDirection: "row", gap: space.md, paddingHorizontal: space.md }}>{STATUSES.map(column)}</View>;
   else content = list;
@@ -914,6 +953,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     {toolbar}
     {scopeTabs}
     {moduleTabs}
+    {mobileTabs}
     {selectedIds ? <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 48, flexGrow: 0, flexShrink: 0, borderTopWidth: hairline, borderBottomWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}
       contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md }}>
       <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("library.selectedCount", { count: selectedItems.length })}</Text>

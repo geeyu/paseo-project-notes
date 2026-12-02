@@ -220,6 +220,7 @@
       "other": "{count} notes, can be restored"
     },
     "createStatusTask": "New task ({status})",
+    "statusTabs": "Task status",
     "purgeWarning": "\"{title}\" and all its revision snapshots will be deleted permanently. This cannot be undone.",
     "emptyTrashWarning": {
       "one": "The {count} note in the current trash scope, including notes hidden by search, and all revision snapshots will be deleted permanently. This cannot be undone.",
@@ -382,6 +383,7 @@
     "chipLabel": "Agent status: {status}",
     "openAgent": "Open agent ({status})",
     "historyTitle": "Launches · {count}",
+    "newSession": "New session",
     "childrenRunning": {
       "one": "{count} sub-agent, {running} running",
       "other": "{count} sub-agents, {running} running"

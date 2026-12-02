@@ -170,7 +170,7 @@ export function LaunchChip({ theme, links, itemId }: { theme: PluginTheme; links
  * records and its agents (archived ones too) when the detail opens; again every few seconds only while a launch is
  * still being created and the app is in front.
  */
-export function LaunchHistory({ theme, links, itemId, hostId }: { theme: PluginTheme; links: LaunchLinks; itemId: string; hostId: string }) {
+export function LaunchHistory({ theme, links, itemId, hostId, onNewSession }: { theme: PluginTheme; links: LaunchLinks; itemId: string; hostId: string; onNewSession?: () => void }) {
   const load = useRpc(launchesRpc), foreground = useForeground();
   const query = useQuery({
     queryKey: ["project-notes", "launches", hostId, "item", itemId], queryFn: () => load({ itemId }), enabled: foreground, retry: false, staleTime: 5_000, refetchOnWindowFocus: false,
@@ -182,7 +182,10 @@ export function LaunchHistory({ theme, links, itemId, hostId }: { theme: PluginT
   if (!entries.length) return null;
   const { colors } = theme;
   return <View testID="launch-history" style={{ gap: space.sm }}>
-    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("launchStatus.historyTitle", { count: entries.length })}</Text>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+      <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("launchStatus.historyTitle", { count: entries.length })}</Text>
+      {onNewSession ? <Button theme={theme} label={t("launchStatus.newSession")} icon="Plus" size="sm" onPress={onNewSession} /> : null}
+    </View>
     {[...entries].sort(byRecent).map(entry => {
       const tone = PHASE_TONES[entry.phase], openable = !!(entry.agentId && links.open && entry.phase !== "ended");
       const meta = [entry.provider, entry.children ? t("launchStatus.childrenRunning", { count: entry.children, running: entry.childrenRunning }) : "", entry.at ? relativeTime(entry.at) : ""].filter(Boolean).join(t("ui.metaSeparator"));
