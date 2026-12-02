@@ -71,20 +71,18 @@ describe("library tree", () => {
 });
 
 describe("filing a task", () => {
-  it("stores pool, module, type and checklist, and leaves legacy boards unchanged", async () => {
+  it("stores pool, module and type, and leaves legacy boards unchanged", async () => {
     const dir = await root(), store = new BoardStore(dir), tree = new TaxonomyStore(dir);
     const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "AI 伴学" }));
     const poolId = base.pools[0]!.id;
     const withModule = await tree.write(base.revision, value => applyTaxonomyOperation(value, { type: "module.create", poolId, name: "训练营模块" }));
     const moduleId = withModule.modules[0]!.id;
-    const fields: NoteFields = { kind: "task", title: "第 3 期", body: "", status: "todo", priority: "normal", pinned: false, poolId, moduleId, workType: "requirement",
-      checklist: [{ id: "00000000-0000-4000-8000-000000000901", text: "课程大纲", done: false }] };
+    const fields: NoteFields = { kind: "task", title: "第 3 期", body: "", status: "todo", priority: "normal", pinned: false, poolId, moduleId, workType: "requirement" };
     const created = await store.write({ projectId: "__inbox__", requestId: "tree-create", operation: { type: "create", fields } });
     const stored = (await store.read("__inbox__")).items.find(item => item.id === created.itemId)!;
     expect(stored).toMatchObject({ poolId, moduleId, workType: "requirement" });
-    expect(stored.checklist).toEqual(fields.checklist);
     // A task written before the library carries the defaults that let the client file it later.
-    const legacy = await store.write({ projectId: "__inbox__", requestId: "tree-legacy", operation: { type: "create", fields: { ...fields, title: "旧任务", poolId: undefined, moduleId: undefined, workType: undefined, checklist: undefined } } });
-    expect((await store.read("__inbox__")).items.find(item => item.id === legacy.itemId)).toMatchObject({ poolId: null, moduleId: null, checklist: [] });
+    const legacy = await store.write({ projectId: "__inbox__", requestId: "tree-legacy", operation: { type: "create", fields: { ...fields, title: "旧任务", poolId: undefined, moduleId: undefined, workType: undefined } } });
+    expect((await store.read("__inbox__")).items.find(item => item.id === legacy.itemId)).toMatchObject({ poolId: null, moduleId: null, completedAt: null });
   });
 });

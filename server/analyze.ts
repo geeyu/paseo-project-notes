@@ -1,0 +1,164 @@
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { normalizeTags } from "../shared/organize";
+import type { AnalyzeInput, AnalyzeResult } from "../shared/analyze";
+import { inferFields, type InferResult } from "../shared/infer";
+import { paseoHome } from "./store";
+
+import { t } from "../shared/text";
+
+type Paseo = PluginHandlerContext["paseo"];
+
+const TIMEOUT_MS = 20_000;
+const MIN_BODY_LENGTH = 20;
+const MAX_TITLE = 60;
+const MAX_ERROR_CHARS = 400;
+
+const workTypes = ["requirement", "bug", "chore"] as const;
+const priorities = ["normal", "high"] as const;
+
+/** What the helper agent must answer; the daemon passes it to providers that support structured output. */
+const OUTPUT_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    title: { type: "string" },
+    workType: { type: "string", enum: [...workTypes] },
+    priority: { type: "string", enum: [...priorities] },
+    tags: { type: "array", items: { type: "string" } },
+    poolName: { type: ["string", "null"] },
+    moduleName: { type: ["string", "null"] },
+  },
+  required: ["title", "workType", "priority", "tags", "poolName", "moduleName"],
+  additionalProperties: false,
+};
+
+/** Tolerant of a fenced answer; everything else is a failure and falls back to local inference. */
+const aiSuggestionSchema = z.object({
+  title: z.string().optional(),
+  workType: z.enum(workTypes),
+  priority: z.enum(priorities),
+  tags: z.array(z.string()).optional(),
+  poolName: z.string().nullable().optional(),
+  moduleName: z.string().nullable().optional(),
+});
+
+export interface AnalyzeAgentRequest {
+  cwd: string;
+  background: true;
+  autoArchive: true;
+  config: { provider: string; modeId?: string; thinkingOptionId?: string };
+  outputSchema: Record<string, unknown>;
+  prompt: string;
+}
+
+export interface AnalyzeAgentHandle {
+  waitForFinish(timeoutMs?: number): Promise<{ status?: string; lastMessage?: string | null; error?: string | null }>;
+}
+
+export interface AnalyzeDeps {
+  /** Where the background agent runs. */
+  cwd: string;
+  createAgent(request: AnalyzeAgentRequest): Promise<AnalyzeAgentHandle | null>;
+  /** Called before the agent is created (the real adapter makes `cwd`). */
+  prepare?(): Promise<void>;
+}
+
+function promptFor(input: AnalyzeInput): string {
+  const pools = input.pools.map(pool => pool.name).join("、") || "-";
+  const modules = input.modules.map(module => module.name).join("、") || "-";
+  const current = input.title?.trim() ? t("analyze.current", { title: input.title.trim() }) : t("analyze.none");
+  return t("analyze.prompt", { pools, modules, current, heading: t("analyze.heading"), body: input.body });
+}
+
+function parseMessage(text: string): unknown {
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fenced?.[1] ?? text).trim();
+  try {
+    return JSON.parse(candidate);
+  } catch {
+    throw new Error(t("analyze.invalidJson"));
+  }
+}
+
+/** A helper agent that never starts must not hold the dialog open; the caller falls back to local inference. */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(t("analyze.timeout"))), ms); });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function uniqueName<T extends { id: string; name: string }>(entries: readonly T[], name: string | null | undefined): T | null {
+  const wanted = name?.trim();
+  if (!wanted) return null;
+  const hits = entries.filter(entry => entry.name.trim() === wanted);
+  return hits.length === 1 ? hits[0]! : null;
+}
+
+/** Local first; a helper agent may improve it, but any failure still answers the local guess. */
+export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): Promise<AnalyzeResult> {
+  const local = inferFields(input);
+  if (!input.agent || input.body.trim().length < MIN_BODY_LENGTH) return { suggestion: local, source: "local" };
+
+  try {
+    await deps.prepare?.();
+    const handle = await withTimeout(deps.createAgent({
+      cwd: deps.cwd,
+      background: true,
+      autoArchive: true,
+      config: {
+        provider: `${input.agent.provider}/${input.agent.model}`,
+        ...(input.agent.modeId ? { modeId: input.agent.modeId } : {}),
+        ...(input.agent.thinkingOptionId ? { thinkingOptionId: input.agent.thinkingOptionId } : {}),
+      },
+      outputSchema: OUTPUT_SCHEMA,
+      prompt: promptFor(input),
+    }), TIMEOUT_MS);
+    // No usable agent: the local answer is already complete.
+    if (!handle) return { suggestion: local, source: "local" };
+
+    const outcome = await handle.waitForFinish(TIMEOUT_MS);
+    if (outcome.status === "timeout") throw new Error(t("analyze.timeout"));
+    if (outcome.status === "error" || outcome.status === "permission") throw new Error(outcome.error || t("analyze.failed"));
+    if (!outcome.lastMessage) throw new Error(t("analyze.empty"));
+
+    const parsed = aiSuggestionSchema.parse(parseMessage(outcome.lastMessage));
+    const pool = uniqueName(input.pools, parsed.poolName);
+    const module = uniqueName(input.modules, parsed.moduleName);
+    // A module implies its own pool; a mismatched AI poolName never wins over the module's real pool.
+    const modulePool = module ? input.pools.find(entry => entry.id === module.poolId) ?? null : null;
+    const suggestion: InferResult = {
+      title: Array.from((parsed.title ?? "").trim()).slice(0, MAX_TITLE).join("").trim() || local.title,
+      workType: parsed.workType,
+      priority: parsed.priority,
+      tags: normalizeTags(parsed.tags ?? []),
+      poolId: module ? modulePool?.id ?? null : pool?.id ?? null,
+      moduleId: module && modulePool ? module.id : null,
+    };
+    return { suggestion, source: "ai" };
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error);
+    const chars = Array.from(text);
+    return { suggestion: local, source: "local", error: chars.length <= MAX_ERROR_CHARS ? text : `${chars.slice(0, MAX_ERROR_CHARS - 1).join("")}…` };
+  }
+}
+
+/** Paseo adapter: only this layer waits for the daemon and owns the helper agent's directory. */
+export class AnalyzeService {
+  private readonly cwd: string;
+
+  constructor(private readonly paseo: Paseo, cwd = join(paseoHome(), "plugin-data", "project-notes", "analyze"), private readonly resolveAgent?: () => Promise<AnalyzeInput["agent"]>) {
+    this.cwd = cwd;
+  }
+
+  async analyze(input: AnalyzeInput): Promise<AnalyzeResult> {
+    // An explicit preset wins; otherwise the caller's project picks the first ready Agent profile.
+    const agent = input.agent ?? await this.resolveAgent?.().catch(() => null);
+    return analyzeWithDeps({ ...input, ...(agent ? { agent } : {}) }, {
+      cwd: this.cwd,
+      prepare: async () => { await mkdir(this.cwd, { recursive: true }); },
+      createAgent: request => this.paseo.agents.create(request),
+    });
+  }
+}

@@ -10,7 +10,7 @@ import { BOARD_FILE_LIMIT_BYTES, OVERVIEW_LIMIT_BYTES, fieldsSchema, noteVersion
 
 const storedItemSchema = itemSchema.extend({ history: z.array(noteVersionSchema).optional(), historyKeys: z.array(z.string()).optional() });
 const historySchema = z.object({ projectId: z.string(), itemId: z.string().uuid(), versions: z.array(noteVersionSchema), protectedKeys: z.array(z.string()).default([]), committedKeys: z.array(z.string()).optional() });
-const documentSchema = snapshotSchema.extend({ items: z.array(storedItemSchema), version: z.union([z.literal(1), z.literal(2), z.literal(3)]), pendingHistory: z.array(z.union([z.string().uuid(), z.object({ itemId: z.string().uuid(), keys: z.array(z.string()) })])).optional(), receipts: z.array(z.object({ requestId: z.string(), hash: z.string(), stableHash: z.string().optional(), itemId: z.string(), removedIds: z.array(z.string().uuid()).optional() })) });
+const documentSchema = snapshotSchema.extend({ items: z.array(storedItemSchema), version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]), pendingHistory: z.array(z.union([z.string().uuid(), z.object({ itemId: z.string().uuid(), keys: z.array(z.string()) })])).optional(), receipts: z.array(z.object({ requestId: z.string(), hash: z.string(), stableHash: z.string().optional(), itemId: z.string(), removedIds: z.array(z.string().uuid()).optional() })) });
 /** Notes written before deadlines, tags, sources or the library carry none of them; keep one stable shape on disk. */
 function normalizeFields<T extends object>(fields: T): T {
   const target = fields as Record<string, unknown>;
@@ -20,7 +20,7 @@ function normalizeFields<T extends object>(fields: T): T {
   if (target.parentId === undefined) target.parentId = null;
   if (target.poolId === undefined) target.poolId = null;
   if (target.moduleId === undefined) target.moduleId = null;
-  if (target.checklist === undefined) target.checklist = [];
+  if (target.completedAt === undefined) target.completedAt = null;
   if (target.workType === undefined && target.kind === "task") {
     // Notes written before types existed carry the same distinction as tags; keep it on the first edit.
     const tags = Array.isArray(target.tags) ? target.tags as string[] : [];
@@ -149,7 +149,7 @@ export class BoardStore {
         raw = await h.readFile("utf8");
       } finally { await h.close(); }
     } catch (e) {
-      if (missing(e)) return { version: 3, projectId, revision: 0, items: [], receipts: [] };
+      if (missing(e)) return { version: 4, projectId, revision: 0, items: [], receipts: [] };
       throw e;
     }
     try {
@@ -187,7 +187,46 @@ export class BoardStore {
     await this.atomicWrite(this.historyFile(projectId, itemId), JSON.stringify({ projectId, itemId, versions: kept, protectedKeys, committedKeys }) + "\n", owned);
   }
   private needsMigration(doc: BoardDocument) {
-    return doc.version !== 3 || doc.items.some(item => item.history !== undefined || item.historyKeys === undefined || item.historyCount === undefined);
+    return doc.version !== 4
+      || doc.items.some(item => item.history !== undefined || item.historyKeys === undefined || item.historyCount === undefined)
+      || doc.items.some(item => item.completedAt === undefined || (item.status === "done" ? !item.completedAt : item.completedAt != null));
+  }
+  /**
+   * parentId is a formal relation. A card whose parent is gone, trashed, itself, or reached again within 64 steps is an
+   * orphan: migration makes it a root again instead of losing the card.
+   */
+  private invalidParents(doc: BoardDocument): Set<string> {
+    const byId = new Map(doc.items.map(item => [item.id, item]));
+    const invalid = new Set<string>();
+    for (const item of doc.items) {
+      if (item.parentId === null || item.parentId === undefined) continue;
+      const seen = new Set<string>([item.id]);
+      let parentId = item.parentId;
+      for (let depth = 0; ; depth++) {
+        const parent = byId.get(parentId);
+        // A trashed parent is a valid old link: deleting a card never cascades, and the child stays editable.
+        if (!parent || seen.has(parent.id) || depth >= 64) { invalid.add(item.id); break; }
+        seen.add(parent.id);
+        if (parent.parentId === null || parent.parentId === undefined) break;
+        parentId = parent.parentId;
+      }
+    }
+    return invalid;
+  }
+  /** Write-time check for a new or changed parent link. `itemId` is null for a card that does not exist yet. */
+  private checkParent(doc: BoardDocument, parentId: string | null | undefined, itemId: string | null): void {
+    if (parentId === null || parentId === undefined) return;
+    const byId = new Map(doc.items.map(item => [item.id, item]));
+    const parent = byId.get(parentId);
+    if (!parent || parent.deletedAt !== null) throw new Error(t("schema.parentMissing"));
+    let current = parent;
+    for (let depth = 0; ; depth++) {
+      if ((itemId !== null && current.id === itemId) || depth >= 64) throw new Error(t("schema.parentCycle"));
+      if (current.parentId === null || current.parentId === undefined) return;
+      const next = byId.get(current.parentId);
+      if (!next) return;
+      current = next;
+    }
   }
   private async hasMissingReferences(doc: BoardDocument) {
     const empty = doc.items.filter(item => item.historyKeys?.length === 0);
@@ -200,8 +239,11 @@ export class BoardStore {
   }
   /** Versions already embedded in v1 are committed. A sidecar is authoritative if the main file lost its references. */
   private async migrate(doc: BoardDocument, owned: () => Promise<void>) {
-    if (!this.needsMigration(doc) && !await this.hasMissingReferences(doc)) return;
-    let changed = doc.version !== 3;
+    // Broken links are computed before the early return: a v4 board whose only defect is a dangling parentId must still
+    // be repaired, otherwise it would keep the bad link forever.
+    const invalid = this.invalidParents(doc);
+    if (!invalid.size && !this.needsMigration(doc) && !await this.hasMissingReferences(doc)) return;
+    let changed = doc.version !== 4;
     // Empty references can also have been stripped by a writer. List names once; never read bodies for ordinary empty notes.
     const candidates = doc.items.some(item => item.historyKeys?.length === 0);
     const files = new Set(candidates ? await readdir(path.join(this.root, "history")).catch(error => { if (missing(error)) return []; throw error; }) : []);
@@ -220,6 +262,15 @@ export class BoardStore {
       if (item.history !== undefined || JSON.stringify(item.historyKeys) !== JSON.stringify(keys) || item.historyCount !== Math.min(10, keys.length)) changed = true;
       item.historyKeys = keys; item.historyCount = Math.min(10, keys.length); delete item.history;
       normalizeFields(item);
+    }
+    // Completion time and broken parent links are repaired for every card; a v4 board can still carry a dangling link
+    // after a manual edit, and the walk is linear per chain.
+    for (const item of doc.items) {
+      if (invalid.has(item.id)) { item.parentId = null; changed = true; }
+      if (item.completedAt === undefined) changed = true;
+      normalizeFields(item);
+      if (item.status === "done" && !item.completedAt) { item.completedAt = item.updatedAt; changed = true; }
+      else if (item.status !== "done" && item.completedAt != null) { item.completedAt = null; changed = true; }
     }
     // Every sidecar and its directory is durable before v1 history is removed and the format is sealed against old writers.
     if (changed) await this.save(doc, owned, true);
@@ -373,7 +424,7 @@ export class BoardStore {
     } finally { await handle?.close().catch(() => {}); await unlink(tmp).catch(() => {}); }
   }
   private async save(doc: BoardDocument, owned: () => Promise<void>, cleanup = false, limitMessage = t("serverStore.storageLimit")): Promise<void> {
-    doc.version = 3;
+    doc.version = 4;
     // Compact main files hold only current content. Reserve enough room to trash every active note, even at the limit.
     const reserve = cleanup ? 0 : doc.items.filter(item => item.deletedAt === null).length * 32 + 384;
     let text = JSON.stringify(doc) + "\n";
@@ -477,11 +528,17 @@ export class BoardStore {
     let removedIds: string[] = [];
     if (op.type === "create") {
       if (doc.items.length >= 4000) throw new Error(t("serverStore.noteLimit"));
-      itemId = randomUUID(); doc.items.unshift(storedItemSchema.parse({ ...normalizeFields(op.fields), id: itemId, projectId: input.projectId, revision: 1, createdAt: now, updatedAt: now, deletedAt: null, historyCount: 0, historyKeys: [] }));
+      this.checkParent(doc, op.fields.parentId, null);
+      // Clients do not write the completion time: the first transition into done stamps it.
+      const created = { ...normalizeFields({ ...op.fields }), completedAt: op.fields.status === "done" ? now : null };
+      itemId = randomUUID(); doc.items.unshift(storedItemSchema.parse({ ...created, id: itemId, projectId: input.projectId, revision: 1, createdAt: now, updatedAt: now, deletedAt: null, historyCount: 0, historyKeys: [] }));
     } else if (op.type === "emptyTrash") {
       if (doc.revision !== op.expectedRevision) throw new Error(t("serverStore.trashChanged"));
       removedIds = doc.items.filter(item => item.deletedAt !== null).map(item => item.id);
+      const emptied = new Set(removedIds);
       itemId = ""; doc.items = doc.items.filter(item => item.deletedAt === null);
+      // Emptying the trash purges those cards too: their children become roots, exactly as for one purge.
+      for (const item of doc.items) if (item.parentId && emptied.has(item.parentId)) { item.parentId = null; normalizeFields(item); }
     } else {
       itemId = op.id; const index = doc.items.findIndex(x => x.id === op.id);
       if (index < 0) throw new Error(t("serverStore.missingNote"));
@@ -493,6 +550,8 @@ export class BoardStore {
         if (!existing.deletedAt) throw new Error(t("serverStore.trashFirst"));
         removedIds.push(itemId);
         doc.items.splice(index, 1);
+        // Children outlive their purged parent as roots; nothing else is cascaded.
+        for (const item of doc.items) if (item.parentId === itemId) { item.parentId = null; normalizeFields(item); }
       } else if (op.type === "repairHistory") {
         const saved = await this.historyData(input.projectId, itemId), present = new Set(saved.versions.map(versionKey));
         existing.historyKeys = (existing.historyKeys ?? saved.committedKeys ?? []).filter(key => present.has(key));
@@ -504,7 +563,21 @@ export class BoardStore {
         const versions = op.type === "restoreVersion" ? (await this.history(input.projectId, itemId, existing.historyKeys)).filter(entry => keys.has(versionKey(entry))).slice(-10) : [];
         const version = versions.find(entry => entry.revision === (op.type === "restoreVersion" ? op.revision : -1));
         if (op.type === "restoreVersion" && !version) throw new Error(t("serverStore.versionMissing"));
-        const changes = op.type === "update" ? op.fields : version ? fieldsSchema.parse(version) : { deletedAt: op.type === "delete" ? now : null };
+        // Validate only a link that actually changes: a child of a trashed parent keeps its old link and stays editable.
+        if (op.type === "update" && op.fields.parentId !== undefined && (op.fields.parentId ?? null) !== (existing.parentId ?? null)) this.checkParent(doc, op.fields.parentId, itemId);
+        const completedAt = op.type === "update"
+          ? op.fields.status === undefined ? existing.completedAt ?? null
+            : existing.status !== "done" && op.fields.status === "done" ? now
+              : existing.status === "done" && op.fields.status !== "done" ? null
+                : existing.completedAt ?? null
+          : version ? (version.status === "done" ? version.completedAt ?? now : null) : undefined;
+        const restored = version ? fieldsSchema.parse(version) : null;
+        // Restoring a snapshot must not resurrect a parent that is gone; the card comes back as a root instead.
+        if (restored?.parentId) {
+          try { this.checkParent(doc, restored.parentId, itemId); }
+          catch { restored.parentId = null; }
+        }
+        const changes = op.type === "update" ? { ...op.fields, completedAt } : restored ? { ...restored, completedAt } : { deletedAt: op.type === "delete" ? now : null };
         const contentChanged = ("title" in changes && changes.title !== existing.title) || ("body" in changes && changes.body !== existing.body) || ("kind" in changes && changes.kind !== existing.kind);
         if (contentChanged) {
           const history = await this.history(input.projectId, itemId, existing.historyKeys);

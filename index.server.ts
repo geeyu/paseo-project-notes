@@ -17,6 +17,8 @@ import type { ProjexWorkItem } from "./shared/projex";
 import { DashboardService, ProjectDirectory, boardProjects } from "./server/dashboard";
 import { INBOX_PROJECT_ID, projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
 import { LaunchService, loadLaunchOptions } from "./server/launch";
+import { AnalyzeService } from "./server/analyze";
+import { analyzeRpc } from "./shared/analyze";
 import { notesCliPath, orchestrationInput } from "./server/orchestrate";
 import { TaskLifecycle } from "./server/lifecycle";
 import { lifecycleSettings } from "./shared/lifecycle";
@@ -87,13 +89,25 @@ export default function contribute(server: PluginServerContext) {
   handle(quickSendRpc, (input, { paseo }) => quick.send(input, paseo));
   handle(quickNoteRpc, ({ projectId, itemId }, { paseo }) => quick.note(paseo, projectId, itemId));
   handle(launchOptionsRpc, (input, { paseo }) => loadLaunchOptions(paseo, input.projectId, () => projects.list(paseo)));
+  // 自动整理: local inference answers at once; a background agent may refine it and is archived after one turn.
+  handle(analyzeRpc, (input, { paseo }) => new AnalyzeService(paseo, undefined, async () => {
+    const options = await loadLaunchOptions(paseo, input.projectId, () => projects.list(paseo));
+    const preset = options.agents.find(agent => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0));
+    if (!preset) return undefined;
+    const provider = options.providers.find(value => value.id === preset.provider)!;
+    const model = preset.model ?? provider.models.find(value => value.isDefault)?.id ?? provider.models[0]?.id;
+    if (!model) return undefined;
+    return { provider: preset.provider, model, ...(preset.modeId ?? provider.defaultModeId ? { modeId: preset.modeId ?? provider.defaultModeId ?? undefined } : {}), ...(preset.thinkingOptionId ? { thinkingOptionId: preset.thinkingOptionId } : {}) };
+  }).analyze(input));
   handle(launchRpc, (input, { paseo }) => launches.start(input, paseo));
   handle(orchestrateRpc, async (input, { paseo }) => {
     const board = await store.read(input.sourceProjectId);
     const note = board.items.find(item => item.id === input.itemId && !item.deletedAt);
     if (!note) throw new Error(t("serverLaunch.noteMissing"));
+    // A subtask tells its new session what the parent asks for; a parent already in the trash contributes nothing.
+    const parent = note.parentId ? board.items.find(item => item.id === note.parentId && !item.deletedAt) ?? null : null;
     const options = await loadLaunchOptions(paseo, input.projectId, () => projects.list(paseo));
-    return launches.start(orchestrationInput(input, note, options, await notesCliPath(paseo)), paseo);
+    return launches.start(orchestrationInput(input, note, options, await notesCliPath(paseo), parent), paseo);
   });
   handle(launchStatusRpc, (input, { paseo }) => launches.status(input.launchId, paseo));
   handle(launchesRpc, async ({ revision, itemId }, { paseo }) => {

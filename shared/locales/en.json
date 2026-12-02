@@ -63,6 +63,7 @@
     "status": "Status",
     "moveStatus": "{title}: Move to {status}",
     "deletedAt": "Deleted {time}",
+    "completedAt": "Completed {time}",
     "restoreTitle": "Restore: {title}",
     "copyTitle": "Copy: {title}",
     "collapseTitle": "Collapse {title}",
@@ -77,6 +78,7 @@
     "unpin": "Unpin: {title}",
     "pinTitle": "Pin: {title}",
     "moreTitle": "More actions: {title}",
+    "childBadge": "Subtask",
     "selectTitle": "Select: {title}"
   },
   "editor": {
@@ -122,7 +124,14 @@
     "filing": "Filed under",
     "changeFiling": "Change",
     "newIn": "New task in {name}",
-    "projectLocked": "Project: {name} (fixed)"
+    "projectLocked": "Project: {name} (fixed)",
+    "childOf": "Subtask of: {title}",
+    "titleAutoHint": "Leave it empty to derive a title from the body",
+    "aiOrganize": "AI organize",
+    "aiOrganizing": "Organizing…",
+    "aiDone": "Organized with AI",
+    "aiLocal": "AI unavailable; organized by keywords",
+    "aiFailed": "AI organize failed. Your draft has been kept."
   },
   "detail": {
     "start": "Start work",
@@ -165,6 +174,11 @@
     "imageOpen": "Open the image",
     "imageClose": "Close",
     "move": "Move to module",
+    "newChild": "New subtask",
+    "children": "Subtasks",
+    "childPending": "{count} subtasks are still open",
+    "parentTask": "Parent task: {title}",
+    "parentTrash": "Parent task is in the trash",
     "orchestrate": "Orchestrate with omp"
   },
   "board": {
@@ -177,6 +191,7 @@
     "unnamedProject": "Unnamed project",
     "invalidProject": "Select a valid project.",
     "saved": "Saved",
+    "aiOrganized": "AI organized the title and fields",
     "trashed": "Moved to trash",
     "searchTrash": "Search trash",
     "backToNotes": "Back to notes",
@@ -465,10 +480,22 @@
     "filesAttached": "{count} referenced file(s) will be attached by path, not copied",
     "agentHint": "Presets come from your Paseo Agent profiles (implementation, review, …); no per-field customisation."
   },
+  "analyze": {
+    "invalidJson": "The AI answer is not JSON",
+    "timeout": "AI organization timed out",
+    "failed": "AI organization failed",
+    "empty": "The AI returned nothing",
+    "current": "Current title: {title}",
+    "none": "Current title: none",
+    "heading": "Body:",
+    "prompt": "You are a note-organizing assistant. Output one JSON object only, no Markdown fence, no explanation. Fields: title (string), workType (one of requirement, bug, chore), priority (normal or high), tags (string array), poolName (string or null), moduleName (string or null). Rules: title takes the first sentence of the body, at most 60 characters; workType follows the nature of the work; priority is high only for production incidents, crashes, blockers or urgent work; tags come from #tags in the body; poolName and moduleName must come from the lists below, otherwise null.\nPools: {pools}\nModules: {modules}\n{current}\n{heading}\n{body}"
+  },
   "schema": {
     "inboxDescription": "Ideas not yet assigned to a project",
     "titleRequired": "Enter a title",
-    "dueFormat": "Use YYYY-MM-DD for the due date."
+    "dueFormat": "Use YYYY-MM-DD for the due date.",
+    "parentMissing": "The parent task is missing or deleted",
+    "parentCycle": "Parent links cannot form a cycle"
   },
   "serverStore": {
     "invalidFile": "The notes file failed validation. The original file is preserved; back it up and inspect it. It will not be cleared automatically.",
@@ -540,6 +567,7 @@
     "ompUnavailable": "The omp provider is unavailable. Enable it in Paseo and wait until it is ready.",
     "orchestrationPrompt": "[Orchestration]\nYou are the orchestrator for this note; follow skill://zhongkong-architect.\n- Delegate every subtask to omp's own subagents (agents / task tools). Never call Paseo's create_agent or create Paseo subagents.\n- This Paseo session is the only mainline: after each stage, report the conclusion, evidence and next step in one or two sentences. Do not flood the thread.\n- When the user must decide, list the questions on the main thread instead of guessing.\n{sync}- When everything is done or clearly blocked, state the conclusion in the last message. Do not mark the task done; the user confirms that.",
     "orchestrationSync": "- At the start, run `node \"{cli}\" update {itemId} --status doing` so the note moves to In progress.\n",
+    "parentContext": "[Parent task] {title}\n{body}\n\n",
     "orchestrationTask": "[Task] Note #{id} · {title}\n{body}",
     "profileChanged": "The agent profile changed or no longer matches the selected model or mode. Select it again."
   },
@@ -721,12 +749,6 @@
     "chore": "Chore"
   },
   "checklist": {
-    "progress": "{done}/{total} steps",
-    "title": "Steps {done}/{total}",
-    "empty": "No steps yet. They are ticked off; they do not start agents.",
-    "placeholder": "Add a step",
-    "add": "Add",
-    "remove": "Remove step: {text}",
     "ungrouped": "Unsorted"
   },
   "library": {

@@ -63,6 +63,7 @@
     "status": "状态",
     "moveStatus": "{title}：移到{status}",
     "deletedAt": "删除于 {time}",
+    "completedAt": "完成于 {time}",
     "restoreTitle": "恢复：{title}",
     "copyTitle": "复制：{title}",
     "collapseTitle": "收起 {title}",
@@ -77,6 +78,7 @@
     "unpin": "取消置顶：{title}",
     "pinTitle": "置顶：{title}",
     "moreTitle": "更多操作：{title}",
+    "childBadge": "子任务",
     "selectTitle": "选择：{title}"
   },
   "editor": {
@@ -122,7 +124,14 @@
     "filing": "归属",
     "changeFiling": "更改",
     "newIn": "在「{name}」新建任务",
-    "projectLocked": "所属项目：{name}，不可更改"
+    "projectLocked": "所属项目：{name}，不可更改",
+    "childOf": "子任务：{title}",
+    "titleAutoHint": "留空会根据正文自动生成",
+    "aiOrganize": "AI 整理",
+    "aiOrganizing": "整理中…",
+    "aiDone": "已用 AI 整理",
+    "aiLocal": "AI 不可用，已按关键词整理",
+    "aiFailed": "AI 整理失败，草稿已保留。"
   },
   "detail": {
     "start": "开始处理",
@@ -159,6 +168,11 @@
     "imageOpen": "查看大图",
     "imageClose": "关闭",
     "move": "移动到模块",
+    "newChild": "新建子任务",
+    "children": "子任务",
+    "childPending": "还有 {count} 个子任务未完成",
+    "parentTask": "父任务：{title}",
+    "parentTrash": "父任务已在回收站",
     "orchestrate": "中控 omp"
   },
   "board": {
@@ -171,6 +185,7 @@
     "unnamedProject": "未命名项目",
     "invalidProject": "请选择一个有效的所属项目。",
     "saved": "已保存",
+    "aiOrganized": "AI 已整理标题与属性",
     "trashed": "已移到回收站",
     "searchTrash": "搜索回收站",
     "backToNotes": "返回手记",
@@ -432,10 +447,22 @@
     "filesAttached": "会附带 {count} 个关联文件（只传路径，不复制内容）",
     "agentHint": "预设来自 Paseo 的 Agent 配置（实现 / 审查），不再逐项自定义。"
   },
+  "analyze": {
+    "invalidJson": "AI 返回的不是 JSON",
+    "timeout": "AI 整理超时",
+    "failed": "AI 整理失败",
+    "empty": "AI 没有返回内容",
+    "current": "现有标题：{title}",
+    "none": "现有标题：无",
+    "heading": "正文：",
+    "prompt": "你是笔记整理助手。只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。字段：title（字符串）、workType（requirement、bug、chore 之一）、priority（normal 或 high）、tags（字符串数组）、poolName（字符串或 null）、moduleName（字符串或 null）。规则：title 取正文第一句，最多 60 字；workType 按工作性质选择；priority 仅在线上、崩溃、阻塞、紧急时 high；tags 来自正文的 #标签；poolName、moduleName 只能从下面列表里选，无法确定填 null。\n需求池：{pools}\n模块：{modules}\n{current}\n{heading}\n{body}"
+  },
   "schema": {
     "inboxDescription": "暂不归入项目的想法",
     "titleRequired": "请填写标题",
-    "dueFormat": "截止日期要写成 YYYY-MM-DD。"
+    "dueFormat": "截止日期要写成 YYYY-MM-DD。",
+    "parentMissing": "父任务不存在或已删除",
+    "parentCycle": "父子关系不能成环"
   },
   "serverStore": {
     "invalidFile": "记录文件校验失败，已保留原文件；请先备份检查，不会自动清空。",
@@ -507,6 +534,7 @@
     "ompUnavailable": "omp provider 当前不可用，请先在 Paseo 里启用并等待它就绪。",
     "orchestrationPrompt": "【中控模式】\n你是这条手记的中控，按 skill://zhongkong-architect 的流程推进。\n- 子任务一律交给 omp 内置的子 agent（agents / task 工具）执行；不要调用 Paseo 的 create_agent，也不要在 Paseo 里创建子 agent。\n- 这次 Paseo 会话就是唯一主线：每个阶段结束用一两句话汇报结论、证据与下一步，不要刷屏。\n- 需要用户决策时直接在主线程列出问题，不要自己猜。\n{sync}- 全部完成或明确受阻后，在最后一条消息给出结论；不要自行把任务标记为完成，由用户确认。",
     "orchestrationSync": "- 开始时执行 `node \"{cli}\" update {itemId} --status doing`，让手记进入「进行中」。\n",
+    "parentContext": "【父任务】{title}\n{body}\n\n",
     "orchestrationTask": "【任务】手记 #{id} · {title}\n{body}",
     "profileChanged": "Agent 配置已变化，或与所选模型/模式不一致，请重新选择。"
   },
@@ -682,12 +710,6 @@
     "chore": "杂项"
   },
   "checklist": {
-    "progress": "检查项 {done}/{total}",
-    "title": "检查项 {done}/{total}",
-    "empty": "还没有检查项。这里只勾选步骤，不单独开 Agent。",
-    "placeholder": "加一条检查项",
-    "add": "添加",
-    "remove": "删除检查项：{text}",
     "ungrouped": "未分组"
   },
   "library": {

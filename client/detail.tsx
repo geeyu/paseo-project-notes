@@ -5,14 +5,13 @@ import { useQuery } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useEffect, useState } from "react";
 import { Modal, Icon } from "@getpaseo/plugin/client/react-native";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
-import { Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
-import { DueBadge, MARK_HUES, NoteMeta, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, WorkTypeBadge, workTypeOf, shortDay, type NoteActions } from "./ui";
+import { Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, radius, space, toneColor } from "./kit";
+import { DueBadge, MARK_HUES, NoteMeta, StatusGlyph, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, WorkTypeBadge, workTypeOf, shortDay, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
 import { NoteFiles } from "./files";
-import { newChecklistId } from "./checklist";
 
 export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
 
@@ -20,18 +19,21 @@ export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
  * Full text and every action of one note: the detail sheet on the board and phones, the right pane of list views.
  * Frequent actions come first (开始处理 / 复制 / 编辑, status); pin, priority and delete sit on a quieter second row.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, poolName, moduleName, pools, modules, onFiling, hideStart = false, hideEdit = false }: { theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string; onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>; quick?: QuickToggle; launches?: LaunchLinks;
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, poolName, moduleName, pools, modules, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild }: { theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string; onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>; quick?: QuickToggle; launches?: LaunchLinks;
   /** Where the task is filed, and the tree to move it in. */
   poolName?: string; moduleName?: string | null; pools?: readonly { id: string; name: string }[]; modules?: readonly { id: string; poolId: string; name: string }[]; onFiling?: (poolId: string, moduleId: string | null) => void;
   /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
-  hideStart?: boolean; hideEdit?: boolean }) {
+  hideStart?: boolean; hideEdit?: boolean;
+  /** Ancestors nearest-first (a trashed parent ends the walk); a parentId that resolves to nothing reads as missing. */
+  parentChain?: readonly BoardItem[]; parentMissing?: boolean; parentMore?: boolean;
+  /** Direct children, unfinished first; opening one pushes a new detail onto the trail. */
+  children?: readonly BoardItem[]; onOpenItem?: (item: BoardItem) => void; onCreateChild?: () => void }) {
   const { colors } = theme, trashed = item.deletedAt !== null, grow = compact, high = item.priority === "high";
   const [historyOpen, setHistoryOpen] = useState(false);
   const [previewRevision, setPreviewRevision] = useState<number | null>(null);
   const [repairRevision, setRepairRevision] = useState<number | null>(null);
   const [imagePreview, setImagePreview] = useState<MediaImage | null>(null);
   const [filingOpen, setFilingOpen] = useState(false);
-  const [stepText, setStepText] = useState("");
   useEffect(() => { setRepairRevision(null); }, [item.id, item.revision]);
   const loadHistory = useRpc(readHistoryRpc);
   const history = useQuery({ queryKey: ["project-notes", "history", hostId, item.projectId, item.id, item.revision],
@@ -39,13 +41,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
   const versions = history.data?.versions ?? [];
   const preview = versions.find(version => version.revision === previewRevision);
-  const addStep = () => {
-    const text = stepText.trim();
-    if (!text || busy) return;
-    const checklist = [...(item.checklist ?? []), { id: newChecklistId(), text, done: false }];
-    setStepText("");
-    actions.update(item, { checklist });
-  };
   const start = <Button key="start" theme={theme} label={item.kind === "task" && item.projectId !== INBOX_PROJECT_ID ? t("detail.orchestrate") : t("detail.start")} icon="Play" variant={item.kind === "prompt" ? "secondary" : "primary"} tone={item.kind === "prompt" ? "info" : undefined} grow={grow} busy={busy} onPress={() => actions.start(item)} />;
   const copy = <Button key="copy" theme={theme} label={t("detail.copy")} icon="Copy" variant={item.kind === "prompt" && !trashed ? "primary" : "secondary"} grow={grow} onPress={() => actions.copy(item)} />;
   const edit = <Button key="edit" theme={theme} label={t("detail.edit")} icon="Pencil" grow={grow} disabled={busy} onPress={() => actions.edit(item)} />;
@@ -57,6 +52,17 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       <Text selectable style={{ color: colors.foreground, fontSize: fontSize.heading, lineHeight: 26, fontWeight: "600" }}>{item.title}</Text>
       <NoteMeta theme={theme} item={item} project={project} />
     </View>
+    {parentChain.length || parentMissing ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
+      {parentMore ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>…</Text> : null}
+      {[...parentChain].reverse().map((parent, index) => <View key={parent.id} style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+        {index > 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>›</Text> : null}
+        {parent.deletedAt !== null ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.parentTrash")}</Text>
+          : <Pressable accessibilityRole="button" accessibilityLabel={t("detail.parentTask", { title: parent.title })} onPress={() => onOpenItem?.(parent)}>
+            <Text numberOfLines={1} style={{ color: colors.accent, fontSize: fontSize.small }}>{parent.title}</Text>
+          </Pressable>}
+      </View>)}
+      {parentMissing ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.parentTrash")}</Text> : null}
+    </View> : null}
     {item.kind === "task" && !trashed ? <StatusSegmented theme={theme} value={item.status} onChange={status => { if (status !== item.status && !busy) actions.status(item, status); }} /> : null}
     {item.kind === "task" && !trashed ? <>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
@@ -71,33 +77,23 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         <Spacer />
         {onFiling ? <Button theme={theme} label={t("detail.move")} icon="FolderInput" size="sm" variant="ghost" disabled={busy} onPress={() => setFilingOpen(true)} /> : null}
       </View>
-      <View style={{ gap: space.sm }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <Icon name="ListChecks" size={14} color={colors.foregroundMuted} />
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>
-            {t("checklist.title", { done: (item.checklist ?? []).filter(step => step.done).length, total: (item.checklist ?? []).length })}
-          </Text>
-        </View>
-        {(item.checklist ?? []).length ? <View style={{ gap: 2 }}>
-          {(item.checklist ?? []).map(step => <View key={step.id} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 34 }}>
-            <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: step.done }} accessibilityLabel={step.text} disabled={busy}
-              onPress={() => actions.update(item, { checklist: (item.checklist ?? []).map(value => value.id === step.id ? { ...value, done: !value.done } : value) })}
-              style={{ width: 20, height: 20, borderRadius: 6, borderWidth: 1.5, alignItems: "center", justifyContent: "center",
-                borderColor: step.done ? toneColor(theme, "success", "mark") : colors.border, backgroundColor: step.done ? toneColor(theme, "success", "mark") : "transparent" }}>
-              {step.done ? <Icon name="Check" size={13} color={colors.surface0} /> : null}
-            </Pressable>
-            <Text style={{ flex: 1, color: step.done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, textDecorationLine: step.done ? "line-through" : "none" }}>{step.text}</Text>
-            <IconButton theme={theme} icon="X" size="sm" label={t("checklist.remove", { text: step.text })} disabled={busy}
-              onPress={() => actions.update(item, { checklist: (item.checklist ?? []).filter(value => value.id !== step.id) })} />
-          </View>)}
-        </View> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("checklist.empty")}</Text>}
-        {(item.checklist ?? []).length < 50 ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <TextInput value={stepText} onChangeText={setStepText} editable={!busy} maxLength={200} placeholder={t("checklist.placeholder")} onSubmitEditing={addStep}
-            style={{ flex: 1, minHeight: 36, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground, backgroundColor: colors.surface1 }} />
-          <Button theme={theme} label={t("checklist.add")} icon="Plus" size="sm" disabled={busy || !stepText.trim()} onPress={addStep} />
-        </View> : null}
-      </View>
     </> : null}
+    {item.kind === "task" && !trashed && onCreateChild ? <View style={{ gap: space.sm }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <Icon name="Layers" size={14} color={colors.foregroundMuted} />
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("detail.children")}{children.length ? ` ${children.length}` : ""}</Text>
+        <Spacer />
+        <Button theme={theme} label={t("detail.newChild")} icon="Plus" size="sm" variant="ghost" disabled={busy} onPress={onCreateChild} />
+      </View>
+      {children.some(child => child.status !== "done") ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>
+        {t("detail.childPending", { count: children.filter(child => child.status !== "done").length })}
+      </Text> : null}
+      {children.map(child => <Pressable key={child.id} accessibilityRole="button" accessibilityLabel={t("editor.childOf", { title: child.title })} onPress={() => onOpenItem?.(child)}
+        style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 30, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: colors.surface1 }}>
+        <StatusGlyph theme={theme} status={child.status} size={12} />
+        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: child.status === "done" ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.small }}>{child.title}</Text>
+      </Pressable>)}
+    </View> : null}
     {!trashed ? <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.md }}>
       <View style={{ gap: space.xs }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("detail.due")}</Text>

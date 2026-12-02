@@ -27,7 +27,7 @@ describe("versioned external history", () => {
     const { root, old, store, original, file } = await fixture();
     expect(JSON.parse(await readFile(file, "utf8")).version).toBe(1);
     const migrated = await store.read(projectId);
-    expect(JSON.parse(await readFile(file, "utf8")).version).toBe(3);
+    expect(JSON.parse(await readFile(file, "utf8")).version).toBe(4);
     for (const item of original.items) {
       expect(migrated.items.find(next => next.id === item.id)).toMatchObject({ title: item.title, body: item.body, deletedAt: item.deletedAt, revision: item.revision, historyCount: item.history?.length ?? 0 });
       expect((await store.readHistory(projectId, item.id)).versions).toEqual(item.history ?? []);
@@ -67,7 +67,7 @@ describe("versioned external history", () => {
     await writeFile(file, JSON.stringify(doc)); await writeFile(historyFile(id), JSON.stringify(sidecar));
     const expectedKeys = doc.items.find((item: { id: string }) => item.id === id).historyKeys;
     await new BoardStore(root).readAll();
-    expect(JSON.parse(await readFile(file, "utf8")).version).toBe(3);
+    expect(JSON.parse(await readFile(file, "utf8")).version).toBe(4);
     expect(JSON.parse(await readFile(historyFile(id), "utf8")).committedKeys).toEqual(expectedKeys);
   });
 });

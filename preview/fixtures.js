@@ -1,6 +1,7 @@
 // In-memory stand-in for the plugin server: realistic synthetic notes and the same RPC semantics as
 // server/store.ts, server/dashboard.ts and server/launch.ts (revisions, expectedRevision, request replay,
 // launch stages). `?scenario=` switches failure and timing modes. Every call is logged to __notesCalls.
+import { inferFields } from "../shared/infer";
 export const NOW = Date.parse("2026-09-23T15:00:00Z");
 const minutes = value => new Date(NOW - value * 60_000).toISOString();
 const hours = value => minutes(value * 60);
@@ -20,8 +21,8 @@ const projects = [
 
 let sequence = 0;
 const id = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, "0")}`;
-function note(projectId, kind, title, body, { status = "todo", high = false, pinned = false, updated = hours(1), created, deleted = null } = {}) {
-  return { id: id(), projectId, revision: 1, kind, title, body, status, priority: high ? "high" : "normal", pinned, createdAt: created ?? updated, updatedAt: updated, deletedAt: deleted };
+function note(projectId, kind, title, body, { status = "todo", high = false, pinned = false, updated = hours(1), created, deleted = null, parentId = null } = {}) {
+  return { id: id(), projectId, revision: 1, kind, title, body, status, priority: high ? "high" : "normal", pinned, createdAt: created ?? updated, updatedAt: updated, deletedAt: deleted, completedAt: status === "done" ? updated : null, parentId };
 }
 
 const seed = [
@@ -48,6 +49,8 @@ const seed = [
   note("__inbox__", "idea", "给每个项目配一张封面图", "", { updated: days(5), deleted: days(1) }),
   note("prj_docs", "prompt", "英文周报模板", "Summarize this week's progress in three bullet points…", { updated: days(20), deleted: days(7) }),
 ];
+// A subtask under the retry task: the preview covers the badge, the parent trail and the child list.
+seed.push(note("prj_web", "task", "补齐弱网重试的失败提示文案", "顶部提示区分「等待超时」和「是否未连上网络」，各自给出下一步。", { parentId: seed[0].id, updated: minutes(30) }));
 
 const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 // The library tree. Pool ids equal legacy board ids, which is exactly how a real board becomes a pool.
@@ -69,13 +72,6 @@ const taxonomy = {
     { id: "mod_alert", poolId: "prj_monitor", name: "告警", order: 0, createdAt: new Date(NOW).toISOString() },
   ],
 };
-const CAMP_STEPS = [
-  { id: uuid(901), text: "课程大纲", done: true },
-  { id: uuid(902), text: "讲师排期", done: true },
-  { id: uuid(903), text: "报名页与海报", done: false },
-  { id: uuid(904), text: "作业批改流程", done: false },
-  { id: uuid(905), text: "结营证明配置", done: false },
-];
 for (const item of seed) {
   if (item.kind !== "task") continue;
   item.poolId = item.projectId;
@@ -83,7 +79,6 @@ for (const item of seed) {
   if (item.projectId === "prj_web") item.moduleId = /CLI|发布清单/.test(item.title) ? "mod_bank" : "mod_camp";
   if (item.projectId === "prj_checkout") item.moduleId = "mod_paper";
   if (item.projectId === "prj_monitor") item.moduleId = "mod_alert";
-  item.checklist = item.title === "弱网时给购物车加上重试提示" ? CAMP_STEPS : [];
 }
 const boards = new Map();
 function board(projectId) {
@@ -158,6 +153,10 @@ export async function call(method, input) {
     case "project-notes.prompt.environment": return { languages: input.projectId === "__inbox__" ? [] : ["TypeScript"], testCommands: input.projectId === "__inbox__" ? [] : ["npm run test"], notices: [] };
     case "project-notes.file.read": return { kind: "text", name: input.path.split("/").at(-1), path: input.path, size: 412, mime: "text/markdown",
       text: "# 弱网重试验收清单\n\n- [x] 断网后提交，购物车内容仍在\n- [x] 顶部提示可关闭\n- [ ] 重试成功后不再提示\n- [ ] 连续快速点按只提交一次\n", truncated: false };
+    case "project-notes.analyze": {
+      if (scenario === "ai") return { suggestion: { title: "AI 整理的标题", workType: "bug", priority: "high", tags: ["AI"], poolId: null, moduleId: null }, source: "ai" };
+      return { suggestion: inferFields({ body: input.body, title: input.title, kind: input.kind, pools: input.pools, modules: input.modules, knownTags: input.knownTags }), source: "local" };
+    }
     case "project-notes.taxonomy.read": return structuredClone(taxonomy);
     case "project-notes.taxonomy.write": {
       const next = structuredClone(taxonomy);
@@ -223,6 +222,7 @@ export async function call(method, input) {
           const restored = operation.type === "restoreVersion" ? history.find(version => version.revision === operation.revision) : null;
           if (operation.type === "restoreVersion" && !restored) throw new Error("这个修改快照已不存在，请刷新。");
           const changes = operation.type === "update" ? operation.fields : operation.type === "repairHistory" ? {} : restored ? { kind: restored.kind, title: restored.title, body: restored.body, status: restored.status, priority: restored.priority, pinned: restored.pinned } : { deletedAt: operation.type === "delete" ? now : null };
+          if (changes.status !== undefined) changes.completedAt = changes.status === "done" ? existing.completedAt ?? now : null;
           if (["title", "body", "kind"].some(key => key in changes && changes[key] !== existing[key])) {
             history.push({ kind: existing.kind, title: existing.title, body: existing.body, status: existing.status, priority: existing.priority, pinned: existing.pinned, revision: existing.revision, updatedAt: existing.updatedAt, deletedAt: existing.deletedAt });
             histories.set(existing.id, history.slice(-10));

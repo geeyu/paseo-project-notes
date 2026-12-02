@@ -43,13 +43,6 @@ export const kindSchema = z.enum(["task", "prompt", "idea"]);
 export const statusSchema = z.enum(["todo", "doing", "done"]);
 /** What kind of work a task is: the axis people sort by inside a module. */
 export const workTypeSchema = z.enum(["requirement", "bug", "chore"]);
-/** Steps inside one task: things to tick off, not tasks that start their own agent. */
-export const checklistItemSchema = z.object({
-  id: z.string().uuid(),
-  text: z.string().trim().min(1).max(200),
-  done: z.boolean(),
-});
-export const checklistSchema = z.array(checklistItemSchema).max(50);
 export const fieldsSchema = z.object({
   kind: kindSchema,
   title: z.string().trim().min(1, { error: () => t("schema.titleRequired") }).max(160),
@@ -61,13 +54,14 @@ export const fieldsSchema = z.object({
   due: dueSchema.nullable().optional(),
   tags: tagsSchema.optional(),
   source: sourceSchema.nullable().optional(),
-  /** Legacy one-level parent, kept so old boards still validate. The library groups by pool and module instead. */
+  /** The card this one is a subtask of. Validated against the same board: it must exist, not be trashed and not form a cycle. */
   parentId: z.string().uuid().nullable().optional(),
   /** The pool (需求池) and module a task is filed under. Absent on tasks written before the library. */
   poolId: z.string().max(512).nullable().optional(),
   moduleId: z.string().max(128).nullable().optional(),
   workType: workTypeSchema.optional(),
-  checklist: checklistSchema.optional(),
+  /** When the card last entered `done`: set on the transition, cleared on leaving it. Read-only for clients. */
+  completedAt: z.string().nullable().optional(),
 });
 export const noteVersionSchema = fieldsSchema.extend({
   revision: z.number().int().positive(),

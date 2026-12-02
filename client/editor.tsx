@@ -3,23 +3,23 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import type { BoardItem, NoteFields, NoteKind } from "../shared/board";
 import { Banner, Button, Chip, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
-import { newChecklistId } from "./checklist";
 import { addDays, localDay, normalizeTags, weekBounds } from "../shared/organize";
 import { bodyMediaRefs } from "../shared/media";
 import { basename, fileLinkMarkdown, filePathFromLink } from "../shared/files";
 import { MediaPicture, useMediaImagesDirect, usePasteImages } from "./media";
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
+import { analyzeRpc } from "../shared/analyze";
 import { FieldLabel, FormField, MARK_HUES, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, workTypeOf, shortDay } from "./ui";
 
 export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
 export function newFields(kind: NoteKind, status: NoteFields["status"] = "todo", filing: { poolId?: string | null; moduleId?: string | null; workType?: NoteFields["workType"] } = {}): NoteFields {
-  return { kind, status, title: "", body: "", priority: "normal", pinned: false, parentId: null, checklist: [],
+  return { kind, status, title: "", body: "", priority: "normal", pinned: false, parentId: null,
     ...(kind === "task" ? { poolId: filing.poolId ?? null, moduleId: filing.moduleId ?? null, workType: filing.workType ?? "requirement" } : {}) };
 }
-export function editorFor(item: BoardItem): Editor { return { original: item, projectId: item.projectId, fields: { ...item, parentId: item.parentId ?? null, poolId: item.poolId ?? null, moduleId: item.moduleId ?? null, checklist: item.checklist ?? [] } }; }
+export function editorFor(item: BoardItem): Editor { return { original: item, projectId: item.projectId, fields: { ...item, parentId: item.parentId ?? null, poolId: item.poolId ?? null, moduleId: item.moduleId ?? null } }; }
 
 const TITLE_HINTS: Record<NoteKind, string> = { get task() { return t("editor.taskTitleHint"); }, get prompt() { return t("editor.promptTitleHint"); }, get idea() { return t("editor.ideaTitleHint"); } };
 const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.taskBodyHint"); }, get prompt() { return t("editor.promptBodyHint"); }, get idea() { return t("editor.ideaBodyHint"); } };
@@ -28,18 +28,24 @@ const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.tas
  * New / edit form for a bounded sheet body (Modal.Content scrollable={false}): the fields scroll on their own and
  * 保存 stays pinned — above the keyboard on phones, in the footer on desktop. The project is fixed after creation.
  */
-export function EditorForm({ theme, hostId, editor, projectName, busy, compact, error, changedElsewhere, pools = [], modules = [], onFiling, onManage, onChange, onCancel, onSave, onCopyDraft, onLoadLatest }: {
+export function EditorForm({ theme, hostId, editor, projectName, parentTitle = null, busy, compact, error, changedElsewhere, pools = [], modules = [], knownTags = [], onFiling, onManage, onChange, onCancel, onSave, onCopyDraft, onLoadLatest }: {
   theme: PluginTheme; hostId: string; editor: Editor; projectName: string; busy: boolean; compact: boolean; error: string | null; changedElsewhere: boolean;
+  /** The card this draft is a subtask of, shown above the fields; null for a root card. */
+  parentTitle?: string | null;
   /** The library tree: a task is filed under a pool and one of its modules; the Paseo project only matters at launch. */
   pools?: readonly { id: string; name: string }[]; modules?: readonly { id: string; poolId: string; name: string }[];
+  /** Tags already in use, offered to the inferrer so a body mention reuses an existing tag. */
+  knownTags?: readonly string[];
   onFiling?: (poolId: string, moduleId: string | null) => void; onManage?: () => void;
   onChange: (fields: Partial<NoteFields>) => void; onCancel: () => void; onSave: () => void; onCopyDraft: () => void; onLoadLatest: () => void;
 }) {
   const [filingOpen, setFilingOpen] = useState(false);
-  const [stepText, setStepText] = useState("");
   const probe = useRpc(promptEnvironmentRpc);
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceNotice, setEnhanceNotice] = useState<string | null>(null);
+  const analyze = useRpc(analyzeRpc);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analyzeNotice, setAnalyzeNotice] = useState<{ message: string; tone: "info" | "warning" } | null>(null);
   const [pasting, setPasting] = useState(false);
   const [fileOpen, setFileOpen] = useState(false);
   const [filePath, setFilePath] = useState("");
@@ -110,6 +116,30 @@ export function EditorForm({ theme, hostId, editor, projectName, busy, compact, 
     } catch (error) { if (mounted.current) setEnhanceNotice(error instanceof Error ? error.message : t("editor.templateFailed")); }
     finally { if (mounted.current) setEnhancing(false); }
   }
+  /** Fill title, type, priority, tags and filing from the server's suggestion; the body is never touched. */
+  async function organize() {
+    if (analyzing || busy) return;
+    const draft = latest.current;
+    setAnalyzing(true); setAnalyzeNotice(null);
+    try {
+      const result = await analyze({
+        projectId: draft.projectId, body: draft.fields.body, ...(draft.fields.title.trim() ? { title: draft.fields.title } : {}),
+        kind: draft.fields.kind, pools: [...pools], modules: [...modules], knownTags: [...knownTags],
+      });
+      if (!mounted.current) return;
+      const suggestion = result.suggestion;
+      if (suggestion) {
+        onChange({
+          title: suggestion.title || draft.fields.title, workType: suggestion.workType, priority: suggestion.priority, tags: suggestion.tags,
+          ...(draft.fields.kind === "task" && suggestion.poolId ? { poolId: suggestion.poolId } : {}),
+          ...(draft.fields.kind === "task" && suggestion.moduleId ? { moduleId: suggestion.moduleId } : {}),
+        });
+      }
+      setAnalyzeNotice(result.error ? { message: result.error, tone: "warning" } : { message: result.source === "ai" ? t("editor.aiDone") : t("editor.aiLocal"), tone: "info" });
+    } catch (error) {
+      if (mounted.current) setAnalyzeNotice({ message: error instanceof Error ? error.message : t("editor.aiFailed"), tone: "warning" });
+    } finally { if (mounted.current) setAnalyzing(false); }
+  }
   const today = localDay();
   const { fields } = editor, creating = editor.original === null, { colors } = theme;
   const pool = pools.find(value => value.id === fields.poolId) ?? null;
@@ -117,13 +147,7 @@ export function EditorForm({ theme, hostId, editor, projectName, busy, compact, 
   const bodyRefs = useMemo(() => bodyMediaRefs(fields.body), [fields.body]);
   const pastedImages = useMediaImagesDirect(bodyRefs, hostId);
   const removeImage = (ref: string) => onChange({ body: fields.body.split(`![image](${ref})`).join("").replace(/\n{3,}/g, "\n\n").trimEnd() });
-  const canSave = !busy && !enhancing && !changedElsewhere && fields.title.trim().length > 0;
-  const addStep = () => {
-    const text = stepText.trim();
-    if (!text || busy) return;
-    setStepText("");
-    onChange({ checklist: [...(fields.checklist ?? []), { id: newChecklistId(), text, done: false }] });
-  };
+  const canSave = !busy && !enhancing && !analyzing && !changedElsewhere && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
   const save = <Button theme={theme} label={t("editor.save")} variant="primary" busy={busy} disabled={!canSave} onPress={onSave} />;
   const copyDraft = <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" size="sm" onPress={onCopyDraft} />;
   const cancel = <Button theme={theme} label={t("editor.cancel")} disabled={busy} onPress={onCancel} />;
@@ -138,6 +162,10 @@ export function EditorForm({ theme, hostId, editor, projectName, busy, compact, 
       {banners}
     </View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: space.lg, padding: space.xl }}>
+      {parentTitle ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 24 }}>
+        <Icon name="Layers" size={14} color={colors.foregroundMuted} />
+        <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("editor.childOf", { title: parentTitle })}</Text>
+      </View> : null}
       <Button theme={theme} label={t("editor.projectLocked", { name: projectName })} icon="Folder" disabled onPress={() => undefined} />
       {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.filing")}</FieldLabel>
@@ -166,7 +194,15 @@ export function EditorForm({ theme, hostId, editor, projectName, busy, compact, 
           </View>)}
         </View> : null}
       </View> : null}
-      <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => onChange({ title })} maxLength={160} editable={!busy} autoFocus={creating} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? onSave : undefined} />
+      <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => onChange({ title })} maxLength={160} editable={!busy} autoFocus={creating} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? onSave : undefined} footer={creating ? { text: t("editor.titleAutoHint") } : undefined} />
+      <View style={{ gap: space.sm }}>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
+          <Button theme={theme} label={analyzing ? t("editor.aiOrganizing") : t("editor.aiOrganize")} icon="Sparkles" size="sm" busy={analyzing} disabled={busy || changedElsewhere || !fields.body.trim()} onPress={() => { void organize(); }} />
+          {fields.kind === "prompt" ? <Button theme={theme} label={t("editor.generateTemplate")} icon="WandSparkles" size="sm" busy={enhancing} disabled={busy || changedElsewhere} onPress={() => { void enhance(); }} /> : null}
+        </View>
+        {analyzeNotice ? <Banner theme={theme} tone={analyzeNotice.tone} message={analyzeNotice.message} /> : null}
+        {enhanceNotice ? <Banner theme={theme} tone="info" message={enhanceNotice} /> : null}
+      </View>
       {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.workType")}</FieldLabel>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
@@ -176,27 +212,6 @@ export function EditorForm({ theme, hostId, editor, projectName, busy, compact, 
       </View> : null}
       <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => onChange({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
         footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : { text: t("editor.imageHint") }} />
-      {fields.kind === "task" ? <View style={{ gap: space.sm }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <Icon name="ListChecks" size={14} color={colors.foregroundMuted} />
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("checklist.title", { done: (fields.checklist ?? []).filter(step => step.done).length, total: (fields.checklist ?? []).length })}</Text>
-        </View>
-        {(fields.checklist ?? []).map(step => <View key={step.id} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32 }}>
-          <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: step.done }} accessibilityLabel={step.text} disabled={busy}
-            onPress={() => onChange({ checklist: (fields.checklist ?? []).map(value => value.id === step.id ? { ...value, done: !value.done } : value) })}
-            style={{ width: 19, height: 19, borderRadius: 6, borderWidth: 1.5, alignItems: "center", justifyContent: "center", borderColor: step.done ? toneColor(theme, "success", "mark") : colors.border, backgroundColor: step.done ? toneColor(theme, "success", "mark") : "transparent" }}>
-            {step.done ? <Icon name="Check" size={12} color={colors.surface0} /> : null}
-          </Pressable>
-          <Text style={{ flex: 1, color: step.done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, textDecorationLine: step.done ? "line-through" : "none" }}>{step.text}</Text>
-          <IconButton theme={theme} icon="X" size="sm" label={t("checklist.remove", { text: step.text })} disabled={busy}
-            onPress={() => onChange({ checklist: (fields.checklist ?? []).filter(value => value.id !== step.id) })} />
-        </View>)}
-        {(fields.checklist ?? []).length < 50 ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <TextInput value={stepText} onChangeText={setStepText} editable={!busy} maxLength={200} placeholder={t("checklist.placeholder")} onSubmitEditing={addStep}
-            style={{ flex: 1, minHeight: 36, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground, backgroundColor: colors.surface1 }} />
-          <Button theme={theme} label={t("checklist.add")} icon="Plus" size="sm" disabled={busy || !stepText.trim()} onPress={addStep} />
-        </View> : null}
-      </View> : null}
       <View style={{ gap: space.sm }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
           <Button theme={theme} label={t("files.insert")} icon="Paperclip" size="sm" disabled={busy} onPress={() => setFileOpen(value => !value)} />
@@ -253,10 +268,6 @@ export function EditorForm({ theme, hostId, editor, projectName, busy, compact, 
           footer={{ text: t("editor.tagsHint") }} />
         {fields.tags?.length ? <TagChips theme={theme} tags={fields.tags} max={12} /> : null}
       </View>
-      {fields.kind === "prompt" ? <View style={{ gap: space.sm }}>
-        <Button theme={theme} label={t("editor.generateTemplate")} icon="WandSparkles" size="sm" busy={enhancing} disabled={busy || changedElsewhere} onPress={() => { void enhance(); }} />
-        {enhanceNotice ? <Banner theme={theme} tone="info" message={enhanceNotice} /> : null}
-      </View> : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.lg }}>
         {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
           <FieldLabel theme={theme}>{t("editor.status")}</FieldLabel>

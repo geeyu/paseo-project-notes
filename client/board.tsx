@@ -14,6 +14,8 @@ import { EditorForm, editorFor, newFields, type Editor } from "./editor";
 import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
 import { orchestrateRpc } from "../shared/launch";
+import { inferFields } from "../shared/infer";
+import { analyzeRpc } from "../shared/analyze";
 import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from "./sync";
 import { GroupHeader, KIND_ICONS, KIND_LABELS, KIND_TONES, NoteCard, NoteRow, PrimaryIconButton, STATUSES, STATUS_LABELS, STATUS_TONES, StatusGlyph, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, workTypeOf, itemKey, statusColor, statusText, type NoteActions } from "./ui";
 import { useForeground } from "./visibility";
@@ -64,7 +66,17 @@ const STATUS_RANK: Record<TaskStatus, number> = { doing: 0, todo: 1, done: 2 };
 let localRequestSequence = 0;
 function requestId() { return `notes-${Date.now().toString(36)}-${(++localRequestSequence).toString(36)}-${Math.random().toString(36).slice(2, 10)}`; }
 function errorText(error: unknown) { return error instanceof Error ? error.message : t("board.operationFailed"); }
-function compareItems(a: BoardItem, b: BoardItem) { return Number(b.pinned) - Number(a.pinned) || Number(b.priority === "high") - Number(a.priority === "high") || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id); }
+/** Completed tasks sink by completion time; everything else keeps pins, priority and freshness first. */
+export function compareItems(a: BoardItem, b: BoardItem) {
+  // Status is the primary key, so the comparator stays transitive across a mixed list (columns are grouped from it).
+  if (a.kind === "task" && b.kind === "task") {
+    const byStatus = STATUS_RANK[a.status] - STATUS_RANK[b.status];
+    if (byStatus) return byStatus;
+    if (a.status === "done")
+      return (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt) || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id);
+  }
+  return Number(b.pinned) - Number(a.pinned) || Number(b.priority === "high") - Number(a.priority === "high") || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id);
+}
 function byDeletion(a: BoardItem, b: BoardItem) { return (b.deletedAt ?? "").localeCompare(a.deletedAt ?? "") || compareItems(a, b); }
 const megabytes = (bytes: number) => t("board.megabytes", { count: Math.round(bytes / (1024 * 1024)) });
 /** Why boards were left out of the overview (they exceed the size limits); the other projects still show. */
@@ -319,6 +331,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const { colors } = theme;
   const write = useRpc(writeBoardRpc);
   const orchestrate = useRpc(orchestrateRpc);
+  const analyze = useRpc(analyzeRpc);
   const toast = useToast();
   const queryClient = useQueryClient();
   const mounted = useRef(true);
@@ -341,6 +354,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const pagerRef = useRef<ElementRef<typeof ScrollView>>(null);
   const [closedSections, setClosedSections] = useState<ReadonlySet<string>>(() => new Set(["status:done"]));
   const [sheet, setSheet] = useState<Sheet | null>(null);
+  // The detail trail: card opens reset it; moving to a parent or child pushes, and the phone back button pops.
+  const [detailStack, setDetailStack] = useState<string[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuHint, setMenuHint] = useState("");
   const [manageOpen, setManageOpen] = useState(false);
@@ -497,6 +512,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const moduleLabel = useCallback((item: BoardItem) => item.moduleId ? moduleById.get(item.moduleId)?.name ?? null : null, [moduleById]);
   const asProject = useCallback((item: BoardItem): BoardProject => ({ id: poolOf(item), name: moduleLabel(item) ? `${poolLabel(item)} · ${moduleLabel(item)}` : poolLabel(item), path: "" }), [poolOf, poolLabel, moduleLabel]);
   const allItems = useMemo(() => boards.flatMap(snapshot => snapshot.items), [boards]);
+  // Reused tag names, so a body mention like "#线上问题" matches the tag the project already uses.
+  const knownTags = useMemo(() => collectTags(allItems).map(entry => entry.tag), [allItems]);
   const { activeItems, trashedItems, counts } = useMemo(() => {
     const active: BoardItem[] = [], trashed: BoardItem[] = [], tally: Record<NoteKind, number> = { task: 0, prompt: 0, idea: 0 };
     for (const item of allItems) {
@@ -536,6 +553,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     const poolId = poolOf(item);
     setKind("task"); setTrash(false); setOperationError(null);
     setSelection(item.moduleId ? { kind: "module", poolId, moduleId: item.moduleId } : { kind: "pool", poolId });
+    setDetailStack([itemKey(item)]);
     setSheet({ mode: "detail", key: itemKey(item) });
   }, [params, allItems, poolOf]);
   useEffect(() => {
@@ -574,7 +592,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     return true;
   };
   const sorted = useMemo(() => (trash ? trashedItems : activeItems.filter(item => item.kind === kind && inSelection(item) && (kind !== "task" || typeFilter === "all" || workTypeOf(item) === typeFilter))).sort(trash ? byDeletion : compareItems), [activeItems, trashedItems, trash, kind, selection, typeFilter]);
-  const indexed = useMemo(() => sorted.map(item => ({ item, text: [searchText(item), ...(item.checklist ?? []).map(step => step.text)].join(" ") })), [sorted]);
+  const indexed = useMemo(() => sorted.map(item => ({ item, text: searchText(item) })), [sorted]);
   const items = useMemo(() => indexed.filter(entry => !needle || entry.text.includes(needle)).map(entry => entry.item), [indexed, needle]);
   // A deadline narrows tasks only; tags apply to every note kind. Both are cleared when their control disappears.
   const dueActive = kind === "task" && !trash;
@@ -651,11 +669,40 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const editor = sheet?.mode === "editor" ? sheet.editor : null;
   const latestEditorItem = editor?.original ? allItems.find(item => item.id === editor.original?.id && item.projectId === editor.projectId) ?? null : null;
   const editorChangedElsewhere = Boolean(editor?.original && latestEditorItem && latestEditorItem.revision !== editor.original.revision);
+  // A board refresh can remove the open card (another process purged it): close the empty sheet instead of keeping
+  // shortcuts disabled behind a hidden dialog.
+  useEffect(() => { if (sheet?.mode === "detail" && board.data && !sheetItem) { setSheet(null); setDetailStack([]); } }, [sheet, sheetItem, board.data]);
+  /** Ancestors from the nearest up to five; `missing` when a parentId points at a purged card. */
+  const treeOf = (item: BoardItem) => {
+    const chain: BoardItem[] = [], seen = new Set([item.id]);
+    let parentId = item.parentId ?? null, missing = false, more = false;
+    while (parentId) {
+      if (chain.length >= 5) { more = true; break; }
+      if (seen.has(parentId)) break;
+      const parent = allItems.find(entry => entry.id === parentId);
+      if (!parent) { missing = true; break; }
+      chain.push(parent); seen.add(parentId);
+      if (parent.deletedAt !== null) break;
+      parentId = parent.parentId ?? null;
+    }
+    return { chain, missing, more };
+  };
+  const detailTree = sheetItem ? treeOf(sheetItem) : null;
+  const detailChildren = sheetItem ? allItems.filter(entry => entry.parentId === sheetItem.id && entry.deletedAt === null)
+    .sort((a, b) => Number(a.status === "done") - Number(b.status === "done") || b.updatedAt.localeCompare(a.updatedAt)) : [];
+  const editorParent = editor?.fields.parentId ? allItems.find(item => item.id === editor.fields.parentId) ?? null : null;
 
   const openSection = (key: string) => setClosedSections(current => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
   const toggleSection = (key: string) => setClosedSections(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
-  const openCreate = (status: TaskStatus = "todo", returnTo: string | null = null) => {
+  const openCreate = (status: TaskStatus = "todo", returnTo: string | null = null, parent: BoardItem | null = null) => {
     setOperationError(null);
+    // A subtask lives in the parent's board, pool, module and work type; its status starts at 待办.
+    if (parent) {
+      const fields: NoteFields = { ...newFields("task", "todo", { poolId: parent.poolId ?? parent.projectId, moduleId: parent.moduleId ?? null, workType: parent.workType }), parentId: parent.id };
+      setDetailStack(current => current.includes(itemKey(parent)) ? current : [...current, itemKey(parent)]);
+      setSheet({ mode: "editor", returnTo: itemKey(parent), editor: { original: null, projectId: parent.projectId, fields } });
+      return;
+    }
     const activeFilter = selection.kind === "filter" ? filterById.get(selection.filterId) ?? null : null;
     const filedPool = kind === "task" && (selection.kind === "pool" || selection.kind === "module") ? selection.poolId : activeFilter?.poolId ?? null;
     const suggested = defaultProjectId && projects.some(project => project.id === defaultProjectId) ? defaultProjectId : INBOX_PROJECT_ID;
@@ -664,8 +711,19 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     const moduleId = selectedModule && selectedModule !== "__ungrouped__" ? selectedModule : null;
     setSheet({ mode: "editor", returnTo, editor: { original: null, projectId: suggested, fields: newFields(kind, status, { poolId, moduleId }) } });
   };
-  const closeSheet = () => { if (sheet?.mode === "editor" && inFlight.current) return; setSheet(null); setOperationError(null); };
-  const cancelEditor = () => { setSheet(current => current?.mode === "editor" && current.returnTo ? { mode: "detail", key: current.returnTo } : null); setOperationError(null); };
+  const closeSheet = () => { if (sheet?.mode === "editor" && inFlight.current) return; setSheet(null); setDetailStack([]); setOperationError(null); };
+  const cancelEditor = () => {
+    if (sheet?.mode === "editor" && sheet.returnTo) { setSheet({ mode: "detail", key: sheet.returnTo }); setOperationError(null); return; }
+    closeSheet();
+  };
+  /** The phone's back arrow: one detail back, or to the board from the first one. */
+  const backFromDetail = () => {
+    if (detailStack.length > 1) {
+      const next = detailStack.slice(0, -1);
+      setDetailStack(next);
+      setSheet({ mode: "detail", key: next[next.length - 1]! });
+    } else closeSheet();
+  };
   // Closing the editor with its X / backdrop / Esc is a cancel, so it goes back to the detail it was opened from.
   const dismissSheet = () => {
     if (sheet?.mode === "editor") { if (!inFlight.current) cancelEditor(); return; }
@@ -678,12 +736,55 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     setLaunchReturn(null);
   };
   const updateDraft = (fields: Partial<Editor["fields"]>) => setSheet(current => current?.mode === "editor" ? { ...current, editor: { ...current.editor, fields: { ...current.editor.fields, ...fields } } } : current);
+  /**
+   * Quick capture landed with locally inferred fields: a helper agent may refine exactly those fields in the background.
+   * Compare-and-set on the revision (and the inferred title when it was derived), so a card the person already edited is
+   * never overwritten.
+   */
+  const organizeInBackground = async (projectId: string, item: BoardItem, body: string, kind: NoteKind, fill: { title: boolean; workType: boolean; priority: boolean; tags: boolean; pool: boolean; module: boolean }) => {
+    try {
+      const result = await analyze({ projectId, itemId: item.id, body, title: item.title, kind, pools, modules, knownTags });
+      const suggestion = result.suggestion;
+      if (result.source !== "ai" || !suggestion || !mounted.current) return;
+      const latest = queryClient.getQueryData<DashboardData>(queryKey)?.boards.flatMap(snapshot => snapshot.items).find(entry => entry.id === item.id) ?? null;
+      if (!latest || latest.revision !== item.revision) return;
+      if (fill.title && latest.title !== item.title) return;
+      const changes: Partial<NoteFields> = {};
+      if (fill.title && suggestion.title) changes.title = suggestion.title;
+      if (fill.workType) changes.workType = suggestion.workType;
+      if (fill.priority) changes.priority = suggestion.priority;
+      if (fill.tags) changes.tags = suggestion.tags;
+      if (kind === "task" && fill.pool && suggestion.poolId) changes.poolId = suggestion.poolId;
+      if (kind === "task" && fill.module && suggestion.moduleId) changes.moduleId = suggestion.moduleId;
+      if (!Object.keys(changes).length) return;
+      const written = await write({ projectId, requestId: requestId(), operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: changes } });
+      patchBoard(written.board);
+      if (mounted.current) toast.show(t("board.aiOrganized"), { variant: "success" });
+    } catch { /* The card is already saved; a failed refinement is not worth an error banner. */ }
+  };
   const save = async () => {
     if (sheet?.mode !== "editor") return;
     const { editor: draft, returnTo } = sheet;
-    if (!draft.fields.title.trim()) return;
     if (!projects.some(project => project.id === draft.projectId)) { setOperationError(t("board.invalidProject")); return; }
-    const fields = { ...draft.fields, title: draft.fields.title.trim() };
+    const creating = draft.original === null;
+    let fields: NoteFields = { ...draft.fields, title: draft.fields.title.trim() };
+    // A new card with a body is organized locally: the title is derived only when blank, and attributes fill gaps.
+    const inferred = creating && draft.fields.body.trim()
+      ? inferFields({ body: draft.fields.body, kind: draft.fields.kind, pools, modules, knownTags })
+      : null;
+    const fill = { title: false, workType: false, priority: false, tags: false, pool: false, module: false };
+    if (inferred) {
+      const task = fields.kind === "task";
+      if (!fields.title && inferred.title) { fill.title = true; fields = { ...fields, title: inferred.title }; }
+      if (task && (!fields.workType || fields.workType === "requirement") && inferred.workType !== fields.workType) {
+        fill.workType = true; fields = { ...fields, workType: inferred.workType };
+      }
+      if (fields.priority !== "high" && inferred.priority === "high") { fill.priority = true; fields = { ...fields, priority: "high" }; }
+      if (!fields.tags?.length && inferred.tags.length) { fill.tags = true; fields = { ...fields, tags: inferred.tags }; }
+      if (task && !fields.poolId && inferred.poolId) { fill.pool = true; fields = { ...fields, poolId: inferred.poolId }; }
+      if (task && !fields.moduleId && inferred.moduleId) { fill.module = true; fields = { ...fields, moduleId: inferred.moduleId }; }
+    }
+    if (!fields.title.trim()) { setOperationError(t("schema.titleRequired")); return; }
     const result = await perform(draft.projectId, draft.original ? { type: "update", id: draft.original.id, expectedRevision: draft.original.revision, fields } : { type: "create", fields });
     if (!result || !mounted.current) return;
     setKind(fields.kind); setTrash(false);
@@ -691,6 +792,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (!draft.original) setSearch("");
     setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
     toast.show(draft.original ? t("board.saved") : t("library.saved"), { variant: "success" });
+    const created = inferred ? result.board.items.find(item => item.id === result.itemId) ?? null : null;
+    if (created) void organizeInBackground(draft.projectId, created, fields.body, fields.kind, fill);
   };
   // Web shortcuts, ignored while typing: n creates, t toggles today's deadline filter, e clears filters.
   useEffect(() => {
@@ -740,10 +843,18 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     setMenuOpen(true);
   };
 
+  // A card opens a fresh trail; a parent/child inside the detail pushes onto it.
+  const openDetail = (item: BoardItem, push = false) => {
+    const key = itemKey(item);
+    setOperationError(null);
+    setDetailStack(current => push ? [...current, key] : [key]);
+    setSheet({ mode: "detail", key });
+  };
+
   // Stable row callbacks that always run the latest handlers, so memoized rows skip unrelated re-renders.
   const latest = useRef<NoteActions>(null as unknown as NoteActions);
   latest.current = {
-    open: item => { setOperationError(null); setSheet({ mode: "detail", key: itemKey(item) }); },
+    open: item => openDetail(item),
     start: item => {
       setOperationError(null);
       // Only filed tasks hand off in one click. Prompts keep their own text, and the inbox has no code directory.
@@ -776,13 +887,28 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       setSheet(current => current?.mode === "detail" && current.key === itemKey(item) ? null : current);
       toast.show(t("board.restoredKind", { kind: KIND_LABELS[item.kind] }), { variant: "success" });
     }),
-    status: (item, next) => void perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields: { status: next } }, itemKey(item)).then(result => {
-      if (!result || !mounted.current) return;
-      if (next === "done") { toast.show(t("lifecycle.archivedToast"), { variant: "success" }); return; }
-      if (item.status === "done") { toast.show(t("lifecycle.restoredToast"), { variant: "success" }); return; }
-      // On the board the card visibly changes column; in a list it may leave a collapsed section.
-      if (!boardView && sheet === null) toast.show(t("board.movedStatus", { status: STATUS_LABELS[next] }), { variant: "success" });
-    }),
+    status: (item, next) => {
+      // Another write is already on the wire: keep the tap from painting an optimistic state the single-write lock
+      // will immediately discard.
+      if (inFlight.current) return;
+      // Show the new status at once; the write confirms it (and a failure brings the stored board back).
+      const at = new Date().toISOString();
+      queryClient.setQueryData<DashboardData>(queryKey, current => current && {
+        ...current,
+        boards: current.boards.map(entry => entry.projectId !== item.projectId ? entry : {
+          ...entry,
+          items: entry.items.map(value => value.id !== item.id ? value : { ...value, status: next, updatedAt: at, completedAt: next === "done" ? at : null }),
+        }),
+      });
+      void perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields: { status: next } }, itemKey(item)).then(result => {
+        if (!result) { void queryClient.invalidateQueries({ queryKey }); return; }
+        if (!mounted.current) return;
+        if (next === "done") { toast.show(t("lifecycle.archivedToast"), { variant: "success" }); return; }
+        if (item.status === "done") { toast.show(t("lifecycle.restoredToast"), { variant: "success" }); return; }
+        // On the board the card visibly changes column; in a list it may leave a collapsed section.
+        if (!boardView && sheet === null) toast.show(t("board.movedStatus", { status: STATUS_LABELS[next] }), { variant: "success" });
+      });
+    },
     update: (item, fields) => void perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields }, itemKey(item)),
   };
   const actions = useMemo<NoteActions>(() => ({
@@ -927,7 +1053,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     return <EmptyState theme={theme} icon={KIND_ICONS[kind]} tone={KIND_TONES[kind]} title={t("board.noKind", { kind: kindNoun(kind) })} action={{ label: createLabel, icon: "Plus", onPress: () => openCreate() }} />;
   };
   const row = (item: BoardItem) => <NoteRow key={itemKey(item)} theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches}
-    selectable={selectedIds !== null} selected={selectedIds?.has(item.id)} onSelect={() => toggleSelect(item.id)} onMore={compact ? () => setCardMenu(item) : undefined} />;
+    selectable={selectedIds !== null} selected={selectedIds?.has(item.id)} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />;
   type ListEntry = { key: string; item: BoardItem } | { key: string; section: Section; open: boolean } | { key: string; empty: true };
   const listEntries = useMemo<ListEntry[]>(() => sections.flatMap(section => {
     const open = !section.collapsible || Boolean(needle) || !closedSections.has(section.key);
@@ -959,7 +1085,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     <FlatList data={byStatus[status]} keyExtractor={itemKey} initialNumToRender={10} maxToRenderPerBatch={10} windowSize={5}
       style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: space.xl }} ItemSeparatorComponent={() => <View style={{ height: space.sm }} />}
       renderItem={({ item }) => <NoteCard theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches}
-        selectable={selectedIds !== null} selected={selectedIds?.has(item.id)} onSelect={() => toggleSelect(item.id)} onMore={compact ? () => setCardMenu(item) : undefined} />}
+        selectable={selectedIds !== null} selected={selectedIds?.has(item.id)} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />}
       ListEmptyComponent={<View style={{ minHeight: 64, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: toneColor(theme, STATUS_TONES[status], "line") }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("board.none")}</Text>
       </View>} />
@@ -999,13 +1125,15 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
 
     <Modal title={sheetTitle} open={sheet !== null && (sheet.mode === "editor" || (sheetItem !== null && !compact))} onOpenChange={open => { if (!open) dismissSheet(); }}>
       {/* The editor bounds its own scrolling so 保存 stays pinned; the detail is content-sized. */}
-      <Modal.Content scrollable={!editor} contentContainerStyle={editor ? { padding: 0, gap: 0 } : { padding: space.xl, gap: space.lg }}>
+      <Modal.Content scrollable={!editor} contentContainerStyle={editor ? { padding: 0, gap: 0 } : { padding: space.xl, paddingBottom: 96, gap: space.lg }}>
         {sheet?.mode === "detail" && sheetItem ? <>
           {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
-          <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} {...filing(sheetItem)} />
+          <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} {...filing(sheetItem)}
+            parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
+            onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} />
         </> : null}
-        {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
-          pools={pools} modules={modules} onFiling={(poolId, moduleId) => updateDraft({ poolId, moduleId })} onManage={() => setManageOpen(true)}
+        {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
+          pools={pools} modules={modules} knownTags={knownTags} onFiling={(poolId, moduleId) => updateDraft({ poolId, moduleId })} onManage={() => setManageOpen(true)}
           onChange={updateDraft} onCancel={cancelEditor} onSave={() => void save()} onCopyDraft={() => void copy(`${editor.fields.title}\n\n${editor.fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} /> : null}
       </Modal.Content>
@@ -1028,14 +1156,16 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       item={allItems.find(item => itemKey(item) === itemKey(launchItem)) ?? launchItem} open={launchOpen} onOpenChange={closeLaunch} /> : null}
     {compact && sheet?.mode === "detail" && sheetItem ? <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 30, backgroundColor: colors.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-        <IconButton theme={theme} icon="ChevronLeft" label={t("board.backToNotes")} onPress={closeSheet} />
+        <IconButton theme={theme} icon="ChevronLeft" label={t("board.backToNotes")} onPress={backFromDetail} />
         <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{sheetTitle}</Text>
         <IconButton theme={theme} icon="Pencil" label={t("detail.edit")} disabled={pendingKey === itemKey(sheetItem) || quickBusy} onPress={() => actions.edit(sheetItem)} />
       </View>
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, paddingBottom: 96 }}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, paddingBottom: 120 }}>
         {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
         <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact
-          onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} hideStart hideEdit {...filing(sheetItem)} />
+          onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} hideStart hideEdit {...filing(sheetItem)}
+          parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
+          onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} />
       </ScrollView>
       <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
         {sheetItem.deletedAt ? <Button theme={theme} label={t("detail.restore")} icon="RotateCcw" grow onPress={() => actions.restore(sheetItem)} />
@@ -1051,6 +1181,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     <MoveDialog theme={theme} open={moving !== null} count={moving?.length ?? 0} pools={pools} modules={modules} onClose={() => setMoving(null)} onMove={(poolId, moduleId) => void moveSelected(poolId, moduleId)} />
     <ActionMenu theme={theme} title={cardMenu?.title ?? ""} open={cardMenu !== null} onClose={() => setCardMenu(null)} actions={cardMenu ? [
       { key: "open", label: t("library.openTask"), icon: "Maximize2", onPress: () => actions.open(cardMenu) },
+      ...(cardMenu.kind === "task" && cardMenu.deletedAt === null ? [{ key: "child", section: t("board.sectionContent"), label: t("detail.newChild"), icon: "Layers", onPress: () => openCreate("todo", itemKey(cardMenu), cardMenu) }] : []),
       { key: "edit", section: t("board.sectionContent"), label: t("detail.edit"), icon: "Pencil", onPress: () => setSheet({ mode: "editor", editor: editorFor(cardMenu), returnTo: null }) },
       { key: "move", section: t("board.sectionView"), label: t("detail.move"), icon: "FolderInput", onPress: () => setMoving([cardMenu]) },
       { key: "pin", section: t("board.sectionManage"), label: cardMenu.pinned ? t("detail.pinned") : t("detail.pin"), icon: "Pin", onPress: () => actions.update(cardMenu, { pinned: !cardMenu.pinned }) },

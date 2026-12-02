@@ -26,7 +26,22 @@ export function statusColor(theme: PluginTheme, status: TaskStatus) { return ton
 /** Colored text for a status label; 待办 keeps the regular text color. */
 export function statusText(theme: PluginTheme, status: TaskStatus) { return status === "todo" ? theme.colors.foreground : toneColor(theme, STATUS_TONES[status]); }
 /** One-line preview of a body: whitespace and list markers collapse, so two lines show two lines of content. */
-export function excerpt(body: string) { return body.slice(0, 2000).replace(/(^|\n)\s*(?:[-*•]|\d+[.)、])\s+/g, "$1").replace(/\s+/g, " ").trim().slice(0, 240); }
+export function excerpt(body: string) {
+  const text = body.slice(0, 2000)
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .split("\n").filter(line => !/^\s*(?:https?:\/\/|www\.|\/|~\/|\.{1,2}\/|[A-Za-z]:[\\/])\S*\s*$/i.test(line)).join("\n")
+    .replace(/(^|\n)\s*(?:[-*•]|\d+[.)、])\s+/g, "$1")
+    .replace(/\S+/g, token => {
+      if (token.length <= 48) return token;
+      // Chinese/Japanese/Korean prose has no spaces: its whole paragraph is one token, so leave it to the 240 cap.
+      if (/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(token)) return token;
+      const chars = Array.from(token);
+      return chars.length > 48 ? `${chars.slice(0, 45).join("")}…` : token;
+    })
+    .replace(/\s+/g, " ").trim();
+  return Array.from(text).slice(0, 240).join("");
+}
 export const itemKey = (item: Pick<BoardItem, "projectId" | "id">) => `${item.projectId}:${item.id}`;
 
 type Interaction = { pressed: boolean; hovered?: boolean };
@@ -117,7 +132,7 @@ export function ScopeMark({ theme, project, size = 18 }: { theme: PluginTheme; p
 /** Task status glyph that advances 待办 → 进行中 → 已完成 (→ 待办) on tap. */
 export function StatusToggle({ theme, item, onPress, disabled = false }: { theme: PluginTheme; item: BoardItem; onPress: () => void; disabled?: boolean }) {
   return <Pressable accessibilityRole="button" accessibilityLabel={t("ui.moveStatus", { title: item.title, status: STATUS_LABELS[NEXT_STATUS[item.status]] })} aria-disabled={disabled} disabled={disabled} onPress={onPress} hitSlop={10}
-    style={state => ({ width: 20, height: 20, alignItems: "center", justifyContent: "center", borderRadius: radius.full, backgroundColor: hover(state).hovered && !disabled ? theme.colors.surface2 : "transparent", opacity: disabled ? 0.5 : hover(state).pressed ? 0.6 : 1 })}>
+    style={state => ({ width: 20, height: 20, alignItems: "center", justifyContent: "center", borderRadius: radius.full, backgroundColor: hover(state).hovered && !disabled ? theme.colors.surface2 : "transparent", opacity: disabled ? 0.5 : hover(state).pressed ? 0.7 : 1, transform: hover(state).pressed && !disabled ? [{ scale: 0.94 }] : undefined })}>
     <StatusGlyph theme={theme} status={item.status} />
   </Pressable>;
 }
@@ -171,7 +186,9 @@ export function NoteMeta({ theme, item, project }: { theme: PluginTheme; item: B
       <Text numberOfLines={1} style={[text, { flexShrink: 1 }]}>{project.name}</Text>
       {dot}
     </> : null}
-    <Text numberOfLines={1} style={[text, { flexShrink: 0 }]}>{trashed ? t("ui.deletedAt", { time: relativeTime(item.deletedAt) }) : relativeTime(item.updatedAt)}</Text>
+    <Text numberOfLines={1} style={[text, { flexShrink: 0 }]}>{trashed ? t("ui.deletedAt", { time: relativeTime(item.deletedAt) })
+      : item.kind === "task" && item.status === "done" ? t("ui.completedAt", { time: relativeTime(item.completedAt ?? item.updatedAt) })
+      : relativeTime(item.updatedAt)}</Text>
   </View>;
 }
 
@@ -195,14 +212,14 @@ function NoteText({ theme, item, project, previewLines }: { theme: PluginTheme; 
   // Grows without a zero basis: inside the column that also holds the launch line, `flex: 1` collapses on native (Yoga).
   return <View aria-hidden style={[touch.ignore, { flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 3 }]}>
     <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs + 2 }}>
+      {item.kind === "task" && item.parentId ? <View style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingTop: 2 }}>
+        <Icon name="Layers" size={11} color={colors.foregroundMuted} />
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("ui.childBadge")}</Text>
+      </View> : null}
       {item.kind === "task" ? <WorkTypeBadge theme={theme} type={workTypeOf(item)} /> : null}
       <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, lineHeight: 20, fontWeight: "500" }}>{item.title}</Text>
     </View>
     {!done && item.tags?.length ? <TagChips theme={theme} tags={item.tags} /> : null}
-    {!done && item.checklist?.length ? <View aria-hidden style={[touch.ignore, { flexDirection: "row", alignItems: "center", gap: 4 }]}>
-      <Icon name="ListChecks" size={12} color={colors.foregroundMuted} />
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{t("checklist.progress", { done: item.checklist.filter(step => step.done).length, total: item.checklist.length })}</Text>
-    </View> : null}
     {preview ? <Text numberOfLines={previewLines} style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{preview}</Text> : null}
     <View style={{ paddingTop: 1 }}><NoteMeta theme={theme} item={item} project={project} /></View>
   </View>;
@@ -292,7 +309,8 @@ export function StatusSegmented({ theme, value, onChange }: { theme: PluginTheme
       // aria-selected too: react-native-web 0.21 drops accessibilityState from the DOM.
       return <Pressable key={status} accessibilityRole="tab" accessibilityLabel={STATUS_LABELS[status]} aria-selected={selected} onPress={() => onChange(status)} hitSlop={{ top: 6, bottom: 6 }}
         style={state => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: control.md - 2 * space.xxs, paddingHorizontal: 10, borderRadius: radius.sm, borderWidth: selected ? hairline : 0,
-          borderColor: tinted ? toneColor(theme, STATUS_TONES[status], "line") : colors.border, backgroundColor: tinted ? toneColor(theme, STATUS_TONES[status], "soft") : selected ? colors.surface0 : hover(state).hovered ? colors.surface1 : "transparent" })}>
+          borderColor: tinted ? toneColor(theme, STATUS_TONES[status], "line") : colors.border, backgroundColor: tinted ? toneColor(theme, STATUS_TONES[status], "soft") : selected ? colors.surface0 : hover(state).hovered ? colors.surface1 : "transparent",
+          opacity: hover(state).pressed ? 0.7 : 1, transform: hover(state).pressed ? [{ scale: 0.94 }] : undefined })}>
         <StatusGlyph theme={theme} status={status} size={14} />
         {/* The label stays text-colored: blue/green on their own tint would miss 4.5:1; ground and glyph carry the color. */}
         <Text numberOfLines={1} style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "500" : "400" }}>{STATUS_LABELS[status]}</Text>

@@ -17,22 +17,37 @@ const toasts = (page: Page) => page.evaluate(() => globalThis.__notesToasts.map(
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 test.afterEach(() => { expect(problems).toEqual([]); });
 
-test("create: 保存 stays disabled until there is a title, then one create write", async ({ page }) => {
+test("create: 保存 stays enabled with body only and derives the title", async ({ page }) => {
   await open(page);
   await button(page, "新建任务").click();
   const dialog = page.getByRole("dialog", { name: "新建任务" });
   const save = dialog.getByRole("button", { name: "保存", exact: true });
   await expect(save).toBeDisabled();
-  await dialog.getByRole("textbox", { name: "标题" }).fill("整理周报");
-  await dialog.getByRole("textbox", { name: "正文" }).fill("按项目分组。");
+  await dialog.getByRole("textbox", { name: "正文" }).fill("整理周报");
+  await expect(dialog.getByText("留空会根据正文自动生成")).toBeVisible();
   await expect(save).toBeEnabled();
   await save.click();
   await expect(dialog).toBeHidden();
   await expect(button(page, "整理周报")).toBeVisible();
   const created = await writes(page);
   expect(created).toHaveLength(1);
-  expect(created[0]!.input).toMatchObject({ projectId: "__inbox__", operation: { type: "create", fields: { kind: "task", status: "todo", title: "整理周报", body: "按项目分组。", priority: "normal", pinned: false } } });
+  expect(created[0]!.input.operation.fields).toMatchObject({ kind: "task", status: "todo", title: "整理周报", body: "整理周报", workType: "chore", priority: "normal", pinned: false });
   expect(await toasts(page)).toContain("已保存");
+});
+
+test("analyze: AI 整理 fills the title, then 保存 writes the suggested type and priority", async ({ page }) => {
+  await open(page, "&scenario=ai");
+  await button(page, "新建任务").click();
+  const dialog = page.getByRole("dialog", { name: "新建任务" });
+  await dialog.getByRole("textbox", { name: "正文" }).fill("修复登录页崩溃");
+  await dialog.getByRole("button", { name: "AI 整理", exact: true }).click();
+  await expect(dialog.getByRole("textbox", { name: "标题" })).toHaveValue("AI 整理的标题");
+  await expect(dialog.getByText("已用 AI 整理")).toBeVisible();
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  const created = (await writes(page)).filter(call => call.input.operation.type === "create");
+  expect(created).toHaveLength(1);
+  expect(created[0]!.input.operation.fields).toMatchObject({ title: "AI 整理的标题", body: "修复登录页崩溃", workType: "bug", priority: "high" });
 });
 
 test("keyboard: Enter in 标题 saves", async ({ page }) => {
@@ -124,7 +139,7 @@ test("library: a module filters its tasks and a new task is filed there", async 
   await expect(button(page, "复核 checkout-service 压测报告")).toHaveCount(0);
   await button(page, "新建任务").click();
   await expect(page.getByText("AI 伴学 / 训练营模块").first()).toBeVisible();
-  await expect(page.getByText("检查项 0/0").first()).toBeVisible();
+  await expect(page.getByText("检查项")).toHaveCount(0);
 });
 
 test("layout: first item near the top and no horizontal overflow", async ({ page }, info) => {
@@ -215,6 +230,26 @@ test("launch: 目标项目 sits below the Agent, and the chosen Agent is remembe
   await button(page, "开始处理").click();
   dialog = page.getByRole("dialog", { name: "开始处理" });
   await expect(dialog.getByRole("button", { name: "智能体" })).toContainText("审查");
+});
+
+test("subtasks: create from the card menu, follow the parent trail, and a phone back steps one detail", async ({ page }, info) => {
+  await open(page);
+  if (info.project.name === "mobile") await page.getByRole("tab", { name: /^待办/ }).click();
+  await button(page, "更多操作：弱网时给购物车加上重试提示").click();
+  await button(page, "新建子任务").click();
+  const editor = page.getByRole("dialog", { name: "新建任务" });
+  await expect(editor.getByText("子任务：弱网时给购物车加上重试提示", { exact: true })).toBeVisible();
+  await editor.getByRole("textbox", { name: "标题" }).fill("弱网重试的文案走查");
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
+  const childRow = button(page, "子任务：弱网重试的文案走查");
+  await expect(childRow).toBeVisible();
+  await expect(page.getByText("还有 2 个子任务未完成", { exact: true })).toBeVisible();
+  await childRow.click();
+  await expect(button(page, "父任务：弱网时给购物车加上重试提示")).toBeVisible();
+  if (info.project.name === "mobile") {
+    await button(page, "返回手记").click();
+    await expect(button(page, "子任务：弱网重试的文案走查")).toBeVisible();
+  }
 });
 
 test("states: skeleton while loading, a retry when the host is unreachable", async ({ page }) => {

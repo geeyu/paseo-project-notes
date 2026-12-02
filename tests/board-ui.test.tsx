@@ -3,8 +3,9 @@ import { Profiler, act, createElement, type ReactNode } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { QueryClient, QueryClientProvider, environmentManager, notifyManager } from "@tanstack/react-query";
 import type { PluginRpcContract } from "@getpaseo/plugin";
-import type { BoardSnapshot, DashboardUpdate, WriteBoardInput } from "../shared/board";
+import type { BoardItem, BoardSnapshot, DashboardUpdate, WriteBoardInput } from "../shared/board";
 import type { LaunchReceipt } from "../shared/launch";
+import { inferFields } from "../shared/infer";
 
 // Host modules exist only inside the Paseo app; these stand-ins keep the real components and React Query.
 const host = vi.hoisted(() => {
@@ -46,8 +47,8 @@ vi.mock("@getpaseo/plugin/client/react-native", async () => {
   return { Icon: "Icon", Modal, FlatList, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async (text: string) => { host.copies.push(text); }, useToast: () => host.toast };
 });
 
-const { NotesSurface } = await import("../client/board");
-const { KIND_TONES, MARK_HUES, STATUS_TONES, statusColor } = await import("../client/ui");
+const { NotesSurface, compareItems } = await import("../client/board");
+const { KIND_TONES, MARK_HUES, STATUS_TONES, statusColor, excerpt } = await import("../client/ui");
 const { hue } = await import("../client/kit");
 
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger"].map(key => [key, "#000"])) } as never;
@@ -114,6 +115,9 @@ beforeEach(() => {
   host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [{ id: "prj_git", name: "Git 项目", color: "blue", order: 0, createdAt: now }],
     modules: [{ id: "mod_one", poolId: "prj_git", name: "模块一", order: 0, createdAt: now }], filters: [] }));
   host.handlers.set("project-notes.taxonomy.write", async () => ({ revision: 2, pools: [], modules: [] }));
+  host.handlers.set("project-notes.analyze", async (input: { body: string; title?: string; kind: "task" | "prompt" | "idea"; pools: { id: string; name: string }[]; modules: { id: string; poolId: string; name: string }[]; knownTags: string[] }) => ({
+    suggestion: inferFields(input), source: "local",
+  }));
 });
 afterEach(async () => { await act(async () => renderer?.unmount()); vi.useRealTimers(); });
 
@@ -191,6 +195,41 @@ describe("NotesSurface polling", () => {
   });
 });
 
+describe("completed task ordering", () => {
+  const done = (id: string, completedAt: string | null, updatedAt: string): BoardItem => ({
+    id, projectId: "prj_git", revision: 1, kind: "task", title: id, body: "", status: "done", priority: "normal", pinned: false,
+    createdAt: updatedAt, updatedAt, deletedAt: null, completedAt,
+  });
+  it("keeps the later completed card first even after an earlier one is edited", () => {
+    const earlier = done("11111111-1111-4111-8111-111111111111", "2026-09-01T00:00:00.000Z", "2026-09-20T00:00:00.000Z");
+    const later = done("22222222-2222-4222-8222-222222222222", "2026-09-10T00:00:00.000Z", "2026-09-10T00:00:00.000Z");
+    expect([earlier, later].sort(compareItems)).toEqual([later, earlier]);
+  });
+  it("falls back to updatedAt for done cards without a completion time", () => {
+    const older = done("11111111-1111-4111-8111-111111111111", null, "2026-09-02T00:00:00.000Z");
+    const newer = done("22222222-2222-4222-8222-222222222222", null, "2026-09-08T00:00:00.000Z");
+    expect([older, newer].sort(compareItems)).toEqual([newer, older]);
+  });
+  it("stays transitive across a mixed status list: status first, then completion time", () => {
+    const doing: BoardItem = { ...done("33333333-3333-4333-8333-333333333333", null, "2026-09-25T00:00:00.000Z"), status: "doing" };
+    const later = done("11111111-1111-4111-8111-111111111111", "2026-09-10T00:00:00.000Z", "2026-09-01T00:00:00.000Z");
+    const earlier = done("22222222-2222-4222-8222-222222222222", "2026-09-01T00:00:00.000Z", "2026-09-30T00:00:00.000Z");
+    expect([earlier, doing, later].sort(compareItems).map(item => item.id)).toEqual([doing.id, later.id, earlier.id]);
+  });
+});
+
+describe("excerpt", () => {
+  it("skips bare URL and path lines instead of spending both preview lines on them", () => {
+    expect(excerpt("先看日志\nhttps://example.com/" + "a".repeat(80) + "\n再修连接池")).toBe("先看日志 再修连接池");
+  });
+  it("keeps Chinese prose whole and never splits an emoji surrogate pair", () => {
+    const chinese = "这是一段没有空格的中文正文".repeat(8);
+    expect(excerpt(chinese)).toBe(chinese);
+    const emoji = "😀".repeat(60);
+    expect(excerpt(emoji)).toBe(`${"😀".repeat(45)}…`);
+  });
+});
+
 describe("unavailable boards", () => {
   it("shows the other projects and says which board it could not show, instead of calling it empty", async () => {
     const big = { id: "prj_big", name: "大项目", path: "/repo/big" };
@@ -213,11 +252,26 @@ describe("NotesSurface actions", () => {
     const toggle = pressables(root, "上线检查：移到进行中")[0]!;
     await act(async () => { toggle.props.onPress(); toggle.props.onPress(); });
     expect(writes()).toHaveLength(1);
-    // The pending card's glyph is disabled until the write settles.
-    expect(pressables(root, "上线检查：移到进行中")[0]!.props.disabled).toBe(true);
+    // The card already shows the next status, and its glyph stays disabled until the write settles.
+    expect(pressables(root, "上线检查：移到已完成")[0]!.props.disabled).toBe(true);
     await act(async () => { release(); });
     await advance(0);
     expect(writes()).toHaveLength(1);
+    expect(pressables(root, "上线检查：移到已完成")).toHaveLength(1);
+  });
+
+  it("shows the next status as soon as the glyph is tapped, before the write answers", async () => {
+    applyWrites();
+    const apply = host.handlers.get("project-notes.write")!;
+    let release: () => void = () => {};
+    host.handlers.set("project-notes.write", input => new Promise(resolve => { release = () => resolve(apply(input)); }));
+    const root = await mount();
+    await press(root, "上线检查：移到进行中");
+    expect(pressables(root, "上线检查：移到进行中")).toHaveLength(0);
+    expect(pressables(root, "上线检查：移到已完成")).toHaveLength(1);
+    expect(writes()).toHaveLength(1);
+    await act(async () => { release(); });
+    await advance(0);
     expect(pressables(root, "上线检查：移到已完成")).toHaveLength(1);
   });
 
@@ -231,10 +285,41 @@ describe("NotesSurface actions", () => {
     expect(save().props.accessibilityState).toMatchObject({ disabled: false });
     await act(async () => { save().props.onPress(); });
     await advance(0);
-    expect(writes().map(call => call.input)).toEqual([expect.objectContaining({ projectId: "__inbox__", operation: { type: "create", fields: { kind: "task", status: "todo", title: "写周报", body: "", priority: "normal", pinned: false, parentId: null, poolId: "__inbox__", moduleId: null, workType: "requirement", checklist: [] } } })]);
+    expect(writes().map(call => call.input)).toEqual([expect.objectContaining({ projectId: "__inbox__", operation: { type: "create", fields: { kind: "task", status: "todo", title: "写周报", body: "", priority: "normal", pinned: false, parentId: null, poolId: "__inbox__", moduleId: null, workType: "requirement" } } })]);
     expect(host.toasts).toEqual(["已保存"]);
     expect(texts(root)).toContain("写周报");
     expect(pressables(root, "保存")).toHaveLength(0); // the sheet closed
+  });
+
+  it("captures a note from the body alone: the title and the task fields are inferred", async () => {
+    applyWrites();
+    const root = await mount();
+    await press(root, "新建任务");
+    await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("修复登录页崩溃"); });
+    const save = () => pressables(root, "保存")[0]!;
+    expect(save().props.accessibilityState).toMatchObject({ disabled: false });
+    await act(async () => { save().props.onPress(); });
+    await advance(0);
+    expect(writes()[0]!.input.operation).toMatchObject({ type: "create", fields: {
+      title: "修复登录页崩溃", body: "修复登录页崩溃", workType: "bug", priority: "high", poolId: "__inbox__", moduleId: null,
+    } });
+    expect(texts(root)).toContain("修复登录页崩溃");
+    expect(pressables(root, "保存")).toHaveLength(0);
+  });
+
+  it("creates a subtask with the parent's board, pool, module, work type and id", async () => {
+    serverBoard = { ...board(1), items: [{ ...board(1).items[0]!, poolId: "prj_git", moduleId: "mod_one", workType: "bug" }] };
+    applyWrites();
+    const root = await mount();
+    await press(root, "上线检查");
+    await press(root, "新建子任务");
+    expect(texts(root)).toContain("子任务：上线检查");
+    await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "标题").props.onChangeText("补一条重试提示"); });
+    await press(root, "保存");
+    await advance(0);
+    expect(writes().map(call => call.input)).toEqual([expect.objectContaining({ projectId: "prj_git", operation: { type: "create", fields: expect.objectContaining({
+      kind: "task", title: "补一条重试提示", status: "todo", parentId: itemId, poolId: "prj_git", moduleId: "mod_one", workType: "bug",
+    }) } })]);
   });
 
   it("deletes from the detail sheet without a confirmation round-trip and restores from 回收站", async () => {
