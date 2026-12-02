@@ -356,6 +356,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const [erasing, setErasing] = useState(false);
   const [launchItem, setLaunchItem] = useState<BoardItem | null>(null);
   const [launchOpen, setLaunchOpen] = useState(false);
+  // Where to come back to when the launch dialog closes: opening it from a note's detail must not drop the detail.
+  const [launchReturn, setLaunchReturn] = useState<Sheet | null>(null);
   // Only an explicit refresh shows 同步中; background polls must not re-render the board.
   const [refreshing, setRefreshing] = useState(false);
   const mutation = useMutation({ mutationFn: (input: WriteBoardInput) => write(input), onSuccess: result => { patchBoard(result.board); } });
@@ -664,6 +666,17 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   };
   const closeSheet = () => { if (sheet?.mode === "editor" && inFlight.current) return; setSheet(null); setOperationError(null); };
   const cancelEditor = () => { setSheet(current => current?.mode === "editor" && current.returnTo ? { mode: "detail", key: current.returnTo } : null); setOperationError(null); };
+  // Closing the editor with its X / backdrop / Esc is a cancel, so it goes back to the detail it was opened from.
+  const dismissSheet = () => {
+    if (sheet?.mode === "editor") { if (!inFlight.current) cancelEditor(); return; }
+    closeSheet();
+  };
+  const closeLaunch = (open: boolean) => {
+    setLaunchOpen(open);
+    if (open) return;
+    setSheet(launchReturn);
+    setLaunchReturn(null);
+  };
   const updateDraft = (fields: Partial<Editor["fields"]>) => setSheet(current => current?.mode === "editor" ? { ...current, editor: { ...current.editor, fields: { ...current.editor.fields, ...fields } } } : current);
   const save = async () => {
     if (sheet?.mode !== "editor") return;
@@ -734,7 +747,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     start: item => {
       setOperationError(null);
       // Only filed tasks hand off in one click. Prompts keep their own text, and the inbox has no code directory.
-      if (item.kind !== "task" || item.projectId === INBOX_PROJECT_ID) { setSheet(null); setLaunchItem(item); setLaunchOpen(true); return; }
+      if (item.kind !== "task" || item.projectId === INBOX_PROJECT_ID) { setLaunchReturn(sheet); setSheet(null); setLaunchItem(item); setLaunchOpen(true); return; }
       if (starting.current.has(item.id)) return;
       starting.current.add(item.id);
       void (async () => {
@@ -984,7 +997,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     {services && kind === "prompt" && !trash ? <QuickStrip theme={theme} entries={quickList} compact={compact} onManage={() => { setQuickError(null); setQuickOpen(true); }} /> : null}
     <View style={{ flex: 1, minHeight: 0 }}>{content}</View>
 
-    <Modal title={sheetTitle} open={sheet !== null && (sheet.mode === "editor" || (sheetItem !== null && !compact))} onOpenChange={open => { if (!open) closeSheet(); }}>
+    <Modal title={sheetTitle} open={sheet !== null && (sheet.mode === "editor" || (sheetItem !== null && !compact))} onOpenChange={open => { if (!open) dismissSheet(); }}>
       {/* The editor bounds its own scrolling so 保存 stays pinned; the detail is content-sized. */}
       <Modal.Content scrollable={!editor} contentContainerStyle={editor ? { padding: 0, gap: 0 } : { padding: space.xl, gap: space.lg }}>
         {sheet?.mode === "detail" && sheetItem ? <>
@@ -1012,7 +1025,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     {services ? <QuickManager theme={theme} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} find={quickNote} busy={quickBusy} error={quickError}
       onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))} /> : null}
     {launchItem ? <LaunchDialog key={`${host.id}:${itemKey(launchItem)}`} theme={theme} host={host} layout={{ ...layout, compact }} navigation={navigation}
-      item={allItems.find(item => itemKey(item) === itemKey(launchItem)) ?? launchItem} open={launchOpen} onOpenChange={setLaunchOpen} /> : null}
+      item={allItems.find(item => itemKey(item) === itemKey(launchItem)) ?? launchItem} open={launchOpen} onOpenChange={closeLaunch} /> : null}
     {compact && sheet?.mode === "detail" && sheetItem ? <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 30, backgroundColor: colors.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
         <IconButton theme={theme} icon="ChevronLeft" label={t("board.backToNotes")} onPress={closeSheet} />
@@ -1026,9 +1039,10 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       </ScrollView>
       <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
         {sheetItem.deletedAt ? <Button theme={theme} label={t("detail.restore")} icon="RotateCcw" grow onPress={() => actions.restore(sheetItem)} />
-          : <Button theme={theme} variant="primary" icon={sheetItem.status === "done" ? "RotateCcw" : "Check"} label={sheetItem.status === "done" ? t("library.doing") : STATUS_LABELS.done} grow busy={pendingKey === itemKey(sheetItem) || quickBusy}
-            onPress={() => actions.status(sheetItem, sheetItem.status === "done" ? "todo" : "done")} />}
-        {sheetItem.kind === "task" && !sheetItem.deletedAt ? <Button theme={theme} label={sheetItem.projectId === INBOX_PROJECT_ID ? t("detail.start") : t("detail.orchestrate")} icon="Play" grow busy={pendingKey === itemKey(sheetItem)} onPress={() => actions.start(sheetItem)} /> : null}
+          : sheetItem.kind === "task" ? <Button theme={theme} variant="primary" icon={sheetItem.status === "done" ? "RotateCcw" : "Check"} label={sheetItem.status === "done" ? t("library.doing") : STATUS_LABELS.done} grow busy={pendingKey === itemKey(sheetItem) || quickBusy}
+            onPress={() => actions.status(sheetItem, sheetItem.status === "done" ? "todo" : "done")} /> : null}
+        {!sheetItem.deletedAt ? <Button theme={theme} label={sheetItem.kind === "task" && sheetItem.projectId !== INBOX_PROJECT_ID ? t("detail.orchestrate") : t("detail.start")}
+          icon="Play" variant={sheetItem.kind === "task" ? "secondary" : "primary"} grow busy={pendingKey === itemKey(sheetItem)} onPress={() => actions.start(sheetItem)} /> : null}
       </View>
     </View> : null}
     <TaxonomyManager theme={theme} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} modules={modules} stats={stats} apply={applyTaxonomy}

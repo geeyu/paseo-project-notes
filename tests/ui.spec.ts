@@ -166,6 +166,32 @@ test("sessions: a note's launch history starts a new session", async ({ page }) 
   await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.orchestrate").length).toBe(1);
 });
 
+test("back: closing the editor returns to the detail it came from", async ({ page }, info) => {
+  await open(page);
+  await button(page, "整理 2.0 迁移后的发布清单").click();
+  await button(page, "编辑").click();
+  const editor = page.getByRole("dialog", { name: "编辑任务" });
+  await expect(editor).toBeVisible();
+  await editor.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(editor).toBeHidden();
+  if (info.project.name === "mobile") await expect(page.getByText("任务详情", { exact: true })).toBeVisible();
+  else await expect(page.getByRole("dialog", { name: "任务详情" })).toBeVisible();
+});
+
+test("back: cancelling the launch dialog returns to the note detail", async ({ page }, info) => {
+  await open(page);
+  if (info.project.name === "mobile") { await button(page, "更多操作").click(); await button(page, "提示词").click(); }
+  else await page.getByRole("tab", { name: /^提示词/ }).click();
+  await button(page, "写一条 CHANGELOG").click();
+  await button(page, "开始处理").click();
+  const dialog = page.getByRole("dialog", { name: "开始处理" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  if (info.project.name === "mobile") await expect(page.getByText("提示词详情", { exact: true })).toBeVisible();
+  else await expect(page.getByRole("dialog", { name: "提示词详情" })).toBeVisible();
+});
+
 test("launch: 目标项目 sits below the Agent, and the chosen Agent is remembered", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "one layout check is enough");
   await open(page);
