@@ -152,6 +152,9 @@ test("phone: status tabs page through 进行中 / 待办 / 已完成 on tinted g
   expect(new Set(grounds as string[]).size).toBe(3);
   await done.click();
   await expect(done).toHaveAttribute("aria-selected", "true");
+  // 更多筛选 was inert on phones (the bar only rendered on wide layouts); it now opens the same due/tag row.
+  await page.getByRole("tab", { name: "更多筛选" }).click();
+  await expect(page.getByRole("button", { name: "今天", exact: true })).toBeVisible();
 });
 
 test("sessions: a note's launch history starts a new session", async ({ page }) => {
