@@ -29,7 +29,8 @@ vi.mock("@getpaseo/plugin/client", () => {
 vi.mock("@getpaseo/plugin/client/react-native", async () => {
   const { createElement: h } = await import("react");
   const Modal = Object.assign(({ open, children }: { open: boolean; children: ReactNode }) => open ? h("Modal", {}, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
-  return { Icon: "Icon", Modal, TextInput: "TextInput", copyText: vi.fn(), useToast: () => ({ show: vi.fn() }) };
+  const ScrollView = ({ children }: { children: ReactNode }) => h("ScrollView", {}, children);
+  return { Icon: "Icon", Modal, ScrollView, TextInput: "TextInput", copyText: vi.fn(), useToast: () => ({ show: vi.fn() }) };
 });
 const { LaunchDialog } = await import("../client/launch");
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger"].map(key => [key, "#000"])) } as never;

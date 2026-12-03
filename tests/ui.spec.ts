@@ -207,7 +207,7 @@ test("back: cancelling the launch dialog returns to the note detail", async ({ p
   else await expect(page.getByRole("dialog", { name: "提示词详情" })).toBeVisible();
 });
 
-test("launch: 目标项目 sits below the Agent, and the chosen Agent is remembered", async ({ page }, info) => {
+test("launch: the repository comes before the Agent, the primary action stays visible, and the chosen Agent is remembered", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "one layout check is enough");
   await open(page);
   await page.getByRole("tab", { name: /^提示词/ }).click();
@@ -215,10 +215,15 @@ test("launch: 目标项目 sits below the Agent, and the chosen Agent is remembe
   await button(page, "开始处理").click();
   let dialog = page.getByRole("dialog", { name: "开始处理" });
   const agent = dialog.getByRole("button", { name: "智能体" });
-  const project = dialog.getByRole("button", { name: "目标项目" });
+  const project = dialog.getByRole("button", { name: "代码仓库" });
   await expect(agent).toContainText("实现");
   const [agentBox, projectBox] = await Promise.all([agent.boundingBox(), project.boundingBox()]);
-  expect(projectBox!.y).toBeGreaterThan(agentBox!.y);
+  expect(projectBox!.y).toBeLessThan(agentBox!.y);
+  // The form scrolls inside a bounded card; the launch button is pinned above the fold.
+  const start = dialog.getByRole("button", { name: "创建工作区并开始" });
+  await expect(start).toBeVisible();
+  const startBox = await start.boundingBox();
+  expect(startBox!.y + startBox!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
   await agent.click();
   await dialog.getByRole("button", { name: "审查", exact: true }).click();
   await expect(agent).toContainText("审查");

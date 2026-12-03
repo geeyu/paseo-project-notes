@@ -1,7 +1,7 @@
 import { currentLanguage } from "../shared/i18n";
 import { t } from "../shared/text";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/react-native";
+import { Icon, Modal, copyText, ScrollView, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
@@ -261,73 +261,79 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   }, [available]);
   const preset = presets.find(value => value.id === (form.profileId ?? form.provider));
   const agentSummary = preset ? [preset.label, preset.detail].filter(Boolean).join(t("launchUi.summarySeparator")) : "";
+  const actions = <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
+    <Button theme={theme} label={t("launchUi.copyTask")} icon="Copy" variant="ghost" size="sm" onPress={() => void copy(form.prompt)} />
+    <Spacer />
+    <Button theme={theme} label={submitted ? t("launchUi.close") : t("launchUi.cancel")} onPress={() => onOpenChange(false)} />
+    {!submitted ? <Button theme={theme} label={t("launchUi.createAndStart")} icon="Play" variant="primary" busy={launching} disabled={!canLaunch || launching || options.isPending} onPress={() => void submit()} /> : null}
+  </View>;
   return <Modal title={t("launchUi.title")} open={open} onOpenChange={onOpenChange}>
-    <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
-      <Hint theme={theme}>{t("launchUi.description", { host: host.label })}</Hint>
-      {options.isPending && !submitted ? <Skeleton theme={theme} rows={3} /> : null}
-      {options.isError && !submitted ? <Banner theme={theme} tone="danger" message={message(options.error)} action={{ label: t("launchUi.reload"), onPress: () => void options.refetch() }} /> : null}
-      {submitted ? <View style={{ gap: space.xs }}>
-        <Text numberOfLines={2} style={{ color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{form.title}</Text>
-        <MetaLine theme={theme} numberOfLines={2} parts={[selectedProject?.name ?? form.projectId, worktree ? t("launchUi.worktree") : t("launchUi.local"), agentSummary]} />
-      </View> : null}
-      {sourceChanged && !submitted ? <Banner theme={theme} tone="warning" message={t("launchUi.sourceChanged")} action={{ label: t("launchUi.loadLatest"), onPress: loadSource }} /> : null}
-      {options.data && !submitted ? <>
-        <FormField theme={theme} label={t("launchUi.workspaceTitle")} value={form.title} onChangeText={title => update({ title })} maxLength={160} />
-        <FormField theme={theme} label={t("launchUi.initialTask")} value={form.prompt} onChangeText={prompt => update({ prompt })} maxLength={32500} multiline minHeight={layout.compact ? 140 : 180} maxHeight={300} />
-        {fileReferences(item.body).length ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
-          <Icon name="Paperclip" size={13} color={theme.colors.foregroundMuted} />
-          <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("launchUi.filesAttached", { count: fileReferences(item.body).length })}</Text>
-        </View> : null}
-        <View style={{ gap: space.xs + 2 }}>
-          <FieldLabel theme={theme}>{t("launchUi.workspace")}</FieldLabel>
-          {selectedProject && selectedProject.kind !== "git" ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 28 }}>
-            <Icon name="Folder" size={14} color={toneColor(theme, isolationTones.local, "mark")} />
-            <Text style={{ color: theme.colors.foreground, fontSize: fontSize.body }}>{t("launchUi.local")}<Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("launchUi.nonGit")}</Text></Text>
-          </View>
-            : <Segmented theme={theme} value={form.isolation} accessibilityLabel={t("launchUi.workspace")} onChange={isolation => update({ isolation })}
-              options={[{ value: "worktree", label: t("launchUi.worktree"), icon: "GitBranch", tone: isolationTones.worktree }, { value: "local", label: t("launchUi.local"), icon: "Folder", tone: isolationTones.local }]} />}
-          <Hint theme={theme}>{worktree ? t("launchUi.worktreeHint") : t("launchUi.localHint")}</Hint>
-        </View>
-        {worktree ? <FormField theme={theme} label={t("launchUi.baseBranch")} value={form.baseBranch} onChangeText={baseBranch => update({ baseBranch })} maxLength={200} placeholder={t("launchUi.basePlaceholder")} /> : null}
-        <Divider theme={theme} />
-        <Select theme={theme} label={t("launchUi.agent")} value={form.profileId ?? form.provider} options={presets.map(value => ({ id: value.id, label: value.label, detail: value.detail }))} onChange={id => { const next = presets.find(value => value.id === id); if (next) { rememberAgentId(next.profileId ?? next.id); update({ ...next.defaults, profileId: next.profileId }); } }} hint={t("launchUi.agentHint")} />
-        {/* The target project last: it is where the session runs, not what the session does. */}
-        <Select theme={theme} label={t("launchUi.targetProject")} value={form.projectId} options={projects.map(project => ({ id: project.id, label: project.name, detail: project.path, leading: <ProjectMark theme={theme} name={project.name} /> }))} onChange={projectId => { const project = projects.find(value => value.id === projectId); update({ projectId, isolation: project?.kind === "git" ? "worktree" : "local", baseBranch: "" }); }} hint={!form.projectId ? t("launchUi.inboxHint") : undefined} />
-        {selectedProvider?.error && !submitted ? <Banner theme={theme} tone="danger" message={selectedProvider.error} /> : null}
-      </> : null}
-      {submitted ? <View style={{ gap: space.md, padding: space.lg, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, stageTone, "line"), backgroundColor: toneColor(theme, stageTone, "soft") }}>
-        <View style={{ gap: space.sm }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-            {phase === "started" || phase === "uncertain" || phase === "rejected" ? <Icon name={stageIcons[phase]} size={16} color={toneColor(theme, stageTone, "mark")} /> : <ActivityIndicator size="small" color={toneColor(theme, stageTone, "mark")} />}
-            <Text style={{ flex: 1, color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{receipt ? stageLabels()[receipt.stage] : missingReceipt ? t("launchUi.missingReceipt") : t("launchUi.waitingReceipt")}</Text>
-          </View>
-          <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height: 4, borderRadius: 2, overflow: "hidden", backgroundColor: toneColor(theme, stageTone, "soft") }}>
-            <View style={{ width: `${Math.round(progress * 100)}%`, height: 4, borderRadius: 2, backgroundColor: toneColor(theme, stageTone, "mark") }} />
-          </View>
-        </View>
-        {/* The server's message already says what to do next, so it replaces the stage hint. */}
-        {receiptError ? <Text selectable style={{ color: theme.colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>{receiptError}</Text>
-          : <Hint theme={theme}>{missingReceipt ? t("launchUi.missingReceiptHint") : (phase && stageHints()[phase]) ?? t("launchUi.checkingStatus")}</Hint>}
-        {phase === "uncertain" && !receipt?.workspaceId && !receipt?.agentId ? <Hint theme={theme}>{t("launchUi.missingIds")}</Hint> : null}
-        <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{identifiers.join("\n")}</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-          {openable ? <Button theme={theme} label={receipt?.agentId && navigation?.openAgent ? t("launchUi.openSession") : t("launchUi.openWorkspace")} icon="ArrowUpRight" size="sm" variant={terminal ? "primary" : "secondary"} onPress={() => receipt && openResult(receipt)} /> : null}
-          {retryable ? <Button theme={theme} label={t("launchUi.retryRequest")} icon="RefreshCw" size="sm" variant="primary" onPress={() => void submit()} /> : null}
-          <Button theme={theme} label={status.isFetching ? t("launchUi.querying") : t("launchUi.queryStatus")} icon="RefreshCw" size="sm" disabled={status.isFetching} onPress={() => void status.refetch()} />
-          <Button theme={theme} label={t("launchUi.copyIds")} icon="Copy" size="sm" variant="ghost" onPress={() => void copy(identifiers.map(line => line.replace(" ", ": ")).join("\n"))} />
-          {canChangeOptions ? <Button theme={theme} label={t("launchUi.editAndRetry")} icon="Pencil" size="sm" disabled={launching} onPress={resetIntent} />
-            : phase === "started" ? <Button theme={theme} label={t("launchUi.newTask")} icon="Plus" size="sm" disabled={launching} onPress={resetIntent} /> : null}
-        </View>
-        <Hint theme={theme}>{t("launchUi.reloadWarning")}</Hint>
-      </View> : null}
-      {localError ? <Banner theme={theme} tone="danger" message={localError} /> : null}
-      {status.isError ? <Banner theme={theme} tone="danger" message={t("launchUi.statusFailed", { error: message(status.error) })} /> : null}
-      {notice ? <Hint theme={theme}>{notice}</Hint> : null}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-        <Button theme={theme} label={t("launchUi.copyTask")} icon="Copy" variant="ghost" size="sm" onPress={() => void copy(form.prompt)} />
-        <Spacer />
-        <Button theme={theme} label={submitted ? t("launchUi.close") : t("launchUi.cancel")} onPress={() => onOpenChange(false)} />
-        {!submitted ? <Button theme={theme} label={t("launchUi.createAndStart")} icon="Play" variant="primary" busy={launching} disabled={!canLaunch || launching || options.isPending} onPress={() => void submit()} /> : null}
+    {/* A bounded body: the form scrolls, the primary action stays reachable on a desktop panel. */}
+    <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+      <View style={{ flex: 1, minHeight: 0 }}>
+        <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, padding: space.xl, gap: space.lg }}>
+          <Hint theme={theme}>{t("launchUi.description", { host: host.label })}</Hint>
+          {options.isPending && !submitted ? <Skeleton theme={theme} rows={3} /> : null}
+          {options.isError && !submitted ? <Banner theme={theme} tone="danger" message={message(options.error)} action={{ label: t("launchUi.reload"), onPress: () => void options.refetch() }} /> : null}
+          {submitted ? <View style={{ gap: space.xs }}>
+            <Text numberOfLines={2} style={{ color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{form.title}</Text>
+            <MetaLine theme={theme} numberOfLines={2} parts={[selectedProject?.name ?? form.projectId, worktree ? t("launchUi.worktree") : t("launchUi.local"), agentSummary]} />
+          </View> : null}
+          {sourceChanged && !submitted ? <Banner theme={theme} tone="warning" message={t("launchUi.sourceChanged")} action={{ label: t("launchUi.loadLatest"), onPress: loadSource }} /> : null}
+          {options.data && !submitted ? <>
+            {/* The repository decides the catalog, so it comes before the Agent. */}
+            <Select theme={theme} label={t("launchUi.targetProject")} value={form.projectId} options={projects.map(project => ({ id: project.id, label: project.name, detail: project.path, leading: <ProjectMark theme={theme} name={project.name} /> }))} onChange={projectId => { const project = projects.find(value => value.id === projectId); update({ projectId, isolation: project?.kind === "git" ? "worktree" : "local", baseBranch: "", profileId: null, provider: "", model: "", modeId: "", thinkingOptionId: "" }); }} hint={!form.projectId ? t("launchUi.inboxHint") : undefined} />
+            <Select theme={theme} label={t("launchUi.agent")} value={form.profileId ?? form.provider} options={presets.map(value => ({ id: value.id, label: value.label, detail: value.detail }))} onChange={id => { const next = presets.find(value => value.id === id); if (next) { rememberAgentId(next.profileId ?? next.id); update({ ...next.defaults, profileId: next.profileId }); } }} hint={t("launchUi.agentHint")} />
+            <Divider theme={theme} />
+            <FormField theme={theme} label={t("launchUi.workspaceTitle")} value={form.title} onChangeText={title => update({ title })} maxLength={160} />
+            <View style={{ gap: space.xs + 2 }}>
+              <FieldLabel theme={theme}>{t("launchUi.workspace")}</FieldLabel>
+              {selectedProject && selectedProject.kind !== "git" ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 28 }}>
+                <Icon name="Folder" size={14} color={toneColor(theme, isolationTones.local, "mark")} />
+                <Text style={{ color: theme.colors.foreground, fontSize: fontSize.body }}>{t("launchUi.local")}<Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("launchUi.nonGit")}</Text></Text>
+              </View>
+                : <Segmented theme={theme} value={form.isolation} accessibilityLabel={t("launchUi.workspace")} onChange={isolation => update({ isolation })}
+                  options={[{ value: "worktree", label: t("launchUi.worktree"), icon: "GitBranch", tone: isolationTones.worktree }, { value: "local", label: t("launchUi.local"), icon: "Folder", tone: isolationTones.local }]} />}
+              <Hint theme={theme}>{worktree ? t("launchUi.worktreeHint") : t("launchUi.localHint")}</Hint>
+            </View>
+            {worktree ? <FormField theme={theme} label={t("launchUi.baseBranch")} value={form.baseBranch} onChangeText={baseBranch => update({ baseBranch })} maxLength={200} placeholder={t("launchUi.basePlaceholder")} /> : null}
+            <FormField theme={theme} label={t("launchUi.initialTask")} value={form.prompt} onChangeText={prompt => update({ prompt })} maxLength={32500} multiline minHeight={layout.compact ? 140 : 160} maxHeight={300} />
+            {fileReferences(item.body).length ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
+              <Icon name="Paperclip" size={13} color={theme.colors.foregroundMuted} />
+              <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("launchUi.filesAttached", { count: fileReferences(item.body).length })}</Text>
+            </View> : null}
+            {selectedProvider?.error ? <Banner theme={theme} tone="danger" message={selectedProvider.error} /> : null}
+          </> : null}
+          {submitted ? <View style={{ gap: space.md, padding: space.lg, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, stageTone, "line"), backgroundColor: toneColor(theme, stageTone, "soft") }}>
+            <View style={{ gap: space.sm }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                {phase === "started" || phase === "uncertain" || phase === "rejected" ? <Icon name={stageIcons[phase]} size={16} color={toneColor(theme, stageTone, "mark")} /> : <ActivityIndicator size="small" color={toneColor(theme, stageTone, "mark")} />}
+                <Text style={{ flex: 1, color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{receipt ? stageLabels()[receipt.stage] : missingReceipt ? t("launchUi.missingReceipt") : t("launchUi.waitingReceipt")}</Text>
+              </View>
+              <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ height: 4, borderRadius: 2, overflow: "hidden", backgroundColor: toneColor(theme, stageTone, "soft") }}>
+                <View style={{ width: `${Math.round(progress * 100)}%`, height: 4, borderRadius: 2, backgroundColor: toneColor(theme, stageTone, "mark") }} />
+              </View>
+            </View>
+            {/* The server's message already says what to do next, so it replaces the stage hint. */}
+            {receiptError ? <Text selectable style={{ color: theme.colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>{receiptError}</Text>
+              : <Hint theme={theme}>{missingReceipt ? t("launchUi.missingReceiptHint") : (phase && stageHints()[phase]) ?? t("launchUi.checkingStatus")}</Hint>}
+            {phase === "uncertain" && !receipt?.workspaceId && !receipt?.agentId ? <Hint theme={theme}>{t("launchUi.missingIds")}</Hint> : null}
+            <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{identifiers.join("\n")}</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+              {openable ? <Button theme={theme} label={receipt?.agentId && navigation?.openAgent ? t("launchUi.openSession") : t("launchUi.openWorkspace")} icon="ArrowUpRight" size="sm" variant={terminal ? "primary" : "secondary"} onPress={() => receipt && openResult(receipt)} /> : null}
+              {retryable ? <Button theme={theme} label={t("launchUi.retryRequest")} icon="RefreshCw" size="sm" variant="primary" onPress={() => void submit()} /> : null}
+              <Button theme={theme} label={status.isFetching ? t("launchUi.querying") : t("launchUi.queryStatus")} icon="RefreshCw" size="sm" disabled={status.isFetching} onPress={() => void status.refetch()} />
+              <Button theme={theme} label={t("launchUi.copyIds")} icon="Copy" size="sm" variant="ghost" onPress={() => void copy(identifiers.map(line => line.replace(" ", ": ")).join("\n"))} />
+              {canChangeOptions ? <Button theme={theme} label={t("launchUi.editAndRetry")} icon="Pencil" size="sm" disabled={launching} onPress={resetIntent} />
+                : phase === "started" ? <Button theme={theme} label={t("launchUi.newTask")} icon="Plus" size="sm" disabled={launching} onPress={resetIntent} /> : null}
+            </View>
+            <Hint theme={theme}>{t("launchUi.reloadWarning")}</Hint>
+          </View> : null}
+          {localError ? <Banner theme={theme} tone="danger" message={localError} /> : null}
+          {status.isError ? <Banner theme={theme} tone="danger" message={t("launchUi.statusFailed", { error: message(status.error) })} /> : null}
+          {notice ? <Hint theme={theme}>{notice}</Hint> : null}
+        </ScrollView>
+        <View style={{ paddingHorizontal: space.xl, paddingVertical: space.md, borderTopWidth: hairline, borderTopColor: theme.colors.border, backgroundColor: theme.colors.surface0 }}>{actions}</View>
       </View>
     </Modal.Content>
   </Modal>;
