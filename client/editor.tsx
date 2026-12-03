@@ -135,9 +135,11 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
           ...(draft.fields.kind === "task" && suggestion.moduleId ? { moduleId: suggestion.moduleId } : {}),
         });
       }
-      setAnalyzeNotice(result.error ? { message: result.error, tone: "warning" } : { message: result.source === "ai" ? t("editor.aiDone") : t("editor.aiLocal"), tone: "info" });
+      if (result.error) console.warn("[project-notes] analyze fell back", result.error);
+      setAnalyzeNotice(result.error ? { message: t("editor.aiFallback"), tone: "info" } : { message: result.source === "ai" ? t("editor.aiDone") : t("editor.aiLocal"), tone: "info" });
     } catch (error) {
-      if (mounted.current) setAnalyzeNotice({ message: error instanceof Error ? error.message : t("editor.aiFailed"), tone: "warning" });
+      console.warn("[project-notes] analyze failed", error);
+      if (mounted.current) setAnalyzeNotice({ message: t("editor.aiFailed"), tone: "warning" });
     } finally { if (mounted.current) setAnalyzing(false); }
   }
   const today = localDay();
@@ -197,7 +199,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
       <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => onChange({ title })} maxLength={160} editable={!busy} autoFocus={creating} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? onSave : undefined} footer={creating ? { text: t("editor.titleAutoHint") } : undefined} />
       <View style={{ gap: space.sm }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
-          <Button theme={theme} label={analyzing ? t("editor.aiOrganizing") : t("editor.aiOrganize")} icon="Sparkles" size="sm" busy={analyzing} disabled={busy || changedElsewhere || !fields.body.trim()} onPress={() => { void organize(); }} />
+          <Button theme={theme} label={analyzing ? t("editor.aiOrganizing") : t("editor.aiOrganize")} icon="Sparkles" size="sm" busy={analyzing} disabled={busy || (!fields.title.trim() && !fields.body.trim())} onPress={() => { void organize(); }} />
           {fields.kind === "prompt" ? <Button theme={theme} label={t("editor.generateTemplate")} icon="WandSparkles" size="sm" busy={enhancing} disabled={busy || changedElsewhere} onPress={() => { void enhance(); }} /> : null}
         </View>
         {analyzeNotice ? <Banner theme={theme} tone={analyzeNotice.tone} message={analyzeNotice.message} /> : null}

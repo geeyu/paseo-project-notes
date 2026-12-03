@@ -61,6 +61,13 @@ describe("inferFields", () => {
     expect(result.poolId).toBeNull();
   });
 
+  it("classifies from the title when the body is empty", () => {
+    const result = inferFields(input({ title: "修复登录页崩溃", body: "" }));
+    expect(result.title).toBe("");
+    expect(result.workType).toBe("bug");
+    expect(result.priority).toBe("high");
+  });
+
   it("returns an empty title and no placement for an empty body", () => {
     const result = inferFields(input());
     expect(result.title).toBe("");

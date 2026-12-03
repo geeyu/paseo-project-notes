@@ -66,6 +66,7 @@ export interface AnalyzeDeps {
 }
 
 function promptFor(input: AnalyzeInput): string {
+  const body = input.body.trim() || input.title?.trim() || "-";
   const pools = input.pools.map(pool => pool.name).join("、") || "-";
   const modules = input.modules.map(module => module.name).join("、") || "-";
   const current = input.title?.trim() ? t("analyze.current", { title: input.title.trim() }) : t("analyze.none");
@@ -99,7 +100,9 @@ function uniqueName<T extends { id: string; name: string }>(entries: readonly T[
 /** Local first; a helper agent may improve it, but any failure still answers the local guess. */
 export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): Promise<AnalyzeResult> {
   const local = inferFields(input);
-  if (!input.agent || input.body.trim().length < MIN_BODY_LENGTH) return { suggestion: local, source: "local" };
+  // A title can stand in for an empty body: it is what the person wrote and what the card is called.
+  const content = input.body.trim() || input.title?.trim() || "";
+  if (!input.agent || content.length < MIN_BODY_LENGTH) return { suggestion: local, source: "local" };
 
   try {
     await deps.prepare?.();

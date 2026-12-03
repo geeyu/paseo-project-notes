@@ -50,6 +50,14 @@ describe("analyzeWithDeps", () => {
     expect(createAgent).not.toHaveBeenCalled();
   });
 
+  it("uses a title when the body is empty", async () => {
+    const { deps, requests } = harness(aiJson());
+    const result = await analyzeWithDeps(input({ body: "", title: "修复登录页崩溃并排查 SDK 初始化顺序" }), deps);
+    expect(result.source).toBe("ai");
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.prompt).toContain("修复登录页崩溃并排查 SDK 初始化顺序");
+  });
+
   it("stays local for a body shorter than 20 characters", async () => {
     const { deps, createAgent } = harness(aiJson());
     const result = await analyzeWithDeps(input({ body: "太短了" }), deps);

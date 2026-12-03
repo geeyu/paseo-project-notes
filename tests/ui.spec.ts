@@ -50,6 +50,16 @@ test("analyze: AI 整理 fills the title, then 保存 writes the suggested type 
   expect(created[0]!.input.operation.fields).toMatchObject({ title: "AI 整理的标题", body: "修复登录页崩溃", workType: "bug", priority: "high" });
 });
 
+test("analyze: a title alone enables AI 整理", async ({ page }) => {
+  await open(page);
+  await button(page, "新建任务").click();
+  const dialog = page.getByRole("dialog", { name: "新建任务" });
+  const ai = dialog.getByRole("button", { name: "AI 整理", exact: true });
+  await expect(ai).toBeDisabled();
+  await dialog.getByRole("textbox", { name: "标题" }).fill("修复登录页崩溃");
+  await expect(ai).toBeEnabled();
+});
+
 test("keyboard: Enter in 标题 saves", async ({ page }) => {
   await open(page);
   await button(page, "新建任务").click();
