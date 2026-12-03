@@ -2,7 +2,9 @@ import { createLocaleService } from "./server/i18n-server";
 import { BUILTIN_CATALOGS } from "./server/locales";
 import { registerClientChunks } from "./server/ui-chunk";
 import { join } from "node:path";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext, PluginSubscriptionContext } from "@getpaseo/plugin/server";
+import type { PluginRpcContract, PluginSubscriptionContract } from "@getpaseo/plugin";
+import { z } from "zod";
 import { BoardStore } from "./server/store";
 import { defaultStorageRoot } from "./server/store";
 import { readMediaList, saveMedia } from "./server/media";
@@ -51,7 +53,13 @@ export default function contribute(server: PluginServerContext) {
   // no daemon API until a call brings one, so every handler hands it over and delivery resumes with the next board or
   // picker read.
   const deferred = new DeferredSend({ file: join(daemonHome(), "plugin-data", "project-notes", "deferred-send.json"), capabilities: readSendCapabilities });
-  const handle: PluginServerContext["handle"] = (contract, handler) => server.handle(contract, (input, context) => { deferred.use(context?.paseo); return handler(input, context); });
+  // A heterogeneous passthrough: every handler observes the deferred-send ledger before running.
+  function handle<I extends z.ZodType, O extends z.ZodType>(contract: PluginRpcContract<I, O>, handler: (input: z.output<I>, context: PluginHandlerContext) => z.input<O> | Promise<z.input<O>>): void;
+  function handle<I extends z.ZodType, E extends z.ZodType>(contract: PluginSubscriptionContract<I, E>, handler: (input: z.output<I>, context: PluginSubscriptionContext<z.input<E>>) => void | Promise<void>): void;
+  function handle(contract: PluginRpcContract<z.ZodType, z.ZodType> | PluginSubscriptionContract<z.ZodType, z.ZodType>, handler: (input: never, context: never) => unknown): void {
+    if ("event" in contract) server.handle(contract, (input, context) => { deferred.use(context?.paseo); return handler(input as never, context as never) as void | Promise<void>; });
+    else server.handle(contract, (input, context) => { deferred.use(context?.paseo); return handler(input as never, context as never) as never; });
+  }
   // 一键发送: the list is a host setting (every app follows a change at once); the server only reads the note to send it.
   if (typeof server.registerSettings === "function") server.registerSettings(quickSettings);
   const quick = new QuickPrompts(store, deferred, projects);

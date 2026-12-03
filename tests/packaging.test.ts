@@ -30,7 +30,7 @@ describe("packaging", () => {
   it("pins the Paseo SDK to the manifest minimum and resolves every package from the public registry", async () => {
     const manifest = await json("paseo-plugin.json"), pkg = await json("package.json"), lock = await json("package-lock.json");
     const minimum = /^>=(\d+\.\d+\.\d+)$/.exec(manifest.requirements.paseo)?.[1];
-    expect(minimum).toBe("0.15.4");
+    expect(minimum).toBe("0.18.2");
     for (const name of ["@getpaseo/plugin", "@getpaseo/client", "@getpaseo/protocol"]) {
       expect(pkg.devDependencies[name]).toBe(minimum);
       expect(lock.packages[`node_modules/${name}`].version).toBe(minimum);

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "../client/paseo-types";
 import { interpolateTemplate, quickNoteFields, templateVariables, composerAttachmentsRpc } from "../shared/composer";
 import { checkPromptSend } from "../client/composer-send";
 import { BoardStore } from "../server/store";

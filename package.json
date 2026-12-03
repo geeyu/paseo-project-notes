@@ -1,7 +1,7 @@
 {
   "name": "paseo-project-notes",
   "private": true,
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "按项目记录任务、提示词和想法的手记插件：可粘贴图文、一键发送提示词、从任务启动智能体，并附带给智能体用的命令行工具。",
   "license": "MIT",
   "scripts": {
@@ -18,9 +18,9 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@getpaseo/client": "0.15.4",
-    "@getpaseo/plugin": "0.15.4",
-    "@getpaseo/protocol": "0.15.4",
+    "@getpaseo/client": "0.18.2",
+    "@getpaseo/plugin": "0.18.2",
+    "@getpaseo/protocol": "0.18.2",
     "@playwright/test": "^1.63.0",
     "@tanstack/react-query": "^5.90.11",
     "@types/node": "^22.20.3",

@@ -5,7 +5,7 @@ vi.mock("../server/i18n-server", () => ({ createLocaleService: () => ({ dispose(
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoApi } from "../client/paseo-types";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
 import { notesDeferred } from "../shared/composer";
