@@ -15,7 +15,6 @@ import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, 
 import { LaunchDialog } from "./launch";
 import { orchestrateRpc } from "../shared/launch";
 import { inferFields } from "../shared/infer";
-import { analyzeRpc } from "../shared/analyze";
 import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from "./sync";
 import { GroupHeader, KIND_ICONS, KIND_LABELS, KIND_TONES, NoteCard, NoteRow, PrimaryIconButton, STATUSES, STATUS_LABELS, STATUS_TONES, StatusGlyph, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, workTypeOf, itemKey, statusColor, statusText, type NoteActions } from "./ui";
 import { useForeground } from "./visibility";
@@ -331,7 +330,6 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const { colors } = theme;
   const write = useRpc(writeBoardRpc);
   const orchestrate = useRpc(orchestrateRpc);
-  const analyze = useRpc(analyzeRpc);
   const toast = useToast();
   const queryClient = useQueryClient();
   const mounted = useRef(true);
@@ -736,39 +734,14 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     setLaunchReturn(null);
   };
   const updateDraft = (fields: Partial<Editor["fields"]>) => setSheet(current => current?.mode === "editor" ? { ...current, editor: { ...current.editor, fields: { ...current.editor.fields, ...fields } } } : current);
-  /**
-   * Quick capture landed with locally inferred fields: a helper agent may refine exactly those fields in the background.
-   * Compare-and-set on the revision (and the inferred title when it was derived), so a card the person already edited is
-   * never overwritten.
-   */
-  const organizeInBackground = async (projectId: string, item: BoardItem, body: string, kind: NoteKind, fill: { title: boolean; workType: boolean; priority: boolean; tags: boolean; pool: boolean; module: boolean }) => {
-    try {
-      const result = await analyze({ projectId, itemId: item.id, body, title: item.title, kind, pools, modules, knownTags });
-      const suggestion = result.suggestion;
-      if (result.source !== "ai" || !suggestion || !mounted.current) return;
-      const latest = queryClient.getQueryData<DashboardData>(queryKey)?.boards.flatMap(snapshot => snapshot.items).find(entry => entry.id === item.id) ?? null;
-      if (!latest || latest.revision !== item.revision) return;
-      if (fill.title && latest.title !== item.title) return;
-      const changes: Partial<NoteFields> = {};
-      if (fill.title && suggestion.title) changes.title = suggestion.title;
-      if (fill.workType) changes.workType = suggestion.workType;
-      if (fill.priority) changes.priority = suggestion.priority;
-      if (fill.tags) changes.tags = suggestion.tags;
-      if (kind === "task" && fill.pool && suggestion.poolId) changes.poolId = suggestion.poolId;
-      if (kind === "task" && fill.module && suggestion.moduleId) changes.moduleId = suggestion.moduleId;
-      if (!Object.keys(changes).length) return;
-      const written = await write({ projectId, requestId: requestId(), operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: changes } });
-      patchBoard(written.board);
-      if (mounted.current) toast.show(t("board.aiOrganized"), { variant: "success" });
-    } catch { /* The card is already saved; a failed refinement is not worth an error banner. */ }
-  };
   const save = async () => {
     if (sheet?.mode !== "editor") return;
     const { editor: draft, returnTo } = sheet;
     if (!projects.some(project => project.id === draft.projectId)) { setOperationError(t("board.invalidProject")); return; }
     const creating = draft.original === null;
     let fields: NoteFields = { ...draft.fields, title: draft.fields.title.trim() };
-    // A new card with a body is organized locally: the title is derived only when blank, and attributes fill gaps.
+    // A new card is organized locally at once: the title is derived when blank and attributes fill gaps. The agent
+    // refines exactly those fields afterwards, so creating never waits for it.
     const inferred = creating && draft.fields.body.trim()
       ? inferFields({ body: draft.fields.body, kind: draft.fields.kind, pools, modules, knownTags })
       : null;
@@ -784,16 +757,33 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       if (task && !fields.poolId && inferred.poolId) { fill.pool = true; fields = { ...fields, poolId: inferred.poolId }; }
       if (task && !fields.moduleId && inferred.moduleId) { fill.module = true; fields = { ...fields, moduleId: inferred.moduleId }; }
     }
-    if (!fields.title.trim()) { setOperationError(t("schema.titleRequired")); return; }
-    const result = await perform(draft.projectId, draft.original ? { type: "update", id: draft.original.id, expectedRevision: draft.original.revision, fields } : { type: "create", fields });
+    if (!fields.title.trim()) { setOperationError(t(creating ? "schema.bodyRequired" : "schema.titleRequired")); return; }
+    if (creating) {
+      setKind(fields.kind); setTrash(false); setSearch("");
+      // A new card must be visible where it lands: clear any narrowing that would hide it.
+      setTypeFilter("all"); setDueFilter("all"); setTagFilter(null);
+      if (selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs" || selection.kind === "filter") setSelection({ kind: "all" });
+      if (fields.kind === "task") openSection(`status:${fields.status}`);
+      setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
+      // The dialog is done; the write and the agent's refinement continue in the background.
+      const request = mutation.mutateAsync({ projectId: draft.projectId, requestId: requestId(), operation: { type: "create", fields, organize: fill } });
+      void request.then(result => {
+        if (!mounted.current) return;
+        patchBoard(result.board);
+        toast.show(t("library.saved"), { variant: "success" });
+      }).catch(error => {
+        if (!mounted.current) return;
+        setOperationError(errorText(error));
+        toast.error(t("board.operationFailed"));
+      });
+      return;
+    }
+    const result = await perform(draft.projectId, { type: "update", id: draft.original!.id, expectedRevision: draft.original!.revision, fields });
     if (!result || !mounted.current) return;
     setKind(fields.kind); setTrash(false);
     if (fields.kind === "task") openSection(`status:${fields.status}`);
-    if (!draft.original) setSearch("");
     setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
-    toast.show(draft.original ? t("board.saved") : t("library.saved"), { variant: "success" });
-    const created = inferred ? result.board.items.find(item => item.id === result.itemId) ?? null : null;
-    if (created) void organizeInBackground(draft.projectId, created, fields.body, fields.kind, fill);
+    toast.show(t("board.saved"), { variant: "success" });
   };
   // Web shortcuts, ignored while typing: n creates, t toggles today's deadline filter, e clears filters.
   useEffect(() => {

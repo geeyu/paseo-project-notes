@@ -20,6 +20,7 @@ import { DashboardService, ProjectDirectory, boardProjects } from "./server/dash
 import { INBOX_PROJECT_ID, projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
 import { LaunchService, loadLaunchOptions } from "./server/launch";
 import { AnalyzeService } from "./server/analyze";
+import { AutoOrganizer, type OrganizeScope } from "./server/auto-organize";
 import { analyzeRpc } from "./shared/analyze";
 import { notesCliPath, orchestrationInput } from "./server/orchestrate";
 import { TaskLifecycle } from "./server/lifecycle";
@@ -53,6 +54,7 @@ export default function contribute(server: PluginServerContext) {
   // no daemon API until a call brings one, so every handler hands it over and delivery resumes with the next board or
   // picker read.
   const deferred = new DeferredSend({ file: join(daemonHome(), "plugin-data", "project-notes", "deferred-send.json"), capabilities: readSendCapabilities });
+  const organizer = new AutoOrganizer(store);
   // A heterogeneous passthrough: every handler observes the deferred-send ledger before running.
   function handle<I extends z.ZodType, O extends z.ZodType>(contract: PluginRpcContract<I, O>, handler: (input: z.output<I>, context: PluginHandlerContext) => z.input<O> | Promise<z.input<O>>): void;
   function handle<I extends z.ZodType, E extends z.ZodType>(contract: PluginSubscriptionContract<I, E>, handler: (input: z.output<I>, context: PluginSubscriptionContext<z.input<E>>) => void | Promise<void>): void;
@@ -97,16 +99,25 @@ export default function contribute(server: PluginServerContext) {
   handle(quickSendRpc, (input, { paseo }) => quick.send(input, paseo));
   handle(quickNoteRpc, ({ projectId, itemId }, { paseo }) => quick.note(paseo, projectId, itemId));
   handle(launchOptionsRpc, (input, { paseo }) => loadLaunchOptions(paseo, input.projectId, () => projects.list(paseo)));
-  // 自动整理: local inference answers at once; a background agent may refine it and is archived after one turn.
-  handle(analyzeRpc, (input, { paseo }) => new AnalyzeService(paseo, undefined, async () => {
-    const options = await loadLaunchOptions(paseo, input.projectId, () => projects.list(paseo));
+  // The first ready Agent profile of the note's project; a launch dialog's own pick never reaches the background job.
+  const analysisAgent = async (paseo: Parameters<typeof loadLaunchOptions>[0], projectId: string) => {
+    let options = await loadLaunchOptions(paseo, projectId, () => projects.list(paseo));
+    // 随手记 has no folder of its own; its analysis still runs in the plugin's own directory, so any project's
+    // provider catalogue can choose the agent.
+    if (!options.project) {
+      const fallback = (await projects.list(paseo)).find(project => project.projectRootPath.trim());
+      if (!fallback) return undefined;
+      options = await loadLaunchOptions(paseo, fallback.projectId, () => projects.list(paseo));
+    }
     const preset = options.agents.find(agent => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0));
     if (!preset) return undefined;
     const provider = options.providers.find(value => value.id === preset.provider)!;
     const model = preset.model ?? provider.models.find(value => value.isDefault)?.id ?? provider.models[0]?.id;
     if (!model) return undefined;
     return { provider: preset.provider, model, ...(preset.modeId ?? provider.defaultModeId ? { modeId: preset.modeId ?? provider.defaultModeId ?? undefined } : {}), ...(preset.thinkingOptionId ? { thinkingOptionId: preset.thinkingOptionId } : {}) };
-  }).analyze(input));
+  };
+  // 自动整理: local inference answers at once; a background agent may refine it and is archived after one turn.
+  handle(analyzeRpc, (input, { paseo }) => new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId)).analyze(input));
   handle(launchRpc, (input, { paseo }) => launches.start(input, paseo));
   handle(orchestrateRpc, async (input, { paseo }) => {
     const board = await store.read(input.sourceProjectId);
@@ -176,7 +187,19 @@ export default function contribute(server: PluginServerContext) {
     const result = await store.write(input);
     const previous = before.items.find(item => item.id === result.itemId), current = result.board.items.find(item => item.id === result.itemId);
     if (current && previous && previous.status !== current.status && current.kind === "task") lifecycle.schedule(current.id, current.status, paseo);
+    // A new card was already saved from local inference; the agent refines it afterwards, off this request.
+    if (current && input.operation.type === "create" && input.operation.organize) {
+      const scope: OrganizeScope = { title: false, workType: false, priority: false, tags: false, pool: false, module: false, ...input.operation.organize };
+      organizer.schedule({ projectId: input.projectId, itemId: current.id, scope, analyze: async () => {
+        const library = await taxonomy.read(await legacyPools(paseo));
+        return new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId)).analyze({
+          projectId: input.projectId, itemId: current.id, body: current.body, title: current.title, kind: current.kind,
+          pools: library.pools.map(({ id, name }) => ({ id, name })), modules: library.modules.map(({ id, poolId, name }) => ({ id, poolId, name })),
+          knownTags: [...new Set(before.items.flatMap(item => item.tags ?? []))],
+        });
+      } });
+    }
     return result;
   });
-  return async () => { locales.dispose(); await lifecycle.stop(); deferred.stop(); await launches.stop(); projects.stop(); };
+  return async () => { locales.dispose(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop(); };
 }

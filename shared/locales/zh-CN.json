@@ -126,7 +126,6 @@
     "newIn": "在「{name}」新建任务",
     "projectLocked": "所属项目：{name}，不可更改",
     "childOf": "子任务：{title}",
-    "titleAutoHint": "留空会根据正文自动生成",
     "aiOrganize": "AI 整理",
     "aiOrganizing": "整理中…",
     "aiDone": "已用 AI 整理",
@@ -186,7 +185,6 @@
     "unnamedProject": "未命名项目",
     "invalidProject": "请选择一个有效的所属项目。",
     "saved": "已保存",
-    "aiOrganized": "AI 已整理标题与属性",
     "trashed": "已移到回收站",
     "searchTrash": "搜索回收站",
     "backToNotes": "返回手记",
@@ -463,7 +461,8 @@
     "titleRequired": "请填写标题",
     "dueFormat": "截止日期要写成 YYYY-MM-DD。",
     "parentMissing": "父任务不存在或已删除",
-    "parentCycle": "父子关系不能成环"
+    "parentCycle": "父子关系不能成环",
+    "bodyRequired": "写点内容再创建。"
   },
   "serverStore": {
     "invalidFile": "记录文件校验失败，已保留原文件；请先备份检查，不会自动清空。",

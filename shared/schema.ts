@@ -122,7 +122,14 @@ export const writeBoardInputSchema = z.object({
   projectId: z.string().min(1).max(512),
   requestId: z.string().min(8).max(160),
   operation: z.discriminatedUnion("type", [
-    z.object({ type: z.literal("create"), fields: fieldsSchema }),
+    z.object({
+      type: z.literal("create"), fields: fieldsSchema,
+      /** The metadata the client filled locally on a new card; a background agent may refine exactly these. */
+      organize: z.object({
+        title: z.boolean().optional(), workType: z.boolean().optional(), priority: z.boolean().optional(),
+        tags: z.boolean().optional(), pool: z.boolean().optional(), module: z.boolean().optional(),
+      }).optional(),
+    }),
     z.object({
       type: z.literal("update"), id: z.string().uuid(), expectedRevision: z.number().int().positive(),
       fields: fieldsSchema.partial(),

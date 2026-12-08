@@ -100,7 +100,7 @@ describe("English views", () => {
     expect(texts()).toContain("To do");
     await press("New task");
     expect(buttons()).toContain("Save");
-    expect(texts()).toEqual(expect.arrayContaining(["Title", "Body"]));
+    expect(texts()).toEqual(expect.arrayContaining(["Body"]));
     expect(renderer!.root.find(node => is(node, "Modal")).props.title).toBe("New task");
   });
 

@@ -23,8 +23,9 @@ test("create: 保存 stays enabled with body only and derives the title", async 
   const dialog = page.getByRole("dialog", { name: "新建任务" });
   const save = dialog.getByRole("button", { name: "保存", exact: true });
   await expect(save).toBeDisabled();
+  await expect(dialog.getByRole("textbox", { name: "标题" })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "AI 整理", exact: true })).toHaveCount(0);
   await dialog.getByRole("textbox", { name: "正文" }).fill("整理周报");
-  await expect(dialog.getByText("留空会根据正文自动生成")).toBeVisible();
   await expect(save).toBeEnabled();
   await save.click();
   await expect(dialog).toBeHidden();
@@ -35,40 +36,31 @@ test("create: 保存 stays enabled with body only and derives the title", async 
   expect(await toasts(page)).toContain("已保存");
 });
 
-test("analyze: AI 整理 fills the title, then 保存 writes the suggested type and priority", async ({ page }) => {
-  await open(page, "&scenario=ai");
+test("create: a new card is visible even when a type filter or search would hide it", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "需求", exact: true }).click();
+  await page.getByRole("textbox", { name: "搜索任务" }).fill("找不到我");
   await button(page, "新建任务").click();
   const dialog = page.getByRole("dialog", { name: "新建任务" });
+  await dialog.getByRole("textbox", { name: "正文" }).fill("修复登录页崩溃");
+  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(button(page, "修复登录页崩溃")).toBeVisible();
+});
+
+test("analyze: AI 整理 fills the title on an existing card, then 保存 writes the suggested type and priority", async ({ page }) => {
+  await open(page, "&scenario=ai");
+  await button(page, "整理 2.0 迁移后的发布清单").click();
+  await button(page, "编辑").click();
+  const dialog = page.getByRole("dialog", { name: "编辑任务" });
   await dialog.getByRole("textbox", { name: "正文" }).fill("修复登录页崩溃");
   await dialog.getByRole("button", { name: "AI 整理", exact: true }).click();
   await expect(dialog.getByRole("textbox", { name: "标题" })).toHaveValue("AI 整理的标题");
   await expect(dialog.getByText("已用 AI 整理")).toBeVisible();
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   await expect(dialog).toBeHidden();
-  const created = (await writes(page)).filter(call => call.input.operation.type === "create");
-  expect(created).toHaveLength(1);
-  expect(created[0]!.input.operation.fields).toMatchObject({ title: "AI 整理的标题", body: "修复登录页崩溃", workType: "bug", priority: "high" });
-});
-
-test("analyze: a title alone enables AI 整理", async ({ page }) => {
-  await open(page);
-  await button(page, "新建任务").click();
-  const dialog = page.getByRole("dialog", { name: "新建任务" });
-  const ai = dialog.getByRole("button", { name: "AI 整理", exact: true });
-  await expect(ai).toBeDisabled();
-  await dialog.getByRole("textbox", { name: "标题" }).fill("修复登录页崩溃");
-  await expect(ai).toBeEnabled();
-});
-
-test("keyboard: Enter in 标题 saves", async ({ page }) => {
-  await open(page);
-  await button(page, "新建任务").click();
-  const title = page.getByRole("dialog", { name: "新建任务" }).getByRole("textbox", { name: "标题" });
-  await expect(title).toBeFocused();
-  await title.fill("回车保存");
-  await title.press("Enter");
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  expect((await writes(page)).map(call => call.input.operation.fields.title)).toEqual(["回车保存"]);
+  const updated = (await writes(page)).filter(call => call.input.operation.type === "update");
+  expect(updated).toHaveLength(1);
+  expect(updated[0]!.input.operation.fields).toMatchObject({ title: "AI 整理的标题", body: "修复登录页崩溃", workType: "bug", priority: "high" });
 });
 
 test("edit: from the detail sheet, one update with the item's revision, back to the detail", async ({ page }, info) => {
@@ -254,7 +246,7 @@ test("subtasks: create from the card menu, follow the parent trail, and a phone 
   await button(page, "新建子任务").click();
   const editor = page.getByRole("dialog", { name: "新建任务" });
   await expect(editor.getByText("子任务：弱网时给购物车加上重试提示", { exact: true })).toBeVisible();
-  await editor.getByRole("textbox", { name: "标题" }).fill("弱网重试的文案走查");
+  await editor.getByRole("textbox", { name: "正文" }).fill("弱网重试的文案走查");
   await editor.getByRole("button", { name: "保存", exact: true }).click();
   const childRow = button(page, "子任务：弱网重试的文案走查");
   await expect(childRow).toBeVisible();

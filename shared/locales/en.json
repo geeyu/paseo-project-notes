@@ -126,7 +126,6 @@
     "newIn": "New task in {name}",
     "projectLocked": "Project: {name} (fixed)",
     "childOf": "Subtask of: {title}",
-    "titleAutoHint": "Leave it empty to derive a title from the body",
     "aiOrganize": "AI organize",
     "aiOrganizing": "Organizing…",
     "aiDone": "Organized with AI",
@@ -192,7 +191,6 @@
     "unnamedProject": "Unnamed project",
     "invalidProject": "Select a valid project.",
     "saved": "Saved",
-    "aiOrganized": "AI organized the title and fields",
     "trashed": "Moved to trash",
     "searchTrash": "Search trash",
     "backToNotes": "Back to notes",
@@ -496,7 +494,8 @@
     "titleRequired": "Enter a title",
     "dueFormat": "Use YYYY-MM-DD for the due date.",
     "parentMissing": "The parent task is missing or deleted",
-    "parentCycle": "Parent links cannot form a cycle"
+    "parentCycle": "Parent links cannot form a cycle",
+    "bodyRequired": "Write something before creating."
   },
   "serverStore": {
     "invalidFile": "The notes file failed validation. The original file is preserved; back it up and inspect it. It will not be cleared automatically.",
