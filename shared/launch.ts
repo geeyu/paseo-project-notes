@@ -76,6 +76,8 @@ export const launchRecordSchema = z.object({
   checkout: z.object({ name: z.string(), path: z.string(), snapshotId: z.string().nullable().optional() }).nullable().optional(),
   /** Set when finishing the task archived this launch's workspace; null while it is still around. */
   archivedAt: z.string().nullable().optional(),
+  /** True when the person linked a workspace that already existed instead of starting one from this note. */
+  bound: z.boolean().optional(),
 });
 /** An agent a note started, as the agent directory lists it (archived ones included): found by its note label. */
 export const launchAgentSchema = z.object({
@@ -83,6 +85,21 @@ export const launchAgentSchema = z.object({
   title: z.string().nullable(), provider: z.string(), status: z.string(),
   archivedAt: z.string().nullable(), createdAt: z.string(), updatedAt: z.string(),
 });
+/** A Paseo workspace that can be linked to a note: what the picker shows. */
+export const bindableWorkspaceSchema = z.object({
+  id: z.string(), name: z.string(), title: z.string().nullable(), projectId: z.string(), projectName: z.string(),
+  directory: z.string().nullable(), status: z.string(), activityAt: z.string().nullable(),
+  agentId: z.string().nullable(), agentTitle: z.string().nullable(), provider: z.string().nullable(),
+});
+export const bindableWorkspacesRpc = defineRpc({ name: "project-notes.bindable-workspaces", input: z.object({}), output: z.object({ workspaces: z.array(bindableWorkspaceSchema) }) });
+export const bindWorkspaceRpc = defineRpc({
+  name: "project-notes.bind-workspace",
+  input: z.object({ itemId: z.string().uuid(), sourceProjectId: z.string().min(1).max(512), workspaceId: z.string().min(1).max(512) }),
+  output: launchRecordSchema,
+});
+export const unbindWorkspaceRpc = defineRpc({ name: "project-notes.unbind-workspace", input: z.object({ launchId: z.string().min(8).max(100) }), output: z.object({ ok: z.literal(true) }) });
+export type BindableWorkspace = z.infer<typeof bindableWorkspaceSchema>;
+
 /**
  * Launch records. Without `itemId`: every note's records, newest first, with a revision; sending it back answers
  * `unchanged` while no record changed. With `itemId`: that note's records plus the agents labelled with it, archived

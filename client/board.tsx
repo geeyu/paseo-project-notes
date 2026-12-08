@@ -13,7 +13,7 @@ import { DUE_FILTERS, collectTags, matchesDue, tagKey, type DueFilter } from "..
 import { EditorForm, editorFor, newFields, type Editor } from "./editor";
 import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
-import { orchestrateRpc } from "../shared/launch";
+import { orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
 import { inferFields } from "../shared/infer";
 import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from "./sync";
 import { GroupHeader, KIND_ICONS, KIND_LABELS, KIND_TONES, NoteCard, NoteRow, PrimaryIconButton, STATUSES, STATUS_LABELS, STATUS_TONES, StatusGlyph, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, workTypeOf, itemKey, statusColor, statusText, type NoteActions } from "./ui";
@@ -22,7 +22,7 @@ import { searchText } from "./search";
 import type { AgentDirectory } from "./agent-directory";
 import { launchEntries, primaryLaunch } from "./launch-status";
 import type { QuickStore } from "./quick-store";
-import { useLaunchLinks } from "./launch-ui";
+import { useLaunchLinks, WorkspaceBinder } from "./launch-ui";
 import { QuickManager, QuickStrip, isTemplate, quickChanges, quickCorrections, useQuickList, useQuickSave } from "./quick-ui";
 import { quickRef, type QuickEntry } from "../shared/quick";
 import { readTaxonomyRpc, writeTaxonomyRpc, type Module, type Pool, type SavedFilter, type Taxonomy, type TaxonomyOperation } from "../shared/taxonomy";
@@ -369,6 +369,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const [erasing, setErasing] = useState(false);
   const [launchItem, setLaunchItem] = useState<BoardItem | null>(null);
   const [launchOpen, setLaunchOpen] = useState(false);
+  const [bindItem, setBindItem] = useState<BoardItem | null>(null);
+  const unbindWorkspace = useRpc(unbindWorkspaceRpc);
   // Where to come back to when the launch dialog closes: opening it from a note's detail must not drop the detail.
   const [launchReturn, setLaunchReturn] = useState<Sheet | null>(null);
   // Only an explicit refresh shows 同步中; background polls must not re-render the board.
@@ -732,6 +734,15 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (open) return;
     setSheet(launchReturn);
     setLaunchReturn(null);
+  };
+  const unbindWorkspaceFrom = async (launchId: string) => {
+    try {
+      await unbindWorkspace({ launchId });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", host.id] }),
+        sheetItem ? queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", host.id, "item", sheetItem.id] }) : Promise.resolve(),
+      ]);
+    } catch (error) { if (mounted.current) setOperationError(errorText(error)); }
   };
   const updateDraft = (fields: Partial<Editor["fields"]>) => setSheet(current => current?.mode === "editor" ? { ...current, editor: { ...current.editor, fields: { ...current.editor.fields, ...fields } } } : current);
   const save = async () => {
@@ -1120,6 +1131,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
           {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
           <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} {...filing(sheetItem)}
             parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
+            onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
             onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} />
         </> : null}
         {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
@@ -1155,6 +1167,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
         <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact
           onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} hideStart hideEdit {...filing(sheetItem)}
           parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
+          onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
           onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} />
       </ScrollView>
       <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
@@ -1165,6 +1178,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
           icon="Play" variant={sheetItem.kind === "task" ? "secondary" : "primary"} grow busy={pendingKey === itemKey(sheetItem)} onPress={() => actions.start(sheetItem)} /> : null}
       </View>
     </View> : null}
+    <WorkspaceBinder theme={theme} hostId={host.id} item={bindItem} open={bindItem !== null} onOpenChange={open => { if (!open) setBindItem(null); }} />
     <TaxonomyManager theme={theme} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} modules={modules} stats={stats} apply={applyTaxonomy}
       error={operationError} onDismiss={() => setOperationError(null)} />
     <FilterDialog theme={theme} open={filterOpen} onClose={() => setFilterOpen(false)} pools={pools} modules={modules} filters={filters} busy={false} apply={applyTaxonomy} />

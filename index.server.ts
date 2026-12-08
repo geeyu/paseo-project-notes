@@ -25,7 +25,7 @@ import { analyzeRpc } from "./shared/analyze";
 import { notesCliPath, orchestrationInput } from "./server/orchestrate";
 import { TaskLifecycle } from "./server/lifecycle";
 import { lifecycleSettings } from "./shared/lifecycle";
-import { launchesRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc } from "./shared/launch";
+import { bindableWorkspacesRpc, bindWorkspaceRpc, launchesRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc } from "./shared/launch";
 import { ComposerLibrary } from "./server/composer";
 import { probeProject } from "./server/enhance";
 import { promptEnvironmentRpc } from "./shared/enhance";
@@ -129,6 +129,9 @@ export default function contribute(server: PluginServerContext) {
     return launches.start(orchestrationInput(input, note, options, await notesCliPath(paseo), parent), paseo);
   });
   handle(launchStatusRpc, (input, { paseo }) => launches.status(input.launchId, paseo));
+  handle(bindableWorkspacesRpc, async (_input, { paseo }) => ({ workspaces: await launches.bindableWorkspaces(paseo) }));
+  handle(bindWorkspaceRpc, (input, { paseo }) => launches.bind(input, paseo));
+  handle(unbindWorkspaceRpc, async ({ launchId }) => { await launches.unbind(launchId); return { ok: true as const }; });
   handle(launchesRpc, async ({ revision, itemId }, { paseo }) => {
     const result = await launches.records(itemId ? { itemId, paseo } : {});
     return !itemId && revision === result.revision ? { unchanged: true as const, revision } : result;

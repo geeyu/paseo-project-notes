@@ -1,14 +1,15 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon, Modal } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
-import { launchesRpc, type LaunchAgent, type LaunchRecord } from "../shared/launch";
+import { bindWorkspaceRpc, bindableWorkspacesRpc, launchesRpc, type BindableWorkspace, type LaunchAgent, type LaunchRecord } from "../shared/launch";
 import type { AgentDirectory } from "./agent-directory";
 import { agentsOfItem, subAgents } from "./directory-index";
-import { Button, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
+import { Banner, Button, SearchField, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
 import { LIVE_PHASES, PHASE_TONES, byRecent, launchEntries, launchPending, lastActivity, primaryLaunch, type LaunchEntry, type LaunchPhase } from "./launch-status";
 import { Breathe, Ping } from "./motion";
 import { useForeground } from "./use-foreground";
@@ -140,6 +141,54 @@ function summary(entries: readonly LaunchEntry[], primary: LaunchEntry): string[
 }
 
 /**
+ * Links a workspace that already exists to this note. The list comes from Paseo's own workspaces; a workspace already
+ * linked elsewhere is refused by the server, so picking one cannot steal another note's session.
+ */
+export function WorkspaceBinder({ theme, hostId, item, open, onOpenChange }: { theme: PluginTheme; hostId: string; item: { id: string; projectId: string } | null; open: boolean; onOpenChange: (open: boolean) => void }) {
+  const list = useRpc(bindableWorkspacesRpc), bind = useRpc(bindWorkspaceRpc), queryClient = useQueryClient();
+  const [search, setSearch] = useState(""), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const query = useQuery({ queryKey: ["project-notes", "bindable-workspaces", hostId], queryFn: () => list({}), enabled: open && !!item, staleTime: 10_000, refetchOnWindowFocus: false, retry: false });
+  const needle = search.trim().toLowerCase();
+  const rows = (query.data?.workspaces ?? []).filter(workspace => !needle || `${workspace.title ?? ""} ${workspace.name} ${workspace.projectName} ${workspace.agentTitle ?? ""} ${workspace.directory ?? ""}`.toLowerCase().includes(needle)).slice(0, 100);
+  const link = async (workspace: BindableWorkspace) => {
+    if (!item || busy) return;
+    setBusy(true); setError(null);
+    try {
+      await bind({ itemId: item.id, sourceProjectId: item.projectId, workspaceId: workspace.id });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId, "item", item.id] }),
+      ]);
+      onOpenChange(false);
+    } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
+    finally { setBusy(false); }
+  };
+  const { colors } = theme;
+  return <Modal title={t("bind.title")} open={open} onOpenChange={onOpenChange}>
+    <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{t("bind.hint")}</Text>
+      <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("bind.search")} accessibilityLabel={t("bind.search")} />
+      {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
+      {query.isPending ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("bind.loading")}</Text> : null}
+      {query.isError ? <Banner theme={theme} tone="danger" message={query.error.message} action={{ label: t("bind.retry"), onPress: () => void query.refetch() }} /> : null}
+      {!query.isPending && !rows.length ? <View style={{ gap: space.xs, paddingVertical: space.md }}>
+        <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{t("bind.empty")}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("bind.emptyHint")}</Text>
+      </View> : null}
+      {rows.map(workspace => <Pressable key={workspace.id} accessibilityRole="button" accessibilityLabel={t("bind.linkTo", { title: workspace.title ?? workspace.name })} disabled={busy}
+        onPress={() => void link(workspace)}
+        style={({ pressed }) => ({ gap: 2, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1, opacity: busy ? 0.6 : 1 })}>
+        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{workspace.title ?? workspace.name}</Text>
+        <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+          {[workspace.projectName, workspace.agentTitle, workspace.provider, workspace.status].filter(Boolean).join(t("ui.metaSeparator"))}
+        </Text>
+        {workspace.directory ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{workspace.directory}</Text> : null}
+      </Pressable>)}
+    </Modal.Content>
+  </Modal>;
+}
+
+/**
  * The task card's line for what its launches are doing: a colored dot and the most urgent state (blue running, amber
  * needs you, green done unread, red failed, grey idle or ended), how many more, sub-agents, last activity. Pressing it
  * opens that agent. Nothing shows for a note that never launched.
@@ -170,7 +219,7 @@ export function LaunchChip({ theme, links, itemId }: { theme: PluginTheme; links
  * records and its agents (archived ones too) when the detail opens; again every few seconds only while a launch is
  * still being created and the app is in front.
  */
-export function LaunchHistory({ theme, links, itemId, hostId, onNewSession }: { theme: PluginTheme; links: LaunchLinks; itemId: string; hostId: string; onNewSession?: () => void }) {
+export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBind, onUnbind }: { theme: PluginTheme; links: LaunchLinks; itemId: string; hostId: string; onNewSession?: () => void; onBind?: () => void; onUnbind?: (launchId: string) => void }) {
   const load = useRpc(launchesRpc), foreground = useForeground();
   const query = useQuery({
     queryKey: ["project-notes", "launches", hostId, "item", itemId], queryFn: () => load({ itemId }), enabled: foreground, retry: false, staleTime: 5_000, refetchOnWindowFocus: false,
@@ -179,16 +228,17 @@ export function LaunchHistory({ theme, links, itemId, hostId, onNewSession }: { 
   const data = query.data && !query.data.unchanged ? query.data : undefined;
   const entries = useItemLaunches(links.directory, itemId, data?.records ?? links.records(itemId), data?.agents);
   useMinute(entries.length > 0);
-  if (!entries.length) return null;
+  if (!entries.length && !onBind) return null;
   const { colors } = theme;
   return <View testID="launch-history" style={{ gap: space.sm }}>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-      <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("launchStatus.historyTitle", { count: entries.length })}</Text>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
+      <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{entries.length ? t("launchStatus.historyTitle", { count: entries.length }) : t("launchStatus.workspacesTitle")}</Text>
+      {onBind ? <Button theme={theme} label={t("launchStatus.bind")} icon="Link" size="sm" variant="ghost" onPress={onBind} /> : null}
       {onNewSession ? <Button theme={theme} label={t("launchStatus.newSession")} icon="Plus" size="sm" onPress={onNewSession} /> : null}
     </View>
     {[...entries].sort(byRecent).map(entry => {
       const tone = PHASE_TONES[entry.phase], openable = !!(entry.agentId && links.open && entry.phase !== "ended");
-      const meta = [entry.provider, entry.children ? t("launchStatus.childrenRunning", { count: entry.children, running: entry.childrenRunning }) : "", entry.at ? relativeTime(entry.at) : ""].filter(Boolean).join(t("ui.metaSeparator"));
+      const meta = [entry.bound ? t("launchStatus.bound") : "", entry.provider, entry.children ? t("launchStatus.childrenRunning", { count: entry.children, running: entry.childrenRunning }) : "", entry.at ? relativeTime(entry.at) : ""].filter(Boolean).join(t("ui.metaSeparator"));
       return <View key={entry.key} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline,
         borderColor: tone === "neutral" ? colors.border : toneColor(theme, tone, "line"), backgroundColor: tone === "neutral" ? colors.surface1 : toneColor(theme, tone, "soft") }}>
         <PhaseDot theme={theme} phase={entry.phase} size={10} />
@@ -200,6 +250,7 @@ export function LaunchHistory({ theme, links, itemId, hostId, onNewSession }: { 
           {meta ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{meta}</Text> : null}
           {entry.error ? <Text selectable numberOfLines={3} style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{entry.error}</Text> : null}
         </View>
+        {entry.bound && entry.launchId && onUnbind ? <Button theme={theme} label={t("launchStatus.unbind")} size="sm" variant="ghost" onPress={() => onUnbind(entry.launchId!)} /> : null}
         {openable ? <Button theme={theme} label={t("launchStatus.open")} icon="ArrowUpRight" size="sm" accessibilityLabel={t("launchStatus.openAgent", { status: phaseLabel(entry.phase) })} onPress={() => links.open!(entry.agentId!)} /> : null}
       </View>;
     })}

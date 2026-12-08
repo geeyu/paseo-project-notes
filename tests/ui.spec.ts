@@ -239,6 +239,21 @@ test("launch: the repository comes before the Agent, the primary action stays vi
   await expect(dialog.getByRole("button", { name: "智能体" })).toContainText("审查");
 });
 
+test("bind: a note links an existing workspace and can unlink it", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "one layout check is enough");
+  await open(page);
+  await button(page, "弱网时给购物车加上重试提示").click();
+  await button(page, "关联工作区").click();
+  const dialog = page.getByRole("dialog", { name: "关联工作区" });
+  await expect(dialog.getByText("外部工作区", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "关联：外部工作区" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(button(page, "解除关联")).toBeVisible();
+  await expect(page.getByText(/已关联/)).toBeVisible();
+  await button(page, "解除关联").click();
+  await expect(button(page, "解除关联")).toHaveCount(0);
+});
+
 test("subtasks: create from the card menu, follow the parent trail, and a phone back steps one detail", async ({ page }, info) => {
   await open(page);
   if (info.project.name === "mobile") await page.getByRole("tab", { name: /^待办/ }).click();

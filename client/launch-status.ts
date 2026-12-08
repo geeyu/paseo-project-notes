@@ -55,6 +55,8 @@ export interface LaunchEntry {
   children: number;
   childrenRunning: number;
   error: string | null;
+  /** Linked to an existing workspace rather than launched from this note. */
+  bound?: boolean;
 }
 
 type Directory = Pick<AgentDirectory, "ready" | "get" | "list" | "version">;
@@ -80,7 +82,7 @@ export function launchEntries(directory: Directory, itemId: string, records: rea
   for (const record of records) {
     if ((record.agentId && entries.has(record.agentId)) || launches.has(record.launchId)) continue;
     const live = record.agentId ? directory.get(record.agentId) : undefined;
-    if (live) { entries.set(live.id, liveEntry(directory, live)); launches.set(record.launchId, live.id); continue; }
+    if (live) { entries.set(live.id, { ...liveEntry(directory, live), bound: record.bound }); launches.set(record.launchId, live.id); continue; }
     let phase: LaunchPhase;
     if (record.stage === "rejected") phase = "rejected";
     // The server reports a launch it no longer runs as uncertain, never as still going.
@@ -89,7 +91,7 @@ export function launchEntries(directory: Directory, itemId: string, records: rea
     else if (!ready) continue;
     else phase = "ended";
     const key = record.agentId ?? `launch:${record.launchId}`;
-    entries.set(key, { key, phase, agentId: record.agentId, workspaceId: record.workspaceId, launchId: record.launchId, title: null, provider: null, at: record.at, children: 0, childrenRunning: 0, error: phase === "ended" ? null : record.error });
+    entries.set(key, { key, phase, agentId: record.agentId, workspaceId: record.workspaceId, launchId: record.launchId, title: null, provider: null, at: record.at, children: 0, childrenRunning: 0, error: phase === "ended" ? null : record.error, bound: record.bound });
     launches.set(record.launchId, key);
   }
   for (const agent of agents) {

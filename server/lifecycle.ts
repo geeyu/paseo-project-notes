@@ -39,7 +39,7 @@ export class TaskLifecycle {
     if (archiving ? !settings.archiveOnDone : !settings.restoreOnReopen) return;
     const { records } = await this.launches.records({ itemId, paseo });
     for (const record of records) {
-      if (record.stage !== "started") continue;
+      if (record.stage !== "started" || record.bound) continue;
       if (archiving) {
         if (record.archivedAt) continue;
         await this.archive(record, paseo);

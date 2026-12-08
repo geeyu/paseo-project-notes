@@ -371,7 +371,11 @@
     "childrenRunning": "{count} 个子 Agent，{running} 个运行中",
     "agentShort": "智能体 {id}",
     "noAgent": "尚未创建 Agent",
-    "open": "打开"
+    "open": "打开",
+    "workspacesTitle": "工作区",
+    "bind": "关联工作区",
+    "bound": "已关联",
+    "unbind": "解除关联"
   },
   "launchUi": {
     "prepared": "启动请求已确认",
@@ -536,7 +540,10 @@
     "orchestrationSync": "- 开始时执行 `node \"{cli}\" update {itemId} --status doing`，让手记进入「进行中」。\n",
     "parentContext": "【父任务】{title}\n{body}\n\n",
     "orchestrationTask": "【任务】手记 #{id} · {title}\n{body}",
-    "profileChanged": "Agent 配置已变化，或与所选模型/模式不一致，请重新选择。"
+    "profileChanged": "Agent 配置已变化，或与所选模型/模式不一致，请重新选择。",
+    "workspaceMissing": "找不到这个工作区，可能已被归档或删除。",
+    "workspaceBound": "这个工作区已经关联到另一条手记。",
+    "notBound": "这条关联不存在。"
   },
   "serverComposer": {
     "historicalProject": "历史项目",
@@ -766,5 +773,15 @@
     "poolInUse": "这个需求池里还有任务，先移走或删除它们。",
     "filterLimit": "筛选最多 40 个。",
     "filterMissing": "筛选已不存在，请刷新。"
+  },
+  "bind": {
+    "title": "关联工作区",
+    "hint": "把一个已经存在的 Paseo 工作区关联到这条手记；完成手记不会归档它。",
+    "search": "搜索工作区或项目",
+    "empty": "没有可关联的工作区",
+    "emptyHint": "先在 Paseo 里新建一个工作区，再回来关联。",
+    "loading": "正在读取工作区…",
+    "retry": "重试",
+    "linkTo": "关联：{title}"
   }
 }

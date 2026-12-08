@@ -404,7 +404,11 @@
     },
     "agentShort": "Agent {id}",
     "noAgent": "No agent yet",
-    "open": "Open"
+    "open": "Open",
+    "workspacesTitle": "Workspaces",
+    "bind": "Link workspace",
+    "bound": "Linked",
+    "unbind": "Unlink"
   },
   "launchUi": {
     "prepared": "Launch request confirmed",
@@ -569,7 +573,10 @@
     "orchestrationSync": "- At the start, run `node \"{cli}\" update {itemId} --status doing` so the note moves to In progress.\n",
     "parentContext": "[Parent task] {title}\n{body}\n\n",
     "orchestrationTask": "[Task] Note #{id} · {title}\n{body}",
-    "profileChanged": "The agent profile changed or no longer matches the selected model or mode. Select it again."
+    "profileChanged": "The agent profile changed or no longer matches the selected model or mode. Select it again.",
+    "workspaceMissing": "That workspace no longer exists; it may be archived or deleted.",
+    "workspaceBound": "That workspace is already linked to another note.",
+    "notBound": "That link does not exist."
   },
   "serverComposer": {
     "historicalProject": "Past project",
@@ -805,5 +812,15 @@
     "poolInUse": "This pool still has tasks. Move or delete them first.",
     "filterLimit": "Saved views are limited to 40.",
     "filterMissing": "That saved view is gone. Refresh the library."
+  },
+  "bind": {
+    "title": "Link a workspace",
+    "hint": "Link an existing Paseo workspace to this note; completing the note will not archive it.",
+    "search": "Search workspaces or projects",
+    "empty": "No workspaces to link",
+    "emptyHint": "Create a workspace in Paseo first, then come back.",
+    "loading": "Reading workspaces…",
+    "retry": "Retry",
+    "linkTo": "Link {title}"
   }
 }

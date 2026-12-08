@@ -5,7 +5,7 @@ import { mkdir, open, readdir, readFile, rename, unlink } from "node:fs/promises
 import path from "node:path";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { launchInputSchema, launchReceiptSchema, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchReceipt, type LaunchRecord } from "../shared/launch";
+import { launchInputSchema, launchReceiptSchema, type BindableWorkspace, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchReceipt, type LaunchRecord } from "../shared/launch";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { fileReferences } from "../shared/files";
 import { fileMeta } from "./files";
@@ -23,6 +23,8 @@ const journalSchema = launchReceiptSchema.omit({ replayed: true }).extend({
   archivedAt: z.string().max(40).nullable().optional(),
   /** The ovnfs checkout a worktree launch opened; the snapshot keeps its work after the checkout is removed. */
   checkout: z.object({ name: z.string().max(200), path: z.string().max(2_000), snapshotId: z.string().max(200).nullable().optional() }).nullable().optional(),
+  /** A workspace the person linked to the note; it was not created by this plugin and is never archived by it. */
+  bound: z.boolean().optional(),
 });
 type Journal = z.infer<typeof journalSchema>;
 type Attachment = { type: "text"; mimeType: "text/plain"; contextKind?: string; title?: string; text: string } | { type: "uploaded_file"; id: string; fileName: string; mimeType: string; size: number; path: string };
@@ -427,6 +429,67 @@ export class LaunchService {
    * note's agents come from the agent directory by their note label (archived ones too), which also finds launches
    * whose records predate the note id. Never reads a timeline, so it wakes no unloaded agent.
    */
+  /** Paseo's active workspaces and their most recently used agent, for linking one to a note. */
+  async bindableWorkspaces(paseo: Paseo): Promise<BindableWorkspace[]> {
+    const [workspaces, agents] = await Promise.all([
+      paseo.workspaces.list({ page: { limit: 200 } }),
+      paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } }),
+    ]);
+    const latest = new Map<string, (typeof agents.entries)[number]["agent"]>();
+    for (const { agent } of agents.entries) {
+      if (agent.archivedAt || !agent.workspaceId || agent.background || agent.labels?.["paseo.parent-agent-id"]) continue;
+      const previous = latest.get(agent.workspaceId);
+      const stamp = (value: typeof agent) => value.lastUserMessageAt ?? value.updatedAt ?? value.createdAt ?? "";
+      if (!previous || stamp(agent) > stamp(previous)) latest.set(agent.workspaceId, agent);
+    }
+    const linked = new Set((await this.scanRecords()).flatMap(record => record.workspaceId ? [record.workspaceId] : []));
+    return workspaces.entries.filter(workspace => !workspace.internal && !linked.has(workspace.id)).map(workspace => {
+      const agent = latest.get(workspace.id) ?? null;
+      return {
+        id: workspace.id, name: workspace.name, title: workspace.title ?? null,
+        projectId: workspace.projectId, projectName: workspace.projectDisplayName,
+        directory: workspace.workspaceDirectory ?? workspace.projectRootPath ?? null, status: workspace.status,
+        activityAt: workspace.activityAt ?? workspace.statusEnteredAt ?? null,
+        agentId: agent?.id ?? null, agentTitle: agent?.title ?? null, provider: agent?.provider ?? null,
+      };
+    }).sort((a, b) => (b.activityAt ?? "").localeCompare(a.activityAt ?? ""));
+  }
+
+  /**
+   * Links a workspace that already exists to a note. The record lives beside the plugin's launches so cards, the detail
+   * and the status chip show it like any other session; `bound` keeps the task lifecycle from archiving someone else's
+   * workspace when the note is completed.
+   */
+  async bind(input: { itemId: string; sourceProjectId: string; workspaceId: string }, paseo: Paseo): Promise<LaunchRecord> {
+    const board = await this.boards.read(input.sourceProjectId);
+    if (!board.items.some(item => item.id === input.itemId && !item.deletedAt)) throw new Error(t("serverLaunch.noteMissing"));
+    // A workspace the plugin already recorded is not offered again; a repeat bind of the same note is idempotent.
+    const existing = (await this.scanRecords()).find(record => record.workspaceId === input.workspaceId);
+    if (existing) {
+      if (existing.itemId === input.itemId) return existing;
+      throw new Error(t("serverLaunch.workspaceBound"));
+    }
+    const workspace = (await this.bindableWorkspaces(paseo)).find(entry => entry.id === input.workspaceId);
+    if (!workspace) throw new Error(t("serverLaunch.workspaceMissing"));
+    const launchId = `bind-${createHash("sha256").update(`${input.sourceProjectId}:${input.itemId}:${input.workspaceId}`).digest("hex").slice(0, 16)}`;
+    const at = new Date().toISOString();
+    const record: Journal = {
+      launchId, stage: "started", workspaceId: input.workspaceId, agentId: workspace.agentId, error: null,
+      inputHash: createHash("sha256").update(`bind:${input.workspaceId}`).digest("hex"),
+      itemId: input.itemId, sourceProjectId: input.sourceProjectId, projectId: workspace.projectId, createdAt: at, archivedAt: null, bound: true,
+    };
+    await this.save(record);
+    this.scanned.delete(`${launchId}.json`);
+    return { launchId, itemId: input.itemId, stage: "started", workspaceId: input.workspaceId, agentId: workspace.agentId, error: null, at, archivedAt: null, bound: true };
+  }
+
+  async unbind(launchId: string): Promise<void> {
+    const record = await this.read(launchId);
+    if (!record?.bound) throw new Error(t("serverLaunch.notBound"));
+    await unlink(this.file(launchId)).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
+    this.scanned.delete(`${launchId}.json`);
+  }
+
   async records(options: { itemId?: string; paseo?: Paseo } = {}): Promise<{ revision: string; records: LaunchRecord[]; agents?: LaunchAgent[] }> {
     // A launch this process no longer runs (a reload or crash cut it short) is uncertain, as status() would report it.
     const records = (await this.scanRecords()).map(record => PENDING_STAGES.has(record.stage) && !this.active.has(record.launchId) && !this.accepting.has(record.launchId) ? { ...record, stage: "uncertain" as const } : record);
@@ -464,7 +527,7 @@ export class LaunchService {
         if (`${journal.launchId}.json` === name) {
           record = { launchId: journal.launchId, itemId: journal.itemId ?? null, stage: journal.stage, workspaceId: journal.workspaceId, agentId: journal.agentId,
             error: journal.error === null ? null : clip(journal.error, MAX_ERROR_CHARS + 100), at: journal.createdAt ?? info.mtime.toISOString(), archivedAt: journal.archivedAt ?? null,
-            checkout: journal.checkout ?? null };
+            checkout: journal.checkout ?? null, bound: journal.bound };
         }
       } catch { /* Not a launch record (or half written by an older version): leave it out. */ }
       this.scanned.set(name, { key, record });

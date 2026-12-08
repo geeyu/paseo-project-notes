@@ -256,6 +256,19 @@ export async function call(method, input) {
       progress(launch);
       return { ...launch, replayed: false };
     }
+    case "project-notes.bindable-workspaces": return { workspaces: [
+      { id: "wks_external", name: "外部工作区", title: "外部工作区", projectId: "prj_web", projectName: "web-app", directory: "/tmp/external", status: "running", activityAt: new Date(NOW - 5 * 60_000).toISOString(), agentId: "agent_7c21e0", agentTitle: "外部会话", provider: "claude" },
+    ] };
+    case "project-notes.bind-workspace": {
+      const record = { launchId: `bind-${input.itemId.slice(0, 8)}`, itemId: input.itemId, stage: "started", workspaceId: input.workspaceId, agentId: null, error: null, at: new Date(NOW).toISOString(), bound: true };
+      launchRecords.push(record);
+      return record;
+    }
+    case "project-notes.unbind-workspace": {
+      const index = launchRecords.findIndex(record => record.launchId === input.launchId);
+      if (index >= 0) launchRecords.splice(index, 1);
+      return { ok: true };
+    }
     case "project-notes.launches": {
       if (input.itemId) return { revision: "launches-1", records: launchRecords.filter(record => record.itemId === input.itemId),
         agents: input.itemId === uuid(1) ? [{ agentId: "agent_archived", launchId: "launch-preview-4", workspaceId: "wks_archived", title: "弱网重试提示", provider: "claude", status: "idle", archivedAt: new Date(NOW - 20 * 60 * 60_000).toISOString(), createdAt: launchRecords[3].at, updatedAt: launchRecords[3].at }] : [] };
