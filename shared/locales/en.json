@@ -131,7 +131,9 @@
     "aiDone": "Organized with AI",
     "aiLocal": "AI unavailable; organized by keywords",
     "aiFailed": "AI organize failed. Your draft has been kept.",
-    "aiFallback": "AI is unavailable right now; organized from keywords."
+    "aiFallback": "AI is unavailable right now; organized from keywords.",
+    "moreAttributes": "More attributes",
+    "fewerAttributes": "Hide attributes"
   },
   "detail": {
     "start": "Start work",

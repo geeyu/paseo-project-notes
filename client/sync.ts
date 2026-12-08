@@ -6,8 +6,8 @@ import type { BoardProject, BoardSnapshot, DashboardUpdate, UnavailableBoard } f
  */
 export interface DashboardData { revision: string | null; changedAt: number; projects: BoardProject[]; boards: BoardSnapshot[]; unavailable?: UnavailableBoard[]; writeEpoch?: number; pendingProjectIds?: string[] }
 
-export const POLL_FAST_MS = 5_000;
-export const POLL_IDLE_MS = 15_000;
+export const POLL_FAST_MS = 8_000;
+export const POLL_IDLE_MS = 30_000;
 /** Without any change for this long, polling relaxes to the idle interval. */
 export const IDLE_AFTER_MS = 60_000;
 

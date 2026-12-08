@@ -129,14 +129,14 @@ describe("NotesSurface polling", () => {
     // The library tree loads alongside the board; let its one-time commit land before counting re-renders.
     await advance(100);
     const committed = commits;
-    await advance(5_000);
+    await advance(8_000);
     expect(dashboardCalls().map(call => call.input)).toEqual([{}, { revision: "rev-1" }]);
     expect(texts(root)).toContain("上线检查");
     // An unchanged poll keeps the same data object: React commits nothing.
     expect(commits - committed).toBeLessThanOrEqual(1);
     // A change elsewhere (e.g. the CLI) arrives as a delta on the next poll.
     serverBoard = board(2, "命令行改过"); serverRevision = "rev-2";
-    await advance(5_000);
+    await advance(8_000);
     expect(texts(root)).toContain("命令行改过");
     expect(commits).toBeGreaterThan(committed);
     expect(dashboardCalls().at(-1)!.input).toEqual({ revision: "rev-1" });
@@ -170,9 +170,9 @@ describe("NotesSurface polling", () => {
     await mount();
     await advance(60_000);
     const beforeIdle = dashboardCalls().length;
-    expect(beforeIdle).toBe(13); // initial load + 12 fast polls
+    expect(beforeIdle).toBe(8); // initial load + 7 fast polls
     await advance(30_000);
-    expect(dashboardCalls().length - beforeIdle).toBe(2); // every 15 s now
+    expect(dashboardCalls().length - beforeIdle).toBe(1); // every 30 s now
   });
 
   it("shows its own write immediately and returns to fast polling", async () => {
@@ -190,7 +190,7 @@ describe("NotesSurface polling", () => {
     // The card now shows 进行中: its status glyph offers the next step.
     expect(root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "上线检查：移到进行中")).toHaveLength(0);
     expect(root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "上线检查：移到已完成")).toHaveLength(1);
-    await advance(5_000);
+    await advance(8_000);
     expect(dashboardCalls()).toHaveLength(callsBefore + 1);
   });
 });
@@ -386,7 +386,7 @@ describe("NotesSurface actions", () => {
     expect(writes().at(-1)!.input.operation).toEqual({ type: "purge", id: itemId, expectedRevision: 2 });
     expect(texts(root)).toContain("回收站是空的");
     serverBoard = { ...board(4), items: [{ ...board(4).items[0]!, deletedAt: now }] }; serverRevision = "rev-4";
-    await advance(5_000);
+    await advance(8_000);
     await press(root, "更多操作"); await press(root, "清空回收站");
     expect(writes()).toHaveLength(2);
     await press(root, "确认彻底删除"); await advance(0);
@@ -436,9 +436,9 @@ describe("NotesSurface actions", () => {
     const root = await mount();
     await press(root, "上线检查：移到进行中"); await advance(0);
     await press(root, "上线检查：移到已完成"); await advance(0);
-    await advance(5_000);
+    await advance(8_000);
     expect(dashboardCalls().at(-1)!.input).toEqual({ revision: "rev-1", refreshProjectIds: ["prj_git"] });
-    await advance(5_000);
+    await advance(8_000);
     expect(dashboardCalls().at(-1)!.input).toEqual({ revision: "rev-3" });
   });
 
@@ -450,7 +450,7 @@ describe("NotesSurface actions", () => {
     const title = () => root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "标题");
     expect(save().props.accessibilityState).toMatchObject({ disabled: false });
     serverBoard = board(2, "别处改过"); serverRevision = "rev-2";
-    await advance(5_000);
+    await advance(8_000);
     expect(save().props.accessibilityState).toMatchObject({ disabled: true });
     expect(title().props.value).toBe("上线检查"); // the draft is kept
     await press(root, "载入最新");

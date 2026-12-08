@@ -31,6 +31,7 @@ describe("packaging", () => {
     const manifest = await json("paseo-plugin.json"), pkg = await json("package.json"), lock = await json("package-lock.json");
     const minimum = /^>=(\d+\.\d+\.\d+)$/.exec(manifest.requirements.paseo)?.[1];
     expect(minimum).toBe("0.20.1");
+    expect(manifest.requirements.app).toBe(">=0.19.2");
     for (const name of ["@getpaseo/plugin", "@getpaseo/client", "@getpaseo/protocol"]) {
       expect(pkg.devDependencies[name]).toBe(minimum);
       expect(lock.packages[`node_modules/${name}`].version).toBe(minimum);

@@ -48,6 +48,8 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   const [analyzeNotice, setAnalyzeNotice] = useState<{ message: string; tone: "info" | "warning" } | null>(null);
   const [pasting, setPasting] = useState(false);
   const [fileOpen, setFileOpen] = useState(false);
+  // A new note only needs its body; deadline, tags and marks stay behind one optional row.
+  const [moreOpen, setMoreOpen] = useState(false);
   const [filePath, setFilePath] = useState("");
   const [dueText, setDueText] = useState(editor.fields.due ?? "");
   const [tagText, setTagText] = useState((editor.fields.tags ?? []).join(", "));
@@ -218,6 +220,8 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
       <View style={{ gap: space.sm }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
           <Button theme={theme} label={t("files.insert")} icon="Paperclip" size="sm" disabled={busy} onPress={() => setFileOpen(value => !value)} />
+          <Spacer />
+          {creating ? <Button theme={theme} label={moreOpen ? t("editor.fewerAttributes") : t("editor.moreAttributes")} icon={moreOpen ? "ChevronUp" : "SlidersHorizontal"} size="sm" variant="ghost" onPress={() => setMoreOpen(value => !value)} /> : null}
         </View>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("files.insertHint")}</Text>
         {fileOpen ? <View style={{ gap: space.sm }}>
@@ -244,6 +248,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
           </View>)}
         </View>
       </View> : null}
+      {!creating || moreOpen ? <>
       <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.due")}</FieldLabel>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
@@ -284,6 +289,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
           </View>
         </View>
       </View>
+      </> : null}
       {compact ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>{copyDraft}<Spacer />{cancel}</View> : null}
     </ScrollView>
     {compact ? null : <View style={[bar, { borderTopWidth: hairline }]}>

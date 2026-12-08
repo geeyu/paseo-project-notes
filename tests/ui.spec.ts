@@ -47,6 +47,25 @@ test("create: a new card is visible even when a type filter or search would hide
   await expect(button(page, "修复登录页崩溃")).toBeVisible();
 });
 
+test("detail: the body reads before its metadata", async ({ page }, info) => {
+  await open(page);
+  await button(page, "弱网时给购物车加上重试提示").click();
+  const scope = info.project.name === "mobile" ? page : page.getByRole("dialog", { name: "任务详情" });
+  const body = scope.getByText(/手机网络差时提交偶尔 30 秒超时/).last();
+  const type = scope.getByRole("button", { name: "需求", exact: true }).last();
+  const [bodyBox, typeBox] = await Promise.all([body.boundingBox(), type.boundingBox()]);
+  expect(bodyBox!.y).toBeLessThan(typeBox!.y);
+});
+
+test("create: secondary attributes stay collapsed until asked for", async ({ page }) => {
+  await open(page);
+  await button(page, "新建任务").click();
+  const dialog = page.getByRole("dialog", { name: "新建任务" });
+  await expect(dialog.getByText("截止日期", { exact: true })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "更多属性", exact: true }).click();
+  await expect(dialog.getByText("截止日期", { exact: true })).toBeVisible();
+});
+
 test("analyze: AI 整理 fills the title on an existing card, then 保存 writes the suggested type and priority", async ({ page }) => {
   await open(page, "&scenario=ai");
   await button(page, "整理 2.0 迁移后的发布清单").click();

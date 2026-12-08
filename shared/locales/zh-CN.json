@@ -131,7 +131,9 @@
     "aiDone": "已用 AI 整理",
     "aiLocal": "AI 不可用，已按关键词整理",
     "aiFailed": "AI 整理失败，草稿已保留。",
-    "aiFallback": "AI 暂时不可用，已按关键词整理。"
+    "aiFallback": "AI 暂时不可用，已按关键词整理。",
+    "moreAttributes": "更多属性",
+    "fewerAttributes": "收起属性"
   },
   "detail": {
     "start": "开始处理",
