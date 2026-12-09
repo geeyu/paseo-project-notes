@@ -59,6 +59,8 @@ export const fieldsSchema = z.object({
   /** The pool (需求池) and module a task is filed under. Absent on tasks written before the library. */
   poolId: z.string().max(512).nullable().optional(),
   moduleId: z.string().max(128).nullable().optional(),
+  /** The Paseo project (code repository) this note starts in; a pool's first bound repository fills it. */
+  repoId: z.string().max(512).nullable().optional(),
   workType: workTypeSchema.optional(),
   /** When the card last entered `done`: set on the transition, cleared on leaving it. Read-only for clients. */
   completedAt: z.string().nullable().optional(),

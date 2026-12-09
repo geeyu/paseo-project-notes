@@ -42,13 +42,13 @@ function providerStatus(status: string): string {
 }
 const canResetOptions = (receipt: LaunchReceipt | null) => Boolean(receipt?.stage === "rejected" && !receipt.workspaceId && !receipt.agentId);
 
-function sessionFor(hostId: string, item: BoardItem): LaunchSession {
+function sessionFor(hostId: string, item: BoardItem, initialRepoId: string | null = null): LaunchSession {
   const key = `${hostId}:${item.projectId}:${item.id}`;
   const existing = sessions.get(key);
   if (existing) return existing;
   const session: LaunchSession = {
     launchId: newLaunchId(),
-    form: { projectId: item.projectId === INBOX_PROJECT_ID ? "" : item.projectId, title: item.title, prompt: `${item.title}\n\n${item.body}`.trim(), isolation: "local", baseBranch: "", profileId: null, provider: "", model: "", modeId: "", thinkingOptionId: "" },
+    form: { projectId: initialRepoId ?? item.repoId ?? (item.projectId === INBOX_PROJECT_ID ? "" : item.projectId), title: item.title, prompt: `${item.title}\n\n${item.body}`.trim(), isolation: "local", baseBranch: "", profileId: null, provider: "", model: "", modeId: "", thinkingOptionId: "" },
     input: null, receipt: null, error: null, initialized: false, autoOpened: false, options: null, optionsProjectId: null, catalogProjectId: null, sourceRevision: item.revision, sourceTitle: item.title, sourceBody: item.body, emptyStatusCount: 0,
   };
   sessions.set(key, session);
@@ -117,8 +117,8 @@ function Hint({ theme, children, padded = false }: { theme: Theme; children: str
 
 const stageHints = (): Partial<Record<LaunchReceipt["stage"], string>> => ({ uncertain: t("launchUi.uncertainHint"), rejected: t("launchUi.rejectedHint"), started: t("launchUi.startedHint") });
 
-export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, navigation }: PluginSurfaceProps & { item: BoardItem; open: boolean; onOpenChange: (open: boolean) => void }) {
-  const [session] = useState(() => sessionFor(host.id, item));
+export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, navigation, repoIds, defaultRepoId }: PluginSurfaceProps & { item: BoardItem; open: boolean; onOpenChange: (open: boolean) => void; repoIds?: readonly string[]; defaultRepoId?: string | null }) {
+  const [session] = useState(() => sessionFor(host.id, item, defaultRepoId ?? null));
   const [launchId, setLaunchId] = useState(session.launchId);
   const [form, setForm] = useState<Form>(() => session.form);
   const [receipt, setReceipt] = useState<LaunchReceipt | null>(() => session.receipt);
@@ -192,7 +192,8 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     setForm(previous => { const next = { ...previous, ...patch }; session.form = next; return next; });
   };
   const available = options.data ?? (session.optionsProjectId === optionsProjectId ? session.options : null);
-  const projects = available?.projects.filter(project => project.id !== INBOX_PROJECT_ID && project.path.trim()) ?? [];
+  const allowedRepos = repoIds?.length ? new Set(repoIds) : null;
+  const projects = available?.projects.filter(project => project.id !== INBOX_PROJECT_ID && project.path.trim() && (!allowedRepos || allowedRepos.has(project.id))) ?? [];
   const selectedProject = projects.find(project => project.id === form.projectId);
   const selectedProvider = available?.providers.find(provider => provider.id === form.provider);
   const selectedModel = selectedProvider?.models.find(model => model.id === form.model);

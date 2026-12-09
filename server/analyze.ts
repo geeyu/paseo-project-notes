@@ -12,7 +12,8 @@ import { t } from "../shared/text";
 type Paseo = PluginHandlerContext["paseo"];
 
 const TIMEOUT_MS = 20_000;
-const MIN_BODY_LENGTH = 20;
+// A short note can still name a bug or a goal; one word cannot. Below this the local guess is the whole answer.
+const MIN_BODY_LENGTH = 8;
 const MAX_TITLE = 60;
 const MAX_ERROR_CHARS = 400;
 

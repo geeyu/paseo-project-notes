@@ -262,9 +262,9 @@ function NotesApp(props: HostProps & { defaultProjectId?: string }) {
 }
 
 /** Adds, renames and deletes pools and modules. Small on purpose: the tree is set up once and then lived in. */
-function TaxonomyManager({ theme, open, onClose, pools, modules, stats, apply, error, onDismiss }: {
-  theme: PluginTheme; open: boolean; onClose(): void; pools: readonly Pool[]; modules: readonly Module[]; stats: { pool: Map<string, number>; module: Map<string, number> };
-  apply(operation: TaxonomyOperation): Promise<boolean>; error?: string | null; onDismiss?(): void;
+function TaxonomyManager({ theme, open, onClose, pools, modules, repos, stats, apply, error, onDismiss }: {
+  theme: PluginTheme; open: boolean; onClose(): void; pools: readonly Pool[]; modules: readonly Module[]; repos: readonly { id: string; name: string }[];
+  stats: { pool: Map<string, number>; module: Map<string, number> }; apply(operation: TaxonomyOperation): Promise<boolean>; error?: string | null; onDismiss?(): void;
 }) {
   const { colors } = theme;
   const [poolName, setPoolName] = useState("");
@@ -297,6 +297,18 @@ function TaxonomyManager({ theme, open, onClose, pools, modules, stats, apply, e
           {confirming === pool.id
             ? <Button theme={theme} label={t("board.confirmPurge")} size="sm" tone="danger" onPress={() => void apply({ type: "pool.delete", id: pool.id }).then(ok => { if (ok) setConfirming(null); })} />
             : <IconButton theme={theme} icon="Trash2" size="sm" label={t("library.deletePool")} onPress={() => setConfirming(pool.id)} />}
+        </View>
+        {/* A pool's launch defaults: the first repository is the default, the rest are the only alternatives. */}
+        <View style={{ gap: space.xs, paddingLeft: space.lg }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("library.repoBind")}</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+            {repos.map(repo => {
+              const at = (pool.repoIds ?? []).indexOf(repo.id), selected = at >= 0;
+              return <Chip key={repo.id} theme={theme} label={selected && at === 0 ? `${repo.name} · ${t("library.repoDefault")}` : repo.name} selected={selected}
+                onPress={() => void apply({ type: "pool.update", id: pool.id, repoIds: selected ? (pool.repoIds ?? []).filter(id => id !== repo.id) : [...(pool.repoIds ?? []), repo.id] })} />;
+            })}
+          </View>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{(pool.repoIds ?? []).length ? t("library.repoBindHint") : t("library.repoNone")}</Text>
         </View>
         {modules.filter(module => module.poolId === pool.id).map(module => <View key={module.id} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingLeft: space.lg }}>
           {renaming?.type === "module" && renaming.id === module.id
@@ -372,7 +384,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const [bindItem, setBindItem] = useState<BoardItem | null>(null);
   const unbindWorkspace = useRpc(unbindWorkspaceRpc);
   // Where to come back to when the launch dialog closes: opening it from a note's detail must not drop the detail.
-  const [launchReturn, setLaunchReturn] = useState<Sheet | null>(null);
+
   // Only an explicit refresh shows 同步中; background polls must not re-render the board.
   const [refreshing, setRefreshing] = useState(false);
   const mutation = useMutation({ mutationFn: (input: WriteBoardInput) => write(input), onSuccess: result => { patchBoard(result.board); } });
@@ -477,6 +489,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   };
 
   const projects = board.data?.projects ?? NO_PROJECTS;
+  const repos = useMemo(() => projects.filter(project => project.id !== INBOX_PROJECT_ID && !project.retired && project.path.trim()).map(project => ({ id: project.id, name: project.name })), [projects]);
   const boards = board.data?.boards ?? NO_BOARDS;
   // Quick prompt titles, {{variables}} and trash follow the notes; each entry only from a copy of its note newer than it.
   const latestBoards = useRef(boards);
@@ -505,6 +518,19 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   /** A task's pool: set when filed, else the board it was written to (every legacy board became a pool). */
   const poolOf = useCallback((item: BoardItem) => item.poolId ?? item.projectId, []);
   const poolById = useMemo(() => new Map(pools.map(pool => [pool.id, pool])), [pools]);
+  // A pool's bound repositories are the only choices; the first is the default. An unbound pool still gets one
+  // fallback so "create and start" never opens a picker, matching the configured default.
+  const repoIdsFor = useCallback((poolId: string | null | undefined) => {
+    const pool = poolId ? poolById.get(poolId) : null;
+    const bound = (pool?.repoIds ?? []).filter(id => repos.some(repo => repo.id === id));
+    if (bound.length) return bound;
+    return repos.some(repo => repo.id === poolId) ? [poolId!] : [];
+  }, [poolById, repos]);
+  const reposFor = useCallback((poolId: string | null | undefined) => {
+    const ids = repoIdsFor(poolId), found = ids.flatMap(id => repos.filter(repo => repo.id === id));
+    return found.length ? found : repos.slice(0, 1);
+  }, [repoIdsFor, repos]);
+  const defaultRepoFor = useCallback((poolId: string | null | undefined) => reposFor(poolId)[0]?.id ?? null, [reposFor]);
   const filterById = useMemo(() => new Map(filters.map(filter => [filter.id, filter])), [filters]);
   const activeFilter = selection.kind === "filter" ? filterById.get(selection.filterId) ?? null : null;
   const moduleById = useMemo(() => new Map(modules.map(module => [module.id, module])), [modules]);
@@ -691,6 +717,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const detailChildren = sheetItem ? allItems.filter(entry => entry.parentId === sheetItem.id && entry.deletedAt === null)
     .sort((a, b) => Number(a.status === "done") - Number(b.status === "done") || b.updatedAt.localeCompare(a.updatedAt)) : [];
   const editorParent = editor?.fields.parentId ? allItems.find(item => item.id === editor.fields.parentId) ?? null : null;
+  const editorRepos = useMemo(() => reposFor(editor?.fields.poolId), [reposFor, editor?.fields.poolId]);
 
   const openSection = (key: string) => setClosedSections(current => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
   const toggleSection = (key: string) => setClosedSections(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
@@ -698,7 +725,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     setOperationError(null);
     // A subtask lives in the parent's board, pool, module and work type; its status starts at 待办.
     if (parent) {
-      const fields: NoteFields = { ...newFields("task", "todo", { poolId: parent.poolId ?? parent.projectId, moduleId: parent.moduleId ?? null, workType: parent.workType }), parentId: parent.id };
+      const poolId = parent.poolId ?? parent.projectId;
+      const fields: NoteFields = { ...newFields("task", "todo", { poolId, moduleId: parent.moduleId ?? null, workType: parent.workType }), parentId: parent.id, repoId: parent.repoId ?? defaultRepoFor(poolId) };
       setDetailStack(current => current.includes(itemKey(parent)) ? current : [...current, itemKey(parent)]);
       setSheet({ mode: "editor", returnTo: itemKey(parent), editor: { original: null, projectId: parent.projectId, fields } });
       return;
@@ -709,7 +737,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     const poolId = filedPool ?? (projects.some(project => project.id === suggested) ? suggested : INBOX_PROJECT_ID);
     const selectedModule = kind === "task" && selection.kind === "module" ? selection.moduleId : activeFilter?.moduleId ?? null;
     const moduleId = selectedModule && selectedModule !== "__ungrouped__" ? selectedModule : null;
-    setSheet({ mode: "editor", returnTo, editor: { original: null, projectId: suggested, fields: newFields(kind, status, { poolId, moduleId }) } });
+    setSheet({ mode: "editor", returnTo, editor: { original: null, projectId: suggested, fields: { ...newFields(kind, status, { poolId, moduleId }), repoId: defaultRepoFor(poolId) } } });
   };
   const closeSheet = () => { if (sheet?.mode === "editor" && inFlight.current) return; setSheet(null); setDetailStack([]); setOperationError(null); };
   const cancelEditor = () => {
@@ -729,12 +757,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (sheet?.mode === "editor") { if (!inFlight.current) cancelEditor(); return; }
     closeSheet();
   };
-  const closeLaunch = (open: boolean) => {
-    setLaunchOpen(open);
-    if (open) return;
-    setSheet(launchReturn);
-    setLaunchReturn(null);
-  };
+  const closeLaunch = (open: boolean) => setLaunchOpen(open);
   const unbindWorkspaceFrom = async (launchId: string) => {
     try {
       await unbindWorkspace({ launchId });
@@ -745,12 +768,12 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     } catch (error) { if (mounted.current) setOperationError(errorText(error)); }
   };
   const updateDraft = (fields: Partial<Editor["fields"]>) => setSheet(current => current?.mode === "editor" ? { ...current, editor: { ...current.editor, fields: { ...current.editor.fields, ...fields } } } : current);
-  const save = async () => {
+  const save = async (start = false) => {
     if (sheet?.mode !== "editor") return;
     const { editor: draft, returnTo } = sheet;
     if (!projects.some(project => project.id === draft.projectId)) { setOperationError(t("board.invalidProject")); return; }
     const creating = draft.original === null;
-    let fields: NoteFields = { ...draft.fields, title: draft.fields.title.trim() };
+    let fields: NoteFields = { ...draft.fields, title: draft.fields.title.trim(), ...(creating && start ? { status: "doing" as const } : {}) };
     // A new card is organized locally at once: the title is derived when blank and attributes fill gaps. The agent
     // refines exactly those fields afterwards, so creating never waits for it.
     const inferred = creating && draft.fields.body.trim()
@@ -760,8 +783,13 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (inferred) {
       const task = fields.kind === "task";
       if (!fields.title && inferred.title) { fill.title = true; fields = { ...fields, title: inferred.title }; }
-      if (task && (!fields.workType || fields.workType === "requirement") && inferred.workType !== fields.workType) {
-        fill.workType = true; fields = { ...fields, workType: inferred.workType };
+      if (task) {
+        // A subtask inherits its parent's type. A root create hides type, so the agent may refine it, but a local
+        // "requirement" is only a default: a bug word in the body should show immediately.
+        fill.workType = !fields.parentId;
+        if (!fields.parentId && (!fields.workType || fields.workType === "requirement") && inferred.workType !== fields.workType) {
+          fields = { ...fields, workType: inferred.workType };
+        }
       }
       if (fields.priority !== "high" && inferred.priority === "high") { fill.priority = true; fields = { ...fields, priority: "high" }; }
       if (!fields.tags?.length && inferred.tags.length) { fill.tags = true; fields = { ...fields, tags: inferred.tags }; }
@@ -781,7 +809,10 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       void request.then(result => {
         if (!mounted.current) return;
         patchBoard(result.board);
-        toast.show(t("library.saved"), { variant: "success" });
+        if (start) {
+          const created = result.board.items.find(item => item.id === result.itemId);
+          if (created) void startNote(created);
+        } else toast.show(t("library.saved"), { variant: "success" });
       }).catch(error => {
         if (!mounted.current) return;
         setOperationError(errorText(error));
@@ -852,30 +883,29 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     setSheet({ mode: "detail", key });
   };
 
+  /** One click starts a note in its configured repository; no settings dialog unless asked for from the card menu. */
+  const startNote = async (item: BoardItem) => {
+    if (starting.current.has(item.id)) return;
+    starting.current.add(item.id);
+    setPendingKey(itemKey(item));
+    try {
+      setSheet(null);
+      const result = await orchestrate({ launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
+        sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId, ...(item.repoId ? { repoId: item.repoId } : {}) });
+      void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", host.id] });
+      if (!mounted.current) return;
+      if (result.error) setOperationError(result.error);
+      else toast.show(t(item.kind === "task" ? "board.orchestrated" : "board.started"), { variant: "success" });
+    } catch (error) {
+      if (mounted.current) setOperationError(error instanceof Error ? error.message : t("launchUi.requestFailed"));
+    } finally { starting.current.delete(item.id); if (mounted.current) setPendingKey(null); }
+  };
+
   // Stable row callbacks that always run the latest handlers, so memoized rows skip unrelated re-renders.
   const latest = useRef<NoteActions>(null as unknown as NoteActions);
   latest.current = {
     open: item => openDetail(item),
-    start: item => {
-      setOperationError(null);
-      // Only filed tasks hand off in one click. Prompts keep their own text, and the inbox has no code directory.
-      if (item.kind !== "task" || item.projectId === INBOX_PROJECT_ID) { setLaunchReturn(sheet); setSheet(null); setLaunchItem(item); setLaunchOpen(true); return; }
-      if (starting.current.has(item.id)) return;
-      starting.current.add(item.id);
-      void (async () => {
-        setPendingKey(itemKey(item));
-        try {
-          const result = await orchestrate({ launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`, sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId });
-          void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", host.id] });
-          if (!mounted.current) return;
-          setSheet(null);
-          if (result.error) setOperationError(result.error);
-          else toast.show(t("board.orchestrated"), { variant: "success" });
-        } catch (error) {
-          if (mounted.current) setOperationError(error instanceof Error ? error.message : t("launchUi.requestFailed"));
-        } finally { starting.current.delete(item.id); if (mounted.current) setPendingKey(null); }
-      })();
-    },
+    start: item => { setOperationError(null); void startNote(item); },
     edit: item => { setOperationError(null); setSheet({ mode: "editor", editor: editorFor(item), returnTo: sheet?.mode === "detail" ? itemKey(item) : null }); },
     copy: item => void copy(item.body || item.title),
     remove: item => void perform(item.projectId, { type: "delete", id: item.id, expectedRevision: item.revision }, itemKey(item)).then(result => {
@@ -1135,8 +1165,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
             onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} />
         </> : null}
         {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
-          pools={pools} modules={modules} knownTags={knownTags} onFiling={(poolId, moduleId) => updateDraft({ poolId, moduleId })} onManage={() => setManageOpen(true)}
-          onChange={updateDraft} onCancel={cancelEditor} onSave={() => void save()} onCopyDraft={() => void copy(`${editor.fields.title}\n\n${editor.fields.body}`.trim())}
+          pools={pools} modules={modules} repos={editorRepos} knownTags={knownTags} onFiling={(poolId, moduleId) => updateDraft({ poolId, moduleId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)}
+          onChange={updateDraft} onCancel={cancelEditor} onSave={() => void save()} onStart={() => void save(true)} onCopyDraft={() => void copy(`${editor.fields.title}\n\n${editor.fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} /> : null}
       </Modal.Content>
     </Modal>
@@ -1155,6 +1185,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     {services ? <QuickManager theme={theme} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} find={quickNote} busy={quickBusy} error={quickError}
       onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))} /> : null}
     {launchItem ? <LaunchDialog key={`${host.id}:${itemKey(launchItem)}`} theme={theme} host={host} layout={{ ...layout, compact }} navigation={navigation}
+      repoIds={reposFor(launchItem.poolId ?? launchItem.projectId).map(repo => repo.id)} defaultRepoId={launchItem.repoId ?? defaultRepoFor(launchItem.poolId ?? launchItem.projectId)}
       item={allItems.find(item => itemKey(item) === itemKey(launchItem)) ?? launchItem} open={launchOpen} onOpenChange={closeLaunch} /> : null}
     {compact && sheet?.mode === "detail" && sheetItem ? <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 30, backgroundColor: colors.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
@@ -1179,7 +1210,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       </View>
     </View> : null}
     <WorkspaceBinder theme={theme} hostId={host.id} item={bindItem} open={bindItem !== null} onOpenChange={open => { if (!open) setBindItem(null); }} />
-    <TaxonomyManager theme={theme} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} modules={modules} stats={stats} apply={applyTaxonomy}
+    <TaxonomyManager theme={theme} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} modules={modules} repos={repos} stats={stats} apply={applyTaxonomy}
       error={operationError} onDismiss={() => setOperationError(null)} />
     <FilterDialog theme={theme} open={filterOpen} onClose={() => setFilterOpen(false)} pools={pools} modules={modules} filters={filters} busy={false} apply={applyTaxonomy} />
     <MoveDialog theme={theme} open={moving !== null} count={moving?.length ?? 0} pools={pools} modules={modules} onClose={() => setMoving(null)} onMove={(poolId, moduleId) => void moveSelected(poolId, moduleId)} />
@@ -1190,6 +1221,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       { key: "move", section: t("board.sectionView"), label: t("detail.move"), icon: "FolderInput", onPress: () => setMoving([cardMenu]) },
       { key: "pin", section: t("board.sectionManage"), label: cardMenu.pinned ? t("detail.pinned") : t("detail.pin"), icon: "Pin", onPress: () => actions.update(cardMenu, { pinned: !cardMenu.pinned }) },
       { key: "priority", section: t("board.sectionManage"), label: cardMenu.priority === "high" ? t("detail.priority") : t("detail.markPriority"), icon: "Flag", onPress: () => actions.update(cardMenu, { priority: cardMenu.priority === "high" ? "normal" : "high" }) },
+      ...(cardMenu.deletedAt === null ? [{ key: "launch", section: t("board.sectionManage"), label: t("launchUi.settings"), icon: "Settings2", onPress: () => { setLaunchItem(cardMenu); setLaunchOpen(true); } }] : []),
       { key: "delete", section: t("board.sectionMaintain"), label: t("detail.delete"), icon: "Trash2", tone: "danger", onPress: () => actions.remove(cardMenu) },
     ] : []} />
   </View>;

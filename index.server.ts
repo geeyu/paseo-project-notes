@@ -22,7 +22,7 @@ import { LaunchService, loadLaunchOptions } from "./server/launch";
 import { AnalyzeService } from "./server/analyze";
 import { AutoOrganizer, type OrganizeScope } from "./server/auto-organize";
 import { analyzeRpc } from "./shared/analyze";
-import { notesCliPath, orchestrationInput } from "./server/orchestrate";
+import { chooseRepoId, noteLaunchInput, notesCliPath, orchestrationInput } from "./server/orchestrate";
 import { TaskLifecycle } from "./server/lifecycle";
 import { lifecycleSettings } from "./shared/lifecycle";
 import { bindableWorkspacesRpc, bindWorkspaceRpc, launchesRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc } from "./shared/launch";
@@ -125,8 +125,18 @@ export default function contribute(server: PluginServerContext) {
     if (!note) throw new Error(t("serverLaunch.noteMissing"));
     // A subtask tells its new session what the parent asks for; a parent already in the trash contributes nothing.
     const parent = note.parentId ? board.items.find(item => item.id === note.parentId && !item.deletedAt) ?? null : null;
-    const options = await loadLaunchOptions(paseo, input.projectId, () => projects.list(paseo));
-    return launches.start(orchestrationInput(input, note, options, await notesCliPath(paseo), parent), paseo);
+    const listed = await projects.list(paseo);
+    const valid = new Set(listed.map(project => project.projectId));
+    // The taxonomy file already exists once the board is open; reading it directly avoids scanning every board on a start.
+    const pool = (await taxonomy.read()).pools.find(value => value.id === (note.poolId ?? note.projectId));
+    // Explicit choice, then the note's own repository, then the pool's bound order, then the old board id, then the
+    // first Paseo project: starting a note never opens a picker to satisfy a missing setting.
+    const repoId = chooseRepoId([input.repoId, note.repoId, ...(pool?.repoIds ?? []), input.projectId, listed[0]?.projectId], valid);
+    if (!repoId) throw new Error(t("serverLaunch.projectMissing"));
+    const options = await loadLaunchOptions(paseo, repoId, async () => listed);
+    return launches.start(note.kind === "task"
+      ? orchestrationInput(input, note, options, await notesCliPath(paseo), parent)
+      : noteLaunchInput(input, note, options), paseo);
   });
   handle(launchStatusRpc, (input, { paseo }) => launches.status(input.launchId, paseo));
   handle(bindableWorkspacesRpc, async (_input, { paseo }) => ({ workspaces: await launches.bindableWorkspaces(paseo) }));

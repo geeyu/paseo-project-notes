@@ -99,7 +99,8 @@ describe("English views", () => {
     expect(texts()).toContain("用户原始标题");
     expect(texts()).toContain("To do");
     await press("New task");
-    expect(buttons()).toContain("Save");
+    expect(buttons()).toContain("Save for later");
+    expect(buttons()).toContain("Create and start");
     expect(texts()).toEqual(expect.arrayContaining(["Body"]));
     expect(renderer!.root.find(node => is(node, "Modal")).props.title).toBe("New task");
   });

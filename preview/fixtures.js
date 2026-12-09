@@ -11,12 +11,12 @@ globalThis.__notesCalls = [];
 
 const projects = [
   { id: "__inbox__", name: "随手记", path: "暂不归入项目的想法" },
-  { id: "prj_web", name: "web-app", path: "/home/user/projects/web-app", kind: "git" },
-  { id: "prj_checkout", name: "checkout-service", path: "/home/user/projects/checkout-service", kind: "git" },
-  { id: "prj_release", name: "release-pipeline", path: "/home/user/projects/release-pipeline", kind: "git" },
-  { id: "prj_monitor", name: "infra-monitor", path: "/home/user/infra-monitor", kind: "directory" },
-  { id: "prj_docs", name: "design-docs", path: "/home/user/projects/design-docs", kind: "git" },
-  { id: "prj_retired_7f3a9c21", name: "历史项目 · 7f3a9c21", path: "项目已移除，手记仍保留" },
+  { id: "prj_web", repoIds: ["prj_web"], name: "web-app", path: "/home/user/projects/web-app", kind: "git" },
+  { id: "prj_checkout", repoIds: ["prj_checkout"], name: "checkout-service", path: "/home/user/projects/checkout-service", kind: "git" },
+  { id: "prj_release", repoIds: ["prj_release"], name: "release-pipeline", path: "/home/user/projects/release-pipeline", kind: "git" },
+  { id: "prj_monitor", repoIds: ["prj_monitor"], name: "infra-monitor", path: "/home/user/infra-monitor", kind: "directory" },
+  { id: "prj_docs", repoIds: ["prj_docs"], name: "design-docs", path: "/home/user/projects/design-docs", kind: "git" },
+  { id: "prj_retired_7f3a9c21", name: "历史项目 · 7f3a9c21", path: "项目已移除，手记仍保留", retired: true },
 ];
 
 let sequence = 0;
@@ -57,12 +57,12 @@ const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const taxonomy = {
   revision: 1,
   pools: [
-    { id: "prj_web", name: "AI 伴学", color: "blue", order: 0, createdAt: new Date(NOW).toISOString() },
-    { id: "prj_checkout", name: "教研云", color: "violet", order: 1, createdAt: new Date(NOW).toISOString() },
-    { id: "prj_monitor", name: "监控", color: "green", order: 2, createdAt: new Date(NOW).toISOString() },
-    { id: "prj_release", name: "发布流程", color: "amber", order: 3, createdAt: new Date(NOW).toISOString() },
-    { id: "prj_docs", name: "设计文档", color: "cyan", order: 4, createdAt: new Date(NOW).toISOString() },
-    { id: "__inbox__", name: "收集箱", color: "gray", order: 5, createdAt: new Date(NOW).toISOString() },
+    { id: "prj_web", repoIds: ["prj_web"], name: "AI 伴学", color: "blue", order: 0, createdAt: new Date(NOW).toISOString() },
+    { id: "prj_checkout", repoIds: ["prj_checkout"], name: "教研云", color: "violet", order: 1, createdAt: new Date(NOW).toISOString() },
+    { id: "prj_monitor", repoIds: ["prj_monitor"], name: "监控", color: "green", order: 2, createdAt: new Date(NOW).toISOString() },
+    { id: "prj_release", repoIds: ["prj_release"], name: "发布流程", color: "amber", order: 3, createdAt: new Date(NOW).toISOString() },
+    { id: "prj_docs", repoIds: ["prj_docs"], name: "设计文档", color: "cyan", order: 4, createdAt: new Date(NOW).toISOString() },
+    { id: "__inbox__", repoIds: ["prj_web"], name: "收集箱", color: "gray", order: 5, createdAt: new Date(NOW).toISOString() },
   ],
   filters: [],
   modules: [
@@ -162,7 +162,7 @@ export async function call(method, input) {
       const next = structuredClone(taxonomy);
       const op = input.operation;
       if (op.type === "pool.create") next.pools.push({ id: `pool:${uuid(++sequence + 500)}`, name: op.name, color: op.color ?? "blue", order: next.pools.length, createdAt: NOW });
-      if (op.type === "pool.update") { const pool = next.pools.find(value => value.id === op.id); if (pool && op.name) pool.name = op.name; }
+      if (op.type === "pool.update") { const pool = next.pools.find(value => value.id === op.id); if (pool && op.name) pool.name = op.name; if (pool && op.repoIds) pool.repoIds = op.repoIds; }
       if (op.type === "pool.delete") { next.pools = next.pools.filter(value => value.id !== op.id); next.modules = next.modules.filter(value => value.poolId !== op.id); }
       if (op.type === "module.create") next.modules.push({ id: uuid(++sequence + 700), poolId: op.poolId, name: op.name, order: next.modules.length, createdAt: NOW });
       if (op.type === "module.update") { const module = next.modules.find(value => value.id === op.id); if (module) module.name = op.name; }

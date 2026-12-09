@@ -58,9 +58,9 @@ describe("analyzeWithDeps", () => {
     expect(requests[0]!.prompt).toContain("修复登录页崩溃并排查 SDK 初始化顺序");
   });
 
-  it("stays local for a body shorter than 20 characters", async () => {
+  it("stays local for a body too short to say anything", async () => {
     const { deps, createAgent } = harness(aiJson());
-    const result = await analyzeWithDeps(input({ body: "太短了" }), deps);
+    const result = await analyzeWithDeps(input({ body: "太短" }), deps);
     expect(result.source).toBe("local");
     expect(createAgent).not.toHaveBeenCalled();
   });

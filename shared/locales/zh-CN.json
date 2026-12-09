@@ -133,7 +133,14 @@
     "aiFailed": "AI 整理失败，草稿已保留。",
     "aiFallback": "AI 暂时不可用，已按关键词整理。",
     "moreAttributes": "更多属性",
-    "fewerAttributes": "收起属性"
+    "fewerAttributes": "收起属性",
+    "createAndStart": "创建并开始",
+    "saveTodo": "保存待办",
+    "repo": "代码仓库",
+    "repoDefaultHint": "默认使用这个仓库；启动时新建独立工作区。",
+    "repoUnbound": "当前需求池未绑定仓库，启动时默认第一个 Paseo 项目。",
+    "repoEmpty": "没有可用的代码仓库。",
+    "create": "创建"
   },
   "detail": {
     "start": "开始处理",
@@ -258,7 +265,8 @@
     "sectionMaintain": "维护",
     "emptyFilter": "「{name}」里还没有任务",
     "orchestrated": "已交给 omp 中控，进度看这条会话",
-    "moreFilters": "更多筛选"
+    "moreFilters": "更多筛选",
+    "started": "已在后台开始，进度看卡片状态"
   },
   "composer": {
     "operationFailed": "操作未完成，请重试。",
@@ -450,7 +458,8 @@
     "providerUnavailable": "不可用",
     "providerDisabled": "已禁用",
     "filesAttached": "会附带 {count} 个关联文件（只传路径，不复制内容）",
-    "agentHint": "预设来自 Paseo 的 Agent 配置（实现 / 审查），不再逐项自定义。"
+    "agentHint": "预设来自 Paseo 的 Agent 配置（实现 / 审查），不再逐项自定义。",
+    "settings": "启动设置"
   },
   "analyze": {
     "invalidJson": "AI 返回的不是 JSON",
@@ -460,7 +469,7 @@
     "current": "现有标题：{title}",
     "none": "现有标题：无",
     "heading": "正文：",
-    "prompt": "你是笔记整理助手。只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。字段：title（字符串）、workType（requirement、bug、chore 之一）、priority（normal 或 high）、tags（字符串数组）、poolName（字符串或 null）、moduleName（字符串或 null）。规则：title 取正文第一句，最多 60 字；workType 按工作性质选择；priority 仅在线上、崩溃、阻塞、紧急时 high；tags 来自正文的 #标签；poolName、moduleName 只能从下面列表里选，无法确定填 null。\n需求池：{pools}\n模块：{modules}\n{current}\n{heading}\n{body}"
+    "prompt": "你是需求整理助手。只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。字段：title（字符串）、workType（requirement、bug、chore 之一）、priority（normal 或 high）、tags（字符串数组）、poolName（字符串或 null）、moduleName（字符串或 null）。规则：title 用 6–24 个字概括“对象 + 具体问题或目标”，能直接当任务名；不要照抄正文第一句，不要只写“测试/需求/问题/优化”，去掉“帮我、需要、请、看看”等口头词。workType：bug = 已有功能报错、异常、崩溃、闪退、卡顿、数据错乱、行为不符合预期或线上问题；requirement = 新功能或明确改进；chore = 重构、依赖、文档、清理、发布流程；拿不准时按 requirement。priority 仅在线上、崩溃、阻塞、紧急时 high。tags 从正文提取 0–5 个短标签，不要造词。poolName、moduleName 只能从下面列表里选，无法确定填 null。\n需求池：{pools}\n模块：{modules}\n{current}\n{heading}\n{body}"
   },
   "schema": {
     "inboxDescription": "暂不归入项目的想法",
@@ -764,7 +773,11 @@
     "selectedCount": "已选 {count}",
     "moveToShort": "移动到…",
     "archiveDone": "完成并归档",
-    "openTask": "打开任务"
+    "openTask": "打开任务",
+    "repoBind": "代码仓库",
+    "repoBindHint": "勾选这个需求池启动时可用的仓库，第一个为默认。",
+    "repoDefault": "默认",
+    "repoNone": "未绑定仓库，启动时默认第一个 Paseo 项目。"
   },
   "tree": {
     "poolMissing": "需求池已不存在，请刷新。",

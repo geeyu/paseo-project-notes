@@ -133,7 +133,14 @@
     "aiFailed": "AI organize failed. Your draft has been kept.",
     "aiFallback": "AI is unavailable right now; organized from keywords.",
     "moreAttributes": "More attributes",
-    "fewerAttributes": "Hide attributes"
+    "fewerAttributes": "Hide attributes",
+    "createAndStart": "Create and start",
+    "saveTodo": "Save for later",
+    "repo": "Repository",
+    "repoDefaultHint": "The default repository; launches get their own worktree.",
+    "repoUnbound": "No repository bound to this pool; launches use the first Paseo project.",
+    "repoEmpty": "No code repository available.",
+    "create": "Create"
   },
   "detail": {
     "start": "Start work",
@@ -276,7 +283,8 @@
     "sectionMaintain": "Maintain",
     "emptyFilter": "No tasks in {name} yet",
     "orchestrated": "Handed to omp orchestration; follow this session for progress",
-    "moreFilters": "More filters"
+    "moreFilters": "More filters",
+    "started": "Started in the background; follow the card's status"
   },
   "composer": {
     "operationFailed": "The action did not finish. Try again.",
@@ -483,7 +491,8 @@
     "providerUnavailable": "Unavailable",
     "providerDisabled": "Disabled",
     "filesAttached": "{count} referenced file(s) will be attached by path, not copied",
-    "agentHint": "Presets come from your Paseo Agent profiles (implementation, review, …); no per-field customisation."
+    "agentHint": "Presets come from your Paseo Agent profiles (implementation, review, …); no per-field customisation.",
+    "settings": "Launch settings"
   },
   "analyze": {
     "invalidJson": "The AI answer is not JSON",
@@ -493,7 +502,7 @@
     "current": "Current title: {title}",
     "none": "Current title: none",
     "heading": "Body:",
-    "prompt": "You are a note-organizing assistant. Output one JSON object only, no Markdown fence, no explanation. Fields: title (string), workType (one of requirement, bug, chore), priority (normal or high), tags (string array), poolName (string or null), moduleName (string or null). Rules: title takes the first sentence of the body, at most 60 characters; workType follows the nature of the work; priority is high only for production incidents, crashes, blockers or urgent work; tags come from #tags in the body; poolName and moduleName must come from the lists below, otherwise null.\nPools: {pools}\nModules: {modules}\n{current}\n{heading}\n{body}"
+    "prompt": "You organize engineering notes. Output only one JSON object, no Markdown fence, no explanation. Fields: title (string), workType (requirement, bug, or chore), priority (normal or high), tags (string array), poolName (string or null), moduleName (string or null). Rules: title is 6-24 words (or the equivalent short Chinese phrase) naming the object plus the concrete problem or goal, usable as a task name; do not copy the first sentence, do not answer with bare words like test/requirement/problem/improvement, and drop filler such as please/help/need. workType: bug = an existing behavior errors, crashes, freezes, corrupts data, or violates expectations, including production issues; requirement = new capability or deliberate improvement; chore = refactor, dependency, docs, cleanup, release process; when unsure use requirement. priority is high only for production, crash, blocker, or urgent. tags are 0-5 short labels drawn from the text, never invented. poolName and moduleName must come from the lists below, otherwise null.\nPools: {pools}\nModules: {modules}\n{current}\n{heading}\n{body}"
   },
   "schema": {
     "inboxDescription": "Ideas not yet assigned to a project",
@@ -803,7 +812,11 @@
     "selectedCount": "{count} selected",
     "moveToShort": "Move to…",
     "archiveDone": "Done & archive",
-    "openTask": "Open task"
+    "openTask": "Open task",
+    "repoBind": "Repositories",
+    "repoBindHint": "Pick the repositories this pool may start in; the first is the default.",
+    "repoDefault": "Default",
+    "repoNone": "No repository bound; launches default to the first Paseo project."
   },
   "tree": {
     "poolMissing": "The pool is gone. Refresh the library.",

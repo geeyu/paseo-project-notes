@@ -21,7 +21,7 @@ test("create: 保存 stays enabled with body only and derives the title", async 
   await open(page);
   await button(page, "新建任务").click();
   const dialog = page.getByRole("dialog", { name: "新建任务" });
-  const save = dialog.getByRole("button", { name: "保存", exact: true });
+  const save = dialog.getByRole("button", { name: "保存待办", exact: true });
   await expect(save).toBeDisabled();
   await expect(dialog.getByRole("textbox", { name: "标题" })).toHaveCount(0);
   await expect(dialog.getByRole("button", { name: "AI 整理", exact: true })).toHaveCount(0);
@@ -36,6 +36,20 @@ test("create: 保存 stays enabled with body only and derives the title", async 
   expect(await toasts(page)).toContain("已保存");
 });
 
+test("create: 创建并开始 writes a doing task and starts it without launch settings", async ({ page }) => {
+  await open(page);
+  await button(page, "新建任务").click();
+  const dialog = page.getByRole("dialog", { name: "新建任务" });
+  await expect(dialog.getByText("web-app", { exact: true }).first()).toBeVisible();
+  await dialog.getByRole("textbox", { name: "正文" }).fill("登录页点击提交没有反应，需要修复");
+  await dialog.getByRole("button", { name: "创建并开始", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByRole("dialog", { name: "开始处理" })).toHaveCount(0);
+  await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.orchestrate").length).toBe(1);
+  const created = (await writes(page))[0]!.input.operation.fields;
+  expect(created).toMatchObject({ status: "doing", repoId: "prj_web", body: "登录页点击提交没有反应，需要修复" });
+});
+
 test("create: a new card is visible even when a type filter or search would hide it", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: "需求", exact: true }).click();
@@ -43,7 +57,7 @@ test("create: a new card is visible even when a type filter or search would hide
   await button(page, "新建任务").click();
   const dialog = page.getByRole("dialog", { name: "新建任务" });
   await dialog.getByRole("textbox", { name: "正文" }).fill("修复登录页崩溃");
-  await dialog.getByRole("button", { name: "保存", exact: true }).click();
+  await dialog.getByRole("button", { name: "保存待办", exact: true }).click();
   await expect(button(page, "修复登录页崩溃")).toBeVisible();
 });
 
@@ -214,33 +228,28 @@ test("back: closing the editor returns to the detail it came from", async ({ pag
   else await expect(page.getByRole("dialog", { name: "任务详情" })).toBeVisible();
 });
 
-test("back: cancelling the launch dialog returns to the note detail", async ({ page }, info) => {
+test("start: 开始处理 hands a prompt to a session without opening launch settings", async ({ page }, info) => {
   await open(page);
   if (info.project.name === "mobile") { await button(page, "更多操作").click(); await button(page, "提示词").click(); }
   else await page.getByRole("tab", { name: /^提示词/ }).click();
   await button(page, "写一条 CHANGELOG").click();
   await button(page, "开始处理").click();
-  const dialog = page.getByRole("dialog", { name: "开始处理" });
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: "取消", exact: true }).click();
-  await expect(dialog).toBeHidden();
-  if (info.project.name === "mobile") await expect(page.getByText("提示词详情", { exact: true })).toBeVisible();
-  else await expect(page.getByRole("dialog", { name: "提示词详情" })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "开始处理" })).toHaveCount(0);
+  await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.orchestrate").length).toBe(1);
 });
 
-test("launch: the repository comes before the Agent, the primary action stays visible, and the chosen Agent is remembered", async ({ page }, info) => {
+test("launch settings: only bound repositories, repository before Agent, primary action visible", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "one layout check is enough");
   await open(page);
-  await page.getByRole("tab", { name: /^提示词/ }).click();
-  await button(page, "写一条 CHANGELOG").click();
-  await button(page, "开始处理").click();
-  let dialog = page.getByRole("dialog", { name: "开始处理" });
+  await button(page, "更多操作：弱网时给购物车加上重试提示").click();
+  await button(page, "启动设置").click();
+  const dialog = page.getByRole("dialog", { name: "开始处理" });
   const agent = dialog.getByRole("button", { name: "智能体" });
   const project = dialog.getByRole("button", { name: "代码仓库" });
   await expect(agent).toContainText("实现");
+  await expect(project).toContainText("web-app");
   const [agentBox, projectBox] = await Promise.all([agent.boundingBox(), project.boundingBox()]);
   expect(projectBox!.y).toBeLessThan(agentBox!.y);
-  // The form scrolls inside a bounded card; the launch button is pinned above the fold.
   const start = dialog.getByRole("button", { name: "创建工作区并开始" });
   await expect(start).toBeVisible();
   const startBox = await start.boundingBox();
@@ -248,14 +257,6 @@ test("launch: the repository comes before the Agent, the primary action stays vi
   await agent.click();
   await dialog.getByRole("button", { name: "审查", exact: true }).click();
   await expect(agent).toContainText("审查");
-  await button(page, "取消").click();
-  // A reload loses in-memory sessions; the remembered Agent 配置 survives in storage.
-  await page.reload();
-  await page.getByRole("tab", { name: /^提示词/ }).click();
-  await button(page, "生成 k6 压测脚本").click();
-  await button(page, "开始处理").click();
-  dialog = page.getByRole("dialog", { name: "开始处理" });
-  await expect(dialog.getByRole("button", { name: "智能体" })).toContainText("审查");
 });
 
 test("bind: a note links an existing workspace and can unlink it", async ({ page }, info) => {
@@ -281,7 +282,7 @@ test("subtasks: create from the card menu, follow the parent trail, and a phone 
   const editor = page.getByRole("dialog", { name: "新建任务" });
   await expect(editor.getByText("子任务：弱网时给购物车加上重试提示", { exact: true })).toBeVisible();
   await editor.getByRole("textbox", { name: "正文" }).fill("弱网重试的文案走查");
-  await editor.getByRole("button", { name: "保存", exact: true }).click();
+  await editor.getByRole("button", { name: "保存待办", exact: true }).click();
   const childRow = button(page, "子任务：弱网重试的文案走查");
   await expect(childRow).toBeVisible();
   await expect(page.getByText("还有 2 个子任务未完成", { exact: true })).toBeVisible();

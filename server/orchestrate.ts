@@ -17,6 +17,12 @@ export async function notesCliPath(paseo: Paseo): Promise<string | null> {
   } catch { return null; }
 }
 
+/** First candidate that is a real Paseo project: explicit choice, note, pool order, board id, then first project. */
+export function chooseRepoId(candidates: readonly (string | null | undefined)[], valid: ReadonlySet<string>): string | null {
+  for (const candidate of candidates) if (candidate && valid.has(candidate)) return candidate;
+  return null;
+}
+
 /**
  * One omp session is the 中控: it delegates to omp's own subagents and reports on this mainline. The note stays the
  * source of progress; the CLI moves its status so the board follows without reading any session.
@@ -48,6 +54,37 @@ export function orchestrationInput(input: OrchestrateInput, note: BoardItem, opt
     prompt: `${context}${instructions}\n\n${t("serverLaunch.orchestrationTask", { id: note.id.slice(0, 8), title: note.title, body })}`,
     isolation: project.kind === "git" ? "worktree" : "local",
     profileId: preset.id,
+    provider: provider.id,
+    model: model.id,
+    modeId: modeId || null,
+    thinkingOptionId: thinkingOptionId || null,
+  };
+}
+/**
+ * A prompt or idea starts as a normal session, not a 中控: its own text is the task. The first ready configured Agent
+ * is used; the note's repository already decided the workspace.
+ */
+export function noteLaunchInput(input: OrchestrateInput, note: BoardItem, options: LaunchOptions): LaunchInput {
+  const project = options.project;
+  if (!project) throw new Error(t("serverLaunch.projectMissing"));
+  const agents = options.agents;
+  const preset = agents.find(agent => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0)) ?? null;
+  const provider = preset
+    ? options.providers.find(value => value.id === preset.provider && value.status === "ready" && value.models.length > 0)
+    : options.providers.find(value => value.status === "ready" && value.models.length > 0);
+  if (!provider) throw new Error(t("serverLaunch.ompUnavailable"));
+  const model = provider.models.find(value => value.id === preset?.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
+  const modeId = preset?.modeId ?? provider.defaultModeId;
+  const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset?.thinkingOptionId) ? preset!.thinkingOptionId : model.defaultThinkingOptionId;
+  return {
+    launchId: input.launchId,
+    sourceProjectId: input.sourceProjectId,
+    itemId: input.itemId,
+    projectId: project.id,
+    title: note.title,
+    prompt: (note.body.trim() || note.title).slice(0, PROMPT_LIMIT),
+    isolation: project.kind === "git" ? "worktree" : "local",
+    profileId: preset?.id ?? null,
     provider: provider.id,
     model: model.id,
     modeId: modeId || null,

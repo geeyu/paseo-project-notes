@@ -34,7 +34,7 @@ const MAX_TAGS = 12;
 const MAX_KNOWN_TAGS = 3;
 const MAX_TAG_LENGTH = 24;
 
-const BUG_WORDS = /修复|报错|崩溃|异常|失败|bug|漏洞/i;
+const BUG_WORDS = /修复|报错|崩溃|闪退|白屏|卡死|卡顿|异常|失败|错误|缺陷|漏洞|不生效|无法|不能|错乱|丢失|bug|error|crash|regression/i;
 const CHORE_WORDS = /升级|重构|文档|整理|清理|依赖/;
 const HIGH_WORDS = /P0|线上|崩溃|阻塞|紧急|全部失败/i;
 const BODY_TAG = /#([^\s#，。；、,.;:!?！？()（）[\]【】]+)/gu;

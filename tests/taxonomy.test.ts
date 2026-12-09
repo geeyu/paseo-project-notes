@@ -34,6 +34,16 @@ describe("library tree", () => {
     expect(deleted.modules).toEqual([]);
   });
 
+  it("binds ordered repositories to a pool and removes duplicates", async () => {
+    const dir = await root(), tree = new TaxonomyStore(dir);
+    const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "AI 伴学" }));
+    const poolId = base.pools[0]!.id;
+    const bound = await tree.write(base.revision, value => applyTaxonomyOperation(value, { type: "pool.update", id: poolId, repoIds: ["prj_web", "prj_checkout", "prj_web"] }));
+    expect(bound.pools[0]!.repoIds).toEqual(["prj_web", "prj_checkout"]);
+    const fewer = await tree.write(bound.revision, value => applyTaxonomyOperation(value, { type: "pool.update", id: poolId, repoIds: ["prj_checkout"] }));
+    expect(fewer.pools[0]!.repoIds).toEqual(["prj_checkout"]);
+  });
+
   it("saves and deletes custom views without touching pools or modules", async () => {
     const dir = await root(), tree = new TaxonomyStore(dir);
     const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "AI 伴学" }));

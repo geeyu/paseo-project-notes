@@ -33,6 +33,11 @@ describe("inferFields", () => {
     expect(result.priority).toBe("high");
   });
 
+  it("recognizes failure wording that is not the word 修复", () => {
+    const result = inferFields(input({ body: "打开设置页白屏，重启后仍然无法进入" }));
+    expect(result.workType).toBe("bug");
+  });
+
   it("classifies upgrade and cleanup wording as chore", () => {
     const result = inferFields(input({ body: "升级依赖并整理文档" }));
     expect(result.workType).toBe("chore");

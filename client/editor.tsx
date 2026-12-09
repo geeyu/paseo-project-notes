@@ -28,16 +28,18 @@ const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.tas
  * New / edit form for a bounded sheet body (Modal.Content scrollable={false}): the fields scroll on their own and
  * 保存 stays pinned — above the keyboard on phones, in the footer on desktop. The project is fixed after creation.
  */
-export function EditorForm({ theme, hostId, editor, projectName, parentTitle = null, busy, compact, error, changedElsewhere, pools = [], modules = [], knownTags = [], onFiling, onManage, onChange, onCancel, onSave, onCopyDraft, onLoadLatest }: {
+export function EditorForm({ theme, hostId, editor, projectName, parentTitle = null, busy, compact, error, changedElsewhere, pools = [], modules = [], repos = [], knownTags = [], onFiling, onManage, onChange, onCancel, onSave, onStart, onCopyDraft, onLoadLatest }: {
   theme: PluginTheme; hostId: string; editor: Editor; projectName: string; busy: boolean; compact: boolean; error: string | null; changedElsewhere: boolean;
   /** The card this draft is a subtask of, shown above the fields; null for a root card. */
   parentTitle?: string | null;
   /** The library tree: a task is filed under a pool and one of its modules; the Paseo project only matters at launch. */
   pools?: readonly { id: string; name: string }[]; modules?: readonly { id: string; poolId: string; name: string }[];
+  /** The repositories this note may start in: the pool's bound list, or the one fallback when it has none. */
+  repos?: readonly { id: string; name: string }[];
   /** Tags already in use, offered to the inferrer so a body mention reuses an existing tag. */
   knownTags?: readonly string[];
   onFiling?: (poolId: string, moduleId: string | null) => void; onManage?: () => void;
-  onChange: (fields: Partial<NoteFields>) => void; onCancel: () => void; onSave: () => void; onCopyDraft: () => void; onLoadLatest: () => void;
+  onChange: (fields: Partial<NoteFields>) => void; onCancel: () => void; onSave: () => void; onStart?: () => void; onCopyDraft: () => void; onLoadLatest: () => void;
 }) {
   const [filingOpen, setFilingOpen] = useState(false);
   const probe = useRpc(promptEnvironmentRpc);
@@ -152,7 +154,8 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   const pastedImages = useMediaImagesDirect(bodyRefs, hostId);
   const removeImage = (ref: string) => onChange({ body: fields.body.split(`![image](${ref})`).join("").replace(/\n{3,}/g, "\n\n").trimEnd() });
   const canSave = !busy && !enhancing && !analyzing && !changedElsewhere && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
-  const save = <Button theme={theme} label={t("editor.save")} variant="primary" busy={busy} disabled={!canSave} onPress={onSave} />;
+  const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={t("editor.createAndStart")} icon="Play" variant="primary" busy={busy} disabled={!canSave} onPress={onStart} /> : null;
+  const save = <Button theme={theme} label={t(creating ? (fields.kind === "task" ? "editor.saveTodo" : "editor.create") : "editor.save")} variant={start ? "secondary" : "primary"} busy={busy} disabled={!canSave} onPress={onSave} />;
   const copyDraft = <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" size="sm" onPress={onCopyDraft} />;
   const cancel = <Button theme={theme} label={t("editor.cancel")} disabled={busy} onPress={onCancel} />;
   const banners = changedElsewhere || error ? <View style={{ gap: space.sm }}>
@@ -160,9 +163,11 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
     {error ? <Banner theme={theme} tone="danger" message={t("editor.errorDraftKept", { error })} /> : null}
   </View> : null;
   const bar = { gap: space.md, paddingHorizontal: space.xl, paddingVertical: space.md, borderColor: colors.surface2 };
+  const bodyField = <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => onChange({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} autoFocus={creating} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
+    footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : { text: t("editor.imageHint") }} />;
   return <View style={{ flex: 1, minHeight: 0 }}>
     {compact ? <View style={[bar, { borderBottomWidth: hairline }]}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}><Text numberOfLines={1} style={{ flex: 1, color: colors.foregroundMuted, fontSize: fontSize.small }}>{fields.kind === "task" ? `${pool?.name ?? t("board.unnamedProject")} / ${module?.name ?? t("checklist.ungrouped")}` : ""}</Text>{save}</View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}><Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{fields.kind === "task" ? `${pool?.name ?? t("board.unnamedProject")} / ${module?.name ?? t("checklist.ungrouped")}` : ""}</Text>{start}{save}</View>
       {banners}
     </View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: space.lg, padding: space.xl }}>
@@ -170,7 +175,9 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
         <Icon name="Layers" size={14} color={colors.foregroundMuted} />
         <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("editor.childOf", { title: parentTitle })}</Text>
       </View> : null}
-      <Button theme={theme} label={t("editor.projectLocked", { name: projectName })} icon="Folder" disabled onPress={() => undefined} />
+      {creating ? null : <Button theme={theme} label={t("editor.projectLocked", { name: projectName })} icon="Folder" disabled onPress={() => undefined} />}
+      {/* New notes start with the one thing a person must write; filing and repository are defaults below it. */}
+      {creating ? bodyField : null}
       {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.filing")}</FieldLabel>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
@@ -199,6 +206,18 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
         </View> : null}
       </View> : null}
       {/* A new card takes only its content: the title and work type are derived locally, then refined by the agent. */}
+      {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
+        <FieldLabel theme={theme}>{t("editor.repo")}</FieldLabel>
+        {repos.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("editor.repoEmpty")}</Text>
+          : repos.length === 1 ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 28 }}>
+            <Icon name="FolderGit2" size={14} color={colors.foregroundMuted} />
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.body }}>{repos[0]!.name}</Text>
+            <Text style={{ color: toneColor(theme, "info"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("library.repoDefault")}</Text>
+          </View>
+          : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>{repos.map((repo, index) => <Chip key={repo.id} theme={theme} label={index === 0 ? `${repo.name} · ${t("library.repoDefault")}` : repo.name}
+            selected={fields.repoId === repo.id} onPress={() => { if (!busy) onChange({ repoId: repo.id }); }} />)}</View>}
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{repos.length ? t("editor.repoDefaultHint") : t("editor.repoUnbound")}</Text>
+      </View> : null}
       {creating ? null : <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => onChange({ title })} maxLength={160} editable={!busy} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? onSave : undefined} />}
       <View style={{ gap: space.sm }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
@@ -215,8 +234,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
             onPress={() => { if (!busy) onChange({ workType: type }); }} />)}
         </View>
       </View> : null}
-      <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => onChange({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} autoFocus={creating} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
-        footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : { text: t("editor.imageHint") }} />
+      {creating ? null : bodyField}
       <View style={{ gap: space.sm }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
           <Button theme={theme} label={t("files.insert")} icon="Paperclip" size="sm" disabled={busy} onPress={() => setFileOpen(value => !value)} />
@@ -294,7 +312,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
     </ScrollView>
     {compact ? null : <View style={[bar, { borderTopWidth: hairline }]}>
       {banners}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>{copyDraft}<Spacer />{cancel}{save}</View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>{copyDraft}<Spacer />{cancel}{save}{start}</View>
     </View>}
   </View>;
 }

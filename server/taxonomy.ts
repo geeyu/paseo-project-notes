@@ -25,7 +25,7 @@ export class TaxonomyStore {
     if (!missing.length) return stored;
     const now = new Date().toISOString();
     const pools = [...stored.pools, ...missing.map((entry, index): Pool => ({
-      id: entry.id, name: entry.name.slice(0, 60), color: COLORS[(stored.pools.length + index) % COLORS.length]!, order: stored.pools.length + index, createdAt: now,
+      id: entry.id, name: entry.name.slice(0, 60), color: COLORS[(stored.pools.length + index) % COLORS.length]!, order: stored.pools.length + index, createdAt: now, repoIds: [],
     }))];
     return this.commit({ ...stored, pools }, stored.revision);
   }
@@ -69,12 +69,13 @@ export function applyTaxonomyOperation(taxonomy: Taxonomy, operation: Operation)
   const pools = [...taxonomy.pools], modules = [...taxonomy.modules], filters = [...taxonomy.filters];
   if (operation.type === "pool.create") {
     if (pools.length >= 60) throw new Error(t("tree.poolLimit"));
-    pools.push({ id: `pool:${randomUUID()}`, name: operation.name, color: operation.color ?? COLORS[pools.length % COLORS.length]!, order: pools.length, createdAt: now });
+    pools.push({ id: `pool:${randomUUID()}`, name: operation.name, color: operation.color ?? COLORS[pools.length % COLORS.length]!, order: pools.length, createdAt: now, repoIds: [] });
   } else if (operation.type === "pool.update") {
     const pool = pools.find(value => value.id === operation.id);
     if (!pool) throw new Error(t("tree.poolMissing"));
     if (operation.name) pool.name = operation.name;
     if (operation.color) pool.color = operation.color;
+    if (operation.repoIds) pool.repoIds = [...new Set(operation.repoIds)];
   } else if (operation.type === "pool.delete") {
     const index = pools.findIndex(value => value.id === operation.id);
     if (index < 0) throw new Error(t("tree.poolMissing"));
