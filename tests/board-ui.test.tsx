@@ -452,9 +452,9 @@ describe("NotesSurface actions", () => {
     serverBoard = board(2, "别处改过"); serverRevision = "rev-2";
     await advance(8_000);
     expect(save().props.accessibilityState).toMatchObject({ disabled: true });
-    expect(title().props.value).toBe("上线检查"); // the draft is kept
+    expect(title().props.defaultValue).toBe("上线检查"); // the draft is kept
     await press(root, "载入最新");
-    expect(title().props.value).toBe("别处改过");
+    expect(title().props.defaultValue).toBe("别处改过");
     expect(save().props.accessibilityState).toMatchObject({ disabled: false });
     expect(writes()).toHaveLength(0);
   });

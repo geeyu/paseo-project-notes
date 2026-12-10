@@ -28,7 +28,7 @@ const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.tas
  * New / edit form for a bounded sheet body (Modal.Content scrollable={false}): the fields scroll on their own and
  * 保存 stays pinned — above the keyboard on phones, in the footer on desktop. The project is fixed after creation.
  */
-export function EditorForm({ theme, hostId, editor, projectName, parentTitle = null, busy, compact, error, changedElsewhere, pools = [], modules = [], repos = [], knownTags = [], onFiling, onManage, onChange, onCancel, onSave, onStart, onCopyDraft, onLoadLatest }: {
+export function EditorForm({ theme, hostId, editor, projectName, parentTitle = null, busy, compact, error, changedElsewhere, pools = [], modules = [], repos = [], knownTags = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCopyDraft, onLoadLatest }: {
   theme: PluginTheme; hostId: string; editor: Editor; projectName: string; busy: boolean; compact: boolean; error: string | null; changedElsewhere: boolean;
   /** The card this draft is a subtask of, shown above the fields; null for a root card. */
   parentTitle?: string | null;
@@ -39,7 +39,9 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   /** Tags already in use, offered to the inferrer so a body mention reuses an existing tag. */
   knownTags?: readonly string[];
   onFiling?: (poolId: string, moduleId: string | null) => void; onManage?: () => void;
-  onChange: (fields: Partial<NoteFields>) => void; onCancel: () => void; onSave: () => void; onStart?: () => void; onCopyDraft: () => void; onLoadLatest: () => void;
+  /** The repository a pool starts in when the person files the note under it. */
+  defaultRepo?: (poolId: string) => string | null;
+  onCancel: () => void; onSave: (fields: NoteFields) => void; onStart?: (fields: NoteFields) => void; onCopyDraft: (fields: NoteFields) => void; onLoadLatest: () => void;
 }) {
   const [filingOpen, setFilingOpen] = useState(false);
   const probe = useRpc(promptEnvironmentRpc);
@@ -53,12 +55,26 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   // A new note only needs its body; deadline, tags and marks stay behind one optional row.
   const [moreOpen, setMoreOpen] = useState(false);
   const [filePath, setFilePath] = useState("");
+  // The form owns what is being typed. A keystroke rerenders only this sheet, never the board behind it; that keeps
+  // Chinese IME composition and fast typing from stalling on a whole-board reconciliation.
+  const [fields, setFields] = useState<NoteFields>(editor.fields);
+  const update = (patch: Partial<NoteFields>) => setFields(previous => ({ ...previous, ...patch }));
   const [dueText, setDueText] = useState(editor.fields.due ?? "");
   const [tagText, setTagText] = useState((editor.fields.tags ?? []).join(", "));
   const caret = useRef({ start: -1, end: -1 });
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const pasteImages = usePasteImages(message => setPasteNotice(t("editor.imageRejected", { message })));
-  const latest = useRef(editor); latest.current = editor;
+  const latest = useRef(editor); latest.current = { ...editor, fields };
+  // Filing can move the note to a pool with another repository set; fall back to its first repository at once.
+  useEffect(() => { if (!fields.repoId && repos.length) setFields(previous => previous.repoId ? previous : { ...previous, repoId: repos[0]!.id }); }, [repos, fields.repoId]);
+  const viewed = useRef({ id: editor.original?.id ?? "new", revision: editor.original?.revision ?? 0 });
+  // An explicit 载入最新 replaces the draft; the board's own refreshes must never overwrite what is being typed.
+  useEffect(() => {
+    const id = editor.original?.id ?? "new", revision = editor.original?.revision ?? 0;
+    if (id === viewed.current.id && revision === viewed.current.revision) return;
+    viewed.current = { id, revision };
+    setFields(editor.fields); setDueText(editor.fields.due ?? ""); setTagText((editor.fields.tags ?? []).join(", "));
+  }, [editor.original?.id, editor.original?.revision, editor.fields]);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   /** Insert text where the caret was; a value past the end (a shrinking body) falls back to appending. */
@@ -70,7 +86,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
     const added = lines.join("\n");
     const prefix = head && !head.endsWith("\n") ? "\n\n" : "";
     const suffix = tail && !tail.startsWith("\n") ? "\n\n" : "";
-    onChange({ body: `${head}${prefix}${added}${suffix}${tail}`.slice(0, 32000) });
+    update({ body: `${head}${prefix}${added}${suffix}${tail}`.slice(0, 32000) });
   }
   /**
    * A paste carries pictures (stored as media), files (referenced by their on-disk path, never copied) or the text of
@@ -115,7 +131,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
       if (current.projectId !== draft.projectId || current.fields.title !== draft.fields.title || current.fields.body !== draft.fields.body || current.fields.kind !== draft.fields.kind) {
         setEnhanceNotice(t("editor.draftChanged")); return;
       }
-      onChange({ body: structurePrompt(draft.fields.title, draft.fields.body, environment) });
+      update({ body: structurePrompt(draft.fields.title, draft.fields.body, environment) });
       setEnhanceNotice(environment.notices.join(" ") || t("editor.templateReady"));
     } catch (error) { if (mounted.current) setEnhanceNotice(error instanceof Error ? error.message : t("editor.templateFailed")); }
     finally { if (mounted.current) setEnhancing(false); }
@@ -133,7 +149,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
       if (!mounted.current) return;
       const suggestion = result.suggestion;
       if (suggestion) {
-        onChange({
+        update({
           title: suggestion.title || draft.fields.title, workType: suggestion.workType, priority: suggestion.priority, tags: suggestion.tags,
           ...(draft.fields.kind === "task" && suggestion.poolId ? { poolId: suggestion.poolId } : {}),
           ...(draft.fields.kind === "task" && suggestion.moduleId ? { moduleId: suggestion.moduleId } : {}),
@@ -147,23 +163,23 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
     } finally { if (mounted.current) setAnalyzing(false); }
   }
   const today = localDay();
-  const { fields } = editor, creating = editor.original === null, { colors } = theme;
+  const creating = editor.original === null, { colors } = theme;
   const pool = pools.find(value => value.id === fields.poolId) ?? null;
   const module = modules.find(value => value.id === fields.moduleId) ?? null;
   const bodyRefs = useMemo(() => bodyMediaRefs(fields.body), [fields.body]);
   const pastedImages = useMediaImagesDirect(bodyRefs, hostId);
-  const removeImage = (ref: string) => onChange({ body: fields.body.split(`![image](${ref})`).join("").replace(/\n{3,}/g, "\n\n").trimEnd() });
+  const removeImage = (ref: string) => update({ body: fields.body.split(`![image](${ref})`).join("").replace(/\n{3,}/g, "\n\n").trimEnd() });
   const canSave = !busy && !enhancing && !analyzing && !changedElsewhere && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
-  const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={t("editor.createAndStart")} icon="Play" variant="primary" busy={busy} disabled={!canSave} onPress={onStart} /> : null;
-  const save = <Button theme={theme} label={t(creating ? (fields.kind === "task" ? "editor.saveTodo" : "editor.create") : "editor.save")} variant={start ? "secondary" : "primary"} busy={busy} disabled={!canSave} onPress={onSave} />;
-  const copyDraft = <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" size="sm" onPress={onCopyDraft} />;
+  const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={t("editor.createAndStart")} icon="Play" variant="primary" busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields)} /> : null;
+  const save = <Button theme={theme} label={t(creating ? (fields.kind === "task" ? "editor.saveTodo" : "editor.create") : "editor.save")} variant={start ? "secondary" : "primary"} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
+  const copyDraft = <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" size="sm" onPress={() => onCopyDraft(latest.current.fields)} />;
   const cancel = <Button theme={theme} label={t("editor.cancel")} disabled={busy} onPress={onCancel} />;
   const banners = changedElsewhere || error ? <View style={{ gap: space.sm }}>
     {changedElsewhere ? <Banner theme={theme} tone="warning" message={t("editor.changedElsewhere")} action={{ label: t("editor.loadLatest"), onPress: onLoadLatest }} /> : null}
     {error ? <Banner theme={theme} tone="danger" message={t("editor.errorDraftKept", { error })} /> : null}
   </View> : null;
   const bar = { gap: space.md, paddingHorizontal: space.xl, paddingVertical: space.md, borderColor: colors.surface2 };
-  const bodyField = <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => onChange({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} autoFocus={creating} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
+  const bodyField = <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => update({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} autoFocus={creating} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
     footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : { text: t("editor.imageHint") }} />;
   return <View style={{ flex: 1, minHeight: 0 }}>
     {compact ? <View style={[bar, { borderBottomWidth: hairline }]}>
@@ -194,11 +210,11 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
         {filingOpen ? <View style={{ gap: 2, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, padding: space.xs }}>
           {pools.map(value => <View key={value.id} style={{ gap: 1 }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", paddingHorizontal: space.sm, paddingTop: space.xs }}>{value.name}</Text>
-            <Pressable accessibilityRole="button" onPress={() => { onFiling?.(value.id, null); setFilingOpen(false); }}
+            <Pressable accessibilityRole="button" onPress={() => { onFiling?.(value.id, null); update({ poolId: value.id, moduleId: null, repoId: defaultRepo?.(value.id) ?? null }); setFilingOpen(false); }}
               style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: value.id === fields.poolId && !fields.moduleId ? toneColor(theme, "info", "soft") : "transparent" }}>
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("checklist.ungrouped")}</Text>
             </Pressable>
-            {modules.filter(entry => entry.poolId === value.id).map(entry => <Pressable key={entry.id} accessibilityRole="button" onPress={() => { onFiling?.(value.id, entry.id); setFilingOpen(false); }}
+            {modules.filter(entry => entry.poolId === value.id).map(entry => <Pressable key={entry.id} accessibilityRole="button" onPress={() => { onFiling?.(value.id, entry.id); update({ poolId: value.id, moduleId: entry.id, repoId: defaultRepo?.(value.id) ?? null }); setFilingOpen(false); }}
               style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: entry.id === fields.moduleId ? toneColor(theme, "info", "soft") : "transparent" }}>
               <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{entry.name}</Text>
             </Pressable>)}
@@ -215,10 +231,10 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
             <Text style={{ color: toneColor(theme, "info"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("library.repoDefault")}</Text>
           </View>
           : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>{repos.map((repo, index) => <Chip key={repo.id} theme={theme} label={index === 0 ? `${repo.name} · ${t("library.repoDefault")}` : repo.name}
-            selected={fields.repoId === repo.id} onPress={() => { if (!busy) onChange({ repoId: repo.id }); }} />)}</View>}
+            selected={fields.repoId === repo.id} onPress={() => { if (!busy) update({ repoId: repo.id }); }} />)}</View>}
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{repos.length ? t("editor.repoDefaultHint") : t("editor.repoUnbound")}</Text>
       </View> : null}
-      {creating ? null : <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => onChange({ title })} maxLength={160} editable={!busy} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? onSave : undefined} />}
+      {creating ? null : <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />}
       <View style={{ gap: space.sm }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
           {creating ? null : <Button theme={theme} label={analyzing ? t("editor.aiOrganizing") : t("editor.aiOrganize")} icon="Sparkles" size="sm" busy={analyzing} disabled={busy || (!fields.title.trim() && !fields.body.trim())} onPress={() => { void organize(); }} />}
@@ -231,7 +247,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
         <FieldLabel theme={theme}>{t("editor.workType")}</FieldLabel>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
           {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={(fields.workType ?? workTypeOf(fields)) === type}
-            onPress={() => { if (!busy) onChange({ workType: type }); }} />)}
+            onPress={() => { if (!busy) update({ workType: type }); }} />)}
         </View>
       </View> : null}
       {creating ? null : bodyField}
@@ -275,35 +291,35 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
             { key: "tomorrow", label: t("editor.dueTomorrow"), day: addDays(today, 1) },
             { key: "week", label: t("editor.dueThisWeek"), day: weekBounds(today).end },
           ]).map(option => <Chip key={option.key} theme={theme} icon="CalendarDays" label={option.day === fields.due ? shortDay(option.day) : option.label} selected={fields.due === option.day}
-            onPress={() => { if (busy) return; const next = fields.due === option.day ? null : option.day; setDueText(next ?? ""); onChange({ due: next }); }} />)}
-          {fields.due ? <Chip theme={theme} icon="X" label={t("editor.dueClear")} onPress={() => { if (busy) return; setDueText(""); onChange({ due: null }); }} /> : null}
+            onPress={() => { if (busy) return; const next = fields.due === option.day ? null : option.day; setDueText(next ?? ""); update({ due: next }); }} />)}
+          {fields.due ? <Chip theme={theme} icon="X" label={t("editor.dueClear")} onPress={() => { if (busy) return; setDueText(""); update({ due: null }); }} /> : null}
         </View>
         <FormField theme={theme} label={t("editor.dueCustom")} value={dueText} placeholder="YYYY-MM-DD" multiline={false} editable={!busy} maxLength={10}
           onChangeText={value => {
             setDueText(value);
             const trimmed = value.trim();
-            if (!trimmed) { if (fields.due) onChange({ due: null }); return; }
-            if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) onChange({ due: trimmed });
+            if (!trimmed) { if (fields.due) update({ due: null }); return; }
+            if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) update({ due: trimmed });
           }}
           footer={dueText.trim() && !/^\d{4}-\d{2}-\d{2}$/.test(dueText.trim()) ? { text: t("schema.dueFormat"), tone: "danger" as const } : { text: t("editor.dueHint") }} />
       </View>
       <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.tags")}</FieldLabel>
         <FormField theme={theme} label={t("editor.tags")} value={tagText} placeholder={t("editor.tagsPlaceholder")} multiline={false} editable={!busy} maxLength={200}
-          onChangeText={value => { setTagText(value); onChange({ tags: normalizeTags(value.split(/[,，]/)) }); }}
+          onChangeText={value => { setTagText(value); update({ tags: normalizeTags(value.split(/[,，]/)) }); }}
           footer={{ text: t("editor.tagsHint") }} />
         {fields.tags?.length ? <TagChips theme={theme} tags={fields.tags} max={12} /> : null}
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.lg }}>
         {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
           <FieldLabel theme={theme}>{t("editor.status")}</FieldLabel>
-          <StatusSegmented theme={theme} value={fields.status} onChange={status => { if (!busy) onChange({ status }); }} />
+          <StatusSegmented theme={theme} value={fields.status} onChange={status => { if (!busy) update({ status }); }} />
         </View> : null}
         <View style={{ gap: space.xs + 2 }}>
           <FieldLabel theme={theme}>{t("editor.marks")}</FieldLabel>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32 }}>
-            <Chip theme={theme} icon="Flag" label={t("editor.priority")} selected={fields.priority === "high"} tone={fields.priority === "high" ? MARK_HUES.high : undefined} onPress={() => { if (!busy) onChange({ priority: fields.priority === "high" ? "normal" : "high" }); }} />
-            <Chip theme={theme} icon="Pin" label={t("editor.pin")} selected={fields.pinned} tone={fields.pinned ? MARK_HUES.pinned : undefined} onPress={() => { if (!busy) onChange({ pinned: !fields.pinned }); }} />
+            <Chip theme={theme} icon="Flag" label={t("editor.priority")} selected={fields.priority === "high"} tone={fields.priority === "high" ? MARK_HUES.high : undefined} onPress={() => { if (!busy) update({ priority: fields.priority === "high" ? "normal" : "high" }); }} />
+            <Chip theme={theme} icon="Pin" label={t("editor.pin")} selected={fields.pinned} tone={fields.pinned ? MARK_HUES.pinned : undefined} onPress={() => { if (!busy) update({ pinned: !fields.pinned }); }} />
           </View>
         </View>
       </View>

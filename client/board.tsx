@@ -768,16 +768,17 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     } catch (error) { if (mounted.current) setOperationError(errorText(error)); }
   };
   const updateDraft = (fields: Partial<Editor["fields"]>) => setSheet(current => current?.mode === "editor" ? { ...current, editor: { ...current.editor, fields: { ...current.editor.fields, ...fields } } } : current);
-  const save = async (start = false) => {
+  const save = async (start = false, override?: NoteFields) => {
     if (sheet?.mode !== "editor") return;
     const { editor: draft, returnTo } = sheet;
     if (!projects.some(project => project.id === draft.projectId)) { setOperationError(t("board.invalidProject")); return; }
     const creating = draft.original === null;
-    let fields: NoteFields = { ...draft.fields, title: draft.fields.title.trim(), ...(creating && start ? { status: "doing" as const } : {}) };
+    const draftFields = override ? { ...draft.fields, ...override } : draft.fields;
+    let fields: NoteFields = { ...draftFields, title: draftFields.title.trim(), ...(creating && start ? { status: "doing" as const } : {}) };
     // A new card is organized locally at once: the title is derived when blank and attributes fill gaps. The agent
     // refines exactly those fields afterwards, so creating never waits for it.
-    const inferred = creating && draft.fields.body.trim()
-      ? inferFields({ body: draft.fields.body, kind: draft.fields.kind, pools, modules, knownTags })
+    const inferred = creating && draftFields.body.trim()
+      ? inferFields({ body: draftFields.body, kind: draftFields.kind, pools, modules, knownTags })
       : null;
     const fill = { title: false, workType: false, priority: false, tags: false, pool: false, module: false };
     if (inferred) {
@@ -1165,8 +1166,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
             onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} />
         </> : null}
         {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
-          pools={pools} modules={modules} repos={editorRepos} knownTags={knownTags} onFiling={(poolId, moduleId) => updateDraft({ poolId, moduleId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)}
-          onChange={updateDraft} onCancel={cancelEditor} onSave={() => void save()} onStart={() => void save(true)} onCopyDraft={() => void copy(`${editor.fields.title}\n\n${editor.fields.body}`.trim())}
+          pools={pools} modules={modules} repos={editorRepos} knownTags={knownTags} onFiling={(poolId, moduleId) => updateDraft({ poolId, moduleId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
+          onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={fields => void save(true, fields)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} /> : null}
       </Modal.Content>
     </Modal>

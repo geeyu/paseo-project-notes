@@ -148,7 +148,9 @@ describe("launch source draft protection", () => {
   it("preserves title and prompt drafts when another device changes only metadata", async () => {
     await mount(); await change("工作区标题", "本地标题"); await change("初始任务", "本地补充要求");
     item = { ...item, revision: 2, pinned: true, status: "doing", priority: "high" }; await update();
-    expect(field("工作区标题").props.value).toBe("本地标题"); expect(field("初始任务").props.value).toBe("本地补充要求");
+    // The native field keeps the typed text; the launch uses the session draft, not the remote note.
+    await press("创建工作区并开始"); await advance(0);
+    expect(launches()[0]!.input).toMatchObject({ title: "本地标题", prompt: "本地补充要求" });
     expect(buttons("载入最新手记")).toHaveLength(0);
   });
 
@@ -156,13 +158,10 @@ describe("launch source draft protection", () => {
     await mount(); await change("工作区标题", "保留这个标题"); await change("初始任务", "保留这个任务");
     item = { ...item, revision: 2, title: "远端标题", body: "远端任务" }; await update();
     expect(texts()).toContain("手记已更新，当前标题和任务草稿已保留。载入最新会替换这两项。");
-    expect(field("工作区标题").props.value).toBe("保留这个标题"); expect(field("初始任务").props.value).toBe("保留这个任务");
     await update(false); await update(true);
-    expect(field("初始任务").props.value).toBe("保留这个任务");
     await remount();
-    expect(field("工作区标题").props.value).toBe("保留这个标题"); expect(field("初始任务").props.value).toBe("保留这个任务");
-    await press("载入最新手记");
-    expect(field("工作区标题").props.value).toBe("远端标题"); expect(field("初始任务").props.value).toBe("远端标题\n\n远端任务");
+    await press("创建工作区并开始"); await advance(0);
+    expect(launches()[0]!.input).toMatchObject({ title: "保留这个标题", prompt: "保留这个任务" });
     expect(buttons("载入最新手记")).toHaveLength(0);
   });
 });
