@@ -23,12 +23,14 @@ import type { AgentDirectory } from "./agent-directory";
 import { launchEntries, primaryLaunch } from "./launch-status";
 import type { QuickStore } from "./quick-store";
 import { useLaunchLinks, WorkspaceBinder } from "./launch-ui";
+import { DESIGN_BATCH, useDesignStatus } from "./design";
+import { designTarget, type DesignOpener } from "./design-open";
 import { QuickManager, QuickStrip, isTemplate, quickChanges, quickCorrections, useQuickList, useQuickSave } from "./quick-ui";
 import { quickRef, type QuickEntry } from "../shared/quick";
 import { readTaxonomyRpc, writeTaxonomyRpc, type Module, type Pool, type SavedFilter, type Taxonomy, type TaxonomyOperation } from "../shared/taxonomy";
 
 /** Live copies the resident plugin keeps for the board: the agent directory and the quick prompt list. */
-export interface NotesServices { directory: AgentDirectory; quick: QuickStore }
+export interface NotesServices { directory: AgentDirectory; quick: QuickStore; openDesign?: DesignOpener }
 
 const kindNoun = (kind: NoteKind) => kind === "task" ? t("board.taskNoun") : kind === "prompt" ? t("board.promptNoun") : t("board.ideaNoun");
 
@@ -668,6 +670,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       <FlatList data={byStatus[status]} keyExtractor={itemKey} initialNumToRender={10} maxToRenderPerBatch={10} windowSize={5}
         style={{ flex: 1 }} contentContainerStyle={{ padding: space.sm, paddingBottom: space.xl, flexGrow: 1 }} ItemSeparatorComponent={() => <View style={{ height: space.sm }} />}
         renderItem={({ item }) => <NoteCard theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches}
+          design={designs[item.id] ?? null} onOpenDesign={openDesign}
           selectable={selectedIds !== null} selected={selectedIds?.has(item.id)} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />}
         ListEmptyComponent={<View style={{ flexGrow: 1, minHeight: 120, alignItems: "center", justifyContent: "center", gap: space.sm, borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: toneColor(theme, STATUS_TONES[status], "line") }}>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("board.none")}</Text>
@@ -692,6 +695,20 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     return [{ key: "all", title: "", items: visibleItems, collapsible: false }];
   }, [trash, kind, visibleItems, byStatus]);
   const sheetItem = sheet?.mode === "detail" ? allItems.find(item => itemKey(item) === sheet.key) ?? null : null;
+  // Designs: the notes on screen (and the open sheet, even beyond the batch), read together; pressing the line opens
+  // the design canvas on that note's agent.
+  const designIds = useMemo(() => {
+    const ids = visibleItems.slice(0, DESIGN_BATCH).map(item => item.id);
+    if (sheetItem && !ids.includes(sheetItem.id)) ids.push(sheetItem.id);
+    return ids;
+  }, [visibleItems, sheetItem]);
+  const designs = useDesignStatus(host.id, designIds);
+  const openDesign = useCallback((itemId: string) => {
+    const target = designTarget(launches?.records(itemId));
+    if (!target) { toast.show(t("designs.noLaunch"), { variant: "error" }); return; }
+    const result = services?.openDesign?.(target.workspaceId, target.agentId) ?? { ok: false as const, reason: "unavailable" as const };
+    if (!result.ok) toast.show(result.reason === "unavailable" ? t("designs.unavailable") : t("designs.openFailed", { message: result.message ?? "" }), { variant: "error" });
+  }, [launches, services, toast]);
   const editor = sheet?.mode === "editor" ? sheet.editor : null;
   const latestEditorItem = editor?.original ? allItems.find(item => item.id === editor.original?.id && item.projectId === editor.projectId) ?? null : null;
   const editorChangedElsewhere = Boolean(editor?.original && latestEditorItem && latestEditorItem.revision !== editor.original.revision);
@@ -1089,6 +1106,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     return <EmptyState theme={theme} icon={KIND_ICONS[kind]} tone={KIND_TONES[kind]} title={t("board.noKind", { kind: kindNoun(kind) })} action={{ label: createLabel, icon: "Plus", onPress: () => openCreate() }} />;
   };
   const row = (item: BoardItem) => <NoteRow key={itemKey(item)} theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches}
+    design={designs[item.id] ?? null} onOpenDesign={openDesign}
     selectable={selectedIds !== null} selected={selectedIds?.has(item.id)} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />;
   type ListEntry = { key: string; item: BoardItem } | { key: string; section: Section; open: boolean } | { key: string; empty: true };
   const listEntries = useMemo<ListEntry[]>(() => sections.flatMap(section => {
@@ -1121,6 +1139,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     <FlatList data={byStatus[status]} keyExtractor={itemKey} initialNumToRender={10} maxToRenderPerBatch={10} windowSize={5}
       style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: space.xl }} ItemSeparatorComponent={() => <View style={{ height: space.sm }} />}
       renderItem={({ item }) => <NoteCard theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches}
+        design={designs[item.id] ?? null} onOpenDesign={openDesign}
         selectable={selectedIds !== null} selected={selectedIds?.has(item.id)} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />}
       ListEmptyComponent={<View style={{ minHeight: 64, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: toneColor(theme, STATUS_TONES[status], "line") }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("board.none")}</Text>
@@ -1164,7 +1183,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       <Modal.Content scrollable={!editor} contentContainerStyle={editor ? { padding: 0, gap: 0 } : { padding: space.xl, paddingBottom: 96, gap: space.lg }}>
         {sheet?.mode === "detail" && sheetItem ? <>
           {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
-          <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} {...filing(sheetItem)}
+          <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={() => openDesign(sheetItem.id)} {...filing(sheetItem)}
             parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
             onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
             onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} />
@@ -1201,7 +1220,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, paddingBottom: 120 }}>
         {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
         <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact
-          onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} hideStart hideEdit {...filing(sheetItem)}
+          onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={() => openDesign(sheetItem.id)} hideStart hideEdit {...filing(sheetItem)}
           parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
           onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
           onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} />

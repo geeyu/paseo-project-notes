@@ -349,6 +349,9 @@ export class LaunchService {
         } : { kind: "directory", projectId: project.id, path: project.path },
       });
       record.workspaceId = workspace.id; record.stage = "workspace_ready"; await this.save(record);
+      // The canvas keys off the Space, not the agent: recreating the agent keeps this id, so a relaunch cannot orphan it.
+      try { await paseo.workspaces.ref(workspace.id).setMetadata({ "design.key": `note-${input.itemId}` }); }
+      catch (error) { console.warn(`[project-notes] workspace metadata write failed: ${message(error)}`); }
       this.checkAlive(); record.stage = "creating_agent"; await this.save(record); this.checkAlive();
       // The creation lifecycle names the agent before the provider is ready. Persist that id at once so the board can
       // open an initializing agent instead of waiting out the provider startup.

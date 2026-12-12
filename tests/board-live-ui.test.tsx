@@ -97,7 +97,7 @@ const press = (root: ReactTestInstance, label: string | RegExp) => act(async () 
 });
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const calls = (method: string) => host.calls.filter(call => call.method === method).map(call => call.input);
-async function mount(services: { directory: AgentDirectory; quick: QuickStore }, params: Record<string, string> = {}) {
+async function mount(services: { directory: AgentDirectory; quick: QuickStore; openDesign?: (workspaceId: string, agentId: string) => { ok: true } | { ok: false; reason: "unavailable" | "failed"; message?: string } }, params: Record<string, string> = {}) {
   await act(async () => {
     renderer = create(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(NotesSurface, { theme, host: { id: "srv-1", label: "测试主机" }, layout: { compact: false, platform: "web" }, navigation, services, params } as never)), { unstable_isConcurrent: true } as never);
   });
@@ -115,6 +115,7 @@ beforeEach(() => {
   serverBoard = { projectId: "prj_git", revision: 1, items: [note({})] };
   host.handlers.set("project-notes.dashboard", async input => dashboard(input));
   host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [], modules: [] }));
+  host.handlers.set("project-notes.design-status", async (input: { itemIds: string[] }) => Object.fromEntries(input.itemIds.map(id => [id, id === taskId ? { branch: "main", commit: "0123456789abcdef", updatedAt: now } : null])));
   host.handlers.set("project-notes.launches", async input => input.itemId
     ? { revision: "r-item", records: [{ launchId: "launch-0001", itemId: taskId, stage: "started", workspaceId: "ws-1", agentId: "agent-1", error: null, at: now }], agents: [] }
     : input.revision === "r-1" ? { unchanged: true, revision: "r-1" } : { revision: "r-1", records: [{ launchId: "launch-0001", itemId: taskId, stage: "started", workspaceId: "ws-1", agentId: "agent-1", error: null, at: now }] });
@@ -129,7 +130,7 @@ describe("task cards follow the agents their notes started", () => {
     expect(texts(root)).toContain("1 个子 Agent·3 分钟前");
     // One records read for the board; never a timeline or a per-agent read.
     expect(calls("project-notes.launches")).toEqual([{}]);
-    expect(host.calls.map(call => call.method).filter(method => !["project-notes.dashboard", "project-notes.launches", "project-notes.taxonomy.read"].includes(method))).toEqual([]);
+    expect(host.calls.map(call => call.method).filter(method => !["project-notes.dashboard", "project-notes.design-status", "project-notes.launches", "project-notes.taxonomy.read"].includes(method))).toEqual([]);
     await press(root, /^打开 Agent（运行中/);
     expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
     // The agent waits for an approval: amber 等你处理.
@@ -142,6 +143,23 @@ describe("task cards follow the agents their notes started", () => {
     await live.change({ remove: "agent-1" });
     expect(texts(root)).toContain("已结束");
     expect(labels(root).some(label => label.startsWith("打开 Agent"))).toBe(false);
+  });
+
+  it("shows the branch and commit of a note's design, and opens the design panel on that note's agent", async () => {
+    const live = fakeDirectory([lite({})]), openDesign = vi.fn(() => ({ ok: true as const }));
+    const root = await mount({ directory: live.directory, quick: fakeQuick([]), openDesign });
+    expect(texts(root)).toContain("设计 · main · 0123456");
+    await press(root, /^打开设计面板/);
+    expect(openDesign).toHaveBeenCalledWith("ws-1", "agent-1");
+    // A note without a design shows no line at all.
+    expect(labels(root).filter(label => label.startsWith("打开设计面板"))).toHaveLength(1);
+  });
+
+  it("says so when the client cannot open the design panel", async () => {
+    const live = fakeDirectory([lite({})]);
+    const root = await mount({ directory: live.directory, quick: fakeQuick([]) });
+    await press(root, /^打开设计面板/);
+    expect(host.toasts).toEqual(["当前客户端不支持打开设计面板"]);
   });
 
   it("stops following the directory in the background", async () => {

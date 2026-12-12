@@ -153,3 +153,18 @@ export type LaunchOptions = z.infer<typeof launchOptionsRpc.output>;
 export type OrchestrateInput = z.infer<typeof orchestrateRpc.input>;
 export type LaunchInput = z.infer<typeof launchInputSchema>;
 export type LaunchReceipt = z.infer<typeof launchReceiptSchema>;
+
+/** One note's design, as the design canvas's index knows it: unknown parts are null, never an error. */
+export const designStatusSchema = z.object({
+  branch: z.string().nullable(), commit: z.string().nullable(), updatedAt: z.string().nullable(),
+});
+/**
+ * Where each note's design stands, for cards and the detail: which branch the design repository is on and the commit
+ * the note's designs were last saved at. A note without a design is null; a missing index makes every note null.
+ */
+export const designStatusRpc = defineRpc({
+  name: "project-notes.design-status",
+  input: z.object({ itemIds: z.array(z.string().min(1).max(100)).max(100) }),
+  output: z.record(z.string(), designStatusSchema.nullable()),
+});
+export type DesignStatus = z.infer<typeof designStatusSchema>;

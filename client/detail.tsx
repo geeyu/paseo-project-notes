@@ -10,6 +10,8 @@ import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } f
 import { Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, radius, space, toneColor } from "./kit";
 import { DueBadge, MARK_HUES, NoteMeta, StatusGlyph, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, WorkTypeBadge, workTypeOf, shortDay, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
+import { DesignLine } from "./design";
+import type { DesignStatus } from "../shared/launch";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
 import { NoteFiles } from "./files";
 
@@ -19,7 +21,7 @@ export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
  * Full text and every action of one note: the detail sheet on the board and phones, the right pane of list views.
  * Frequent actions come first (开始处理 / 复制 / 编辑, status); pin, priority and delete sit on a quieter second row.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, poolName, moduleName, pools, modules, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace }: { theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string; onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>; quick?: QuickToggle; launches?: LaunchLinks;
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, poolName, moduleName, pools, modules, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace }: { theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string; onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>; quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: () => void;
   /** Where the task is filed, and the tree to move it in. */
   poolName?: string; moduleName?: string | null; pools?: readonly { id: string; name: string }[]; modules?: readonly { id: string; poolId: string; name: string }[]; onFiling?: (poolId: string, moduleId: string | null) => void;
   /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
@@ -55,6 +57,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     <View style={{ gap: space.xs + 2 }}>
       <Text selectable style={{ color: colors.foreground, fontSize: fontSize.heading, lineHeight: 26, fontWeight: "600" }}>{item.title}</Text>
       <NoteMeta theme={theme} item={item} project={project} />
+      {!trashed ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign} /> : null}
     </View>
     {parentChain.length || parentMissing ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
       {parentMore ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>…</Text> : null}

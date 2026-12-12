@@ -356,6 +356,15 @@
     "sendAnyway": "仍然发送",
     "rowLabel": "{label}：{text}"
   },
+  "designs": {
+    "line": "设计 · {branch} · {commit}",
+    "unknownBranch": "未知分支",
+    "unknownCommit": "暂无提交",
+    "open": "打开设计面板（{detail}）",
+    "noLaunch": "这条手记还没有启动记录，无法打开设计",
+    "unavailable": "当前客户端不支持打开设计面板",
+    "openFailed": "打开设计面板失败：{message}"
+  },
   "quick": {
     "invalid": "一键发送列表没有保存：{error}",
     "conflict": "一键发送列表正被其他设备修改，请稍后再试。",

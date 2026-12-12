@@ -468,7 +468,8 @@ describe("NotesSurface actions", () => {
     expect(host.copies).toEqual(["只看正确性"]);
     expect(host.toasts).toEqual(["已复制"]);
     await press(root, "评审提示词");
-    expect(host.calls.slice(before).map(call => call.method)).toEqual([]);
+    // The design line reads on its own while the board shows; the presses here must add no read or write.
+    expect(host.calls.slice(before).map(call => call.method).filter(method => method !== "project-notes.design-status")).toEqual([]);
   });
 });
 

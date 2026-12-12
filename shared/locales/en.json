@@ -380,6 +380,15 @@
     "sendAnyway": "Send anyway",
     "rowLabel": "{label}: {text}"
   },
+  "designs": {
+    "line": "Design · {branch} · {commit}",
+    "unknownBranch": "unknown branch",
+    "unknownCommit": "no commit",
+    "open": "Open the design panel ({detail})",
+    "noLaunch": "This note has no launch yet, so its design cannot be opened",
+    "unavailable": "This client cannot open the design panel",
+    "openFailed": "Could not open the design panel: {message}"
+  },
   "quick": {
     "invalid": "The one-tap list was not saved: {error}",
     "conflict": "Another device is changing the one-tap list. Try again in a moment.",

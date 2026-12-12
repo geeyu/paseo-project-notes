@@ -12,6 +12,7 @@ import { contributePromptPills } from "./client/composer-pills";
 import { notesAttachmentSource } from "./shared/composer-boot";
 import { showComposerNotice } from "./client/composer-notice";
 import { createAgentDirectory } from "./client/agent-directory";
+import { openDesignPanel } from "./client/design-open";
 import { ChatNoteFooter, type ChatFooterProps } from "./client/chat-footer";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
@@ -74,7 +75,8 @@ export default function contribute(client: PluginClientContext) {
   const actions = () => quickChunk.load() as unknown as Promise<QuickActions>;
   // One live copy of the agent directory and of the quick prompt list, shared by the pills and the board (task-card
   // status, the quick prompt manager), which get them as a prop.
-  const services = { directory: createAgentDirectory(client.paseo), quick: createQuickStore(client) };
+  const services = { directory: createAgentDirectory(client.paseo), quick: createQuickStore(client),
+    openDesign: (workspaceId: string, agentId: string) => openDesignPanel(client, workspaceId, agentId) };
   const withServices = (Lazy: ComponentType<any>) => function NotesView(props: object) { return createElement(Lazy, { ...props, services }); };
   const NotesSurface = withServices(lazy("notes")), PromptScreen = lazy("prompts"), NotesWorkspacePanel = withServices(lazy("project-notes"));
   const removers: (() => void)[] = [];

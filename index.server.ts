@@ -25,7 +25,8 @@ import { analyzeRpc } from "./shared/analyze";
 import { chooseRepoId, noteLaunchInput, notesCliPath, orchestrationInput } from "./server/orchestrate";
 import { TaskLifecycle } from "./server/lifecycle";
 import { lifecycleSettings } from "./shared/lifecycle";
-import { bindableWorkspacesRpc, bindNewNoteRpc, bindWorkspaceRpc, launchesRpc, spaceDraftRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc, workspaceNoteRpc } from "./shared/launch";
+import { bindableWorkspacesRpc, bindNewNoteRpc, bindWorkspaceRpc, designStatusRpc, launchesRpc, spaceDraftRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc, workspaceNoteRpc } from "./shared/launch";
+import { DesignStatusService } from "./server/design-status";
 import { ComposerLibrary } from "./server/composer";
 import { probeProject } from "./server/enhance";
 import { promptEnvironmentRpc } from "./shared/enhance";
@@ -43,6 +44,7 @@ export default function contribute(server: PluginServerContext) {
   const dashboard = new DashboardService(store, projects);
   const taxonomy = new TaxonomyStore();
   const launches = new LaunchService(store, projects);
+  const designs = new DesignStatusService();
   const lifecycleState = typeof server.registerSettings === "function" ? server.registerSettings(lifecycleSettings) : null;
   const lifecycle = new TaskLifecycle(launches, async () => {
     const state = lifecycleState ? await lifecycleState.read() : null;
@@ -140,6 +142,7 @@ export default function contribute(server: PluginServerContext) {
       : noteLaunchInput(input, note, options), paseo);
   });
   handle(launchStatusRpc, (input, { paseo }) => launches.status(input.launchId, paseo));
+  handle(designStatusRpc, ({ itemIds }) => designs.status(itemIds));
   handle(bindableWorkspacesRpc, async (_input, { paseo }) => ({ workspaces: await launches.bindableWorkspaces(paseo) }));
   handle(bindWorkspaceRpc, (input, { paseo }) => launches.bind(input, paseo));
   handle(bindNewNoteRpc, (input, { paseo }) => launches.bindNew(input, paseo));
