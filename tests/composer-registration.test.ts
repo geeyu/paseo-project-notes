@@ -44,7 +44,7 @@ function host() {
   const client = {
     paseo: { agents: { list } }, rpc: vi.fn(async (..._args: unknown[]) => ({})), openScreen: vi.fn(),
     addScreen: vi.fn(screen => { screens.push({ ...screen, title: typeof screen.title === "function" ? screen.title({}) : screen.title }); return removal(); }), addSurface: vi.fn(removal), addSidebarHeaderItem: vi.fn(removal), addSidebarItem: vi.fn(removal),
-    addWorkspacePanel: vi.fn(removal), addCommandCenterItem: vi.fn(removal), addAttachmentSource: vi.fn(removal),
+    addWorkspacePanel: vi.fn(removal), addCommandCenterItem: vi.fn(removal), addAttachmentSource: vi.fn(removal), addChatFooterItem: vi.fn(removal),
     addSlashCommand: vi.fn(command => { slashes.push(command); return removal(); }),
     addComposerPill: vi.fn(pill => { const registration = { update: vi.fn(), remove: vi.fn() }; pills.push({ ...pill, registration }); return registration; }),
   };
@@ -54,19 +54,20 @@ describe("composer contributions", () => {
   it("registers named screens and preserves the legacy registration path", async () => {
     const modern = host(); const stop = contribute(modern.client as unknown as PluginClientContext);
     await Promise.resolve();
-    expect(modern.screens.map(screen => [screen.id, screen.title])).toEqual([["notes", "项目手记"], ["prompts", "提示词库"]]);
+    expect(modern.screens.map(screen => [screen.id, screen.title])).toEqual([["notes", "项目"], ["prompts", "提示词库"]]);
     expect(modern.client.addSurface).not.toHaveBeenCalled();
     expect(modern.client.addSidebarHeaderItem).toHaveBeenCalledTimes(1);
     expect(modern.client.addAttachmentSource).toHaveBeenCalledTimes(1);
+    expect(modern.client.addChatFooterItem).toHaveBeenCalledTimes(1);
     stop(); stop();
-    expect(modern.removers).toHaveLength(9);
+    expect(modern.removers).toHaveLength(10);
     for (const remove of modern.removers) expect(remove).toHaveBeenCalledTimes(1);
     const legacy = host();
     Object.assign(legacy.client, { addScreen: undefined, addSidebarHeaderItem: undefined, addAttachmentSource: undefined, addComposerPill: undefined });
     contribute(legacy.client as unknown as PluginClientContext)();
     expect(legacy.client.addSurface).toHaveBeenCalledTimes(2);
     expect(legacy.client.addSidebarItem).toHaveBeenCalledTimes(1);
-    expect(legacy.removers).toHaveLength(8);
+    expect(legacy.removers).toHaveLength(9);
     for (const remove of legacy.removers) expect(remove).toHaveBeenCalledTimes(1);
   });
   it("releases the remaining registrations even if one remover throws", async () => {

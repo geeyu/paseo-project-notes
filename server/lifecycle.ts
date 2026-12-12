@@ -2,7 +2,6 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { LaunchRecord } from "../shared/launch";
 import type { LifecycleSettings } from "../shared/lifecycle";
 import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
-import { systemCheckout, type CheckoutPort } from "./checkout";
 import type { LaunchService } from "./launch";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -18,7 +17,7 @@ const defaults: LifecycleSettings = { archiveOnDone: true, restoreOnReopen: true
  */
 export class TaskLifecycle {
   private queues = new Map<string, Promise<void>>();
-  constructor(private readonly launches: LaunchService, private readonly settings: () => Promise<LifecycleSettings>, private readonly checkout: CheckoutPort = systemCheckout) {}
+  constructor(private readonly launches: LaunchService, private readonly settings: () => Promise<LifecycleSettings>) {}
 
   /** Serial per task: a quick done → doing → done must not interleave archive and restore. */
   schedule(itemId: string, status: "todo" | "doing" | "done", paseo: Paseo): void {
@@ -65,24 +64,9 @@ export class TaskLifecycle {
       catch (error) { failure ??= error; }
     }
     if (!archived) throw failure ?? new Error("Nothing to archive");
-    if (record.checkout) {
-      // The snapshot keeps the checkout's files and commits; only then is the checkout itself removed to free disk.
-      try {
-        const snapshotId = await this.checkout.snapshot(record.checkout.name);
-        await this.launches.markArchived(record.launchId, true, snapshotId);
-        await this.checkout.remove(record.checkout.name);
-      } catch (error) {
-        // Keep the checkout when it cannot be snapshotted; restoring then reuses it as it is.
-        console.error(`[project-notes] checkout cleanup for ${record.launchId} failed:`, error);
-      }
-    }
   }
 
   private async restore(record: LaunchRecord): Promise<void> {
-    // The checkout comes back at its original path from the snapshot the archive kept, before the workspace opens.
-    if (record.checkout?.snapshotId && !(await this.checkout.exists(record.checkout.name))) {
-      await this.checkout.restore({ name: record.checkout.name, snapshotId: record.checkout.snapshotId });
-    }
     // Workspace first: restoring recreates the worktree, then the agent's conversation reopens inside it. A workspace
     // that cannot be restored (an older local one, say) must not keep its conversation archived.
     let workspaceBack = false;

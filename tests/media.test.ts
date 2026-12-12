@@ -1,9 +1,9 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { bodyMediaRefs, imageSize, parseMediaRef, sniffMedia, splitBody } from "../shared/media";
-import { readMedia, saveMedia } from "../server/media";
+import { bodyMediaRefs, imageSize, parseMediaRef, removeMediaRef, sniffMedia, splitBody } from "../shared/media";
+import { readMedia, saveMedia, saveMediaFromPath } from "../server/media";
 
 const hash = "a".repeat(64);
 
@@ -63,6 +63,11 @@ describe("media references", () => {
     ]);
     expect(bodyMediaRefs(body)).toEqual([`media/${hash}.png`]);
   });
+
+  it("removes the picture even after its alt text was edited, leaving the rest of the body alone", () => {
+    const body = `开头\n\n![改过的说明](media/${hash}.png)\n\n结尾 ![x](media/${"b".repeat(64)}.gif)`;
+    expect(removeMediaRef(body, `media/${hash}.png`)).toBe(`开头\n\n结尾 ![x](media/${"b".repeat(64)}.gif)`);
+  });
 });
 
 describe("image sniffing and dimensions", () => {
@@ -95,6 +100,16 @@ describe("media store", () => {
     expect(await readdir(join(root, "media"))).toEqual([ref.split("/")[1]]);
     const image = await readMedia(root, ref);
     expect(image).toMatchObject({ ref, width: 32, height: 16, dataUrl: `data:image/png;base64,${data}` });
+  });
+
+  it("stores an image the file picker chose, reading the bytes from its path", async () => {
+    root = await mkdtemp(join(tmpdir(), "project-notes-media-"));
+    const file = join(root, "shot.png");
+    await writeFile(file, png(8, 4));
+    const ref = await saveMediaFromPath(root, file);
+    expect(ref).toMatch(new RegExp(`^media/[a-f0-9]{64}\\.png$`));
+    expect(await readMedia(root, ref)).toMatchObject({ width: 8, height: 4 });
+    await expect(saveMediaFromPath(root, join(root, "notes.txt"))).rejects.toThrow("不支持的图片类型");
   });
 
   it("refuses unsupported types, empty payloads and files that lie about their format", async () => {

@@ -39,7 +39,7 @@ describe("standalone CLI language", () => {
   it("prefers the explicit plugin setting over the device", async () => {
     const { env } = await fixture({ setting: "zh-CN", device: "en-US" });
     expect(await loadCliLanguage(env)).toBe("zh-CN");
-    expect(usage()).toMatch(/^项目手记 命令行\n/);
+    expect(usage()).toMatch(/^项目 命令行\n/);
     expect(() => parseArgs(["add", "--title"])).toThrow("--title 需要一个值。");
   });
 

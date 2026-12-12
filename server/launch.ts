@@ -5,13 +5,13 @@ import { mkdir, open, readdir, readFile, rename, unlink } from "node:fs/promises
 import path from "node:path";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { launchInputSchema, launchReceiptSchema, type BindableWorkspace, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchReceipt, type LaunchRecord } from "../shared/launch";
+import { launchInputSchema, launchReceiptSchema, type BindableWorkspace, type ChatNote, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchReceipt, type LaunchRecord } from "../shared/launch";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { fileReferences } from "../shared/files";
+import { inferFields } from "../shared/infer";
 import { fileMeta } from "./files";
 import { ProjectDirectory, withTimeout, type PaseoProject } from "./dashboard";
 import { BoardStore, defaultStorageRoot } from "./store";
-import { systemCheckout, type CheckoutPort } from "./checkout";
 
 type Paseo = PluginHandlerContext["paseo"];
 type ListProjects = () => Promise<PaseoProject[]>;
@@ -21,8 +21,7 @@ const journalSchema = launchReceiptSchema.omit({ replayed: true }).extend({
   itemId: launchInputSchema.shape.itemId.optional(), sourceProjectId: launchInputSchema.shape.sourceProjectId.optional(), createdAt: z.string().max(40).optional(),
   /** When finishing its task archived this launch, so undoing completion knows what to bring back. */
   archivedAt: z.string().max(40).nullable().optional(),
-  /** The ovnfs checkout a worktree launch opened; the snapshot keeps its work after the checkout is removed. */
-  checkout: z.object({ name: z.string().max(200), path: z.string().max(2_000), snapshotId: z.string().max(200).nullable().optional() }).nullable().optional(),
+
   /** A workspace the person linked to the note; it was not created by this plugin and is never archived by it. */
   bound: z.boolean().optional(),
 });
@@ -69,15 +68,14 @@ const PENDING_STAGES = new Set<LaunchReceipt["stage"]>(["prepared", "creating_wo
 /** The labels `start()` puts on the agent it creates. */
 export const LAUNCH_LABEL = "project-notes.launch-id", ITEM_LABEL = "project-notes.item-id";
 const terminal = (stage: LaunchReceipt["stage"]) => stage === "started" || stage === "rejected" || stage === "uncertain";
-let warnedNoCheckout = false, warnedUnreadable = false;
-/** Once this host proves it cannot read an ovnfs checkout, skip the attempt for a while instead of paying it on every launch. */
-let checkoutUnavailableUntil = 0;
 
 /**
  * Provider catalogues change when a provider starts, stops, or is reconfigured. One catalogue per project directory is
  * reused across dialog opens and launch validation; a provider snapshot update or a short TTL brings it back.
  */
 const CATALOG_TTL_MS = 5 * 60_000;
+/** A provider that is still starting makes the catalogue partial: keep it only long enough for the next read. */
+const UNREADY_CATALOG_TTL_MS = 5_000;
 type Catalog = LaunchOptions["providers"];
 /** The Paseo Agent 配置 a launch can pick; featureValues stay server-side. */
 export type AgentPreset = { id: string; name: string; provider: string; model: string | null; modeId: string | null; thinkingOptionId: string | null; featureValues?: Record<string, unknown> };
@@ -98,7 +96,7 @@ export function agentPresets(paseo: Paseo): Promise<AgentPreset[]> {
   value.catch(() => { if (agentsCache.get(paseo)?.value === value) agentsCache.delete(paseo); });
   return value;
 }
-const catalogs = new WeakMap<Paseo, Map<string, { at: number; value: Promise<Catalog> }>>();
+const catalogs = new WeakMap<Paseo, Map<string, { at: number; value: Promise<Catalog>; ttl: number }>>();
 
 function catalogState(paseo: Paseo) {
   let state = catalogs.get(paseo);
@@ -133,22 +131,30 @@ async function readCatalog(paseo: Paseo, cwd: string, left: (maxMs: number) => n
   });
 }
 
-async function providerCatalog(paseo: Paseo, cwd: string, left: (maxMs: number) => number): Promise<Catalog> {
+async function providerCatalog(paseo: Paseo, cwd: string, left: (maxMs: number) => number, fresh = false): Promise<Catalog> {
   const state = catalogState(paseo), cached = state.get(cwd);
-  if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.value;
-  const value = readCatalog(paseo, cwd, left);
-  state.set(cwd, { at: Date.now(), value });
+  if (!fresh && cached && Date.now() - cached.at < cached.ttl) return cached.value;
+  const value = readCatalog(paseo, cwd, left).then(catalog => {
+    // Only a settled catalogue earns the full TTL; a provider mid-start would otherwise stay missing for minutes.
+    if (state.get(cwd)?.value === value) {
+      state.set(cwd, { at: Date.now(), value, ttl: catalog.every(provider => provider.status !== "loading") ? CATALOG_TTL_MS : UNREADY_CATALOG_TTL_MS });
+    }
+    return catalog;
+  });
+  state.set(cwd, { at: Date.now(), value, ttl: CATALOG_TTL_MS });
   value.catch(() => { if (state.get(cwd)?.value === value) state.delete(cwd); });
   return value;
 }
 
 export async function loadLaunchOptions(paseo: Paseo, projectId?: string, listProjects: ListProjects = async () => (await paseo.projects.list()).projects): Promise<LaunchOptions> {
-  const left = budget(24_000);
   const projects = (await listProjects()).map(p => ({ id: p.projectId, name: p.projectDisplayName, path: p.projectRootPath, kind: p.projectKind }));
   const project = projects.find(p => p.id === projectId) ?? null;
   if (!project) return { projects, project: null, providers: [], agents: [] };
   absoluteDirectory(project.path);
-  const [providers, agents] = await Promise.all([providerCatalog(paseo, project.path, left), agentPresets(paseo)]);
+  const [catalog, agents] = await Promise.all([providerCatalog(paseo, project.path, budget(24_000)), agentPresets(paseo)]);
+  // Paseo starts providers lazily. A catalogue read while one was starting hides it for the whole TTL, and every
+  // launch below needs a ready provider: read once more rather than fail on a half-filled list.
+  const providers = catalog.some(provider => provider.status === "loading") ? await providerCatalog(paseo, project.path, budget(24_000), true) : catalog;
   return {
     projects, project, providers,
     agents: agents.map(({ id, name, provider, model, modeId, thinkingOptionId }) => ({ id, name, provider, model, modeId, thinkingOptionId })),
@@ -160,7 +166,7 @@ export class LaunchService {
   private accepting = new Map<string, Promise<LaunchReceipt>>();
   private active = new Map<string, { record: Journal; done: Promise<void> }>();
   private stopping = false;
-  constructor(private readonly boards: BoardStore, private readonly projects = new ProjectDirectory(), private readonly root = path.join(defaultStorageRoot(), "..", "launches"), private readonly checkout: CheckoutPort = systemCheckout) {}
+  constructor(private readonly boards: BoardStore, private readonly projects = new ProjectDirectory(), private readonly root = path.join(defaultStorageRoot(), "..", "launches")) {}
 
   private file(id: string) {
     if (!/^[a-zA-Z0-9_-]{8,100}$/.test(id)) throw new Error(t("serverLaunch.invalidId"));
@@ -184,7 +190,7 @@ export class LaunchService {
     } finally { await unlink(tmp).catch(() => {}); }
   }
   private receipt(record: Journal, replayed = false): LaunchReceipt {
-    const { inputHash: _hash, projectId: _project, isolation: _isolation, itemId: _item, sourceProjectId: _source, createdAt: _created, archivedAt: _archived, checkout: _checkout, ...receipt } = record;
+    const { inputHash: _hash, projectId: _project, isolation: _isolation, itemId: _item, sourceProjectId: _source, createdAt: _created, archivedAt: _archived, ...receipt } = record;
     // Room for the capped cause plus the guidance after it; also caps records written before the cap existed.
     return { ...receipt, error: receipt.error === null ? null : clip(receipt.error, MAX_ERROR_CHARS + 100), replayed };
   }
@@ -211,14 +217,7 @@ export class LaunchService {
           agentLookupComplete = true;
         } catch { /* A failed lookup is not proof that no resource exists. */ }
       }
-      if (paseo && !workspaceId && !found && !record.agentId && record.checkout) {
-        try {
-          const result = await this.findCheckoutWorkspace(paseo, record.checkout.path, projectId);
-          workspaceId = result.workspace?.id ?? null;
-          if (result.workspace) { projectId = result.workspace.projectId; isolation = "worktree"; }
-          lookupComplete = agentLookupComplete && result.complete;
-        } catch { /* Keep uncertain when a complete read-only scan is unavailable. */ }
-      } else if (paseo && !workspaceId && !found && !record.agentId && isolation !== "local") {
+      if (paseo && !workspaceId && !found && !record.agentId && isolation !== "local") {
         try {
           const result = await this.findWorkspace(paseo, id, projectId);
           workspaceId = result.workspace?.id ?? null;
@@ -245,24 +244,7 @@ export class LaunchService {
     const agent = result.entries.find(entry => entry.agent.labels?.[LAUNCH_LABEL] === id)?.agent;
     return agent ? { agentId: agent.id, workspaceId: agent.workspaceId ?? null } : null;
   }
-  /** A checkout workspace is a directory workspace; its path is what ties it to the launch. */
-  private async findCheckoutWorkspace(paseo: Paseo, directory: string, projectId?: string) {
-    const end = Date.now() + 12_000;
-    let cursor: string | undefined;
-    const visited = new Set<string>();
-    for (let page = 0; page < 100 && Date.now() < end; page++) {
-      const result = await withTimeout(paseo.workspaces.list({
-        ...(projectId ? { filter: { projectId } } : {}), page: { limit: 100, ...(cursor ? { cursor } : {}) },
-      }), Math.min(5_000, end - Date.now()), t("serverLaunch.workspaceLookupTimeout"));
-      const workspace = result.entries.find(entry => entry.workspaceDirectory === directory && (!projectId || entry.projectId === projectId));
-      if (workspace) return { workspace, complete: true };
-      if (!result.pageInfo.hasMore) return { workspace: null, complete: true };
-      const next = result.pageInfo.nextCursor;
-      if (!next || visited.has(next)) break;
-      visited.add(next); cursor = next;
-    }
-    return { workspace: null, complete: false };
-  }
+
   private async findWorkspace(paseo: Paseo, id: string, projectId?: string) {
     const end = Date.now() + 12_000, slug = `notes-${launchSuffix(id)}`;
     let cursor: string | undefined;
@@ -356,33 +338,15 @@ export class LaunchService {
       const prepared = await this.validate(input, paseo);
       this.checkAlive(); record.stage = "creating_workspace"; await this.save(record); this.checkAlive();
       const suffix = launchSuffix(input.launchId), project = prepared.project;
-      // A worktree is a copy-on-write ovnfs checkout registered as a directory workspace: opening one takes milliseconds
-      // where a Git worktree copies the whole repository. Machines without ovnfs fall back to the daemon's worktree.
-      let checkout: { name: string; path: string } | null = null;
-      if (input.isolation === "worktree" && Date.now() >= checkoutUnavailableUntil) {
-        try {
-          checkout = await this.checkout.create({ name: `notes-${suffix}`, projectPath: project.path, ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}) });
-          record.checkout = checkout; await this.save(record);
-        } catch (error) {
-          const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
-          if (!missing) console.warn(`[project-notes] ovnfs checkout failed; using a Git worktree: ${message(error)}`);
-          else if (!warnedNoCheckout) { warnedNoCheckout = true; console.warn("[project-notes] ovnfs was not found; worktree launches fall back to a slow Git worktree"); }
-          if ((error as NodeJS.ErrnoException).code === "EACCES") {
-            checkoutUnavailableUntil = Date.now() + 10 * 60_000;
-            if (!warnedUnreadable) { warnedUnreadable = true; console.warn("[project-notes] ovnfs checkout is unreadable by Paseo; worktree launches fall back to a Git worktree"); }
-          }
-        }
-      }
       // Daemon-side idempotency (0.9): replaying this launch can never create a second workspace or agent.
       const workspace = await paseo.workspaces.create({
         idempotencyKey: `project-notes:${input.launchId}:workspace`,
         title: input.title,
-        source: checkout ? { kind: "directory", projectId: project.id, path: checkout.path }
-          : input.isolation === "worktree" ? {
-            kind: "worktree", projectId: project.id, cwd: project.path,
-            action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
-            ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
-          } : { kind: "directory", projectId: project.id, path: project.path },
+        source: input.isolation === "worktree" ? {
+          kind: "worktree", projectId: project.id, cwd: project.path,
+          action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
+          ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
+        } : { kind: "directory", projectId: project.id, path: project.path },
       });
       record.workspaceId = workspace.id; record.stage = "workspace_ready"; await this.save(record);
       this.checkAlive(); record.stage = "creating_agent"; await this.save(record); this.checkAlive();
@@ -483,6 +447,38 @@ export class LaunchService {
     return { launchId, itemId: input.itemId, stage: "started", workspaceId: input.workspaceId, agentId: workspace.agentId, error: null, at, archivedAt: null, bound: true };
   }
 
+  /**
+   * The conversation so far as a starting draft: every user message in order, and a title from the first one. Local
+   * rules only decide the type; the person edits and files the note in the footer form before anything is written.
+   */
+  async draftFromAgent(agentId: string, paseo: Paseo): Promise<{ title: string; body: string; workType: "requirement" | "bug" | "chore" }> {
+    const page = await withTimeout(paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 60, projection: "projected" }), 8_000, t("serverLaunch.timelineTimeout")) as
+      { entries?: unknown[]; rows?: unknown[] } | null;
+    const said: string[] = [];
+    for (const row of page?.entries ?? page?.rows ?? []) {
+      const item = (row as { item?: { type?: unknown; text?: unknown } } | null)?.item;
+      if (item?.type === "user_message" && typeof item.text === "string" && item.text.trim()) said.push(item.text.trim());
+    }
+    const body = said.join("\n\n").slice(0, 32000);
+    const firstLine = said[0]?.split("\n").map(line => line.replace(/^[#>*\-\s]+/, "").trim()).find(line => line.length > 0) ?? "";
+    const title = Array.from(firstLine).slice(0, 60).join("").trim() || t("serverLaunch.newNoteTitle");
+    return { title, body, workType: inferFields({ title, body, kind: "task", pools: [], modules: [], knownTags: [] }).workType ?? "requirement" };
+  }
+
+  /** Types a note in the Space itself: it is created in 收集箱 and linked in one step, so the Space is never left half bound. */
+  async bindNew(input: { workspaceId: string; title: string; body: string; workType?: "requirement" | "bug" | "chore"; poolId?: string | null; moduleId?: string | null }, paseo: Paseo): Promise<LaunchRecord> {
+    const workspace = (await this.bindableWorkspaces(paseo)).find(entry => entry.id === input.workspaceId);
+    if (!workspace) throw new Error(t("serverLaunch.workspaceMissing"));
+    const created = await this.boards.write({
+      projectId: INBOX_PROJECT_ID, requestId: `bindnew-${randomUUID()}`,
+      operation: { type: "create", fields: {
+        kind: "task", title: input.title, body: input.body, status: "todo", priority: "normal", pinned: false,
+        ...(input.workType ? { workType: input.workType } : {}), poolId: input.poolId ?? null, moduleId: input.moduleId ?? null, repoId: workspace.projectId,
+      } },
+    });
+    return this.bind({ itemId: created.itemId, sourceProjectId: INBOX_PROJECT_ID, workspaceId: input.workspaceId }, paseo);
+  }
+
   async unbind(launchId: string): Promise<void> {
     const record = await this.read(launchId);
     if (!record?.bound) throw new Error(t("serverLaunch.notBound"));
@@ -499,7 +495,7 @@ export class LaunchService {
     const launched = new Set(agents.flatMap(agent => agent.launchId ? [agent.launchId] : []));
     return { revision, records: records.filter(record => record.itemId === options.itemId || (record.itemId === null && launched.has(record.launchId))), agents };
   }
-  private scanned = new Map<string, { key: string; record: LaunchRecord | null }>();
+  private scanned = new Map<string, { key: string; record: LaunchRecord | null; sourceProjectId: string | null }>();
   private async scanRecords(): Promise<LaunchRecord[]> {
     let names: string[];
     try { names = (await readdir(this.root)).filter(name => JOURNAL_FILE.test(name)); }
@@ -521,16 +517,17 @@ export class LaunchService {
       if (!info.isFile() || info.size > MAX_JOURNAL_BYTES) { this.scanned.delete(name); return null; }
       const key = `${info.ino}:${info.size}:${info.mtimeMs}`, cached = this.scanned.get(name);
       if (cached?.key === key) return cached.record;
-      let record: LaunchRecord | null = null;
+      let record: LaunchRecord | null = null, sourceProjectId: string | null = null;
       try {
         const journal = journalSchema.parse(JSON.parse(await handle.readFile("utf8")));
         if (`${journal.launchId}.json` === name) {
           record = { launchId: journal.launchId, itemId: journal.itemId ?? null, stage: journal.stage, workspaceId: journal.workspaceId, agentId: journal.agentId,
             error: journal.error === null ? null : clip(journal.error, MAX_ERROR_CHARS + 100), at: journal.createdAt ?? info.mtime.toISOString(), archivedAt: journal.archivedAt ?? null,
-            checkout: journal.checkout ?? null, bound: journal.bound };
+            bound: journal.bound };
+          sourceProjectId = journal.sourceProjectId ?? null;
         }
       } catch { /* Not a launch record (or half written by an older version): leave it out. */ }
-      this.scanned.set(name, { key, record });
+      this.scanned.set(name, { key, record, sourceProjectId });
       return record;
     } finally { await handle.close(); }
   }
@@ -541,12 +538,21 @@ export class LaunchService {
       provider: agent.provider, status: agent.status, archivedAt: agent.archivedAt ?? null, createdAt: agent.createdAt, updatedAt: agent.updatedAt,
     }));
   }
+  /** The note a workspace is linked to (launched or bound); null when no record names this workspace. */
+  async noteForWorkspace(workspaceId: string): Promise<ChatNote | null> {
+    const record = (await this.scanRecords()).filter(entry => entry.workspaceId === workspaceId && entry.itemId).sort((a, b) => b.at.localeCompare(a.at))[0];
+    const projectId = record ? this.scanned.get(`${record.launchId}.json`)?.sourceProjectId ?? null : null;
+    if (!record?.itemId || !projectId) return null;
+    const board = await this.boards.read(projectId).catch(() => null);
+    const item = board?.items.find(entry => entry.id === record.itemId && entry.deletedAt === null);
+    if (!item) return null;
+    return { projectId, itemId: item.id, title: item.title, status: item.status, workType: item.workType ?? null };
+  }
   /** Records the archive/restore a finished task caused, so undoing completion acts once per launch. */
-  async markArchived(launchId: string, archived: boolean, snapshotId?: string): Promise<void> {
+  async markArchived(launchId: string, archived: boolean): Promise<void> {
     const record = await this.read(launchId);
     if (!record) return;
     record.archivedAt = archived ? new Date().toISOString() : null;
-    if (snapshotId && record.checkout) record.checkout = { ...record.checkout, snapshotId };
     await this.save(record);
   }
   async stop() {

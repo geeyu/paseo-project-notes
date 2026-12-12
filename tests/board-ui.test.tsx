@@ -474,7 +474,7 @@ describe("NotesSurface actions", () => {
 
 describe("one-click orchestration", () => {
   it("hands a filed task to omp in one click and refreshes its launch record", async () => {
-    host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "prepared", workspaceId: null, agentId: null, error: null, replayed: false }));
+    host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-9", error: null, replayed: false }));
     const root = await mount();
     await press(root, "上线检查");
     await press(root, "中控 omp");
@@ -483,6 +483,8 @@ describe("one-click orchestration", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]!.input).toMatchObject({ sourceProjectId: "prj_git", itemId, projectId: "prj_git" });
     expect(host.toasts).toContain("已交给 omp 中控，进度看这条会话");
+    // The created conversation opens at once, so a launch that happened in the background is visible.
+    expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-9", serverId: "srv-1" });
     expect(host.calls.some(call => call.method === "project-notes.launch")).toBe(false);
   });
 });
@@ -523,5 +525,23 @@ describe("large-board search", () => {
     await advance(160);
     expect(texts(root)).toContain("任务 3999");
     expect(texts(root)).not.toContain("任务 0");
+  });
+});
+
+describe("pool name input", () => {
+  it("keeps the text in the field itself and creates the pool from the final name", async () => {
+    const root = await mount();
+    await press(root, "更多操作");
+    await press(root, "管理需求池与模块");
+    const field = () => root.find(node => is(node, "TextInput") && node.props.placeholder === "需求池名称");
+    // 文本框自持文本：没有受控 value 往返，中文输入法的组合过程不会被父组件重渲染打断。
+    expect(field().props.value).toBeUndefined();
+    expect(field().props.defaultValue).toBe("");
+    await act(async () => field().props.onChangeText("中文"));
+    await act(async () => field().props.onChangeText("中文需求池"));
+    await press(root, "新建需求池");
+    await act(async () => { await Promise.resolve(); });
+    const write = host.calls.filter(call => call.method === "project-notes.taxonomy.write").at(-1)!;
+    expect(write.input).toMatchObject({ expectedRevision: 1, operation: { type: "pool.create", name: "中文需求池" } });
   });
 });

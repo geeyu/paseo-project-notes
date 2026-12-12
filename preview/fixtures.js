@@ -8,6 +8,8 @@ const hours = value => minutes(value * 60);
 const days = value => minutes(value * 1440);
 const scenario = new URLSearchParams(location.search).get("scenario") ?? "";
 globalThis.__notesCalls = [];
+/** A stand-in for a stored picture: the preview has no media files, only what a body reference would show. */
+const PREVIEW_IMAGE = `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#c9d3df"/><rect x="24" y="24" width="272" height="132" rx="8" fill="#e8edf3"/><rect x="44" y="48" width="180" height="14" rx="4" fill="#8d9db1"/><rect x="44" y="74" width="232" height="10" rx="3" fill="#b3c0cf"/><rect x="44" y="92" width="196" height="10" rx="3" fill="#b3c0cf"/></svg>')}`;
 
 const projects = [
   { id: "__inbox__", name: "随手记", path: "暂不归入项目的想法" },
@@ -26,7 +28,7 @@ function note(projectId, kind, title, body, { status = "todo", high = false, pin
 }
 
 const seed = [
-  note("prj_web", "task", "弱网时给购物车加上重试提示", "手机网络差时提交偶尔 30 秒超时，界面只显示「同步中断」。\n\n- 超时后保留购物车内容\n- 顶部一行提示 + 重试\n- 不要自动重复提交\n\n验收清单：[retry-checklist.md](</home/user/projects/web-app/docs/retry-checklist.md>)", { high: true, pinned: true, updated: hours(2) }),
+  note("prj_web", "task", "弱网时给购物车加上重试提示", "手机网络差时提交偶尔 30 秒超时，界面只显示「同步中断」。\n\n![提交失败时的顶部提示](media/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png)\n\n- 超时后保留购物车内容\n- 顶部一行提示 + 重试\n- 不要自动重复提交\n\n验收清单：[retry-checklist.md](</home/user/projects/web-app/docs/retry-checklist.md>)", { high: true, pinned: true, updated: hours(2) }),
   note("prj_web", "task", "整理 2.0 迁移后的发布清单", "列出各个包的版本号、CHANGELOG，以及需要在真机上核对的流程。", { updated: days(1) }),
   note("prj_checkout", "task", "复核 checkout-service 压测报告", "对比 9 月 18 日与 9 月 20 日两次压测的 P99，确认连接池调整是否生效。", { high: true, updated: days(3) }),
   note("__inbox__", "task", "从随手记里挑三条想法转成任务", "", { updated: days(2) }),
@@ -151,6 +153,7 @@ export async function call(method, input) {
   await wait(scenario === "slow" && method === "project-notes.dashboard" ? 3_600_000 : scenario === "slow-write" && method === "project-notes.write" ? 1_500 : 60);
   switch (method) {
     case "project-notes.prompt.environment": return { languages: input.projectId === "__inbox__" ? [] : ["TypeScript"], testCommands: input.projectId === "__inbox__" ? [] : ["npm run test"], notices: [] };
+    case "project-notes.media.read": return { images: input.refs.map(ref => ({ ref, dataUrl: PREVIEW_IMAGE, width: 320, height: 180 })) };
     case "project-notes.file.read": return { kind: "text", name: input.path.split("/").at(-1), path: input.path, size: 412, mime: "text/markdown",
       text: "# 弱网重试验收清单\n\n- [x] 断网后提交，购物车内容仍在\n- [x] 顶部提示可关闭\n- [ ] 重试成功后不再提示\n- [ ] 连续快速点按只提交一次\n", truncated: false };
     case "project-notes.analyze": {
@@ -161,10 +164,10 @@ export async function call(method, input) {
     case "project-notes.taxonomy.write": {
       const next = structuredClone(taxonomy);
       const op = input.operation;
-      if (op.type === "pool.create") next.pools.push({ id: `pool:${uuid(++sequence + 500)}`, name: op.name, color: op.color ?? "blue", order: next.pools.length, createdAt: NOW });
+      if (op.type === "pool.create") next.pools.push({ id: `pool:${uuid(++sequence + 500)}`, name: op.name, color: op.color ?? "blue", order: next.pools.length, createdAt: new Date(NOW).toISOString() });
       if (op.type === "pool.update") { const pool = next.pools.find(value => value.id === op.id); if (pool && op.name) pool.name = op.name; if (pool && op.repoIds) pool.repoIds = op.repoIds; }
       if (op.type === "pool.delete") { next.pools = next.pools.filter(value => value.id !== op.id); next.modules = next.modules.filter(value => value.poolId !== op.id); }
-      if (op.type === "module.create") next.modules.push({ id: uuid(++sequence + 700), poolId: op.poolId, name: op.name, order: next.modules.length, createdAt: NOW });
+      if (op.type === "module.create") next.modules.push({ id: uuid(++sequence + 700), poolId: op.poolId, name: op.name, order: next.modules.length, createdAt: new Date(NOW).toISOString() });
       if (op.type === "module.update") { const module = next.modules.find(value => value.id === op.id); if (module) module.name = op.name; }
       if (op.type === "module.delete") next.modules = next.modules.filter(value => value.id !== op.id);
       if (op.type === "filter.create") next.filters.push({ ...op.filter, id: `filter:${uuid(++sequence + 900)}` });

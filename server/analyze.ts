@@ -128,13 +128,15 @@ export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): P
     if (!outcome.lastMessage) throw new Error(t("analyze.empty"));
 
     const parsed = aiSuggestionSchema.parse(parseMessage(outcome.lastMessage));
+    // A defect the text states outright stays a defect: the model may refine fields, but it never downgrades one.
+    const workType = local.workType === "bug" ? "bug" : parsed.workType;
     const pool = uniqueName(input.pools, parsed.poolName);
     const module = uniqueName(input.modules, parsed.moduleName);
     // A module implies its own pool; a mismatched AI poolName never wins over the module's real pool.
     const modulePool = module ? input.pools.find(entry => entry.id === module.poolId) ?? null : null;
     const suggestion: InferResult = {
       title: Array.from((parsed.title ?? "").trim()).slice(0, MAX_TITLE).join("").trim() || local.title,
-      workType: parsed.workType,
+      workType,
       priority: parsed.priority,
       tags: normalizeTags(parsed.tags ?? []),
       poolId: module ? modulePool?.id ?? null : pool?.id ?? null,

@@ -320,13 +320,17 @@ export function StatusSegmented({ theme, value, onChange }: { theme: PluginTheme
 }
 
 /** Like the kit TextField, plus length limits, a bounded or filling (grow) multiline height and submit-on-enter. */
-export function FormField({ theme, label, value, onChangeText, placeholder, multiline = false, grow = false, minHeight, maxHeight, maxLength, autoFocus = false, editable = true, onSubmitEditing, accessibilityLabel, onPasteImages, onPasteFiles, footer, onSelectionChange }: {
+export function FormField({ theme, label, value, onChangeText, placeholder, multiline = false, grow = false, minHeight, maxHeight, maxLength, autoFocus = false, editable = true, onSubmitEditing, accessibilityLabel, onPasteImages, onPasteFiles, corner, below, footer, onSelectionChange }: {
   theme: PluginTheme; label: string; value: string; onChangeText: (value: string) => void; placeholder?: string; multiline?: boolean; grow?: boolean; minHeight?: number; maxHeight?: number;
   maxLength?: number; autoFocus?: boolean; editable?: boolean; onSubmitEditing?: () => void; accessibilityLabel?: string;
   /* Web only: image files pasted into this field. The default paste is cancelled so no filename text lands in the body. */
   onPasteImages?: (files: File[]) => void;
   /* Web only: any pasted files plus the clipboard text, so the field can insert a reference. Return true to consume the paste. */
   onPasteFiles?: (files: File[], text: string) => boolean;
+  /** A small control pinned to the field's bottom-right corner, e.g. the attach button. */
+  corner?: React.ReactNode;
+  /** Content glued under the input itself and above the footer, e.g. thumbnails of what the field now holds. */
+  below?: React.ReactNode;
   /** One line under the field: paste progress, a rejection, or how to embed an image. */
   footer?: { text: string; tone?: "muted" | "danger" } | null;
   /** Caret position, so a pasted image lands where the cursor is. */
@@ -362,10 +366,15 @@ export function FormField({ theme, label, value, onChangeText, placeholder, mult
   }, [onPasteImages, onPasteFiles]);
   return <View ref={wrapper} style={{ gap: space.xs + 2, ...(grow ? { flexGrow: 1 } : {}) }}>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
-    <TextInput key={generation} ref={input} accessibilityLabel={accessibilityLabel ?? label} defaultValue={seed} onChangeText={onType} placeholder={placeholder} placeholderTextColor={colors.foregroundMuted} multiline={multiline} editable={editable}
-      maxLength={maxLength} onSubmitEditing={onSubmitEditing} returnKeyType={multiline ? "default" : "done"} blurOnSubmit={!multiline} textAlignVertical={multiline ? "top" : "center"}
-      onSelectionChange={onSelectionChange ? event => onSelectionChange(event.nativeEvent.selection.start, event.nativeEvent.selection.end) : undefined}
-      style={{ color: colors.foreground, backgroundColor: colors.surface2, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, minHeight: minHeight ?? (multiline ? 120 : 36), ...(maxHeight ? { maxHeight } : {}), ...(grow ? { flexGrow: 1 } : {}), paddingHorizontal: space.md, paddingVertical: space.sm, fontSize: fontSize.body, lineHeight: 20, opacity: editable ? 1 : 0.6 }} />
+    {/* The corner control hangs off the input alone, so content passed as `below` cannot drag it down. */}
+    <View style={{ position: "relative", ...(grow ? { flexGrow: 1 } : {}) }}>
+      <TextInput key={generation} ref={input} accessibilityLabel={accessibilityLabel ?? label} defaultValue={seed} onChangeText={onType} placeholder={placeholder} placeholderTextColor={colors.foregroundMuted} multiline={multiline} editable={editable}
+        maxLength={maxLength} onSubmitEditing={onSubmitEditing} returnKeyType={multiline ? "default" : "done"} blurOnSubmit={!multiline} textAlignVertical={multiline ? "top" : "center"}
+        onSelectionChange={onSelectionChange ? event => onSelectionChange(event.nativeEvent.selection.start, event.nativeEvent.selection.end) : undefined}
+        style={{ color: colors.foreground, backgroundColor: colors.surface2, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, minHeight: minHeight ?? (multiline ? 120 : 36), ...(maxHeight ? { maxHeight } : {}), ...(grow ? { flexGrow: 1 } : {}), paddingHorizontal: space.md, paddingVertical: space.sm, fontSize: fontSize.body, lineHeight: 20, opacity: editable ? 1 : 0.6 }} />
+      {corner ? <View style={{ position: "absolute", right: space.xs + 2, bottom: 4 }}>{corner}</View> : null}
+    </View>
+    {below ?? null}
     {footer ? <Text style={{ color: footer.tone === "danger" ? colors.statusDanger : colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{footer.text}</Text> : null}
   </View>;
 }

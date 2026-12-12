@@ -72,7 +72,7 @@ describe("analyzeWithDeps", () => {
     expect(result.error).toBeUndefined();
     expect(result.suggestion).toEqual({
       title: "AI 整理后的标题",
-      workType: "chore",
+      workType: "bug",
       priority: "normal",
       tags: ["整理"],
       poolId: "pool-ai",
@@ -131,6 +131,19 @@ describe("analyzeWithDeps", () => {
     expect(result.source).toBe("ai");
     expect(result.suggestion?.poolId).toBeNull();
     expect(result.suggestion?.moduleId).toBeNull();
+  });
+
+  it("keeps a defect the text states outright even when the model answers requirement", async () => {
+    const { deps } = harness(aiJson({ workType: "requirement" }));
+    const result = await analyzeWithDeps(input({ body: "登录页白屏，点登录没反应" }), deps);
+    expect(result.source).toBe("ai");
+    expect(result.suggestion?.workType).toBe("bug");
+  });
+
+  it("takes a bug the model names even when the wording alone does not", async () => {
+    const { deps } = harness(aiJson({ workType: "bug" }));
+    const result = await analyzeWithDeps(input({ body: "首页统计数字和后台对不上" }), deps);
+    expect(result.suggestion?.workType).toBe("bug");
   });
 
   it("falls back to local with an error when the agent answer misses required fields", async () => {

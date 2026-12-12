@@ -11,7 +11,7 @@ import type { input as ZodInput } from "zod";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
 import { INBOX_DESCRIPTION, projectsRpc, readBoardRpc, readDashboardRpc, writeBoardRpc, type NoteFields } from "../shared/board";
-import { launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, type LaunchInput } from "../shared/launch";
+import { bindNewNoteRpc, launchOptionsRpc, spaceDraftRpc, launchRpc, launchStatusRpc, orchestrateRpc, workspaceNoteRpc, type LaunchInput } from "../shared/launch";
 
 const fields: NoteFields = { kind: "task", title: "上线检查", body: "逐项核对", status: "todo", priority: "high", pinned: false };
 const ready = (provider: string) => ({
@@ -37,7 +37,7 @@ function fakePaseo() {
   const agentHandle = (id: string) => ({ id, send: vi.fn(async (...args: unknown[]) => { log.sends.push([id, ...args]); }) });
   const paseo = {
     log, projectListeners, providerListeners,
-    catalog: { entries: [ready("claude"), { ...ready("codex"), enabled: false }, { ...ready("gemini"), status: "loading", models: [] }] },
+    catalog: { entries: [ready("claude"), { ...ready("codex"), enabled: false }, { ...ready("gemini"), status: "unavailable", models: [] }] },
     projects: {
       list: vi.fn(async () => ({ requestId: "r", projects: [
         { projectId: "prj_git", projectDisplayName: "Git 项目", projectRootPath: "/repo/git", projectKind: "git" },
@@ -65,7 +65,11 @@ function fakePaseo() {
         return { id, agents: { create: vi.fn(async (agent: Record<string, unknown>) => once(agent.idempotencyKey, () => { log.agents.push({ workspaceId: id, ...agent }); return agentHandle(`agent-${sequence}`); })) } };
       })),
     },
-    agents: { list: vi.fn(async () => ({ requestId: "r", entries: [] as unknown[], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } })) },
+    agents: {
+      list: vi.fn(async () => ({ requestId: "r", entries: [] as unknown[], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } })),
+      ref: vi.fn((id: string) => ({ id, refresh: vi.fn(async () => null), send: vi.fn(async () => undefined),
+        timeline: { refetch: vi.fn(async () => ({ entries: [] as unknown[] })) } })),
+    },
   };
   return paseo;
 }
@@ -87,14 +91,14 @@ function host(paseo: FakePaseo) {
 }
 
 let home = "";
-beforeEach(async () => { home = await mkdtemp(join(tmpdir(), "project-notes-rpc-")); process.env.PASEO_HOME = home; process.env.OVNFS_BIN = join(home, "no-ovnfs"); await mkdir(join(home, "plugin-data/project-notes"), { recursive: true }); await writeFile(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" })); });
+beforeEach(async () => { home = await mkdtemp(join(tmpdir(), "project-notes-rpc-")); process.env.PASEO_HOME = home; await mkdir(join(home, "plugin-data/project-notes"), { recursive: true }); await writeFile(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" })); });
 afterEach(async () => { await rm(home, { recursive: true, force: true }); });
 
 describe("board RPCs", () => {
   it("registers every contract and serves dashboard deltas through validated RPCs", async () => {
     const paseo = fakePaseo();
     const { call, handlers, cleanup } = host(paseo);
-    expect([...handlers.keys()].sort()).toEqual(["project-notes.analyze", "project-notes.bind-workspace", "project-notes.bindable-workspaces", "project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.file.read", "project-notes.history", "project-notes.launch", "project-notes.launch-options", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.orchestrate", "project-notes.projects", "project-notes.projex.preview", "project-notes.projex.status", "project-notes.projex.sync", "project-notes.prompt.environment", "project-notes.quick.note", "project-notes.quick.send", "project-notes.read", "project-notes.taxonomy.read", "project-notes.taxonomy.write", "project-notes.unbind-workspace", "project-notes.write"]);
+    expect([...handlers.keys()].sort()).toEqual(["project-notes.analyze", "project-notes.bind-new-note", "project-notes.bind-workspace", "project-notes.bindable-workspaces", "project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.file.read", "project-notes.history", "project-notes.launch", "project-notes.launch-options", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.media.upload-path", "project-notes.orchestrate", "project-notes.projects", "project-notes.projex.preview", "project-notes.projex.status", "project-notes.projex.sync", "project-notes.prompt.environment", "project-notes.quick.note", "project-notes.quick.send", "project-notes.read", "project-notes.space-draft", "project-notes.taxonomy.read", "project-notes.taxonomy.write", "project-notes.unbind-workspace", "project-notes.workspace-note", "project-notes.write"]);
     const empty = await call(readDashboardRpc, {});
     if (empty.unchanged) throw new Error("expected data");
     expect(empty.boards).toEqual([]);
@@ -176,11 +180,25 @@ describe("launch RPCs", () => {
     // The dialog's open and the launch's validation share one catalogue instead of querying the daemon twice.
     await call(launchOptionsRpc, { projectId: "prj_git" });
     expect(paseo.providers.snapshot).toHaveBeenCalledTimes(1);
-    paseo.catalog = { entries: [{ ...ready("gemini"), status: "loading", models: [] }] };
+    paseo.catalog = { entries: [{ ...ready("gemini"), status: "unavailable", models: [] }] };
     for (const listener of paseo.providerListeners) listener();
-    await call(launchOptionsRpc, { projectId: "prj_git" });
+    const reread = await call(launchOptionsRpc, { projectId: "prj_git" });
+    expect(reread.providers.map(p => p.id)).toEqual(["gemini"]);
     expect(paseo.providers.snapshot).toHaveBeenCalledTimes(2);
     expect(paseo.providers.waitForReady).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo/git" }));
+  });
+
+  it("reads the catalogue again while a provider is still starting", async () => {
+    const paseo = fakePaseo();
+    const starting = { entries: [ready("claude"), { ...ready("omp"), status: "loading", models: [] }] };
+    const started = { entries: [ready("claude"), ready("omp")] };
+    paseo.catalog = starting;
+    // The daemon starts providers lazily: the first read catches omp loading, the next one finds it ready.
+    paseo.providers.snapshot = vi.fn(async () => { const current = paseo.catalog; paseo.catalog = started; return current; });
+    const { call } = host(paseo);
+    const options = await call(launchOptionsRpc, { projectId: "prj_git" });
+    expect(paseo.providers.snapshot).toHaveBeenCalledTimes(2);
+    expect(options.providers.find(provider => provider.id === "omp")).toMatchObject({ status: "ready" });
   });
 
   it("offers the default model for a ready provider without selectable models", async () => {
@@ -437,6 +455,52 @@ describe("launch RPCs", () => {
     const receipt = await call(launchStatusRpc, { launchId: "launch-unload-1" });
     expect(receipt).toMatchObject({ stage: "uncertain", workspaceId: "wks_1111111111111111", error: expect.stringMatching(/插件正在重载/) });
     expect(paseo.log.sends).toEqual([]);
+  });
+
+  it("finds the note behind a workspace for the chat footer", async () => {
+    const { call } = host(fakePaseo());
+    const itemId = await seed(call);
+    const folder = join(home, "plugin-data", "project-notes", "launches");
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "launch-note-0001.json"), JSON.stringify({
+      launchId: "launch-note-0001", inputHash: "h", stage: "started", workspaceId: "wks_note", agentId: "agent-note",
+      itemId, sourceProjectId: "__inbox__", createdAt: new Date().toISOString(), error: null,
+    }));
+    expect(await call(workspaceNoteRpc, { workspaceId: "wks_note" })).toEqual({
+      note: { projectId: "__inbox__", itemId, title: "上线检查", status: "todo", workType: "requirement" },
+    });
+    expect(await call(workspaceNoteRpc, { workspaceId: "wks_other" })).toEqual({ note: null });
+  });
+
+  it("drafts a new note from the conversation's user messages", async () => {
+    const paseo = fakePaseo();
+    paseo.agents.ref = vi.fn((id: string) => ({ id, refresh: vi.fn(async () => null), send: vi.fn(async () => undefined), timeline: { refetch: vi.fn(async () => ({ entries: [
+      { item: { type: "assistant_message", text: "好的" } },
+      { item: { type: "user_message", text: "登录页点不动了，一直转圈" } },
+      { item: { type: "user_message", text: "补一句：只在 Safari 复现" } },
+    ] })) } })) as never;
+    const { call } = host(paseo);
+    expect(await call(spaceDraftRpc, { agentId: "agent-space" })).toEqual({
+      title: "登录页点不动了，一直转圈",
+      body: "登录页点不动了，一直转圈\n\n补一句：只在 Safari 复现",
+      workType: "bug",
+    });
+  });
+
+  it("types a note in a Space: created in the inbox, linked at once, starting in the Space's repository", async () => {
+    const paseo = fakePaseo();
+    paseo.workspaces.list = vi.fn(async () => ({
+      requestId: "r", entries: [{ id: "wks_space", worktreeSlug: "", name: "上线检查", projectId: "prj_git", projectDisplayName: "repo-git", status: "running", internal: false }],
+      pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
+    }));
+    const { call } = host(paseo);
+    const record = await call(bindNewNoteRpc, { workspaceId: "wks_space", title: "Space 里新建的任务", body: "正文", workType: "chore" });
+    expect(record).toMatchObject({ workspaceId: "wks_space", itemId: expect.any(String), error: null });
+    expect(await call(workspaceNoteRpc, { workspaceId: "wks_space" })).toEqual({
+      note: { projectId: "__inbox__", itemId: record.itemId, title: "Space 里新建的任务", status: "todo", workType: "chore" },
+    });
+    const board = await call(readBoardRpc, { projectId: "__inbox__" });
+    expect(board.items.find(item => item.id === record.itemId)).toMatchObject({ title: "Space 里新建的任务", kind: "task", repoId: "prj_git" });
   });
 
   it("waits for prepared validation to finish and writes rejected before plugin cleanup resolves", async () => {

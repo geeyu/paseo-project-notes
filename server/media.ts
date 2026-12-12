@@ -52,6 +52,15 @@ export async function saveMedia(storageRoot: string, mime: string, base64: strin
   return ref;
 }
 
+/** Same store as a pasted image, read from the path the native picker returned. */
+export async function saveMediaFromPath(storageRoot: string, file: string): Promise<string> {
+  const extension = path.extname(file).slice(1).toLowerCase();
+  const mime = (Object.entries(MEDIA_MIME_EXTENSION).find(([, value]) => value === extension) ?? [])[0];
+  if (!mime) throw new Error(t("media.unsupportedType", { mime: extension }));
+  const bytes = await readFile(file);
+  return saveMedia(storageRoot, mime, bytes.toString("base64"));
+}
+
 /** Reads one reference back as a data URL shape. The ref is parsed strictly, so it can never point outside media/. */
 export interface MediaImage { ref: string; dataUrl: string; width: number; height: number }
 

@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import { readMediaRpc, uploadMediaRpc } from "../shared/board";
-import { MEDIA_MAX_BYTES, splitBody } from "../shared/media";
+import { MEDIA_MAX_BYTES, MEDIA_REFS_PER_REQUEST, splitBody } from "../shared/media";
 import { radius, space } from "./kit";
 
 export interface MediaImage { ref: string; dataUrl: string; width: number; height: number }
@@ -29,18 +29,26 @@ export function useMediaImages(refs: readonly string[], hostId: string): Map<str
  * Same fetch as `useMediaImages`, without React Query: the editor renders inside a plain tree in tests and in the
  * host's sheet, where a query client is not guaranteed. Content-addressed refs never change, so one load is enough.
  */
-export function useMediaImagesDirect(refs: readonly string[], _hostId: string): Map<string, MediaImage> {
+export function useMediaImagesDirect(refs: readonly string[], _hostId: string): { images: Map<string, MediaImage>; loaded: boolean } {
   const read = useRpc(readMediaRpc);
-  const [images, setImages] = useState<Map<string, MediaImage>>(() => new Map());
+  const [state, setState] = useState<{ images: Map<string, MediaImage>; loaded: boolean }>(() => ({ images: new Map(), loaded: false }));
   const list = useMemo(() => [...new Set(refs)], [refs]);
   const key = list.join(",");
   useEffect(() => {
-    if (!list.length) { setImages(new Map()); return; }
+    if (!list.length) { setState({ images: new Map(), loaded: true }); return; }
     let cancelled = false;
-    void read({ refs: list }).then(reply => { if (!cancelled) setImages(new Map(reply.images.map(image => [image.ref, image]))); }).catch(() => undefined);
+    setState(previous => ({ images: previous.images, loaded: false }));
+    void (async () => {
+      // One request carries at most MEDIA_REFS_PER_REQUEST refs, so a body with many pictures stays readable.
+      const received: MediaImage[] = [];
+      for (let index = 0; index < list.length; index += MEDIA_REFS_PER_REQUEST) {
+        received.push(...(await read({ refs: list.slice(index, index + MEDIA_REFS_PER_REQUEST) })).images);
+      }
+      if (!cancelled) setState({ images: new Map(received.map(image => [image.ref, image])), loaded: true });
+    })().catch(() => { if (!cancelled) setState({ images: new Map(), loaded: true }); });
     return () => { cancelled = true; };
   }, [key]);
-  return images;
+  return state;
 }
 
 /** Web renders the data URL as a CSS background; native (RN 0.81) takes the same through its experimental prop. */
@@ -56,17 +64,28 @@ function painted(url: string, aspectRatio: number) {
   };
 }
 
-/**
- * A body with inline images: plain text stays one selectable Text per run, each `![](media/<hash>.<ext>)` becomes a
- * picture above/below it. A ref whose file is gone falls back to its alt text, never to a broken frame.
- */
-/** One stored image at its own aspect ratio, capped so a tall screenshot never fills the pane. */
-export function MediaPicture({ image, onPress }: { image: MediaImage; onPress?: () => void }) {
+/** A square tile for a thumbnail row: a tall screenshot is cropped to the tile instead of setting the row's height. */
+function tile(url: string, size: number) {
+  const background = `url("${url}")`;
+  return {
+    width: size,
+    height: size,
+    borderRadius: radius.md,
+    ...(Platform.OS === "web"
+      ? { backgroundImage: background, backgroundSize: "cover", backgroundRepeat: "no-repeat", backgroundPosition: "center" }
+      : { experimental_backgroundImage: background }),
+  };
+}
+
+/** One stored image at its own aspect ratio, capped so a tall screenshot never fills the pane; `size` makes it a square tile. */
+export function MediaPicture({ image, onPress, size }: { image: MediaImage; onPress?: () => void; size?: number }) {
   const ratio = image.width > 0 && image.height > 0 ? image.width / image.height : 16 / 10;
-  const frame = <View style={painted(image.dataUrl, Math.min(ratio, 4))} />;
+  const frame = <View style={size ? tile(image.dataUrl, size) : painted(image.dataUrl, Math.min(ratio, 4))} />;
   return onPress ? <Pressable accessibilityRole="button" onPress={onPress}>{frame}</Pressable> : frame;
 }
 
+/** A body with inline images: plain text stays one selectable Text per run, each `![](media/<hash>.<ext>)` becomes a
+ * picture above/below it. A ref whose file is gone falls back to its alt text, never to a broken frame. */
 export function NoteBody({ theme, body, hostId, selectable = true, empty, onOpenImage }: {
   theme: PluginTheme; body: string; hostId: string; selectable?: boolean; empty?: string; onOpenImage?: (image: MediaImage) => void;
 }) {

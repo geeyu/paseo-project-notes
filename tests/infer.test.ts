@@ -38,6 +38,10 @@ describe("inferFields", () => {
     expect(result.workType).toBe("bug");
   });
 
+  it("classifies a page that does not respond as a bug", () => {
+    expect(inferFields(input({ body: "查看详情页没反应，返回后列表也不刷新" })).workType).toBe("bug");
+  });
+
   it("classifies upgrade and cleanup wording as chore", () => {
     const result = inferFields(input({ body: "升级依赖并整理文档" }));
     expect(result.workType).toBe("chore");

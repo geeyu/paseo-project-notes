@@ -387,6 +387,18 @@ export function useOwnedText(value: string, onChangeText: (value: string) => voi
   return { input, seed, generation, onType };
 }
 
+/** 内联输入：原生输入框自持文本，宿主 TextInput 让键盘避让弹层。单行用于新建/重命名，多行用于正文。 */
+export function InlineInput({ theme, value, onChangeText, placeholder, onSubmitEditing, autoFocus = false, maxLength, accessibilityLabel, minHeight = 34, maxHeight, multiline = false, style }: {
+  theme: PluginTheme; value: string; onChangeText: (value: string) => void; placeholder?: string; onSubmitEditing?: () => void; autoFocus?: boolean;
+  maxLength?: number; accessibilityLabel?: string; minHeight?: number; maxHeight?: number; multiline?: boolean; style?: StyleProp<ViewStyle>;
+}) {
+  const { colors } = theme, { input, seed, generation, onType } = useOwnedText(value, onChangeText, autoFocus);
+  return <TextInput key={generation} ref={input} accessibilityLabel={accessibilityLabel ?? placeholder} defaultValue={seed} onChangeText={onType} placeholder={placeholder} placeholderTextColor={colors.foregroundMuted}
+    onSubmitEditing={onSubmitEditing} maxLength={maxLength} multiline={multiline}
+    returnKeyType={multiline ? "default" : "done"} blurOnSubmit={!multiline} textAlignVertical={multiline ? "top" : undefined}
+    style={[{ minHeight, maxHeight, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground, fontSize: fontSize.body }, style]} />;
+}
+
 /** `grow` fills a row. It keeps the content-sized basis: `flex: 1` (basis 0) collapses the field's parent on native, so whatever follows overlaps it. */
 export function SearchField({ theme, value, onChangeText, placeholder = t("kitUi.search"), onSubmit, autoFocus = false, accessibilityLabel, grow = true }: {
   theme: PluginTheme; value: string; onChangeText: (value: string) => void; placeholder?: string; onSubmit?: () => void; autoFocus?: boolean; accessibilityLabel?: string; grow?: boolean;

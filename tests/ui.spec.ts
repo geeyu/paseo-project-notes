@@ -177,6 +177,21 @@ test("library: a module filters its tasks and a new task is filed there", async 
   await expect(page.getByText("检查项")).toHaveCount(0);
 });
 
+test("phone: a pool name follows the input and creates the pool from the typed Chinese text", async ({ page }, info) => {
+  test.skip(info.project.name !== "mobile", "the input lives in a phone sheet");
+  await open(page);
+  await button(page, "更多操作").click();
+  // 作用域标签行里也有同一个按钮，菜单里那一条才是这里要点的。
+  await page.getByRole("dialog", { name: "更多操作" }).getByRole("button", { name: "管理需求池与模块" }).click();
+  const field = page.getByRole("textbox", { name: "需求池名称" });
+  await field.pressSequentially("中文需求池");
+  await expect(field).toHaveValue("中文需求池");
+  await button(page, "新建需求池").click();
+  await expect(page.getByText("中文需求池", { exact: true }).first()).toBeVisible();
+  const writes = (await calls(page)).filter(call => call.method === "project-notes.taxonomy.write");
+  expect(writes.at(-1)!.input).toMatchObject({ operation: { type: "pool.create", name: "中文需求池" } });
+});
+
 test("layout: first item near the top and no horizontal overflow", async ({ page }, info) => {
   await open(page);
   const phone = info.project.name === "mobile";

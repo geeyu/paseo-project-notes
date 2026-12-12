@@ -71,6 +71,12 @@ export function bodyMediaRefs(body: string): string[] {
   return [...refs];
 }
 
+/** The body without this picture; only that reference goes, every other run of text stays byte-for-byte. */
+export function removeMediaRef(body: string, ref: string): string {
+  const escaped = ref.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return body.replace(new RegExp(`!\\[[^\\]\\n]*\\]\\(${escaped}\\)`, "g"), "").replace(/\n{3,}/g, "\n\n").trimEnd();
+}
+
 /** Base64 payload for an accepted image type, capped so a 5 MiB image fits after encoding. */
 const base64Schema = z.string().max(Math.ceil((MEDIA_MAX_BYTES * 4) / 3) + 16);
 

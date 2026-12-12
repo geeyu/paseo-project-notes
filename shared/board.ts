@@ -33,6 +33,12 @@ export const uploadMediaRpc = defineRpc({
   output: z.object({ ref: mediaRefSchema }),
 });
 
+/** Stores an image the desktop file picker chose, by its on-disk path: the bytes never travel through the client. */
+export const uploadMediaPathRpc = defineRpc({
+  name: "project-notes.media.upload-path",
+  input: z.object({ path: z.string().min(1).max(4096) }),
+  output: z.object({ ref: mediaRefSchema }),
+});
 /** Resolves body image references to data URLs, so clients render them without reaching the host's filesystem. */
 export const readMediaRpc = defineRpc({
   name: "project-notes.media.read",

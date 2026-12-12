@@ -5,13 +5,13 @@ import { FlatList, Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type ReactNode } from "react";
-import { Platform, Pressable, Text, TextInput, View, type LayoutChangeEvent } from "react-native";
+import { Platform, Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, readDashboardRpc, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { NoteDetail, type QuickToggle } from "./detail";
 import { ProjexDialog } from "./projex-ui";
 import { DUE_FILTERS, collectTags, matchesDue, tagKey, type DueFilter } from "../shared/organize";
 import { EditorForm, editorFor, newFields, type Editor } from "./editor";
-import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type MenuAction } from "./kit";
+import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, InlineInput, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
 import { orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
 import { inferFields } from "../shared/infer";
@@ -144,8 +144,8 @@ function FilterDialog({ theme, open, onClose, pools, modules, filters, busy, app
   const none = (selected: boolean, onPress: () => void) => <Chip theme={theme} label={t("library.filterAny")} selected={selected} onPress={onPress} />;
   return <Modal title={editingId ? t("library.editFilter") : t("library.newFilter")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-      <TextInput value={name} onChangeText={setName} autoFocus placeholder={t("library.filterName")} maxLength={40} onSubmitEditing={() => void save()}
-        style={{ minHeight: 38, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground, backgroundColor: colors.surface1 }} />
+      <InlineInput theme={theme} value={name} onChangeText={setName} autoFocus placeholder={t("library.filterName")} maxLength={40} onSubmitEditing={() => void save()}
+        minHeight={38} style={{ backgroundColor: colors.surface1 }} />
       {row(t("library.filterPool"), <>
         {none(poolId === null, () => { setPoolId(null); setModuleId(null); })}
         {pools.map(pool => <Chip key={pool.id} theme={theme} label={pool.name} selected={poolId === pool.id} onPress={() => { setPoolId(pool.id); setModuleId(null); }} />)}
@@ -279,8 +279,8 @@ function TaxonomyManager({ theme, open, onClose, pools, modules, repos, stats, a
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{t("library.manageHint")}</Text>
       {error ? <Banner theme={theme} tone="danger" message={error} onDismiss={onDismiss} /> : null}
       <View style={{ flexDirection: "row", gap: space.sm }}>
-        <TextInput value={poolName} onChangeText={setPoolName} placeholder={t("library.poolName")} onSubmitEditing={() => void submitPool()}
-          style={{ flex: 1, minHeight: 38, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground, backgroundColor: colors.surface1 }} />
+        <InlineInput theme={theme} value={poolName} onChangeText={setPoolName} placeholder={t("library.poolName")} onSubmitEditing={() => void submitPool()}
+          minHeight={38} style={{ flex: 1, backgroundColor: colors.surface1 }} />
         <Button theme={theme} label={t("library.newPool")} icon="Plus" size="sm" disabled={!poolName.trim()} onPress={() => void submitPool()} />
       </View>
       {pools.map(pool => <View key={pool.id} style={{ gap: space.xs, paddingTop: space.sm, borderTopWidth: hairline, borderTopColor: colors.border }}>
@@ -288,7 +288,7 @@ function TaxonomyManager({ theme, open, onClose, pools, modules, repos, stats, a
           <Icon name="Folder" size={14} color={colors.foregroundMuted} />
           {renaming?.type === "pool" && renaming.id === pool.id
             ? <>
-              <TextInput value={renaming.name} onChangeText={name => setRenaming({ ...renaming, name })} autoFocus style={{ flex: 1, minHeight: 34, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground }} />
+              <InlineInput theme={theme} value={renaming.name} onChangeText={name => setRenaming({ ...renaming, name })} autoFocus minHeight={34} style={{ flex: 1 }} />
               <Button theme={theme} label={t("editor.save")} size="sm" onPress={() => void apply({ type: "pool.update", id: pool.id, name: renaming.name.trim() }).then(ok => { if (ok) setRenaming(null); })} />
             </>
             : <Text style={{ flex: 1, color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{pool.name}</Text>}
@@ -313,7 +313,7 @@ function TaxonomyManager({ theme, open, onClose, pools, modules, repos, stats, a
         {modules.filter(module => module.poolId === pool.id).map(module => <View key={module.id} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingLeft: space.lg }}>
           {renaming?.type === "module" && renaming.id === module.id
             ? <>
-              <TextInput value={renaming.name} onChangeText={name => setRenaming({ ...renaming, name })} autoFocus style={{ flex: 1, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground }} />
+              <InlineInput theme={theme} value={renaming.name} onChangeText={name => setRenaming({ ...renaming, name })} autoFocus minHeight={32} style={{ flex: 1 }} />
               <Button theme={theme} label={t("editor.save")} size="sm" onPress={() => void apply({ type: "module.update", id: module.id, name: renaming.name.trim() }).then(ok => { if (ok) setRenaming(null); })} />
             </>
             : <Text style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small }}>{module.name}</Text>}
@@ -323,8 +323,8 @@ function TaxonomyManager({ theme, open, onClose, pools, modules, repos, stats, a
         </View>)}
         {addingModuleFor === pool.id
           ? <View style={{ flexDirection: "row", gap: space.sm, paddingLeft: space.lg }}>
-            <TextInput value={moduleName} onChangeText={setModuleName} autoFocus placeholder={t("library.moduleName")} onSubmitEditing={() => void submitModule(pool.id)}
-              style={{ flex: 1, minHeight: 34, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground }} />
+            <InlineInput theme={theme} value={moduleName} onChangeText={setModuleName} autoFocus placeholder={t("library.moduleName")} onSubmitEditing={() => void submitModule(pool.id)}
+              minHeight={34} style={{ flex: 1 }} />
             <Button theme={theme} label={t("library.newModule")} size="sm" disabled={!moduleName.trim()} onPress={() => void submitModule(pool.id)} />
           </View>
           : <Pressable accessibilityRole="button" onPress={() => { setAddingModuleFor(pool.id); setModuleName(""); }} style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingLeft: space.lg, paddingVertical: space.xs }}>
@@ -568,7 +568,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     return { pool, module, doing, bugs, all: [...pool.values()].reduce((sum, value) => sum + value, 0) };
   }, [activeItems, poolOf]);
   // Tasks whose agents wait for a person (approval, question) or failed: the rail's 需要我.
-  // Opened from an agent's 项目手记 pill: land on that task, in its module, with the detail already open.
+  // Opened from an agent's 项目 pill: land on that task, in its module, with the detail already open.
   const appliedTask = useRef<string | null>(null);
   useEffect(() => {
     const itemId = typeof params?.itemId === "string" ? params.itemId : null;
@@ -896,7 +896,11 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", host.id] });
       if (!mounted.current) return;
       if (result.error) setOperationError(result.error);
-      else toast.show(t(item.kind === "task" ? "board.orchestrated" : "board.started"), { variant: "success" });
+      else {
+        toast.show(t(item.kind === "task" ? "board.orchestrated" : "board.started"), { variant: "success" });
+        // The workspace and its agent exist; open the conversation so the launch is visible, not just a toast.
+        if (result.agentId) openAgent?.(result.agentId);
+      }
     } catch (error) {
       if (mounted.current) setOperationError(error instanceof Error ? error.message : t("launchUi.requestFailed"));
     } finally { starting.current.delete(item.id); if (mounted.current) setPendingKey(null); }

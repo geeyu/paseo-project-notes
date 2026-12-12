@@ -7,7 +7,7 @@ import type { PluginRpcContract, PluginSubscriptionContract } from "@getpaseo/pl
 import { z } from "zod";
 import { BoardStore } from "./server/store";
 import { defaultStorageRoot } from "./server/store";
-import { readMediaList, saveMedia } from "./server/media";
+import { readMediaList, saveMedia, saveMediaFromPath } from "./server/media";
 import { readFilePreview } from "./server/files";
 import { readFileRpc } from "./shared/files";
 import { readTaxonomyRpc, writeTaxonomyRpc } from "./shared/taxonomy";
@@ -17,7 +17,7 @@ import { fieldsFor, listWorkitems, mappedItem, readConfig, statusOf, syncedField
 import { projexPreviewRpc, projexStatusRpc, projexSyncRpc } from "./shared/projex";
 import type { ProjexWorkItem } from "./shared/projex";
 import { DashboardService, ProjectDirectory, boardProjects } from "./server/dashboard";
-import { INBOX_PROJECT_ID, projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
+import { INBOX_PROJECT_ID, projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaPathRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
 import { LaunchService, loadLaunchOptions } from "./server/launch";
 import { AnalyzeService } from "./server/analyze";
 import { AutoOrganizer, type OrganizeScope } from "./server/auto-organize";
@@ -25,7 +25,7 @@ import { analyzeRpc } from "./shared/analyze";
 import { chooseRepoId, noteLaunchInput, notesCliPath, orchestrationInput } from "./server/orchestrate";
 import { TaskLifecycle } from "./server/lifecycle";
 import { lifecycleSettings } from "./shared/lifecycle";
-import { bindableWorkspacesRpc, bindWorkspaceRpc, launchesRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc } from "./shared/launch";
+import { bindableWorkspacesRpc, bindNewNoteRpc, bindWorkspaceRpc, launchesRpc, spaceDraftRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc, workspaceNoteRpc } from "./shared/launch";
 import { ComposerLibrary } from "./server/composer";
 import { probeProject } from "./server/enhance";
 import { promptEnvironmentRpc } from "./shared/enhance";
@@ -99,6 +99,7 @@ export default function contribute(server: PluginServerContext) {
   handle(quickSendRpc, (input, { paseo }) => quick.send(input, paseo));
   handle(quickNoteRpc, ({ projectId, itemId }, { paseo }) => quick.note(paseo, projectId, itemId));
   handle(launchOptionsRpc, (input, { paseo }) => loadLaunchOptions(paseo, input.projectId, () => projects.list(paseo)));
+  handle(workspaceNoteRpc, async ({ workspaceId }) => ({ note: await launches.noteForWorkspace(workspaceId) }));
   // The first ready Agent profile of the note's project; a launch dialog's own pick never reaches the background job.
   const analysisAgent = async (paseo: Parameters<typeof loadLaunchOptions>[0], projectId: string) => {
     let options = await loadLaunchOptions(paseo, projectId, () => projects.list(paseo));
@@ -141,6 +142,8 @@ export default function contribute(server: PluginServerContext) {
   handle(launchStatusRpc, (input, { paseo }) => launches.status(input.launchId, paseo));
   handle(bindableWorkspacesRpc, async (_input, { paseo }) => ({ workspaces: await launches.bindableWorkspaces(paseo) }));
   handle(bindWorkspaceRpc, (input, { paseo }) => launches.bind(input, paseo));
+  handle(bindNewNoteRpc, (input, { paseo }) => launches.bindNew(input, paseo));
+  handle(spaceDraftRpc, ({ agentId }, { paseo }) => launches.draftFromAgent(agentId, paseo));
   handle(unbindWorkspaceRpc, async ({ launchId }) => { await launches.unbind(launchId); return { ok: true as const }; });
   handle(launchesRpc, async ({ revision, itemId }, { paseo }) => {
     const result = await launches.records(itemId ? { itemId, paseo } : {});
@@ -149,6 +152,7 @@ export default function contribute(server: PluginServerContext) {
   handle(projectsRpc, async (_input, { paseo }) => ({ projects: boardProjects(await projects.list(paseo)) }));
   handle(readBoardRpc, async ({ projectId }) => store.read(projectId));
   handle(uploadMediaRpc, async ({ mime, data }) => ({ ref: await saveMedia(defaultStorageRoot(), mime, data) }));
+  handle(uploadMediaPathRpc, async ({ path: file }) => ({ ref: await saveMediaFromPath(defaultStorageRoot(), file) }));
   handle(readMediaRpc, async ({ refs }) => ({ images: await readMediaList(defaultStorageRoot(), refs) }));
   handle(readFileRpc, ({ path }) => readFilePreview(path));
   handle(readDashboardRpc, (input, { paseo }) => dashboard.read(paseo, input.revision, input.refreshProjectIds));

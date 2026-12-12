@@ -37,6 +37,19 @@ const phaseLabel = (phase: LaunchPhase): string => {
   }
 };
 
+/** Paseo's workspace status words; `waiting` (0.21) means the turn ended but background work it started still runs. */
+const workspaceStatusLabel = (status: string): string => {
+  switch (status) {
+    case "needs_input": return t("bind.statusNeeds");
+    case "running": return t("bind.statusRunning");
+    case "waiting": return t("bind.statusWaiting");
+    case "attention": return t("bind.statusAttention");
+    case "failed": return t("bind.statusFailed");
+    case "done": return t("bind.statusDone");
+    default: return status;
+  }
+};
+
 // One minute ticker for every relative time on screen, running only while something shows one.
 let minute = 0;
 const tickers = new Set<() => void>();
@@ -180,7 +193,7 @@ export function WorkspaceBinder({ theme, hostId, item, open, onOpenChange }: { t
         style={({ pressed }) => ({ gap: 2, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1, opacity: busy ? 0.6 : 1 })}>
         <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{workspace.title ?? workspace.name}</Text>
         <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-          {[workspace.projectName, workspace.agentTitle, workspace.provider, workspace.status].filter(Boolean).join(t("ui.metaSeparator"))}
+          {[workspace.projectName, workspace.agentTitle, workspace.provider, workspaceStatusLabel(workspace.status)].filter(Boolean).join(t("ui.metaSeparator"))}
         </Text>
         {workspace.directory ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{workspace.directory}</Text> : null}
       </Pressable>)}

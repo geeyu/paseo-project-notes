@@ -19,20 +19,20 @@ export class TaxonomyStore {
   constructor(private readonly root = join(paseoHome(), "plugin-data", "project-notes")) {}
 
   async read(legacy: readonly { id: string; name: string }[] = []): Promise<Taxonomy> {
-    const stored = await this.load();
-    // A board that predates the library becomes a pool, so its notes are not orphaned on first open.
-    const missing = legacy.filter(entry => !stored.pools.some(pool => pool.id === entry.id));
-    if (!missing.length) return stored;
+    const { value: stored, exists } = await this.load();
+    // The library is its own tree: boards seed it once, when the file is first written. Reading it again never
+    // brings back a pool the person deleted, even while that pool's board file still exists.
+    if (exists || !legacy.length) return stored;
     const now = new Date().toISOString();
-    const pools = [...stored.pools, ...missing.map((entry, index): Pool => ({
-      id: entry.id, name: entry.name.slice(0, 60), color: COLORS[(stored.pools.length + index) % COLORS.length]!, order: stored.pools.length + index, createdAt: now, repoIds: [],
-    }))];
+    const pools = legacy.map((entry, index): Pool => ({
+      id: entry.id, name: entry.name.slice(0, 60), color: COLORS[index % COLORS.length]!, order: index, createdAt: now, repoIds: [],
+    }));
     return this.commit({ ...stored, pools }, stored.revision);
   }
 
   write(expectedRevision: number, change: (taxonomy: Taxonomy) => Taxonomy): Promise<Taxonomy> {
     const run = this.queue.catch(() => undefined).then(async () => {
-      const stored = await this.load();
+      const { value: stored } = await this.load();
       if (stored.revision !== expectedRevision) throw new Error(t("tree.revision"));
       return this.commit(change(stored), expectedRevision);
     });
@@ -40,12 +40,12 @@ export class TaxonomyStore {
     return run;
   }
 
-  private async load(): Promise<Taxonomy> {
+  private async load(): Promise<{ value: Taxonomy; exists: boolean }> {
     const raw = await readFile(this.file, "utf8").catch(error => { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; });
-    if (!raw) return EMPTY;
+    if (raw === null) return { value: EMPTY, exists: false };
     // A broken file is replaced only after it has been copied aside; a hand edit must not wipe the tree.
-    try { return taxonomySchema.parse(JSON.parse(raw)); }
-    catch { await rename(this.file, `${this.file}.broken-${Date.now()}`).catch(() => undefined); return EMPTY; }
+    try { return { value: taxonomySchema.parse(JSON.parse(raw)), exists: true }; }
+    catch { await rename(this.file, `${this.file}.broken-${Date.now()}`).catch(() => undefined); return { value: EMPTY, exists: false }; }
   }
 
   private async commit(next: Taxonomy, expectedRevision: number): Promise<Taxonomy> {

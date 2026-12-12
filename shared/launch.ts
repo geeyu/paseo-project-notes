@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { statusSchema, workTypeSchema } from "./schema";
 
 const optionSchema = z.object({ id: z.string(), label: z.string() });
 const modelSchema = optionSchema.extend({
@@ -74,8 +75,7 @@ export const launchRecordSchema = z.object({
   error: z.string().nullable(),
   /** When it started (the record's file time for records written before 0.12). */
   at: z.string(),
-  /** The ovnfs checkout a worktree launch opened; null for directory launches and Git worktrees. */
-  checkout: z.object({ name: z.string(), path: z.string(), snapshotId: z.string().nullable().optional() }).nullable().optional(),
+
   /** Set when finishing the task archived this launch's workspace; null while it is still around. */
   archivedAt: z.string().nullable().optional(),
   /** True when the person linked a workspace that already existed instead of starting one from this note. */
@@ -87,6 +87,18 @@ export const launchAgentSchema = z.object({
   title: z.string().nullable(), provider: z.string(), status: z.string(),
   archivedAt: z.string().nullable(), createdAt: z.string(), updatedAt: z.string(),
 });
+/**
+ * The note a workspace is linked to, for the chat footer Paseo 0.21 renders under every conversation. A workspace the
+ * plugin launched or bound has a record; any other Space answers null and the footer offers to bind one.
+ */
+export const workspaceNoteRpc = defineRpc({
+  name: "project-notes.workspace-note",
+  input: z.object({ workspaceId: z.string().min(1).max(512) }),
+  output: z.object({ note: z.object({
+    projectId: z.string(), itemId: z.string(), title: z.string(), status: statusSchema, workType: workTypeSchema.nullable(),
+  }).nullable() }),
+});
+export type ChatNote = NonNullable<z.infer<typeof workspaceNoteRpc.output>["note"]>;
 /** A Paseo workspace that can be linked to a note: what the picker shows. */
 export const bindableWorkspaceSchema = z.object({
   id: z.string(), name: z.string(), title: z.string().nullable(), projectId: z.string(), projectName: z.string(),
@@ -100,6 +112,25 @@ export const bindWorkspaceRpc = defineRpc({
   output: launchRecordSchema,
 });
 export const unbindWorkspaceRpc = defineRpc({ name: "project-notes.unbind-workspace", input: z.object({ launchId: z.string().min(8).max(100) }), output: z.object({ ok: z.literal(true) }) });
+/** A note typed in a Space's footer: it lands in 收集箱 with the Space's repository as its start target, already linked. */
+export const bindNewNoteRpc = defineRpc({
+  name: "project-notes.bind-new-note",
+  input: z.object({
+    workspaceId: z.string().min(1).max(512),
+    title: z.string().trim().min(1).max(160),
+    body: z.string().max(32000).default(""),
+    workType: workTypeSchema.optional(),
+    poolId: z.string().max(512).nullable().optional(),
+    moduleId: z.string().max(128).nullable().optional(),
+  }),
+  output: launchRecordSchema,
+});
+/** What the conversation so far says, prefilled into the new-note form for the person to edit and file themselves. */
+export const spaceDraftRpc = defineRpc({
+  name: "project-notes.space-draft",
+  input: z.object({ agentId: z.string().min(1).max(512) }),
+  output: z.object({ title: z.string(), body: z.string(), workType: workTypeSchema }),
+});
 export type BindableWorkspace = z.infer<typeof bindableWorkspaceSchema>;
 
 /**

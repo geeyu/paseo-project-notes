@@ -12,6 +12,7 @@ import { contributePromptPills } from "./client/composer-pills";
 import { notesAttachmentSource } from "./shared/composer-boot";
 import { showComposerNotice } from "./client/composer-notice";
 import { createAgentDirectory } from "./client/agent-directory";
+import { ChatNoteFooter, type ChatFooterProps } from "./client/chat-footer";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
 import { createElement, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
@@ -88,6 +89,10 @@ export default function contribute(client: PluginClientContext) {
   const Sidebar = (props: PluginSidebarItemProps) => <NotesSidebar {...props} directory={services.directory} />;
   if (typeof client.addSidebarHeaderItem === "function") own(client.addSidebarHeaderItem({ id: "notes", title: t("boot.screenTitle"), Component: Sidebar }));
   else own(client.addSidebarItem({ id: "notes", title: t("boot.screenTitle"), icon: "NotebookPen", surface: "notes" }));
+  // Paseo 0.21 draws plugin footers under a chat's timeline: the note this conversation started from, one tap away.
+  // Declared structurally: 0.20 hosts have no such contribution and simply never call it.
+  const footers = client as PluginClientContext & { addChatFooterItem?: (contribution: { id: string; Component: ComponentType<ChatFooterProps> }) => () => void };
+  if (typeof footers.addChatFooterItem === "function") own(footers.addChatFooterItem({ id: "note", Component: props => <ChatNoteFooter {...props} client={client} directory={services.directory} /> }));
   // The Explorer only on web: Paseo 0.13 phones host Explorer tabs too, but a closed Explorer stays mounted there, so the board
   // would keep polling out of sight.
   own(client.addWorkspacePanel({ id: "project-notes", title: t("boot.name"), icon: "NotebookPen", context: "workspace", locations: Platform.OS === "web" ? ["workspace", "explorer"] : ["workspace"], Component: NotesWorkspacePanel }));

@@ -21,6 +21,16 @@ describe("library tree", () => {
     expect(second.revision).toBe(first.revision);
   });
 
+  it("keeps a deleted pool deleted while its board file still exists", async () => {
+    const dir = await root(), tree = new TaxonomyStore(dir), boards = [{ id: "__inbox__", name: "收集箱" }, { id: "prj_web", name: "AI 伴学" }];
+    const seeded = await tree.read([...boards]);
+    const removed = await tree.write(seeded.revision, value => applyTaxonomyOperation(value, { type: "pool.delete", id: "prj_web" }));
+    expect(removed.pools.map(pool => pool.id)).toEqual(["__inbox__"]);
+    const reopened = await tree.read([...boards]);
+    expect(reopened.pools.map(pool => pool.id)).toEqual(["__inbox__"]);
+    expect(reopened.revision).toBe(removed.revision);
+  });
+
   it("adds, renames and deletes modules; deleting a pool takes its modules with it", async () => {
     const dir = await root(), tree = new TaxonomyStore(dir);
     const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "AI 伴学" }));

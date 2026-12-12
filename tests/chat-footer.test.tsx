@@ -1,0 +1,113 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, createElement } from "react";
+import { create } from "react-test-renderer";
+import { bindTranslator, createTranslator } from "../shared/i18n";
+import { BUILTIN_CATALOGS } from "../server/locales";
+import type { ChatNote } from "../shared/launch";
+import type { AgentDirectory } from "../client/agent-directory";
+
+vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput",
+  Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, ActivityIndicator: "ActivityIndicator" }));
+vi.mock("@getpaseo/plugin/client/react-native", () => {
+  const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: unknown }) => open ? createElement("Modal", { title }, children as never) : null,
+    { Content: ({ children }: { children: unknown }) => children as never });
+  return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput" };
+});
+
+const { ChatNoteFooter } = await import("../client/chat-footer");
+
+const theme = {
+  colors: { surface0: "#000", surface1: "#111", surface2: "#222", border: "#333", foreground: "#fff", foregroundMuted: "#888", accent: "#36f",
+    accentForeground: "#fff", statusSuccess: "#2c5", statusWarning: "#fa3", statusDanger: "#f33" },
+};
+const note: ChatNote = { projectId: "prj_x", itemId: "00000000-0000-4000-8000-000000000001", title: "登录页崩溃", status: "doing", workType: "bug" };
+const task = { id: note.itemId, projectId: "prj_x", kind: "task", title: "登录页崩溃", body: "", status: "doing", priority: "normal", pinned: false,
+  tags: [], due: null, source: null, parentId: null, poolId: null, moduleId: null, repoId: null, workType: "bug", completedAt: null,
+  revision: 3, createdAt: "2026-12-12T00:00:00.000Z", updatedAt: "2026-12-12T00:00:00.000Z", deletedAt: null };
+
+function directoryFor(workspaceId: string | null): AgentDirectory {
+  return { ready: () => true, get: () => workspaceId ? { workspaceId } as never : { workspaceId: null } as never, list: () => [], subscribe: () => () => undefined, version: () => 1, dispose: () => undefined };
+}
+
+function mount(options: { workspaceId?: string | null; note?: ChatNote | null } = {}) {
+  const openScreen = vi.fn(), bind = vi.fn(async () => ({ launchId: "bind-1", stage: "started", workspaceId: "wks_1", agentId: "agent-1", error: null, replayed: false }));
+  const rpc = vi.fn(async (contract: { name: string }) => {
+    if (contract.name === "project-notes.workspace-note") return { note: "note" in options ? options.note : note };
+    if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: [task] }] };
+    if (contract.name === "project-notes.bind-workspace") return bind();
+    if (contract.name === "project-notes.bind-new-note") return { launchId: "bind-new-1", stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: "00000000-0000-4000-8000-000000000002", error: null, replayed: false };
+    if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: [{ id: "__inbox__", name: "AI伴学", color: "blue", createdAt: "2026-01-01T00:00:00.000Z" }], modules: [{ id: "mod-1", poolId: "__inbox__", name: "登录", createdAt: "2026-01-01T00:00:00.000Z" }] };
+    if (contract.name === "project-notes.space-draft") return { title: "登录页点不动了", body: "登录页点不动了，一直转圈", workType: "bug" };
+    throw new Error(`unexpected ${contract.name}`);
+  });
+  const client = { rpc };
+  const tree = create(createElement(ChatNoteFooter, {
+    agentId: "agent-1", openScreen, theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" },
+    client, directory: directoryFor("workspaceId" in options ? options.workspaceId ?? null : "wks_1"),
+  } as never));
+  return { tree, openScreen, client, rpc, bind };
+}
+
+const text = (tree: ReturnType<typeof create>) => tree.root.findAllByType("Text" as never).map(node => node.props.children).join("|");
+const press = async (tree: ReturnType<typeof create>, label: string) => {
+  const target = tree.root.findAll(node => node.props.accessibilityLabel === label).at(-1)!;
+  await act(async () => { await target.props.onPress(); });
+};
+
+describe("chat footer", () => {
+  beforeEach(() => { bindTranslator(createTranslator("zh-CN", BUILTIN_CATALOGS["zh-CN"])); });
+
+  it("shows the note its workspace is linked to and opens it on tap", async () => {
+    const { tree, openScreen, client } = mount();
+    await act(async () => { await Promise.resolve(); });
+    expect(client.rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.workspace-note" }), { workspaceId: "wks_1" });
+    const shown = text(tree);
+    expect(shown).toContain("缺陷");
+    expect(shown).toContain("登录页崩溃");
+    expect(shown).toContain("进行中");
+    await press(tree, "打开手记：登录页崩溃");
+    expect(openScreen).toHaveBeenCalledWith({ screenId: "notes", params: { itemId: note.itemId } });
+  });
+
+  it("offers to link a note for a Space the plugin did not start, and shows the note once linked", async () => {
+    const { tree, rpc, bind } = mount({ note: null });
+    await act(async () => { await Promise.resolve(); });
+    expect(text(tree)).toContain("这个 Space 还没有绑定任务");
+    expect(text(tree)).not.toContain("绑定：");
+    await press(tree, "绑定任务");
+    await act(async () => { await Promise.resolve(); });
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.dashboard" }), {});
+    await press(tree, "绑定：登录页崩溃");
+    expect(bind).toHaveBeenCalled();
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.bind-workspace" }), { itemId: note.itemId, sourceProjectId: "prj_x", workspaceId: "wks_1" });
+    expect(text(tree)).toContain("登录页崩溃");
+  });
+
+  it("drafts a new note from the conversation, lets it be edited and filed, then creates and links it", async () => {
+    const { tree, rpc } = mount({ note: null });
+    await act(async () => { await Promise.resolve(); });
+    await press(tree, "绑定任务");
+    await act(async () => { await Promise.resolve(); });
+    // The form arrives prefilled from the conversation, typed as a bug by the local rules.
+    const title = tree.root.findAll(node => node.props.accessibilityLabel === "任务标题").at(-1)!;
+    expect(title.props.defaultValue).toBe("登录页点不动了");
+    const body = tree.root.findAll(node => node.props.accessibilityLabel === "正文").at(-1)!;
+    expect(body.props.defaultValue).toBe("登录页点不动了，一直转圈");
+    await act(async () => { title.props.onChangeText("Safari 下登录页一直转圈"); });
+    await press(tree, "AI伴学");
+    await press(tree, "登录");
+    await press(tree, "创建并绑定");
+    expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.bind-new-note" }), {
+      workspaceId: "wks_1", title: "Safari 下登录页一直转圈", body: "登录页点不动了，一直转圈", workType: "bug", poolId: "__inbox__", moduleId: "mod-1",
+    });
+    expect(text(tree)).toContain("Safari 下登录页一直转圈");
+    expect(text(tree)).toContain("待办");
+  });
+
+  it("renders nothing for an agent whose workspace is unknown", async () => {
+    const { tree, client } = mount({ workspaceId: null });
+    await act(async () => { await Promise.resolve(); });
+    expect(client.rpc).not.toHaveBeenCalled();
+    expect(tree.toJSON()).toBeNull();
+  });
+});

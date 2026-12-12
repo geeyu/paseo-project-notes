@@ -7,8 +7,10 @@ import { Pressable, Text, View } from "react-native";
 import type { BoardItem, NoteFields, NoteKind } from "../shared/board";
 import { Banner, Button, Chip, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { addDays, localDay, normalizeTags, weekBounds } from "../shared/organize";
-import { bodyMediaRefs } from "../shared/media";
+import { bodyMediaRefs, removeMediaRef } from "../shared/media";
+import { uploadMediaPathRpc } from "../shared/board";
 import { basename, fileLinkMarkdown, filePathFromLink } from "../shared/files";
+import { canPickFiles, pathOfFile, pickFiles } from "./desktop";
 import { MediaPicture, useMediaImagesDirect, usePasteImages } from "./media";
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
 import { analyzeRpc } from "../shared/analyze";
@@ -51,10 +53,8 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeNotice, setAnalyzeNotice] = useState<{ message: string; tone: "info" | "warning" } | null>(null);
   const [pasting, setPasting] = useState(false);
-  const [fileOpen, setFileOpen] = useState(false);
   // A new note only needs its body; deadline, tags and marks stay behind one optional row.
   const [moreOpen, setMoreOpen] = useState(false);
-  const [filePath, setFilePath] = useState("");
   // The form owns what is being typed. A keystroke rerenders only this sheet, never the board behind it; that keeps
   // Chinese IME composition and fast typing from stalling on a whole-board reconciliation.
   const [fields, setFields] = useState<NoteFields>(editor.fields);
@@ -64,6 +64,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   const caret = useRef({ start: -1, end: -1 });
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
   const pasteImages = usePasteImages(message => setPasteNotice(t("editor.imageRejected", { message })));
+  const uploadPath = useRpc(uploadMediaPathRpc);
   const latest = useRef(editor); latest.current = { ...editor, fields };
   // Filing can move the note to a pool with another repository set; fall back to its first repository at once.
   useEffect(() => { if (!fields.repoId && repos.length) setFields(previous => previous.repoId ? previous : { ...previous, repoId: repos[0]!.id }); }, [repos, fields.repoId]);
@@ -98,9 +99,9 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
     const links: string[] = [];
     for (const file of files) {
       if (images.includes(file)) continue;
-      // Electron's File carries the on-disk path; a browser's does not. Only the path is useful as a reference.
-      const electronPath = (file as File & { path?: unknown }).path;
-      if (typeof electronPath === "string" && electronPath.trim()) links.push(fileLinkMarkdown(file.name, electronPath.trim()));
+      // The desktop app's bridge knows a pasted file's path; a plain browser has none. Only the path is useful here.
+      const diskPath = pathOfFile(file);
+      if (diskPath) links.push(fileLinkMarkdown(file.name, diskPath));
     }
     const trimmed = text.trim();
     const linked = trimmed && !trimmed.includes("\n") ? filePathFromLink(trimmed) : null;
@@ -119,6 +120,24 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
       } finally { if (mounted.current) setPasting(false); }
     })();
     return true;
+  }
+  /** The + button: the native picker's images are stored like pasted ones, every other file stays a path reference. */
+  async function attach() {
+    if (pasting || busy) return;
+    let paths: string[] = [];
+    try { paths = await pickFiles(); } catch (failure) { setPasteNotice(failure instanceof Error ? failure.message : String(failure)); return; }
+    if (!paths.length) return;
+    setPasteNotice(null);
+    setPasting(true);
+    try {
+      const lines: string[] = [];
+      for (const file of paths) {
+        if (/\.(png|jpe?g|gif|webp)$/i.test(file)) lines.push(`![image](${(await uploadPath({ path: file })).ref})`);
+        else lines.push(fileLinkMarkdown(basename(file), file));
+      }
+      insertLines(lines);
+    } catch (failure) { setPasteNotice(failure instanceof Error ? failure.message : String(failure)); }
+    finally { if (mounted.current) setPasting(false); }
   }
   async function enhance() {
     if (enhancing || busy) return;
@@ -168,7 +187,18 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   const module = modules.find(value => value.id === fields.moduleId) ?? null;
   const bodyRefs = useMemo(() => bodyMediaRefs(fields.body), [fields.body]);
   const pastedImages = useMediaImagesDirect(bodyRefs, hostId);
-  const removeImage = (ref: string) => update({ body: fields.body.split(`![image](${ref})`).join("").replace(/\n{3,}/g, "\n\n").trimEnd() });
+  const removeImage = (ref: string) => update({ body: removeMediaRef(fields.body, ref) });
+  // What was pasted shows as thumbnails inside the body field, so the picture sits where it was inserted.
+  const imageStrip = bodyRefs.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+    {bodyRefs.map(ref => <View key={ref} style={{ width: 72, gap: space.xs }}>
+      <View style={{ borderRadius: radius.md, overflow: "hidden", borderWidth: hairline, borderColor: colors.border }}>
+        {pastedImages.images.get(ref) ? <MediaPicture image={pastedImages.images.get(ref)!} size={72} />
+          : pastedImages.loaded ? <View style={{ height: 72, alignItems: "center", justifyContent: "center" }}><Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.imageMissing")}</Text></View>
+            : <View style={{ height: 72 }} />}
+      </View>
+      <IconButton theme={theme} icon="Trash2" size="sm" label={t("editor.imageRemove")} onPress={() => { if (!busy) removeImage(ref); }} />
+    </View>)}
+  </View> : null;
   const canSave = !busy && !enhancing && !analyzing && !changedElsewhere && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
   const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={t("editor.createAndStart")} icon="Play" variant="primary" busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields)} /> : null;
   const save = <Button theme={theme} label={t(creating ? (fields.kind === "task" ? "editor.saveTodo" : "editor.create") : "editor.save")} variant={start ? "secondary" : "primary"} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
@@ -180,7 +210,9 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   </View> : null;
   const bar = { gap: space.md, paddingHorizontal: space.xl, paddingVertical: space.md, borderColor: colors.surface2 };
   const bodyField = <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => update({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} autoFocus={creating} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
-    footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : { text: t("editor.imageHint") }} />;
+    below={imageStrip}
+    footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : { text: t("editor.imageHint") }}
+    corner={canPickFiles() ? <IconButton theme={theme} icon="Plus" label={t("editor.attach")} disabled={busy || pasting} onPress={() => void attach()} /> : undefined} />;
   return <View style={{ flex: 1, minHeight: 0 }}>
     {compact ? <View style={[bar, { borderBottomWidth: hairline }]}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}><Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{fields.kind === "task" ? `${pool?.name ?? t("board.unnamedProject")} / ${module?.name ?? t("checklist.ungrouped")}` : ""}</Text>{start}{save}</View>
@@ -251,36 +283,9 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
         </View>
       </View> : null}
       {creating ? null : bodyField}
-      <View style={{ gap: space.sm }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <Button theme={theme} label={t("files.insert")} icon="Paperclip" size="sm" disabled={busy} onPress={() => setFileOpen(value => !value)} />
-          <Spacer />
-          {creating ? <Button theme={theme} label={moreOpen ? t("editor.fewerAttributes") : t("editor.moreAttributes")} icon={moreOpen ? "ChevronUp" : "SlidersHorizontal"} size="sm" variant="ghost" onPress={() => setMoreOpen(value => !value)} /> : null}
-        </View>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("files.insertHint")}</Text>
-        {fileOpen ? <View style={{ gap: space.sm }}>
-          <FormField theme={theme} label={t("files.insertPath")} value={filePath} onChangeText={setFilePath} placeholder={t("files.insertPlaceholder")} multiline={false} editable={!busy} maxLength={4096} />
-          <View style={{ flexDirection: "row", gap: space.sm }}>
-            <Button theme={theme} label={t("files.insertAction")} icon="FilePlus2" size="sm" variant="secondary" disabled={busy} onPress={() => {
-              const linked = filePathFromLink(filePath.trim());
-              if (!linked) { setPasteNotice(t("files.missing")); return; }
-              insertLines([fileLinkMarkdown(basename(linked), linked)]);
-              setFilePath(""); setFileOpen(false);
-            }} />
-            <Button theme={theme} label={t("editor.cancel")} size="sm" variant="ghost" onPress={() => { setFileOpen(false); setFilePath(""); }} />
-          </View>
-        </View> : null}
-      </View>
-      {bodyRefs.length ? <View style={{ gap: space.xs + 2 }}>
-        <FieldLabel theme={theme}>{t("editor.images")}</FieldLabel>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-          {bodyRefs.map(ref => <View key={ref} style={{ width: 96, gap: space.xs }}>
-            <View style={{ borderRadius: radius.md, overflow: "hidden", borderWidth: hairline, borderColor: colors.border }}>
-              {pastedImages.get(ref) ? <MediaPicture image={pastedImages.get(ref)!} /> : <View style={{ height: 64, alignItems: "center", justifyContent: "center" }}><Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.imageMissing")}</Text></View>}
-            </View>
-            <IconButton theme={theme} icon="Trash2" size="sm" label={t("editor.imageRemove")} onPress={() => { if (!busy) removeImage(ref); }} />
-          </View>)}
-        </View>
+      {creating ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <Spacer />
+        <Button theme={theme} label={moreOpen ? t("editor.fewerAttributes") : t("editor.moreAttributes")} icon={moreOpen ? "ChevronUp" : "SlidersHorizontal"} size="sm" variant="ghost" onPress={() => setMoreOpen(value => !value)} />
       </View> : null}
       {!creating || moreOpen ? <>
       <View style={{ gap: space.xs + 2 }}>

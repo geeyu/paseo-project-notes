@@ -45,6 +45,8 @@ export function Toasts({ theme }) {
   </View>;
 }
 
+/** The desktop app's preload bridge, stubbed so the preview shows the attach button a desktop host offers. */
+globalThis.paseoDesktop ??= { webUtils: { getPathForFile: () => "" }, dialog: { open: async () => [] } };
 globalThis.__clipboard = null;
 globalThis.__notesCopies = [];
 export async function copyText(text) {
