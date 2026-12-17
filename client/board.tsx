@@ -795,7 +795,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (!projects.some(project => project.id === draft.projectId)) { setOperationError(t("board.invalidProject")); return; }
     const creating = draft.original === null;
     const draftFields = override ? { ...draft.fields, ...override } : draft.fields;
-    let fields: NoteFields = { ...draftFields, title: draftFields.title.trim(), ...(creating && start ? { status: "doing" as const } : {}) };
+    let fields: NoteFields = { ...draftFields, title: draftFields.title.trim(), ...(creating && start && !askAgent ? { status: "doing" as const } : {}) };
     // A new card is organized locally at once: the title is derived when blank and attributes fill gaps. The agent
     // refines exactly those fields afterwards, so creating never waits for it.
     const inferred = creating && draftFields.body.trim()

@@ -492,6 +492,21 @@ describe("one-click orchestration", () => {
 
 
 describe("manual Agent pick", () => {
+  it("keeps a 选智能体 draft as todo and opens 启动设置 on the saved note", async () => {
+    applyWrites();
+    host.handlers.set("project-notes.launch-options", async () => ({ projects: [{ id: "prj_git", name: "Git 项目", path: "/repo/git", kind: "git" }], project: { id: "prj_git", name: "Git 项目", path: "/repo/git", kind: "git" },
+      providers: [{ id: "omp", label: "omp", status: "ready", error: null, defaultModeId: "full", models: [{ id: "m", label: "M", isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null }], modes: [{ id: "full", label: "Full Access" }] }],
+      agents: [{ id: "implementation", name: "实现", provider: "omp", model: "m", modeId: "full", thinkingOptionId: null }] }));
+    const root = await mount();
+    await press(root, "新建任务");
+    await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("补证书下载入口"); });
+    await press(root, "选智能体…");
+    await advance(0);
+    expect(writes()[0]!.input.operation).toMatchObject({ type: "create", fields: { status: "todo", title: "补证书下载入口" } });
+    expect(host.calls.some(call => call.method === "project-notes.launch-options")).toBe(true);
+    expect(host.calls.some(call => call.method === "project-notes.orchestrate")).toBe(false);
+  });
+
   it("sends the remembered Agent 配置 from the one-click start", async () => {
     host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-9", error: null, replayed: false }));
     (globalThis as unknown as { localStorage: { getItem(key: string): string | null; setItem(key: string, value: string): void } }).localStorage = { getItem: key => key === "project-notes.launch-agent" ? "review" : null, setItem: () => undefined };
