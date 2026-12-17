@@ -44,6 +44,19 @@ describe("library tree", () => {
     expect(deleted.modules).toEqual([]);
   });
 
+  it("binds a single repository to a module and clears it", async () => {
+    const dir = await root(), tree = new TaxonomyStore(dir);
+    const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "AI 伴学" }));
+    const poolId = base.pools[0]!.id;
+    const withRepo = await tree.write(base.revision, value => applyTaxonomyOperation(value, { type: "module.create", poolId, name: "训练营", repoId: "prj_web" }));
+    const moduleId = withRepo.modules[0]!.id;
+    expect(withRepo.modules[0]!.repoId).toBe("prj_web");
+    const changed = await tree.write(withRepo.revision, value => applyTaxonomyOperation(value, { type: "module.update", id: moduleId, repoId: "prj_checkout" }));
+    expect(changed.modules[0]!).toMatchObject({ name: "训练营", repoId: "prj_checkout" });
+    const cleared = await tree.write(changed.revision, value => applyTaxonomyOperation(value, { type: "module.update", id: moduleId, repoId: null }));
+    expect(cleared.modules[0]!.repoId).toBeNull();
+  });
+
   it("binds ordered repositories to a pool and removes duplicates", async () => {
     const dir = await root(), tree = new TaxonomyStore(dir);
     const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "AI 伴学" }));

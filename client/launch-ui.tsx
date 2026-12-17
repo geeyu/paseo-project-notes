@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
-import { bindWorkspaceRpc, bindableWorkspacesRpc, launchesRpc, type BindableWorkspace, type LaunchAgent, type LaunchRecord } from "../shared/launch";
+import { bindWorkspaceRpc, bindableWorkspacesRpc, cancelQueuedRpc, launchesRpc, type BindableWorkspace, type LaunchAgent, type LaunchRecord } from "../shared/launch";
 import type { AgentDirectory } from "./agent-directory";
 import { agentsOfItem, subAgents } from "./directory-index";
 import { Banner, Button, SearchField, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
@@ -29,6 +29,7 @@ const phaseLabel = (phase: LaunchPhase): string => {
     case "running": return t("launchStatus.running");
     case "starting": return t("launchStatus.starting");
     case "launching": return t("launchStatus.launching");
+    case "queued": return t("launchStatus.queued");
     case "check": return t("launchStatus.check");
     case "unread": return t("launchStatus.unread");
     case "idle": return t("launchStatus.idle");
@@ -144,7 +145,7 @@ export function PhaseDot({ theme, phase, size = 8 }: { theme: PluginTheme; phase
   const dot = <View style={phase === "ended" ? { width: size, height: size, borderRadius: size / 2, borderWidth: 1.5, borderColor: color } : { width: size, height: size, borderRadius: size / 2, backgroundColor: color }} />;
   return <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ width: size, height: size, flexShrink: 0 }}>
     {LIVE_PHASES.has(phase) ? <Ping size={size} color={color} /> : null}
-    {phase === "needs" || phase === "check" ? <Breathe>{dot}</Breathe> : dot}
+    {phase === "needs" || phase === "check" || phase === "queued" ? <Breathe>{dot}</Breathe> : dot}
   </View>;
 }
 
@@ -233,7 +234,21 @@ export function LaunchChip({ theme, links, itemId }: { theme: PluginTheme; links
  * still being created and the app is in front.
  */
 export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBind, onUnbind }: { theme: PluginTheme; links: LaunchLinks; itemId: string; hostId: string; onNewSession?: () => void; onBind?: () => void; onUnbind?: (launchId: string) => void }) {
-  const load = useRpc(launchesRpc), foreground = useForeground();
+  const load = useRpc(launchesRpc), cancelQueued = useRpc(cancelQueuedRpc), queryClient = useQueryClient(), foreground = useForeground();
+  const [cancelling, setCancelling] = useState<string | null>(null), [cancelError, setCancelError] = useState<string | null>(null);
+  const cancel = async (launchId: string) => {
+    if (cancelling) return;
+    setCancelling(launchId); setCancelError(null);
+    try {
+      await cancelQueued({ launchId });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId, "item", itemId] }),
+      ]);
+    } catch (failure) {
+      setCancelError(t("launchStatus.cancelFailed", { error: failure instanceof Error ? failure.message : String(failure ?? "") }));
+    } finally { setCancelling(null); }
+  };
   const query = useQuery({
     queryKey: ["project-notes", "launches", hostId, "item", itemId], queryFn: () => load({ itemId }), enabled: foreground, retry: false, staleTime: 5_000, refetchOnWindowFocus: false,
     refetchInterval: current => { const data = current.state.data; return foreground && data && !data.unchanged && data.records.some(launchPending) ? 4_000 : false; },
@@ -249,20 +264,23 @@ export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBi
       {onBind ? <Button theme={theme} label={t("launchStatus.bind")} icon="Link" size="sm" variant="ghost" onPress={onBind} /> : null}
       {onNewSession ? <Button theme={theme} label={t("launchStatus.newSession")} icon="Plus" size="sm" onPress={onNewSession} /> : null}
     </View>
+    {cancelError ? <Text style={{ color: colors.statusDanger, fontSize: fontSize.meta }}>{cancelError}</Text> : null}
     {[...entries].sort(byRecent).map(entry => {
       const tone = PHASE_TONES[entry.phase], openable = !!(entry.agentId && links.open && entry.phase !== "ended");
       const meta = [entry.bound ? t("launchStatus.bound") : "", entry.provider, entry.children ? t("launchStatus.childrenRunning", { count: entry.children, running: entry.childrenRunning }) : "", entry.at ? relativeTime(entry.at) : ""].filter(Boolean).join(t("ui.metaSeparator"));
+      const label = entry.phase === "queued" ? t("launchStatus.queuedCanCancel") : phaseLabel(entry.phase);
       return <View key={entry.key} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline,
         borderColor: tone === "neutral" ? colors.border : toneColor(theme, tone, "line"), backgroundColor: tone === "neutral" ? colors.surface1 : toneColor(theme, tone, "soft") }}>
         <PhaseDot theme={theme} phase={entry.phase} size={10} />
         <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 2 }}>
           <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
-            <Text style={{ color: tone === "neutral" ? colors.foregroundMuted : toneColor(theme, tone), fontWeight: "600" }}>{phaseLabel(entry.phase)}</Text>
+            <Text style={{ color: tone === "neutral" ? colors.foregroundMuted : toneColor(theme, tone), fontWeight: "600" }}>{label}</Text>
             {t("ui.metaSeparator")}{entry.title || (entry.agentId ? t("launchStatus.agentShort", { id: entry.agentId.slice(0, 8) }) : t("launchStatus.noAgent"))}
           </Text>
           {meta ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{meta}</Text> : null}
           {entry.error ? <Text selectable numberOfLines={3} style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{entry.error}</Text> : null}
         </View>
+        {entry.phase === "queued" && entry.launchId ? <Button theme={theme} label={t("launchStatus.cancelQueued")} icon="X" size="sm" busy={cancelling === entry.launchId} disabled={cancelling !== null} onPress={() => void cancel(entry.launchId!)} /> : null}
         {entry.bound && entry.launchId && onUnbind ? <Button theme={theme} label={t("launchStatus.unbind")} size="sm" variant="ghost" onPress={() => onUnbind(entry.launchId!)} /> : null}
         {openable ? <Button theme={theme} label={t("launchStatus.open")} icon="ArrowUpRight" size="sm" accessibilityLabel={t("launchStatus.openAgent", { status: phaseLabel(entry.phase) })} onPress={() => links.open!(entry.agentId!)} /> : null}
       </View>;

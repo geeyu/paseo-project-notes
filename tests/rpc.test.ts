@@ -11,7 +11,11 @@ import type { input as ZodInput } from "zod";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
 import { INBOX_DESCRIPTION, projectsRpc, readBoardRpc, readDashboardRpc, writeBoardRpc, type NoteFields } from "../shared/board";
-import { bindNewNoteRpc, launchOptionsRpc, spaceDraftRpc, launchRpc, launchStatusRpc, orchestrateRpc, workspaceNoteRpc, type LaunchInput } from "../shared/launch";
+import { bindNewNoteRpc, launchesRpc, launchOptionsRpc, spaceDraftRpc, launchRpc, launchStatusRpc, orchestrateRpc, workspaceNoteRpc, type LaunchInput } from "../shared/launch";
+import { workflowsReadRpc, workflowsWriteRpc } from "../shared/workflows";
+import { closeSpaceRpc, spacePanelRpc } from "../shared/spaces";
+import { designLibraryCleanRpc, designLibraryListRpc, reportListRpc, reportStopRpc } from "../shared/report-rpc";
+import { readTaxonomyRpc, writeTaxonomyRpc } from "../shared/taxonomy";
 
 const fields: NoteFields = { kind: "task", title: "上线检查", body: "逐项核对", status: "todo", priority: "high", pinned: false };
 const ready = (provider: string) => ({
@@ -35,6 +39,19 @@ function fakePaseo() {
     const value = create(); if (typeof key === "string") keys.set(key, value); return value;
   };
   const agentHandle = (id: string) => ({ id, send: vi.fn(async (...args: unknown[]) => { log.sends.push([id, ...args]); }) });
+  const workspaceHandles = new Map<string, Record<string, unknown>>();
+  let agentSequence = 0;
+  const handleFor = (id: string) => {
+    let metadata: Record<string, unknown> = {};
+    const handle = {
+      id, agents: { create: vi.fn(async (agent: Record<string, unknown>) => once(agent.idempotencyKey, () => { log.agents.push({ workspaceId: id, ...agent }); return agentHandle(`agent-${++agentSequence}`); })) },
+      metadata, setMetadata: vi.fn(async (patch: Record<string, unknown>) => { for (const [key, value] of Object.entries(patch)) { if (value === null) delete metadata[key]; else metadata[key] = value; } handle.metadata = metadata; }),
+      refresh: vi.fn(async () => ({ id, metadata })), current: vi.fn(() => ({ id, metadata })),
+      archive: vi.fn(async () => ({ requestId: "r", workspaceId: id, archivedAt: "2026-12-17T00:00:00.000Z", error: null })),
+    };
+    workspaceHandles.set(id, handle);
+    return handle;
+  };
   const paseo = {
     log, projectListeners, providerListeners,
     catalog: { entries: [ready("claude"), { ...ready("codex"), enabled: false }, { ...ready("gemini"), status: "unavailable", models: [] }] },
@@ -59,10 +76,11 @@ function fakePaseo() {
     } })) },
     workspaces: {
       list: vi.fn(async () => ({ requestId: "r", entries: [] as { id: string; worktreeSlug: string }[], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } })),
+      ref: vi.fn((id: string) => workspaceHandles.get(id) ?? handleFor(id)),
       create: vi.fn(async (options: Record<string, unknown>) => once(options.idempotencyKey, () => {
         log.workspaces.push(options);
         const id = `wks_${(++sequence).toString(16).padStart(16, "0")}`;
-        return { id, agents: { create: vi.fn(async (agent: Record<string, unknown>) => once(agent.idempotencyKey, () => { log.agents.push({ workspaceId: id, ...agent }); return agentHandle(`agent-${sequence}`); })) } };
+        return handleFor(id);
       })),
     },
     agents: {
@@ -98,7 +116,7 @@ describe("board RPCs", () => {
   it("registers every contract and serves dashboard deltas through validated RPCs", async () => {
     const paseo = fakePaseo();
     const { call, handlers, cleanup } = host(paseo);
-    expect([...handlers.keys()].sort()).toEqual(["project-notes.analyze", "project-notes.bind-new-note", "project-notes.bind-workspace", "project-notes.bindable-workspaces", "project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.design-status", "project-notes.file.read", "project-notes.history", "project-notes.launch", "project-notes.launch-options", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.media.upload-path", "project-notes.orchestrate", "project-notes.projects", "project-notes.projex.preview", "project-notes.projex.status", "project-notes.projex.sync", "project-notes.prompt.environment", "project-notes.quick.note", "project-notes.quick.send", "project-notes.read", "project-notes.space-draft", "project-notes.taxonomy.read", "project-notes.taxonomy.write", "project-notes.unbind-workspace", "project-notes.workspace-note", "project-notes.write"]);
+    expect([...handlers.keys()].sort()).toEqual(["project-notes.analyze", "project-notes.bind-new-note", "project-notes.bind-workspace", "project-notes.bindable-workspaces", "project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.design-library.clean", "project-notes.design-library.list", "project-notes.design-status", "project-notes.file.read", "project-notes.history", "project-notes.launch", "project-notes.launch-cancel-queued", "project-notes.launch-options", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.media.upload-path", "project-notes.orchestrate", "project-notes.projects", "project-notes.projex.preview", "project-notes.projex.status", "project-notes.projex.sync", "project-notes.prompt.environment", "project-notes.quick.note", "project-notes.quick.send", "project-notes.read", "project-notes.report.export", "project-notes.report.list", "project-notes.report.stop", "project-notes.space-close", "project-notes.space-draft", "project-notes.space-panel", "project-notes.taxonomy.read", "project-notes.taxonomy.write", "project-notes.unbind-workspace", "project-notes.workflows.read", "project-notes.workflows.write", "project-notes.workspace-note", "project-notes.write"]);
     const empty = await call(readDashboardRpc, {});
     if (empty.unchanged) throw new Error("expected data");
     expect(empty.boards).toEqual([]);
@@ -141,6 +159,31 @@ describe("board RPCs", () => {
     const restored = await call(writeBoardRpc, { projectId: "prj_dir", requestId: "rpc-restore-1", operation: { type: "restore", id: created.itemId, expectedRevision: 3 } });
     expect(restored.board.items[0]!.deletedAt).toBeNull();
     await expect(call(writeBoardRpc, { projectId: "prj_dir", requestId: "short", operation: { type: "create", fields } })).rejects.toThrow();
+  });
+});
+
+describe("configuration RPCs", () => {
+  it("reads and writes workflows with a revision check and merges the shipped defaults", async () => {
+    const { call } = host(fakePaseo());
+    const initial = await call(workflowsReadRpc, {});
+    expect(initial.revision).toBe(0);
+    expect(initial.config.space).toMatchObject({ mode: "per-pool", isolation: "local", concurrent: 1 });
+    expect(initial.defaults.workflows.items.direct).toBeTruthy();
+    const written = await call(workflowsWriteRpc, { expectedRevision: 0, config: { space: { concurrent: 2 }, workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator", skills: [] }] } } } } });
+    expect(written.revision).toBe(1);
+    expect(written.config.space.concurrent).toBe(2);
+    expect(written.config.templates.task).toBe(initial.defaults.templates.task);
+    await expect(call(workflowsWriteRpc, { expectedRevision: 0, config: { space: { concurrent: 3 } } })).rejects.toThrow(/另一处修改/);
+  });
+
+  it("validates a module's repository binding against the current projects", async () => {
+    const { call } = host(fakePaseo());
+    const base = await call(readTaxonomyRpc, {});
+    const withPool = await call(writeTaxonomyRpc, { expectedRevision: base.revision, operation: { type: "pool.create", name: "AI 伴学" } });
+    const poolId = withPool.pools[0]!.id;
+    await expect(call(writeTaxonomyRpc, { expectedRevision: withPool.revision, operation: { type: "module.create", poolId, name: "模块", repoId: "prj_missing" } })).rejects.toThrow(/仓库/);
+    const withModule = await call(writeTaxonomyRpc, { expectedRevision: withPool.revision, operation: { type: "module.create", poolId, name: "模块", repoId: "prj_git" } });
+    expect(withModule.modules[0]!.repoId).toBe("prj_git");
   });
 });
 
@@ -242,8 +285,8 @@ describe("launch RPCs", () => {
     const done = await settle(call, "launch-test-0001");
     expect(done).toMatchObject({ stage: "started", workspaceId: "wks_0000000000000001", agentId: "agent-1", error: null });
     expect(paseo.log.workspaces).toEqual([{
-      idempotencyKey: "project-notes:launch-test-0001:workspace", title: "上线检查",
-      source: expect.objectContaining({ kind: "worktree", projectId: "prj_git", cwd: "/repo/git", action: "branch-off", baseBranch: "main", branchName: expect.stringMatching(/^notes\/[a-f0-9]{12}$/) }),
+      idempotencyKey: "project-notes:space:pool:__inbox__", title: "Git 项目",
+      source: { kind: "directory", projectId: "prj_git", path: "/repo/git" },
     }]);
     const attachments = [{ type: "text", mimeType: "text/plain", contextKind: "project-notes", title: `手记 #${itemId.slice(0, 8)} · 上线检查`, text: `来源：手记 #${itemId}\n项目：随手记\n标题：上线检查\n状态：待办\n重点：是` }];
     // The agent is created with its first task and attachments, so a launch is one daemon request, not create-then-send.
@@ -337,6 +380,25 @@ describe("launch RPCs", () => {
     expect(paseo.log.agents[0]!.config).toEqual({ provider: "claude/m1", modeId: "plan", thinkingOptionId: "high", featureValues: { fast: true } });
   });
 
+  it("shows the reusable Space panel and closes it by hand without touching tasks", async () => {
+    const paseo = fakePaseo();
+    const { call } = host(paseo);
+    const itemId = await seed(call);
+    await call(launchRpc, launchInput(itemId, { launchId: "launch-space-panel" }));
+    expect(await settle(call, "launch-space-panel")).toMatchObject({ stage: "started", workspaceId: "wks_0000000000000001", spaceId: "wks_0000000000000001" });
+    const panel = await call(spacePanelRpc, { key: "pool:__inbox__" });
+    expect(panel.spaces).toHaveLength(1);
+    expect(panel.spaces[0]).toMatchObject({ entry: { key: "pool:__inbox__", state: "active", workspaceId: "wks_0000000000000001" }, queued: 0 });
+    expect(panel.spaces[0]!.pages).toHaveLength(1);
+    expect(panel.spaces[0]!.tasks).toEqual([expect.objectContaining({ itemId, active: true, launchIds: ["launch-space-panel"] })]);
+    const closed = await call(closeSpaceRpc, { key: "pool:__inbox__" });
+    expect(closed).toMatchObject({ ok: true, entry: { key: "pool:__inbox__", state: "archived" } });
+    expect((await call(readBoardRpc, { projectId: "__inbox__" })).items[0]).toMatchObject({ id: itemId, status: "todo", deletedAt: null });
+    const after = await call(launchesRpc, {});
+    expect(after.unchanged).toBeFalsy();
+    if (!after.unchanged) expect(after.records[0]).toMatchObject({ launchId: "launch-space-panel", stage: "started" });
+  });
+
   it("hands a filed task to one omp session that orchestrates with its own subagents", async () => {
     const paseo = fakePaseo();
     paseo.catalog = { entries: [{ ...ready("omp"), label: "Oh My Pi", models: [
@@ -348,13 +410,13 @@ describe("launch RPCs", () => {
     const accepted = await call(orchestrateRpc, { launchId: "launch-orchestrate-01", sourceProjectId: "prj_git", itemId, projectId: "prj_git" });
     expect(accepted).toMatchObject({ stage: "prepared", replayed: false });
     expect(await settle(call, "launch-orchestrate-01")).toMatchObject({ stage: "started" });
-    expect(paseo.log.workspaces[0]!.source).toMatchObject({ kind: "worktree", projectId: "prj_git" });
+    expect(paseo.log.workspaces[0]!.source).toMatchObject({ kind: "directory", projectId: "prj_git", path: "/repo/git" });
     expect(paseo.log.agents[0]!.config).toEqual({ provider: "omp/xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max" });
     const prompt = String(paseo.log.agents[0]!.prompt);
-    expect(prompt).toContain("【中控模式】");
-    expect(prompt).toContain("不要调用 Paseo 的 create_agent");
     expect(prompt).toContain(`node "/plugin/bin/notes.mjs" update ${itemId} --status doing`);
-    expect(prompt).toContain("不要自行把任务标记为完成");
+    expect(prompt).toContain(`【任务】手记 #${itemId.slice(0, 8)}`);
+    expect(prompt).not.toContain("zhongkong-architect");
+    expect(paseo.log.agents[0]!.labels).toEqual({ "project-notes.launch-id": "launch-orchestrate-01", "project-notes.item-id": itemId });
   });
 
   it("refuses orchestration when omp is not ready instead of silently using another provider", async () => {
@@ -519,5 +581,36 @@ describe("launch RPCs", () => {
     const stored = JSON.parse(await readFile(join(home, "plugin-data", "project-notes", "launches", `${launchId}.json`), "utf8"));
     expect(stored.stage).toBe("rejected");
     expect(paseo.workspaces.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("design library and report record RPCs", () => {
+  it("lists design snapshots with their task state, cleans explicitly confirmed snapshots and stops exports", async () => {
+    const paseo = fakePaseo();
+    const { call, cleanup } = host(paseo);
+    const created = await call(writeBoardRpc, { projectId: "prj_git", requestId: "rpc-design-list-1", operation: { type: "create", fields: { ...fields, status: "done" } } });
+    const key = `note-${created.itemId}`;
+    const designDir = join(home, "plugin-data", "project-notes", "designs", key, "login");
+    await mkdir(designDir, { recursive: true });
+    await writeFile(join(designDir, "design.json"), JSON.stringify({ version: 1, title: "登录改造", description: "登录页", artboards: [{ id: "a1", title: "首页", file: "a1.html" }] }), "utf8");
+    await writeFile(join(designDir, "a1.html"), "<!doctype html><h1>首页</h1>", "utf8");
+
+    const listed = await call(designLibraryListRpc, {});
+    expect(listed.designs).toHaveLength(1);
+    expect(listed.designs[0]).toMatchObject({ key, slug: "login", title: "登录改造", description: "登录页", archived: true, noteTitle: "上线检查", taskStatus: "done", artboards: ["首页"] });
+
+    const shareId = "0123456789abcdef0123456789abcdef";
+    await writeFile(join(home, "plugin-data", "project-notes", "exports.json"), JSON.stringify({ version: 1, exports: [{
+      id: "exp-1", url: `http://192.168.1.2:8788/s/${shareId}/`, dir: join(home, "exports", "exp-1"), title: "看板导出", scope: "board",
+      createdAt: "2026-01-01T00:00:00.000Z", snapshotAt: "2026-01-01T00:00:00.000Z", shareId, host: "192.168.1.2", port: 8788, status: "serving",
+    }] }), "utf8");
+    expect((await call(reportListRpc, {})).exports.map(record => [record.id, record.status])).toEqual([["exp-1", "serving"]]);
+    const stopped = await call(reportStopRpc, { id: "exp-1" });
+    expect(stopped).toMatchObject({ id: "exp-1", status: "stopped" });
+    expect((await call(reportListRpc, {})).exports[0]?.status).toBe("stopped");
+
+    const cleaned = await call(designLibraryCleanRpc, { key, slug: "login", confirm: true });
+    expect(cleaned.removed).toEqual([`${key}/login`]);
+    expect((await call(designLibraryListRpc, {})).designs).toEqual([]);
   });
 });

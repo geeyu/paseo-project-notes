@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider, environmentManager, notifyManager } f
 import type { PluginRpcContract } from "@getpaseo/plugin";
 import type { BoardItem } from "../shared/board";
 import type { LaunchInput, LaunchReceipt } from "../shared/launch";
+import { DEFAULT_WORKFLOW_CONFIG } from "../server/workflows";
 
 const host = vi.hoisted(() => ({ handlers: new Map<string, (input: any) => Promise<unknown>>(), calls: [] as { method: string; input: any }[] }));
 vi.mock("react-native", () => ({
@@ -163,5 +164,23 @@ describe("launch source draft protection", () => {
     await press("创建工作区并开始"); await advance(0);
     expect(launches()[0]!.input).toMatchObject({ title: "保留这个标题", prompt: "保留这个任务" });
     expect(buttons("载入最新手记")).toHaveLength(0);
+  });
+});
+
+describe("workflow selection", () => {
+  it("previews the configured workflow stages and records the first stage on launch", async () => {
+    host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config: DEFAULT_WORKFLOW_CONFIG, defaults: DEFAULT_WORKFLOW_CONFIG, issues: [] }));
+    host.handlers.set("project-notes.space-panel", async () => ({ spaces: [] }));
+    host.handlers.set("project-notes.launch", async (input: LaunchInput) => receipt(input.launchId));
+    await mount();
+    expect(texts().join("\n")).toContain("阶段预览");
+    expect(texts().join("\n")).toContain("implement · implementation");
+    await press("工作流");
+    await press("先设计再实现");
+    expect(texts().join("\n")).toContain("该工作流包含设计阶段");
+    expect(texts().join("\n")).toContain("design · design");
+    await press("创建工作区并开始");
+    await advance(0);
+    expect(launches()[0]!.input).toMatchObject({ defId: "design-first", workflowStage: "design", workflowVersion: 1, labels: { "design-canvas/enabled": "true" } });
   });
 });

@@ -2,7 +2,9 @@ import path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { BoardItem } from "../shared/board";
 import type { LaunchInput, LaunchOptions, OrchestrateInput } from "../shared/launch";
+import { renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholders, WorkflowError, type WorkflowConfig } from "../shared/workflows";
 import { t } from "../shared/text";
+import { DEFAULT_WORKFLOW_CONFIG, resolveSkills } from "./workflows";
 
 type Paseo = PluginHandlerContext["paseo"];
 
@@ -23,47 +25,103 @@ export function chooseRepoId(candidates: readonly (string | null | undefined)[],
   return null;
 }
 
+/** The documented default repository order: explicit → note → module binding → pool order → fallback → first project. */
+export function resolveNoteRepoId(args: {
+  explicit?: string | null;
+  noteRepoId?: string | null;
+  moduleRepoId?: string | null;
+  poolRepoIds?: readonly string[];
+  boardProjectId?: string | null;
+  firstProjectId?: string | null;
+}, valid: ReadonlySet<string>): string | null {
+  return chooseRepoId([args.explicit, args.noteRepoId, args.moduleRepoId, ...(args.poolRepoIds ?? []), args.boardProjectId, args.firstProjectId], valid);
+}
+
+export interface OrchestrationNames { pool?: string | null; poolId?: string | null; module?: string | null }
+
 /**
- * One omp session is the 中控: it delegates to omp's own subagents and reports on this mainline. The note stays the
- * source of progress; the CLI moves its status so the board follows without reading any session.
+ * One session runs the configured workflow stage: the role maps to a Paseo Agent 配置, the stage's skills are resolved
+ * and injected, and the task template is rendered with the note, parent and sync-note variables. A hand-picked
+ * `profileId` always wins over the role mapping.
  */
-export function orchestrationInput(input: OrchestrateInput, note: BoardItem, options: LaunchOptions, cli: string | null, parent: BoardItem | null = null): LaunchInput {
+export function orchestrationInput(
+  input: OrchestrateInput,
+  note: BoardItem,
+  options: LaunchOptions,
+  cli: string | null,
+  parent: BoardItem | null = null,
+  config: WorkflowConfig = DEFAULT_WORKFLOW_CONFIG,
+  names: OrchestrationNames = {},
+): LaunchInput {
   const project = options.project;
   if (!project) throw new Error(t("serverLaunch.projectMissing"));
-  // A hand-picked Agent 配置 wins over the built-in default; otherwise the preset named 实现, else any omp profile.
-  const explicit = input.profileId ? options.agents.find(value => value.id === input.profileId) : undefined;
-  const preset = explicit ?? options.agents.find(value => value.id === "implementation" && value.provider === "omp") ?? options.agents.find(value => value.provider === "omp");
-  if (!preset) throw new Error(t("serverLaunch.ompUnavailable"));
-  const provider = options.providers.find(value => value.id === preset.provider && value.status === "ready" && value.models.length > 0);
-  if (!provider) throw new Error(t(explicit ? "serverLaunch.providerUnavailable" : "serverLaunch.ompUnavailable"));
-  const model = provider.models.find(value => value.id === preset.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
+  const workflowId = input.workflow ?? config.workflows.default;
+  const { stage } = resolveStage(config, workflowId, input.stage);
+  let preset = input.profileId ? options.agents.find(value => value.id === input.profileId) : undefined;
+  if (input.profileId && !preset) throw new WorkflowError("profile.missing", t("workflows.profileMissing", { profile: input.profileId }));
+  preset ??= options.agents.find(value => value.id === resolveStageProfileId(stage, config.roles, options.agents.map(agent => agent.id)));
+  if (!preset) throw new WorkflowError("profile.missing", t("workflows.profileMissing", { profile: stageRoleLabel(stage, config) }));
+  const provider = options.providers.find(value => value.id === preset!.provider && value.status === "ready" && value.models.length > 0);
+  if (!provider) throw new Error(`${t("serverLaunch.providerUnavailable")} (${preset.provider})`);
+  const model = provider.models.find(value => value.id === preset!.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
   const modeId = preset.modeId ?? provider.defaultModeId;
-  const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset.thinkingOptionId) ? preset.thinkingOptionId : model.defaultThinkingOptionId;
-  const instructions = t("serverLaunch.orchestrationPrompt", { sync: cli ? t("serverLaunch.orchestrationSync", { cli, itemId: note.id }) : "" });
-  // A subtask's prompt leads with its parent; the parent body takes at most a third of the body budget so the total stays under the limit.
-  const contextRoom = parent ? Math.max(0, Math.floor((PROMPT_LIMIT - instructions.length - note.title.length - 64) / 3)) : 0;
-  const parentBody = !parent || contextRoom <= 0 ? "" : parent.body.length <= contextRoom ? parent.body : parent.body.slice(0, contextRoom - 1) + "…";
-  const context = parent ? t("serverLaunch.parentContext", { title: parent.title, body: parentBody }) : "";
-  const room = Math.max(1, PROMPT_LIMIT - instructions.length - context.length - note.title.length - 32);
-  const body = note.body.length <= room ? note.body : note.body.slice(0, room - 1) + "…";
+  const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset!.thinkingOptionId) ? preset!.thinkingOptionId : model.defaultThinkingOptionId;
+
+  const skillNames = stage.skills ?? config.skills.default;
+  const skillText = resolveSkills(skillNames, config).map(skill => `\n\n[skill: ${skill.name}]\n${skill.content}`).join("");
+  const syncNote = stage.syncNote && cli ? renderTemplate(config.templates.syncNote, { cli, itemId: note.id, title: note.title }) : "";
+  const taskTemplate = stage.template ?? config.templates.task;
+  const taskVars = {
+    id: note.id.slice(0, 8), itemId: note.id, title: note.title, pool: names.pool ?? "", module: names.module ?? "",
+    cli: cli ?? "", "parent.title": parent?.title ?? "", "parent.body": parent?.body ?? "", syncNote,
+  };
+  const taskScaffold = renderTemplate(taskTemplate, { ...taskVars, body: "" }, { lenient: true });
+  const parentTemplate = config.templates.parent;
+  const parentScaffold = parent ? renderTemplate(parentTemplate, { title: parent.title, body: "" }, { lenient: true }) : "";
+  const fixed = parentScaffold.length + taskScaffold.length + skillText.length + 16;
+  let available = Math.max(0, PROMPT_LIMIT - fixed);
+  let parentBody = "";
+  if (parent) {
+    const parentRoom = Math.floor(available / 3);
+    parentBody = parent.body.length <= parentRoom ? parent.body : parentRoom > 0 ? parent.body.slice(0, parentRoom - 1) + "…" : "";
+    available -= parentBody.length;
+  }
+  const body = note.body.length <= available ? note.body : available > 0 ? note.body.slice(0, available - 1) + "…" : "";
+  const parentContext = parent ? renderTemplate(parentTemplate, { title: parent.title, body: parentBody }) : "";
+  let taskPrompt = renderTemplate(taskTemplate, { ...taskVars, body, "parent.body": parentBody });
+  if (syncNote && !templatePlaceholders(taskTemplate).includes("syncNote")) taskPrompt = `${syncNote}${taskPrompt}`;
+  const prompt = `${parentContext}${taskPrompt}${skillText}`;
   return {
     launchId: input.launchId,
     sourceProjectId: input.sourceProjectId,
     itemId: input.itemId,
     projectId: project.id,
     title: note.title,
-    prompt: `${context}${instructions}\n\n${t("serverLaunch.orchestrationTask", { id: note.id.slice(0, 8), title: note.title, body })}`,
-    isolation: project.kind === "git" ? "worktree" : "local",
+    prompt: prompt.slice(0, PROMPT_LIMIT),
+    isolation: config.space.mode === "per-task" ? (project.kind === "git" ? "worktree" : "local") : config.space.isolation,
     profileId: preset.id,
     provider: provider.id,
     model: model.id,
     modeId: modeId || null,
     thinkingOptionId: thinkingOptionId || null,
+    ...(stage.labels ? { labels: stage.labels } : {}),
+    defId: workflowId,
+    workflowStage: stage.id,
+    workflowVersion: config.version,
+    ...(names.poolId !== undefined ? { poolId: names.poolId } : {}),
+    ...(names.pool !== undefined ? { poolName: names.pool } : {}),
   };
 }
+
+function stageRoleLabel(stage: { role?: string; agent?: string; id: string }, config: WorkflowConfig): string {
+  if (stage.role) return config.roles[stage.role] ?? `role:${stage.role}`;
+  if (stage.agent?.startsWith("role:")) return config.roles[stage.agent.slice(5)] ?? stage.agent;
+  return stage.agent ?? stage.id;
+}
+
 /**
- * A prompt or idea starts as a normal session, not a 中控: its own text is the task. The first ready configured Agent
- * is used; the note's repository already decided the workspace.
+ * A prompt or idea starts as a normal session, not a workflow stage: its own text is the task. The first ready
+ * configured Agent is used; the note's repository already decided the workspace.
  */
 export function noteLaunchInput(input: OrchestrateInput, note: BoardItem, options: LaunchOptions): LaunchInput {
   const project = options.project;

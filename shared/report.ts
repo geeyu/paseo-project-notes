@@ -1,0 +1,660 @@
+import { z } from "zod";
+import { statusSchema } from "./schema";
+
+/**
+ * Report models shared by the export builder, the static viewer and the CLI.
+ * Pure data and HTML: no Node imports, so the UI may reuse the schemas.
+ * Nothing here may reference a remote resource: exported pages must open offline.
+ */
+
+export const reportScopeSchema = z.enum(["board", "design", "pool"]);
+export type ReportScope = z.infer<typeof reportScopeSchema>;
+
+export const reportIncludeSchema = z.object({
+  notes: z.boolean().default(true),
+  designs: z.boolean().default(true),
+  comments: z.boolean().default(true),
+  spacePages: z.boolean().default(false),
+  launches: z.boolean().default(false),
+});
+export type ReportInclude = z.infer<typeof reportIncludeSchema>;
+
+export const reportExportRequestSchema = z.object({
+  scope: reportScopeSchema,
+  /** Project id or name when exporting one board; omitted for every board. */
+  boardPath: z.string().min(1).max(1024).optional(),
+  /** The design folder holding design.json, for scope "design". */
+  designDir: z.string().min(1).max(4096).optional(),
+  /** Design library key, e.g. note-<itemId>; defaults to the slug. */
+  key: z.string().min(1).max(128).optional(),
+  /** Folder name in the design library and export bundle. */
+  slug: z.string().min(1).max(128).optional(),
+  title: z.string().trim().min(1).max(200).optional(),
+  include: reportIncludeSchema.default({ notes: true, designs: true, comments: true, spacePages: false, launches: false }),
+});
+export type ReportExportRequest = z.output<typeof reportExportRequestSchema>;
+export type ReportExportRequestInput = z.input<typeof reportExportRequestSchema>;
+
+export const reportStatusSchema = z.enum(["exported", "serving", "stopped"]);
+export type ReportStatus = z.infer<typeof reportStatusSchema>;
+
+export const exportRecordSchema = z.object({
+  id: z.string().min(1).max(128),
+  url: z.string().min(1).max(2048).optional(),
+  dir: z.string().min(1).max(4096),
+  title: z.string().min(1).max(200),
+  scope: reportScopeSchema,
+  createdAt: z.string(),
+  snapshotAt: z.string(),
+  shareId: z.string().regex(/^[a-f0-9]{32}$/, "shareId must be 32 lowercase hex characters"),
+  host: z.string(),
+  port: z.number().int().min(0).max(65535),
+  status: reportStatusSchema,
+});
+export type ExportRecord = z.infer<typeof exportRecordSchema>;
+
+export const reportCommentSchema = z.object({
+  id: z.string().min(1).max(160),
+  number: z.number().int().optional(),
+  body: z.string().max(32_000),
+  author: z.string().max(160).optional(),
+  status: z.string().max(40).optional(),
+  createdAt: z.string().optional(),
+  resolvedAt: z.string().nullable().optional(),
+  resolution: z.string().max(8000).optional(),
+  artboardId: z.string().max(128).optional(),
+});
+export type ReportComment = z.infer<typeof reportCommentSchema>;
+
+export const reportNoteSchema = z.object({
+  id: z.string().min(1).max(160),
+  projectId: z.string().max(512),
+  projectName: z.string().max(200).nullable().optional(),
+  kind: z.string().max(40),
+  title: z.string().max(160),
+  body: z.string().max(32_000),
+  status: z.string().max(40),
+  priority: z.string().max(40),
+  pinned: z.boolean(),
+  due: z.string().nullable().optional(),
+  tags: z.array(z.string().max(60)),
+  parentId: z.string().nullable().optional(),
+  poolId: z.string().nullable().optional(),
+  moduleId: z.string().nullable().optional(),
+  repoId: z.string().nullable().optional(),
+  workType: z.string().max(40).optional(),
+  completedAt: z.string().nullable().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  deletedAt: z.string().nullable().optional(),
+  revision: z.number().int().optional(),
+  comments: z.array(reportCommentSchema).optional(),
+});
+export type ReportNote = z.infer<typeof reportNoteSchema>;
+
+export const reportArtboardSchema = z.object({
+  id: z.string().min(1).max(128),
+  title: z.string().min(1).max(200),
+  file: z.string().min(1).max(512),
+  kind: z.string().max(40).optional(),
+  width: z.number().int().optional(),
+  height: z.number().int().optional(),
+  group: z.string().max(200).optional(),
+});
+export type ReportArtboard = z.infer<typeof reportArtboardSchema>;
+
+export const reportDesignSchema = z.object({
+  key: z.string().min(1).max(128),
+  slug: z.string().min(1).max(128),
+  title: z.string().min(1).max(200),
+  description: z.string().max(8000).optional(),
+  kind: z.string().max(40).optional(),
+  artboards: z.array(reportArtboardSchema),
+  /** Relative to the design library root: `<key>/<slug>`. */
+  snapshotPath: z.string().min(1).max(1024),
+  /** Relative to the export bundle when the design files were copied; null for metadata-only entries. */
+  exportPath: z.string().max(1024).nullable().optional(),
+  lastCommit: z.string().nullable().optional(),
+  comments: z.array(reportCommentSchema).optional(),
+});
+export type ReportDesign = z.infer<typeof reportDesignSchema>;
+
+export const reportSpacePageSchema = z.object({
+  spaceId: z.string().max(200),
+  spaceTitle: z.string().max(300).optional(),
+  pageId: z.string().max(200),
+  title: z.string().max(300),
+  stage: z.string().max(120).optional(),
+  status: z.string().max(120).optional(),
+});
+export type ReportSpacePage = z.infer<typeof reportSpacePageSchema>;
+
+export const reportLaunchSchema = z.object({
+  launchId: z.string().max(200),
+  projectId: z.string().max(512).optional(),
+  itemId: z.string().max(200).optional(),
+  stage: z.string().max(120).optional(),
+  status: z.string().max(120).optional(),
+  createdAt: z.string().max(60).optional(),
+});
+export type ReportLaunch = z.infer<typeof reportLaunchSchema>;
+
+export const exportSnapshotSchema = z.object({
+  version: z.literal(1),
+  id: z.string(),
+  title: z.string(),
+  scope: reportScopeSchema,
+  generatedAt: z.string(),
+  snapshotAt: z.string(),
+  include: reportIncludeSchema,
+  notes: z.array(reportNoteSchema),
+  designs: z.array(reportDesignSchema),
+  spacePages: z.array(reportSpacePageSchema).optional(),
+  launches: z.array(reportLaunchSchema).optional(),
+});
+export type ExportSnapshot = z.infer<typeof exportSnapshotSchema>;
+
+/** Replacement written wherever a machine-local absolute path is found. */
+export const LOCAL_PATH_PLACEHOLDER = "<local-path>";
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const PATH_TAIL = `[^\\s"'<>\`()\\[\\]{}]*`;
+const STRIP_ABSOLUTE = /(?<![\w.:/-])(?:\/(?:Users|home|private|var|tmp|opt|Volumes|mnt|srv)\/[^\s"'`<>()[\]{}]+|[A-Za-z]:\\[^\s"'`<>()[\]{}]+)/g;
+const STRIP_FILE_URL = /file:\/\/\/[^\s"'`<>()[\]{}]+/gi;
+const STRIP_HOME = /(?<![\w])~\/[^\s"'`<>()[\]{}]+/g;
+
+/**
+ * Replaces machine-local absolute paths with `<local-path>`. Known roots are matched whole (so a path under the
+ * home folder becomes one placeholder); the generic pass covers other Unix/macOS and Windows paths.
+ */
+export function sanitizeLocalPaths<T>(value: T, roots: readonly string[] = []): T {
+  const known = [...new Set(roots.map(root => root.trim()).filter(root => root.length > 1 && root !== "/"))]
+    .sort((a, b) => b.length - a.length);
+  const patterns = known.map(root => new RegExp(`${escapeRegExp(root)}(?![A-Za-z0-9._-])(?:[/\\\\]${PATH_TAIL})?`, "g"));
+  const clean = (text: string): string => {
+    let result = text;
+    for (const pattern of patterns) result = result.replace(pattern, LOCAL_PATH_PLACEHOLDER);
+    return result
+      .replace(STRIP_FILE_URL, LOCAL_PATH_PLACEHOLDER)
+      .replace(STRIP_HOME, LOCAL_PATH_PLACEHOLDER)
+      .replace(STRIP_ABSOLUTE, LOCAL_PATH_PLACEHOLDER);
+  };
+  const walk = (input: unknown): unknown => {
+    if (typeof input === "string") return clean(input);
+    if (Array.isArray(input)) return input.map(walk);
+    if (input && typeof input === "object") {
+      const output: Record<string, unknown> = {};
+      for (const [key, item] of Object.entries(input as Record<string, unknown>)) output[key] = walk(item);
+      return output;
+    }
+    return input;
+  };
+  return walk(value) as T;
+}
+
+export function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+/** JSON safe inside an inline `<script>`: `<` cannot close the tag, separators cannot break an old engine. */
+export function safeJsonForScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+/** An artboard file is a relative path inside its design folder; refuse anything that could climb out. */
+export function isSafeRelativeFile(file: string): boolean {
+  if (!file || file.startsWith("/") || file.includes("\\") || file.includes("\0")) return false;
+  const segments = file.split("/");
+  return segments.every(segment => segment.length > 0 && segment !== "." && segment !== "..");
+}
+
+function encodePath(file: string): string {
+  return file.split("/").map(segment => encodeURIComponent(segment)).join("/");
+}
+
+// Labels inside the offline export pages are report data, always rendered in Chinese regardless of plugin language.
+const L = {
+  board: "看板", // i18n-ignore
+  pool: "需求池", // i18n-ignore
+  design: "设计稿", // i18n-ignore
+  highPriority: "高优先级", // i18n-ignore
+  poolPrefix: "池：", // i18n-ignore
+  modulePrefix: "模块：", // i18n-ignore
+  duePrefix: "截止：", // i18n-ignore
+  openDirect: "直接打开", // i18n-ignore
+  snapshot: "快照 ", // i18n-ignore
+  noArtboards: "无画板", // i18n-ignore
+  emptyNotes: "没有导出的手记。", // i18n-ignore
+  emptyDesigns: "没有导出的设计稿。", // i18n-ignore
+  spacePages: "Space 页面清单", // i18n-ignore
+  launches: "启动记录", // i18n-ignore
+  scope: "范围：", // i18n-ignore
+  snapshotAt: "快照时间：", // i18n-ignore
+  exportId: "导出 ID：", // i18n-ignore
+  readonly: "只读", // i18n-ignore
+  filterPlaceholder: "筛选手记标题、正文或标签", // i18n-ignore
+  filterLabel: "筛选手记", // i18n-ignore
+  designs: "设计稿", // i18n-ignore
+  notes: "手记", // i18n-ignore
+  footer: "由 Project Notes 导出；此页面离线可用，所有资源均为本地文件。分享链接中的页面只读，不能编辑看板或触发生成。", // i18n-ignore
+  playerTitle: "设计稿播放器", // i18n-ignore
+  designTitle: "设计稿", // i18n-ignore
+  openInTab: "在新标签打开", // i18n-ignore
+  backToIndex: "返回索引", // i18n-ignore
+  playerEmpty: "导出包中没有可交互的设计文件。", // i18n-ignore
+  comments: "评论", // i18n-ignore
+  openParen: "（", // i18n-ignore
+  closeParen: "）", // i18n-ignore
+  stageTitle: "设计画板", // i18n-ignore
+  docSuffix: " · 设计稿", // i18n-ignore
+};
+
+function scopeLabel(scope: ReportScope): string {
+  return scope === "board" ? L.board : scope === "pool" ? L.pool : L.design;
+}
+
+function formatDate(value: string | undefined | null): string {
+  if (!value) return "";
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? new Date(time).toISOString().replace("T", " ").slice(0, 16) + " UTC" : value;
+}
+
+const SHARED_STYLE = `
+:root { color-scheme: light dark; --bg:#f6f7f9; --panel:#fff; --ink:#1c2430; --muted:#647083; --line:#dfe4ea; --accent:#2563eb; --pill:#eef2f7; --warn:#b45309; }
+@media (prefers-color-scheme: dark) { :root { --bg:#11151c; --panel:#181e28; --ink:#e8edf4; --muted:#9aa7b8; --line:#2a3442; --accent:#7aa7ff; --pill:#232c3a; --warn:#f2b45c; } }
+* { box-sizing: border-box; }
+html, body { margin:0; padding:0; }
+body { background:var(--bg); color:var(--ink); font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+a { color: var(--accent); }
+header.page { padding:24px 28px 12px; }
+header.page h1 { margin:0 0 6px; font-size:22px; }
+header.page .meta { color:var(--muted); font-size:13px; display:flex; flex-wrap:wrap; gap:8px 16px; }
+main { padding: 8px 28px 40px; max-width: 1200px; }
+section { margin-top: 24px; }
+section > h2 { font-size:16px; margin:0 0 12px; }
+.cards { display:grid; gap:12px; }
+.card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px 16px; }
+.card h3 { margin:0 0 6px; font-size:15px; }
+.card .sub { color:var(--muted); font-size:12px; display:flex; flex-wrap:wrap; gap:6px 12px; margin-bottom:6px; }
+.pill { display:inline-block; background:var(--pill); border-radius:999px; padding:1px 8px; font-size:12px; color:var(--muted); }
+.body { white-space:pre-wrap; word-break:break-word; margin:8px 0 0; }
+.tags { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.comments { margin-top:10px; padding-top:8px; border-top:1px dashed var(--line); }
+.comments h4 { margin:0 0 4px; font-size:13px; color:var(--muted); }
+.comments ul { margin:0; padding-left:18px; }
+.artboards { display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.artboards a, .artboards span { border:1px solid var(--line); border-radius:8px; padding:6px 10px; text-decoration:none; font-size:13px; background:var(--bg); }
+.artboards span { color:var(--muted); }
+.empty { color:var(--muted); }
+.toolbar { display:flex; gap:10px; align-items:center; margin: 0 0 14px; flex-wrap:wrap; }
+.toolbar input { flex:1 1 220px; min-width:180px; padding:8px 10px; border:1px solid var(--line); border-radius:8px; background:var(--panel); color:var(--ink); font:inherit; }
+footer.page { color:var(--muted); font-size:12px; padding: 0 28px 28px; }
+@media (max-width: 640px) { header.page, main, footer.page { padding-left:14px; padding-right:14px; } }
+`.trim();
+
+function renderNoteCard(note: ReportNote): string {
+  const tags = note.tags.length ? `<div class="tags">${note.tags.map(tag => `<span class="pill">${escapeHtml(tag)}</span>`).join("")}</div>` : "";
+  const comments = note.comments?.length
+    ? `<div class="comments"><h4>${L.comments}${L.openParen}${note.comments.length}${L.closeParen}</h4><ul>${note.comments.map(comment => `<li>${escapeHtml(comment.body)}${comment.resolution ? ` <span class="pill">${escapeHtml(comment.resolution)}</span>` : ""}</li>`).join("")}</ul></div>`
+    : "";
+  const meta = [
+    note.projectName ?? note.projectId,
+    note.status,
+    note.kind,
+    note.priority === "high" ? L.highPriority : "",
+    note.poolId ? `${L.poolPrefix}${note.poolId}` : "",
+    note.moduleId ? `${L.modulePrefix}${note.moduleId}` : "",
+    note.workType ?? "",
+    note.due ? `${L.duePrefix}${note.due}` : "",
+    formatDate(note.updatedAt),
+  ].filter(Boolean);
+  return `<article class="card note-card" data-text="${escapeHtml(`${note.title} ${note.body} ${note.tags.join(" ")}`)}">
+  <h3>${escapeHtml(note.title)}</h3>
+  <div class="sub">${meta.map(item => `<span class="pill">${escapeHtml(item)}</span>`).join("")}</div>
+  ${note.body ? `<div class="body">${escapeHtml(note.body)}</div>` : ""}
+  ${tags}
+  ${comments}
+</article>`;
+}
+
+function renderDesignCard(design: ReportDesign): string {
+  const exportPath = design.exportPath ?? null;
+  const artboards = design.artboards.map(artboard => {
+    const safeFile = isSafeRelativeFile(artboard.file);
+    if (exportPath && safeFile) {
+      const player = `player.html?design=${encodeURIComponent(`${design.key}/${design.slug}`)}&artboard=${encodeURIComponent(artboard.id)}`;
+      const direct = `${exportPath}/${encodePath(artboard.file)}`;
+      return `<a href="${escapeHtml(player)}">${escapeHtml(artboard.title)}</a><a href="${escapeHtml(direct)}" target="_blank" rel="noopener">${L.openDirect}</a>`;
+    }
+    return `<span>${escapeHtml(artboard.title)}</span>`;
+  }).join("");
+  const comments = design.comments?.length
+    ? `<div class="comments"><h4>${L.comments}${L.openParen}${design.comments.length}${L.closeParen}</h4><ul>${design.comments.map(comment => `<li>${escapeHtml(comment.body)}${comment.resolution ? ` <span class="pill">${escapeHtml(comment.resolution)}</span>` : ""}</li>`).join("")}</ul></div>`
+    : "";
+  return `<article class="card design-card">
+  <h3>${escapeHtml(design.title)}</h3>
+  <div class="sub"><span class="pill">${escapeHtml(design.slug)}</span>${design.kind ? `<span class="pill">${escapeHtml(design.kind)}</span>` : ""}<span class="pill">${escapeHtml(design.key)}</span>${design.lastCommit ? `<span class="pill">${L.snapshot}${escapeHtml(design.lastCommit.slice(0, 8))}</span>` : ""}</div>
+  ${design.description ? `<div class="body">${escapeHtml(design.description)}</div>` : ""}
+  <div class="artboards">${artboards || `<span class="empty">${L.noArtboards}</span>`}</div>
+  ${comments}
+</article>`;
+}
+
+/** Offline, read-only index page. Inline style and script only; no remote font, script or image. */
+export function renderReportIndexHtml(snapshot: ExportSnapshot): string {
+  const notesMarkup = snapshot.notes.length
+    ? snapshot.notes.map(renderNoteCard).join("\n")
+    : `<p class="empty">${L.emptyNotes}</p>`;
+  const designsMarkup = snapshot.designs.length
+    ? snapshot.designs.map(renderDesignCard).join("\n")
+    : `<p class="empty">${L.emptyDesigns}</p>`;
+  const pagesMarkup = snapshot.spacePages?.length
+    ? `<section><h2>${L.spacePages}${L.openParen}${snapshot.spacePages.length}${L.closeParen}</h2><div class="cards">${snapshot.spacePages.map(page => `<article class="card"><h3>${escapeHtml(page.title)}</h3><div class="sub"><span class="pill">${escapeHtml(page.spaceTitle ?? page.spaceId)}</span><span class="pill">${escapeHtml(page.stage ?? "")}</span><span class="pill">${escapeHtml(page.status ?? "")}</span></div></article>`).join("")}</div></section>`
+    : "";
+  const launchesMarkup = snapshot.launches?.length
+    ? `<section><h2>${L.launches}${L.openParen}${snapshot.launches.length}${L.closeParen}</h2><div class="cards">${snapshot.launches.map(launch => `<article class="card"><h3>${escapeHtml(launch.launchId)}</h3><div class="sub"><span class="pill">${escapeHtml(launch.stage ?? "")}</span><span class="pill">${escapeHtml(launch.status ?? "")}</span><span class="pill">${escapeHtml(formatDate(launch.createdAt))}</span></div></article>`).join("")}</div></section>`
+    : "";
+  const playerData = snapshot.designs.map(design => ({
+    id: `${design.key}/${design.slug}`,
+    slug: design.slug,
+    title: design.title,
+    exportPath: design.exportPath ?? null,
+    artboards: design.artboards,
+  }));
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(snapshot.title)}</title>
+<style>${SHARED_STYLE}</style>
+</head>
+<body>
+<header class="page">
+  <h1>${escapeHtml(snapshot.title)}</h1>
+  <div class="meta"><span>${L.scope}${escapeHtml(scopeLabel(snapshot.scope))}</span><span>${L.snapshotAt}${escapeHtml(formatDate(snapshot.snapshotAt))}</span><span>${L.exportId}${escapeHtml(snapshot.id)}</span><span>${L.readonly}</span></div>
+</header>
+<main>
+  <div class="toolbar"><input id="filter" type="search" placeholder="${L.filterPlaceholder}" aria-label="${L.filterLabel}"></div>
+  <section id="designs">
+    <h2>${L.designs}${L.openParen}${snapshot.designs.length}${L.closeParen}</h2>
+    <div class="cards">${designsMarkup}</div>
+  </section>
+  <section id="notes">
+    <h2>${L.notes}${L.openParen}${snapshot.notes.length}${L.closeParen}</h2>
+    <div class="cards" id="note-list">${notesMarkup}</div>
+  </section>
+  ${pagesMarkup}
+  ${launchesMarkup}
+</main>
+<footer class="page">${L.footer}</footer>
+<script>
+window.__REPORT__ = ${safeJsonForScript({ id: snapshot.id, designs: playerData })};
+(function () {
+  var input = document.getElementById("filter");
+  if (!input) return;
+  var cards = Array.prototype.slice.call(document.querySelectorAll(".note-card"));
+  input.addEventListener("input", function () {
+    var query = input.value.trim().toLowerCase();
+    cards.forEach(function (card) {
+      var text = (card.getAttribute("data-text") || "").toLowerCase();
+      card.style.display = !query || text.indexOf(query) !== -1 ? "" : "none";
+    });
+  });
+})();
+</script>
+</body>
+</html>
+`;
+}
+
+/** Interactive, offline artboard player: picks a design and an artboard, shows it in an iframe. */
+export function renderDesignPlayerHtml(snapshot: ExportSnapshot): string {
+  const data = snapshot.designs
+    .filter(design => Boolean(design.exportPath))
+    .map(design => ({
+      id: `${design.key}/${design.slug}`,
+      title: design.title,
+      exportPath: design.exportPath,
+      artboards: design.artboards.map(artboard => ({
+        id: artboard.id,
+        title: artboard.title,
+        file: artboard.file,
+        safe: isSafeRelativeFile(artboard.file),
+      })),
+    }));
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${L.playerTitle} · ${escapeHtml(snapshot.title)}</title>
+<style>
+${SHARED_STYLE}
+body { display:flex; flex-direction:column; height:100vh; overflow:hidden; }
+.bar { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:10px 14px; background:var(--panel); border-bottom:1px solid var(--line); }
+.bar h1 { font-size:15px; margin:0 auto 0 0; }
+.bar a { font-size:13px; }
+#boards { display:flex; gap:6px; flex-wrap:wrap; padding:10px 14px; border-bottom:1px solid var(--line); background:var(--bg); }
+#boards button { border:1px solid var(--line); background:var(--panel); color:var(--ink); border-radius:8px; padding:6px 10px; font:inherit; cursor:pointer; }
+#boards button[aria-pressed="true"] { border-color:var(--accent); color:var(--accent); }
+#stage { flex:1; width:100%; border:0; background:#fff; }
+.empty-state { padding:40px; color:var(--muted); }
+</style>
+</head>
+<body>
+<div class="bar"><h1 id="design-title">${L.designTitle}</h1><a id="open-direct" target="_blank" rel="noopener" hidden>${L.openInTab}</a><a href="index.html">${L.backToIndex}</a></div>
+<div id="boards"></div>
+<iframe id="stage" title="${L.stageTitle}"></iframe>
+<div id="empty" class="empty-state" hidden>${L.playerEmpty}</div>
+<script>
+window.__REPORT__ = ${safeJsonForScript({ title: snapshot.title, designs: data })};
+(function () {
+  var designs = (window.__REPORT__ && window.__REPORT__.designs) || [];
+  var params = new URLSearchParams(location.search);
+  var wanted = params.get("design") || "";
+  var wantedBoard = params.get("artboard") || "";
+  var boards = document.getElementById("boards");
+  var stage = document.getElementById("stage");
+  var title = document.getElementById("design-title");
+  var openDirect = document.getElementById("open-direct");
+  if (!designs.length) {
+    boards.hidden = true; stage.hidden = true;
+    document.getElementById("empty").hidden = false;
+    return;
+  }
+  var design = designs.filter(function (item) { return item.id === wanted || item.slug === wanted; })[0] || designs[0];
+  title.textContent = design.title;
+  document.title = design.title + "${L.docSuffix}";
+  function srcOf(artboard) {
+    return String(design.exportPath).replace(/\\/+$/, "") + "/" + artboard.file.split("/").map(encodeURIComponent).join("/");
+  }
+  function select(artboard) {
+    stage.src = srcOf(artboard);
+    openDirect.href = stage.src;
+    openDirect.hidden = false;
+    Array.prototype.forEach.call(boards.querySelectorAll("button"), function (button) {
+      button.setAttribute("aria-pressed", button.getAttribute("data-id") === artboard.id ? "true" : "false");
+    });
+  }
+  var available = design.artboards.filter(function (artboard) { return artboard.safe; });
+  if (!available.length) {
+    boards.hidden = true; stage.hidden = true;
+    document.getElementById("empty").hidden = false;
+    return;
+  }
+  var chosen = available.filter(function (artboard) { return artboard.id === wantedBoard; })[0] || available[0];
+  available.forEach(function (artboard) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.setAttribute("data-id", artboard.id);
+    button.textContent = artboard.title;
+    button.addEventListener("click", function () { select(artboard); });
+    boards.appendChild(button);
+  });
+  select(chosen);
+})();
+</script>
+</body>
+</html>
+`;
+}
+
+/** One design snapshot in the library, enriched with the task it belongs to when a board still knows that note. */
+export const designLibraryEntrySchema = z.object({
+  key: z.string().min(1).max(128),
+  slug: z.string().min(1).max(128),
+  title: z.string().min(1).max(200),
+  description: z.string().max(8000).optional(),
+  /** Full commit hash of the design snapshot; empty when the library folder was never committed. */
+  commit: z.string().max(64),
+  createdAt: z.string(),
+  updatedAt: z.string().optional(),
+  /** True when the owning task is done or in the trash; archiving never removes the snapshot. */
+  archived: z.boolean(),
+  noteId: z.string().max(160).optional(),
+  noteTitle: z.string().max(200).nullable().optional(),
+  taskStatus: statusSchema.optional(),
+  /** Artboard titles from design.json; empty when the manifest is missing or unreadable. */
+  artboards: z.array(z.string().max(200)),
+});
+export type DesignLibraryEntryView = z.infer<typeof designLibraryEntrySchema>;
+
+/** The export scope the panel picks from: one board, one design snapshot, or the whole pool including archived notes. */
+export const reportExportScopeInputSchema = z.object({
+  kind: reportScopeSchema,
+  boardPath: z.string().min(1).max(1024).optional(),
+  key: z.string().min(1).max(128).optional(),
+  slug: z.string().min(1).max(128).optional(),
+});
+export type ReportExportScopeInput = z.infer<typeof reportExportScopeInputSchema>;
+
+/** Inclusion checklist as the panel sends it; omitted flags take the export defaults. */
+export const reportIncludeInputSchema = z.object({
+  notes: z.boolean().optional(),
+  designs: z.boolean().optional(),
+  comments: z.boolean().optional(),
+  spacePages: z.boolean().optional(),
+  launches: z.boolean().optional(),
+});
+export type ReportIncludeInput = z.infer<typeof reportIncludeInputSchema>;
+
+export const reportExportRpcInputSchema = z.object({
+  scope: reportExportScopeInputSchema,
+  title: z.string().trim().min(1).max(200).optional(),
+  include: reportIncludeInputSchema.optional(),
+});
+export type ReportExportRpcInput = z.infer<typeof reportExportRpcInputSchema>;
+
+export const reportExportRpcOutputSchema = z.object({
+  id: z.string().min(1).max(128),
+  url: z.string().min(1).max(2048),
+  title: z.string().min(1).max(200),
+  dir: z.string().min(1).max(4096),
+  createdAt: z.string(),
+  snapshotAt: z.string(),
+  shareId: z.string().regex(/^[a-f0-9]{32}$/),
+  host: z.string(),
+  port: z.number().int().min(0).max(65535),
+  status: reportStatusSchema,
+});
+export type ReportExportResult = z.infer<typeof reportExportRpcOutputSchema>;
+
+export function defaultReportInclude(): ReportInclude {
+  return reportIncludeSchema.parse({});
+}
+
+export function normalizeReportInclude(input: ReportIncludeInput | undefined): ReportInclude {
+  const base = defaultReportInclude();
+  return {
+    notes: input?.notes ?? base.notes,
+    designs: input?.designs ?? base.designs,
+    comments: input?.comments ?? base.comments,
+    spacePages: input?.spacePages ?? base.spacePages,
+    launches: input?.launches ?? base.launches,
+  };
+}
+
+/** Maps the panel's draft to the wire RPC input (scope object kept as-is, include normalised). */
+export function toReportExportRpcInput(draft: {
+  scope: ReportExportScopeInput;
+  title?: string;
+  include?: ReportIncludeInput;
+}): ReportExportRpcInput {
+  const { scope } = draft;
+  const title = draft.title?.trim() || undefined;
+  const normalizedScope: ReportExportScopeInput = scope.kind === "design"
+    ? {
+      kind: "design",
+      ...(scope.key?.trim() ? { key: scope.key.trim() } : {}),
+      ...(scope.slug?.trim() ? { slug: scope.slug.trim() } : {}),
+    }
+    : scope.kind === "board"
+      ? { kind: "board", ...(scope.boardPath?.trim() ? { boardPath: scope.boardPath.trim() } : {}) }
+      : { kind: "pool" };
+  return { scope: normalizedScope, ...(title ? { title } : {}), include: normalizeReportInclude(draft.include) };
+}
+
+export type ReportExportBlocker = "unconfirmed" | "no-content" | "missing-design";
+export type ReportExportPrecheck =
+  | { ok: true; request: ReportExportRequestInput }
+  | { ok: false; code: ReportExportBlocker };
+
+/**
+ * Pure gate shared by the export panel and its tests: the person must confirm the checklist, the scope must be
+ * resolvable, and a board/pool export must include at least one content section. Design exports always contain the
+ * design itself, so only comments are optional there.
+ */
+export function precheckReportExport(draft: {
+  scope: ReportExportScopeInput;
+  title?: string;
+  include?: ReportIncludeInput;
+  confirmed: boolean;
+}): ReportExportPrecheck {
+  if (!draft.confirmed) return { ok: false, code: "unconfirmed" };
+  const include = normalizeReportInclude(draft.include);
+  const title = draft.title?.trim() || undefined;
+  const { scope } = draft;
+  if (scope.kind === "design") {
+    const slug = scope.slug?.trim();
+    if (!slug) return { ok: false, code: "missing-design" };
+    return {
+      ok: true,
+      request: {
+        scope: "design",
+        ...(scope.key?.trim() ? { key: scope.key.trim() } : {}),
+        slug,
+        ...(title ? { title } : {}),
+        include: { ...include, notes: false, designs: true, spacePages: false, launches: false },
+      },
+    };
+  }
+  if (!include.notes && !include.designs && !include.comments && !include.spacePages && !include.launches) {
+    return { ok: false, code: "no-content" };
+  }
+  if (scope.kind === "board") {
+    return {
+      ok: true,
+      request: {
+        scope: "board",
+        ...(scope.boardPath?.trim() ? { boardPath: scope.boardPath.trim() } : {}),
+        ...(title ? { title } : {}),
+        include,
+      },
+    };
+  }
+  return { ok: true, request: { scope: "pool", ...(title ? { title } : {}), include } };
+}

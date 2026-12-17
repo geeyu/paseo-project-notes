@@ -22,6 +22,8 @@ export const moduleSchema = z.object({
   name: z.string().trim().min(1).max(60),
   order: z.number().int(),
   createdAt: z.string(),
+  /** The single repository this module starts work in; null clears the binding. */
+  repoId: z.string().max(512).nullable().optional(),
 });
 /** A saved view: the filters a person uses often, kept as a tab rather than retyped. */
 export const savedFilterSchema = z.object({
@@ -48,8 +50,8 @@ export const taxonomyOperationSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("pool.create"), name: z.string().trim().min(1).max(60), color: poolColorSchema.optional() }),
   z.object({ type: z.literal("pool.update"), id: z.string().min(1).max(512), name: z.string().trim().min(1).max(60).optional(), color: poolColorSchema.optional(), repoIds: z.array(z.string().max(512)).max(20).optional() }),
   z.object({ type: z.literal("pool.delete"), id: z.string().min(1).max(512) }),
-  z.object({ type: z.literal("module.create"), poolId: z.string().min(1).max(512), name: z.string().trim().min(1).max(60) }),
-  z.object({ type: z.literal("module.update"), id: z.string().min(1).max(128), name: z.string().trim().min(1).max(60) }),
+  z.object({ type: z.literal("module.create"), poolId: z.string().min(1).max(512), name: z.string().trim().min(1).max(60), repoId: z.string().max(512).nullable().optional() }),
+  z.object({ type: z.literal("module.update"), id: z.string().min(1).max(128), name: z.string().trim().min(1).max(60).optional(), repoId: z.string().max(512).nullable().optional() }),
   z.object({ type: z.literal("module.move"), id: z.string().min(1).max(128), poolId: z.string().min(1).max(512) }),
   z.object({ type: z.literal("module.delete"), id: z.string().min(1).max(128) }),
   z.object({ type: z.literal("filter.create"), filter: savedFilterSchema.omit({ id: true }) }),

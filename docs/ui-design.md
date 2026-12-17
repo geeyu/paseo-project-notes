@@ -139,7 +139,7 @@
 | `roles.{orchestrator,designer,reviewer}` | 同上 | 空（未配置时启动前报错/可现场选） | 工作流 stage 角色解析 |
 | `skills.roots` | 同上 | `~/.agents/skills`, `plugin-data/.../skills` | 技能解析 |
 | `skills.default` | 同上 | 空 | 工作流未指定技能时兜底 |
-| `workflows.<id>.stages[]`（角色、技能、模板、同步手记、标签、前置） | 同上 | `defaults/workflows.json` 两个通用骨架 | 启动 prompt 渲染、阶段推进 |
+| `workflows.<id>.stages[]`（角色、技能、模板、同步手记、标签、前置） | 同上 | `shared/workflows.defaults.json` 两个通用骨架 | 启动 prompt 渲染、阶段推进 |
 | `workflows.default` | 同上 | `通用直接实现` | 一键「开始处理」 |
 | `templates.task / parent / syncNote / analyze` | 同上 | `defaults` 通用模板 | 渲染提示词、整理 |
 | `taxonomy.json`：需求池、模块（`module.repoId` 单仓库）、仓库绑定顺序、标签 | `plugin-data/project-notes/taxonomy.json` | 空 | 归属选择、默认仓库、看板分组 |
@@ -148,7 +148,7 @@
 | quick 清单 | `plugin-data/project-notes/quick.json` | 空 | 一键发送 |
 | Paseo Agent 配置 / provider / 模型 | Paseo `daemon.agentProfiles` | 宿主自管 | 角色选择弹窗只读引用 |
 | 环境模板变量来源（`{cli}` / `{itemId}` / `{title}` / `{body}` / `{parent.*}` / `{pool}` / `{module}`） | 运行时注入 | — | 模板渲染器 |
-| 插件通用默认（工作流骨架、空白技能） | 插件目录 `defaults/` | 随插件 | 空用户配置时回落 |
+| 插件通用默认（工作流骨架、空白技能） | 插件目录 `shared/` | 随插件 | 空用户配置时回落 |
 
 以上「plugin-data」全部不进插件目录，转发插件不带走个人流程与数据。
 

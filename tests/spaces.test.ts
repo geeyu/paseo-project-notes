@@ -1,0 +1,189 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import type { BoardItem } from "../shared/board";
+import type { LaunchInput } from "../shared/launch";
+import { mergeWorkflowConfig } from "../shared/workflows";
+import { ProjectDirectory } from "../server/dashboard";
+import { LaunchService } from "../server/launch";
+import { SpaceStore, SpacesService, spaceKeyForNote } from "../server/spaces";
+import { DEFAULT_WORKFLOW_CONFIG } from "../server/workflows";
+import type { BoardStore } from "../server/store";
+
+type Paseo = PluginHandlerContext["paseo"];
+const now = "2026-12-17T00:00:00.000Z";
+const item = (id: string, title = "任务"): BoardItem => ({
+  id, projectId: "prj", revision: 1, kind: "task", title, body: "正文", status: "todo", priority: "normal", pinned: false,
+  createdAt: now, updatedAt: now, deletedAt: null, parentId: null,
+});
+const ITEM_A = "00000000-0000-4000-8000-0000000000a1";
+const ITEM_B = "00000000-0000-4000-8000-0000000000b2";
+
+function fakePaseo(notes: BoardItem[]) {
+  let workspaceSequence = 0, agentSequence = 0;
+  const workspaces = new Map<string, { id: string; metadata: Record<string, unknown>; archived: boolean }>();
+  const agents: { id: string; workspaceId: string; status: string; archivedAt: string | null; labels?: Record<string, string> }[] = [];
+  const log = { created: [] as Record<string, unknown>[], agents: [] as Record<string, unknown>[], archivedWorkspaces: [] as string[], archivedAgents: [] as string[] };
+  const handleFor = (id: string) => {
+    const entry = workspaces.get(id)!;
+    return {
+      id,
+      get metadata() { return entry.metadata; },
+      current: () => entry.archived ? null : { id, metadata: entry.metadata },
+      refresh: async () => entry.archived ? null : { id, metadata: entry.metadata },
+      setMetadata: async (patch: Record<string, unknown>) => { for (const [key, value] of Object.entries(patch)) { if (value === null) delete entry.metadata[key]; else entry.metadata[key] = value; } },
+      archive: async () => { entry.archived = true; log.archivedWorkspaces.push(id); return { requestId: "r", workspaceId: id, archivedAt: now, error: null }; },
+      agents: {
+        create: async (options: Record<string, unknown>) => {
+          const agentId = `agent-${++agentSequence}`;
+          const labels = options.labels as Record<string, string> | undefined;
+          agents.push({ id: agentId, workspaceId: id, status: "running", archivedAt: null, labels });
+          log.agents.push({ workspaceId: id, ...options });
+          return { id: agentId, send: vi.fn(async () => {}) };
+        },
+      },
+    };
+  };
+  const register = (id: string, metadata: Record<string, unknown> = {}) => {
+    workspaces.set(id, { id, metadata, archived: false });
+    return handleFor(id);
+  };
+  const paseo = {
+    projects: { list: vi.fn(async () => ({ projects: [{ projectId: "prj", projectDisplayName: "示例项目", projectRootPath: "/repo/prj", projectKind: "git" }] })), subscribe: vi.fn(() => () => {}) },
+    providers: { snapshot: vi.fn(async () => ({ entries: [{ provider: "example", status: "ready", models: [{ id: "default", label: "默认", isDefault: true, thinkingOptions: [] }] }] })), waitForReady: vi.fn(async () => ({ entries: [{ provider: "example", status: "ready", models: [{ id: "default", label: "默认", isDefault: true, thinkingOptions: [] }] }] })), subscribe: vi.fn(() => () => {}) },
+    config: { get: vi.fn(async () => ({ config: { agentProfiles: [{ id: "implementation", name: "实现", provider: "example", model: "default" }] } })) },
+    workspaces: {
+      list: vi.fn(async () => ({ entries: [...workspaces.values()].filter(workspace => !workspace.archived).map(workspace => ({ id: workspace.id })), pageInfo: { hasMore: false, nextCursor: null } })),
+      create: vi.fn(async (options: Record<string, unknown>) => {
+        log.created.push(options);
+        const id = `ws-${++workspaceSequence}`;
+        return register(id);
+      }),
+      ref: vi.fn((id: string) => workspaces.has(id) ? handleFor(id) : register(id)),
+    },
+    agents_list_result: undefined as unknown,
+  };
+  const api = {
+    ...paseo,
+    agents: {
+      list: vi.fn(async (options: { filter?: { statuses?: string[]; includeArchived?: boolean }; page?: { limit?: number; cursor?: string } } = {}) => {
+        const wanted = options.filter?.statuses;
+        const entries = agents.filter(agent => (options.filter?.includeArchived || !agent.archivedAt) && (!wanted || wanted.includes(agent.status)))
+          .map(agent => ({ agent: { id: agent.id, workspaceId: agent.workspaceId, status: agent.status, archivedAt: agent.archivedAt, labels: agent.labels ?? {} } }));
+        return { requestId: "r", entries, pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } };
+      }),
+      ref: vi.fn((id: string) => ({ id, archive: vi.fn(async () => { const agent = agents.find(entry => entry.id === id); if (agent) agent.archivedAt = now; log.archivedAgents.push(id); }) })),
+    },
+  };
+  return { api, paseo: api as unknown as Paseo, log, agents, workspaces, register };
+}
+
+const notes = [item(ITEM_A, "任务 A"), item(ITEM_B, "任务 B")];
+const config = () => mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { space: { mode: "per-pool", isolation: "local", concurrent: 1 } });
+const inputFor = (launchId: string, itemId: string, overrides: Partial<LaunchInput> = {}): LaunchInput => ({
+  launchId, sourceProjectId: "prj", itemId, projectId: "prj", title: "任务", prompt: "任务正文", isolation: "local",
+  provider: "example", model: "default", ...overrides,
+});
+
+let dir = "", service: LaunchService, projects: ProjectDirectory, store: SpaceStore, restored: string[];
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "notes-spaces-"));
+  projects = new ProjectDirectory();
+  store = new SpaceStore(dir);
+  restored = [];
+  service = new LaunchService({ read: async () => ({ projectId: "prj", revision: 1, items: notes }) } as unknown as BoardStore, projects, join(dir, "launches"), {
+    config: config(),
+    spaces: new SpacesService(store, { restoreWorkspace: async id => { restored.push(id); } }),
+  });
+});
+afterEach(async () => { await service.stop(); projects.stop(); await rm(dir, { recursive: true, force: true }); });
+
+async function settle(launchId: string, paseo: Paseo) {
+  let receipt = null;
+  await vi.waitFor(async () => {
+    receipt = await service.status(launchId, paseo);
+    expect(["started", "queued", "rejected", "uncertain"]).toContain(receipt?.stage);
+  });
+  return receipt!;
+}
+
+describe("reusable Spaces", () => {
+  it("reuses one Space for two tasks in the same pool, opens new pages and merges design.keys", async () => {
+    const h = fakePaseo(notes);
+    await service.start(inputFor("launch-space-0001", ITEM_A), h.paseo);
+    expect(await settle("launch-space-0001", h.paseo)).toMatchObject({ stage: "started", workspaceId: "ws-1", spaceId: "ws-1", agentId: "agent-1", pageId: "agent-1" });
+    expect(h.api.workspaces.create).toHaveBeenCalledTimes(1);
+    expect(Object.keys((await store.read()).entries)).toEqual(["pool:prj"]);
+    expect(h.workspaces.get("ws-1")!.metadata).toMatchObject({ "design.keys": { [ITEM_A]: `note-${ITEM_A}` }, "design.key": `note-${ITEM_A}` });
+    // A key another plugin wrote stays untouched when the next task binds its own design key.
+    h.workspaces.get("ws-1")!.metadata["keep.me"] = "yes";
+    h.agents[0]!.status = "idle";
+
+    await service.start(inputFor("launch-space-0002", ITEM_B), h.paseo);
+    expect(await settle("launch-space-0002", h.paseo)).toMatchObject({ stage: "started", workspaceId: "ws-1", spaceId: "ws-1", agentId: "agent-2" });
+    expect(h.api.workspaces.create).toHaveBeenCalledTimes(1);
+    expect(h.log.agents.map(agent => agent.workspaceId)).toEqual(["ws-1", "ws-1"]);
+    expect(h.log.agents[1]!.labels).toMatchObject({ "project-notes.item-id": ITEM_B });
+    expect(h.workspaces.get("ws-1")!.metadata).toMatchObject({
+      "keep.me": "yes", "design.keys": { [ITEM_A]: `note-${ITEM_A}`, [ITEM_B]: `note-${ITEM_B}` }, "design.key": `note-${ITEM_B}`,
+    });
+    const spaces = await store.read();
+    expect(Object.keys(spaces.entries)).toEqual(["pool:prj"]);
+    expect(spaces.entries["pool:prj"]).toMatchObject({ workspaceId: "ws-1", state: "active" });
+  });
+
+  it("keys a per-repo Space by repository", () => {
+    expect(spaceKeyForNote("per-repo", item(ITEM_A), "repo-a")).toBe("repo:repo-a");
+    expect(spaceKeyForNote("per-pool", item(ITEM_A))).toBe("pool:prj");
+    expect(spaceKeyForNote("per-task", item(ITEM_A))).toBeNull();
+  });
+
+  it("does not create a page when the Space metadata write fails", async () => {
+    const h = fakePaseo(notes);
+    h.api.workspaces.ref = vi.fn((id: string) => {
+      const handle = h.register(id);
+      handle.setMetadata = async () => { throw new Error("metadata write failed"); };
+      return handle;
+    }) as never;
+    await service.start(inputFor("launch-meta-fail", ITEM_A), h.paseo);
+    const receipt = await settle("launch-meta-fail", h.paseo);
+    expect(receipt).toMatchObject({ stage: "uncertain", workspaceId: "ws-1", error: expect.stringContaining("metadata write failed") });
+    expect(h.log.agents).toEqual([]);
+  });
+
+  it("queues beyond the concurrent limit and resumes on a read path once a page is idle", async () => {
+    const h = fakePaseo(notes);
+    await service.start(inputFor("launch-queue-0001", ITEM_A), h.paseo);
+    expect(await settle("launch-queue-0001", h.paseo)).toMatchObject({ stage: "started" });
+    await service.start(inputFor("launch-queue-0002", ITEM_B), h.paseo);
+    expect(await settle("launch-queue-0002", h.paseo)).toMatchObject({ stage: "queued", workspaceId: "ws-1", agentId: null });
+    expect(h.log.agents).toHaveLength(1);
+    await expect(stat(join(dir, "launches", "launch-queue-0002.queued.json"))).resolves.toBeTruthy();
+
+    // Still running: reclaim leaves it queued.
+    await service.reclaimQueued(h.paseo);
+    expect((await service.status("launch-queue-0002", h.paseo))?.stage).toBe("queued");
+    expect(h.log.agents).toHaveLength(1);
+
+    h.agents[0]!.status = "idle";
+    await service.reclaimQueued(h.paseo);
+    await vi.waitFor(async () => { expect((await service.status("launch-queue-0002", h.paseo))?.stage).toBe("started"); });
+    expect(await service.status("launch-queue-0002", h.paseo)).toMatchObject({ stage: "started", workspaceId: "ws-1", agentId: "agent-2" });
+    expect(h.api.workspaces.create).toHaveBeenCalledTimes(1);
+    expect(h.log.agents.map(agent => agent.workspaceId)).toEqual(["ws-1", "ws-1"]);
+    await expect(stat(join(dir, "launches", "launch-queue-0002.queued.json"))).rejects.toThrow();
+  });
+
+  it("cancels a queued launch and marks it rejected", async () => {
+    const h = fakePaseo(notes);
+    await service.start(inputFor("launch-cancel-0001", ITEM_A), h.paseo);
+    expect(await settle("launch-cancel-0001", h.paseo)).toMatchObject({ stage: "started" });
+    await service.start(inputFor("launch-cancel-0002", ITEM_B), h.paseo);
+    expect(await settle("launch-cancel-0002", h.paseo)).toMatchObject({ stage: "queued" });
+    await service.cancelQueued("launch-cancel-0002");
+    expect(await service.status("launch-cancel-0002", h.paseo)).toMatchObject({ stage: "rejected", error: expect.stringContaining("取消排队") });
+    await expect(stat(join(dir, "launches", "launch-cancel-0002.queued.json"))).rejects.toThrow();
+  });
+});

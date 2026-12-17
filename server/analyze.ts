@@ -5,7 +5,9 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { normalizeTags } from "../shared/organize";
 import type { AnalyzeInput, AnalyzeResult } from "../shared/analyze";
 import { inferFields, type InferResult } from "../shared/infer";
+import { renderTemplate, WorkflowError } from "../shared/workflows";
 import { paseoHome } from "./store";
+import { DEFAULT_WORKFLOW_CONFIG } from "./workflows";
 
 import { t } from "../shared/text";
 
@@ -64,14 +66,21 @@ export interface AnalyzeDeps {
   createAgent(request: AnalyzeAgentRequest): Promise<AnalyzeAgentHandle | null>;
   /** Called before the agent is created (the real adapter makes `cwd`). */
   prepare?(): Promise<void>;
+  /** The configured `templates.analyze` text; defaults to the shipped template. */
+  template?: string;
 }
 
-function promptFor(input: AnalyzeInput): string {
+function promptFor(input: AnalyzeInput, template: string): string {
   const body = input.body.trim() || input.title?.trim() || "-";
   const pools = input.pools.map(pool => pool.name).join("、") || "-";
   const modules = input.modules.map(module => module.name).join("、") || "-";
   const current = input.title?.trim() ? t("analyze.current", { title: input.title.trim() }) : t("analyze.none");
-  return t("analyze.prompt", { pools, modules, current, heading: t("analyze.heading"), body: input.body });
+  try {
+    return renderTemplate(template, { pools, modules, current, heading: t("analyze.heading"), body, title: input.title ?? "" });
+  } catch (error) {
+    if (error instanceof WorkflowError) throw new Error(error.message);
+    throw error;
+  }
 }
 
 function parseMessage(text: string): unknown {
@@ -117,7 +126,7 @@ export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): P
         ...(input.agent.thinkingOptionId ? { thinkingOptionId: input.agent.thinkingOptionId } : {}),
       },
       outputSchema: OUTPUT_SCHEMA,
-      prompt: promptFor(input),
+      prompt: promptFor(input, deps.template ?? DEFAULT_WORKFLOW_CONFIG.templates.analyze),
     }), TIMEOUT_MS);
     // No usable agent: the local answer is already complete.
     if (!handle) return { suggestion: local, source: "local" };
@@ -154,15 +163,22 @@ export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): P
 export class AnalyzeService {
   private readonly cwd: string;
 
-  constructor(private readonly paseo: Paseo, cwd = join(paseoHome(), "plugin-data", "project-notes", "analyze"), private readonly resolveAgent?: () => Promise<AnalyzeInput["agent"]>) {
+  constructor(
+    private readonly paseo: Paseo,
+    cwd = join(paseoHome(), "plugin-data", "project-notes", "analyze"),
+    private readonly resolveAgent?: () => Promise<AnalyzeInput["agent"]>,
+    private readonly resolveTemplate?: () => Promise<string>,
+  ) {
     this.cwd = cwd;
   }
 
   async analyze(input: AnalyzeInput): Promise<AnalyzeResult> {
     // An explicit preset wins; otherwise the caller's project picks the first ready Agent profile.
     const agent = input.agent ?? await this.resolveAgent?.().catch(() => null);
+    const template = await this.resolveTemplate?.().catch(() => undefined) ?? DEFAULT_WORKFLOW_CONFIG.templates.analyze;
     return analyzeWithDeps({ ...input, ...(agent ? { agent } : {}) }, {
       cwd: this.cwd,
+      template,
       prepare: async () => { await mkdir(this.cwd, { recursive: true }); },
       createAgent: request => this.paseo.agents.create(request),
     });

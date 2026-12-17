@@ -72,12 +72,12 @@
 
 | 层 | 位置 | 谁写 | 转发插件时带不带 |
 | --- | --- | --- | --- |
-| 代码与通用默认 | 插件目录 `defaults/workflows.json`、`defaults/skills/*` | 插件作者 | 带（通用、无私有内容） |
+| 代码与通用默认 | 插件目录 `shared/workflows.defaults.json`、`defaults/skills/*` | 插件作者 | 带（通用、无私有内容） |
 | 个人/本机配置 | `$PASEO_HOME/plugin-data/project-notes/workflows.json`、`skills/` | 设置页或手改 | **不带** |
 | 宿主能力 | Paseo `daemon.agentProfiles`、provider 目录 | Paseo | 宿主自己的 |
 | 板数据 | `plugin-data/project-notes/boards/`、`taxonomy.json`、`spaces.json`、`launches/` | 插件 | 不带 |
 
-合并规则：`workflows.json` 里缺的键回落 `defaults/`；用户配置整体覆盖同名键。首次打开设置页时生成用户配置（不含私有内容），或全部靠默认也能跑。
+合并规则：`workflows.json` 里缺的键回落 `shared/`；用户配置整体覆盖同名键。首次打开设置页时生成用户配置（不含私有内容），或全部靠默认也能跑。
 
 ### 2.4 工作流配置（核心）
 
@@ -163,7 +163,7 @@ flowchart LR
 
 ### 2.7 分享边界
 
-- 转发插件 = 插件目录（代码 + `defaults/` 通用默认）；个人工作流、技能、boards、spaces 全在 `$PASEO_HOME/plugin-data`，不会被带走。
+- 转发插件 = 插件目录（代码 + `shared/` 通用默认）；个人工作流、技能、boards、spaces 全在 `$PASEO_HOME/plugin-data`，不会被带走。
 - 需要分享流程时单独「导出工作流」为 JSON（不含密钥与本机绝对路径；`skills.roots` 提醒改配）。
 - README 写清：装好后进设置页选角色与空间策略，未配置也能用通用默认启动。
 
@@ -183,7 +183,7 @@ flowchart LR
 | S2 | 联动生命周期：任务 done/删除/恢复联动页面归档与 Space 聚合状态（自动归档/解档），归档日志同一次写入 | `server/lifecycle.ts` |
 | O1 | 中控/整理改为配置化：移除 locale 中的私有提示词，走模板 + 角色 + 技能注入 | `server/orchestrate.ts`、`server/analyze.ts` |
 | O2 | 设计阶段接入工作流 stage（跨插件 label 保留代码约定，流程可配） | `server/orchestrate.ts` |
-| P1 | 分享清理：`defaults/` 通用化、README、导出工作流 | `defaults/`、`README.md` |
+| P1 | 分享清理：`shared/` 通用化、README、导出工作流 | `shared/`、`README.md` |
 
 ## 4. 验收口径
 

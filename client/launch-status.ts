@@ -11,13 +11,13 @@ import type { Tone } from "./kit";
  * - ended: archived or deleted (the record or the label still knows it);
  * - launching: 开始处理 still creating it (blue); check: interrupted, needs checking (amber); rejected: refused (red).
  */
-export type LaunchPhase = "needs" | "failed" | "running" | "starting" | "launching" | "check" | "unread" | "idle" | "rejected" | "ended";
+export type LaunchPhase = "needs" | "failed" | "running" | "starting" | "launching" | "queued" | "check" | "unread" | "idle" | "rejected" | "ended";
 
 export const PHASE_TONES: Record<LaunchPhase, Tone> = {
-  needs: "warning", failed: "danger", running: "info", starting: "info", launching: "info", check: "warning", unread: "success", idle: "neutral", rejected: "danger", ended: "neutral",
+  needs: "warning", failed: "danger", running: "info", starting: "info", launching: "info", queued: "warning", check: "warning", unread: "success", idle: "neutral", rejected: "danger", ended: "neutral",
 };
 /** Which launch a card shows first: what needs the user, then what fails or runs, then what finished. */
-const RANK: Record<LaunchPhase, number> = { needs: 0, failed: 1, running: 2, starting: 3, launching: 4, check: 5, unread: 6, idle: 7, rejected: 8, ended: 9 };
+const RANK: Record<LaunchPhase, number> = { needs: 0, failed: 1, running: 2, starting: 3, launching: 4, queued: 5, check: 6, unread: 7, idle: 8, rejected: 9, ended: 10 };
 /** Phases with motion: work going on (blue ping) and work waiting for the user (amber breathing). */
 export const LIVE_PHASES: ReadonlySet<LaunchPhase> = new Set(["running", "starting", "launching"]);
 
@@ -31,7 +31,7 @@ export function agentPhase(agent: Pick<AgentLite, "status" | "pending" | "attent
   return "idle";
 }
 
-const STARTING_STAGES = new Set(["prepared", "creating_workspace", "workspace_ready", "creating_agent", "agent_ready", "sending"]);
+const STARTING_STAGES = new Set(["prepared", "creating_workspace", "workspace_ready", "queued", "creating_agent", "agent_ready", "sending"]);
 /** A record whose launch is still going: the board reads records again while one is. */
 export const launchPending = (record: Pick<LaunchRecord, "stage">) => STARTING_STAGES.has(record.stage);
 
@@ -85,6 +85,8 @@ export function launchEntries(directory: Directory, itemId: string, records: rea
     if (live) { entries.set(live.id, { ...liveEntry(directory, live), bound: record.bound }); launches.set(record.launchId, live.id); continue; }
     let phase: LaunchPhase;
     if (record.stage === "rejected") phase = "rejected";
+    // Queued waits for a free slot inside an existing Space; it stays polled and can be cancelled.
+    else if (record.stage === "queued") phase = "queued";
     // The server reports a launch it no longer runs as uncertain, never as still going.
     else if (launchPending(record)) phase = "launching";
     else if (record.stage === "uncertain" && !record.agentId) phase = "check";

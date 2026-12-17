@@ -11,6 +11,8 @@ import { Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, radius, sp
 import { DueBadge, MARK_HUES, NoteMeta, StatusGlyph, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, WorkTypeBadge, workTypeOf, shortDay, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignLine } from "./design";
+import { defaultWorkflowStartsDesign } from "./workflow-form";
+import { workflowsReadRpc } from "../shared/workflows";
 import type { DesignStatus } from "../shared/launch";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
 import { NoteFiles } from "./files";
@@ -42,12 +44,17 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const [filingOpen, setFilingOpen] = useState(false);
   useEffect(() => { setRepairRevision(null); }, [item.id, item.revision]);
   const loadHistory = useRpc(readHistoryRpc);
+  const readWorkflows = useRpc(workflowsReadRpc);
+  const workflows = useQuery({ queryKey: ["project-notes", "workflows", currentLanguage()],
+    queryFn: () => readWorkflows({}), enabled: item.kind === "task" && !trashed,
+    retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
+  const startDesign = workflows.data ? defaultWorkflowStartsDesign(workflows.data.config) : false;
   const history = useQuery({ queryKey: ["project-notes", "history", hostId, item.projectId, item.id, item.revision],
     queryFn: () => loadHistory({ projectId: item.projectId, itemId: item.id }), enabled: historyOpen,
     retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
   const versions = history.data?.versions ?? [];
   const preview = versions.find(version => version.revision === previewRevision);
-  const start = <Button key="start" theme={theme} label={item.kind === "task" && item.projectId !== INBOX_PROJECT_ID ? t("detail.orchestrate") : t("detail.start")} icon="Play" variant={item.kind === "prompt" ? "secondary" : "primary"} tone={item.kind === "prompt" ? "info" : undefined} grow={grow} busy={busy} onPress={() => actions.start(item)} />;
+  const start = <Button key="start" theme={theme} label={item.kind === "task" && item.projectId !== INBOX_PROJECT_ID ? (startDesign ? t("detail.startDesign") : t("detail.orchestrate")) : t("detail.start")} icon="Play" variant={item.kind === "prompt" ? "secondary" : "primary"} tone={item.kind === "prompt" ? "info" : undefined} grow={grow} busy={busy} onPress={() => actions.start(item)} />;
   const copy = <Button key="copy" theme={theme} label={t("detail.copy")} icon="Copy" variant={item.kind === "prompt" && !trashed ? "primary" : "secondary"} grow={grow} onPress={() => actions.copy(item)} />;
   const edit = <Button key="edit" theme={theme} label={t("detail.edit")} icon="Pencil" grow={grow} disabled={busy} onPress={() => actions.edit(item)} />;
   const choose = onChooseAgent ? <Button key="choose" theme={theme} label={t("detail.chooseAgent")} icon="Settings2" grow={grow} disabled={busy} onPress={onChooseAgent} /> : null;

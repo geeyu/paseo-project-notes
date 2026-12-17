@@ -1,10 +1,11 @@
 import { t } from "../shared/text";
 import { createHash, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { mkdir, open, readdir, readFile, rename, unlink } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import type { PaseoWorkspaceHandle } from "@getpaseo/client";
 import { launchInputSchema, launchReceiptSchema, type BindableWorkspace, type ChatNote, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchReceipt, type LaunchRecord } from "../shared/launch";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { fileReferences } from "../shared/files";
@@ -12,6 +13,9 @@ import { inferFields } from "../shared/infer";
 import { fileMeta } from "./files";
 import { ProjectDirectory, withTimeout, type PaseoProject } from "./dashboard";
 import { BoardStore, defaultStorageRoot } from "./store";
+import { SpacesService, spaceKeyForNote, spaceTitle } from "./spaces";
+import type { WorkflowConfig } from "../shared/workflows";
+import type { WorkflowStore } from "./workflows";
 
 type Paseo = PluginHandlerContext["paseo"];
 type ListProjects = () => Promise<PaseoProject[]>;
@@ -21,13 +25,14 @@ const journalSchema = launchReceiptSchema.omit({ replayed: true }).extend({
   itemId: launchInputSchema.shape.itemId.optional(), sourceProjectId: launchInputSchema.shape.sourceProjectId.optional(), createdAt: z.string().max(40).optional(),
   /** When finishing its task archived this launch, so undoing completion knows what to bring back. */
   archivedAt: z.string().max(40).nullable().optional(),
+  labels: launchInputSchema.shape.labels, poolId: launchInputSchema.shape.poolId, poolName: launchInputSchema.shape.poolName,
 
   /** A workspace the person linked to the note; it was not created by this plugin and is never archived by it. */
   bound: z.boolean().optional(),
 });
 type Journal = z.infer<typeof journalSchema>;
 type Attachment = { type: "text"; mimeType: "text/plain"; contextKind?: string; title?: string; text: string } | { type: "uploaded_file"; id: string; fileName: string; mimeType: string; size: number; path: string };
-type Prepared = { project: LaunchOptions["projects"][number]; attachments: Attachment[]; featureValues?: Record<string, unknown> };
+type Prepared = { project: LaunchOptions["projects"][number]; note: BoardItem; attachments: Attachment[]; featureValues?: Record<string, unknown> };
 const message = (e: unknown) => e instanceof Error ? e.message : t("serverLaunch.operationFailed");
 /**
  * Provider and launch errors come from the daemon and the providers as they are. The dialog shows them in full and every
@@ -161,12 +166,35 @@ export async function loadLaunchOptions(paseo: Paseo, projectId?: string, listPr
   };
 }
 
+export interface LaunchServiceOptions {
+  /** When present, launches follow the configured Space mode; absent keeps the legacy per-task behaviour. */
+  workflows?: WorkflowStore;
+  config?: WorkflowConfig;
+  spaces?: SpacesService;
+}
+
 /** A launch is asynchronous, journaled before mutations, and never blindly retried. */
 export class LaunchService {
   private accepting = new Map<string, Promise<LaunchReceipt>>();
   private active = new Map<string, { record: Journal; done: Promise<void> }>();
   private stopping = false;
-  constructor(private readonly boards: BoardStore, private readonly projects = new ProjectDirectory(), private readonly root = path.join(defaultStorageRoot(), "..", "launches")) {}
+  private reclaiming: Promise<void> | null = null;
+  private resuming = new Set<string>();
+  private readonly spaces: SpacesService;
+  constructor(
+    private readonly boards: BoardStore,
+    private readonly projects = new ProjectDirectory(),
+    private readonly root = path.join(defaultStorageRoot(), "..", "launches"),
+    private readonly options: LaunchServiceOptions = {},
+  ) {
+    this.spaces = options.spaces ?? new SpacesService();
+  }
+
+  private async workflowConfig(): Promise<WorkflowConfig | null> {
+    if (this.options.config) return this.options.config;
+    if (this.options.workflows) return (await this.options.workflows.read()).config;
+    return null;
+  }
 
   private file(id: string) {
     if (!/^[a-zA-Z0-9_-]{8,100}$/.test(id)) throw new Error(t("serverLaunch.invalidId"));
@@ -190,7 +218,7 @@ export class LaunchService {
     } finally { await unlink(tmp).catch(() => {}); }
   }
   private receipt(record: Journal, replayed = false): LaunchReceipt {
-    const { inputHash: _hash, projectId: _project, isolation: _isolation, itemId: _item, sourceProjectId: _source, createdAt: _created, archivedAt: _archived, ...receipt } = record;
+    const { inputHash: _hash, projectId: _project, isolation: _isolation, itemId: _item, sourceProjectId: _source, createdAt: _created, archivedAt: _archived, labels: _labels, poolId: _poolId, poolName: _poolName, ...receipt } = record;
     // Room for the capped cause plus the guidance after it; also caps records written before the cap existed.
     return { ...receipt, error: receipt.error === null ? null : clip(receipt.error, MAX_ERROR_CHARS + 100), replayed };
   }
@@ -206,7 +234,7 @@ export class LaunchService {
       record = await this.read(id);
     }
     if (!record) return null;
-    if (record.stage !== "started" && record.stage !== "rejected" && !this.active.has(id) && !this.accepting.has(id)) {
+    if (record.stage !== "started" && record.stage !== "rejected" && record.stage !== "queued" && !this.active.has(id) && !this.accepting.has(id)) {
       // Interrupted or an uncertain reply: look up, never create or send, what the daemon already made.
       let lookupComplete = false, agentLookupComplete = Boolean(record.agentId), found: { agentId: string; workspaceId: string | null } | null = null;
       let workspaceId = record.workspaceId, projectId = record.projectId, isolation = record.isolation;
@@ -287,7 +315,14 @@ export class LaunchService {
       if (existing.inputHash !== this.hash(input)) throw new Error(t("serverLaunch.idReusedCheck"));
       return (await this.status(input.launchId, paseo))!;
     }
-    const record: Journal = { launchId: input.launchId, inputHash: this.hash(input), projectId: input.projectId, isolation: input.isolation, itemId: input.itemId, sourceProjectId: input.sourceProjectId, createdAt: new Date().toISOString(), stage: "prepared", workspaceId: null, agentId: null, error: null };
+    const record: Journal = {
+      launchId: input.launchId, inputHash: this.hash(input), projectId: input.projectId, isolation: input.isolation, itemId: input.itemId,
+      sourceProjectId: input.sourceProjectId, createdAt: new Date().toISOString(), stage: "prepared", workspaceId: null, agentId: null, error: null,
+      ...(input.labels ? { labels: input.labels } : {}), ...(input.poolId !== undefined ? { poolId: input.poolId } : {}),
+      ...(input.poolName !== undefined ? { poolName: input.poolName } : {}),
+      ...(input.defId ? { defId: input.defId } : {}), ...(input.workflowStage ? { workflowStage: input.workflowStage } : {}),
+      ...(input.workflowVersion !== undefined ? { workflowVersion: input.workflowVersion } : {}),
+    };
     await this.save(record);
     const run = Promise.resolve().then(() => this.run(record, input, paseo));
     this.active.set(input.launchId, { record, done: run });
@@ -330,32 +365,72 @@ export class LaunchService {
       attachments.push({ type: "uploaded_file", id: createHash("sha256").update(meta.path).digest("hex").slice(0, 16), fileName: meta.name, mimeType: meta.mime, size: meta.size, path: meta.path });
     }
     if (missing.length) attachments.push({ type: "text", mimeType: "text/plain", text: t("serverLaunch.filesMissing", { files: missing.join("\n") }) });
-    return { project: options.project, attachments, ...(featureValues ? { featureValues } : {}) };
+    return { project: options.project, note, attachments, ...(featureValues ? { featureValues } : {}) };
   }
 
   private async run(record: Journal, input: LaunchInput, paseo: Paseo): Promise<void> {
     try {
       const prepared = await this.validate(input, paseo);
+      const config = await this.workflowConfig();
       this.checkAlive(); record.stage = "creating_workspace"; await this.save(record); this.checkAlive();
-      const suffix = launchSuffix(input.launchId), project = prepared.project;
-      // Daemon-side idempotency (0.9): replaying this launch can never create a second workspace or agent.
-      const workspace = await paseo.workspaces.create({
-        idempotencyKey: `project-notes:${input.launchId}:workspace`,
-        title: input.title,
-        source: input.isolation === "worktree" ? {
-          kind: "worktree", projectId: project.id, cwd: project.path,
-          action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
-          ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
-        } : { kind: "directory", projectId: project.id, path: project.path },
-      });
-      record.workspaceId = workspace.id; record.stage = "workspace_ready"; await this.save(record);
-      // The canvas keys off the Space, not the agent: recreating the agent keeps this id, so a relaunch cannot orphan it.
-      try { await paseo.workspaces.ref(workspace.id).setMetadata({ "design.key": `note-${input.itemId}` }); }
-      catch (error) { console.warn(`[project-notes] workspace metadata write failed: ${message(error)}`); }
+      const project = prepared.project;
+      let agentWorkspace: PaseoWorkspaceHandle;
+      if (config && config.space.mode !== "per-task") {
+        const key = spaceKeyForNote(config.space.mode, prepared.note, project.id);
+        if (!key) throw new Error(t("spaces.keyMissing"));
+        const poolId = prepared.note.poolId ?? prepared.note.projectId;
+        const title = spaceTitle(config, { poolName: input.poolName ?? null, repoName: project.name, title: input.title, projectId: project.id, poolId, repoId: project.id });
+        let createdHandle: PaseoWorkspaceHandle | null = null;
+        const ensured = await this.spaces.ensureSpace(paseo, config, {
+          key, projectId: project.id, projectPath: project.path, projectKind: project.kind, poolId, poolName: input.poolName ?? null,
+          repoName: project.name, title, isolation: config.space.isolation,
+        }, async (idempotencyKey, workspaceTitle, isolation) => {
+          const suffix = launchSuffix(idempotencyKey);
+          createdHandle = await paseo.workspaces.create({
+            idempotencyKey, title: workspaceTitle,
+            source: isolation === "worktree" ? {
+              kind: "worktree", projectId: project.id, cwd: project.path,
+              action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
+              ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
+            } : { kind: "directory", projectId: project.id, path: project.path },
+          });
+          return createdHandle;
+        });
+        const workspaceId = ensured.entry.workspaceId;
+        record.workspaceId = workspaceId; record.spaceId = workspaceId; record.stage = "workspace_ready"; await this.save(record);
+        this.checkAlive();
+        // A reused Space admits at most `concurrent` running pages; the rest wait in the ledger and resume on read.
+        const running = ensured.created ? 0 : await this.runningInSpace(paseo, workspaceId);
+        if (running >= config.space.concurrent) {
+          record.stage = "queued"; record.error = null;
+          await this.saveQueuedInput(input);
+          await this.save(record);
+          return;
+        }
+        // Shared Space: the design key is a per-task map entry; a failed metadata write never creates a page.
+        await this.spaces.bindDesign(paseo, workspaceId, input.itemId);
+        agentWorkspace = createdHandle ?? paseo.workspaces.ref(workspaceId);
+      } else {
+        const suffix = launchSuffix(input.launchId);
+        // Daemon-side idempotency (0.9): replaying this launch can never create a second workspace or agent.
+        agentWorkspace = await paseo.workspaces.create({
+          idempotencyKey: `project-notes:${input.launchId}:workspace`,
+          title: input.title,
+          source: input.isolation === "worktree" ? {
+            kind: "worktree", projectId: project.id, cwd: project.path,
+            action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
+            ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
+          } : { kind: "directory", projectId: project.id, path: project.path },
+        });
+        record.workspaceId = agentWorkspace.id; record.stage = "workspace_ready"; await this.save(record);
+        // The canvas keys off the Space, not the agent: recreating the agent keeps this id, so a relaunch cannot orphan it.
+        try { await paseo.workspaces.ref(record.workspaceId ?? "").setMetadata({ "design.key": `note-${input.itemId}` }); }
+        catch (error) { console.warn(`[project-notes] workspace metadata write failed: ${message(error)}`); }
+      }
       this.checkAlive(); record.stage = "creating_agent"; await this.save(record); this.checkAlive();
       // The creation lifecycle names the agent before the provider is ready. Persist that id at once so the board can
       // open an initializing agent instead of waiting out the provider startup.
-      const agent = await workspace.agents.create({
+      const agent = await agentWorkspace.agents.create({
         idempotencyKey: `project-notes:${input.launchId}:agent`,
         onEvent: snapshot => {
           if (!snapshot.agentId || snapshot.agentId === record.agentId) return;
@@ -369,7 +444,7 @@ export class LaunchService {
           ...(prepared.featureValues ? { featureValues: prepared.featureValues } : {}),
         },
         title: input.title, autoArchive: false,
-        labels: { [LAUNCH_LABEL]: input.launchId, [ITEM_LABEL]: input.itemId },
+        labels: { ...(input.labels ?? {}), [LAUNCH_LABEL]: input.launchId, [ITEM_LABEL]: input.itemId },
         // One request creates the agent and starts its first turn: one wait instead of create-then-send, and the
         // daemon's idempotency key keeps a retried launch from starting the same task twice. The source note and the
         // files go into the prompt text: a creation request reaches every provider with its text, while structured
@@ -377,9 +452,10 @@ export class LaunchService {
         prompt: [input.prompt, ...prepared.attachments.map(attachmentText)].join("\n\n"),
         clientMessageId: `project-notes-${input.launchId}`,
       });
-      record.agentId = agent.id; record.stage = "started"; record.error = null; await this.save(record);
+      record.agentId = agent.id; record.pageId = agent.id; record.stage = "started"; record.error = null; await this.save(record);
+      await this.clearQueuedInput(input.launchId);
     } catch (e) {
-      const noMutation = record.stage === "prepared";
+      const noMutation = record.stage === "prepared" || record.stage === "queued";
       record.stage = noMutation ? "rejected" : "uncertain";
       const failure = noMutation ? "serverLaunch.failedBeforeCreate" : "serverLaunch.failedUncertain";
       // The receipt keeps its 600-character bound. Longer translations get room by trimming the cause first.
@@ -387,6 +463,91 @@ export class LaunchService {
       const cause = clip(message(e), Math.max(1, Math.min(MAX_ERROR_CHARS, MAX_ERROR_CHARS + 100 - guidanceLength)));
       record.error = t(failure, { cause });
       try { await this.save(record); } catch { /* A prior durable stage still prevents automatic replay after restart. */ }
+      await this.clearQueuedInput(input.launchId);
+    }
+  }
+
+  private queuedFile(id: string) {
+    if (!/^[a-zA-Z0-9_-]{8,100}$/.test(id)) throw new Error(t("serverLaunch.invalidId"));
+    return path.join(this.root, `${id}.queued.json`);
+  }
+  private async saveQueuedInput(input: LaunchInput) {
+    await mkdir(this.root, { recursive: true, mode: 0o700 });
+    const target = this.queuedFile(input.launchId), tmp = `${target}.${randomUUID()}.tmp`;
+    await writeFile(tmp, JSON.stringify(input), "utf8");
+    await rename(tmp, target);
+  }
+  private async readQueuedInput(id: string): Promise<LaunchInput | null> {
+    try { return launchInputSchema.parse(JSON.parse(await readFile(this.queuedFile(id), "utf8"))); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
+  }
+  private async clearQueuedInput(id: string) { await unlink(this.queuedFile(id)).catch(() => undefined); }
+
+  /** Running pages of one Space; the agent directory is authoritative, launch records are the offline fallback. */
+  private async runningInSpace(paseo: Paseo, workspaceId: string): Promise<number> {
+    try {
+      const result = await withTimeout(paseo.agents.list({ filter: { statuses: ["running", "initializing"] }, page: { limit: 200 } }), 5_000, t("serverLaunch.agentLookupTimeout"));
+      return result.entries.filter(({ agent }) => agent.workspaceId === workspaceId && !agent.archivedAt && (agent.status === "running" || agent.status === "initializing")).length;
+    } catch {
+      const records = await this.scanRecords();
+      return records.filter(record => record.workspaceId === workspaceId && record.stage === "started" && record.agentId && !record.archivedAt).length;
+    }
+  }
+
+  /** Resume queued launches in FIFO order when their Space has a free concurrent slot; called from read paths. */
+  async reclaimQueued(paseo: Paseo): Promise<void> {
+    if (this.reclaiming) return this.reclaiming;
+    const run = this.doReclaim(paseo).finally(() => { if (this.reclaiming === run) this.reclaiming = null; });
+    this.reclaiming = run;
+    return run;
+  }
+  private async doReclaim(paseo: Paseo): Promise<void> {
+    const config = await this.workflowConfig();
+    if (!config || config.space.mode === "per-task") return;
+    const records = (await this.scanRecords()).filter(record => record.stage === "queued").sort((a, b) => a.at.localeCompare(b.at) || a.launchId.localeCompare(b.launchId));
+    if (!records.length) return;
+    const file = await this.spaces.read();
+    const base = new Map<string, number>();
+    const reserved = new Map<string, number>();
+    for (const record of records) {
+      if (this.active.has(record.launchId) || this.accepting.has(record.launchId)) continue;
+      const workspaceId = record.workspaceId;
+      if (!workspaceId) continue;
+      const entry = Object.values(file.entries).find(value => value.workspaceId === workspaceId);
+      if (!entry || entry.state === "archived") { await this.rejectQueued(record.launchId, t("spaces.spaceClosed")); continue; }
+      if (!base.has(workspaceId)) base.set(workspaceId, await this.runningInSpace(paseo, workspaceId));
+      const used = base.get(workspaceId)! + (reserved.get(workspaceId) ?? 0);
+      if (used >= config.space.concurrent) continue;
+      const input = await this.readQueuedInput(record.launchId).catch(() => null);
+      if (!input) { await this.rejectQueued(record.launchId, t("serverLaunch.queueInputMissing")); continue; }
+      const current = await this.read(record.launchId);
+      if (!current || current.stage !== "queued") continue;
+      reserved.set(workspaceId, (reserved.get(workspaceId) ?? 0) + 1);
+      this.resuming.add(record.launchId);
+      const op = Promise.resolve().then(() => this.run(current, input, paseo)).finally(() => this.resuming.delete(record.launchId));
+      this.active.set(record.launchId, { record: current, done: op });
+      void op.finally(() => { if (this.active.get(record.launchId)?.done === op) this.active.delete(record.launchId); });
+    }
+  }
+  private async rejectQueued(launchId: string, error: string) {
+    const record = await this.read(launchId);
+    if (!record || record.stage !== "queued") return;
+    await this.save({ ...record, stage: "rejected", error });
+    await this.clearQueuedInput(launchId);
+  }
+  /** Cancel one queued launch; a launch already started or finished is refused. */
+  async cancelQueued(launchId: string): Promise<void> {
+    const record = await this.read(launchId);
+    if (!record) throw new Error(t("serverLaunch.invalidId"));
+    if (record.stage === "rejected") return;
+    if (record.stage !== "queued" || this.resuming.has(launchId)) throw new Error(t("serverLaunch.notQueued"));
+    await this.save({ ...record, stage: "rejected", error: t("spaces.queuedCancelled") });
+    await this.clearQueuedInput(launchId);
+  }
+  /** Cancel every queued page of a Space, e.g. when the person closes it by hand. */
+  async cancelQueuedInWorkspace(workspaceId: string): Promise<void> {
+    for (const record of await this.scanRecords()) {
+      if (record.stage === "queued" && record.workspaceId === workspaceId) await this.rejectQueued(record.launchId, t("spaces.spaceClosed"));
     }
   }
   /**
@@ -526,7 +687,12 @@ export class LaunchService {
         if (`${journal.launchId}.json` === name) {
           record = { launchId: journal.launchId, itemId: journal.itemId ?? null, stage: journal.stage, workspaceId: journal.workspaceId, agentId: journal.agentId,
             error: journal.error === null ? null : clip(journal.error, MAX_ERROR_CHARS + 100), at: journal.createdAt ?? info.mtime.toISOString(), archivedAt: journal.archivedAt ?? null,
-            bound: journal.bound };
+            bound: journal.bound,
+            ...(journal.spaceId !== undefined ? { spaceId: journal.spaceId } : {}),
+            ...(journal.pageId !== undefined ? { pageId: journal.pageId } : {}),
+            ...(journal.defId !== undefined ? { defId: journal.defId } : {}),
+            ...(journal.workflowStage !== undefined ? { workflowStage: journal.workflowStage } : {}),
+            ...(journal.workflowVersion !== undefined ? { workflowVersion: journal.workflowVersion } : {}) };
           sourceProjectId = journal.sourceProjectId ?? null;
         }
       } catch { /* Not a launch record (or half written by an older version): leave it out. */ }

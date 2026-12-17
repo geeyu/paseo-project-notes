@@ -1,28 +1,82 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import type { BoardItem, BoardSnapshot } from "../shared/board";
 import type { LaunchRecord } from "../shared/launch";
 import type { LifecycleSettings } from "../shared/lifecycle";
+import type { SpaceEntry } from "../shared/spaces";
+import type { WorkflowConfig } from "../shared/workflows";
 import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
 import type { LaunchService } from "./launch";
+import { launchSuffix, spaceKeyForNote, type SpacesService } from "./spaces";
+import type { BoardStore } from "./store";
+import { t } from "../shared/text";
 
 type Paseo = PluginHandlerContext["paseo"];
 const defaults: LifecycleSettings = { archiveOnDone: true, restoreOnReopen: true };
 
+export interface TaskLifecycleDeps {
+  spaces?: SpacesService;
+  boards?: Pick<BoardStore, "readAll">;
+  workflows?: () => Promise<WorkflowConfig>;
+  restoreWorkspace?: (workspaceId: string) => Promise<void>;
+  unarchiveAgent?: (agentId: string) => Promise<void>;
+}
+
+/** Active tasks of one Space: not deleted, status not done, and either mapped to the Space key or linked by a launch record. */
+export function countActiveTasksForSpace(entry: SpaceEntry, boards: readonly BoardSnapshot[], mode: WorkflowConfig["space"]["mode"], linkedItemIds: ReadonlySet<string>): number {
+  let count = 0;
+  for (const board of boards) {
+    for (const item of board.items) {
+      if (item.deletedAt !== null || item.status === "done") continue;
+      const belongs = mode === "per-pool"
+        ? (item.poolId ?? item.projectId) === (entry.poolId ?? entry.key.slice("pool:".length))
+        : mode === "per-repo" ? item.repoId === entry.projectId : false;
+      if (belongs || linkedItemIds.has(item.id)) count++;
+    }
+  }
+  return count;
+}
+
 /**
- * Finishing a task puts its agents away; undoing that brings them back. Archiving a worktree-backed workspace makes
- * Paseo remove the worktree (after the last workspace using it is archived), which is what frees the disk a finished
- * task no longer needs. Restoring recreates the worktree and reopens the conversation without sending a message.
+ * Finishing a task puts its pages away and recomputes the Space it belongs to: a shared Space is archived only when no
+ * active task remains in it. Reopening a task (or restoring it from the recycle bin) restores the Space first and then
+ * its pages. Legacy per-task workspaces keep their archive/restore semantics.
  *
  * Runs after the board write and never blocks it: the card changes at once, and the launch records gain `archivedAt`
  * when the daemon confirms. Failures are logged and leave the record unarchived, so the next status change retries.
  */
 export class TaskLifecycle {
   private queues = new Map<string, Promise<void>>();
-  constructor(private readonly launches: LaunchService, private readonly settings: () => Promise<LifecycleSettings>) {}
+  constructor(
+    private readonly launches: LaunchService,
+    private readonly settings: () => Promise<LifecycleSettings>,
+    private readonly deps: TaskLifecycleDeps = {},
+  ) {}
 
   /** Serial per task: a quick done → doing → done must not interleave archive and restore. */
   schedule(itemId: string, status: "todo" | "doing" | "done", paseo: Paseo): void {
+    this.enqueue(itemId, status === "done" ? "done" : "reopen", paseo);
+  }
+
+  /** Soft-deleting a task archives its pages and recomputes the Space (tasks are excluded from active counts). */
+  scheduleDelete(itemId: string, paseo: Paseo): void {
+    this.enqueue(itemId, "delete", paseo);
+  }
+
+  /** Restoring from the recycle bin brings its Space and pages back, unless the task itself is still done. */
+  scheduleRestore(itemId: string, paseo: Paseo): void {
+    this.enqueue(itemId, "restore", paseo);
+  }
+
+  private restoreWorkspace(workspaceId: string): Promise<void> {
+    return (this.deps.restoreWorkspace ?? restoreWorkspace)(workspaceId);
+  }
+  private unarchiveAgent(agentId: string): Promise<void> {
+    return (this.deps.unarchiveAgent ?? unarchiveAgent)(agentId);
+  }
+
+  private enqueue(itemId: string, action: Action, paseo: Paseo): void {
     const previous = this.queues.get(itemId) ?? Promise.resolve();
-    const next = previous.catch(() => undefined).then(() => this.settle(itemId, status, paseo));
+    const next = previous.catch(() => undefined).then(() => this.settle(itemId, action, paseo));
     this.queues.set(itemId, next);
     void next.catch(error => console.error(`[project-notes] lifecycle for ${itemId} failed:`, error)).finally(() => { if (this.queues.get(itemId) === next) this.queues.delete(itemId); });
   }
@@ -32,23 +86,106 @@ export class TaskLifecycle {
     await Promise.allSettled([...this.queues.values()]);
   }
 
-  private async settle(itemId: string, status: "todo" | "doing" | "done", paseo: Paseo): Promise<void> {
+  private async settle(itemId: string, action: Action, paseo: Paseo): Promise<void> {
     const settings = await this.settings().catch(() => defaults);
-    const archiving = status === "done";
-    if (archiving ? !settings.archiveOnDone : !settings.restoreOnReopen) return;
+    const archiving = action === "done" || action === "delete";
+    const restoring = action === "reopen" || action === "restore";
+    if (action === "done" && !settings.archiveOnDone) return;
+    if (action === "reopen" && !settings.restoreOnReopen) return;
+    if (!archiving && !restoring) return;
+    const boards = this.deps.boards ? await this.deps.boards.readAll().catch(() => []) : [];
+    const note = boards.flatMap(board => board.items).find(item => item.id === itemId) ?? null;
+    const config = await this.deps.workflows?.().catch(() => undefined);
+    const allRecords = (await this.launches.records()).records;
+    const taskRecords = allRecords.filter(record => record.itemId === itemId);
+    const entries = this.deps.spaces ? Object.values((await this.deps.spaces.read()).entries) : [];
+    const taskEntries = this.taskSpaces(entries, note, config, taskRecords);
+    if (restoring) await this.restoreSpaces(paseo, taskEntries, config);
     const { records } = await this.launches.records({ itemId, paseo });
     for (const record of records) {
       if (record.stage !== "started" || record.bound) continue;
       if (archiving) {
         if (record.archivedAt) continue;
-        await this.archive(record, paseo);
+        if (record.spaceId || this.isShared(record, taskEntries)) await this.archivePage(record, paseo);
+        else await this.archive(record, paseo);
         await this.launches.markArchived(record.launchId, true);
       } else {
         if (!record.archivedAt) continue;
-        await this.restore(record);
+        if (record.spaceId || this.isShared(record, taskEntries)) await this.restorePage(record, paseo);
+        else await this.restore(record);
         await this.launches.markArchived(record.launchId, false);
       }
     }
+    if (archiving && action === "done" && config?.space.mode !== "per-task") {
+      // Recompute the Space only after the task's pages are archived; it archives when no active task remains.
+      await this.reconcileSpace(itemId, paseo, true, boards, config, taskEntries);
+    } else if (archiving && action === "delete" && config?.space.mode !== "per-task") {
+      await this.reconcileSpace(itemId, paseo, true, boards, config, taskEntries);
+    }
+  }
+
+  private taskSpaces(entries: readonly SpaceEntry[], note: BoardItem | null, config: WorkflowConfig | undefined, records: readonly LaunchRecord[]): SpaceEntry[] {
+    if (!entries.length) return [];
+    const linked = new Set(records.map(record => record.workspaceId).filter((value): value is string => !!value));
+    const key = note && config ? spaceKeyForNote(config.space.mode, note) : null;
+    return entries.filter(entry => linked.has(entry.workspaceId) || (key !== null && entry.key === key));
+  }
+
+  private isShared(record: LaunchRecord, entries: readonly SpaceEntry[]): boolean {
+    return entries.some(entry => entry.workspaceId === record.workspaceId);
+  }
+
+  private async reconcileSpace(itemId: string, paseo: Paseo, archived: boolean, boardsIn?: readonly BoardSnapshot[], configIn?: WorkflowConfig, entriesIn?: readonly SpaceEntry[]): Promise<void> {
+    if (!this.deps.spaces) return;
+    const config = configIn ?? await this.deps.workflows?.().catch(() => undefined);
+    if (!config || config.space.mode === "per-task") return;
+    const boards = boardsIn ?? (this.deps.boards ? await this.deps.boards.readAll().catch(() => []) : []);
+    const note = boards.flatMap(board => board.items).find(item => item.id === itemId) ?? null;
+    const allRecords = (await this.launches.records()).records;
+    const taskRecords = allRecords.filter(record => record.itemId === itemId);
+    const entries = entriesIn ?? Object.values((await this.deps.spaces.read()).entries);
+    const taskEntries = this.taskSpaces(entries, note, config, taskRecords);
+    for (const entry of taskEntries) {
+      if (!archived || entry.state !== "active") continue;
+      const linked = new Set(allRecords.filter(record => record.workspaceId === entry.workspaceId && record.itemId).map(record => record.itemId!));
+      const active = countActiveTasksForSpace(entry, boards, config.space.mode, linked);
+      if (active > 0) continue;
+      const pages = allRecords.filter(record => record.workspaceId === entry.workspaceId && record.agentId && !record.bound).length;
+      await this.deps.spaces.archiveSpace(paseo, { key: entry.key }, "tasks-finished", pages);
+    }
+  }
+
+  private async restoreSpaces(paseo: Paseo, entries: readonly SpaceEntry[], config: WorkflowConfig | undefined): Promise<void> {
+    if (!this.deps.spaces) return;
+    for (const entry of entries) {
+      if (entry.state !== "archived") continue;
+      const listed = await paseo.projects.list().then(result => result.projects).catch(() => []);
+      await this.deps.spaces.restoreSpace(paseo, entry.key, async existing => {
+        const project = listed.find(item => item.projectId === existing.projectId);
+        if (!project) throw new Error(t("serverLaunch.projectMissing"));
+        const suffix = launchSuffix(`${existing.key}:${existing.workspaceId}`);
+        const workspace = await paseo.workspaces.create({
+          idempotencyKey: `project-notes:space:${existing.key}:${existing.workspaceId}`,
+          title: existing.title,
+          source: existing.isolation === "worktree" ? {
+            kind: "worktree", projectId: project.projectId, cwd: project.projectRootPath,
+            action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
+          } : { kind: "directory", projectId: project.projectId, path: project.projectRootPath },
+        });
+        return workspace.id;
+      });
+    }
+    void config;
+  }
+
+  private async archivePage(record: LaunchRecord, paseo: Paseo): Promise<void> {
+    if (!record.agentId) return;
+    await paseo.agents.ref(record.agentId).archive();
+  }
+
+  private async restorePage(record: LaunchRecord, _paseo: Paseo): Promise<void> {
+    if (!record.agentId) return;
+    await this.unarchiveAgent(record.agentId);
   }
 
   private async archive(record: LaunchRecord, paseo: Paseo): Promise<void> {
@@ -71,8 +208,10 @@ export class TaskLifecycle {
     // that cannot be restored (an older local one, say) must not keep its conversation archived.
     let workspaceBack = false;
     if (record.workspaceId) {
-      try { await restoreWorkspace(record.workspaceId); workspaceBack = true; } catch (error) { if (!record.agentId) throw error; }
+      try { await this.restoreWorkspace(record.workspaceId); workspaceBack = true; } catch (error) { if (!record.agentId) throw error; }
     }
-    if (record.agentId) await unarchiveAgent(record.agentId).catch(error => { if (!workspaceBack) throw error; });
+    if (record.agentId) await this.unarchiveAgent(record.agentId).catch(error => { if (!workspaceBack) throw error; });
   }
 }
+
+type Action = "done" | "reopen" | "delete" | "restore";

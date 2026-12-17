@@ -12,7 +12,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { realpathSync } from "node:fs";
-import { open, realpath, readdir, stat, type FileHandle } from "node:fs/promises";
+import { open, realpath, readdir, stat, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -23,11 +23,24 @@ import {
 } from "../shared/schema";
 import { addDays, localDay, normalizeTags } from "../shared/organize";
 import { BoardStore, defaultStorageRoot, paseoHome } from "./store";
+import { listExportRecords, publishReport, reportRoot, stopExport } from "./report";
+import {
+  clearReportServerState, createReportHubServer, createReportServer, selectReportHost,
+  writeReportServerState, type ReportHubServerHandle, type ReportServerState,
+} from "./report-server";
 import { t } from "../shared/text";
 import { assembleCatalog, bindTranslator, checkCatalog, createTranslator, joinList, normalizeLanguage, resolveLanguage, type Catalog } from "../shared/i18n";
 import { BUILTIN_CATALOGS } from "./locales";
 
 export class CliError extends Error { constructor(message: string, readonly exitCode = 2) { super(message); } }
+
+export interface ReportCliDeps {
+  /** 数据根，默认 `$PASEO_HOME/plugin-data/project-notes`。 */
+  root?: string;
+  /** 测试用：替代真实的子进程启动，返回实际监听的 host/port。 */
+  ensureHub?: (options: { root: string; host: string; port: number }) => Promise<{ host: string; port: number; reused?: boolean }>;
+  stopHub?: (root: string) => Promise<void>;
+}
 
 export interface CliDeps {
   store: BoardStore;
@@ -40,6 +53,8 @@ export interface CliDeps {
   readStdin: (maxBytes: number) => Promise<string>;
   cwd: string;
   env: Record<string, string | undefined>;
+  /** report 子命令的测试注入点；生产不传。 */
+  report?: ReportCliDeps;
 }
 
 export interface BoardWorkspace { projectId: string; cwd: string }
@@ -49,7 +64,10 @@ const inbox = (): BoardProject => ({ id: INBOX_PROJECT_ID, name: t("serverStore.
 const MAX_BODY_BYTES = BODY_MAX_LENGTH * 3;
 /** The same bound as the `paseo project ls` output that projects.json stands in for. */
 const MAX_PROJECTS_BYTES = 8 * 1024 * 1024;
-const VALUE_OPTIONS = new Set(["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "limit", "due", "tags"]);
+const BASE_VALUE_OPTIONS = new Set(["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "limit", "due", "tags"]);
+const REPORT_VALUE_OPTIONS = new Set(["dir", "slug", "key", "id", "host", "port", "share-id", "root", "ready-file"]);
+const REPORT_FLAG_OPTIONS = new Set(["local"]);
+const VALUE_OPTIONS = BASE_VALUE_OPTIONS;
 const FLAG_OPTIONS = new Set(["json", "pinned", "no-pinned", "all", "trash", "help", "high", "normal", "history", "no-due"]);
 
 export interface ParsedArgs { command: string; positionals: string[]; values: Map<string, string>; flags: Set<string> }
@@ -61,8 +79,8 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     if (arg === "--") { positionals.push(...argv.slice(i + 1)); break; }
     if (!arg.startsWith("--")) { positionals.push(arg); continue; }
     const eq = arg.indexOf("="); const key = eq >= 0 ? arg.slice(2, eq) : arg.slice(2);
-    if (FLAG_OPTIONS.has(key)) { if (eq >= 0) throw new CliError(t("cli.flagNoValue", { key })); flags.add(key); continue; }
-    if (!VALUE_OPTIONS.has(key)) throw new CliError(t("cli.unknownOption", { key }));
+    if (FLAG_OPTIONS.has(key) || REPORT_FLAG_OPTIONS.has(key)) { if (eq >= 0) throw new CliError(t("cli.flagNoValue", { key })); flags.add(key); continue; }
+    if (!VALUE_OPTIONS.has(key) && !REPORT_VALUE_OPTIONS.has(key)) throw new CliError(t("cli.unknownOption", { key }));
     let value: string | undefined;
     if (eq >= 0) value = arg.slice(eq + 1);
     else { value = argv[i + 1]; if (value === undefined || (value.startsWith("--") && value !== "-")) throw new CliError(t("cli.optionNeedsValue", { key })); i++; }
@@ -267,6 +285,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   const json = args.flags.has("json");
   const emit = (human: string, data: unknown) => deps.stdout(json ? JSON.stringify(data, null, 2) + "\n" : terminalSafe(human.endsWith("\n") ? human : human + "\n"));
   if (args.command === "help" || args.flags.has("help")) { deps.stdout(usage()); return 0; }
+  if (args.command === "report") return runReportCli(args, deps, emit);
 
   if (args.command === "projects") {
     const projects = await projectsWithInbox(deps);
@@ -358,6 +377,108 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   }
 
   throw new CliError(t("cli.unknownCommand", { command: args.command, usage: usage() }));
+}
+
+// i18n-ignore
+const REPORT_USAGE = `用法：notes report <publish|list|stop|serve> [选项]
+
+  publish --dir <设计目录> --slug <slug> [--key <key>] [--title <标题>]
+          快照到设计库、生成导出包并确保局域网只读服务在跑；--json 输出画布可用的发布结果。
+          另有 --host <IP>、--port <端口>（默认 8788）、--local。
+  list [--json]
+          列出导出记录。
+  stop --id <id> [--json]
+          停止导出记录对应的局域网服务。
+  serve --dir <导出目录> --host <IP> [--port <端口>] [--share-id <id>] [--ready-file <文件>]
+          前台运行只读局域网服务（单目录）；不传 --dir 时按 --root 的 exports.json 服务全部 serving 导出。`;
+
+async function runReportCli(args: ParsedArgs, deps: CliDeps, emit: (human: string, data: unknown) => void): Promise<number> {
+  const injected = deps.report;
+  const rootArg = args.values.get("root");
+  const root = injected?.root ?? (rootArg ? path.resolve(deps.cwd, rootArg) : reportRoot(deps.env));
+  const action = args.positionals[0];
+  if (!action || action === "help") { deps.stdout(REPORT_USAGE + "\n"); return 0; }
+  if (action === "publish") {
+    const dir = args.values.get("dir");
+    if (!dir) throw new CliError("report publish 需要 --dir <设计目录>"); // i18n-ignore
+    const designDir = path.resolve(deps.cwd, dir);
+    const slug = args.values.get("slug") ?? path.basename(designDir);
+    const key = args.values.get("key");
+    const port = parseReportPort(args.values.get("port"));
+    const published = await publishReport({
+      root,
+      request: {
+        scope: "design",
+        designDir,
+        slug,
+        ...(key ? { key } : {}),
+        ...(args.values.get("title") ? { title: args.values.get("title")! } : {}),
+      },
+      env: deps.env,
+      ...(args.values.has("host") ? { host: args.values.get("host")! } : {}),
+      ...(args.flags.has("local") ? { local: true } : {}),
+      ...(port !== undefined ? { port } : {}),
+      ...(injected?.ensureHub ? { ensureHub: injected.ensureHub } : {}),
+    });
+    emit(`${published.title}\n${published.url}`, published);
+    return 0;
+  }
+  if (action === "list") {
+    const records = await listExportRecords({ root });
+    const lines = records.length
+      ? records.map(record => `${record.id}\t${record.status}\t${record.scope}\t${record.snapshotAt}\t${record.title}\t${record.url ?? ""}`)
+      : ["没有导出记录"]; // i18n-ignore
+    emit(lines.join("\n"), { exports: records });
+    return 0;
+  }
+  if (action === "stop") {
+    const id = args.positionals[1] ?? args.values.get("id");
+    if (!id) throw new CliError("report stop 需要 --id <导出记录 ID>"); // i18n-ignore
+    const result = await stopExport(id, { root, ...(injected?.stopHub ? { stopHub: injected.stopHub } : {}) });
+    emit(`已停止 ${id}`, result); // i18n-ignore
+    return 0;
+  }
+  if (action === "serve") {
+    const host = selectReportHost({ host: args.values.get("host"), local: args.flags.has("local") });
+    const port = parseReportPort(args.values.get("port")) ?? 8788;
+    const readyFile = args.values.get("ready-file");
+    const dir = args.values.get("dir");
+    const singleDir = dir ? path.resolve(deps.cwd, dir) : null;
+    let hub: ReportHubServerHandle;
+    let url: string;
+    if (singleDir) {
+      const handle = await createReportServer({ dir: singleDir, host, port, ...(args.values.get("share-id") ? { shareId: args.values.get("share-id") } : {}) });
+      hub = { baseUrl: `http://${handle.host}:${handle.port}`, host: handle.host, port: handle.port, root, close: handle.close };
+      url = handle.url;
+    } else {
+      hub = await createReportHubServer({ root, host, port });
+      url = hub.baseUrl;
+    }
+    const state: ReportServerState = { pid: process.pid, host: hub.host, port: hub.port, startedAt: new Date().toISOString() };
+    await writeReportServerState(root, state);
+    if (readyFile) await writeFile(readyFile, JSON.stringify({ host: hub.host, port: hub.port, url }), "utf8");
+    emit(`局域网只读服务已启动：${url}`, { url, host: hub.host, port: hub.port, root, single: Boolean(singleDir), pid: process.pid }); // i18n-ignore
+    // 进程随 HTTP 服务保持存活；停止信号先关闭服务再清理状态文件。
+    await new Promise<void>(resolve => {
+      const done = () => {
+        void hub.close().finally(() => {
+          void clearReportServerState(root, process.pid).finally(() => { resolve(); process.exit(0); });
+        });
+      };
+      process.once("SIGINT", done);
+      process.once("SIGTERM", done);
+    });
+    return 0;
+  }
+  throw new CliError(`未知的 report 子命令：${action}`); // i18n-ignore
+}
+
+function parseReportPort(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  if (!/^\d{1,5}$/.test(raw)) throw new CliError(`端口不合法：${raw}`); // i18n-ignore
+  const value = Number(raw);
+  if (value > 65535) throw new CliError(`端口不合法：${raw}`); // i18n-ignore
+  return value;
 }
 
 /** 真实项目列表：优先 paseo CLI，失败时读 daemon 的 projects.json。 */

@@ -1,0 +1,96 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { mergeWorkflowConfig, renderTemplate, resolveStage, resolveStageProfileId, WorkflowError, validateWorkflowConfig } from "../shared/workflows";
+import { DEFAULT_WORKFLOW_CONFIG, WorkflowStore, resolveSkill } from "../server/workflows";
+
+const roots: string[] = [];
+afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+async function temp(prefix = "notes-workflows-") { const value = await mkdtemp(join(tmpdir(), prefix)); roots.push(value); return value; }
+
+describe("workflow templates", () => {
+  it("renders placeholders in one pass without re-expanding substituted bodies", () => {
+    expect(renderTemplate("【任务】{title}\n{body}", { title: "标题", body: "正文里的 {title} 不再展开" }))
+      .toBe("【任务】标题\n正文里的 {title} 不再展开");
+    expect(renderTemplate("{{pool.name}}", { "pool.name": "AI 伴学" })).toBe("AI 伴学");
+    expect(() => renderTemplate("未知变量 {nope}", {})).toThrow(WorkflowError);
+  });
+
+  it("merges user overrides over the shipped defaults key by key", () => {
+    const merged = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { space: { concurrent: 3 }, templates: { task: "任务：{title}" } });
+    expect(merged.space).toMatchObject({ mode: "per-pool", isolation: "local", concurrent: 3 });
+    expect(merged.templates.task).toBe("任务：{title}");
+    expect(merged.templates.analyze).toBe(DEFAULT_WORKFLOW_CONFIG.templates.analyze);
+    expect(merged.workflows.items.direct?.name).toBe("通用直接实现");
+  });
+
+  it("ships only generic defaults: no private skill or prompt text", () => {
+    const raw = JSON.stringify(DEFAULT_WORKFLOW_CONFIG);
+    expect(raw).not.toContain("zhongkong-architect");
+    expect(raw).not.toContain("notes.mjs");
+    expect(raw).toContain("{cli}");
+    expect(raw).toContain("{itemId}");
+  });
+
+  it("resolves stage roles and rejects an unmapped role instead of falling back silently", () => {
+    const stage = { id: "run", role: "orchestrator" };
+    expect(resolveStageProfileId(stage, { orchestrator: "implementation" })).toBe("implementation");
+    expect(() => resolveStageProfileId(stage, {})).toThrow(/角色 orchestrator/);
+    expect(() => resolveStageProfileId(stage, { orchestrator: "missing" }, ["implementation"])).toThrow(/missing/);
+    expect(resolveStage(DEFAULT_WORKFLOW_CONFIG, "design-first").stage).toMatchObject({ id: "design", labels: { "design-canvas/enabled": "true" } });
+    expect(resolveStage(DEFAULT_WORKFLOW_CONFIG, "design-first", "implement").stage.after).toBe("design");
+    expect(() => resolveStage(DEFAULT_WORKFLOW_CONFIG, "nope")).toThrow(/工作流 nope/);
+  });
+});
+
+describe("workflow validation and skills", () => {
+  it("reports unmapped roles, invalid template variables, empty stages and missing default", () => {
+    const broken = {
+      ...DEFAULT_WORKFLOW_CONFIG,
+      roles: {},
+      workflows: {
+        default: "missing",
+        items: {
+          empty: { name: "空", stages: [] },
+          bad: { name: "坏", stages: [{ id: "s", role: "orchestrator", template: "x {unknown}" }] },
+        },
+      },
+    };
+    const issues = validateWorkflowConfig(broken, ["implementation"]);
+    const codes = issues.map(issue => issue.code);
+    expect(codes).toEqual(expect.arrayContaining(["workflow.default_missing", "workflow.empty", "role.unmapped", "template.invalid_variable"]));
+  });
+
+  it("finds a skill in the first matching root and reports a missing skill clearly", async () => {
+    const root = await temp();
+    await mkdir(join(root, "demo"), { recursive: true });
+    await writeFile(join(root, "demo", "SKILL.md"), "# Demo skill\nDo the thing.\n");
+    const config = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
+      skills: { roots: [join(root, "absent"), root], default: ["demo"] },
+      workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator", skills: ["demo"] }] } } },
+    });
+    expect(resolveSkill("demo", config).content).toContain("Do the thing.");
+    expect(() => resolveSkill("missing", config)).toThrow(WorkflowError);
+    const store = new WorkflowStore(await temp());
+    const issues = await store.validate(mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { skills: { roots: [root] }, workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator", skills: ["missing"] }] } } } }), { availableProfiles: ["implementation"] });
+    expect(issues).toEqual(expect.arrayContaining([expect.objectContaining({ code: "skill.missing", message: expect.stringContaining("missing") })]));
+  });
+});
+
+describe("workflow store", () => {
+  it("persists the user overlay atomically and rejects an outdated revision", async () => {
+    const dir = await temp(), store = new WorkflowStore(dir);
+    const initial = await store.read();
+    expect(initial.revision).toBe(0);
+    expect(initial.config.space.mode).toBe("per-pool");
+    const written = await store.write(0, { space: { concurrent: 2 } });
+    expect(written.revision).toBe(1);
+    expect(written.config.space.concurrent).toBe(2);
+    expect(written.config.space.mode).toBe("per-pool");
+    await expect(store.write(0, { space: { concurrent: 4 } })).rejects.toThrow(/另一处修改/);
+    const disk = JSON.parse(await readFile(join(dir, "workflows.json"), "utf8"));
+    expect(disk).toMatchObject({ revision: 1, space: { concurrent: 2 } });
+    expect((await new WorkflowStore(dir).read()).config.space.concurrent).toBe(2);
+  });
+});

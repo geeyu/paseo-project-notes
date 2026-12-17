@@ -37,12 +37,25 @@ export const launchInputSchema = z.object({
   model: z.string().min(1).max(512),
   modeId: z.string().max(256).nullable().optional(),
   thinkingOptionId: z.string().max(256).nullable().optional(),
+  /** Extra labels a workflow stage puts on the page, e.g. design-canvas/enabled. */
+  labels: z.record(z.string(), z.string()).optional(),
+  /** Workflow metadata kept in the launch record for the record/detail views. */
+  defId: z.string().max(100).optional(),
+  workflowStage: z.string().max(100).optional(),
+  workflowVersion: z.number().int().optional(),
+  poolId: z.string().max(512).nullable().optional(),
+  poolName: z.string().max(120).nullable().optional(),
 });
 export const launchReceiptSchema = z.object({
   launchId: z.string(),
-  stage: z.enum(["prepared", "creating_workspace", "workspace_ready", "creating_agent", "agent_ready", "sending", "started", "rejected", "uncertain"]),
+  stage: z.enum(["prepared", "creating_workspace", "workspace_ready", "creating_agent", "agent_ready", "sending", "queued", "started", "rejected", "uncertain"]),
   workspaceId: z.string().nullable(), agentId: z.string().nullable(),
   error: z.string().nullable(), replayed: z.boolean(),
+  spaceId: z.string().nullable().optional(),
+  pageId: z.string().nullable().optional(),
+  defId: z.string().nullable().optional(),
+  workflowStage: z.string().nullable().optional(),
+  workflowVersion: z.number().int().nullable().optional(),
 });
 export const launchRpc = defineRpc({ name: "project-notes.launch", input: launchInputSchema, output: launchReceiptSchema });
 /** One-click 中控: one omp session orchestrates with its own subagents; the server picks the project preset. */
@@ -55,14 +68,23 @@ export const orchestrateRpc = defineRpc({
     projectId: launchInputSchema.shape.projectId,
     /** The repository chosen on the note or in the create form; absent means the pool default. */
     repoId: z.string().max(512).optional(),
-    /** The Agent 配置 picked by hand in 启动设置; absent means the built-in default preset. */
+    /** The Agent 配置 picked by hand in 启动设置; absent means the configured role preset. */
     profileId: z.string().max(512).optional(),
+    /** Workflow id and stage id; absent means `workflows.default` and its first stage. */
+    workflow: z.string().max(100).optional(),
+    stage: z.string().max(100).optional(),
   }),
   output: launchReceiptSchema,
 });
 export const launchStatusRpc = defineRpc({
   name: "project-notes.launch-status", input: z.object({ launchId: z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/) }),
   output: launchReceiptSchema.nullable(),
+});
+/** Cancel a launch still waiting for a free concurrent slot in its Space. */
+export const cancelQueuedRpc = defineRpc({
+  name: "project-notes.launch-cancel-queued",
+  input: z.object({ launchId: z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/) }),
+  output: z.object({ ok: z.literal(true) }),
 });
 /**
  * What a launch record says, for task cards and the note's detail: the stage reached, what it created, when. Live agent
@@ -82,6 +104,13 @@ export const launchRecordSchema = z.object({
   archivedAt: z.string().nullable().optional(),
   /** True when the person linked a workspace that already existed instead of starting one from this note. */
   bound: z.boolean().optional(),
+  /** The shared Space this page belongs to (same as workspaceId for reusable Spaces). */
+  spaceId: z.string().nullable().optional(),
+  /** The page is an agent conversation; equals agentId. */
+  pageId: z.string().nullable().optional(),
+  defId: z.string().nullable().optional(),
+  workflowStage: z.string().nullable().optional(),
+  workflowVersion: z.number().int().nullable().optional(),
 });
 /** An agent a note started, as the agent directory lists it (archived ones included): found by its note label. */
 export const launchAgentSchema = z.object({

@@ -1,7 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { BoardItem } from "../shared/board";
 import type { LaunchOptions } from "../shared/launch";
-import { chooseRepoId, noteLaunchInput, orchestrationInput } from "../server/orchestrate";
+import { chooseRepoId, noteLaunchInput, orchestrationInput, resolveNoteRepoId } from "../server/orchestrate";
+import { DEFAULT_WORKFLOW_CONFIG, WorkflowStore } from "../server/workflows";
+import { mergeWorkflowConfig } from "../shared/workflows";
+const roots: string[] = [];
+afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 
 const project = { id: "prj_demo", name: "示例项目", path: "/repo/demo", kind: "git" };
 const now = "2026-12-03T00:00:00.000Z";
@@ -64,5 +71,65 @@ describe("choosing a repository", () => {
     expect(chooseRepoId(["missing", "note", "pool-a"], valid)).toBe("note");
     expect(chooseRepoId(["missing", "pool-b"], valid)).toBe("pool-b");
     expect(chooseRepoId(["missing"], valid)).toBeNull();
+  });
+
+  it("resolves the module binding between the note and the pool order", () => {
+    const valid = new Set(["explicit", "note", "module", "pool-a", "first"]);
+    expect(resolveNoteRepoId({ explicit: "explicit", noteRepoId: "note", moduleRepoId: "module", poolRepoIds: ["pool-a"], firstProjectId: "first" }, valid)).toBe("explicit");
+    expect(resolveNoteRepoId({ noteRepoId: "note", moduleRepoId: "module", poolRepoIds: ["pool-a"], firstProjectId: "first" }, valid)).toBe("note");
+    expect(resolveNoteRepoId({ noteRepoId: null, moduleRepoId: "module", poolRepoIds: ["pool-a"], firstProjectId: "first" }, valid)).toBe("module");
+    expect(resolveNoteRepoId({ moduleRepoId: "missing", poolRepoIds: ["pool-a"], firstProjectId: "first" }, valid)).toBe("pool-a");
+    expect(resolveNoteRepoId({ moduleRepoId: null, poolRepoIds: [], firstProjectId: "first" }, valid)).toBe("first");
+  });
+});
+
+describe("configured workflow stages", () => {
+  it("renders the task template, injects stage skills and labels, and maps the role to a profile", async () => {
+    const root = await mkdtemp(join(tmpdir(), "notes-skill-")); roots.push(root);
+    await mkdir(join(root, "demo"), { recursive: true });
+    await writeFile(join(root, "demo", "SKILL.md"), "SKILL_BODY_MARKER");
+    const config = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
+      roles: { orchestrator: "review" },
+      skills: { roots: [root], default: [] },
+      workflows: {
+        default: "custom",
+        items: {
+          custom: {
+            name: "定制流程",
+            stages: [{
+              id: "run", role: "orchestrator", skills: ["demo"], syncNote: true,
+              template: "{syncNote}【自定义】{pool}/{module} · {title}\n{body}", labels: { "design-canvas/enabled": "true" },
+            }],
+          },
+        },
+      },
+    });
+    const task = item(childId, "实现登录", "详细正文");
+    const withReview = { ...options, agents: [...options.agents, { id: "review", name: "审查", provider: "omp", model: "m", modeId: null, thinkingOptionId: null }] };
+    const launch = orchestrationInput({ ...input, workflow: "custom" }, task, withReview, "/plugin/bin/notes.mjs", null, config, { pool: "AI 伴学", poolId: "pool-ai", module: "训练营" });
+    expect(launch).toMatchObject({ profileId: "review", defId: "custom", workflowStage: "run", workflowVersion: 1, poolId: "pool-ai", poolName: "AI 伴学", labels: { "design-canvas/enabled": "true" } });
+    expect(launch.prompt).toContain(`node "/plugin/bin/notes.mjs" update ${childId} --status doing`);
+    expect(launch.prompt).toContain("【自定义】AI 伴学/训练营 · 实现登录\n详细正文");
+    expect(launch.prompt).toContain("[skill: demo]\nSKILL_BODY_MARKER");
+  });
+
+  it("lets an explicit profileId win and fails clearly on a missing role or skill", async () => {
+    const config = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { roles: { orchestrator: "" }, workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator" }] } } } });
+    expect(() => orchestrationInput(input, item(childId, "任务", "正文"), options, null, null, config)).toThrow(/角色 orchestrator/);
+    expect(orchestrationInput({ ...input, profileId: "implementation" }, item(childId, "任务", "正文"), options, null, null, config)).toMatchObject({ profileId: "implementation" });
+    const missingSkill = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
+      roles: { orchestrator: "implementation" },
+      skills: { roots: [join(tmpdir(), "definitely-absent-skill-root")] },
+      workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator", skills: ["nope"] }] } } },
+    });
+    expect(() => orchestrationInput(input, item(childId, "任务", "正文"), options, null, null, missingSkill)).toThrow(/技能 nope/);
+  });
+
+  it("loads a stored workflow config and validates revisions", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "notes-workflow-store-")); roots.push(dir);
+    const store = new WorkflowStore(dir);
+    await store.write(0, { workflows: { default: "direct", items: { direct: { name: "改名", stages: [{ id: "run", role: "orchestrator" }] } } } });
+    const config = (await store.read()).config;
+    expect(orchestrationInput(input, item(childId, "任务", "正文"), options, null, null, config)).toMatchObject({ profileId: "implementation" });
   });
 });

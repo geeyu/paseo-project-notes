@@ -1,0 +1,322 @@
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { paseoHome } from "./store";
+
+/**
+ * The design library: each published/confirmed design is copied into an independent git repository under
+ * `plugin-data/project-notes/designs/<key>/<slug>/` and committed. Archiving a note or space never touches it;
+ * cleanDesign() is the only deletion path and is always explicit.
+ */
+
+const execFileAsync = promisify(execFile);
+const GIT_TIMEOUT_MS = 15_000;
+const GIT_MAX_BUFFER = 8 * 1024 * 1024;
+const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export function designLibraryRoot(env: Record<string, string | undefined> = process.env): string {
+  return path.join(paseoHome(env), "plugin-data", "project-notes", "designs");
+}
+
+export function assertSafeSegment(value: string, label: string): string {
+  if (!SEGMENT.test(value) || value === "." || value === "..") throw new Error(`非法的${label}：${value}`); // i18n-ignore
+  return value;
+}
+
+function isInside(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+export interface CopyDesignOptions {
+  /** Files over this size are skipped and reported in `skipped`; omitted means no per-file cap. */
+  maxFileBytes?: number;
+  /** Total bytes copied before remaining files are skipped. */
+  maxTotalBytes?: number;
+}
+
+export interface CopyDesignResult {
+  files: string[];
+  skipped: string[];
+  bytes: number;
+}
+
+/**
+ * Copies a design folder's regular files (design.json, HTML pages, references, CSS) to `target`.
+ * Hidden files/folders (including .git) and symlinks are never copied: a design snapshot is data, not a tree escape.
+ */
+export async function copyDesignTree(sourceDir: string, targetDir: string, options: CopyDesignOptions = {}): Promise<CopyDesignResult> {
+  const source = path.resolve(sourceDir);
+  const target = path.resolve(targetDir);
+  const result: CopyDesignResult = { files: [], skipped: [], bytes: 0 };
+  const maxFileBytes = options.maxFileBytes ?? Number.POSITIVE_INFINITY;
+  const maxTotalBytes = options.maxTotalBytes ?? Number.POSITIVE_INFINITY;
+  await mkdir(target, { recursive: true });
+  const walk = async (currentSource: string, currentTarget: string, prefix: string): Promise<void> => {
+    const entries = await readdir(currentSource, { withFileTypes: true });
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const from = path.join(currentSource, entry.name);
+      const to = path.join(currentTarget, entry.name);
+      if (entry.isSymbolicLink()) { result.skipped.push(relative); continue; }
+      if (entry.isDirectory()) { await mkdir(to, { recursive: true }); await walk(from, to, relative); continue; }
+      if (!entry.isFile()) { result.skipped.push(relative); continue; }
+      const info = await stat(from);
+      if (info.size > maxFileBytes || result.bytes + info.size > maxTotalBytes) { result.skipped.push(relative); continue; }
+      await copyFile(from, to);
+      result.files.push(relative);
+      result.bytes += info.size;
+    }
+  };
+  await walk(source, target, "");
+  return result;
+}
+
+async function runGit(cwd: string, args: readonly string[]): Promise<{ stdout: string; stderr: string }> {
+  try {
+    const { stdout, stderr } = await execFileAsync("git", ["-c", "user.name=Project Notes", "-c", "user.email=project-notes@local", ...args], {
+      cwd,
+      timeout: GIT_TIMEOUT_MS,
+      maxBuffer: GIT_MAX_BUFFER,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    });
+    return { stdout, stderr };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("找不到 git 命令，无法操作设计库快照"); // i18n-ignore
+    const failure = error as { stderr?: string; stdout?: string; message?: string; killed?: boolean };
+    if (failure.killed) throw new Error("git 操作超时，设计库快照未完成"); // i18n-ignore
+    const detail = (failure.stderr || failure.stdout || failure.message || String(error)).trim();
+    throw new Error(`git ${args[0] ?? ""} 失败：${detail}`); // i18n-ignore
+  }
+}
+
+async function exists(file: string): Promise<boolean> {
+  try { await stat(file); return true; } catch { return false; }
+}
+
+export interface SnapshotDesignInput {
+  /** Library folder for the note/design group, e.g. note-<itemId> or the design slug. */
+  key: string;
+  /** Design folder name inside the key. */
+  slug: string;
+  /** Live design folder holding design.json and its pages. */
+  sourceDir: string;
+  title?: string;
+}
+
+export interface SnapshotDesignResult {
+  key: string;
+  slug: string;
+  /** Path relative to the library root: `<key>/<slug>`. */
+  dir: string;
+  commit: string;
+  previous: string | null;
+  createdAt: string;
+  snapshotCreated: true;
+  files: string[];
+  skipped: string[];
+}
+
+export interface DesignLibraryEntry {
+  key: string;
+  slug: string;
+  title: string;
+  /** Path relative to the library root: `<key>/<slug>`. */
+  dir: string;
+  lastCommit: string | null;
+  lastCommitAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface CleanDesignResult {
+  removed: string[];
+  commit: string | null;
+}
+
+interface LibraryOptions {
+  now?: () => Date;
+}
+
+export class DesignLibrary {
+  readonly root: string;
+  private readonly now: () => Date;
+  private ready: Promise<void> | null = null;
+  private queue: Promise<unknown> = Promise.resolve();
+
+  constructor(root: string = designLibraryRoot(), options: LibraryOptions = {}) {
+    this.root = path.resolve(root);
+    this.now = options.now ?? (() => new Date());
+  }
+
+  /** Serializes library mutations so two snapshots never race on index.lock. */
+  private serialize<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.queue.catch(() => undefined).then(work);
+    this.queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  private async ensureRepo(): Promise<void> {
+    this.ready ??= (async () => {
+      await mkdir(this.root, { recursive: true });
+      if (!(await exists(path.join(this.root, ".git")))) await runGit(this.root, ["init", "-q"]);
+    })().catch(error => { this.ready = null; throw error; });
+    return this.ready;
+  }
+
+  private targetDir(key: string, slug: string): { key: string; slug: string; dir: string; absolute: string } {
+    assertSafeSegment(key, "设计库 key"); // i18n-ignore
+    assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+    const absolute = path.resolve(this.root, key, slug);
+    if (!isInside(this.root, absolute)) throw new Error(`路径越界：${key}/${slug}`); // i18n-ignore
+    return { key, slug, dir: `${key}/${slug}`, absolute };
+  }
+
+  private async head(): Promise<string | null> {
+    try { return (await runGit(this.root, ["rev-parse", "HEAD"])).stdout.trim() || null; } catch { return null; }
+  }
+
+  private async commitMessage(prefix: string, dir: string, title: string | undefined, at: string): Promise<string> {
+    const safeTitle = title?.replace(/\s+/g, " ").trim().slice(0, 120);
+    return `${prefix} ${dir}${safeTitle ? ` — ${safeTitle}` : ""} (${at})`;
+  }
+
+  /** Copies a design folder into the library and commits it; every call makes a new commit, even for identical content. */
+  snapshotDesign(input: SnapshotDesignInput): Promise<SnapshotDesignResult> {
+    return this.serialize(async () => {
+      const { key, slug, dir, absolute } = this.targetDir(input.key, input.slug);
+      const source = path.resolve(input.sourceDir);
+      const info = await stat(source).catch(() => null);
+      if (!info?.isDirectory()) throw new Error(`设计目录不存在：${input.sourceDir}`); // i18n-ignore
+      await this.ensureRepo();
+      const createdAt = this.now().toISOString();
+      const parent = path.dirname(absolute);
+      await mkdir(parent, { recursive: true });
+      const temp = path.join(parent, `.tmp-${slug}-${randomUUID().slice(0, 8)}`);
+      let copied: CopyDesignResult;
+      try {
+        copied = await copyDesignTree(source, temp);
+        await rm(absolute, { recursive: true, force: true });
+        await rename(temp, absolute);
+      } catch (error) {
+        await rm(temp, { recursive: true, force: true }).catch(() => undefined);
+        throw error;
+      }
+      const previous = await this.head();
+      await runGit(this.root, ["add", "-A", "--", dir]);
+      const message = await this.commitMessage("snapshot", dir, input.title, createdAt);
+      await runGit(this.root, ["commit", "--allow-empty", "-q", "-m", message, "--", dir]);
+      const commit = (await this.head()) ?? "";
+      return { key, slug, dir, commit, previous, createdAt, snapshotCreated: true, files: copied.files, skipped: copied.skipped };
+    });
+  }
+
+  /** Recent commit for one design folder; null when the library has no repository yet. */
+  private async lastCommitFor(dir: string): Promise<{ commit: string; at: string } | null> {
+    if (!(await exists(path.join(this.root, ".git")))) return null;
+    try {
+      const { stdout } = await runGit(this.root, ["log", "-1", "--format=%H%x00%cI", "--", dir]);
+      const [commit, at] = stdout.trim().split("\0");
+      return commit ? { commit, at: at ?? "" } : null;
+    } catch { return null; }
+  }
+
+  /** Every design folder currently in the library, newest commit first when git knows it. */
+  async listDesigns(): Promise<DesignLibraryEntry[]> {
+    const rootEntries = await readdir(this.root, { withFileTypes: true }).catch(error => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    });
+    const entries: DesignLibraryEntry[] = [];
+    for (const keyEntry of rootEntries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."))) {
+      const keyPath = path.join(this.root, keyEntry.name);
+      const slugEntries = await readdir(keyPath, { withFileTypes: true }).catch(() => []);
+      for (const slugEntry of slugEntries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."))) {
+        const absolute = path.join(keyPath, slugEntry.name);
+        let title = slugEntry.name;
+        try {
+          const manifest: unknown = JSON.parse(await readFile(path.join(absolute, "design.json"), "utf8"));
+          if (manifest && typeof manifest === "object" && "title" in manifest && typeof manifest.title === "string" && manifest.title.trim()) {
+            title = manifest.title;
+          }
+        } catch { /* a folder without a readable manifest still lists by its slug */ }
+        const dir = `${keyEntry.name}/${slugEntry.name}`;
+        const last = await this.lastCommitFor(dir);
+        entries.push({
+          key: keyEntry.name,
+          slug: slugEntry.name,
+          title,
+          dir,
+          lastCommit: last?.commit ?? null,
+          lastCommitAt: last?.at || null,
+          updatedAt: last?.at || null,
+        });
+      }
+    }
+    return entries.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "") || a.dir.localeCompare(b.dir));
+  }
+
+  /** Explicit deletion only: removes one design or a whole key group and commits the removal. */
+  cleanDesign(key: string, slug?: string): Promise<CleanDesignResult> {
+    return this.serialize(async () => {
+      assertSafeSegment(key, "设计库 key"); // i18n-ignore
+      const parts = [key];
+      if (slug !== undefined) { assertSafeSegment(slug, "设计 slug"); parts.push(slug); } // i18n-ignore
+      const relative = parts.join("/");
+      const absolute = path.resolve(this.root, ...parts);
+      if (!isInside(this.root, absolute) || absolute === this.root) throw new Error(`路径越界：${relative}`); // i18n-ignore
+      const removed: string[] = [];
+      const removeOne = async (pathRelative: string, pathAbsolute: string) => {
+        if (await exists(pathAbsolute)) { await rm(pathAbsolute, { recursive: true, force: true }); removed.push(pathRelative); }
+      };
+      if (slug !== undefined) await removeOne(relative, absolute);
+      else {
+        const slugs = await readdir(absolute, { withFileTypes: true }).catch(error => {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+          throw error;
+        });
+        for (const entry of slugs) await removeOne(`${relative}/${entry.name}`, path.join(absolute, entry.name));
+        await rm(absolute, { recursive: true, force: true }).catch(() => undefined);
+        if (removed.length) removed.push(relative);
+      }
+      if (!removed.length) return { removed: [], commit: null };
+      if (!(await exists(path.join(this.root, ".git")))) return { removed, commit: null };
+      await runGit(this.root, ["add", "-A", "--", relative]);
+      const cached = await runGit(this.root, ["diff", "--cached", "--quiet"]).then(() => "").catch(error => String((error as Error).message));
+      if (!cached) return { removed, commit: await this.head() };
+      const at = this.now().toISOString();
+      const message = await this.commitMessage("clean", relative, undefined, at);
+      await runGit(this.root, ["commit", "-q", "-m", message, "--", relative]);
+      return { removed, commit: await this.head() };
+    });
+  }
+}
+
+export interface DesignLibraryFunctionsOptions {
+  /** Designs repository root; defaults to `$PASEO_HOME/plugin-data/project-notes/designs`. */
+  root?: string;
+  env?: Record<string, string | undefined>;
+  now?: () => Date;
+}
+
+function libraryFor(options: DesignLibraryFunctionsOptions = {}): DesignLibrary {
+  return new DesignLibrary(options.root ?? designLibraryRoot(options.env), { now: options.now });
+}
+
+/** Module-level convenience wrapper: snapshots one design into the default library. */
+export function snapshotDesign(input: SnapshotDesignInput, options: DesignLibraryFunctionsOptions = {}): Promise<SnapshotDesignResult> {
+  return libraryFor(options).snapshotDesign(input);
+}
+
+/** Module-level convenience wrapper: lists designs in the default library. */
+export function listDesigns(options: DesignLibraryFunctionsOptions = {}): Promise<DesignLibraryEntry[]> {
+  return libraryFor(options).listDesigns();
+}
+
+/** Module-level convenience wrapper: explicitly removes one design or key group from the default library. */
+export function cleanDesign(key: string, slug?: string, options: DesignLibraryFunctionsOptions = {}): Promise<CleanDesignResult> {
+  return libraryFor(options).cleanDesign(key, slug);
+}

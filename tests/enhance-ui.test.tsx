@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Editor } from "../client/editor";
+
+const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
 const host = vi.hoisted(() => ({ probe: vi.fn() }));
 vi.mock("@getpaseo/plugin/client", () => ({ useRpc: () => host.probe }));
@@ -17,7 +20,7 @@ const draft: Editor = { original: null, projectId: "project", fields: { kind: "p
 function props(editor = draft) {
   return { theme: { colors: {} }, editor, projects: [{ id: "project", name: "项目", path: "/example" }], projectName: "项目", busy: false, compact: false, error: null, changedElsewhere: false, onProject: vi.fn(), onCancel: vi.fn(), onSave: vi.fn(), onCopyDraft: vi.fn(), onLoadLatest: vi.fn() } as unknown as Parameters<typeof EditorForm>[0];
 }
-async function mount(value: Parameters<typeof EditorForm>[0]) { await act(async () => { renderer = create(createElement(EditorForm, value)); }); }
+async function mount(value: Parameters<typeof EditorForm>[0]) { await act(async () => { renderer = create(createElement(QueryClientProvider, { client: queryClient }, createElement(EditorForm, value))); }); }
 const button = () => renderer!.root.find(node => (node.type as unknown) === "Button" && node.props.label === "生成四段模板");
 const body = () => renderer!.root.find(node => (node.type as unknown) === "FormField" && node.props.label === "正文");
 describe("prompt template editing", () => {

@@ -1,7 +1,9 @@
 import { t } from "../shared/text";
+import { currentLanguage } from "../shared/i18n";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { useRpc } from "@getpaseo/plugin/client";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { BoardItem, NoteFields, NoteKind } from "../shared/board";
@@ -14,6 +16,8 @@ import { canPickFiles, pathOfFile, pickFiles } from "./desktop";
 import { MediaPicture, useMediaImagesDirect, usePasteImages } from "./media";
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
 import { analyzeRpc } from "../shared/analyze";
+import { workflowsReadRpc } from "../shared/workflows";
+import { defaultWorkflowStartsDesign, workflowStages } from "./workflow-form";
 import { FieldLabel, FormField, MARK_HUES, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, workTypeOf, shortDay } from "./ui";
 
 export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
@@ -50,6 +54,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceNotice, setEnhanceNotice] = useState<string | null>(null);
   const analyze = useRpc(analyzeRpc);
+  const readWorkflows = useRpc(workflowsReadRpc);
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeNotice, setAnalyzeNotice] = useState<{ message: string; tone: "info" | "warning" } | null>(null);
   const [pasting, setPasting] = useState(false);
@@ -59,6 +64,10 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   // Chinese IME composition and fast typing from stalling on a whole-board reconciliation.
   const [fields, setFields] = useState<NoteFields>(editor.fields);
   const update = (patch: Partial<NoteFields>) => setFields(previous => ({ ...previous, ...patch }));
+  const workflows = useQuery({
+    queryKey: ["project-notes", "workflows", currentLanguage()], queryFn: () => readWorkflows({}),
+    enabled: editor.original === null && fields.kind === "task", retry: false, refetchOnWindowFocus: false, staleTime: 30_000,
+  });
   const [dueText, setDueText] = useState(editor.fields.due ?? "");
   const [tagText, setTagText] = useState((editor.fields.tags ?? []).join(", "));
   const caret = useRef({ start: -1, end: -1 });
@@ -200,7 +209,10 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
     </View>)}
   </View> : null;
   const canSave = !busy && !enhancing && !analyzing && !changedElsewhere && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
-  const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={t("editor.createAndStart")} icon="Play" variant="primary" busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields)} /> : null;
+  const workflowConfig = workflows.data?.config;
+  const defaultWorkflow = workflowConfig ? workflowStages(workflowConfig, workflowConfig.workflows.default) : null;
+  const startsDesign = defaultWorkflowStartsDesign(workflowConfig);
+  const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={t(startsDesign ? "editor.createAndStartDesign" : "editor.createAndStart")} icon="Play" variant="primary" busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields)} /> : null;
   const choose = creating && fields.kind === "task" && onChooseAgent ? <Button theme={theme} label={t("editor.chooseAgent")} icon="Settings2" size="sm" variant="ghost" busy={busy} disabled={!canSave} onPress={() => onChooseAgent(latest.current.fields)} /> : null;
   const save = <Button theme={theme} label={t(creating ? (fields.kind === "task" ? "editor.saveTodo" : "editor.create") : "editor.save")} variant={start ? "secondary" : "primary"} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
   const copyDraft = <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" size="sm" onPress={() => onCopyDraft(latest.current.fields)} />;
@@ -225,6 +237,10 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
         <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("editor.childOf", { title: parentTitle })}</Text>
       </View> : null}
       {creating ? null : <Button theme={theme} label={t("editor.projectLocked", { name: projectName })} icon="Folder" disabled onPress={() => undefined} />}
+      {creating && fields.kind === "task" && defaultWorkflow ? <View style={{ gap: space.xs }}>
+        <FieldLabel theme={theme}>{t("editor.workflowLabel")}</FieldLabel>
+        <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{defaultWorkflow.workflow.name} · {defaultWorkflow.workflow.stages[0]?.id ?? ""}</Text>
+      </View> : null}
       {/* New notes start with the one thing a person must write; filing and repository are defaults below it. */}
       {creating ? bodyField : null}
       {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>

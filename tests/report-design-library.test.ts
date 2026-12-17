@@ -1,0 +1,124 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterEach, describe, expect, it } from "vitest";
+import { DesignLibrary } from "../server/design-library";
+
+const run = promisify(execFile);
+const directories: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(directories.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
+});
+
+async function designFixture() {
+  const root = await mkdtemp(path.join(tmpdir(), "pn-design-library-"));
+  directories.push(root);
+  const source = path.join(root, "source", "login-redesign");
+  await mkdir(path.join(source, "references"), { recursive: true });
+  await mkdir(path.join(source, ".git"), { recursive: true });
+  await writeFile(path.join(source, "design.json"), JSON.stringify({
+    version: 1,
+    title: "登录改造",
+    kind: "wireframe",
+    artboards: [{ id: "a1", title: "首页", file: "a1.html", width: 1440 }],
+  }), "utf8");
+  await writeFile(path.join(source, "a1.html"), "<!doctype html><h1>首页</h1><script>window.ready = true;</script>", "utf8");
+  await writeFile(path.join(source, "design.css"), "body { margin: 0; }", "utf8");
+  await writeFile(path.join(source, "references", "logo.svg"), "<svg></svg>", "utf8");
+  await writeFile(path.join(source, ".git", "config"), "[core]\n", "utf8");
+  await writeFile(path.join(source, ".secret"), "must not be copied", "utf8");
+  let tick = 0;
+  const library = new DesignLibrary(path.join(root, "designs"), {
+    now: () => new Date(Date.UTC(2026, 0, 2, 3, 4, 5 + tick++)),
+  });
+  return { root, source, library };
+}
+
+describe("DesignLibrary", () => {
+  it("copies a design into the git library and commits it with slug, title and time", async () => {
+    const { source, library } = await designFixture();
+    const result = await library.snapshotDesign({ key: "note-item-1", slug: "login", sourceDir: source, title: "登录改造" });
+    expect(result.key).toBe("note-item-1");
+    expect(result.slug).toBe("login");
+    expect(result.dir).toBe("note-item-1/login");
+    expect(result.previous).toBeNull();
+    expect(result.snapshotCreated).toBe(true);
+    expect(result.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(result.files).toEqual(expect.arrayContaining(["design.json", "a1.html", "design.css", "references/logo.svg"]));
+    expect(result.files).not.toContain(".git/config");
+    expect(result.files).not.toContain(".secret");
+
+    const target = path.join(library.root, "note-item-1", "login");
+    expect(await readFile(path.join(target, "a1.html"), "utf8")).toContain("window.ready = true");
+    await expect(stat(path.join(target, ".secret"))).rejects.toThrow();
+    await expect(stat(path.join(target, ".git"))).rejects.toThrow();
+
+    const { stdout } = await run("git", ["-C", library.root, "log", "-1", "--format=%H%n%s"], { timeout: 10_000 });
+    const [head, subject] = stdout.trim().split("\n");
+    expect(head).toBe(result.commit);
+    expect(subject).toContain("note-item-1/login");
+    expect(subject).toContain("登录改造");
+    expect(subject).toContain("2026-01-02T03:04:05.000Z");
+  });
+
+  it("makes a new commit on a second snapshot and keeps the previous commit", async () => {
+    const { source, library } = await designFixture();
+    const first = await library.snapshotDesign({ key: "note-item-2", slug: "login", sourceDir: source, title: "第一次" });
+    await writeFile(path.join(source, "a1.html"), "<!doctype html><h1>第二版</h1>", "utf8");
+    const second = await library.snapshotDesign({ key: "note-item-2", slug: "login", sourceDir: source, title: "第二次" });
+    expect(second.commit).not.toBe(first.commit);
+    expect(second.previous).toBe(first.commit);
+    const { stdout } = await run("git", ["-C", library.root, "rev-list", "--count", "HEAD"], { timeout: 10_000 });
+    expect(stdout.trim()).toBe("2");
+    const { stdout: log } = await run("git", ["-C", library.root, "log", "--format=%s"], { timeout: 10_000 });
+    expect(log).toContain("第二次");
+    expect(await readFile(path.join(library.root, "note-item-2", "login", "a1.html"), "utf8")).toContain("第二版");
+  });
+
+  it("lists designs with their latest commit and survives the source folder being archived or deleted", async () => {
+    const { root, source, library } = await designFixture();
+    const first = await library.snapshotDesign({ key: "note-item-3", slug: "login", sourceDir: source, title: "登录改造" });
+    await rm(path.join(root, "source"), { recursive: true, force: true });
+    const list = await library.listDesigns();
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({
+      key: "note-item-3",
+      slug: "login",
+      title: "登录改造",
+      dir: "note-item-3/login",
+      lastCommit: first.commit,
+    });
+    expect(list[0]?.lastCommitAt).toBeTruthy();
+    expect(list[0]?.updatedAt).toBeTruthy();
+
+    const cleaned = await library.cleanDesign("note-item-3", "login");
+    expect(cleaned.removed).toEqual(["note-item-3/login"]);
+    expect(cleaned.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(await library.listDesigns()).toEqual([]);
+  });
+
+  it("removes a whole key group only when cleanDesign is called explicitly", async () => {
+    const { source, library } = await designFixture();
+    await library.snapshotDesign({ key: "note-item-4", slug: "one", sourceDir: source, title: "一" });
+    await library.snapshotDesign({ key: "note-item-4", slug: "two", sourceDir: source, title: "二" });
+    expect((await library.listDesigns()).map(entry => entry.slug).sort()).toEqual(["one", "two"]);
+    await library.cleanDesign("note-item-4", "one");
+    expect((await library.listDesigns()).map(entry => entry.slug)).toEqual(["two"]);
+    const cleaned = await library.cleanDesign("note-item-4");
+    expect(cleaned.removed).toContain("note-item-4");
+    expect(await library.listDesigns()).toEqual([]);
+  });
+
+  it("rejects path traversal in key and slug", async () => {
+    const { root, source, library } = await designFixture();
+    await expect(library.snapshotDesign({ key: "../evil", slug: "login", sourceDir: source })).rejects.toThrow(/非法的设计库 key/);
+    await expect(library.snapshotDesign({ key: "note-1", slug: "../../evil", sourceDir: source })).rejects.toThrow(/非法的设计 slug/);
+    await expect(library.snapshotDesign({ key: "note-1", slug: "a/b", sourceDir: source })).rejects.toThrow(/非法的设计 slug/);
+    await expect(library.cleanDesign("../evil")).rejects.toThrow(/非法的设计库 key/);
+    await expect(stat(path.join(root, "evil"))).rejects.toThrow();
+    await expect(stat(path.join(root, "designs", "evil"))).rejects.toThrow();
+  });
+});

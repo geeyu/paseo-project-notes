@@ -1,0 +1,630 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
+import { z } from "zod";
+import {
+  exportRecordSchema, exportSnapshotSchema, isSafeRelativeFile, renderDesignPlayerHtml, renderReportIndexHtml,
+  reportExportRequestSchema, reportNoteSchema, sanitizeLocalPaths,
+  type ExportRecord, type ExportSnapshot, type ReportArtboard, type ReportComment, type ReportDesign, type ReportExportRequest,
+  type ReportExportRequestInput, type ReportLaunch, type ReportNote, type ReportSpacePage,
+} from "../shared/report";
+import type { BoardItem, BoardSnapshot } from "../shared/schema";
+import { assertSafeSegment, copyDesignTree, DesignLibrary } from "./design-library";
+import { ensureHubServer, selectReportHost, stopHubProcess } from "./report-server";
+import { BoardStore, paseoHome } from "./store";
+
+/** A design file over this size is left out of an export bundle; a single copy will never bloat a share. */
+export const EXPORT_DESIGN_MAX_FILE_BYTES = 16 * 1024 * 1024;
+export const EXPORT_DESIGN_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
+
+export function reportRoot(env: Record<string, string | undefined> = process.env): string {
+  return path.join(paseoHome(env), "plugin-data", "project-notes");
+}
+
+export function exportsDirectory(root: string): string {
+  return path.join(root, "exports");
+}
+
+export function exportRecordsFile(root: string): string {
+  return path.join(root, "exports.json");
+}
+
+/** Data supplied by the board loader; tests and future callers may inject their own. */
+export interface ExportBoardData {
+  title?: string;
+  projects?: Array<{ id: string; name?: string }>;
+  boards: BoardSnapshot[];
+  /** Comments keyed by note id. */
+  comments?: Record<string, ReportComment[]>;
+}
+
+export interface BuildExportDeps {
+  root?: string;
+  env?: Record<string, string | undefined>;
+  now?: () => Date;
+  library?: DesignLibrary;
+  loadBoard?: (request: ReportExportRequest) => Promise<ExportBoardData> | ExportBoardData;
+  loadSpacePages?: (root: string) => Promise<ReportSpacePage[]>;
+  loadLaunches?: (root: string) => Promise<ReportLaunch[]>;
+  host?: string;
+  port?: number;
+}
+
+export interface BuildExportResult {
+  record: ExportRecord;
+  dir: string;
+  snapshot: ExportSnapshot;
+  designSnapshot?: { key: string; slug: string; commit: string; previous: string | null; snapshotCreated: true };
+}
+
+const projectRowSchema = z.looseObject({
+  projectId: z.string(),
+  customName: z.string().nullable().optional(),
+  displayName: z.string().nullable().optional(),
+});
+
+async function loadProjectNames(root: string): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  const paseo = path.resolve(root, "..", "..");
+  const raw = await readFile(path.join(paseo, "projects", "projects.json"), "utf8").catch(() => null);
+  if (!raw) return names;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    const rows = z.array(projectRowSchema).safeParse(parsed);
+    if (!rows.success) return names;
+    for (const row of rows.data) {
+      const name = row.customName ?? row.displayName;
+      if (name) names.set(row.projectId, name);
+    }
+  } catch { /* a missing or edited project list only omits names */ }
+  return names;
+}
+
+async function defaultLoadBoard(root: string): Promise<ExportBoardData> {
+  const store = new BoardStore(path.join(root, "boards"));
+  const [{ entries }, names] = await Promise.all([store.readEntries(), loadProjectNames(root)]);
+  return {
+    boards: entries.map(entry => entry.snapshot),
+    projects: [...names].map(([id, name]) => ({ id, name })),
+  };
+}
+
+const spacePageRowSchema = z.looseObject({
+  id: z.string().optional(),
+  pageId: z.string().optional(),
+  title: z.string().optional(),
+  name: z.string().optional(),
+  stage: z.string().optional(),
+  status: z.string().optional(),
+});
+
+const spaceRowSchema = z.looseObject({
+  id: z.string().optional(),
+  name: z.string().optional(),
+  title: z.string().optional(),
+  projectId: z.string().optional(),
+  state: z.string().optional(),
+  status: z.string().optional(),
+  pages: z.array(spacePageRowSchema).optional(),
+});
+
+const spacesFileSchema = z.union([
+  z.array(spaceRowSchema),
+  z.looseObject({ spaces: z.array(spaceRowSchema) }),
+]);
+
+async function defaultLoadSpacePages(root: string): Promise<ReportSpacePage[]> {
+  const raw = await readFile(path.join(root, "spaces" + ".json"), "utf8").catch(() => null);
+  if (!raw) return [];
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return []; }
+  const known = spacesFileSchema.safeParse(parsed);
+  if (!known.success) return [];
+  const spaces = Array.isArray(known.data) ? known.data : known.data.spaces;
+  const pages: ReportSpacePage[] = [];
+  for (const space of spaces) {
+    const spaceId = space.id ?? space.projectId;
+    if (!spaceId) continue;
+    for (const page of space.pages ?? []) {
+      const pageId = page.pageId ?? page.id;
+      if (!pageId) continue;
+      pages.push({
+        spaceId,
+        ...(space.name ?? space.title ? { spaceTitle: space.name ?? space.title } : {}),
+        pageId,
+        title: page.title ?? page.name ?? pageId,
+        ...(page.stage ? { stage: page.stage } : {}),
+        ...(page.status ?? space.state ?? space.status ? { status: page.status ?? space.state ?? space.status } : {}),
+      });
+    }
+  }
+  return pages;
+}
+
+const launchRowSchema = z.looseObject({
+  launchId: z.string().optional(),
+  projectId: z.string().optional(),
+  itemId: z.string().optional(),
+  stage: z.string().optional(),
+  status: z.string().optional(),
+  createdAt: z.string().optional(),
+});
+
+async function defaultLoadLaunches(root: string): Promise<ReportLaunch[]> {
+  const folder = path.join(root, "launches");
+  const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+  const launches: ReportLaunch[] = [];
+  for (const entry of entries.filter(item => item.isFile() && item.name.endsWith(".json")).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 200)) {
+    const raw = await readFile(path.join(folder, entry.name), "utf8").catch(() => null);
+    if (!raw) continue;
+    let parsed: unknown;
+    try { parsed = JSON.parse(raw); } catch { continue; }
+    const row = launchRowSchema.safeParse(parsed);
+    if (!row.success) continue;
+    const launchId = row.data.launchId ?? entry.name.replace(/\.json$/, "");
+    launches.push({
+      launchId,
+      ...(row.data.projectId ? { projectId: row.data.projectId } : {}),
+      ...(row.data.itemId ? { itemId: row.data.itemId } : {}),
+      ...(row.data.stage ? { stage: row.data.stage } : {}),
+      ...(row.data.status ? { status: row.data.status } : {}),
+      ...(row.data.createdAt ? { createdAt: row.data.createdAt } : {}),
+    });
+  }
+  return launches;
+}
+
+const artboardManifestSchema = z.looseObject({
+  id: z.string().min(1),
+  title: z.string().optional(),
+  file: z.string().min(1),
+  kind: z.string().optional(),
+  width: z.number().optional(),
+  height: z.number().optional(),
+  group: z.string().optional(),
+});
+
+const manifestSchema = z.looseObject({
+  version: z.number().optional(),
+  title: z.string().min(1),
+  kind: z.string().optional(),
+  description: z.string().optional(),
+  artboards: z.array(artboardManifestSchema).default([]),
+});
+
+export interface DesignManifestData {
+  title: string;
+  kind?: string;
+  description?: string;
+  artboards: ReportArtboard[];
+}
+
+/** Reads design.json; artboards with a path that could climb out of the design folder are dropped. */
+export async function readDesignManifest(designDir: string): Promise<DesignManifestData> {
+  let raw: string;
+  try { raw = await readFile(path.join(designDir, "design.json"), "utf8"); }
+  catch { throw new Error(`设计目录缺少 design.json：${designDir}`); } // i18n-ignore
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { throw new Error(`design.json 不是有效的 JSON：${designDir}`); } // i18n-ignore
+  const result = manifestSchema.safeParse(parsed);
+  if (!result.success) throw new Error(`design.json 格式不正确：${result.error.issues[0]?.message ?? "unknown"}`); // i18n-ignore
+  const artboards: ReportArtboard[] = result.data.artboards
+    .filter(artboard => isSafeRelativeFile(artboard.file))
+    .map(artboard => ({
+      id: artboard.id,
+      title: artboard.title?.trim() || artboard.id,
+      file: artboard.file,
+      ...(artboard.kind ? { kind: artboard.kind } : {}),
+      ...(typeof artboard.width === "number" ? { width: Math.trunc(artboard.width) } : {}),
+      ...(typeof artboard.height === "number" ? { height: Math.trunc(artboard.height) } : {}),
+      ...(artboard.group ? { group: artboard.group } : {}),
+    }));
+  return {
+    title: result.data.title,
+    ...(result.data.kind ? { kind: result.data.kind } : {}),
+    ...(result.data.description ? { description: result.data.description } : {}),
+    artboards,
+  };
+}
+
+const designCommentSchema = z.looseObject({
+  id: z.string().optional(),
+  number: z.number().optional(),
+  body: z.string().optional(),
+  status: z.string().optional(),
+  createdAt: z.union([z.string(), z.number()]).optional(),
+  resolvedAt: z.union([z.string(), z.number()]).optional(),
+  resolution: z.string().optional(),
+  anchor: z.looseObject({ artboardId: z.string().optional() }).optional(),
+});
+
+const commentsFileSchema = z.looseObject({ comments: z.array(designCommentSchema).default([]) });
+
+function timestampText(value: string | number | undefined): string | undefined {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return new Date(value).toISOString();
+  return undefined;
+}
+
+async function readDesignComments(designDir: string): Promise<ReportComment[]> {
+  const raw = await readFile(path.join(designDir, "comments.json"), "utf8").catch(() => null);
+  if (!raw) return [];
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return []; }
+  const file = commentsFileSchema.safeParse(parsed);
+  if (!file.success) return [];
+  const comments: ReportComment[] = [];
+  file.data.comments.forEach((comment, index) => {
+    if (!comment.body) return;
+    const createdAt = timestampText(comment.createdAt);
+    const resolvedAt = timestampText(comment.resolvedAt);
+    comments.push({
+      id: comment.id ?? `comment-${index + 1}`,
+      ...(typeof comment.number === "number" ? { number: comment.number } : {}),
+      body: comment.body,
+      ...(comment.status ? { status: comment.status } : {}),
+      ...(createdAt ? { createdAt } : {}),
+      ...(resolvedAt ? { resolvedAt } : {}),
+      ...(comment.resolution ? { resolution: comment.resolution } : {}),
+      ...(comment.anchor?.artboardId ? { artboardId: comment.anchor.artboardId } : {}),
+    });
+  });
+  return comments;
+}
+
+function trimComments(comments: ReportComment[] | undefined): ReportComment[] | undefined {
+  if (!comments?.length) return undefined;
+  const parsed = z.array(z.looseObject({
+    id: z.union([z.string(), z.number()]).optional(),
+    number: z.number().optional(),
+    body: z.string(),
+    author: z.string().optional(),
+    status: z.string().optional(),
+    createdAt: z.string().optional(),
+    resolvedAt: z.string().nullable().optional(),
+    resolution: z.string().optional(),
+    artboardId: z.string().optional(),
+  })).safeParse(comments.map(comment => ({
+    id: comment.id,
+    number: comment.number,
+    body: comment.body,
+    author: comment.author,
+    status: comment.status,
+    createdAt: comment.createdAt,
+    resolvedAt: comment.resolvedAt,
+    resolution: comment.resolution,
+    artboardId: comment.artboardId,
+  })));
+  if (!parsed.success) return undefined;
+  return parsed.data.flatMap((comment, index) => comment.body ? [{
+    id: String(comment.id ?? `comment-${index + 1}`),
+    ...(typeof comment.number === "number" ? { number: comment.number } : {}),
+    body: comment.body,
+    ...(comment.author ? { author: comment.author } : {}),
+    ...(comment.status ? { status: comment.status } : {}),
+    ...(comment.createdAt ? { createdAt: comment.createdAt } : {}),
+    ...(comment.resolvedAt !== undefined ? { resolvedAt: comment.resolvedAt } : {}),
+    ...(comment.resolution ? { resolution: comment.resolution } : {}),
+    ...(comment.artboardId ? { artboardId: comment.artboardId } : {}),
+  }] : []);
+}
+
+function trimNote(item: BoardItem, projectName: string | null, comments: ReportComment[] | undefined): ReportNote {
+  return reportNoteSchema.parse({
+    id: item.id,
+    projectId: item.projectId,
+    ...(projectName ? { projectName } : {}),
+    kind: item.kind,
+    title: item.title,
+    body: item.body,
+    status: item.status,
+    priority: item.priority,
+    pinned: item.pinned,
+    due: item.due ?? null,
+    tags: item.tags ?? [],
+    parentId: item.parentId ?? null,
+    poolId: item.poolId ?? null,
+    moduleId: item.moduleId ?? null,
+    ...(item.repoId ? { repoId: item.repoId } : {}),
+    ...(item.workType ? { workType: item.workType } : {}),
+    completedAt: item.completedAt ?? null,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+    deletedAt: item.deletedAt,
+    revision: item.revision,
+    ...(comments?.length ? { comments } : {}),
+  });
+}
+
+async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
+  await mkdir(path.dirname(file), { recursive: true });
+  const temp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
+  await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+  await rename(temp, file);
+}
+
+const recordQueues = new Map<string, Promise<unknown>>();
+
+function withRecordsLock<T>(root: string, work: () => Promise<T>): Promise<T> {
+  const key = path.resolve(root);
+  const previous = recordQueues.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => undefined).then(work);
+  recordQueues.set(key, run.then(() => undefined, () => undefined));
+  return run;
+}
+
+export interface ExportRecordOptions {
+  root?: string;
+  env?: Record<string, string | undefined>;
+}
+
+function recordRoot(options: ExportRecordOptions = {}): string {
+  return path.resolve(options.root ?? reportRoot(options.env));
+}
+
+async function readRecords(root: string): Promise<ExportRecord[]> {
+  const raw = await readFile(exportRecordsFile(root), "utf8").catch(error => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  });
+  if (raw === null) return [];
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { throw new Error("导出记录文件 exports.json 已损坏，无法解析"); } // i18n-ignore
+  let rows: unknown[] | null = null;
+  if (Array.isArray(parsed)) rows = parsed;
+  else if (parsed && typeof parsed === "object" && "exports" in parsed && Array.isArray(parsed.exports)) rows = parsed.exports;
+  if (!rows) throw new Error("导出记录文件 exports.json 格式不正确"); // i18n-ignore
+  return rows.flatMap(row => {
+    const checked = exportRecordSchema.safeParse(row);
+    return checked.success ? [checked.data] : [];
+  });
+}
+
+export async function listExportRecords(options: ExportRecordOptions = {}): Promise<ExportRecord[]> {
+  return readRecords(recordRoot(options));
+}
+
+export async function getExportRecord(id: string, options: ExportRecordOptions = {}): Promise<ExportRecord | null> {
+  if (!/^[A-Za-z0-9._-]{1,128}$/.test(id)) return null;
+  const records = await listExportRecords(options);
+  return records.find(record => record.id === id) ?? null;
+}
+
+export async function upsertExportRecord(record: ExportRecord, options: ExportRecordOptions = {}): Promise<ExportRecord> {
+  const root = recordRoot(options);
+  const checked = exportRecordSchema.parse(record);
+  return withRecordsLock(root, async () => {
+    const records = await readRecords(root);
+    const index = records.findIndex(item => item.id === checked.id);
+    if (index >= 0) records[index] = checked;
+    else records.push(checked);
+    await writeJsonAtomic(exportRecordsFile(root), { version: 1, exports: records });
+    return checked;
+  });
+}
+
+export async function updateExportRecord(id: string, patch: Partial<Omit<ExportRecord, "id">>, options: ExportRecordOptions = {}): Promise<ExportRecord | null> {
+  const root = recordRoot(options);
+  return withRecordsLock(root, async () => {
+    const records = await readRecords(root);
+    const index = records.findIndex(item => item.id === id);
+    if (index < 0) return null;
+    const updated = exportRecordSchema.parse({ ...records[index], ...patch, id });
+    records[index] = updated;
+    await writeJsonAtomic(exportRecordsFile(root), { version: 1, exports: records });
+    return updated;
+  });
+}
+
+/** Builds one self-contained export folder (snapshot.json + index.html + player.html + copied design files) and records it. */
+export async function buildExport(input: ReportExportRequestInput, deps: BuildExportDeps = {}): Promise<BuildExportResult> {
+  const request = reportExportRequestSchema.parse(input);
+  const env = deps.env ?? process.env;
+  const root = path.resolve(deps.root ?? reportRoot(env));
+  const now = deps.now ?? (() => new Date());
+  const createdAt = now().toISOString();
+  const id = `exp-${createdAt.replace(/[-:.TZ]/g, "").slice(0, 14)}-${randomBytes(4).toString("hex")}`;
+  const shareId = randomBytes(16).toString("hex");
+  const library = deps.library ?? new DesignLibrary(path.join(root, "designs"), { now });
+  const exportDir = path.join(exportsDirectory(root), id);
+
+  let notes: ReportNote[] = [];
+  let designs: ReportDesign[] = [];
+  let designSnapshot: BuildExportResult["designSnapshot"];
+  let designsToCopy: { sourceDir: string; slug: string } | null = null;
+  let title = request.title?.trim() || "项目笔记导出"; // i18n-ignore
+  let spacePages: ReportSpacePage[] | undefined;
+  let launches: ReportLaunch[] | undefined;
+
+  if (request.scope === "design") {
+    if (!request.designDir) throw new Error("导出设计稿需要 designDir"); // i18n-ignore
+    const sourceDir = path.resolve(request.designDir);
+    const info = await stat(sourceDir).catch(() => null);
+    if (!info?.isDirectory()) throw new Error(`设计目录不存在：${request.designDir}`); // i18n-ignore
+    const manifest = await readDesignManifest(sourceDir);
+    const slug = assertSafeSegment(request.slug ?? path.basename(sourceDir), "设计 slug"); // i18n-ignore
+    const key = assertSafeSegment(request.key ?? slug, "设计库 key"); // i18n-ignore
+    title = request.title?.trim() || manifest.title || slug;
+    const result = await library.snapshotDesign({ key, slug, sourceDir, title });
+    designSnapshot = { key, slug, commit: result.commit, previous: result.previous, snapshotCreated: true };
+    const comments = request.include.comments ? await readDesignComments(sourceDir) : undefined;
+    designs = [{
+      key,
+      slug,
+      title: manifest.title || title,
+      ...(manifest.description ? { description: manifest.description } : {}),
+      ...(manifest.kind ? { kind: manifest.kind } : {}),
+      artboards: manifest.artboards,
+      snapshotPath: `designs/${result.dir}`,
+      exportPath: `designs/${slug}`,
+      lastCommit: result.commit,
+      ...(comments?.length ? { comments } : {}),
+    }];
+    designsToCopy = { sourceDir, slug };
+  } else {
+    if (request.include.designs) {
+      const entries = await library.listDesigns();
+      for (const entry of entries) {
+        const designDir = path.join(library.root, entry.key, entry.slug);
+        let manifest: DesignManifestData;
+        try { manifest = await readDesignManifest(designDir); }
+        catch { manifest = { title: entry.title, artboards: [] }; }
+        const comments = request.include.comments ? await readDesignComments(designDir) : undefined;
+        designs.push({
+          key: entry.key,
+          slug: entry.slug,
+          title: manifest.title || entry.title,
+          ...(manifest.description ? { description: manifest.description } : {}),
+          ...(manifest.kind ? { kind: manifest.kind } : {}),
+          artboards: manifest.artboards,
+          snapshotPath: `designs/${entry.key}/${entry.slug}`,
+          exportPath: null,
+          lastCommit: entry.lastCommit,
+          ...(comments?.length ? { comments } : {}),
+        });
+      }
+    }
+    if (request.include.notes) {
+      const data = deps.loadBoard ? await deps.loadBoard(request) : await defaultLoadBoard(root);
+      if (data.title?.trim()) title = request.title?.trim() || data.title.trim();
+      const names = new Map<string, string>();
+      for (const project of data.projects ?? []) if (project.name) names.set(project.id, project.name);
+      const wanted = request.boardPath?.trim();
+      const rows = data.boards.flatMap(board => board.items.map(item => ({ item, boardProjectId: board.projectId })));
+      const byBoard = wanted
+        ? rows.filter(({ item, boardProjectId }) => {
+          const projectId = item.projectId || boardProjectId;
+          return projectId === wanted || names.get(projectId) === wanted;
+        })
+        : rows;
+      const scoped = request.scope === "board" ? byBoard.filter(({ item }) => !item.deletedAt) : byBoard;
+      notes = scoped.map(({ item }) => trimNote(
+        item,
+        names.get(item.projectId) ?? null,
+        request.include.comments ? trimComments(data.comments?.[item.id]) : undefined,
+      ));
+    }
+    if (request.include.spacePages) spacePages = await (deps.loadSpacePages ?? defaultLoadSpacePages)(root);
+    if (request.include.launches) launches = await (deps.loadLaunches ?? defaultLoadLaunches)(root);
+  }
+
+  await mkdir(exportDir, { recursive: true });
+  if (designsToCopy) {
+    await copyDesignTree(designsToCopy.sourceDir, path.join(exportDir, "designs", designsToCopy.slug), {
+      maxFileBytes: EXPORT_DESIGN_MAX_FILE_BYTES,
+      maxTotalBytes: EXPORT_DESIGN_MAX_TOTAL_BYTES,
+    });
+  }
+  const snapshot = exportSnapshotSchema.parse(sanitizeLocalPaths({
+    version: 1,
+    id,
+    title,
+    scope: request.scope,
+    generatedAt: createdAt,
+    snapshotAt: createdAt,
+    include: request.include,
+    notes,
+    designs,
+    ...(spacePages ? { spacePages } : {}),
+    ...(launches ? { launches } : {}),
+  }, [homedir(), paseoHome(env), root]));
+  await writeFile(path.join(exportDir, "snapshot.json"), `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
+  await writeFile(path.join(exportDir, "index.html"), renderReportIndexHtml(snapshot), "utf8");
+  await writeFile(path.join(exportDir, "player.html"), renderDesignPlayerHtml(snapshot), "utf8");
+  const record = exportRecordSchema.parse({
+    id,
+    dir: exportDir,
+    title: snapshot.title,
+    scope: request.scope,
+    createdAt,
+    snapshotAt: createdAt,
+    shareId,
+    host: deps.host ?? "",
+    port: deps.port ?? 0,
+    status: "exported",
+  });
+  await upsertExportRecord(record, { root });
+  return { record, dir: exportDir, snapshot, ...(designSnapshot ? { designSnapshot } : {}) };
+}
+
+export interface PublishedDesignReport {
+  id: string;
+  url: string;
+  title: string;
+  artboards: Array<{ id: string; title: string; file: string; png: string | null }>;
+  snapshot?: string;
+  snapshotCreated?: boolean;
+  previous?: string | null;
+}
+
+export interface PublishReportOptions {
+  root: string;
+  request: ReportExportRequestInput;
+  env?: Record<string, string | undefined>;
+  now?: () => Date;
+  library?: DesignLibrary;
+  loadBoard?: BuildExportDeps["loadBoard"];
+  loadSpacePages?: BuildExportDeps["loadSpacePages"];
+  loadLaunches?: BuildExportDeps["loadLaunches"];
+  host?: string;
+  local?: boolean;
+  port?: number;
+  /** Test seam: start or reuse the LAN hub; defaults to spawning a detached `notes report serve` process. */
+  ensureHub?: (options: { root: string; host: string; port: number }) => Promise<{ host: string; port: number; reused?: boolean }>;
+}
+
+/**
+ * The shared canvas/board publish path: snapshots the design, builds the bundle and ensures the read-only LAN hub
+ * serves it, then returns the shape shared/rpc.ts publishedReportSchema accepts.
+ */
+export async function publishReport(options: PublishReportOptions): Promise<PublishedDesignReport> {
+  const env = options.env ?? process.env;
+  const root = path.resolve(options.root);
+  const host = selectReportHost({ host: options.host, local: options.local });
+  const port = options.port ?? 8788;
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`端口不合法：${options.port}`); // i18n-ignore
+  const result = await buildExport(options.request, {
+    root,
+    env,
+    now: options.now,
+    library: options.library,
+    loadBoard: options.loadBoard,
+    loadSpacePages: options.loadSpacePages,
+    loadLaunches: options.loadLaunches,
+    host,
+    port,
+  });
+  const hub = await (options.ensureHub ?? ensureHubServer)({ root, host, port });
+  const url = `http://${hub.host}:${hub.port}/s/${result.record.shareId}/`;
+  const updated = await updateExportRecord(result.record.id, { host: hub.host, port: hub.port, url, status: "serving" }, { root });
+  if (!updated) throw new Error("导出记录写入失败"); // i18n-ignore
+  const design = result.snapshot.designs[0];
+  const published: PublishedDesignReport = {
+    id: result.record.id,
+    url,
+    title: updated.title,
+    artboards: (design?.artboards ?? []).map(artboard => ({ id: artboard.id, title: artboard.title, file: artboard.file, png: null })),
+    ...(result.designSnapshot ? {
+      snapshot: result.designSnapshot.commit,
+      snapshotCreated: result.designSnapshot.snapshotCreated,
+      previous: result.designSnapshot.previous,
+    } : {}),
+  };
+  return published;
+}
+
+/** Marks an export stopped; when it was the last serving export the hub process is stopped too. */
+export async function stopExport(id: string, options: ExportRecordOptions & { stopHub?: (root: string) => Promise<void> } = {}): Promise<{ id: string; status: "stopped"; serverStopped: boolean }> {
+  const root = recordRoot(options);
+  const stopped = await updateExportRecord(id, { status: "stopped" }, { root });
+  if (!stopped) throw new Error(`找不到导出记录：${id}`); // i18n-ignore
+  const remaining = (await listExportRecords({ root })).filter(record => record.status === "serving");
+  let serverStopped = false;
+  if (remaining.length === 0) {
+    try { await (options.stopHub ?? stopHubProcess)(root); serverStopped = true; } catch { serverStopped = false; }
+  }
+  return { id, status: "stopped", serverStopped };
+}
+
+export type { ExportSnapshot };

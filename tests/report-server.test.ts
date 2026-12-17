@@ -1,0 +1,168 @@
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { createReportHubServer, createReportServer, selectReportHost } from "../server/report-server";
+
+const directories: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(directories.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
+});
+
+interface Reply { status: number; headers: http.IncomingHttpHeaders; body: string }
+
+function request(port: number, requestPath: string, method = "GET"): Promise<Reply> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: "127.0.0.1", port, path: requestPath, method }, res => {
+      const chunks: Buffer[] = [];
+      res.on("data", chunk => chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.once("error", reject);
+    req.end();
+  });
+}
+
+async function exportFixture() {
+  const root = await mkdtemp(path.join(tmpdir(), "pn-report-server-"));
+  directories.push(root);
+  const dir = path.join(root, "bundle");
+  await mkdir(path.join(dir, "nested"), { recursive: true });
+  await mkdir(path.join(dir, "noindex"), { recursive: true });
+  await writeFile(path.join(dir, "index.html"), "<!doctype html><h1>离线首页</h1>", "utf8");
+  await writeFile(path.join(dir, "data.json"), "{\"ok\":true}", "utf8");
+  await writeFile(path.join(dir, "nested", "index.html"), "<h1>二级页面</h1>", "utf8");
+  await writeFile(path.join(root, "secret.txt"), "TOP SECRET", "utf8");
+  return { root, dir };
+}
+
+describe("selectReportHost", () => {
+  it("only picks loopback when --local is explicit and rejects unspecified addresses", () => {
+    expect(selectReportHost({ local: true })).toBe("127.0.0.1");
+    expect(selectReportHost({ host: "192.168.1.20" })).toBe("192.168.1.20");
+    expect(() => selectReportHost({ host: "127.0.0.1" })).toThrow(/--local/);
+    expect(() => selectReportHost({ host: "0.0.0.0" })).toThrow(/拒绝/);
+    expect(() => selectReportHost({ host: "::" })).toThrow(/拒绝/);
+    expect(() => selectReportHost({ host: "::1", local: true })).toThrow();
+    expect(() => selectReportHost({ local: true, host: "10.0.0.2" })).toThrow(/--local/);
+  });
+});
+
+describe("createReportServer", () => {
+  it("serves only the share path with GET/HEAD, no-store/nosniff and refuses traversal", async () => {
+    const { root, dir } = await exportFixture();
+    const shareId = randomBytes(16).toString("hex");
+    const handle = await createReportServer({ dir, host: "127.0.0.1", port: 0, shareId });
+    try {
+      expect(handle.url).toBe(`http://127.0.0.1:${handle.port}/s/${shareId}/`);
+      expect(handle.port).toBeGreaterThan(0);
+
+      const home = await request(handle.port, `/s/${shareId}/`);
+      expect(home.status).toBe(200);
+      expect(home.body).toContain("离线首页");
+      expect(home.headers["cache-control"]).toBe("no-store");
+      expect(home.headers["x-content-type-options"]).toBe("nosniff");
+      expect(home.headers["content-type"]).toContain("text/html");
+
+      const file = await request(handle.port, `/s/${shareId}/data.json`);
+      expect(file.status).toBe(200);
+      expect(file.body).toBe("{\"ok\":true}");
+      expect(file.headers["content-type"]).toContain("application/json");
+
+      const head = await request(handle.port, `/s/${shareId}/index.html`, "HEAD");
+      expect(head.status).toBe(200);
+      expect(head.body).toBe("");
+      expect(head.headers["cache-control"]).toBe("no-store");
+
+      const nested = await request(handle.port, `/s/${shareId}/nested/`);
+      expect(nested.status).toBe(200);
+      expect(nested.body).toContain("二级页面");
+
+      const noIndex = await request(handle.port, `/s/${shareId}/noindex/`);
+      expect(noIndex.status).toBe(404);
+
+      const wrong = await request(handle.port, `/s/${"0".repeat(32)}/index.html`);
+      expect(wrong.status).toBe(404);
+      const bare = await request(handle.port, "/");
+      expect(bare.status).toBe(404);
+      const bareExport = await request(handle.port, "/index.html");
+      expect(bareExport.status).toBe(404);
+      const invalidShare = await request(handle.port, "/s/not-a-share/index.html");
+      expect(invalidShare.status).toBe(404);
+
+      for (const traversal of [
+        `/s/${shareId}/../secret.txt`,
+        `/s/${shareId}/%2e%2e/secret.txt`,
+        `/s/${shareId}/..%2Fsecret.txt`,
+        `/s/${shareId}/nested/../../secret.txt`,
+        `/s/${shareId}/%2e%2e%2fsecret.txt`,
+        `/s/${shareId}/..%5csecret.txt`,
+      ]) {
+        const reply = await request(handle.port, traversal);
+        expect(reply.status, traversal).toBe(404);
+        expect(reply.body).not.toContain("TOP SECRET");
+      }
+
+      const post = await request(handle.port, `/s/${shareId}/index.html`, "POST");
+      expect(post.status).toBe(405);
+      expect(post.headers.allow).toBe("GET, HEAD");
+      expect(post.headers["cache-control"]).toBe("no-store");
+      const put = await request(handle.port, `/s/${shareId}/index.html`, "PUT");
+      expect(put.status).toBe(405);
+
+      const outside = path.join(root, "secret.txt");
+      const link = path.join(dir, "link.txt");
+      await symlink(outside, link);
+      const viaLink = await request(handle.port, `/s/${shareId}/link.txt`);
+      expect(viaLink.status).toBe(404);
+    } finally {
+      await handle.close();
+    }
+    await expect(request(handle.port, `/s/${shareId}/index.html`)).rejects.toThrow();
+  });
+
+  it("rejects 0.0.0.0, :: and malformed share ids", async () => {
+    const { dir } = await exportFixture();
+    const shareId = randomBytes(16).toString("hex");
+    await expect(createReportServer({ dir, host: "0.0.0.0", port: 0, shareId })).rejects.toThrow(/拒绝/);
+    await expect(createReportServer({ dir, host: "::", port: 0, shareId })).rejects.toThrow(/拒绝/);
+    await expect(createReportServer({ dir, host: "127.0.0.1", port: 0, shareId: "short" })).rejects.toThrow(/shareId/);
+    await expect(createReportServer({ dir: path.join(dir, "missing"), host: "127.0.0.1", port: 0, shareId })).rejects.toThrow(/导出目录不存在/);
+  });
+
+  it("reports a clear error when the port is already used", async () => {
+    const { dir } = await exportFixture();
+    const shareId = randomBytes(16).toString("hex");
+    const first = await createReportServer({ dir, host: "127.0.0.1", port: 0, shareId });
+    try {
+      await expect(createReportServer({ dir, host: "127.0.0.1", port: first.port, shareId })).rejects.toThrow(/端口已被占用/);
+    } finally {
+      await first.close();
+    }
+  });
+});
+
+describe("createReportHubServer", () => {
+  it("resolves share ids through exports.json and stops serving a record once it is stopped", async () => {
+    const { root, dir } = await exportFixture();
+    const shareId = randomBytes(16).toString("hex");
+    const recordsFile = path.join(root, "exports.json");
+    const record = { id: "exp-1", dir, title: "导出", scope: "design", createdAt: "2026-01-01T00:00:00.000Z", snapshotAt: "2026-01-01T00:00:00.000Z", shareId, host: "127.0.0.1", port: 0, status: "serving" };
+    await writeFile(recordsFile, JSON.stringify({ version: 1, exports: [record] }), "utf8");
+    const hub = await createReportHubServer({ root, host: "127.0.0.1", port: 0 });
+    try {
+      const ok = await request(hub.port, `/s/${shareId}/index.html`);
+      expect(ok.status).toBe(200);
+      expect(ok.body).toContain("离线首页");
+      expect((await request(hub.port, `/s/${"1".repeat(32)}/index.html`)).status).toBe(404);
+
+      await writeFile(recordsFile, JSON.stringify({ version: 1, exports: [{ ...record, status: "stopped" }] }), "utf8");
+      expect((await request(hub.port, `/s/${shareId}/index.html`)).status).toBe(404);
+    } finally {
+      await hub.close();
+    }
+  });
+});

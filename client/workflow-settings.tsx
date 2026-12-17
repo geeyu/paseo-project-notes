@@ -1,0 +1,368 @@
+import { currentLanguage } from "../shared/i18n";
+import { t } from "../shared/text";
+import { launchOptionsRpc } from "../shared/launch";
+import {
+  TEMPLATE_VARIABLES, templateVariables, workflowsReadRpc, workflowsWriteRpc,
+  type WorkflowConfig, type WorkflowIssue, type WorkflowStage, type WorkflowTemplateKey,
+} from "../shared/workflows";
+import { useRpc } from "@getpaseo/plugin/client";
+import { Modal, copyText, useToast } from "@getpaseo/plugin/client/react-native";
+import type { PluginTheme } from "@getpaseo/plugin";
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Text, View } from "react-native";
+import { Badge, Banner, Button, Chip, Divider, Segmented, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { FormField } from "./ui";
+import {
+  addRole, addStage, addWorkflow, deleteStage, deleteWorkflow, exportConfig, issueLevel, issueLevelLabel, issueTab, issueTabLabel,
+  knownRoles, labelsToText, linesToText, listToText, mergeIssues, parseImportedConfig, renameStage, renameWorkflow, roleLabel,
+  setDefaultWorkflow, setRole, stageRoleKey, textToLabels, textToLines, textToList, updateSpace, updateStage, validateDraft,
+  type WorkflowTab,
+} from "./workflow-form";
+
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error ?? "");
+
+/** Keeps raw typing (trailing separators, partial lines) while committing a parsed value; resyncs on external rewrites. */
+function useParsedField(external: string, parse: (text: string) => string) {
+  const [text, setText] = useState(external);
+  const emitted = useRef(external);
+  useEffect(() => {
+    if (external === emitted.current) return;
+    emitted.current = external;
+    setText(external);
+  }, [external]);
+  const onType = (next: string) => {
+    setText(next);
+    const normalized = parse(next);
+    emitted.current = normalized;
+    return normalized;
+  };
+  return { text, onType };
+}
+
+function LabelsField({ theme, value, onChange }: { theme: PluginTheme; value: Record<string, string> | undefined; onChange: (value: Record<string, string> | undefined) => void }) {
+  const field = useParsedField(labelsToText(value), next => labelsToText(textToLabels(next)));
+  return <FormField theme={theme} label={t("workflowSettings.workflowsStageLabels")} value={field.text} placeholder={t("workflowSettings.workflowsStageLabelsPlaceholder")} multiline minHeight={64}
+    onChangeText={next => onChange(textToLabels(field.onType(next)))} />;
+}
+
+function TextListField({ theme, label, value, onChange, hint, placeholder, minHeight }: {
+  theme: PluginTheme; label: string; value: readonly string[]; onChange: (value: string[]) => void; hint?: string; placeholder?: string; minHeight?: number;
+}) {
+  const field = useParsedField(listToText(value), text => listToText(textToList(text)));
+  return <FormField theme={theme} label={label} value={field.text} placeholder={placeholder} minHeight={minHeight} footer={hint ? { text: hint } : null}
+    onChangeText={next => onChange(textToList(field.onType(next)))} />;
+}
+
+function LinesField({ theme, label, value, onChange, hint }: { theme: PluginTheme; label: string; value: readonly string[]; onChange: (value: string[]) => void; hint?: string }) {
+  const field = useParsedField(linesToText(value), text => linesToText(textToLines(text)));
+  return <FormField theme={theme} label={label} value={field.text} multiline minHeight={84} footer={hint ? { text: hint } : null}
+    onChangeText={next => onChange(textToLines(field.onType(next)))} />;
+}
+
+export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
+  const read = useRpc(workflowsReadRpc);
+  const write = useRpc(workflowsWriteRpc);
+  const optionsRpc = useRpc(launchOptionsRpc);
+  const toast = useToast();
+  const query = useQuery({
+    queryKey: ["project-notes", "workflows", currentLanguage()],
+    queryFn: () => read({}), retry: false, refetchOnWindowFocus: false, staleTime: 30_000,
+  });
+  const options = useQuery({
+    queryKey: ["project-notes", "launch-options", "workflow-settings", currentLanguage()],
+    queryFn: () => optionsRpc({}), retry: false, refetchOnWindowFocus: false, staleTime: 5 * 60_000,
+  });
+  const [draft, setDraft] = useState<WorkflowConfig | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [defaults, setDefaults] = useState<WorkflowConfig | null>(null);
+  const [serverIssues, setServerIssues] = useState<WorkflowIssue[]>([]);
+  const [tab, setTab] = useState<WorkflowTab>("space");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [restoreArmed, setRestoreArmed] = useState(false);
+  const [modal, setModal] = useState<"import" | "export" | null>(null);
+  const [importText, setImportText] = useState("");
+  const [importError, setImportError] = useState<string | null>(null);
+  const [newRole, setNewRole] = useState("");
+  const [addingRole, setAddingRole] = useState(false);
+
+  useEffect(() => {
+    if (!query.data) return;
+    setDraft(query.data.config);
+    setRevision(query.data.revision);
+    setDefaults(query.data.defaults);
+    setServerIssues(query.data.issues);
+  }, [query.data]);
+
+  const agents = options.data?.agents ?? [];
+  const profileIds = useMemo(() => agents.map(agent => agent.id), [agents]);
+  const localIssues = useMemo(() => draft ? validateDraft(draft, options.data ? profileIds : undefined) : [], [draft, options.data, profileIds]);
+  const issues = useMemo(() => mergeIssues(localIssues, serverIssues), [localIssues, serverIssues]);
+
+  const change = (next: WorkflowConfig) => { setDraft(next); setError(null); setNotice(null); setRestoreArmed(false); };
+
+  const save = async () => {
+    if (!draft || saving) return;
+    setSaving(true); setError(null); setNotice(null);
+    try {
+      const result = await write({ expectedRevision: revision, config: draft });
+      setDraft(result.config); setRevision(result.revision); setDefaults(result.defaults); setServerIssues(result.issues);
+      setNotice(t("workflowSettings.saved"));
+      toast.show(t("workflowSettings.saved"), { variant: "success" });
+    } catch (failure) {
+      setError(t("workflowSettings.saveFailed", { error: errorText(failure) }));
+    } finally { setSaving(false); }
+  };
+
+  const restoreDefaults = () => {
+    if (!defaults) return;
+    if (!restoreArmed) { setRestoreArmed(true); setNotice(t("workflowSettings.restoreConfirm")); return; }
+    setRestoreArmed(false);
+    setDraft(defaults);
+    setError(null);
+    setNotice(t("workflowSettings.restoredNotice"));
+  };
+
+  const openImport = () => { setImportText(""); setImportError(null); setModal("import"); };
+  const applyImport = () => {
+    const parsed = parseImportedConfig(importText);
+    if (!parsed.ok) { setImportError(t("workflowSettings.importInvalid", { error: parsed.error })); return; }
+    change(parsed.config);
+    setNotice(t("workflowSettings.importApplied"));
+    setImportError(null);
+    setModal(null);
+  };
+  const copyExport = async () => {
+    try { await copyText(exportConfig(draft!)); toast.show(t("workflowSettings.copied"), { variant: "success" }); }
+    catch (failure) { toast.error(t("workflowSettings.copyFailed", { error: errorText(failure) })); }
+  };
+
+  if (query.isPending && !draft) return <View style={{ gap: space.sm }}>
+    <Text style={{ color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("workflowSettings.title")}</Text>
+    <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.small }}>{t("workflowSettings.loading")}</Text>
+  </View>;
+  if (query.isError && !draft) return <View style={{ gap: space.sm }}>
+    <Text style={{ color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("workflowSettings.title")}</Text>
+    <Banner theme={theme} tone="danger" message={t("workflowSettings.loadFailed", { error: errorText(query.error) })} action={{ label: t("workflowSettings.reload"), onPress: () => void query.refetch() }} />
+  </View>;
+  if (!draft) return null;
+
+  const { colors } = theme;
+  const tabs = [
+    { value: "space" as const, label: t("workflowSettings.tabsSpace") },
+    { value: "roles" as const, label: t("workflowSettings.tabsRoles") },
+    { value: "workflows" as const, label: t("workflowSettings.tabsWorkflows") },
+    { value: "templates" as const, label: t("workflowSettings.tabsTemplates") },
+  ];
+  const templateKeys: { key: WorkflowTemplateKey; label: string }[] = [
+    { key: "task", label: t("workflowSettings.templatesTask") },
+    { key: "parent", label: t("workflowSettings.templatesParent") },
+    { key: "syncNote", label: t("workflowSettings.templatesSyncNote") },
+    { key: "analyze", label: t("workflowSettings.templatesAnalyze") },
+  ];
+  const workflowEntries = Object.entries(draft.workflows.items);
+
+  const spaceTab = <View style={{ gap: space.md }}>
+    <View style={{ gap: space.xs }}>
+      <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{t("workflowSettings.spaceModeLabel")}</Text>
+      <Segmented theme={theme} value={draft.space.mode} accessibilityLabel={t("workflowSettings.spaceModeLabel")}
+        options={[
+          { value: "per-pool", label: t("workflowSettings.spaceModePerPool") },
+          { value: "per-repo", label: t("workflowSettings.spaceModePerRepo") },
+          { value: "per-task", label: t("workflowSettings.spaceModePerTask") },
+        ]} onChange={mode => change(updateSpace(draft, { mode }))} />
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("workflowSettings.spaceModeHint")}</Text>
+    </View>
+    <View style={{ gap: space.xs }}>
+      <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{t("workflowSettings.spaceIsolationLabel")}</Text>
+      <Segmented theme={theme} value={draft.space.isolation} accessibilityLabel={t("workflowSettings.spaceIsolationLabel")}
+        options={[
+          { value: "local", label: t("workflowSettings.spaceIsolationLocal") },
+          { value: "worktree", label: t("workflowSettings.spaceIsolationWorktree") },
+        ]} onChange={isolation => change(updateSpace(draft, { isolation }))} />
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("workflowSettings.spaceIsolationHint")}</Text>
+    </View>
+    <View style={{ gap: space.xs }}>
+      <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{t("workflowSettings.spaceConcurrentLabel")}</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
+        {[1, 2, 3, 4, 5, 6, 7, 8].map(count => <Chip key={count} theme={theme} label={`${count}`} selected={draft.space.concurrent === count}
+          onPress={() => change(updateSpace(draft, { concurrent: count }))} />)}
+      </View>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("workflowSettings.spaceConcurrentHint")}</Text>
+      {draft.space.concurrent > 1 ? <Banner theme={theme} tone="warning" message={t("workflowSettings.spaceConcurrentRisk")} /> : null}
+    </View>
+    <FormField theme={theme} label={t("workflowSettings.spaceTitleLabel")} value={draft.space.title}
+      footer={{ text: t("workflowSettings.spaceTitleHint", { vars: TEMPLATE_VARIABLES.spaceTitle.join(", ") }) }}
+      onChangeText={title => change(updateSpace(draft, { title }))} />
+  </View>;
+
+  const rolesTab = <View style={{ gap: space.md }}>
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{t("workflowSettings.rolesHint")}</Text>
+    {options.isError ? <Banner theme={theme} tone="warning" message={t("workflowSettings.rolesAgentsFailed", { error: errorText(options.error) })} /> : null}
+    {knownRoles(draft).map(role => {
+      const current = draft.roles[role] ?? "";
+      return <View key={role} style={{ gap: space.xs, padding: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{roleLabel(role)}</Text>
+          {!current ? <Badge theme={theme} label={t("workflowSettings.rolesUnmapped")} tone="warning" /> : null}
+        </View>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
+          <Chip theme={theme} label={t("workflowSettings.rolesUnmapped")} selected={!current} onPress={() => change(setRole(draft, role, ""))} />
+          {agents.map(agent => <Chip key={agent.id} theme={theme} label={agent.name || agent.id} selected={current === agent.id}
+            onPress={() => change(setRole(draft, role, agent.id))} />)}
+          {current && !profileIds.includes(current) ? <Chip theme={theme} label={current} selected tone="danger" onPress={() => undefined} /> : null}
+        </View>
+      </View>;
+    })}
+    {addingRole ? <View style={{ flexDirection: "row", alignItems: "flex-end", gap: space.sm }}>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <FormField theme={theme} label={t("workflowSettings.rolesAdd")} value={newRole} placeholder={t("workflowSettings.rolesAddPlaceholder")} onChangeText={setNewRole} />
+      </View>
+      <Button theme={theme} label={t("workflowSettings.rolesAddConfirm")} disabled={!newRole.trim()} onPress={() => { change(addRole(draft, newRole)); setNewRole(""); setAddingRole(false); }} />
+    </View> : <View style={{ flexDirection: "row" }}>
+      <Button theme={theme} label={t("workflowSettings.rolesAdd")} icon="Plus" size="sm" variant="ghost" onPress={() => setAddingRole(true)} />
+    </View>}
+  </View>;
+
+  const workflowsTab = <View style={{ gap: space.md }}>
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{t("workflowSettings.workflowsHint")}</Text>
+    <View style={{ gap: space.xs }}>
+      <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{t("workflowSettings.workflowsDefault")}</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
+        {workflowEntries.map(([id, workflow]) => <Chip key={id} theme={theme} label={workflow.name || id} selected={draft.workflows.default === id}
+          onPress={() => change(setDefaultWorkflow(draft, id))} />)}
+      </View>
+    </View>
+    {workflowEntries.map(([id, workflow]) => <View key={id} style={{ gap: space.sm, padding: space.md, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        {draft.workflows.default === id ? <Badge theme={theme} label={t("workflowSettings.workflowsDefaultBadge")} tone="info" /> : null}
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <FormField theme={theme} label={t("workflowSettings.workflowsName")} value={workflow.name} onChangeText={name => change(renameWorkflow(draft, id, name))} />
+        </View>
+        {draft.workflows.default !== id ? <Button theme={theme} label={t("workflowSettings.workflowsMakeDefault")} size="sm" variant="ghost" disabled={!workflowEntries.length} onPress={() => change(setDefaultWorkflow(draft, id))} /> : null}
+        <Button theme={theme} label={t("workflowSettings.workflowsDelete")} size="sm" variant="ghost" tone="danger" disabled={workflowEntries.length <= 1} onPress={() => change(deleteWorkflow(draft, id))} />
+      </View>
+      {workflow.stages.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("workflowSettings.workflowsNoStages")}</Text> : null}
+      {workflow.stages.map((stage, index) => <StageEditor key={index} theme={theme} config={draft} stage={stage} agents={agents}
+        onChange={patch => change(updateStage(draft, id, index, patch))}
+        onRename={nextId => change(renameStage(draft, id, index, nextId))}
+        onDelete={() => change(deleteStage(draft, id, index))} />)}
+      <View style={{ flexDirection: "row" }}>
+        <Button theme={theme} label={t("workflowSettings.workflowsAddStage")} icon="Plus" size="sm" onPress={() => change(addStage(draft, id))} />
+      </View>
+    </View>)}
+    <View style={{ flexDirection: "row" }}>
+      <Button theme={theme} label={t("workflowSettings.workflowsAdd")} icon="Plus" size="sm" variant="ghost" onPress={() => {
+        const added = addWorkflow(draft);
+        change(added.config);
+        setTab("workflows");
+      }} />
+    </View>
+  </View>;
+
+  const templatesTab = <View style={{ gap: space.md }}>
+    {templateKeys.map(({ key, label }) => <FormField key={key} theme={theme} label={label} value={draft.templates[key]} multiline minHeight={110}
+      footer={{ text: t("workflowSettings.templatesVariables", { vars: templateVariables(key, draft).join(", ") }) }}
+      onChangeText={value => change({ ...draft, templates: { ...draft.templates, [key]: value } })} />)}
+    <Divider theme={theme} />
+    <LinesField theme={theme} label={t("workflowSettings.skillsRoots")} value={draft.skills.roots} hint={t("workflowSettings.skillsRootsHint")}
+      onChange={roots => change({ ...draft, skills: { ...draft.skills, roots } })} />
+    <TextListField theme={theme} label={t("workflowSettings.skillsDefaults")} value={draft.skills.default} hint={t("workflowSettings.skillsDefaultsHint")}
+      onChange={list => change({ ...draft, skills: { ...draft.skills, default: list } })} />
+  </View>;
+
+  return <View style={{ gap: space.md }}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
+      <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{t("workflowSettings.title")}</Text>
+      <Button theme={theme} label={t("workflowSettings.importJson")} icon="Upload" size="sm" onPress={openImport} disabled={saving} />
+      <Button theme={theme} label={t("workflowSettings.exportJson")} icon="Download" size="sm" onPress={() => setModal("export")} disabled={saving} />
+      <Button theme={theme} label={restoreArmed ? t("workflowSettings.restoreConfirm") : t("workflowSettings.restoreDefault")} icon="RotateCcw" size="sm" tone={restoreArmed ? "warning" : undefined} onPress={restoreDefaults} disabled={saving || !defaults} />
+      <Button theme={theme} label={saving ? t("workflowSettings.saving") : t("workflowSettings.save")} icon="Save" variant="primary" size="sm" busy={saving} disabled={saving} onPress={() => void save()} />
+    </View>
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{t("workflowSettings.info")}</Text>
+    {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
+    {notice ? <Banner theme={theme} tone="info" message={notice} /> : null}
+    <Segmented theme={theme} value={tab} options={tabs} onChange={setTab} accessibilityLabel={t("workflowSettings.title")} />
+    <View style={{ padding: space.md, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+      {tab === "space" ? spaceTab : tab === "roles" ? rolesTab : tab === "workflows" ? workflowsTab : templatesTab}
+    </View>
+    <View style={{ gap: space.xs }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("workflowSettings.issuesTitle")}</Text>
+        {issues.length === 0 ? <Badge theme={theme} label={t("workflowSettings.issuesNone")} tone="success" icon="Check" /> : <Badge theme={theme} label={`${issues.length}`} tone="warning" icon="TriangleAlert" />}
+      </View>
+      {issues.map((issue, index) => {
+        const level = issueLevel(issue);
+        const target = issueTab(issue);
+        return <View key={`${issue.code}:${issue.path}:${index}`} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.sm, borderRadius: radius.sm,
+          borderWidth: hairline, borderColor: toneColor(theme, level === "error" ? "danger" : "warning", "line"), backgroundColor: toneColor(theme, level === "error" ? "danger" : "warning", "soft") }}>
+          <Badge theme={theme} label={issueLevelLabel(level)} tone={level === "error" ? "danger" : "warning"} />
+          <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, lineHeight: 18 }}>{issue.message}</Text>
+          <Button theme={theme} label={t("workflowSettings.issuesGoto", { tab: issueTabLabel(target) })} size="sm" variant="ghost" onPress={() => setTab(target)} />
+        </View>;
+      })}
+    </View>
+    <Modal title={modal === "import" ? t("workflowSettings.importTitle") : t("workflowSettings.exportTitle")} open={modal !== null} onOpenChange={open => { if (!open) setModal(null); }}>
+      <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+        {modal === "import" ? <>
+          <FormField theme={theme} label={t("workflowSettings.importPlaceholder")} value={importText} multiline minHeight={180} onChangeText={value => { setImportText(value); setImportError(null); }} />
+          {importError ? <Banner theme={theme} tone="danger" message={importError} /> : null}
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+            <Button theme={theme} label={t("workflowSettings.close")} onPress={() => setModal(null)} />
+            <Button theme={theme} label={t("workflowSettings.importApply")} variant="primary" disabled={!importText.trim()} onPress={applyImport} />
+          </View>
+        </> : <>
+          <Text selectable style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 18 }}>{exportConfig(draft)}</Text>
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+            <Button theme={theme} label={t("workflowSettings.close")} onPress={() => setModal(null)} />
+            <Button theme={theme} label={t("workflowSettings.copy")} icon="Copy" variant="primary" onPress={() => void copyExport()} />
+          </View>
+        </>}
+      </Modal.Content>
+    </Modal>
+  </View>;
+}
+
+function StageEditor({ theme, config, stage, agents, onChange, onRename, onDelete }: {
+  theme: PluginTheme; config: WorkflowConfig; stage: WorkflowStage; agents: readonly { id: string; name: string }[];
+  onChange: (patch: Partial<WorkflowStage>) => void; onRename: (id: string) => void; onDelete: () => void;
+}) {
+  const { colors } = theme;
+  const role = stageRoleKey(stage);
+  const roleOptions = [...new Set([...knownRoles(config), ...(role ? [role] : [])])];
+  return <View style={{ gap: space.sm, padding: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+    <View style={{ flexDirection: "row", alignItems: "flex-end", gap: space.sm }}>
+      <View style={{ flex: 1, minWidth: 0 }}>
+        <FormField theme={theme} label={t("workflowSettings.workflowsStageId")} value={stage.id} onChangeText={onRename} />
+      </View>
+      <Button theme={theme} label={t("workflowSettings.workflowsDeleteStage")} size="sm" variant="ghost" tone="danger" onPress={onDelete} />
+    </View>
+    <View style={{ gap: space.xs }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("workflowSettings.workflowsStageRole")}</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
+        <Chip theme={theme} label={t("workflowSettings.workflowsStageRoleUnset")} selected={!role && !stage.agent} onPress={() => onChange({ role: undefined, agent: undefined })} />
+        {roleOptions.map(name => <Chip key={name} theme={theme} label={roleLabel(name)} selected={role === name}
+          onPress={() => onChange({ role: name, agent: undefined })} />)}
+        {stage.agent && !role ? <Chip theme={theme} label={stage.agent} selected onPress={() => undefined} /> : null}
+      </View>
+      {role && draftRoleMissing(config, role, agents) ? <Text style={{ color: colors.statusWarning, fontSize: fontSize.meta }}>{t("workflowSettings.rolesUnmapped")}</Text> : null}
+    </View>
+    <TextListField theme={theme} label={t("workflowSettings.workflowsStageSkills")} placeholder={t("workflowSettings.workflowsStageSkillsPlaceholder")}
+      value={stage.skills ?? []} onChange={list => onChange({ skills: list.length ? list : undefined })} />
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+      <Chip theme={theme} icon={stage.syncNote ? "Check" : undefined} label={t("workflowSettings.workflowsStageSyncNote")} selected={Boolean(stage.syncNote)}
+        onPress={() => onChange({ syncNote: !stage.syncNote })} />
+    </View>
+    <FormField theme={theme} label={t("workflowSettings.workflowsStageTemplate")} value={stage.template ?? ""} placeholder={t("workflowSettings.workflowsStageTemplatePlaceholder")} multiline minHeight={72}
+      onChangeText={value => onChange({ template: value ? value : undefined })} />
+    <LabelsField theme={theme} value={stage.labels} onChange={labels => onChange({ labels })} />
+  </View>;
+}
+
+function draftRoleMissing(config: WorkflowConfig, role: string, agents: readonly { id: string }[]): boolean {
+  const mapped = config.roles[role];
+  if (!mapped) return true;
+  return agents.length > 0 && !agents.some(agent => agent.id === mapped);
+}

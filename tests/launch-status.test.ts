@@ -72,6 +72,13 @@ describe("agent states on a card", () => {
     expect(entries.find(entry => entry.phase === "rejected")?.error).toBe("所选 provider 不可用");
   });
 
+  it("shows a queued launch as queued so the detail can offer cancel", () => {
+    const entries = launchEntries(directory([]), itemId, [record({ launchId: "launch-q", stage: "queued", agentId: null, workspaceId: "ws-1" })]);
+    expect(phases(entries)).toEqual(["queued"]);
+    expect(entries[0]).toMatchObject({ phase: "queued", launchId: "launch-q" });
+    expect(primaryLaunch(entries)?.phase).toBe("queued");
+  });
+
   it("finds the live agent of a record by its launch label too, once", () => {
     const entries = launchEntries(directory([lite({ id: "agent-x" })]), itemId, [record({ agentId: null, stage: "uncertain" })]);
     expect(entries).toHaveLength(1);

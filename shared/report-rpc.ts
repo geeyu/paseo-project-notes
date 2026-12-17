@@ -1,0 +1,42 @@
+import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+import {
+  designLibraryEntrySchema,
+  exportRecordSchema,
+  reportExportRpcInputSchema,
+  reportExportRpcOutputSchema,
+} from "./report";
+
+export const designLibraryListRpc = defineRpc({
+  name: "project-notes.design-library.list",
+  input: z.object({}),
+  output: z.object({ designs: z.array(designLibraryEntrySchema) }),
+});
+
+export const designLibraryCleanRpc = defineRpc({
+  name: "project-notes.design-library.clean",
+  input: z.object({
+    key: z.string().min(1).max(128),
+    slug: z.string().min(1).max(128).optional(),
+    confirm: z.literal(true),
+  }),
+  output: z.object({ removed: z.array(z.string()), commit: z.string().nullable() }),
+});
+
+export const reportExportRpc = defineRpc({
+  name: "project-notes.report.export",
+  input: reportExportRpcInputSchema,
+  output: reportExportRpcOutputSchema,
+});
+
+export const reportListRpc = defineRpc({
+  name: "project-notes.report.list",
+  input: z.object({}),
+  output: z.object({ exports: z.array(exportRecordSchema) }),
+});
+
+export const reportStopRpc = defineRpc({
+  name: "project-notes.report.stop",
+  input: z.object({ id: z.string().min(1).max(128) }),
+  output: z.object({ id: z.string(), status: z.literal("stopped"), serverStopped: z.boolean() }),
+});

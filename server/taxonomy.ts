@@ -84,11 +84,12 @@ export function applyTaxonomyOperation(taxonomy: Taxonomy, operation: Operation)
   } else if (operation.type === "module.create") {
     if (!pools.some(pool => pool.id === operation.poolId)) throw new Error(t("tree.poolMissing"));
     if (modules.length >= 300) throw new Error(t("tree.moduleLimit"));
-    modules.push({ id: randomUUID(), poolId: operation.poolId, name: operation.name, order: modules.filter(value => value.poolId === operation.poolId).length, createdAt: now });
+    modules.push({ id: randomUUID(), poolId: operation.poolId, name: operation.name, order: modules.filter(value => value.poolId === operation.poolId).length, createdAt: now, ...(operation.repoId !== undefined ? { repoId: operation.repoId } : {}) });
   } else if (operation.type === "module.update") {
     const module = modules.find(value => value.id === operation.id);
     if (!module) throw new Error(t("tree.moduleMissing"));
-    module.name = operation.name;
+    if (operation.name !== undefined) module.name = operation.name;
+    if (operation.repoId !== undefined) module.repoId = operation.repoId;
   } else if (operation.type === "module.move") {
     const module = modules.find(value => value.id === operation.id);
     if (!module) throw new Error(t("tree.moduleMissing"));

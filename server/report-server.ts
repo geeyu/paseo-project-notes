@@ -1,0 +1,429 @@
+import { spawn } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import net from "node:net";
+import { networkInterfaces, tmpdir } from "node:os";
+import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { z } from "zod";
+import { exportRecordSchema } from "../shared/report";
+
+/**
+ * Read-only LAN report server. It binds one concrete IPv4 address (never 0.0.0.0/::), serves only a share's static
+ * export folder under /s/<shareId>/, answers GET/HEAD only and sends no-store/nosniff on every response.
+ */
+
+const SHARE_ID = /^[a-f0-9]{32}$/;
+const FORBIDDEN_HOSTS = new Set(["", "0.0.0.0", "::", "::0", "0:0:0:0:0:0:0:0", "::ffff:0.0.0.0"]);
+
+export interface HostSelectionOptions {
+  /** Explicit IPv4 address supplied with --host. */
+  host?: string;
+  /** --local: bind 127.0.0.1 only. */
+  local?: boolean;
+}
+
+function firstLanIPv4(): string | null {
+  for (const entries of Object.values(networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (!entry.internal && entry.family === "IPv4") return entry.address;
+    }
+  }
+  return null;
+}
+
+export function assertBindHost(host: string): string {
+  const value = host.trim();
+  if (FORBIDDEN_HOSTS.has(value) || !net.isIPv4(value)) throw new Error(`拒绝监听非具体 IPv4 地址：${value || "(空)"}`); // i18n-ignore
+  return value;
+}
+
+export function selectReportHost(options: HostSelectionOptions = {}): string {
+  if (options.local) {
+    if (options.host && options.host !== "127.0.0.1") throw new Error("--local 不能与不同的 --host 同时使用"); // i18n-ignore
+    return "127.0.0.1";
+  }
+  const explicit = options.host?.trim();
+  if (explicit) {
+    if (explicit === "127.0.0.1" || explicit === "::1") throw new Error("绑定 127.0.0.1 需要显式使用 --local"); // i18n-ignore
+    return assertBindHost(explicit);
+  }
+  const lan = firstLanIPv4();
+  if (!lan) throw new Error("未找到可用的局域网 IPv4 地址；请使用 --local 或 --host 指定地址"); // i18n-ignore
+  return assertBindHost(lan);
+}
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/markdown; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".pdf": "application/pdf",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".mp3": "audio/mpeg",
+};
+
+function mimeType(file: string): string {
+  return MIME_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+}
+
+function isInside(root: string, target: string): boolean {
+  const relative = path.relative(root, target);
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function applyBaseHeaders(res: ServerResponse): void {
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
+}
+
+function sendText(res: ServerResponse, status: number, text: string, extra?: Record<string, string>): void {
+  res.statusCode = status;
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  if (extra) for (const [name, value] of Object.entries(extra)) res.setHeader(name, value);
+  if (res.req?.method === "HEAD") res.end();
+  else res.end(text);
+}
+
+type DirResolver = (shareId: string) => Promise<string | null> | string | null;
+
+function createRequestHandler(resolveDir: DirResolver) {
+  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    applyBaseHeaders(res);
+    const method = (req.method ?? "GET").toUpperCase();
+    if (method !== "GET" && method !== "HEAD") {
+      sendText(res, 405, "Method Not Allowed\n", { Allow: "GET, HEAD" });
+      return;
+    }
+    const rawUrl = req.url ?? "/";
+    if (rawUrl.length > 8192) { sendText(res, 404, "Not Found\n"); return; }
+    const rawPath = rawUrl.split("?")[0] ?? "/";
+    if (!rawPath.startsWith("/s/")) { sendText(res, 404, "Not Found\n"); return; }
+    const afterPrefix = rawPath.slice(3);
+    const slash = afterPrefix.indexOf("/");
+    const shareId = slash === -1 ? afterPrefix : afterPrefix.slice(0, slash);
+    if (!SHARE_ID.test(shareId)) { sendText(res, 404, "Not Found\n"); return; }
+    const restRaw = slash === -1 ? "" : afterPrefix.slice(slash);
+    if (restRaw === "") {
+      res.statusCode = 302;
+      res.setHeader("Location", `/s/${shareId}/`);
+      res.end();
+      return;
+    }
+    let targetDir: string | null = null;
+    try { targetDir = await resolveDir(shareId); } catch { targetDir = null; }
+    if (!targetDir) { sendText(res, 404, "Not Found\n"); return; }
+    const rootReal = await realpath(targetDir).catch(() => null);
+    if (!rootReal) { sendText(res, 404, "Not Found\n"); return; }
+
+    if (!restRaw.startsWith("/")) { sendText(res, 404, "Not Found\n"); return; }
+    const rawSegments = restRaw.slice(1).split("/");
+    if (rawSegments.length > 0 && rawSegments[rawSegments.length - 1] === "") rawSegments.pop();
+    if (rawSegments.length > 64) { sendText(res, 404, "Not Found\n"); return; }
+    const segments: string[] = [];
+    for (const raw of rawSegments) {
+      if (raw === "") { sendText(res, 404, "Not Found\n"); return; }
+      let decoded: string;
+      try { decoded = decodeURIComponent(raw); } catch { sendText(res, 404, "Not Found\n"); return; }
+      if (!decoded || decoded === "." || decoded === ".." || decoded.includes("/") || decoded.includes("\\") || decoded.includes("\0")) {
+        sendText(res, 404, "Not Found\n");
+        return;
+      }
+      segments.push(decoded);
+    }
+    const candidate = path.resolve(rootReal, ...segments);
+    if (!isInside(rootReal, candidate)) { sendText(res, 404, "Not Found\n"); return; }
+    const real = await realpath(candidate).catch(() => null);
+    if (!real || !isInside(rootReal, real)) { sendText(res, 404, "Not Found\n"); return; }
+    let info = await stat(real).catch(() => null);
+    let file = real;
+    if (info?.isDirectory()) {
+      // No directory listing: a folder only serves its own index.html.
+      const index = await realpath(path.join(real, "index.html")).catch(() => null);
+      if (!index || !isInside(rootReal, index)) { sendText(res, 404, "Not Found\n"); return; }
+      info = await stat(index).catch(() => null);
+      file = index;
+    }
+    if (!info?.isFile()) { sendText(res, 404, "Not Found\n"); return; }
+    res.statusCode = 200;
+    res.setHeader("Content-Type", mimeType(file));
+    res.setHeader("Content-Length", String(info.size));
+    if (method === "HEAD") { res.end(); return; }
+    const stream = createReadStream(file);
+    stream.once("error", () => {
+      if (!res.headersSent) sendText(res, 404, "Not Found\n");
+      else res.destroy();
+    });
+    res.once("close", () => stream.destroy());
+    stream.pipe(res);
+  };
+}
+
+function listenOn(server: http.Server, host: string, port: number): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const fail = (error: NodeJS.ErrnoException) => {
+      server.off("listening", ready);
+      if (error.code === "EADDRINUSE") reject(new Error(`无法监听 ${host}:${port}：端口已被占用`)); // i18n-ignore
+      else if (error.code === "EADDRNOTAVAIL") reject(new Error(`无法监听 ${host}:${port}：本机没有该地址`)); // i18n-ignore
+      else reject(new Error(`无法监听 ${host}:${port}：${error.message}`)); // i18n-ignore
+    };
+    const ready = () => {
+      server.off("error", fail);
+      const address = server.address();
+      if (address && typeof address === "object") resolve(address.port);
+      else reject(new Error("服务器未能取得监听端口")); // i18n-ignore
+    };
+    server.once("error", fail);
+    server.once("listening", ready);
+    server.listen(port, host);
+  });
+}
+
+function closeServer(server: http.Server): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (!server.listening) { resolve(); return; }
+    server.close(error => error ? reject(error) : resolve());
+    server.closeAllConnections();
+  });
+}
+
+function validatePort(port: number | undefined): number {
+  const value = port ?? 8788;
+  if (!Number.isInteger(value) || value < 0 || value > 65535) throw new Error(`端口不合法：${port}`); // i18n-ignore
+  return value;
+}
+
+export interface ReportServerOptions {
+  dir: string;
+  host: string;
+  port?: number;
+  shareId?: string;
+}
+
+export interface ReportServerHandle {
+  url: string;
+  host: string;
+  port: number;
+  shareId: string;
+  dir: string;
+  close(): Promise<void>;
+}
+
+/** One export folder under one share id. Used by `report serve --dir` and tests. */
+export async function createReportServer(options: ReportServerOptions): Promise<ReportServerHandle> {
+  const dir = path.resolve(options.dir);
+  const info = await stat(dir).catch(() => null);
+  if (!info?.isDirectory()) throw new Error(`导出目录不存在：${options.dir}`); // i18n-ignore
+  const host = assertBindHost(options.host);
+  const port = validatePort(options.port);
+  const shareId = options.shareId ?? randomBytes(16).toString("hex");
+  if (!SHARE_ID.test(shareId)) throw new Error("shareId 必须是 32 位小写十六进制字符串（128 bit）"); // i18n-ignore
+  const server = http.createServer(createRequestHandler(shareIdValue => shareIdValue === shareId ? dir : null));
+  const actualPort = await listenOn(server, host, port);
+  return {
+    url: `http://${host}:${actualPort}/s/${shareId}/`,
+    host,
+    port: actualPort,
+    shareId,
+    dir,
+    close: () => closeServer(server),
+  };
+}
+
+const recordsFileSchema = z.union([
+  z.array(exportRecordSchema),
+  z.looseObject({ exports: z.array(exportRecordSchema) }),
+]);
+
+async function resolveServingDir(root: string, shareId: string): Promise<string | null> {
+  const raw = await readFile(path.join(root, "exports.json"), "utf8").catch(() => null);
+  if (!raw) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return null; }
+  const checked = recordsFileSchema.safeParse(parsed);
+  if (!checked.success) return null;
+  const rows = Array.isArray(checked.data) ? checked.data : checked.data.exports;
+  const record = rows.find(item => item.shareId === shareId && item.status === "serving");
+  return record?.dir ?? null;
+}
+
+export interface ReportHubServerOptions {
+  root: string;
+  host: string;
+  port?: number;
+}
+
+export interface ReportHubServerHandle {
+  baseUrl: string;
+  host: string;
+  port: number;
+  root: string;
+  close(): Promise<void>;
+}
+
+/** One LAN listener serving every export record marked `serving` in exports.json by its share id. */
+export async function createReportHubServer(options: ReportHubServerOptions): Promise<ReportHubServerHandle> {
+  const root = path.resolve(options.root);
+  await mkdir(root, { recursive: true });
+  const host = assertBindHost(options.host);
+  const port = validatePort(options.port);
+  const server = http.createServer(createRequestHandler(shareId => resolveServingDir(root, shareId)));
+  const actualPort = await listenOn(server, host, port);
+  return {
+    baseUrl: `http://${host}:${actualPort}`,
+    host,
+    port: actualPort,
+    root,
+    close: () => closeServer(server),
+  };
+}
+
+export const reportServerStateSchema = z.object({
+  pid: z.number().int().positive(),
+  host: z.string().min(1),
+  port: z.number().int().min(1).max(65535),
+  startedAt: z.string(),
+});
+export type ReportServerState = z.infer<typeof reportServerStateSchema>;
+
+export function reportServerStateFile(root: string): string {
+  return path.join(path.resolve(root), "report-server.json");
+}
+
+export async function readReportServerState(root: string): Promise<ReportServerState | null> {
+  const raw = await readFile(reportServerStateFile(root), "utf8").catch(() => null);
+  if (!raw) return null;
+  try {
+    const parsed = reportServerStateSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : null;
+  } catch { return null; }
+}
+
+export async function writeReportServerState(root: string, state: ReportServerState): Promise<void> {
+  const file = reportServerStateFile(root);
+  await mkdir(path.dirname(file), { recursive: true });
+  const temp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
+  await writeFile(temp, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  await rename(temp, file);
+}
+
+export async function clearReportServerState(root: string, onlyPid?: number): Promise<void> {
+  const state = await readReportServerState(root);
+  if (!state) { await unlink(reportServerStateFile(root)).catch(() => undefined); return; }
+  if (onlyPid !== undefined && state.pid !== onlyPid) return;
+  await unlink(reportServerStateFile(root)).catch(() => undefined);
+}
+
+export function tcpAlive(host: string, port: number, timeoutMs = 800): Promise<boolean> {
+  return new Promise(resolve => {
+    const socket = net.createConnection({ host, port });
+    const finish = (value: boolean) => {
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(timeoutMs, () => finish(false));
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+  });
+}
+
+export async function stopHubProcess(root: string): Promise<void> {
+  const state = await readReportServerState(root);
+  if (!state) return;
+  const alive = await tcpAlive(state.host, state.port, 400);
+  if (alive) {
+    try { process.kill(state.pid, "SIGTERM"); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+    const deadline = Date.now() + 3000;
+    while (Date.now() < deadline && await tcpAlive(state.host, state.port, 150)) await sleep(50);
+    if (await tcpAlive(state.host, state.port, 200)) {
+      try { process.kill(state.pid, "SIGKILL"); } catch { /* already gone */ }
+    }
+  }
+  await clearReportServerState(root, state.pid);
+}
+
+const readyFileSchema = z.object({ host: z.string(), port: z.number().int().min(1).max(65535) });
+
+export interface EnsureHubOptions {
+  root: string;
+  host: string;
+  port: number;
+  waitMs?: number;
+}
+
+export interface HubStatus {
+  host: string;
+  port: number;
+  reused: boolean;
+}
+
+/** Reuses a live hub on the same host/port, otherwise spawns a detached `notes report serve` hub and waits for it. */
+export async function ensureHubServer(options: EnsureHubOptions): Promise<HubStatus> {
+  const root = path.resolve(options.root);
+  const host = assertBindHost(options.host);
+  const port = validatePort(options.port);
+  const existing = await readReportServerState(root);
+  if (existing && existing.host === host && (port === 0 || existing.port === port) && await tcpAlive(existing.host, existing.port)) {
+    return { host: existing.host, port: existing.port, reused: true };
+  }
+  if (existing) await stopHubProcess(root).catch(() => undefined);
+  await mkdir(root, { recursive: true });
+  const script = process.argv[1];
+  if (!script || !/\.[cm]?[jt]s$/.test(script)) throw new Error("无法定位 notes CLI 入口，不能启动局域网服务"); // i18n-ignore
+  const readyFile = path.join(tmpdir(), `pn-report-ready-${randomUUID()}.json`);
+  const hostArgs = host === "127.0.0.1" ? ["--host", host, "--local"] : ["--host", host];
+  const child = spawn(process.execPath, [script, "report", "serve", "--root", root, ...hostArgs, "--port", String(port), "--ready-file", readyFile], {
+    detached: true,
+    stdio: "ignore",
+    env: process.env,
+  });
+  let exited: number | null = null;
+  const spawnErrors: Error[] = [];
+  child.once("exit", code => { exited = code ?? 1; });
+  child.once("error", error => { spawnErrors.push(error); });
+  child.unref();
+  const deadline = Date.now() + (options.waitMs ?? 8000);
+  while (Date.now() < deadline) {
+    if (spawnErrors.length) throw new Error(`启动局域网服务失败：${spawnErrors[0]!.message}`); // i18n-ignore
+    if (exited !== null) {
+      await unlink(readyFile).catch(() => undefined);
+      throw new Error(`局域网服务启动失败（退出码 ${exited}）`); // i18n-ignore
+    }
+    const raw = await readFile(readyFile, "utf8").catch(() => null);
+    if (raw) {
+      try {
+        const parsed = readyFileSchema.safeParse(JSON.parse(raw));
+        if (parsed.success) {
+          await unlink(readyFile).catch(() => undefined);
+          return { host: parsed.data.host, port: parsed.data.port, reused: false };
+        }
+      } catch { /* the child may still be writing; retry next tick */ }
+    }
+    await sleep(50);
+  }
+  if (child.pid) { try { process.kill(child.pid, "SIGTERM"); } catch { /* already gone */ } }
+  await unlink(readyFile).catch(() => undefined);
+  throw new Error("局域网服务启动超时"); // i18n-ignore
+}

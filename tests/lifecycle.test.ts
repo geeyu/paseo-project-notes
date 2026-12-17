@@ -1,0 +1,156 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import type { BoardItem, BoardSnapshot } from "../shared/board";
+import { mergeWorkflowConfig } from "../shared/workflows";
+import { LaunchService } from "../server/launch";
+import { TaskLifecycle, countActiveTasksForSpace } from "../server/lifecycle";
+import { SpaceStore, SpacesService } from "../server/spaces";
+import { DEFAULT_WORKFLOW_CONFIG } from "../server/workflows";
+import type { BoardStore } from "../server/store";
+import type { LifecycleSettings } from "../shared/lifecycle";
+
+type Paseo = PluginHandlerContext["paseo"];
+const now = "2026-12-17T00:00:00.000Z";
+const ITEM_A = "00000000-0000-4000-8000-0000000000a1";
+const ITEM_B = "00000000-0000-4000-8000-0000000000b2";
+const note = (id: string, status: BoardItem["status"]): BoardItem => ({
+  id, projectId: "prj", revision: 1, kind: "task", title: `任务 ${id.slice(-2)}`, body: "正文", status, priority: "normal", pinned: false,
+  createdAt: now, updatedAt: now, deletedAt: null, parentId: null,
+});
+
+let dir = "", board: BoardSnapshot, launches: LaunchService, spaces: SpaceStore, lifecycle: TaskLifecycle;
+const archivedWorkspaces: string[] = [], archivedAgents: string[] = [], restored: string[] = [], unarchived: string[] = [];
+let workspaceArchived = false;
+
+function fakePaseo() {
+  const workspace = {
+    id: "ws-1",
+    refresh: vi.fn(async () => workspaceArchived ? null : { id: "ws-1", metadata: {} }),
+    archive: vi.fn(async () => { workspaceArchived = true; archivedWorkspaces.push("ws-1"); return { requestId: "r", workspaceId: "ws-1", archivedAt: now, error: null }; }),
+    setMetadata: vi.fn(async () => {}),
+    agents: { create: vi.fn(async () => ({ id: "agent-x", send: vi.fn(async () => {}) })) },
+  };
+  const catalog = { entries: [{ provider: "example", status: "ready", models: [{ id: "default", label: "默认", isDefault: true, thinkingOptions: [] }] }] };
+  const api = {
+    projects: { list: vi.fn(async () => ({ projects: [{ projectId: "prj", projectDisplayName: "项目", projectRootPath: "/repo/prj", projectKind: "git" }] })) },
+    providers: { snapshot: vi.fn(async () => catalog), waitForReady: vi.fn(async () => catalog), subscribe: vi.fn(() => () => {}) },
+    config: { get: vi.fn(async () => ({ config: { agentProfiles: [] } })) },
+    workspaces: { ref: vi.fn(() => workspace), list: vi.fn(async () => ({ entries: [], pageInfo: { hasMore: false } })), create: vi.fn() },
+    agents: {
+      list: vi.fn(async () => ({ entries: [], pageInfo: { hasNextPage: false, hasMore: false } })),
+      ref: vi.fn((id: string) => ({ id, archive: vi.fn(async () => { archivedAgents.push(id); }) })),
+    },
+  };
+  return api as unknown as Paseo;
+}
+
+const config = () => mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { space: { mode: "per-pool" } });
+const settings: LifecycleSettings = { archiveOnDone: true, restoreOnReopen: true };
+
+async function journal(launchId: string, patch: Record<string, unknown>) {
+  await mkdir(join(dir, "launches"), { recursive: true });
+  await writeFile(join(dir, "launches", `${launchId}.json`), JSON.stringify({
+    launchId, inputHash: "h", stage: "started", workspaceId: "ws-1", agentId: "agent-a", error: null,
+    itemId: ITEM_A, sourceProjectId: "prj", projectId: "prj", createdAt: now, spaceId: "ws-1", pageId: "agent-a", ...patch,
+  }));
+}
+const readJournal = async (launchId: string) => JSON.parse(await readFile(join(dir, "launches", `${launchId}.json`), "utf8"));
+
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), "notes-lifecycle-"));
+  archivedWorkspaces.length = 0; archivedAgents.length = 0; restored.length = 0; unarchived.length = 0; workspaceArchived = false;
+  board = { projectId: "prj", revision: 1, items: [note(ITEM_A, "todo"), note(ITEM_B, "todo")] };
+  const boards = {
+    read: async () => board,
+    readAll: async () => [board],
+  } as unknown as BoardStore;
+  spaces = new SpaceStore(dir);
+  await spaces.update(file => {
+    file.entries["pool:prj"] = { key: "pool:prj", workspaceId: "ws-1", title: "示例项目", projectId: "prj", poolId: "prj", isolation: "local", state: "active", createdAt: now, updatedAt: now };
+  });
+  launches = new LaunchService(boards, undefined, join(dir, "launches"));
+  lifecycle = new TaskLifecycle(launches, async () => settings, {
+    spaces: new SpacesService(spaces, { restoreWorkspace: async id => { restored.push(id); workspaceArchived = false; } }),
+    boards, workflows: async () => config(),
+    restoreWorkspace: async id => { restored.push(id); workspaceArchived = false; },
+    unarchiveAgent: async id => { unarchived.push(id); },
+  });
+});
+afterEach(async () => { await lifecycle.stop(); await launches.stop(); await rm(dir, { recursive: true, force: true }); });
+
+describe("Space lifecycle linked to tasks", () => {
+  it("counts only active tasks (not done, not deleted) belonging to a Space", () => {
+    const entry = { key: "pool:prj", workspaceId: "ws-1", title: "示例项目", projectId: "prj", poolId: "prj", isolation: "local" as const, state: "active" as const, createdAt: now, updatedAt: now };
+    const boards: BoardSnapshot[] = [{ projectId: "prj", revision: 1, items: [note(ITEM_A, "todo"), { ...note(ITEM_B, "doing"), deletedAt: now }] }];
+    expect(countActiveTasksForSpace(entry, boards, "per-pool", new Set())).toBe(1);
+    expect(countActiveTasksForSpace(entry, [{ ...boards[0]!, items: [{ ...boards[0]!.items[0]!, status: "done" }] }], "per-pool", new Set())).toBe(0);
+  });
+
+  it("archives a task's page on done, keeps the Space while another task is active, and archives the Space when none remain", async () => {
+    await journal("launch-task-0001", {});
+    const paseo = fakePaseo();
+    board.items[0]!.status = "done";
+    lifecycle.schedule(ITEM_A, "done", paseo);
+    await lifecycle.stop();
+    expect(archivedAgents).toEqual(["agent-a"]);
+    expect(archivedWorkspaces).toEqual([]);
+    expect((await readJournal("launch-task-0001")).archivedAt).toEqual(expect.any(String));
+    expect((await spaces.read()).entries["pool:prj"]!.state).toBe("active");
+
+    board.items[1]!.status = "done";
+    lifecycle.schedule(ITEM_B, "done", paseo);
+    await lifecycle.stop();
+    expect(archivedWorkspaces).toEqual(["ws-1"]);
+    const file = await spaces.read();
+    expect(file.entries["pool:prj"]!.state).toBe("archived");
+    expect(file.log).toEqual([expect.objectContaining({ workspaceId: "ws-1", key: "pool:prj", reason: "tasks-finished", archivedPages: 1 })]);
+  });
+
+  it("soft-deleting the last active task also archives the Space", async () => {
+    await journal("launch-delete-0001", {});
+    board.items[0]!.deletedAt = now;
+    board.items[1]!.status = "done";
+    const paseo = fakePaseo();
+    lifecycle.scheduleDelete(ITEM_A, paseo);
+    await lifecycle.stop();
+    expect(archivedAgents).toEqual(["agent-a"]);
+    expect(archivedWorkspaces).toEqual(["ws-1"]);
+    expect((await spaces.read()).entries["pool:prj"]!.state).toBe("archived");
+  });
+
+  it("reopens a task on an archived Space by restoring the same Space instead of creating a second one", async () => {
+    await journal("launch-autoreopen", { itemId: ITEM_B, agentId: "agent-b", pageId: "agent-b", archivedAt: null });
+    await spaces.update(file => { file.entries["pool:prj"]!.state = "archived"; });
+    workspaceArchived = true;
+    const paseo = fakePaseo();
+    const restart = new LaunchService({ read: async () => board } as unknown as BoardStore, undefined, join(dir, "launches"), {
+      config: config(),
+      spaces: new SpacesService(spaces, { restoreWorkspace: async () => { restored.push("ws-1"); workspaceArchived = false; } }),
+    });
+    try {
+      // recentRestored: the restore call above keeps ws-1 usable, so the Space is un-archived and reused.
+      await restart.start({ launchId: "launch-autoreopen-2", sourceProjectId: "prj", itemId: ITEM_A, projectId: "prj", title: "任务", prompt: "正文", isolation: "local", provider: "example", model: "default" }, paseo);
+      await vi.waitFor(async () => { expect((await restart.status("launch-autoreopen-2", paseo))?.stage).toBe("started"); });
+      expect((await restart.status("launch-autoreopen-2", paseo))?.workspaceId).toBe("ws-1");
+      expect((await spaces.read()).entries["pool:prj"]!.state).toBe("active");
+      expect(paseo.workspaces.create).not.toHaveBeenCalled();
+    } finally { await restart.stop(); }
+  });
+
+  it("restores the Space before reopening its task pages", async () => {
+    await journal("launch-restore-0001", { archivedAt: now });
+    await spaces.update(file => { file.entries["pool:prj"]!.state = "archived"; });
+    workspaceArchived = true;
+    board.items[0]!.status = "doing";
+    const paseo = fakePaseo();
+    lifecycle.schedule(ITEM_A, "doing", paseo);
+    await lifecycle.stop();
+    expect(restored).toEqual(["ws-1"]);
+    expect(unarchived).toEqual(["agent-a"]);
+    expect((await spaces.read()).entries["pool:prj"]!.state).toBe("active");
+    expect((await readJournal("launch-restore-0001")).archivedAt).toBeNull();
+  });
+});

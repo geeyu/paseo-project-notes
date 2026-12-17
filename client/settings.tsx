@@ -4,6 +4,7 @@ import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { useSettings } from "@getpaseo/plugin/client";
 import { SettingsCard, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { LanguageSettings } from "./language-settings";
+import { WorkflowSettings } from "./workflow-settings";
 import { t } from "../shared/text";
 import { lifecycleSettings } from "../shared/lifecycle";
 
@@ -36,5 +37,6 @@ export function NotesLanguageSettings({ theme }: PluginSurfaceProps) {
     </View>
     <LanguageSettings />
     <LifecycleSettings />
+    <WorkflowSettings theme={theme} />
   </View>;
 }
