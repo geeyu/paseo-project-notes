@@ -95,7 +95,7 @@ afterEach(async () => {
 describe("English views", () => {
   it("renders board actions and editor labels in English while preserving user content", async () => {
     await mount(createElement(NotesSurface, props));
-    expect(buttons()).toEqual(expect.arrayContaining(["New task", "All tasks", "用户原始标题: Move to In progress"]));
+    expect(buttons()).toEqual(expect.arrayContaining(["New task", "Board", "List", "Slides", "Views", "Space panel", "Project settings", "More actions", "用户原始标题: Move to In progress"]));
     expect(texts()).toContain("用户原始标题");
     expect(texts()).toContain("To do");
     await press("New task");
@@ -142,7 +142,7 @@ describe("English views", () => {
     host.handlers.set("project-notes.launch", async input => ({ ...receipt, launchId: input.launchId }));
     host.handlers.set("project-notes.launch-status", async input => ({ ...receipt, launchId: input.launchId }));
     await mount(createElement(LaunchDialog, { ...props, item: note, open: true, onOpenChange: vi.fn() }));
-    expect(renderer!.root.find(node => is(node, "Modal")).props.title).toBe("Start task");
+    expect(renderer!.root.find(node => is(node, "Modal")).props.title).toBe("Start task · 用户原始标题");
     expect(texts()).toEqual(expect.arrayContaining(["Workspace title", "Initial task"]));
     await press("Create workspace and start");
     await advance();

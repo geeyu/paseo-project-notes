@@ -19,7 +19,7 @@ const host = vi.hoisted(() => {
 });
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
-  StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, AppState: host.appState,
+  StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, AppState: host.appState, useWindowDimensions: () => ({ width: 1024, height: 768, scale: 1, fontScale: 1 }),
 }));
 vi.mock("../client/motion", () => ({ Ping: () => null, Breathe: ({ children }: { children: unknown }) => children, Flash: () => null, useChangeCount: () => 0 }));
 vi.mock("@getpaseo/plugin/client", () => {
@@ -116,6 +116,8 @@ beforeEach(() => {
   host.handlers.set("project-notes.dashboard", async input => dashboard(input));
   host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [], modules: [] }));
   host.handlers.set("project-notes.design-status", async (input: { itemIds: string[] }) => Object.fromEntries(input.itemIds.map(id => [id, id === taskId ? { branch: "main", commit: "0123456789abcdef", updatedAt: now } : null])));
+  host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config: { version: 1, space: { mode: "per-pool", isolation: "local", concurrent: 1, title: "{{pool.name}}" }, roles: {}, skills: { roots: [], default: [] }, workflows: { default: "direct", items: { direct: { name: "direct", stages: [{ id: "implement", role: "orchestrator", skills: [], syncNote: true }] } } }, templates: { task: "{title}", syncNote: "", analyze: "" } } }));
+  host.handlers.set("project-notes.space-panel", async () => ({ spaces: [], log: [] }));
   host.handlers.set("project-notes.launches", async input => input.itemId
     ? { revision: "r-item", records: [{ launchId: "launch-0001", itemId: taskId, stage: "started", workspaceId: "ws-1", agentId: "agent-1", error: null, at: now }], agents: [] }
     : input.revision === "r-1" ? { unchanged: true, revision: "r-1" } : { revision: "r-1", records: [{ launchId: "launch-0001", itemId: taskId, stage: "started", workspaceId: "ws-1", agentId: "agent-1", error: null, at: now }] });
@@ -130,7 +132,7 @@ describe("task cards follow the agents their notes started", () => {
     expect(texts(root)).toContain("1 个子 Agent·3 分钟前");
     // One records read for the board; never a timeline or a per-agent read.
     expect(calls("project-notes.launches")).toEqual([{}]);
-    expect(host.calls.map(call => call.method).filter(method => !["project-notes.dashboard", "project-notes.design-status", "project-notes.launches", "project-notes.taxonomy.read"].includes(method))).toEqual([]);
+    expect(host.calls.map(call => call.method).filter(method => !["project-notes.dashboard", "project-notes.design-status", "project-notes.launches", "project-notes.taxonomy.read", "project-notes.workflows.read", "project-notes.space-panel"].includes(method))).toEqual([]);
     await press(root, /^打开 Agent（运行中/);
     expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
     // The agent waits for an approval: amber 等你处理.
@@ -213,7 +215,7 @@ describe("one-tap prompts on the board", () => {
     expect(texts(root)).toContain("含变量：先填写再发");
     await press(root, "下移「跑测试并修复」");
     expect(calls("settings.quick-prompts.write").at(-1)!.values.prompts.map((item: QuickEntry) => item.label)).toEqual(["检查分支", "跑测试并修复"]);
-    await press(root, "取消一键发送「检查分支」");
+    await press(root, "删除「检查分支」");
     expect(calls("settings.quick-prompts.write").at(-1)).toEqual({ revision: "rev-q2", values: { prompts: [entry()] } });
   });
 

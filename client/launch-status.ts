@@ -57,14 +57,24 @@ export interface LaunchEntry {
   error: string | null;
   /** Linked to an existing workspace rather than launched from this note. */
   bound?: boolean;
+  /** Workflow metadata kept on the record for labels and the records list. */
+  itemId?: string | null;
+  spaceId?: string | null;
+  defId?: string | null;
+  workflowStage?: string | null;
 }
 
 type Directory = Pick<AgentDirectory, "ready" | "get" | "list" | "version">;
 
-function liveEntry(directory: Directory, agent: AgentLite): LaunchEntry {
+function liveEntry(directory: Directory, agent: AgentLite, record?: LaunchRecord): LaunchEntry {
   const children = subAgents(directory, agent.id);
   return { key: agent.id, phase: agentPhase(agent), agentId: agent.id, workspaceId: agent.workspaceId, launchId: agent.launchId, title: agent.title, provider: agent.provider,
-    at: lastActivity(agent), children: children.length, childrenRunning: children.filter(child => child.status === "running" || child.status === "initializing").length, error: null };
+    at: lastActivity(agent), children: children.length, childrenRunning: children.filter(child => child.status === "running" || child.status === "initializing").length, error: null,
+    ...recordMeta(record) };
+}
+/** The record's workflow/Space metadata; absent fields stay undefined for the record-less live-only entry. */
+function recordMeta(record: LaunchRecord | undefined) {
+  return record ? { itemId: record.itemId, spaceId: record.spaceId ?? record.workspaceId, defId: record.defId ?? null, workflowStage: record.workflowStage ?? null } : {};
 }
 
 /**
@@ -74,15 +84,21 @@ function liveEntry(directory: Directory, agent: AgentLite): LaunchEntry {
  */
 export function launchEntries(directory: Directory, itemId: string, records: readonly LaunchRecord[] = [], agents: readonly LaunchAgent[] = []): LaunchEntry[] {
   const entries = new Map<string, LaunchEntry>(), launches = new Map<string, string>();
+  const byLaunch = new Map(records.map(record => [record.launchId, record] as const));
   for (const agent of agentsOfItem(directory, itemId)) {
-    entries.set(agent.id, liveEntry(directory, agent));
+    entries.set(agent.id, liveEntry(directory, agent, agent.launchId ? byLaunch.get(agent.launchId) : undefined));
     if (agent.launchId) launches.set(agent.launchId, agent.id);
   }
   const ready = directory.ready();
   for (const record of records) {
-    if ((record.agentId && entries.has(record.agentId)) || launches.has(record.launchId)) continue;
+    const existingKey = record.agentId && entries.has(record.agentId) ? record.agentId : launches.get(record.launchId);
+    if (existingKey) {
+      const existing = entries.get(existingKey);
+      if (existing) Object.assign(existing, recordMeta(record), record.bound !== undefined ? { bound: record.bound } : {});
+      continue;
+    }
     const live = record.agentId ? directory.get(record.agentId) : undefined;
-    if (live) { entries.set(live.id, { ...liveEntry(directory, live), bound: record.bound }); launches.set(record.launchId, live.id); continue; }
+    if (live) { const entry = { ...liveEntry(directory, live, record), bound: record.bound }; entries.set(live.id, entry); launches.set(record.launchId, live.id); continue; }
     let phase: LaunchPhase;
     if (record.stage === "rejected") phase = "rejected";
     // Queued waits for a free slot inside an existing Space; it stays polled and can be cancelled.
@@ -93,7 +109,7 @@ export function launchEntries(directory: Directory, itemId: string, records: rea
     else if (!ready) continue;
     else phase = "ended";
     const key = record.agentId ?? `launch:${record.launchId}`;
-    entries.set(key, { key, phase, agentId: record.agentId, workspaceId: record.workspaceId, launchId: record.launchId, title: null, provider: null, at: record.at, children: 0, childrenRunning: 0, error: phase === "ended" ? null : record.error, bound: record.bound });
+    entries.set(key, { key, phase, agentId: record.agentId, workspaceId: record.workspaceId, launchId: record.launchId, title: null, provider: null, at: record.at, children: 0, childrenRunning: 0, error: phase === "ended" ? null : record.error, bound: record.bound, ...recordMeta(record) });
     launches.set(record.launchId, key);
   }
   for (const agent of agents) {
@@ -101,7 +117,7 @@ export function launchEntries(directory: Directory, itemId: string, records: rea
     if (known) { known.title ??= agent.title; known.provider ??= agent.provider; continue; }
     if (!ready || directory.get(agent.agentId)) continue;
     entries.set(agent.agentId, { key: agent.agentId, phase: "ended", agentId: agent.agentId, workspaceId: agent.workspaceId, launchId: agent.launchId, title: agent.title, provider: agent.provider,
-      at: agent.archivedAt ?? agent.updatedAt, children: 0, childrenRunning: 0, error: null });
+      at: agent.archivedAt ?? agent.updatedAt, children: 0, childrenRunning: 0, error: null, ...recordMeta(agent.launchId ? byLaunch.get(agent.launchId) : undefined) });
   }
   return [...entries.values()];
 }

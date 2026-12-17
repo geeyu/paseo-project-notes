@@ -8,6 +8,10 @@ import { call } from "./fixtures.js";
 
 export { FlatList, ScrollView, TextInput };
 
+export class PluginWorkspaceUnavailableError extends Error {
+  constructor(message = "Workspace layout unavailable") { super(message); this.name = "PluginWorkspaceUnavailableError"; }
+}
+
 export function Icon({ name, size = 16, color = "currentColor" }) {
   const Glyph = Lucide[name];
   if (!Glyph || name === "Icon" || name === "createLucideIcon") { console.error(`Unknown Lucide icon: ${name}`); return null; }

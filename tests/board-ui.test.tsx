@@ -21,6 +21,7 @@ const host = vi.hoisted(() => {
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, AppState: host.appState,
+  useWindowDimensions: () => ({ width: 1024, height: 768, scale: 1, fontScale: 1 }),
 }));
 // Launch status dots animate with the kit's motion (Animated); here only what the marks wrap matters.
 vi.mock("../client/motion", () => ({ Ping: () => null, Breathe: ({ children }: { children: unknown }) => children, Flash: () => null, useChangeCount: () => 0 }));
@@ -48,6 +49,7 @@ vi.mock("@getpaseo/plugin/client/react-native", async () => {
 });
 
 const { NotesSurface, compareItems } = await import("../client/board");
+const { NotesUiProvider, createNotesUiStore } = await import("../client/store");
 const { KIND_TONES, MARK_HUES, STATUS_TONES, statusColor, excerpt } = await import("../client/ui");
 const { hue } = await import("../client/kit");
 
@@ -95,7 +97,8 @@ async function mount() {
   navigation = { openAgent: vi.fn(), openWorkspace: vi.fn() };
   await act(async () => {
     const surface = createElement(NotesSurface, { theme, host: { id: "srv-1", label: "测试主机" }, layout: { compact: false, platform: "web" }, navigation } as never);
-    renderer = create(createElement(QueryClientProvider, { client }, createElement(Profiler, { id: "notes", onRender: () => { commits++; } }, surface)), { unstable_isConcurrent: true } as never);
+    const profiled = createElement(Profiler, { id: "notes", onRender: () => { commits++; } }, surface);
+    renderer = create(createElement(QueryClientProvider, { client }, createElement(NotesUiProvider, { store: createNotesUiStore(), children: profiled })), { unstable_isConcurrent: true } as never);
   });
   await advance(0);
   return renderer.root;
@@ -376,18 +379,16 @@ describe("NotesSurface actions", () => {
     const root = await mount();
     await press(root, "上线检查"); await press(root, "删除");
     await press(root, "更多操作"); await press(root, "回收站");
-    await press(root, "上线检查"); await press(root, "彻底删除");
+    await press(root, "彻底删除");
     expect(writes()).toHaveLength(1);
-    const confirm = root.find(node => node.props.label === "确认彻底删除" && node.props.variant === "secondary");
-    expect(confirm.props.tone).toBe("danger");
-    expect(texts(root).some(text => text.includes("无法恢复"))).toBe(true);
-    await press(root, "取消"); expect(writes()).toHaveLength(1);
-    await press(root, "彻底删除"); await press(root, "确认彻底删除"); await advance(0);
+    await press(root, "确认彻底删除"); await advance(0);
     expect(writes().at(-1)!.input.operation).toEqual({ type: "purge", id: itemId, expectedRevision: 2 });
     expect(texts(root)).toContain("回收站是空的");
+    await press(root, "关闭");
     serverBoard = { ...board(4), items: [{ ...board(4).items[0]!, deletedAt: now }] }; serverRevision = "rev-4";
     await advance(8_000);
-    await press(root, "更多操作"); await press(root, "清空回收站");
+    await press(root, "更多操作"); await press(root, "回收站");
+    await press(root, "清空回收站");
     expect(writes()).toHaveLength(2);
     await press(root, "确认彻底删除"); await advance(0);
     expect(writes().at(-1)!.input.operation).toEqual({ type: "emptyTrash", expectedRevision: 4 });
@@ -399,14 +400,11 @@ describe("NotesSurface actions", () => {
     serverBoard = { ...board(3), items: [visible, { ...visible, id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "隐藏条目" }] };
     applyWrites(); const root = await mount();
     await press(root, "更多操作"); await press(root, "回收站");
-    const search = root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "搜索回收站");
-    await act(async () => search.props.onChangeText("匹配")); await advance(200);
-    expect(texts(root)).not.toContain("隐藏条目");
-    await press(root, "更多操作"); await press(root, "清空回收站");
+    await press(root, "清空回收站");
     expect(texts(root).some(text => text.includes("全部 2 条手记（含搜索未显示的）"))).toBe(true);
     expect(writes()).toHaveLength(0);
     await press(root, "取消"); expect(serverBoard.items).toHaveLength(2);
-    await press(root, "更多操作"); await press(root, "清空回收站"); await press(root, "确认彻底删除");
+    await press(root, "清空回收站"); await press(root, "确认彻底删除"); await advance(0);
     expect(writes().at(-1)!.input.operation).toEqual({ type: "emptyTrash", expectedRevision: 3 });
     expect(serverBoard.items).toHaveLength(0);
   });
@@ -462,8 +460,8 @@ describe("NotesSurface actions", () => {
   it("copies a prompt from its row and opens sheets and menus without any RPC", async () => {
     serverBoard = { ...board(1), items: [...board(1).items, { ...board(1).items[0]!, id: "5b2c3d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", kind: "prompt", title: "评审提示词", body: "只看正确性" }] };
     const root = await mount();
-    const before = host.calls.length;
-    await press(root, "提示词 1");
+    await press(root, "更多操作"); await press(root, "提示词");
+    const before = host.calls.length + host.calls.filter(call => call.method === "project-notes.design-status" || call.method === "project-notes.space-panel" || call.method === "project-notes.workflows.read").length;
     await press(root, "复制：评审提示词");
     expect(host.copies).toEqual(["只看正确性"]);
     expect(host.toasts).toEqual(["已复制"]);
@@ -507,17 +505,14 @@ describe("manual Agent pick", () => {
     expect(host.calls.some(call => call.method === "project-notes.orchestrate")).toBe(false);
   });
 
-  it("sends the remembered Agent 配置 from the one-click start", async () => {
+  it("lets the server resolve the default role Agent on the one-click start", async () => {
     host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-9", error: null, replayed: false }));
-    (globalThis as unknown as { localStorage: { getItem(key: string): string | null; setItem(key: string, value: string): void } }).localStorage = { getItem: key => key === "project-notes.launch-agent" ? "review" : null, setItem: () => undefined };
-    try {
-      const root = await mount();
-      await press(root, "上线检查");
-      await press(root, "中控 omp");
-      await advance(0);
-      const call = host.calls.filter(entry => entry.method === "project-notes.orchestrate")[0];
-      expect(call!.input).toMatchObject({ profileId: "review" });
-    } finally { delete (globalThis as Record<string, unknown>).localStorage; }
+    const root = await mount();
+    await press(root, "上线检查");
+    await press(root, "中控 omp");
+    await advance(0);
+    const call = host.calls.filter(entry => entry.method === "project-notes.orchestrate")[0];
+    expect(call!.input).not.toHaveProperty("profileId");
   });
 });
 

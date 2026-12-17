@@ -1,14 +1,21 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
+import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, TextInput } from "@getpaseo/plugin/client/react-native";
+import { useQuery } from "@tanstack/react-query";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type StyleProp, type ViewStyle } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus } from "../shared/board";
 import { dueState, localDay } from "../shared/organize";
-import { Button, IconButton, ProjectMark, control, fontSize, hairline, hue, radius, relativeTime, space, toneColor, useOwnedText, type Hue, type Tone } from "./kit";
-import { LaunchChip, type LaunchLinks } from "./launch-ui";
+import { Button, Chip, IconButton, ProjectMark, SearchField, Sheet, StatusDot, Tabs, control, fontSize, hairline, hue, radius, relativeTime, space, toneColor, useOwnedText, type Hue, type Tone } from "./kit";
+import { LaunchChip, useItemLaunches, type LaunchLinks } from "./launch-ui";
+import { byRecent, launchPending } from "./launch-status";
 import { DesignLine } from "./design";
-import type { DesignStatus } from "../shared/launch";
+import { launchesRpc, type DesignStatus, type LaunchRecord } from "../shared/launch";
+import type { SpacePage } from "../shared/spaces";
+import type { WorkflowConfig } from "../shared/workflows";
+import { PAGE_PILL_TONES, hasActiveFilters, pagePillState, useNotesFilters, type NotesFilters, type PagePillState } from "./store";
+import { useForeground } from "./use-foreground";
 
 export const KINDS: NoteKind[] = ["task", "prompt", "idea"];
 export const KIND_LABELS: Record<NoteKind, string> = { get task() { return t("ui.task"); }, get prompt() { return t("ui.prompt"); }, get idea() { return t("ui.idea"); } };
@@ -242,7 +249,7 @@ function SelectBox({ theme, item, selected, onPress }: { theme: PluginTheme; ite
  * Board card: status glyph (the one inline action), title, a short excerpt and the colored meta, then what the agents
  * it started are doing (pressing that opens the agent). Tap elsewhere opens the detail.
  */
-export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, selected = false, onSelect }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; selected?: boolean; onSelect?: () => void }) {
+export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, selected = false, onSelect, spaceTitle, onOpenSpace, pagePill }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; selected?: boolean; onSelect?: () => void; spaceTitle?: string | null; onOpenSpace?: () => void; pagePill?: { stage: string; status: string; queuedPosition?: number } | null }) {
   const { colors } = theme, [hovered, setHovered] = useState(false), trashed = item.deletedAt !== null;
   const toggle = (fields: Partial<NoteFields>) => { if (!busy) actions.update(item, fields); };
   const quick = !trashed && !selectable && (hovered || onMore) ? <View style={{ position: "absolute", top: 6, right: 6, flexDirection: "row", alignItems: "center", gap: 2, borderRadius: radius.sm, backgroundColor: colors.surface1, borderWidth: hairline, borderColor: colors.border }}>
@@ -257,7 +264,12 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
       <View style={{ paddingTop: space.md - 2, paddingLeft: space.md - 2 }}>{selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} />}</View>
       <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: space.md }]}>
         <NoteText theme={theme} item={item} project={project} previewLines={2} />
-        {launches && item.deletedAt === null ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
+        {!trashed && pagePill ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 }}>
+          <PagePill theme={theme} stage={pagePill.stage} status={pagePill.status} queuedPosition={pagePill.queuedPosition} />
+          {spaceTitle && onOpenSpace ? <SpaceTag theme={theme} title={spaceTitle} onPress={onOpenSpace} /> : null}
+        </View> : null}
+        {!trashed && !pagePill && launches ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
+        {!trashed && !pagePill && spaceTitle && onOpenSpace ? <SpaceTag theme={theme} title={spaceTitle} onPress={onOpenSpace} /> : null}
         {!trashed ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
       </View>
       {quick}
@@ -269,7 +281,7 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
  * List row (kit Row metrics): tasks lead with their status glyph, prompts and ideas with their colored kind icon (and
  * a copy button), the trash with the kind icon and a green 恢复. The selected row is tinted with the kind's color.
  */
-export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, onSelect }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; onSelect?: () => void }) {
+export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, onSelect, spaceTitle, onOpenSpace }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; onSelect?: () => void; spaceTitle?: string | null; onOpenSpace?: () => void }) {
   const { colors } = theme, trashed = item.deletedAt !== null, task = item.kind === "task" && !trashed;
   const leading = selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : task ? <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} /> : <KindIcon theme={theme} kind={item.kind} />;
   const trailing = trashed ? <View style={{ marginVertical: -space.xs }}><Button theme={theme} label={t("ui.restore")} icon="RotateCcw" size="sm" tone="success" disabled={busy} accessibilityLabel={t("ui.restoreTitle", { title: item.title })} onPress={() => actions.restore(item)} /></View>
@@ -279,14 +291,12 @@ export const NoteRow = memo(function NoteRow({ theme, item, project, selected = 
     </View>;
   return <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} hovered={colors.surface1} style={{ paddingVertical: 10, paddingHorizontal: space.md }}>
     <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{leading}</View>
-    {launches && !trashed ? <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2 }]}>
+    <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2 }]}>
       <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} />
-      <LaunchChip theme={theme} links={launches} itemId={item.id} />
-      <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} />
-    </View> : !trashed && design ? <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2 }]}>
-      <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} />
-      <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} />
-    </View> : <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} />}
+      {!trashed && launches ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
+      {!trashed && spaceTitle && onOpenSpace ? <SpaceTag theme={theme} title={spaceTitle} onPress={onOpenSpace} /> : null}
+      {!trashed && design ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
+    </View>
     {trailing ? <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{trailing}</View> : null}
   </PressableFrame>;
 });
@@ -390,3 +400,276 @@ export function FormField({ theme, label, value, onChangeText, placeholder, mult
 export function FieldLabel({ theme, children }: { theme: PluginTheme; children: string }) {
   return <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{children}</Text>;
 }
+
+/* ---------- shared page / Space / archive / filter / guide components ---------- */
+
+function pagePillLabel(state: PagePillState, status: string, queuedPosition?: number): string {
+  switch (state) {
+    case "running": return t("taskPages.statusRunning");
+    case "queued": return queuedPosition === undefined ? t("taskPages.statusQueued") : t("taskPages.queuedPosition", { position: queuedPosition });
+    case "waiting": return t("taskPages.statusWaiting");
+    case "check": return t("taskPages.statusCheck");
+    case "failed": return t("taskPages.statusFailed");
+    case "rejected": return t("taskPages.statusRejected");
+    case "idle": return t("taskPages.statusIdle");
+    case "done": return t("taskPages.statusDone");
+    case "archived": return t("taskPages.statusArchived");
+    default: return status;
+  }
+}
+
+/** A page's stage and state on a card or in a page list: 「实现 · 运行中」 / 「设计 · 排队中 #2」. */
+export function PagePill({ theme, stage, status, queuedPosition }: { theme: PluginTheme; stage: string; status: string; queuedPosition?: number }) {
+  const state = pagePillState(status), tone = PAGE_PILL_TONES[state], tinted = tone !== "neutral";
+  const label = pagePillLabel(state, status, queuedPosition);
+  const text = stage ? `${stage}${t("ui.metaSeparator")}${label}` : label;
+  return <View testID="page-pill" accessible accessibilityLabel={text}
+    style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 1, alignSelf: "flex-start", minHeight: 20, paddingHorizontal: space.xs + 3, borderRadius: radius.full,
+      borderWidth: hairline, borderColor: tinted ? toneColor(theme, tone, "line") : theme.colors.border, backgroundColor: tinted ? toneColor(theme, tone, "soft") : theme.colors.surface2 }}>
+    {state === "running" ? <StatusDot theme={theme} tone="info" size={6} /> : null}
+    <Text numberOfLines={1} style={{ color: tinted ? toneColor(theme, tone, "text") : theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16, fontWeight: tinted ? "600" : "400" }}>{text}</Text>
+  </View>;
+}
+
+/** The Space's short tag on a card (`W1`); pressing it opens the Space panel. */
+export function SpaceTag({ theme, title, onPress }: { theme: PluginTheme; title: string; onPress(): void }) {
+  return <Pressable testID="space-tag" accessibilityRole="button" accessibilityLabel={t("taskPages.openSpaceTitle", { title })} onPress={onPress} hitSlop={{ top: 6, bottom: 6 }}
+    style={state => ({ alignSelf: "flex-start", minHeight: 20, justifyContent: "center", paddingHorizontal: 6, borderRadius: radius.full, borderWidth: hairline, borderColor: theme.colors.border, backgroundColor: theme.colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
+    <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, fontFamily: Platform.OS === "web" ? "monospace" : undefined }}>{title}</Text>
+  </Pressable>;
+}
+
+/** Which stage a launch belongs to and whether it is a design page. */
+export function launchStage(entry: { launchId: string | null }, records: readonly LaunchRecord[], config: WorkflowConfig | null): { label: string; design: boolean } {
+  const record = entry.launchId ? records.find(value => value.launchId === entry.launchId) : undefined;
+  const stageId = record?.workflowStage ?? null;
+  let stageRole: string | null = null, stageName: string | null = null;
+  if (stageId && config) {
+    for (const workflow of Object.values(config.workflows.items)) {
+      const stage = workflow.stages.find(value => value.id === stageId);
+      if (stage) { stageRole = stage.role ?? null; stageName = stage.id; break; }
+    }
+  }
+  if (!stageName && stageId) stageName = stageId;
+  const design = stageRole === "designer" || stageRole === "design" || stageName === "design";
+  if (design) return { label: t("taskPages.stageDesign"), design: true };
+  if (stageRole === "orchestrator" || stageRole === "implement" || stageName === "implement") return { label: t("taskPages.stageImplement"), design: false };
+  if (stageRole === "reviewer" || stageRole === "review" || stageName === "review") return { label: t("taskPages.stageReview"), design: false };
+  return { label: stageName ?? t("taskPages.stagePage"), design: false };
+}
+
+export interface TaskPagesProps {
+  theme: PluginTheme;
+  hostId: string;
+  item: Pick<BoardItem, "id" | "projectId" | "title"> | null;
+  launches?: LaunchLinks;
+  design?: DesignStatus | null;
+  onOpenDesign?: (itemId: string) => void;
+  onOpenSession?: (agentId: string) => void;
+  /** Pages of the note as the Space panel lists them; used for queue positions when present. */
+  pages?: readonly SpacePage[];
+  config?: WorkflowConfig | null;
+}
+
+function TaskPagesBody({ theme, hostId, item, launches, design, onOpenDesign, onOpenSession, pages, config }: TaskPagesProps & { item: NonNullable<TaskPagesProps["item"]>; launches: LaunchLinks }) {
+  const { colors } = theme, load = useRpc(launchesRpc), foreground = useForeground();
+  const query = useQuery({
+    queryKey: ["project-notes", "launches", hostId, "task-pages", item.id],
+    queryFn: () => load({ itemId: item.id }),
+    enabled: foreground, retry: false, staleTime: 5_000, refetchOnWindowFocus: false,
+    refetchInterval: current => { const data = current.state.data; return foreground && data && !data.unchanged && data.records.some(launchPending) ? 4_000 : false; },
+  });
+  const data = query.data && !query.data.unchanged ? query.data : undefined;
+  const records = data?.records ?? launches.records(item.id) ?? [];
+  const entries = useItemLaunches(launches.directory, item.id, records, data?.agents);
+  const open = onOpenSession ?? launches.open;
+  const queued = pages?.length
+    ? [...pages].filter(page => page.stage === "queued").sort((a, b) => a.at.localeCompare(b.at)).map(page => page.launchId)
+    : entries.filter(entry => entry.phase === "queued").sort((a, b) => (a.at ?? "").localeCompare(b.at ?? "")).map(entry => entry.launchId ?? "");
+  const position = new Map(queued.map((launchId, index) => [launchId, index + 1]));
+  return <View testID="task-pages" style={{ gap: space.xs }}>
+    <FieldLabel theme={theme}>{t("taskPages.title")}</FieldLabel>
+    {entries.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("taskPages.empty")}</Text> : null}
+    {[...entries].sort(byRecent).map(entry => {
+      const stage = launchStage(entry, records, config ?? null);
+      const session = entry.agentId && open ? () => open(entry.agentId!) : null;
+      return <View key={entry.key} testID="task-pages-row" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm, paddingVertical: space.xs }}>
+        <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500", minWidth: 40 }}>{stage.label}</Text>
+        <Text numberOfLines={1} style={{ flexGrow: 1, flexShrink: 1, minWidth: 80, color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+          {[entry.title || entry.provider, entry.at ? relativeTime(entry.at) : null].filter(Boolean).join(t("ui.metaSeparator"))}
+        </Text>
+        <PagePill theme={theme} stage="" status={entry.phase} queuedPosition={entry.launchId ? position.get(entry.launchId) : undefined} />
+        {stage.design && design && onOpenDesign ? <Button theme={theme} label={t("taskPages.openDesign")} icon="Palette" size="sm" onPress={() => onOpenDesign(item.id)} /> : null}
+        {session ? <Button theme={theme} label={t("taskPages.openSession")} icon="ArrowUpRight" size="sm" variant="ghost" onPress={session} /> : null}
+      </View>;
+    })}
+  </View>;
+}
+
+/** 本任务的页面: every page this note started, with its stage, time, state and the actions that open it. */
+export function TaskPages(props: TaskPagesProps) {
+  if (!props.item || !props.launches) return <View testID="task-pages" style={{ gap: space.xs }}>
+    <FieldLabel theme={props.theme}>{t("taskPages.title")}</FieldLabel>
+    <Text style={{ color: props.theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("taskPages.empty")}</Text>
+  </View>;
+  return <TaskPagesBody {...props} item={props.item} launches={props.launches} />;
+}
+
+export interface SpaceSectionInfo {
+  title: string;
+  workspaceId: string;
+  isolation: string;
+  running?: number;
+  queued?: number;
+  pages?: readonly unknown[];
+}
+
+/** The Space block in a task's detail: its name, concurrency and the button that opens the Space. */
+export function SpaceSection({ theme, space: info, concurrent, onOpenSpace }: { theme: PluginTheme; space: SpaceSectionInfo | null; concurrent?: number; onOpenSpace?: (workspaceId?: string) => void }) {
+  const { colors } = theme;
+  if (!info) return <View testID="space-section" style={{ gap: space.xs }}>
+    <FieldLabel theme={theme}>{t("spaceSection.title")}</FieldLabel>
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("spaceSection.none")}</Text>
+  </View>;
+  const isolation = info.isolation === "worktree" ? t("spaceSection.isolationWorktree") : t("spaceSection.isolationLocal");
+  const limit = concurrent && concurrent > 0 ? concurrent : 1;
+  return <View testID="space-section" style={{ gap: space.xs }}>
+    <FieldLabel theme={theme}>{t("spaceSection.title")}</FieldLabel>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
+      <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{info.title || info.workspaceId}</Text>
+      <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{isolation}</Text>
+      <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("spaceSection.running", { running: info.running ?? 0, limit })}</Text>
+      {(info.queued ?? 0) > 0 ? <Text style={{ color: toneColor(theme, "warning", "text"), fontSize: fontSize.meta }}>{t("spaceSection.queuedCount", { count: info.queued ?? 0 })}</Text> : null}
+      {onOpenSpace ? <Button theme={theme} label={t("spaceSection.open")} icon="ArrowUpRight" size="sm" variant="ghost" onPress={() => onOpenSpace(info.workspaceId)} /> : null}
+    </View>
+  </View>;
+}
+
+export type ArchiveTab = "done" | "trash" | "log";
+
+/** 已完成 / 回收站 / Space 归档记录 tabs of the archive view. */
+export function ArchiveTabs({ theme, value, onChange, counts }: { theme: PluginTheme; value: ArchiveTab; onChange: (value: ArchiveTab) => void; counts?: Partial<Record<ArchiveTab, number>> }) {
+  return <View testID="archive-tabs">
+    <Tabs theme={theme} value={value} onChange={onChange} options={[
+      { value: "done", label: t("archive.tabDone"), count: counts?.done },
+      { value: "trash", label: t("archive.tabTrash"), count: counts?.trash },
+      { value: "log", label: t("archive.tabLog"), count: counts?.log },
+    ]} />
+  </View>;
+}
+
+interface ActiveFilter { key: string; label: string; clear: Partial<NotesFilters> }
+
+function activeFilterList(filters: NotesFilters, spaces: readonly { key: string; title: string }[]): ActiveFilter[] {
+  const list: ActiveFilter[] = [];
+  if (filters.status !== "all") list.push({ key: "status", label: t("filters.chipLabel", { name: t("filters.groupStatus"), value: STATUS_LABELS[filters.status] }), clear: { status: "all" } });
+  if (filters.spaceKey !== null) {
+    const name = spaces.find(entry => entry.key === filters.spaceKey)?.title ?? filters.spaceKey;
+    list.push({ key: "space", label: t("filters.chipLabel", { name: t("filters.groupSpace"), value: name }), clear: { spaceKey: null } });
+  }
+  if (filters.kind !== "all") list.push({ key: "kind", label: t("filters.chipLabel", { name: t("filters.groupKind"), value: KIND_LABELS[filters.kind] }), clear: { kind: "all" } });
+  if (filters.workType !== "all") list.push({ key: "workType", label: t("filters.chipLabel", { name: t("filters.groupWorkType"), value: WORK_TYPE_LABELS[filters.workType] }), clear: { workType: "all" } });
+  if (filters.priority === "high") list.push({ key: "priority", label: t("filters.chipLabel", { name: t("filters.groupPriority"), value: t("ui.priority") }), clear: { priority: "all" } });
+  if (filters.tag !== null) list.push({ key: "tag", label: t("filters.chipLabel", { name: t("filters.groupTag"), value: filters.tag }), clear: { tag: null } });
+  if (filters.due !== "all") list.push({ key: "due", label: t("filters.chipLabel", { name: t("filters.groupDue"), value: dueLabel(filters.due) }), clear: { due: "all" } });
+  if (filters.includeTrash) list.push({ key: "includeTrash", label: t("filters.chipLabel", { name: t("filters.groupMore"), value: t("filters.includeTrash") }), clear: { includeTrash: false } });
+  if (filters.hasDesign) list.push({ key: "hasDesign", label: t("filters.chipLabel", { name: t("filters.groupMore"), value: t("filters.hasDesign") }), clear: { hasDesign: false } });
+  if (filters.waiting) list.push({ key: "waiting", label: t("filters.chipLabel", { name: t("filters.groupMore"), value: t("filters.waiting") }), clear: { waiting: false } });
+  return list;
+}
+
+function dueLabel(due: NotesFilters["due"]): string {
+  switch (due) {
+    case "today": return t("filters.dueToday");
+    case "week": return t("filters.dueWeek");
+    case "overdue": return t("filters.dueOverdue");
+    default: return t("filters.all");
+  }
+}
+
+/** Fixed filter panel shared by the board, list and search results; all state lives in the notes store. */
+export function FilterPanel({ theme, spaces = [], tags = [] }: { theme: PluginTheme; spaces?: readonly { key: string; title: string }[]; tags?: readonly string[] }) {
+  const { filters, setFilters, clearFilters, search, setSearch } = useNotesFilters();
+  const { colors } = theme;
+  const active = activeFilterList(filters, spaces);
+  const group = (title: string, children: ReactNode) => <View style={{ gap: space.xs }}>
+    <FieldLabel theme={theme}>{title}</FieldLabel>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>{children}</View>
+  </View>;
+  return <View testID="filter-panel" style={{ gap: space.md, padding: space.md, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+    <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("filters.searchPlaceholder")} accessibilityLabel={t("filters.searchPlaceholder")} />
+    {active.length > 0 ? <View style={{ gap: space.xs }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+        <FieldLabel theme={theme}>{t("filters.current")}</FieldLabel>
+        <View style={{ flex: 1 }} />
+        <Chip theme={theme} label={t("filters.clearAll")} onPress={clearFilters} testID="filter-clear-all" />
+      </View>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+        {active.map(entry => <Chip key={entry.key} theme={theme} label={entry.label} selected onRemove={() => setFilters(entry.clear)} testID={`filter-active-${entry.key}`} />)}
+      </View>
+    </View> : null}
+    {group(t("filters.groupKind"),
+      <><Chip theme={theme} label={t("filters.all")} selected={filters.kind === "all"} onPress={() => setFilters({ kind: "all" })} testID="filter-kind-all" />
+      {KINDS.map(kind => <Chip key={kind} theme={theme} label={KIND_LABELS[kind]} tone={KIND_TONES[kind]} selected={filters.kind === kind} onPress={() => setFilters({ kind })} testID={`filter-kind-${kind}`} />)}</>)}
+    {group(t("filters.groupStatus"),
+      <><Chip theme={theme} label={t("filters.all")} selected={filters.status === "all"} onPress={() => setFilters({ status: "all" })} testID="filter-status-all" />
+      {STATUSES.map(status => <Chip key={status} theme={theme} label={STATUS_LABELS[status]} selected={filters.status === status} onPress={() => setFilters({ status })} testID={`filter-status-${status}`} />)}</>)}
+    {group(t("filters.groupWorkType"),
+      <><Chip theme={theme} label={t("filters.all")} selected={filters.workType === "all"} onPress={() => setFilters({ workType: "all" })} testID="filter-worktype-all" />
+      {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={filters.workType === type} onPress={() => setFilters({ workType: type })} testID={`filter-worktype-${type}`} />)}</>)}
+    {group(t("filters.groupPriority"),
+      <><Chip theme={theme} label={t("filters.all")} selected={filters.priority === "all"} onPress={() => setFilters({ priority: "all" })} testID="filter-priority-all" />
+      <Chip theme={theme} label={t("ui.priority")} tone="danger" selected={filters.priority === "high"} onPress={() => setFilters({ priority: "high" })} testID="filter-priority-high" /></>)}
+    {spaces.length ? group(t("filters.groupSpace"),
+      <><Chip theme={theme} label={t("filters.all")} selected={filters.spaceKey === null} onPress={() => setFilters({ spaceKey: null })} testID="filter-space-all" />
+      {spaces.map(entry => <Chip key={entry.key} theme={theme} label={entry.title} selected={filters.spaceKey === entry.key} onPress={() => setFilters({ spaceKey: entry.key })} testID={`filter-space-${entry.key}`} />)}</>) : null}
+    {tags.length ? group(t("filters.groupTag"),
+      <><Chip theme={theme} label={t("filters.all")} selected={filters.tag === null} onPress={() => setFilters({ tag: null })} testID="filter-tag-all" />
+      {tags.map(tag => <Chip key={tag} theme={theme} label={tag} selected={filters.tag === tag} onPress={() => setFilters({ tag: tag === filters.tag ? null : tag })} testID={`filter-tag-${tag}`} />)}</>) : null}
+    {group(t("filters.groupDue"),
+      <><Chip theme={theme} label={t("filters.all")} selected={filters.due === "all"} onPress={() => setFilters({ due: "all" })} testID="filter-due-all" />
+      <Chip theme={theme} label={t("filters.dueToday")} selected={filters.due === "today"} onPress={() => setFilters({ due: "today" })} testID="filter-due-today" />
+      <Chip theme={theme} label={t("filters.dueWeek")} selected={filters.due === "week"} onPress={() => setFilters({ due: "week" })} testID="filter-due-week" />
+      <Chip theme={theme} label={t("filters.dueOverdue")} selected={filters.due === "overdue"} onPress={() => setFilters({ due: "overdue" })} testID="filter-due-overdue" /></>)}
+    {group(t("filters.groupMore"),
+      <><Chip theme={theme} label={t("filters.includeTrash")} selected={filters.includeTrash} onPress={() => setFilters({ includeTrash: !filters.includeTrash })} testID="filter-include-trash" />
+      <Chip theme={theme} label={t("filters.hasDesign")} selected={filters.hasDesign} onPress={() => setFilters({ hasDesign: !filters.hasDesign })} testID="filter-has-design" />
+      <Chip theme={theme} label={t("filters.waiting")} selected={filters.waiting} onPress={() => setFilters({ waiting: !filters.waiting })} testID="filter-waiting" /></>)}
+    {hasActiveFilters(filters) ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("filters.activeCount", { count: active.length })}</Text> : null}
+  </View>;
+}
+
+/** First-run guide: three steps, skippable. Actions are optional so the caller wires whatever entries exist. */
+export function WelcomeGuide({ theme, open, onClose, onOpenLibrary, onOpenRoles, onNewTask }: {
+  theme: PluginTheme; open: boolean; onClose(): void;
+  onOpenLibrary?: () => void; onOpenRoles?: () => void; onNewTask?: () => void;
+}) {
+  const { colors } = theme;
+  const step = (number: number, title: string, body: string, actions: ReactNode) => <View key={number} testID={`guide-step-${number}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
+    <View style={{ width: 22, height: 22, borderRadius: radius.full, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, "info", "soft") }}>
+      <Text style={{ color: toneColor(theme, "info", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{number}</Text>
+    </View>
+    <View style={{ flex: 1, minWidth: 0, gap: space.xs }}>
+      <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{title}</Text>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{body}</Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>{actions}</View>
+    </View>
+  </View>;
+  return <Sheet title={t("guide.title")} open={open} onClose={onClose}>
+    <View testID="welcome-guide" style={{ gap: space.md }}>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{t("guide.subtitle")}</Text>
+      {step(1, t("guide.step1Title"), t("guide.step1Body"),
+        onOpenLibrary ? <Button theme={theme} label={t("guide.step1Action")} size="sm" onPress={onOpenLibrary} /> : null)}
+      {step(2, t("guide.step2Title"), t("guide.step2Body"),
+        onOpenRoles ? <Button theme={theme} label={t("guide.step2Action")} size="sm" onPress={onOpenRoles} /> : null)}
+      {step(3, t("guide.step3Title"), t("guide.step3Body"),
+        onNewTask ? <Button theme={theme} label={t("guide.step3Action")} icon="Plus" size="sm" variant="primary" onPress={onNewTask} /> : null)}
+      <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+        <Button theme={theme} label={t("guide.later")} onPress={onClose} />
+      </View>
+    </View>
+  </Sheet>;
+}
+
+/** The global Space panel lives in its own file; re-exported here so every slice imports it from ui.tsx. */
+export { SpacePanel } from "./space-panel";

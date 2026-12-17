@@ -247,7 +247,7 @@ function timestampText(value: string | number | undefined): string | undefined {
   return undefined;
 }
 
-async function readDesignComments(designDir: string): Promise<ReportComment[]> {
+export async function readDesignComments(designDir: string): Promise<ReportComment[]> {
   const raw = await readFile(path.join(designDir, "comments.json"), "utf8").catch(() => null);
   if (!raw) return [];
   let parsed: unknown;
@@ -464,7 +464,8 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     designsToCopy = { sourceDir, slug };
   } else {
     if (request.include.designs) {
-      const entries = await library.listDesigns();
+      const selectedTasks = request.scope === "tasks" ? new Set((request.itemIds ?? []).map(id => `note-${id}`)) : null;
+      const entries = (await library.listDesigns()).filter(entry => !selectedTasks || selectedTasks.has(entry.key));
       for (const entry of entries) {
         const designDir = path.join(library.root, entry.key, entry.slug);
         let manifest: DesignManifestData;
@@ -498,7 +499,9 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
           return projectId === wanted || names.get(projectId) === wanted;
         })
         : rows;
-      const scoped = request.scope === "board" ? byBoard.filter(({ item }) => !item.deletedAt) : byBoard;
+      const selectedIds = request.scope === "tasks" ? new Set(request.itemIds ?? []) : null;
+      const scoped = request.scope === "board" ? byBoard.filter(({ item }) => !item.deletedAt)
+        : selectedIds ? byBoard.filter(({ item }) => selectedIds.has(item.id)) : byBoard;
       notes = scoped.map(({ item }) => trimNote(
         item,
         names.get(item.projectId) ?? null,
@@ -543,6 +546,10 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     host: deps.host ?? "",
     port: deps.port ?? 0,
     status: "exported",
+    ...(request.scope === "design" && request.key ? { designKey: request.key } : {}),
+    ...(request.scope === "design" && request.slug ? { designSlug: request.slug } : {}),
+    ...(request.scope === "tasks" && request.itemIds?.length ? { itemIds: request.itemIds } : {}),
+    include: request.include,
   });
   await upsertExportRecord(record, { root });
   return { record, dir: exportDir, snapshot, ...(designSnapshot ? { designSnapshot } : {}) };

@@ -1,7 +1,7 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
@@ -47,6 +47,13 @@ export function DesignSlides({ theme, open, targets, initial, onClose }: {
   const effective: DesignSlideTarget | null = target ?? (open && first ? { key: first.key, slug: first.slug } : null);
   const design = useMemo(() => effective ? list.find(item => item.key === effective.key && item.slug === effective.slug) ?? null : null, [list, effective]);
   const artboards: readonly DesignArtboardRef[] = design?.artboardRefs ?? [];
+  // Opening from a specific card starts on that artboard once its design is known.
+  useEffect(() => {
+    const artboardId = (initial ?? target)?.artboardId;
+    if (!open || !artboardId || !design) return;
+    const at = design.artboardRefs.findIndex(item => item.id === artboardId);
+    if (at >= 0) setIndex(at);
+  }, [open, initial, target, design]);
   const safeIndex = artboards.length ? Math.min(Math.max(0, index), artboards.length - 1) : 0;
   const artboard = artboards[safeIndex] ?? null;
   const boardQuery = useQuery({
@@ -71,12 +78,13 @@ export function DesignSlides({ theme, open, targets, initial, onClose }: {
     return () => window.removeEventListener("keydown", onKey);
   }, [artboards.length, onClose, open]);
   const html = boardQuery.data?.html ?? null;
-  return <Modal title={design ? t("designSlides.titleWith", { title: design.title }) : t("designSlides.title")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
-    <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
-      {open && !design && listQuery.isFetching ? <View style={{ padding: space.xl }}><Skeleton theme={theme} rows={4} /></View> : null}
-      {open && !design && !listQuery.isFetching ? <EmptyState theme={theme} icon="Presentation" tone="neutral" title={t("designSlides.emptyTitle")} message={t("designSlides.emptyMessage")}
+  if (!open) return null;
+  return <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 60, backgroundColor: colors.surface0 }}>
+    <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+      {!design && listQuery.isFetching ? <View style={{ padding: space.xl }}><Skeleton theme={theme} rows={4} /></View> : null}
+      {!design && !listQuery.isFetching ? <EmptyState theme={theme} icon="Presentation" tone="neutral" title={t("designSlides.emptyTitle")} message={t("designSlides.emptyMessage")}
         action={{ label: t("designSlides.exit"), icon: "X", onPress: onClose }} /> : null}
-      {open && design ? <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+      {design ? <>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
           <Icon name="Presentation" size={16} color={colors.accent} />
           <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{design.title}</Text>
@@ -95,7 +103,7 @@ export function DesignSlides({ theme, open, targets, initial, onClose }: {
           <Button theme={theme} label={t("designSlides.prev")} icon="ChevronLeft" size="sm" disabled={safeIndex <= 0} onPress={() => setIndex(safeIndex - 1)} />
           <Button theme={theme} label={t("designSlides.next")} icon="ChevronRight" size="sm" disabled={safeIndex >= artboards.length - 1} onPress={() => setIndex(safeIndex + 1)} />
           {artboards.length > 1 && artboards.length <= 12 ? <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
-            {artboards.map((item, dot) => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={t("designSlides.goTo", { title: item.title })}
+            {artboards.map((item, dot) => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={t("designSlides.goTo", { page: dot + 1, title: item.title })}
               accessibilityState={{ selected: dot === safeIndex }} onPress={() => setIndex(dot)} hitSlop={6}
               style={{ width: 9, height: 9, borderRadius: radius.full, borderWidth: hairline, borderColor: dot === safeIndex ? colors.accent : colors.border,
                 backgroundColor: dot === safeIndex ? colors.accent : colors.surface0 }} />)}
@@ -104,9 +112,9 @@ export function DesignSlides({ theme, open, targets, initial, onClose }: {
           {design.live ? <Text style={{ color: toneColor(theme, "warning", "text"), fontSize: fontSize.meta }}>{t("designSlides.liveHint")}</Text> : null}
           {artboards.length > 1 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designSlides.keyboardHint")}</Text> : null}
         </View>
-      </View> : null}
-    </Modal.Content>
-  </Modal>;
+      </> : null}
+    </View>
+  </View>;
 }
 
 /**

@@ -2,13 +2,13 @@ import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal } from "@getpaseo/plugin/client/react-native";
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { BoardItem, BoardSnapshot } from "../shared/board";
 import { templateVariables } from "../shared/composer";
 import { QUICK_LIMIT, QUICK_PILL_LIMIT, pillLabel, quickEntries, quickRef, quickSettingsRpc, type QuickEntry } from "../shared/quick";
 import type { QuickStore } from "./quick-store";
-import { Badge, Banner, EmptyState, IconButton, fontSize, hairline, hue, radius, space, toneColor } from "./kit";
+import { Badge, Banner, Button, EmptyState, IconButton, fontSize, hairline, hue, radius, space, toneColor } from "./kit";
 
 /** Whether a prompt needs its {{variables}} filled before it can go out (the picker's own test). */
 export const isTemplate = (item: Pick<BoardItem, "title" | "body">) => templateVariables(item.body || item.title).length > 0;
@@ -143,13 +143,18 @@ function entryNotes(entry: QuickEntry, item: BoardItem | null | undefined): { la
  * The list in pill order: move up or down, take off. Notes in the trash keep their place without a pill; one deleted
  * for good (as far as this board knows) is marked so it can be taken off.
  */
-export function QuickManager({ theme, open, onClose, entries, find, busy, error, onMove, onRemove }: {
+export function QuickManager({ theme, open, onClose, entries, find, busy, error, onMove, onRemove, onSendToSpace, onEdit }: {
   theme: PluginTheme; open: boolean; onClose: () => void; entries: readonly QuickEntry[];
   /** The board's copy of an entry's note: undefined when its board is not loaded, null when the board lacks it. */
   find: (entry: QuickEntry) => BoardItem | null | undefined;
   busy: boolean; error: string | null; onMove: (entry: QuickEntry, delta: number) => void; onRemove: (entry: QuickEntry) => void;
+  /** Opens a new page in the item's current Space; the board owns the launch and queue rules. */
+  onSendToSpace?: (entry: QuickEntry, item: BoardItem) => void;
+  /** Opens the underlying prompt note in the editor. */
+  onEdit?: (entry: QuickEntry, item: BoardItem) => void;
 }) {
   const { colors } = theme, shown = entries.filter(entry => !entry.hidden);
+  const [notice, setNotice] = useState<string | null>(null);
   return <Modal title={t("quick.managerTitle")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 20 }}>{t("quick.managerHint", { count: QUICK_PILL_LIMIT })}</Text>
@@ -158,19 +163,34 @@ export function QuickManager({ theme, open, onClose, entries, find, busy, error,
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2, maxWidth: "100%" }}><PillRow theme={theme} shown={shown} /></View>
       </View> : null}
       {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
+      {notice ? <Banner theme={theme} tone="warning" message={notice} onDismiss={() => setNotice(null)} /> : null}
       {entries.length ? <View testID="quick-manager-list" style={{ gap: space.sm }}>{entries.map((entry, index) => {
-        const notes = entryNotes(entry, find(entry)), title = entry.label || t("quick.untitled");
-        return <View key={quickRef(entry)} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.xs + 2, paddingLeft: space.md, paddingRight: space.xs, borderRadius: radius.md, borderWidth: hairline,
+        const item = find(entry), notes = entryNotes(entry, item), title = entry.label || t("quick.untitled");
+        const send = () => {
+          if (!item || !onSendToSpace) { setNotice(t("quick.sendUnavailable")); return; }
+          setNotice(null); onSendToSpace(entry, item);
+        };
+        const edit = () => {
+          if (!item || !onEdit) { setNotice(t("quick.editUnavailable")); return; }
+          setNotice(null); onEdit(entry, item);
+        };
+        return <View key={quickRef(entry)} style={{ gap: space.xs, paddingVertical: space.xs + 2, paddingLeft: space.md, paddingRight: space.xs, borderRadius: radius.md, borderWidth: hairline,
           borderColor: entry.hidden ? colors.border : toneColor(theme, "violet", "line"), backgroundColor: entry.hidden ? colors.surface1 : toneColor(theme, "violet", "soft"), opacity: entry.hidden ? 0.75 : 1 }}>
-          <Text style={{ width: 18, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{index + 1}</Text>
-          <View style={{ flexShrink: 0 }}><Icon name={entry.template ? "Braces" : "Zap"} size={14} color={entry.hidden ? colors.foregroundMuted : hue(theme, "violet")} /></View>
-          <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 3 }}>
-            <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{title}</Text>
-            {notes.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>{notes.map(note => <Badge key={note.label} theme={theme} label={note.label} tone={note.tone} />)}</View> : null}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+            <Text style={{ width: 18, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{index + 1}</Text>
+            <View style={{ flexShrink: 0 }}><Icon name={entry.template ? "Braces" : "Zap"} size={14} color={entry.hidden ? colors.foregroundMuted : hue(theme, "violet")} /></View>
+            <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 3 }}>
+              <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{title}</Text>
+              {notes.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>{notes.map(note => <Badge key={note.label} theme={theme} label={note.label} tone={note.tone} />)}</View> : null}
+            </View>
+            <IconButton theme={theme} icon="ArrowUp" size="sm" label={t("quick.moveUp", { title })} disabled={busy || index === 0} onPress={() => onMove(entry, -1)} />
+            <IconButton theme={theme} icon="ArrowDown" size="sm" label={t("quick.moveDown", { title })} disabled={busy || index === entries.length - 1} onPress={() => onMove(entry, 1)} />
           </View>
-          <IconButton theme={theme} icon="ArrowUp" size="sm" label={t("quick.moveUp", { title })} disabled={busy || index === 0} onPress={() => onMove(entry, -1)} />
-          <IconButton theme={theme} icon="ArrowDown" size="sm" label={t("quick.moveDown", { title })} disabled={busy || index === entries.length - 1} onPress={() => onMove(entry, 1)} />
-          <IconButton theme={theme} icon="X" size="sm" tone="danger" label={t("quick.removeEntry", { title })} disabled={busy} onPress={() => onRemove(entry)} />
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, paddingLeft: 18 + space.sm }}>
+            <Button theme={theme} label={t("quick.sendToSpace")} icon="Send" size="sm" variant="primary" disabled={busy || entry.hidden} onPress={send} />
+            <Button theme={theme} label={t("quick.edit")} icon="Pencil" size="sm" disabled={busy || entry.hidden} onPress={edit} />
+            <Button theme={theme} label={t("quick.delete")} accessibilityLabel={t("quick.deleteTitle", { title })} icon="Trash2" size="sm" tone="danger" disabled={busy} onPress={() => onRemove(entry)} />
+          </View>
         </View>;
       })}</View> : <EmptyState theme={theme} icon="Zap" tone="violet" title={t("quick.emptyTitle")} message={t("quick.emptyMessage")} />}
     </Modal.Content>

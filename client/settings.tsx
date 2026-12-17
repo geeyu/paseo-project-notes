@@ -5,6 +5,7 @@ import { useSettings } from "@getpaseo/plugin/client";
 import { SettingsCard, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
 import { LanguageSettings } from "./language-settings";
 import { WorkflowSettings } from "./workflow-settings";
+import { Divider } from "./kit";
 import { t } from "../shared/text";
 import { lifecycleSettings } from "../shared/lifecycle";
 
@@ -32,11 +33,14 @@ function LifecycleSettings() {
 export function NotesLanguageSettings({ theme }: PluginSurfaceProps) {
   return <View style={{ gap: 20 }}>
     <View style={{ gap: 8 }}>
-      <Text style={{ color: theme.colors.foreground, fontSize: 22, fontWeight: "600" }}>{t("boot.screenTitle")}</Text>
+      <Text style={{ color: theme.colors.foreground, fontSize: 22, fontWeight: "600" }}>{t("settings.title")}</Text>
       <Text style={{ color: theme.colors.foregroundMuted }}>{t("settings.description")}</Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12, lineHeight: 17 }}>{t("settings.sectionsInfo")}</Text>
     </View>
     <LanguageSettings />
+    <Divider theme={theme} />
     <LifecycleSettings />
+    <Divider theme={theme} />
     <WorkflowSettings theme={theme} />
   </View>;
 }

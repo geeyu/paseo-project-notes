@@ -7,7 +7,7 @@ import { statusSchema } from "./schema";
  * Nothing here may reference a remote resource: exported pages must open offline.
  */
 
-export const reportScopeSchema = z.enum(["board", "design", "pool"]);
+export const reportScopeSchema = z.enum(["board", "design", "pool", "tasks"]);
 export type ReportScope = z.infer<typeof reportScopeSchema>;
 
 export const reportIncludeSchema = z.object({
@@ -29,6 +29,8 @@ export const reportExportRequestSchema = z.object({
   key: z.string().min(1).max(128).optional(),
   /** Folder name in the design library and export bundle. */
   slug: z.string().min(1).max(128).optional(),
+  /** Selected note ids, for scope "tasks". */
+  itemIds: z.array(z.string().min(1).max(200)).max(2000).optional(),
   title: z.string().trim().min(1).max(200).optional(),
   include: reportIncludeSchema.default({ notes: true, designs: true, comments: true, spacePages: false, launches: false }),
 });
@@ -50,6 +52,11 @@ export const exportRecordSchema = z.object({
   host: z.string(),
   port: z.number().int().min(0).max(65535),
   status: reportStatusSchema,
+  /** What the export covered, kept so a record can be re-exported with the same scope and contents. */
+  designKey: z.string().max(128).optional(),
+  designSlug: z.string().max(128).optional(),
+  itemIds: z.array(z.string().max(200)).max(2000).optional(),
+  include: reportIncludeSchema.optional(),
 });
 export type ExportRecord = z.infer<typeof exportRecordSchema>;
 
@@ -260,10 +267,11 @@ const L = {
   closeParen: "）", // i18n-ignore
   stageTitle: "设计画板", // i18n-ignore
   docSuffix: " · 设计稿", // i18n-ignore
+  tasks: "选定任务", // i18n-ignore
 };
 
 function scopeLabel(scope: ReportScope): string {
-  return scope === "board" ? L.board : scope === "pool" ? L.pool : L.design;
+  return scope === "board" ? L.board : scope === "pool" ? L.pool : scope === "tasks" ? L.tasks : L.design;
 }
 
 function formatDate(value: string | undefined | null): string {
@@ -542,6 +550,9 @@ export const designLibraryEntrySchema = z.object({
   /** Artboard references for the design slideshow; live designs not yet snapshotted have `live: true`. */
   artboardRefs: z.array(designArtboardRefSchema).default([]),
   live: z.boolean().optional(),
+  /** Comments saved beside the design, so the library can show them without another round trip. */
+  comments: z.array(reportCommentSchema).optional(),
+  commentCount: z.number().int().nonnegative().optional(),
 });
 export type DesignLibraryEntryView = z.infer<typeof designLibraryEntrySchema>;
 
@@ -567,6 +578,8 @@ export const reportExportScopeInputSchema = z.object({
   boardPath: z.string().min(1).max(1024).optional(),
   key: z.string().min(1).max(128).optional(),
   slug: z.string().min(1).max(128).optional(),
+  /** Note ids when kind is "tasks". */
+  itemIds: z.array(z.string().min(1).max(200)).max(2000).optional(),
 });
 export type ReportExportScopeInput = z.infer<typeof reportExportScopeInputSchema>;
 
@@ -580,10 +593,18 @@ export const reportIncludeInputSchema = z.object({
 });
 export type ReportIncludeInput = z.infer<typeof reportIncludeInputSchema>;
 
+/** How the bundle is shared: the built-in LAN server, an offline folder, or a configured remote report-hub. */
+export const reportShareModeSchema = z.enum(["lan", "static", "remote"]);
+export type ReportShareMode = z.infer<typeof reportShareModeSchema>;
+
 export const reportExportRpcInputSchema = z.object({
   scope: reportExportScopeInputSchema,
   title: z.string().trim().min(1).max(200).optional(),
   include: reportIncludeInputSchema.optional(),
+  /** Absent means the built-in LAN server (same as `lan`). */
+  mode: reportShareModeSchema.optional(),
+  /** Bind 127.0.0.1 only, for people who do not want the bundle reachable on the LAN. */
+  local: z.boolean().optional(),
 });
 export type ReportExportRpcInput = z.infer<typeof reportExportRpcInputSchema>;
 
@@ -621,6 +642,8 @@ export function toReportExportRpcInput(draft: {
   scope: ReportExportScopeInput;
   title?: string;
   include?: ReportIncludeInput;
+  mode?: ReportShareMode;
+  local?: boolean;
 }): ReportExportRpcInput {
   const { scope } = draft;
   const title = draft.title?.trim() || undefined;
@@ -632,11 +655,19 @@ export function toReportExportRpcInput(draft: {
     }
     : scope.kind === "board"
       ? { kind: "board", ...(scope.boardPath?.trim() ? { boardPath: scope.boardPath.trim() } : {}) }
-      : { kind: "pool" };
-  return { scope: normalizedScope, ...(title ? { title } : {}), include: normalizeReportInclude(draft.include) };
+      : scope.kind === "tasks"
+        ? { kind: "tasks", itemIds: [...new Set((scope.itemIds ?? []).map(id => id.trim()).filter(Boolean))] }
+        : { kind: "pool" };
+  return {
+    scope: normalizedScope,
+    ...(title ? { title } : {}),
+    include: normalizeReportInclude(draft.include),
+    ...(draft.mode ? { mode: draft.mode } : {}),
+    ...(draft.local !== undefined ? { local: draft.local } : {}),
+  };
 }
 
-export type ReportExportBlocker = "unconfirmed" | "no-content" | "missing-design";
+export type ReportExportBlocker = "unconfirmed" | "no-content" | "missing-design" | "missing-tasks";
 export type ReportExportPrecheck =
   | { ok: true; request: ReportExportRequestInput }
   | { ok: false; code: ReportExportBlocker };
@@ -683,6 +714,11 @@ export function precheckReportExport(draft: {
         include,
       },
     };
+  }
+  if (scope.kind === "tasks") {
+    const itemIds = [...new Set((scope.itemIds ?? []).map(id => id.trim()).filter(Boolean))];
+    if (!itemIds.length) return { ok: false, code: "missing-tasks" };
+    return { ok: true, request: { scope: "tasks", itemIds, ...(title ? { title } : {}), include } };
   }
   return { ok: true, request: { scope: "pool", ...(title ? { title } : {}), include } };
 }

@@ -27,12 +27,7 @@ const stageIcons = { started: "CircleCheck", uncertain: "TriangleAlert", rejecte
 /** Worktree and project directory keep their colors wherever the choice shows. */
 const isolationTones = { worktree: "teal", local: "indigo" } as const;
 function newLaunchId() { return `launch-${Date.now().toString(36)}-${(++launchSequence).toString(36)}-${Math.random().toString(36).slice(2, 11)}`; }
-/** The Agent 配置 picked last time; a dialog opens on it instead of the first preset the catalog happens to list. */
-const LAST_AGENT_KEY = "project-notes.launch-agent";
-/** The Agent 配置 the user last picked by hand; the one-click start sends it too. */
-export function rememberedAgentId(): string | null { try { return globalThis.localStorage?.getItem(LAST_AGENT_KEY) || null; } catch { return null; } }
-function rememberAgentId(id: string | null) { try { if (id) globalThis.localStorage?.setItem(LAST_AGENT_KEY, id); } catch { /* storage unavailable: the next launch starts at the first preset */ } }
-/** The preset a one-click start would use when nothing was picked by hand: 实现 for tasks, else the first ready one. */
+/** The preset a launch starts with when the workflow's first role is not mapped: 实现 for tasks, else the first ready one. */
 function defaultPresetId(options: LaunchOptions, kind: BoardItem["kind"]): string | null {
   const taskDefault = options.agents.find(agent => agent.id === "implementation" && agent.provider === "omp") ?? options.agents.find(agent => agent.provider === "omp");
   if (kind === "task" && taskDefault) return taskDefault.id;
@@ -128,7 +123,7 @@ function Hint({ theme, children, padded = false }: { theme: Theme; children: str
 
 const stageHints = (): Partial<Record<LaunchReceipt["stage"], string>> => ({ uncertain: t("launchUi.uncertainHint"), rejected: t("launchUi.rejectedHint"), started: t("launchUi.startedHint") });
 
-export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, navigation, repoIds, defaultRepoId }: PluginSurfaceProps & { item: BoardItem; open: boolean; onOpenChange: (open: boolean) => void; repoIds?: readonly string[]; defaultRepoId?: string | null }) {
+export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, navigation, repoIds, defaultRepoId, onOpenSettings }: PluginSurfaceProps & { item: BoardItem; open: boolean; onOpenChange: (open: boolean) => void; repoIds?: readonly string[]; defaultRepoId?: string | null; onOpenSettings?: () => void }) {
   const [session] = useState(() => sessionFor(host.id, item, defaultRepoId ?? null));
   const [launchId, setLaunchId] = useState(session.launchId);
   const [form, setForm] = useState<Form>(() => session.form);
@@ -139,6 +134,8 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const [notice, setNotice] = useState<string | null>(null);
   const mounted = useRef(true);
   const submitting = useRef(false);
+  // A hand-picked agent wins for this launch; switching workflow re-applies the new first stage's role preset.
+  const agentTouched = useRef(false);
   const optionsRpc = useRpc(launchOptionsRpc);
   const launch = useRpc(launchRpc);
   const getStatus = useRpc(launchStatusRpc);
@@ -189,11 +186,23 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     if (session.initialized && session.catalogProjectId === optionsProjectId) return;
     const project = options.data.projects.find(value => value.id === optionsProjectId && value.id !== INBOX_PROJECT_ID && value.path.trim());
     const provider = project ? options.data.providers.find(value => value.status === "ready" && value.models.length > 0) ?? options.data.providers.find(value => value.models.length > 0) : undefined;
-    const preferred = rememberedAgentId(), agents = options.data.agents;
-    const agent = project ? agents.find(value => value.id === preferred) ?? agents.find(value => value.id === defaultPresetId(options.data, item.kind)) ?? agents[0] : undefined;
+    const agents = options.data.agents;
+    const agent = project ? agents.find(value => value.id === defaultPresetId(options.data, item.kind)) ?? agents[0] : undefined;
     const initial = { ...session.form, ...(agent ? profileDefaults(agent, options.data.providers) : providerDefaults(provider)), profileId: agent?.id ?? null, projectId: project?.id ?? "", isolation: project?.kind === "git" ? "worktree" as const : "local" as const };
-    session.form = initial; session.initialized = true; session.catalogProjectId = optionsProjectId; setForm(initial);
+    session.form = initial; session.initialized = true; session.catalogProjectId = optionsProjectId; agentTouched.current = false; setForm(initial);
   }, [options.data, optionsProjectId, session]);
+  // The first stage's logical role preselects its Paseo Agent 配置 until the person picks another one by hand.
+  useEffect(() => {
+    if (!options.data || !workflowConfig || session.input || agentTouched.current) return;
+    const stage = selectedWorkflow?.stages[0];
+    const role = stage ? stageRole(stage) : undefined;
+    const profileId = role ? workflowConfig.roles[role] : stage?.agent;
+    if (!profileId) return;
+    const agent = options.data.agents.find(value => value.id === profileId);
+    if (!agent || (session.form.profileId === agent.id && session.form.provider === agent.provider)) return;
+    const next = { ...session.form, ...profileDefaults(agent, options.data.providers), profileId: agent.id };
+    session.form = next; setForm(next);
+  }, [options.data, workflowConfig, selectedWorkflow, session]);
   const sourceChanged = session.sourceTitle !== item.title || session.sourceBody !== item.body;
   const loadSource = () => {
     if (session.input || submitting.current) return;
@@ -229,7 +238,28 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const selectedModel = selectedProvider?.models.find(model => model.id === form.model);
   const modeAvailable = !form.modeId || selectedProvider?.modes.some(mode => mode.id === form.modeId);
   const thinkingAvailable = !form.thinkingOptionId || selectedModel?.thinkingOptions.some(option => option.id === form.thinkingOptionId);
-  const canLaunch = Boolean(session.catalogProjectId === optionsProjectId && !options.isFetching && selectedProject && selectedProvider && selectedModel && modeAvailable && thinkingAvailable && form.title.trim() && form.prompt.trim() && !["error", "unavailable", "disabled"].includes(selectedProvider.status));
+  const firstStage = selectedWorkflow?.stages[0];
+  const agentRole = firstStage ? stageRole(firstStage) : undefined;
+  const validationItems = useMemo(() => {
+    const items = new Map<string, { reason: string; settings: boolean }>();
+    for (const issue of workflows.data?.issues ?? []) {
+      if (!selectedWorkflowId || !issue.path.startsWith(`workflows.items.${selectedWorkflowId}.`)) continue;
+      if (["skill.missing", "skill.invalid", "template.empty", "template.invalid_variable", "stage.after_missing"].includes(issue.code)) items.set(`${issue.code}:${issue.path}`, { reason: issue.message, settings: true });
+    }
+    if (workflowConfig && selectedWorkflow && firstStage) {
+      const role = stageRole(firstStage);
+      if (role && !workflowConfig.roles[role]) items.set(`role.unmapped:${role}`, { reason: t("launchUi.checkRoleMissing", { role }), settings: true });
+      if (!role && !firstStage.agent) items.set(`stage.agent_missing:${firstStage.id}`, { reason: t("launchUi.checkStageMissing", { stage: firstStage.id }), settings: true });
+      const profileId = role ? workflowConfig.roles[role] : firstStage.agent;
+      const agents = options.data?.agents ?? [];
+      if (profileId && agents.length > 0 && !agents.some(agent => agent.id === profileId)) items.set(`profile.missing:${profileId}`, { reason: t("launchUi.checkProfileMissing", { profile: profileId }), settings: true });
+    }
+    if (options.data && (!selectedProject || !selectedProvider || !selectedModel || !modeAvailable || !thinkingAvailable || (selectedProvider && ["error", "unavailable", "disabled"].includes(selectedProvider.status)))) {
+      items.set("provider.missing", { reason: t("launchUi.checkProviderMissing"), settings: false });
+    }
+    return [...items.entries()].map(([key, value]) => ({ key, ...value }));
+  }, [workflows.data?.issues, selectedWorkflowId, workflowConfig, selectedWorkflow, firstStage, options.data, selectedProject, selectedProvider, selectedModel, modeAvailable, thinkingAvailable]);
+  const canLaunch = Boolean(session.catalogProjectId === optionsProjectId && !options.isFetching && selectedProject && selectedProvider && selectedModel && modeAvailable && thinkingAvailable && form.title.trim() && form.prompt.trim() && !["error", "unavailable", "disabled"].includes(selectedProvider.status) && validationItems.length === 0);
   const submit = async () => {
     if (submitting.current || (!session.input && !canLaunch)) return;
     const stage = selectedWorkflow?.stages[0];
@@ -295,23 +325,37 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const preset = presets.find(value => value.id === (form.profileId ?? form.provider));
   const agentSummary = preset ? [preset.label, preset.detail].filter(Boolean).join(t("launchUi.summarySeparator")) : "";
   const isolationLabel = form.isolation === "worktree" ? t("launchUi.worktree") : t("launchUi.local");
+  const pageTitle = form.title.trim() || item.title;
   const spaceTarget = useMemo(() => {
     if (!workflowConfig) return null;
     const mode = workflowConfig.space.mode;
-    if (mode === "per-task") return t("launchUi.spacePerTask", { isolation: isolationLabel });
-    if (!spaceQuery.data) return null;
+    if (mode === "per-task") return { kind: "per-task" as const, label: t("launchUi.spacePerTask", { isolation: isolationLabel, title: pageTitle }), hint: t("launchUi.spaceTargetNewHint"), existing: null };
     const key = mode === "per-pool" ? `pool:${item.poolId ?? item.projectId}` : `repo:${item.repoId ?? form.projectId}`;
-    const existing = spaceQuery.data.spaces.find(space => space.entry.key === key);
-    return existing ? t("launchUi.spaceReuse", { name: existing.entry.title || existing.entry.workspaceId }) : t("launchUi.spaceNew", { isolation: isolationLabel });
-  }, [workflowConfig, spaceQuery.data, item.poolId, item.projectId, item.repoId, form.projectId, isolationLabel]);
+    const existing = spaceQuery.data?.spaces.find(space => space.entry.key === key) ?? null;
+    if (existing) {
+      const name = existing.entry.title || existing.entry.workspaceId;
+      const limit = workflowConfig.space.concurrent;
+      const willQueue = existing.running >= limit;
+      return { kind: "reuse" as const, name, label: t("launchUi.spaceReuse", { name, title: pageTitle }), hint: t("launchUi.spaceTargetExistingHint", { name }), existing, limit, running: existing.running, queued: existing.queued, willQueue, queuedPosition: existing.queued + 1 };
+    }
+    return { kind: "new" as const, label: t("launchUi.spaceNew", { isolation: isolationLabel, title: pageTitle }), hint: t("launchUi.spaceTargetNewHint"), existing: null };
+  }, [workflowConfig, spaceQuery.data, item.poolId, item.projectId, item.repoId, form.projectId, isolationLabel, pageTitle]);
   const previewStages = selectedWorkflow?.stages ?? [];
-  const actions = <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-    <Button theme={theme} label={t("launchUi.copyTask")} icon="Copy" variant="ghost" size="sm" onPress={() => void copy(form.prompt)} />
-    <Spacer />
-    <Button theme={theme} label={submitted ? t("launchUi.close") : t("launchUi.cancel")} onPress={() => onOpenChange(false)} />
-    {!submitted ? <Button theme={theme} label={t("launchUi.createAndStart")} icon="Play" variant="primary" busy={launching} disabled={!canLaunch || launching || options.isPending} onPress={() => void submit()} /> : null}
+  const stageTrigger = (after: string | undefined, index: number) => after === "user" ? t("launchUi.triggerUser") : after ? t("launchUi.triggerAfter", { stage: after }) : index === 0 ? t("launchUi.triggerInitial") : t("launchUi.triggerUser");
+  const summarySpace = spaceTarget ? (spaceTarget.kind === "reuse" ? t("launchUi.summarySpaceReuse", { name: spaceTarget.name }) : spaceTarget.kind === "per-task" ? t("launchUi.summarySpacePerTask") : t("launchUi.summarySpaceNew")) : "";
+  const actions = <View style={{ gap: space.sm }}>
+    {!submitted ? <View style={{ gap: 2 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("launchUi.summaryLine", { space: summarySpace })}</Text>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("launchUi.summaryIdempotent")}</Text>
+    </View> : null}
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
+      <Button theme={theme} label={t("launchUi.copyTask")} icon="Copy" variant="ghost" size="sm" onPress={() => void copy(form.prompt)} />
+      <Spacer />
+      <Button theme={theme} label={submitted ? t("launchUi.close") : t("launchUi.cancel")} onPress={() => onOpenChange(false)} />
+      {!submitted ? <Button theme={theme} label={t("launchUi.createAndStart")} icon="Play" variant="primary" busy={launching} disabled={!canLaunch || launching || options.isPending} onPress={() => void submit()} /> : null}
+    </View>
   </View>;
-  return <Modal title={t("launchUi.title")} open={open} onOpenChange={onOpenChange}>
+  return <Modal title={`${t("launchUi.title")}${item.title ? ` · ${item.title}` : ""}`} open={open} onOpenChange={onOpenChange}>
     {/* A bounded body: the form scrolls, the primary action stays reachable on a desktop panel. */}
     <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
       <View style={{ flex: 1, minHeight: 0 }}>
@@ -325,17 +369,19 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
           </View> : null}
           {sourceChanged && !submitted ? <Banner theme={theme} tone="warning" message={t("launchUi.sourceChanged")} action={{ label: t("launchUi.loadLatest"), onPress: loadSource }} /> : null}
           {options.data && !submitted ? <>
-            {/* The repository decides the catalog, so it comes before the Agent. */}
-            <Select theme={theme} label={t("launchUi.targetProject")} value={form.projectId} options={projects.map(project => ({ id: project.id, label: project.name, detail: project.path, leading: <ProjectMark theme={theme} name={project.name} /> }))} onChange={projectId => { const project = projects.find(value => value.id === projectId); update({ projectId, isolation: project?.kind === "git" ? "worktree" : "local", baseBranch: "", profileId: null, provider: "", model: "", modeId: "", thinkingOptionId: "" }); }} hint={!form.projectId ? t("launchUi.inboxHint") : undefined} />
             {workflowConfig && workflowEntries.length ? <View style={{ gap: space.xs + 2 }}>
-              <Select theme={theme} label={t("launchUi.workflow")} value={selectedWorkflowId} options={workflowEntries.map(([id, workflow]) => ({ id, label: workflow.name || id, detail: workflow.stages.map(stage => stage.id).join(" → ") }))} onChange={workflow => update({ workflow })} hint={t("launchUi.workflowHint")} />
+              <Select theme={theme} label={t("launchUi.workflow")} value={selectedWorkflowId} options={workflowEntries.map(([id, workflow]) => ({ id, label: workflow.name || id, detail: workflow.stages.map(stage => stage.id).join(" → ") }))} onChange={workflow => { agentTouched.current = false; update({ workflow }); }} hint={t("launchUi.workflowHint")} />
               {selectedWorkflow ? <View style={{ gap: space.xs }}>
                 <FieldLabel theme={theme}>{t("launchUi.stagePreview")}</FieldLabel>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-                  {previewStages.map(stage => {
+                  {previewStages.map((stage, index) => {
                     const role = stageRole(stage);
                     const mapped = role ? workflowConfig.roles[role] ?? role : stage.agent;
-                    return <Chip key={stage.id} theme={theme} label={mapped ? t("launchUi.stageRole", { stage: stage.id, role: mapped }) : t("launchUi.stageNoRole", { stage: stage.id })} />;
+                    const roleText = mapped ? t("launchUi.stageRole", { stage: stage.id, role: mapped }) : t("launchUi.stageNoRole", { stage: stage.id });
+                    const skills = stage.skills ?? workflowConfig.skills.default;
+                    const parts = [roleText, t("launchUi.stageSkills", { skills: skills.length ? skills.join(t("launchUi.listSeparator")) : t("launchUi.stageNone") }),
+                      t("launchUi.stageTemplate", { template: stage.template ? t("launchUi.stageTemplateCustom") : t("launchUi.stageTemplateTask") }), stageTrigger(stage.after, index)];
+                    return <Chip key={stage.id} theme={theme} label={parts.join(t("launchUi.summarySeparator"))} />;
                   })}
                 </View>
                 {workflowHasDesignStage(selectedWorkflow) ? <Hint theme={theme}>{t("launchUi.designFirst")}</Hint> : null}
@@ -343,10 +389,21 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
             </View> : null}
             {spaceTarget ? <View style={{ gap: space.xs }}>
               <FieldLabel theme={theme}>{t("launchUi.spaceTarget")}</FieldLabel>
-              <Text style={{ color: theme.colors.foreground, fontSize: fontSize.body }}>{spaceTarget}</Text>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
+                <Chip theme={theme} tone={spaceTarget.kind === "reuse" ? "success" : "info"} label={spaceTarget.label} selected />
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{isolationLabel} · {t("launchUi.limitLabel", { limit: workflowConfig!.space.concurrent })}</Text>
+              </View>
+              <Hint theme={theme}>{spaceTarget.hint}</Hint>
+              {workflowConfig!.space.concurrent > 1 ? <Hint theme={theme}>{t("launchUi.concurrentRisk")}</Hint> : null}
+              {spaceTarget.kind === "reuse" && spaceTarget.willQueue ? <Banner theme={theme} tone="warning" message={t("launchUi.queueWarning", { running: spaceTarget.running, limit: spaceTarget.limit, position: spaceTarget.queuedPosition })} /> : null}
             </View> : null}
-            <Select theme={theme} label={t("launchUi.agent")} value={form.profileId ?? form.provider} options={presets.map(value => ({ id: value.id, label: value.label, detail: value.detail }))} onChange={id => { const next = presets.find(value => value.id === id); if (next) { rememberAgentId(next.profileId ?? next.id); update({ ...next.defaults, profileId: next.profileId }); } }} hint={t("launchUi.agentHint")} />
+            {agentRole ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+              <FieldLabel theme={theme}>{t("launchUi.agent")}</FieldLabel>
+              <Chip theme={theme} label={t("launchUi.roleChip", { role: agentRole })} selected />
+            </View> : <FieldLabel theme={theme}>{t("launchUi.agent")}</FieldLabel>}
+            <Select theme={theme} label={t("launchUi.agent")} value={form.profileId ?? form.provider} options={presets.map(value => ({ id: value.id, label: value.label, detail: value.detail }))} onChange={id => { const next = presets.find(value => value.id === id); if (next) { agentTouched.current = true; update({ ...next.defaults, profileId: next.profileId }); } }} hint={agentRole ? t("launchUi.roleAgentHint", { role: agentRole }) : t("launchUi.agentHint")} />
             <Divider theme={theme} />
+            <Select theme={theme} label={t("launchUi.targetProject")} value={form.projectId} options={projects.map(project => ({ id: project.id, label: project.name, detail: project.path, leading: <ProjectMark theme={theme} name={project.name} /> }))} onChange={projectId => { const project = projects.find(value => value.id === projectId); agentTouched.current = false; update({ projectId, isolation: project?.kind === "git" ? "worktree" : "local", baseBranch: "", profileId: null, provider: "", model: "", modeId: "", thinkingOptionId: "" }); }} hint={!form.projectId ? t("launchUi.inboxHint") : undefined} />
             <FormField theme={theme} label={t("launchUi.workspaceTitle")} value={form.title} onChangeText={title => update({ title })} maxLength={160} />
             <View style={{ gap: space.xs + 2 }}>
               <FieldLabel theme={theme}>{t("launchUi.workspace")}</FieldLabel>
@@ -365,6 +422,13 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
               <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("launchUi.filesAttached", { count: fileReferences(item.body).length })}</Text>
             </View> : null}
             {selectedProvider?.error ? <Banner theme={theme} tone="danger" message={selectedProvider.error} /> : null}
+            <View style={{ gap: space.xs }}>
+              <FieldLabel theme={theme}>{t("launchUi.checklistTitle")}</FieldLabel>
+              {validationItems.length === 0 ? <Text style={{ color: toneColor(theme, "success", "text"), fontSize: fontSize.small }}>{t("launchUi.checklistOk")}</Text> : validationItems.map(item => <View key={item.key} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.xs, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: toneColor(theme, "warning", "line"), backgroundColor: toneColor(theme, "warning", "soft") }}>
+                <Text style={{ flex: 1, minWidth: 0, color: theme.colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{item.reason}</Text>
+                {item.settings ? <Button theme={theme} label={t("launchUi.goSettings")} size="sm" variant="ghost" onPress={() => { if (onOpenSettings) onOpenSettings(); else setNotice(t("launchUi.openSettingsHint")); }} /> : null}
+              </View>)}
+            </View>
           </> : null}
           {submitted ? <View style={{ gap: space.md, padding: space.lg, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, stageTone, "line"), backgroundColor: toneColor(theme, stageTone, "soft") }}>
             <View style={{ gap: space.sm }}>

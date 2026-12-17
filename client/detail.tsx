@@ -1,29 +1,39 @@
 import { t } from "../shared/text";
 import { currentLanguage } from "../shared/i18n";
 import { useRpc } from "@getpaseo/plugin/client";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 import { Modal, Icon } from "@getpaseo/plugin/client/react-native";
 import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, radius, space, toneColor } from "./kit";
-import { DueBadge, MARK_HUES, NoteMeta, StatusGlyph, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, WorkTypeBadge, workTypeOf, shortDay, type NoteActions } from "./ui";
+import { DueBadge, MARK_HUES, NoteMeta, SpaceSection, StatusGlyph, StatusSegmented, TagChips, TaskPages, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, WorkTypeBadge, workTypeOf, shortDay, type NoteActions, type SpaceSectionInfo } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignLine } from "./design";
-import { defaultWorkflowStartsDesign } from "./workflow-form";
+import { defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import { workflowsReadRpc } from "../shared/workflows";
-import type { DesignStatus } from "../shared/launch";
+import { cancelQueuedRpc, type DesignStatus } from "../shared/launch";
+import type { SpacePage } from "../shared/spaces";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
 import { NoteFiles } from "./files";
+import { launchEntries, primaryLaunch } from "./launch-status";
+import { pagePhase, pageRole } from "./space-panel";
 
 export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
 
+const IDLE_PHASES = new Set(["idle", "unread", "needs", "ended"]);
+const FAILED_PHASES = new Set(["failed", "rejected", "check"]);
+
 /**
  * Full text and every action of one note: the detail sheet on the board and phones, the right pane of list views.
- * Frequent actions come first (开始处理 / 复制 / 编辑, status); pin, priority and delete sit on a quieter second row.
+ * Order follows the board design: title/meta → state-driven actions → this task's pages → its Space → body → the rest
+ * (filing, children, deadline, tags, pin/priority/delete, snapshots) → launch records last.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, poolName, moduleName, pools, modules, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent }: { theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string; onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>; quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: () => void;
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, poolName, moduleName, pools, modules, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onOpenSettings, spaceInfo = null, spacePages, concurrent, onOpenSpace }: {
+  theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
+  onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
+  quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: () => void;
   /** Where the task is filed, and the tree to move it in. */
   poolName?: string; moduleName?: string | null; pools?: readonly { id: string; name: string }[]; modules?: readonly { id: string; poolId: string; name: string }[]; onFiling?: (poolId: string, moduleId: string | null) => void;
   /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
@@ -35,34 +45,99 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   /** Links an existing Paseo workspace to this note, and unlinks one that was linked. */
   onBindWorkspace?: () => void; onUnbindWorkspace?: (launchId: string) => void;
   /** Opens 启动设置 to pick the Agent 配置 (and workspace options) by hand before starting. */
-  onChooseAgent?: () => void }) {
+  onChooseAgent?: () => void;
+  /** Opens a page's conversation; defaults to the launch link's own navigation. */
+  onOpenSession?: (agentId: string) => void;
+  /** Opens 项目设置 from a blocked start (missing role / skills). */
+  onOpenSettings?: () => void;
+  /** The Space this task belongs to and the pages the Space panel knows of it. */
+  spaceInfo?: SpaceSectionInfo | null; spacePages?: readonly SpacePage[]; concurrent?: number; onOpenSpace?: (workspaceId?: string) => void;
+}) {
   const { colors } = theme, trashed = item.deletedAt !== null, grow = compact, high = item.priority === "high";
   const [historyOpen, setHistoryOpen] = useState(false);
   const [previewRevision, setPreviewRevision] = useState<number | null>(null);
   const [repairRevision, setRepairRevision] = useState<number | null>(null);
   const [imagePreview, setImagePreview] = useState<MediaImage | null>(null);
   const [filingOpen, setFilingOpen] = useState(false);
-  useEffect(() => { setRepairRevision(null); }, [item.id, item.revision]);
-  const loadHistory = useRpc(readHistoryRpc);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  useEffect(() => { setRepairRevision(null); setActionError(null); }, [item.id, item.revision]);
+  const loadHistory = useRpc(readHistoryRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), queryClient = useQueryClient();
   const readWorkflows = useRpc(workflowsReadRpc);
   const workflows = useQuery({ queryKey: ["project-notes", "workflows", currentLanguage()],
     queryFn: () => readWorkflows({}), enabled: item.kind === "task" && !trashed,
     retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
   const startDesign = workflows.data ? defaultWorkflowStartsDesign(workflows.data.config) : false;
+  const blockers = (workflows.data?.issues ?? []).filter(issue => issueLevel(issue) === "error");
   const history = useQuery({ queryKey: ["project-notes", "history", hostId, item.projectId, item.id, item.revision],
     queryFn: () => loadHistory({ projectId: item.projectId, itemId: item.id }), enabled: historyOpen,
     retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
   const versions = history.data?.versions ?? [];
   const preview = versions.find(version => version.revision === previewRevision);
-  const start = <Button key="start" theme={theme} label={item.kind === "task" && item.projectId !== INBOX_PROJECT_ID ? (startDesign ? t("detail.startDesign") : t("detail.orchestrate")) : t("detail.start")} icon="Play" variant={item.kind === "prompt" ? "secondary" : "primary"} tone={item.kind === "prompt" ? "info" : undefined} grow={grow} busy={busy} onPress={() => actions.start(item)} />;
+
+  const pages = spacePages ?? [];
+  const entries = launches ? launchEntries(launches.directory, item.id, launches.records(item.id)) : [];
+  const primary = primaryLaunch(entries);
+  const phase = primary?.phase ?? null;
+  const queuedPages = pages.filter(page => pagePhase(page) === "queued").sort((a, b) => a.at.localeCompare(b.at));
+  const queuedPage = queuedPages.find(page => page.launchId === primary?.launchId) ?? queuedPages[0];
+  const queuedPosition = queuedPage ? queuedPages.indexOf(queuedPage) + 1 : undefined;
+  const queuedLaunchId = queuedPage?.launchId ?? (phase === "queued" ? primary?.launchId ?? null : null);
+  const isQueued = phase === "queued" || queuedPages.length > 0 && phase !== "running" && phase !== "starting" && phase !== "launching";
+  const isRunning = phase === "running" || phase === "starting" || phase === "launching" || pages.some(page => pagePhase(page) === "running");
+  const designDone = pages.some(page => pageRole(page) === "design" && ["idle", "archived", "ended"].includes(pagePhase(page)));
+  const hasImplementPage = pages.some(page => pageRole(page) === "implement");
+  const needImplement = designDone && !hasImplementPage && pages.some(page => pageRole(page) === "design");
+  const waiting = phase === "needs" || phase === "unread";
+  const failed = phase !== null && FAILED_PHASES.has(phase);
+  const openSessionId = primary?.agentId ?? null;
+  const openSession = openSessionId ? () => { const open = onOpenSession ?? launches?.open; if (open) open(openSessionId); } : undefined;
+
+  const cancelQueued = async () => {
+    if (!queuedLaunchId || cancelling) return;
+    setCancelling(true); setActionError(null);
+    try {
+      await cancelQueuedRpcCall({ launchId: queuedLaunchId });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId, "item", item.id] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] }),
+      ]);
+    } catch (failure) { setActionError(failure instanceof Error ? failure.message : t("board.operationFailed")); }
+    finally { setCancelling(false); }
+  };
+
+  const startLabel = item.kind === "task" && item.projectId !== INBOX_PROJECT_ID
+    ? (needImplement ? t("detailUi.implementDesign") : startDesign ? t("detail.startDesign") : t("detail.orchestrate"))
+    : (needImplement ? t("detailUi.implementDesign") : t("detail.start"));
+  const startBlocked = busy || blockers.length > 0;
+  const start = <Button key="start" theme={theme} label={startLabel} icon="Play" variant={item.kind === "prompt" ? "secondary" : "primary"} tone={item.kind === "prompt" ? "info" : undefined} grow={grow} busy={busy} disabled={startBlocked} onPress={() => actions.start(item)} />;
   const copy = <Button key="copy" theme={theme} label={t("detail.copy")} icon="Copy" variant={item.kind === "prompt" && !trashed ? "primary" : "secondary"} grow={grow} onPress={() => actions.copy(item)} />;
   const edit = <Button key="edit" theme={theme} label={t("detail.edit")} icon="Pencil" grow={grow} disabled={busy} onPress={() => actions.edit(item)} />;
   const choose = onChooseAgent ? <Button key="choose" theme={theme} label={t("detail.chooseAgent")} icon="Settings2" grow={grow} disabled={busy} onPress={onChooseAgent} /> : null;
-  const primaryRow = trashed ? [<Button key="restore" theme={theme} label={t("detail.restore")} icon="RotateCcw" variant="primary" grow={grow} busy={busy} onPress={() => actions.restore(item)} />, copy]
-    : (item.kind === "prompt" ? [copy, edit, choose, start] : [start, choose, edit, copy]).filter(button =>
-      button !== null && !(hideStart && (button.key === "start" || button.key === "choose")) && !(hideEdit && button.key === "edit"));
+  const session = openSession ? <Button key="session" theme={theme} label={t("detailUi.openSession")} icon="ArrowUpRight" variant="primary" grow={grow} onPress={openSession} /> : null;
+  const wake = <Button key="wake" theme={theme} label={t("detailUi.wake")} icon="RotateCcw" variant={session ? "secondary" : "primary"} grow={grow} busy={busy} disabled={startBlocked} onPress={() => actions.start(item)} />;
+  const reopen = <Button key="reopen" theme={theme} label={t("detailUi.reopen")} icon="RotateCcw" variant="primary" grow={grow} busy={busy} onPress={() => actions.status(item, "todo")} />;
+  const remove = <Button key="remove" theme={theme} label={t("detail.delete")} icon="Trash2" tone="danger" grow={grow} disabled={busy} onPress={() => actions.remove(item)} />;
+  const queuedButton = <Button key="queued" theme={theme} label={queuedPosition ? t("detailUi.queuedPosition", { position: queuedPosition }) : t("detailUi.queued")} icon="Clock" variant="primary" grow={grow} disabled onPress={() => undefined} />;
+  const cancelButton = queuedLaunchId ? <Button key="cancel-queued" theme={theme} label={t("detailUi.cancelQueued")} icon="X" grow={grow} busy={cancelling} disabled={busy} onPress={() => void cancelQueued()} /> : null;
+
+  let primaryRow: (ReactElement | null)[];
+  if (trashed) primaryRow = [<Button key="restore" theme={theme} label={t("detail.restore")} icon="RotateCcw" variant="primary" grow={grow} busy={busy} onPress={() => actions.restore(item)} />, copy];
+  else if (item.kind !== "task") primaryRow = [copy, edit, choose, start];
+  else if (item.status === "done") primaryRow = [reopen, session, copy, edit];
+  else if (isQueued) primaryRow = [queuedButton, cancelButton, choose, edit, copy];
+  else if (isRunning) primaryRow = [session, choose, edit, copy];
+  else if (needImplement) primaryRow = [start, session, choose, edit, copy];
+  else if (waiting) primaryRow = [wake, session, choose, edit, copy];
+  else if (failed) primaryRow = [session, wake, choose, edit, copy];
+  else if (phase) primaryRow = [wake, session, choose, edit, copy];
+  else primaryRow = [start, session, choose, edit, copy];
+  primaryRow = primaryRow.filter(button =>
+    button !== null && !(hideStart && (button.key === "start" || button.key === "choose" || button.key === "wake" || button.key === "queued" || button.key === "cancel-queued" || button.key === "reopen")) && !(hideEdit && button.key === "edit"));
   // The phone has its own sticky primary bar and header pencil; an inline row would only leave copy and push the body down.
   const inlineActions = !(compact && hideStart && hideEdit && !trashed);
+
   return <View style={{ gap: space.lg }}>
     <View style={{ gap: space.xs + 2 }}>
       <Text selectable style={{ color: colors.foreground, fontSize: fontSize.heading, lineHeight: 26, fontWeight: "600" }}>{item.title}</Text>
@@ -81,8 +156,18 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       {parentMissing ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.parentTrash")}</Text> : null}
     </View> : null}
     {item.kind === "task" && !trashed ? <StatusSegmented theme={theme} value={item.status} onChange={status => { if (status !== item.status && !busy) actions.status(item, status); }} /> : null}
-    {/* The note reads before its metadata: opening a card is reading it, not operating a form. */}
+    {!trashed && item.kind === "task" && waiting ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+      <Chip theme={theme} label={t("detailUi.waitingConfirm")} tone="warning" selected onPress={() => undefined} />
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("detailUi.waitingHint")}</Text>
+    </View> : null}
+    {!trashed && failed && primary?.error ? <Banner theme={theme} tone="danger" message={primary.error} /> : null}
+    {blockers.length ? <Banner theme={theme} tone="warning" message={blockers[0]!.message}
+      action={onOpenSettings ? { label: t("detailUi.goSettings"), onPress: onOpenSettings } : undefined} /> : null}
+    {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
     {inlineActions ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>{primaryRow}</View> : null}
+    {item.kind === "task" && !trashed ? <TaskPages theme={theme} hostId={hostId} item={item} launches={launches} design={design} onOpenDesign={onOpenDesign ? () => onOpenDesign() : undefined}
+      onOpenSession={onOpenSession ?? launches?.open} pages={spacePages} config={workflows.data?.config} /> : null}
+    {item.kind === "task" && !trashed ? <SpaceSection theme={theme} space={spaceInfo} concurrent={concurrent} onOpenSpace={onOpenSpace} /> : null}
     <Divider theme={theme} />
     {item.body ? <NoteBody theme={theme} body={item.body} hostId={hostId} onOpenImage={setImagePreview} />
       : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.noBody")}</Text>}
@@ -144,7 +229,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       {trashed && onPurge ? <Button theme={theme} label={t("detail.purge")} icon="Trash2" tone="danger" disabled={busy} onPress={onPurge} /> : null}
       {quick?.on && item.kind === "prompt" && !trashed ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{quick.template ? t("detail.quickTemplateHint") : t("detail.quickHint")}</Text> : null}
     </View>
-    {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} onNewSession={() => actions.start(item)} onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace} /> : null}
     {item.historyCount ? <View style={{ gap: space.sm }}>
       <Button theme={theme} label={historyOpen ? t("detail.collapseHistory") : t("detail.historySummary", { count: item.historyCount })} icon="History" onPress={() => setHistoryOpen(value => !value)} />
       {historyOpen ? <>
@@ -172,6 +256,8 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         </View> : null}
       </> : null}
     </View> : null}
+    {/* 启动记录: kept for older bound workspaces and retries; the primary surface is 本任务的页面 above. */}
+    {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} onNewSession={() => actions.start(item)} onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace} /> : null}
     <Modal title={t("detail.move")} open={filingOpen} onOpenChange={setFilingOpen}>
       <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.xs }}>
         {pools?.map(pool => <View key={pool.id} style={{ gap: 2 }}>

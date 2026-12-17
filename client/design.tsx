@@ -30,13 +30,14 @@ export function useDesignStatus(hostId: string, itemIds: readonly string[]): Rea
  * A note's design on its card and in its detail: the design repository's branch and the short commit its designs were
  * last saved at. Pressing it opens the design canvas; nothing shows for a note without a design.
  */
-export function DesignLine({ theme, status, onOpen }: { theme: PluginTheme; status?: DesignStatus | null; onOpen?: () => void }) {
+export function DesignLine({ theme, status, archived = false, onOpen }: { theme: PluginTheme; status?: DesignStatus | null; archived?: boolean; onOpen?: () => void }) {
   if (!status) return null;
   const { colors } = theme;
   const label = t("designs.line", { branch: status.branch ?? t("designs.unknownBranch"), commit: status.commit ? status.commit.slice(0, 7) : t("designs.unknownCommit") });
   const body = <>
     <Icon name="Palette" size={12} color={colors.foregroundMuted} />
     <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{label}</Text>
+    {archived ? <Text testID="design-archived" numberOfLines={1} style={{ flexShrink: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16, opacity: 0.85 }}>{t("designs.archived")}</Text> : null}
     {onOpen ? <Icon name="ArrowUpRight" size={11} color={colors.foregroundMuted} /> : null}
   </>;
   const frame = { flexDirection: "row" as const, alignItems: "center" as const, gap: space.xs, alignSelf: "flex-start" as const, maxWidth: "100%" as const, minHeight: 20 };

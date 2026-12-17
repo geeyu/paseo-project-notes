@@ -1,5 +1,6 @@
 import { appendFile, mkdir, stat } from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { createLocaleService } from "./server/i18n-server";
 import { BUILTIN_CATALOGS } from "./server/locales";
 import { registerClientChunks } from "./server/ui-chunk";
@@ -45,7 +46,7 @@ import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
 import { precheckReportExport, type DesignLibraryEntryView } from "./shared/report";
 import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryListRpc, reportExportRpc, reportListRpc, reportStopRpc } from "./shared/report-rpc";
 import { assertSafeSegment, cleanDesign, designLibraryRoot, listActiveDesigns, listDesigns, readArtboardDocument, resolveDesignFolder } from "./server/design-library";
-import { getExportRecord, listExportRecords, publishReport, readDesignManifest, reportRoot, stopExport } from "./server/report";
+import { buildExport, getExportRecord, listExportRecords, publishReport, readDesignComments, readDesignManifest, reportRoot, stopExport } from "./server/report";
 import type { BoardItem } from "./shared/schema";
 
 export default function contribute(server: PluginServerContext) {
@@ -193,7 +194,8 @@ export default function contribute(server: PluginServerContext) {
     const { records } = await launches.records();
     const boards = await store.readAll();
     const config = (await workflows.read()).config;
-    return { spaces: await spaces.panel(paseo, input, records, boards, config) };
+    const file = await spaces.read();
+    return { spaces: await spaces.panel(paseo, input, records, boards, config), log: file.log };
   });
   handle(closeSpaceRpc, async (input, { paseo }) => {
     const { records } = await launches.records();
@@ -222,12 +224,17 @@ export default function contribute(server: PluginServerContext) {
     const refsOf = (artboards: Array<{ id: string; title: string; file: string; width?: number; height?: number }>) =>
       artboards.map(artboard => ({ id: artboard.id, title: artboard.title, file: artboard.file,
         ...(artboard.width ? { width: artboard.width } : {}), ...(artboard.height ? { height: artboard.height } : {}) }));
+    const commentsOf = async (dir: string) => {
+      const comments = await readDesignComments(dir).catch(() => []);
+      return { ...(comments.length ? { comments } : {}), commentCount: comments.length };
+    };
     const fromSnapshots = await Promise.all(entries.map(async entry => {
       let description: string | undefined;
       let artboards: string[] = [];
       let artboardRefs: DesignLibraryEntryView["artboardRefs"] = [];
+      const designDir = path.join(root, entry.key, entry.slug);
       try {
-        const manifest = await readDesignManifest(path.join(root, entry.key, entry.slug));
+        const manifest = await readDesignManifest(designDir);
         if (manifest.description) description = manifest.description;
         artboards = manifest.artboards.map(artboard => artboard.title);
         artboardRefs = refsOf(manifest.artboards);
@@ -244,10 +251,11 @@ export default function contribute(server: PluginServerContext) {
         ...viewForNote(noteId, noteId ? notes.get(noteId) : undefined),
         artboards,
         artboardRefs,
+        ...(await commentsOf(designDir)),
       };
     }));
     // Live designs not yet published to the snapshot library are listed too, so the slideshow works before the first publish.
-    const fromActive = active.filter(entry => !snapshotted.has(`${entry.key}/${entry.slug}`)).map(entry => ({
+    const fromActive = await Promise.all(active.filter(entry => !snapshotted.has(`${entry.key}/${entry.slug}`)).map(async entry => ({
       key: entry.key,
       slug: entry.slug,
       title: entry.title,
@@ -259,7 +267,8 @@ export default function contribute(server: PluginServerContext) {
       artboards: entry.artboards.map(artboard => artboard.title),
       artboardRefs: refsOf(entry.artboards),
       live: true,
-    }));
+      ...(await commentsOf(entry.dir)),
+    })));
     return [...fromSnapshots, ...fromActive].sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt));
   };
   const resolveDesignDir = async (key: string | undefined, slug: string): Promise<string> => {
@@ -309,8 +318,26 @@ export default function contribute(server: PluginServerContext) {
       request = { ...request, designDir };
     }
     const root = reportRoot();
+    const mode = input.mode ?? "lan";
+    if (mode === "static") {
+      const built = await buildExport(request, { root });
+      const record = built.record;
+      return {
+        id: record.id,
+        url: pathToFileURL(path.join(record.dir, "index.html")).href,
+        title: record.title,
+        dir: record.dir,
+        createdAt: record.createdAt,
+        snapshotAt: record.snapshotAt,
+        shareId: record.shareId,
+        host: record.host,
+        port: record.port,
+        status: record.status,
+      };
+    }
+    if (mode === "remote") throw new Error(t("reportExport.errorRemoteUnavailable"));
     const cliPath = (await notesCliPath(paseo)) ?? undefined;
-    const published = await publishReport({ root, request, ...(cliPath ? { cliPath } : {}) });
+    const published = await publishReport({ root, request, ...(cliPath ? { cliPath } : {}), ...(input.local ? { local: true } : {}) });
     const record = await getExportRecord(published.id, { root });
     if (!record?.url) throw new Error(t("reportExport.errorRecordMissing"));
     return {

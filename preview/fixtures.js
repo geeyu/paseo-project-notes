@@ -288,6 +288,20 @@ export async function call(method, input) {
       const found = board(input.projectId).items.find(item => item.id === input.itemId && !item.deletedAt && item.kind === "prompt");
       return found ? { ...structuredClone(found), projectName: projects.find(project => project.id === input.projectId)?.name ?? "" } : null;
     }
+    case "project-notes.design-library.list": return { designs: [
+      { key: "note-preview-1", slug: "result-page", title: "拍照诊断结果页改版", description: "结果页诊断结论与操作按钮布局调整", commit: "a1b2c3d4e5f6", createdAt: new Date(NOW - 30 * 60_000).toISOString(), updatedAt: new Date(NOW - 30 * 60_000).toISOString(), archived: false, noteId: "preview-1", noteTitle: "拍照诊断结果页文案调整", taskStatus: "doing", artboards: ["结果页 · 默认", "结果页 · 有诊断"], artboardRefs: [
+        { id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 },
+        { id: "diagnosed", title: "结果页 · 有诊断", file: "diagnosed.html", width: 1440 },
+      ] },
+      { key: "note-preview-2", slug: "login", title: "统一登录失败提示", description: "登录失败提示文案与重试入口", commit: "d4e5f6a7b8c9", createdAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), archived: true, noteId: "preview-2", noteTitle: "统一登录失败提示", taskStatus: "done", artboards: ["登录 · 失败"], artboardRefs: [
+        { id: "login-error", title: "登录 · 失败", file: "login.html", width: 1440 },
+      ] },
+    ] };
+    case "project-notes.design-library.artboard": {
+      const titles = { "default.html": "结果页 · 默认", "diagnosed.html": "结果页 · 有诊断", "login.html": "登录 · 失败" };
+      const title = titles[input.file] ?? input.file;
+      return { html: `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f5f6f8;color:#111827}.page{padding:48px 56px;max-width:1200px;margin:0 auto}.kicker{color:#2563eb;font-weight:700;font-size:14px;letter-spacing:.08em;text-transform:uppercase}.h1{font-size:44px;font-weight:800;margin:12px 0 8px}.sub{color:#6b7280;font-size:18px}.card{margin-top:32px;background:#fff;border:1px solid #e5e7eb;border-radius:18px;padding:28px;display:grid;grid-template-columns:1fr 1fr;gap:24px}.box{border:1px solid #e5e7eb;border-radius:14px;padding:20px;background:#fafafa}.box h3{margin:0 0 8px;font-size:18px}.box p{margin:0;color:#6b7280;line-height:1.6}.btn{margin-top:20px;display:inline-block;background:#2563eb;color:#fff;padding:12px 20px;border-radius:10px;font-weight:600}.row{display:flex;gap:12px;margin-top:20px}.tag{font-size:12px;background:#eef2ff;color:#3730a3;border-radius:999px;padding:4px 10px}</style></head><body><div class="page"><div class="kicker">设计稿预览 · ${title}</div><h1>${title}</h1><p class="sub">这是设计库里的真实画板 HTML，在沙盒 iframe 中按设计宽度渲染。</p><div class="card"><div class="box"><h3>诊断结论</h3><p>结果页的诊断结论改为两行，操作按钮从底部搬到结论下方。</p><div class="row"><span class="tag">需求</span><span class="tag">模块 诊断</span><span class="tag">高优</span></div><div class="btn">查看诊断</div></div><div class="box"><h3>操作按钮</h3><p>按钮位置随结论移动，窄屏自动换行。</p><div class="row"><span class="tag">设计快照</span><span class="tag">可回看</span></div></div></div></div></body></html>`, artboardId: input.file, title, width: 1440 };
+    }
     case "project-notes.launch-status": {
       const launch = launches.get(input.launchId);
       return launch ? { ...launch, replayed: true } : null;

@@ -16,9 +16,10 @@ import { openDesignPanel } from "./client/design-open";
 import { ChatNoteFooter, type ChatFooterProps } from "./client/chat-footer";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
-import { createElement, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
+import { Fragment, createElement, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
 import { Animated, Easing, Platform, Text, View } from "react-native";
 import type { AgentDirectory } from "./client/agent-directory";
+import { OnboardingGuide } from "./client/onboarding";
 
 /** A spinner for work that is moving: an arc turning around the state's dot. */
 function SpinningDot({ color }: { color: string }) {
@@ -75,10 +76,22 @@ export default function contribute(client: PluginClientContext) {
   const actions = () => quickChunk.load() as unknown as Promise<QuickActions>;
   // One live copy of the agent directory and of the quick prompt list, shared by the pills and the board (task-card
   // status, the quick prompt manager), which get them as a prop.
+  const openSettings = () => {
+    try { if (typeof client.openSettings === "function") client.openSettings("language"); } catch { /* older hosts have no settings screen */ }
+  };
   const services = { directory: createAgentDirectory(client.paseo), quick: createQuickStore(client),
-    openDesign: (workspaceId: string, agentId: string) => openDesignPanel(client, workspaceId, agentId) };
-  const withServices = (Lazy: ComponentType<any>) => function NotesView(props: object) { return createElement(Lazy, { ...props, services }); };
-  const NotesSurface = withServices(lazy("notes")), PromptScreen = lazy("prompts"), NotesWorkspacePanel = withServices(lazy("project-notes"));
+    openDesign: (workspaceId: string, agentId: string) => openDesignPanel(client, workspaceId, agentId), openSettings };
+  const withServices = (Lazy: ComponentType<any>) => function NotesView(props: object) {
+    return createElement(Lazy, { ...props, services });
+  };
+  // The notes surface carries the one-time first-run guide; the workspace panel stays the plain board.
+  const NotesView = withServices(lazy("notes"));
+  const NotesSurface = function NotesSurface(props: { theme?: Parameters<typeof OnboardingGuide>[0]["theme"] }) {
+    return createElement(Fragment, null,
+      createElement(NotesView, props),
+      props.theme ? createElement(OnboardingGuide, { theme: props.theme, onOpenSettings: openSettings }) : null);
+  };
+  const PromptScreen = lazy("prompts"), NotesWorkspacePanel = withServices(lazy("project-notes"));
   const removers: (() => void)[] = [];
   const own = (remove: () => void) => { removers.push(remove); };
   if (typeof client.addScreen === "function") {
