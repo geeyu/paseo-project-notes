@@ -38,7 +38,7 @@ describe("message catalogs", () => {
   it("renders English registration, settings and server/CLI output", async () => {
     bindTranslator(createTranslator("en", BUILTIN_CATALOGS.en));
     expect(t("boot.screenTitle")).toBe("Project Notes");
-    expect(t("boot.settingsTitle")).toBe("Language");
+    expect(t("boot.settingsTitle")).toBe("Project settings");
     expect(t("settings.description")).toBe("Tasks, prompts and ideas organized by project.");
     const output: string[] = [];
     await runCli(["--help"], { store: new BoardStore(await temporary()), loadProjects: async () => [], stdout: value => output.push(value), readStdin: async () => "", cwd: "/", env: {} });

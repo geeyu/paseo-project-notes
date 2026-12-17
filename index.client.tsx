@@ -110,7 +110,7 @@ export default function contribute(client: PluginClientContext) {
     else context.openSurface("prompts");
   } })));
   if (typeof client.addAttachmentSource === "function") own(i18n.localized(() => client.addAttachmentSource(notesAttachmentSource())));
-  if (typeof client.addSettingsScreen === "function") own(client.addSettingsScreen({ id: "language", title: t("boot.settingsTitle"), icon: "Languages", Component: lazy("language") }));
+  if (typeof client.addSettingsScreen === "function") own(client.addSettingsScreen({ id: "language", title: t("boot.settingsTitle"), icon: "Settings2", Component: lazy("language") }));
   const stopPills = contributePromptPills(client, lazy("prompt-popover"), services, actions);
   let stopped = false;
   return () => {
