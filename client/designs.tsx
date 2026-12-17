@@ -4,12 +4,12 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { Platform, Text, View, useWindowDimensions } from "react-native";
+import { Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryListRpc, reportExportRpc } from "../shared/report-rpc";
 import type { DesignArtboardRef, DesignLibraryEntryView } from "../shared/report";
-import { Banner, Button, EmptyState, IconButton, SearchField, Skeleton, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
-
-type LibraryFilter = "all" | "active" | "archived" | "commented";
+import { readTaxonomyRpc } from "../shared/taxonomy";
+import { Banner, Button, EmptyState, SearchField, Skeleton, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
+import { DesignBoard } from "./design-board";
 
 const REPOSITORY_PATH = "plugin-data/project-notes/designs";
 
@@ -17,9 +17,12 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-/** True when the design has comments; the count lives on the entry from the list RPC. */
 function commentCountOf(design: DesignLibraryEntryView): number {
   return design.commentCount ?? design.comments?.length ?? 0;
+}
+
+function designId(design: DesignLibraryEntryView): string {
+  return `${design.key}/${design.slug}`;
 }
 
 /** The first artboard rendered read-only inside a sandboxed iframe, scaled down to a card thumbnail. */
@@ -37,41 +40,38 @@ function DesignThumb({ theme, design }: { theme: PluginTheme; design: DesignLibr
   });
   const html = query.data?.html ?? null;
   const width = query.data?.width ?? first?.width ?? 1440;
-  const caption = t("designLibrary.thumbCaption", { count: design.artboardRefs.length || design.artboards.length });
   if (Platform?.OS === "web" && html !== null) {
-    return <View style={{ height: 132, overflow: "hidden", borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface2, pointerEvents: "none" } as never}>
+    return <View style={{ aspectRatio: 16 / 10, overflow: "hidden", backgroundColor: colors.surface2, pointerEvents: "none" } as never}>
       <div style={{ width: "100%", height: "100%", overflow: "hidden", position: "relative" }}>
         <iframe
           title={t("designLibrary.thumbIframe", { title: design.title })}
           sandbox="allow-scripts"
           srcDoc={html}
-          style={{ border: 0, width, height: 900, transform: `scale(${0.22})`, transformOrigin: "top left", pointerEvents: "none", background: "#fff" }}
+          style={{ border: 0, width, height: 900, transform: "scale(0.24)", transformOrigin: "top left", pointerEvents: "none", background: "#fff" }}
           tabIndex={-1}
           aria-hidden="true"
         />
       </div>
-      <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, paddingHorizontal: space.sm, paddingVertical: 4, backgroundColor: colors.surface2 }}>
-        <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{caption}</Text>
-      </View>
     </View>;
   }
-  return <View style={{ height: 132, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface2, padding: space.md, gap: 7 }}>
+  return <View style={{ aspectRatio: 16 / 10, backgroundColor: colors.surface2, padding: space.md, gap: 7 }}>
     <View style={{ height: 10, width: "60%", borderRadius: 5, backgroundColor: colors.border }} />
     <View style={{ height: 10, width: "40%", borderRadius: 5, backgroundColor: colors.border }} />
     <View style={{ flexDirection: "row", gap: 6, marginTop: 2 }}>
       {[0, 1, 2].map(index => <View key={index} style={{ flex: 1, height: 40, borderRadius: 6, borderWidth: hairline, borderColor: index === 0 ? colors.accent : colors.border, backgroundColor: index === 0 ? toneColor(theme, "accent", "soft") : colors.surface1 }} />)}
     </View>
-    <Text numberOfLines={1} style={{ marginTop: "auto", color: colors.foregroundMuted, fontSize: fontSize.meta }}>{caption}</Text>
   </View>;
 }
 
-/** Design library: browse snapshots (including archived tasks), preview artboards, present slides, export HTML or clean explicitly. */
-export function DesignsPanel({ theme, open, onClose, onOpenSlides, onOpenDesign }: {
+/**
+ * 设计稿 home: browse design snapshots (including archived tasks) like the design-canvas home feed.
+ * Clicking a card opens the design whiteboard; export, clean, comments and storage notes stay available.
+ */
+export function DesignsPanel({ theme, open, onClose, onOpenDesign }: {
   theme: PluginTheme;
   open: boolean;
   onClose(): void;
-  onOpenSlides(design: DesignLibraryEntryView, artboardId?: string): void;
-  /** Opens the live designer; when absent the card falls back to the read-only slideshow. */
+  /** Opens the live designer; when absent the whiteboard is read-only. */
   onOpenDesign?(design: DesignLibraryEntryView): void;
 }) {
   const { colors } = theme;
@@ -80,14 +80,17 @@ export function DesignsPanel({ theme, open, onClose, onOpenSlides, onOpenDesign 
   const loadDesigns = useRpc(designLibraryListRpc);
   const cleanDesign = useRpc(designLibraryCleanRpc);
   const exportReport = useRpc(reportExportRpc);
+  const loadTaxonomy = useRpc(readTaxonomyRpc);
   const { width } = useWindowDimensions();
   const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<LibraryFilter>("all");
+  const [chip, setChip] = useState("all");
+  const [boardDesign, setBoardDesign] = useState<DesignLibraryEntryView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [exported, setExported] = useState<{ key: string; slug: string; url: string } | null>(null);
   const [pendingClean, setPendingClean] = useState<DesignLibraryEntryView | null>(null);
   const [commentsDesign, setCommentsDesign] = useState<DesignLibraryEntryView | null>(null);
+  const [storageOpen, setStorageOpen] = useState(false);
   const query = useQuery({
     queryKey: ["project-notes", "design-library", "list"],
     enabled: open,
@@ -96,19 +99,37 @@ export function DesignsPanel({ theme, open, onClose, onOpenSlides, onOpenDesign 
     refetchOnWindowFocus: false,
     queryFn: () => loadDesigns({}),
   });
+  const taxonomy = useQuery({
+    queryKey: ["project-notes", "taxonomy"],
+    enabled: open,
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    queryFn: () => loadTaxonomy({}),
+  });
   const designs = query.data?.designs ?? [];
+  const poolName = useMemo(() => new Map((taxonomy.data?.pools ?? []).map(pool => [pool.id, pool.name])), [taxonomy.data]);
   const archivedCount = useMemo(() => designs.filter(design => design.archived).length, [designs]);
-  const activeCount = designs.length - archivedCount;
-  const commentedCount = useMemo(() => designs.filter(design => commentCountOf(design) > 0).length, [designs]);
+  const chips = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const design of designs) {
+      const id = design.poolId ?? "__other__";
+      counts.set(id, (counts.get(id) ?? 0) + 1);
+    }
+    return [
+      { id: "all", label: t("designLibrary.filterAll"), count: designs.length },
+      ...[...counts.entries()].map(([id, count]) => ({ id, label: id === "__other__" ? t("designLibrary.poolOther") : poolName.get(id) ?? id, count })),
+      { id: "archived", label: t("designLibrary.filterArchived"), count: archivedCount },
+    ];
+  }, [designs, poolName, archivedCount]);
   const needle = search.trim().toLowerCase();
   const visible = useMemo(() => designs.filter(design => {
-    if (filter === "active" && design.archived) return false;
-    if (filter === "archived" && !design.archived) return false;
-    if (filter === "commented" && commentCountOf(design) === 0) return false;
+    if (chip === "archived" && !design.archived) return false;
+    if (chip !== "all" && chip !== "archived" && (design.poolId ?? "__other__") !== chip) return false;
     if (!needle) return true;
-    return [design.title, design.noteTitle ?? "", design.noteId ?? "", design.slug, design.key, design.description ?? ""].join(" ").toLowerCase().includes(needle);
-  }).sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)), [designs, filter, needle]);
-  const designId = (design: DesignLibraryEntryView) => `${design.key}/${design.slug}`;
+    return [design.title, design.noteTitle ?? "", design.noteId ?? "", design.slug, design.key, design.description ?? "", design.poolId ?? ""].join(" ").toLowerCase().includes(needle);
+  }).sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)), [designs, chip, needle]);
+
   const refresh = () => void query.refetch();
   const syncSnapshots = async () => {
     await query.refetch();
@@ -118,7 +139,6 @@ export function DesignsPanel({ theme, open, onClose, onOpenSlides, onOpenDesign 
     void copyText(REPOSITORY_PATH);
     toast.show(t("designLibrary.repoCopied", { path: REPOSITORY_PATH }), { variant: "success" });
   };
-
   const runExport = async (design: DesignLibraryEntryView) => {
     if (busy) return;
     setBusy(`export:${designId(design)}`);
@@ -134,7 +154,6 @@ export function DesignsPanel({ theme, open, onClose, onOpenSlides, onOpenDesign 
       setBusy(null);
     }
   };
-
   const runClean = async () => {
     if (!pendingClean || busy) return;
     const design = pendingClean;
@@ -157,12 +176,8 @@ export function DesignsPanel({ theme, open, onClose, onOpenSlides, onOpenDesign 
     borderWidth: hairline, borderColor: toneColor(theme, tone, "line"), backgroundColor: toneColor(theme, tone, "soft") }}>
     <Text style={{ color: toneColor(theme, tone, "mark"), fontSize: fontSize.meta, fontWeight: "600" }}>{label}</Text>
   </View>;
-  const filterChip = (value: LibraryFilter, label: string, count: number) => {
-    const selected = filter === value;
-    return <Button key={value} theme={theme} size="sm" label={`${label} ${count}`} variant={selected ? "primary" : "secondary"} onPress={() => setFilter(value)} accessibilityLabel={label} />;
-  };
   const narrow = width > 0 && width < 900;
-  const sideRows: Array<[string, string, boolean?]> = [
+  const sideRows: Array<[string, string]> = [
     [t("designLibrary.storageRepo"), t("designLibrary.repoPath")],
     [t("designLibrary.storageRule"), t("designLibrary.storageRuleValue")],
     [t("designLibrary.storageSave"), t("designLibrary.storageSaveValue")],
@@ -170,7 +185,7 @@ export function DesignsPanel({ theme, open, onClose, onOpenSlides, onOpenDesign 
     [t("designLibrary.storageDelete"), t("designLibrary.storageDeleteValue")],
     [t("designLibrary.storageClean"), t("designLibrary.storageCleanValue")],
   ];
-  const sideNotes: Array<{ title: string; body: string; tone?: "warning" | "accent" }> = [
+  const sideNotes: Array<{ title: string; body: string; tone?: "warning" }> = [
     { title: t("designLibrary.noteGitTitle"), body: t("designLibrary.noteGitBody") },
     { title: t("designLibrary.noteBoundaryTitle"), body: t("designLibrary.noteBoundaryBody"), tone: "warning" },
     { title: t("designLibrary.noteCleanTitle"), body: t("designLibrary.noteCleanBody") },
@@ -178,112 +193,103 @@ export function DesignsPanel({ theme, open, onClose, onOpenSlides, onOpenDesign 
     { title: t("designLibrary.noteCanvasTitle"), body: t("designLibrary.noteCanvasBody") },
   ];
 
-  const cards = query.isPending ? <Skeleton theme={theme} rows={4} /> : visible.length === 0 ? <EmptyState theme={theme} icon="Library" tone="neutral"
+  const cards = query.isPending ? <Skeleton theme={theme} rows={4} /> : visible.length === 0 ? <EmptyState theme={theme} icon="PenTool" tone="neutral"
     title={designs.length ? t("designLibrary.emptyFilteredTitle") : t("designLibrary.emptyTitle")}
     message={designs.length ? t("designLibrary.emptyFilteredMessage") : t("designLibrary.emptyMessage")} />
-    : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.md }}>
+    : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 22 }}>
       {visible.map(design => {
         const id = designId(design);
         const exporting = busy === `export:${id}`, cleaning = busy === `clean:${id}`;
         const comments = commentCountOf(design);
-        return <View key={id} style={{ flexGrow: 1, flexBasis: narrow ? "100%" : 300, minWidth: 240, maxWidth: "100%", borderWidth: hairline, borderColor: colors.border,
-          borderRadius: radius.lg, overflow: "hidden", backgroundColor: design.archived ? colors.surface2 : colors.surface1, opacity: design.archived ? 0.92 : 1 }}>
+        const pool = design.poolId ? poolName.get(design.poolId) ?? design.poolId : null;
+        const subtitle = [pool, design.noteTitle ?? t("designLibrary.noNote")].filter(Boolean).join(" · ");
+        return <Pressable key={id} accessibilityRole="button" accessibilityLabel={t("designLibrary.openWhiteboard", { title: design.title })}
+          onPress={() => setBoardDesign(design)}
+          style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexGrow: 1, flexBasis: narrow ? "100%" : 280, minWidth: narrow ? "100%" : 240, maxWidth: narrow ? "100%" : 360,
+            borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surface1, borderWidth: hairline,
+            borderColor: hovered ? colors.accent : colors.border, opacity: design.archived ? 0.9 : 1 })}>
           <DesignThumb theme={theme} design={design} />
-          <View style={{ padding: space.md, gap: space.xs + 2 }}>
-            <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600", lineHeight: 20 }}>{design.title}</Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
-              {design.live ? statusChip(t("designLibrary.liveTag"), "warning") : null}
-              {statusChip(design.archived ? t("designLibrary.archivedTag") : t("designLibrary.activeTag"), design.archived ? "warning" : "success")}
-              <View style={{ borderRadius: radius.sm, backgroundColor: colors.surface2, paddingHorizontal: 6, paddingVertical: 1 }}>
-                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{design.key}</Text>
-              </View>
+          <View style={{ paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.xs, gap: 4 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{design.title}</Text>
+              {design.live ? statusChip(t("designLibrary.liveTag"), "warning") : design.archived ? statusChip(t("designLibrary.archivedTag"), "warning") : null}
             </View>
-            {design.description ? <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{design.description}</Text> : null}
-            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{design.noteTitle ?? t("designLibrary.noNote")}</Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-              <View style={{ borderRadius: radius.sm, backgroundColor: colors.surface2, paddingHorizontal: 6, paddingVertical: 1 }}>
-                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designLibrary.slugTag", { slug: design.slug })}</Text>
-              </View>
-              <View style={{ borderRadius: radius.sm, backgroundColor: colors.surface2, paddingHorizontal: 6, paddingVertical: 1 }}>
-                <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designLibrary.artboardCount", { count: design.artboards.length })}</Text>
-              </View>
-            </View>
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{subtitle}</Text>
             <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{design.commit
               ? t("designLibrary.commitTime", { commit: design.commit.slice(0, 7), time: design.createdAt ? relativeTime(design.createdAt) : "" })
               : t("designLibrary.noCommit")}</Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2, marginTop: space.xs }}>
-              <Button theme={theme} label={t("designLibrary.openDesign")} icon="ExternalLink" size="sm" disabled={design.artboardRefs.length === 0}
-                onPress={() => { if (onOpenDesign) { onClose(); onOpenDesign(design); } else { onClose(); onOpenSlides(design); } }} />
-              <Button theme={theme} label={t("designLibrary.review")} icon="Presentation" size="sm" disabled={design.artboardRefs.length === 0}
-                onPress={() => { onClose(); onOpenSlides(design); }} />
-              {comments > 0 ? <Button theme={theme} label={t("designLibrary.commentsButton", { count: comments })} icon="MessageSquareText" size="sm" onPress={() => setCommentsDesign(design)} /> : null}
-              <Button theme={theme} label={exporting ? t("designLibrary.exporting") : t("designLibrary.exportHtml")} icon="FileDown" size="sm" busy={exporting} disabled={busy !== null} onPress={() => void runExport(design)} />
-              <Button theme={theme} label={cleaning ? t("designLibrary.cleaning") : t("designLibrary.clean")} icon="Trash2" size="sm" tone="danger" disabled={busy !== null} onPress={() => setPendingClean(design)} />
-            </View>
           </View>
-        </View>;
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingBottom: space.sm }}>
+            <Button theme={theme} label={exporting ? t("designLibrary.exporting") : t("designLibrary.exportHtml")} icon="FileDown" size="sm" variant="ghost" busy={exporting} disabled={busy !== null} onPress={() => void runExport(design)} />
+            {comments > 0 ? <Button theme={theme} label={t("designLibrary.commentsButton", { count: comments })} icon="MessageSquareText" size="sm" variant="ghost" onPress={() => setCommentsDesign(design)} /> : null}
+            <Button theme={theme} label={cleaning ? t("designLibrary.cleaning") : t("designLibrary.clean")} icon="Trash2" size="sm" variant="ghost" tone="danger" disabled={busy !== null} onPress={() => setPendingClean(design)} />
+          </View>
+        </Pressable>;
       })}
     </View>;
 
-  const side = <View style={{ width: narrow ? "100%" : 280, flexShrink: 0, gap: space.md, padding: space.md, borderLeftWidth: narrow ? 0 : hairline, borderTopWidth: narrow ? hairline : 0,
-    borderColor: colors.border, backgroundColor: colors.surface1, borderBottomLeftRadius: narrow ? radius.lg : 0, borderBottomRightRadius: radius.lg }}>
-    <View style={{ gap: space.xs }}>
-      <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("designLibrary.storageTitle")}</Text>
-      {sideRows.map(([label, value]) => <View key={label} style={{ flexDirection: "row", justifyContent: "space-between", gap: space.sm, paddingVertical: 5, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{label}</Text>
-        <Text style={{ flexShrink: 1, textAlign: "right", color: colors.foreground, fontSize: fontSize.meta }}>{value}</Text>
-      </View>)}
-    </View>
-    {sideNotes.map(note => <View key={note.title} style={{ borderWidth: hairline, borderColor: note.tone ? toneColor(theme, note.tone, "line") : colors.border,
-      backgroundColor: note.tone ? toneColor(theme, note.tone, "soft") : colors.surface2, borderRadius: radius.md, padding: space.sm, gap: space.xxs }}>
-      <Text style={{ color: note.tone ? toneColor(theme, note.tone, "mark") : colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{note.title}</Text>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{note.body}</Text>
-    </View>)}
-  </View>;
+  if (!open) return null;
 
   return <>
-    <Modal title={t("designLibrary.title")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
-      <Modal.Content scrollable contentContainerStyle={{ padding: 0, gap: 0 }}>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.md, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-          <View style={{ flexGrow: 1, minWidth: 180, gap: 2 }}>
-            <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "700" }}>{t("designLibrary.title")}</Text>
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designLibrary.subtitle", { total: designs.length, archived: archivedCount, repo: REPOSITORY_PATH })}</Text>
+    <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 60, backgroundColor: colors.surface0 }}>
+      <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: narrow ? space.md : space.xl, paddingVertical: space.md, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+          <Icon name="PenTool" size={18} color={colors.accent} />
+          <View style={{ flexGrow: 1, minWidth: 120, gap: 2 }}>
+            <Text style={{ color: colors.foreground, fontSize: fontSize.heading, fontWeight: "700" }}>{t("designLibrary.title")}</Text>
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designLibrary.subtitle", { total: designs.length, archived: archivedCount })}</Text>
           </View>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-            <Button theme={theme} label={t("designLibrary.slides")} icon="Presentation" size="sm" disabled={visible.length === 0}
-              onPress={() => { const first = visible[0]; if (first) { onClose(); onOpenSlides(first); } }} />
-            <Button theme={theme} label={t("designLibrary.openRepo")} icon="GitBranch" size="sm" onPress={openRepository} />
-            <Button theme={theme} label={t("designLibrary.syncSnapshots")} icon="RefreshCw" size="sm" busy={query.isFetching} onPress={() => void syncSnapshots()} />
-          </View>
-        </View>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-          <View style={{ flexGrow: 1, flexBasis: 200, minWidth: 160 }}>
+          <View style={{ flexGrow: 1, flexBasis: 220, maxWidth: 380, minWidth: 140 }}>
             <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("designLibrary.searchPlaceholder")} accessibilityLabel={t("designLibrary.searchPlaceholder")} />
           </View>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-            {filterChip("all", t("designLibrary.filterAll"), designs.length)}
-            {filterChip("active", t("designLibrary.filterActive"), activeCount)}
-            {filterChip("archived", t("designLibrary.filterArchived"), archivedCount)}
-            {filterChip("commented", t("designLibrary.filterCommented"), commentedCount)}
-          </View>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designLibrary.sortLabel")}</Text>
+          <Button theme={theme} label={t("designLibrary.storageTitle")} icon="HardDrive" size="sm" onPress={() => setStorageOpen(true)} />
+          <Button theme={theme} label={t("designLibrary.openRepo")} icon="GitBranch" size="sm" onPress={openRepository} />
+          <Button theme={theme} label={t("designLibrary.syncSnapshots")} icon="RefreshCw" size="sm" busy={query.isFetching} onPress={() => void syncSnapshots()} />
+          <Button theme={theme} label={t("designLibrary.close")} icon="X" size="sm" variant="ghost" onPress={onClose} />
         </View>
-        <View style={{ flexDirection: narrow ? "column" : "row", alignItems: "flex-start" }}>
-          <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, gap: space.md, padding: space.md, ...(narrow ? { width: "100%", flexBasis: "auto" } : {}) }}>
-            {query.isError ? <Banner theme={theme} tone="danger" message={t("designLibrary.loadFailed", { message: errorMessage(query.error, "") })}
-              action={{ label: t("designLibrary.retry"), onPress: refresh }} /> : null}
-            {error ? <Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /> : null}
-            {exported ? <View style={{ borderWidth: hairline, borderColor: toneColor(theme, "success", "line"), backgroundColor: toneColor(theme, "success", "soft"), borderRadius: radius.md, padding: space.md, gap: space.xs }}>
-              <Text style={{ color: toneColor(theme, "success", "mark"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("designLibrary.exportedTitle", { design: `${exported.key}/${exported.slug}` })}</Text>
-              <Text selectable style={{ color: colors.foreground, fontSize: fontSize.small }}>{exported.url}</Text>
-              <View style={{ flexDirection: "row", gap: space.sm }}>
-                <Button theme={theme} label={t("reportExport.copy")} icon="Copy" size="sm" onPress={() => { void copyText(exported.url); toast.show(t("reportExport.copied"), { variant: "success" }); }} />
-                <Button theme={theme} label={t("designLibrary.close")} size="sm" variant="ghost" onPress={() => setExported(null)} />
-              </View>
-            </View> : null}
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs, paddingHorizontal: narrow ? space.md : space.xl, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+          {chips.map(item => {
+            const selected = chip === item.id;
+            return <Button key={item.id} theme={theme} size="sm" label={`${item.label} ${item.count}`} variant={selected ? "primary" : "ghost"} onPress={() => setChip(item.id)} accessibilityLabel={item.label} />;
+          })}
+        </View>
+        <View style={{ flex: 1, minHeight: 0, padding: narrow ? space.md : space.xl, gap: space.md }}>
+          {query.isError ? <Banner theme={theme} tone="danger" message={t("designLibrary.loadFailed", { message: errorMessage(query.error, "") })}
+            action={{ label: t("designLibrary.retry"), onPress: refresh }} /> : null}
+          {error ? <Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /> : null}
+          {exported ? <View style={{ borderWidth: hairline, borderColor: toneColor(theme, "success", "line"), backgroundColor: toneColor(theme, "success", "soft"), borderRadius: radius.md, padding: space.md, gap: space.xs }}>
+            <Text style={{ color: toneColor(theme, "success", "mark"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("designLibrary.exportedTitle", { design: `${exported.key}/${exported.slug}` })}</Text>
+            <Text selectable style={{ color: colors.foreground, fontSize: fontSize.small }}>{exported.url}</Text>
+            <View style={{ flexDirection: "row", gap: space.sm }}>
+              <Button theme={theme} label={t("reportExport.copy")} icon="Copy" size="sm" onPress={() => { void copyText(exported.url); toast.show(t("reportExport.copied"), { variant: "success" }); }} />
+              <Button theme={theme} label={t("designLibrary.close")} size="sm" variant="ghost" onPress={() => setExported(null)} />
+            </View>
+          </View> : null}
+          <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never }}>
             {cards}
           </View>
-          {side}
+        </View>
+      </View>
+    </View>
+    <DesignBoard theme={theme} design={boardDesign} open={boardDesign !== null}
+      onBack={() => setBoardDesign(null)}
+      onClose={() => { setBoardDesign(null); onClose(); }}
+      onOpenDesign={boardDesign && onOpenDesign ? () => { const design = boardDesign; setBoardDesign(null); onClose(); onOpenDesign(design); } : undefined} />
+    <Modal title={t("designLibrary.storageTitle")} open={storageOpen} onOpenChange={setStorageOpen}>
+      <Modal.Content scrollable contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+        <View style={{ gap: space.xs }}>
+          {sideRows.map(([label, value]) => <View key={label} style={{ flexDirection: "row", justifyContent: "space-between", gap: space.sm, paddingVertical: 5, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{label}</Text>
+            <Text style={{ flexShrink: 1, textAlign: "right", color: colors.foreground, fontSize: fontSize.meta }}>{value}</Text>
+          </View>)}
+        </View>
+        {sideNotes.map(note => <View key={note.title} style={{ borderWidth: hairline, borderColor: note.tone ? toneColor(theme, note.tone, "line") : colors.border,
+          backgroundColor: note.tone ? toneColor(theme, note.tone, "soft") : colors.surface2, borderRadius: radius.md, padding: space.sm, gap: space.xxs }}>
+          <Text style={{ color: note.tone ? toneColor(theme, note.tone, "mark") : colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{note.title}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{note.body}</Text>
+        </View>)}
+        <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+          <Button theme={theme} label={t("designLibrary.close")} size="sm" onPress={() => setStorageOpen(false)} />
         </View>
       </Modal.Content>
     </Modal>

@@ -16,10 +16,9 @@ import { openDesignPanel } from "./client/design-open";
 import { ChatNoteFooter, type ChatFooterProps } from "./client/chat-footer";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
-import { Fragment, createElement, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
+import { createElement, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
 import { Animated, Easing, Platform, Text, View } from "react-native";
 import type { AgentDirectory } from "./client/agent-directory";
-import { OnboardingGuide } from "./client/onboarding";
 
 /** A spinner for work that is moving: an arc turning around the state's dot. */
 function SpinningDot({ color }: { color: string }) {
@@ -84,13 +83,8 @@ export default function contribute(client: PluginClientContext) {
   const withServices = (Lazy: ComponentType<any>) => function NotesView(props: object) {
     return createElement(Lazy, { ...props, services });
   };
-  // The notes surface carries the one-time first-run guide; the workspace panel stays the plain board.
-  const NotesView = withServices(lazy("notes"));
-  const NotesSurface = function NotesSurface(props: { theme?: Parameters<typeof OnboardingGuide>[0]["theme"] }) {
-    return createElement(Fragment, null,
-      createElement(NotesView, props),
-      props.theme ? createElement(OnboardingGuide, { theme: props.theme, onOpenSettings: openSettings }) : null);
-  };
+  // The notes surface carries the one-time first-run guide inside the UI chunk; the boot stub stays dependency-light.
+  const NotesSurface = withServices(lazy("notes"));
   const PromptScreen = lazy("prompts"), NotesWorkspacePanel = withServices(lazy("project-notes"));
   const removers: (() => void)[] = [];
   const own = (remove: () => void) => { removers.push(remove); };

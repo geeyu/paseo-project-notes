@@ -28,8 +28,8 @@ import { designTarget, type DesignOpener } from "./design-open";
 import { QuickManager, QuickStrip, isTemplate, quickChanges, quickCorrections, useQuickList, useQuickSave } from "./quick-ui";
 import { quickRef, type QuickEntry } from "../shared/quick";
 import { readTaxonomyRpc, writeTaxonomyRpc, type Module, type Pool, type SavedFilter, type TaxonomyOperation } from "../shared/taxonomy";
-import { DesignSlides, type DesignSlideTarget } from "./design-slides";
 import { DesignsPanel } from "./designs";
+import { OnboardingGuide } from "./onboarding";
 import { ExportPanel } from "./export";
 import { hasActiveFilters, matchesFilters, spaceKeyOfItem, useNotesFilters } from "./store";
 import { ScopeSelect, TaxonomyManager, type ScopeSelection } from "./taxonomy";
@@ -104,7 +104,12 @@ function unavailableText(boards: readonly UnavailableBoard[], projectName: (proj
   return t("board.unavailableProjects", { projects: who, reason: unavailableReason(boards) });
 }
 
-export function NotesSurface(props: PluginSurfaceProps & { services?: NotesServices; params?: PluginScreenProps["params"] }) { return <NotesApp key={props.host.id} {...props} />; }
+export function NotesSurface(props: PluginSurfaceProps & { services?: NotesServices; params?: PluginScreenProps["params"] }) {
+  return <>
+    <NotesApp key={props.host.id} {...props} />
+    {props.theme ? <OnboardingGuide theme={props.theme} onOpenSettings={props.services?.openSettings} /> : null}
+  </>;
+}
 
 export function NotesWorkspacePanel(props: PluginWorkspacePanelProps & { services?: NotesServices }) {
   const workspace = useWorkspace(props.workspaceId, value => ({ projectId: value.projectId, name: value.projectDisplayName }));
@@ -200,8 +205,6 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const initialView = useMemo(() => readViewState(host.id), [host.id]);
   const [selection, setSelection] = useState<ScopeSelection>(initialView?.selection ?? { kind: "all" });
   const [projexOpen, setProjexOpen] = useState(false);
-  const [slidesTarget, setSlidesTarget] = useState<DesignSlideTarget | null>(null);
-  const [slidesOpen, setSlidesOpen] = useState(false);
   const [designsOpen, setDesignsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [boardLayout, setBoardLayout] = useState(initialView?.boardLayout ?? true);
@@ -723,7 +726,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   };
   // Web shortcuts, ignored while typing: n creates, f toggles the filter panel, Escape clears filters.
   useEffect(() => {
-    if (Platform?.OS !== "web" || typeof window === "undefined" || sheet !== null || projexOpen || slidesOpen || designsOpen || exportOpen || slidesTarget !== null || spaceOpen || archiveTab !== null || manageOpen) return;
+    if (Platform?.OS !== "web" || typeof window === "undefined" || sheet !== null || projexOpen || designsOpen || exportOpen || spaceOpen || archiveTab !== null || manageOpen) return;
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
@@ -734,7 +737,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sheet, projexOpen, slidesOpen, designsOpen, exportOpen, slidesTarget, spaceOpen, archiveTab, manageOpen, clearFilters]);
+  }, [sheet, projexOpen, designsOpen, exportOpen, spaceOpen, archiveTab, manageOpen, clearFilters]);
   const selectedItems = useMemo(() => selectedIds ? activeItems.filter(item => selectedIds.has(item.id)) : [], [activeItems, selectedIds]);
   const toggleSelect = (id: string) => setSelectedIds(current => { const next = new Set(current ?? []); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const bulkChange = async (fields: (item: BoardItem) => Partial<NoteFields>) => {
@@ -865,23 +868,16 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     : selection.kind === "needs" ? t("library.needs") : selection.kind === "bugs" ? t("library.bugs")
       : selection.kind === "module" && selection.moduleId === "__ungrouped__" ? t("checklist.ungrouped")
         : selectionModule ? selectionModule.name : selectionPool ? selectionPool.name : t("library.all");
-  const openSlides = () => { setSlidesTarget(null); setSlidesOpen(true); };
-  const openDesignSlides = (design: { key: string; slug: string }, artboardId?: string) => { setSlidesTarget({ key: design.key, slug: design.slug, ...(artboardId ? { artboardId } : {}) }); setSlidesOpen(true); };
   const openSpacePanel = (target?: SpacePanelTarget) => { setSpaceTarget(target); setSpaceOpen(true); };
   const openSettings = () => {
     if (services?.openSettings) services.openSettings();
     else toast.show(t("boardShell.settingsUnavailable"), { variant: "success" });
   };
-  const viewSegmented = <Segmented theme={theme} size="sm" value={slidesOpen && slidesTarget === null ? "slides" : boardLayout ? "board" : "list"} accessibilityLabel={t("boardShell.viewLabel")}
-    onChange={value => {
-      if (value === "slides") { openSlides(); return; }
-      if (slidesOpen) setSlidesOpen(false);
-      setBoardLayout(value === "board");
-    }}
+  const viewSegmented = <Segmented theme={theme} size="sm" value={boardLayout ? "board" : "list"} accessibilityLabel={t("boardShell.viewLabel")}
+    onChange={value => setBoardLayout(value === "board")}
     options={[
       { value: "board", label: t("boardShell.viewBoard") },
       { value: "list", label: t("boardShell.viewList") },
-      { value: "slides", label: t("boardShell.viewSlides") },
     ]} />;
   const scopeSelect = <ScopeSelect theme={theme} compact={compact} disabled={!taxonomy.data} pools={pools} modules={modules} filters={filters$}
     stats={{ ...stats, pool: stats.pool, module: stats.module }} needsCount={needsIds.size} value={kind === "task" ? selection : { kind: "all" }}
@@ -1049,12 +1045,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       </Modal.Content>
     </Modal>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
-    <DesignSlides theme={theme} open={slidesOpen && slidesTarget === null} initial={null}
-      onClose={() => { setSlidesOpen(false); setSlidesTarget(null); }} />
-    <DesignSlides theme={theme} open={slidesOpen && slidesTarget !== null} initial={slidesTarget}
-      onClose={() => { setSlidesOpen(false); setSlidesTarget(null); }} />
     <DesignsPanel theme={theme} open={designsOpen} onClose={() => setDesignsOpen(false)}
-      onOpenSlides={(design, artboardId) => openDesignSlides(design, artboardId)} />
+      onOpenDesign={design => { if (design.noteId) openDesign(design.noteId); }} />
     <ExportPanel theme={theme} open={exportOpen} onClose={() => setExportOpen(false)} />
     <ProjexDialog theme={theme} projectId={defaultProjectId ?? INBOX_PROJECT_ID} open={projexOpen} onOpenChange={setProjexOpen} onSynced={() => void refresh()} />
     <SpacePanel theme={theme} hostId={host.id} open={spaceOpen} onClose={() => setSpaceOpen(false)}

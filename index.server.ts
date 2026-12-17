@@ -219,6 +219,7 @@ export default function contribute(server: PluginServerContext) {
       archived: note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false,
       ...(noteId ? { noteId } : {}),
       ...(note ? { noteTitle: note.title } : {}),
+      ...(note && note.poolId ? { poolId: note.poolId } : {}),
       ...(note && note.kind === "task" ? { taskStatus: note.status } : {}),
     });
     const refsOf = (artboards: Array<{ id: string; title: string; file: string; width?: number; height?: number }>) =>

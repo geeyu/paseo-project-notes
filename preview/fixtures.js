@@ -289,11 +289,11 @@ export async function call(method, input) {
       return found ? { ...structuredClone(found), projectName: projects.find(project => project.id === input.projectId)?.name ?? "" } : null;
     }
     case "project-notes.design-library.list": return { designs: [
-      { key: "note-preview-1", slug: "result-page", title: "拍照诊断结果页改版", description: "结果页诊断结论与操作按钮布局调整", commit: "a1b2c3d4e5f6", createdAt: new Date(NOW - 30 * 60_000).toISOString(), updatedAt: new Date(NOW - 30 * 60_000).toISOString(), archived: false, noteId: "preview-1", noteTitle: "拍照诊断结果页文案调整", taskStatus: "doing", artboards: ["结果页 · 默认", "结果页 · 有诊断"], artboardRefs: [
+      { key: "note-preview-1", slug: "result-page", title: "拍照诊断结果页改版", description: "结果页诊断结论与操作按钮布局调整", commit: "a1b2c3d4e5f6", createdAt: new Date(NOW - 30 * 60_000).toISOString(), updatedAt: new Date(NOW - 30 * 60_000).toISOString(), archived: false, noteId: "preview-1", noteTitle: "拍照诊断结果页文案调整", poolId: "prj_web", taskStatus: "doing", artboards: ["结果页 · 默认", "结果页 · 有诊断"], artboardRefs: [
         { id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 },
         { id: "diagnosed", title: "结果页 · 有诊断", file: "diagnosed.html", width: 1440 },
       ] },
-      { key: "note-preview-2", slug: "login", title: "统一登录失败提示", description: "登录失败提示文案与重试入口", commit: "d4e5f6a7b8c9", createdAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), archived: true, noteId: "preview-2", noteTitle: "统一登录失败提示", taskStatus: "done", artboards: ["登录 · 失败"], artboardRefs: [
+      { key: "note-preview-2", slug: "login", title: "统一登录失败提示", description: "登录失败提示文案与重试入口", commit: "d4e5f6a7b8c9", createdAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), archived: true, noteId: "preview-2", noteTitle: "统一登录失败提示", poolId: "prj_checkout", taskStatus: "done", artboards: ["登录 · 失败"], artboardRefs: [
         { id: "login-error", title: "登录 · 失败", file: "login.html", width: 1440 },
       ] },
     ] };

@@ -544,6 +544,7 @@ export const designLibraryEntrySchema = z.object({
   archived: z.boolean(),
   noteId: z.string().max(160).optional(),
   noteTitle: z.string().max(200).nullable().optional(),
+  poolId: z.string().max(512).nullable().optional(),
   taskStatus: statusSchema.optional(),
   /** Artboard titles from design.json; empty when the manifest is missing or unreadable. */
   artboards: z.array(z.string().max(200)),

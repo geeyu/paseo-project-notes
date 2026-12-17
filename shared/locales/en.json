@@ -315,7 +315,7 @@
     "emptyFilter": "No tasks in {name} yet",
     "orchestrated": "Handed to omp orchestration; follow this session for progress",
     "started": "Started in the background; follow the card's status",
-    "designLibrary": "Design library",
+    "designLibrary": "Designs",
     "export": "Export"
   },
   "composer": {
@@ -1048,14 +1048,11 @@
     "stageAfterNone": "Starts immediately"
   },
   "designLibrary": {
-    "title": "Design library",
-    "subtitle": "{total} designs, {archived} from archived tasks · git repository {repo}",
+    "title": "Designs",
+    "subtitle": "{total} designs · {archived} from archived tasks",
     "searchPlaceholder": "Search task title, space or design description…",
     "filterAll": "All",
-    "filterActive": "Active tasks",
     "filterArchived": "Archived tasks",
-    "filterCommented": "With comments",
-    "sortLabel": "Sort: Recently updated",
     "loadFailed": "Could not load the design library: {message}",
     "retry": "Retry",
     "emptyTitle": "No design snapshots yet",
@@ -1063,13 +1060,9 @@
     "emptyFilteredTitle": "No designs match",
     "emptyFilteredMessage": "Clear the search or filter to see more.",
     "archivedTag": "Archived task",
-    "activeTag": "Active",
     "noNote": "Not linked to a current task",
-    "slugTag": "slug {slug}",
-    "artboardCount": "{count} artboards",
     "commitTime": "Snapshot {commit} · {time}",
     "noCommit": "No snapshot commit yet",
-    "review": "Review design (slides)",
     "exportHtml": "Export HTML",
     "exporting": "Exporting…",
     "exportedTitle": "Exported {design}",
@@ -1085,9 +1078,7 @@
     "close": "Close",
     "cleanDone": "Cleaned snapshot {design}",
     "cleanFailed": "Could not clean the design snapshot",
-    "slides": "Review slides",
     "liveTag": "Live",
-    "thumbCaption": "Design snapshot · {count} artboards",
     "thumbIframe": "Design thumbnail: {title}",
     "syncedToast": "Design snapshots synced",
     "repoCopied": "Repository path copied: {path}",
@@ -1120,7 +1111,9 @@
     "syncSnapshots": "Sync snapshots",
     "commentsTitle": "Comments · {title}",
     "commentsTitleEmpty": "Comments",
-    "commentsEmpty": "This design has no comments yet."
+    "commentsEmpty": "This design has no comments yet.",
+    "poolOther": "Other",
+    "openWhiteboard": "Open design whiteboard: {title}"
   },
   "reportExport": {
     "title": "Export & share",
@@ -1258,20 +1251,6 @@
     "emptyPoolTitle": "No pool has a bound repository yet",
     "emptyPoolBody": "Launching needs a repository to resolve the Space. Once bound, the first launch creates W1 and reuses it."
   },
-  "designSlides": {
-    "exit": "Exit",
-    "prev": "Previous",
-    "next": "Next",
-    "goTo": "Artboard {page}: {title}",
-    "keyboardHint": "← → to page · Esc to exit",
-    "noArtboards": "This design has no artboards yet",
-    "noArtboardsMessage": "Add artboards in the canvas to review them here.",
-    "loadFailedTitle": "Could not load the artboard",
-    "retry": "Retry",
-    "liveHint": "Live design",
-    "emptyTitle": "No designs to present yet",
-    "emptyMessage": "Designs appear here after you create artboards in the canvas."
-  },
   "taskPages": {
     "title": "Pages of this task",
     "empty": "No pages yet. Started pages appear here.",
@@ -1347,7 +1326,6 @@
     "viewLabel": "Switch view",
     "viewBoard": "Board",
     "viewList": "List",
-    "viewSlides": "Slides",
     "spacePanel": "Space panel",
     "projectSettings": "Project settings",
     "settingsUnavailable": "This host has no entry to project settings.",
@@ -1497,5 +1475,19 @@
     "dataOwnerHint": "Pools, modules and repository order live in taxonomy.json; Space bindings live in spaces.json. Both are personal project-notes data outside the plugin folder.",
     "pathSeparator": " / ",
     "actionFailed": "The action did not complete. Try again."
+  },
+  "designBoard": {
+    "backToLibrary": "Back to designs",
+    "artboardCount": "{count} artboards",
+    "liveHint": "Live design, not published yet",
+    "zoomOut": "Zoom out",
+    "zoomIn": "Zoom in",
+    "fit": "Fit",
+    "zoomTo100": "100%",
+    "noArtboards": "This design has no artboards yet",
+    "noArtboardsMessage": "Add artboards in the canvas to see them here.",
+    "loadFailedTitle": "Could not load the artboard",
+    "retry": "Retry",
+    "hint": "Drag blank space to pan · wheel to zoom"
   }
 }
