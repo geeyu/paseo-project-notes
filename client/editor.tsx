@@ -30,7 +30,7 @@ const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.tas
  * New / edit form for a bounded sheet body (Modal.Content scrollable={false}): the fields scroll on their own and
  * 保存 stays pinned — above the keyboard on phones, in the footer on desktop. The project is fixed after creation.
  */
-export function EditorForm({ theme, hostId, editor, projectName, parentTitle = null, busy, compact, error, changedElsewhere, pools = [], modules = [], repos = [], knownTags = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCopyDraft, onLoadLatest }: {
+export function EditorForm({ theme, hostId, editor, projectName, parentTitle = null, busy, compact, error, changedElsewhere, pools = [], modules = [], repos = [], knownTags = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onChooseAgent, onCopyDraft, onLoadLatest }: {
   theme: PluginTheme; hostId: string; editor: Editor; projectName: string; busy: boolean; compact: boolean; error: string | null; changedElsewhere: boolean;
   /** The card this draft is a subtask of, shown above the fields; null for a root card. */
   parentTitle?: string | null;
@@ -43,7 +43,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   onFiling?: (poolId: string, moduleId: string | null) => void; onManage?: () => void;
   /** The repository a pool starts in when the person files the note under it. */
   defaultRepo?: (poolId: string) => string | null;
-  onCancel: () => void; onSave: (fields: NoteFields) => void; onStart?: (fields: NoteFields) => void; onCopyDraft: (fields: NoteFields) => void; onLoadLatest: () => void;
+  onCancel: () => void; onSave: (fields: NoteFields) => void; onStart?: (fields: NoteFields) => void; onChooseAgent?: (fields: NoteFields) => void; onCopyDraft: (fields: NoteFields) => void; onLoadLatest: () => void;
 }) {
   const [filingOpen, setFilingOpen] = useState(false);
   const probe = useRpc(promptEnvironmentRpc);
@@ -201,6 +201,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   </View> : null;
   const canSave = !busy && !enhancing && !analyzing && !changedElsewhere && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
   const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={t("editor.createAndStart")} icon="Play" variant="primary" busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields)} /> : null;
+  const choose = creating && fields.kind === "task" && onChooseAgent ? <Button theme={theme} label={t("editor.chooseAgent")} icon="Settings2" size="sm" variant="ghost" busy={busy} disabled={!canSave} onPress={() => onChooseAgent(latest.current.fields)} /> : null;
   const save = <Button theme={theme} label={t(creating ? (fields.kind === "task" ? "editor.saveTodo" : "editor.create") : "editor.save")} variant={start ? "secondary" : "primary"} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
   const copyDraft = <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" size="sm" onPress={() => onCopyDraft(latest.current.fields)} />;
   const cancel = <Button theme={theme} label={t("editor.cancel")} disabled={busy} onPress={onCancel} />;
@@ -215,7 +216,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
     corner={canPickFiles() ? <IconButton theme={theme} icon="Plus" label={t("editor.attach")} disabled={busy || pasting} onPress={() => void attach()} /> : undefined} />;
   return <View style={{ flex: 1, minHeight: 0 }}>
     {compact ? <View style={[bar, { borderBottomWidth: hairline }]}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}><Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{fields.kind === "task" ? `${pool?.name ?? t("board.unnamedProject")} / ${module?.name ?? t("checklist.ungrouped")}` : ""}</Text>{start}{save}</View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}><Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{fields.kind === "task" ? `${pool?.name ?? t("board.unnamedProject")} / ${module?.name ?? t("checklist.ungrouped")}` : ""}</Text>{choose}{start}{save}</View>
       {banners}
     </View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: space.lg, padding: space.xl }}>
@@ -333,7 +334,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
     </ScrollView>
     {compact ? null : <View style={[bar, { borderTopWidth: hairline }]}>
       {banners}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>{copyDraft}<Spacer />{cancel}{save}{start}</View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>{copyDraft}{choose}<Spacer />{cancel}{save}{start}</View>
     </View>}
   </View>;
 }

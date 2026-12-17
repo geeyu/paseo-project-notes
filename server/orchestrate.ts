@@ -30,11 +30,12 @@ export function chooseRepoId(candidates: readonly (string | null | undefined)[],
 export function orchestrationInput(input: OrchestrateInput, note: BoardItem, options: LaunchOptions, cli: string | null, parent: BoardItem | null = null): LaunchInput {
   const project = options.project;
   if (!project) throw new Error(t("serverLaunch.projectMissing"));
-  // The Paseo Agent 配置 named 实现, else any omp profile: the user picked these agents in Paseo, not here.
-  const preset = options.agents.find(value => value.id === "implementation" && value.provider === "omp") ?? options.agents.find(value => value.provider === "omp");
+  // A hand-picked Agent 配置 wins over the built-in default; otherwise the preset named 实现, else any omp profile.
+  const explicit = input.profileId ? options.agents.find(value => value.id === input.profileId) : undefined;
+  const preset = explicit ?? options.agents.find(value => value.id === "implementation" && value.provider === "omp") ?? options.agents.find(value => value.provider === "omp");
   if (!preset) throw new Error(t("serverLaunch.ompUnavailable"));
   const provider = options.providers.find(value => value.id === preset.provider && value.status === "ready" && value.models.length > 0);
-  if (!provider) throw new Error(t("serverLaunch.ompUnavailable"));
+  if (!provider) throw new Error(t(explicit ? "serverLaunch.providerUnavailable" : "serverLaunch.ompUnavailable"));
   const model = provider.models.find(value => value.id === preset.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
   const modeId = preset.modeId ?? provider.defaultModeId;
   const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset.thinkingOptionId) ? preset.thinkingOptionId : model.defaultThinkingOptionId;
@@ -68,7 +69,9 @@ export function noteLaunchInput(input: OrchestrateInput, note: BoardItem, option
   const project = options.project;
   if (!project) throw new Error(t("serverLaunch.projectMissing"));
   const agents = options.agents;
-  const preset = agents.find(agent => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0)) ?? null;
+  const explicit = input.profileId ? agents.find(agent => agent.id === input.profileId) : undefined;
+  const preset = (explicit && options.providers.some(provider => provider.id === explicit.provider && provider.status === "ready" && provider.models.length > 0) ? explicit
+    : agents.find(agent => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0))) ?? null;
   const provider = preset
     ? options.providers.find(value => value.id === preset.provider && value.status === "ready" && value.models.length > 0)
     : options.providers.find(value => value.status === "ready" && value.models.length > 0);

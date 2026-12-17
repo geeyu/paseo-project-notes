@@ -158,7 +158,8 @@
     "repoDefaultHint": "The default repository; launches get their own worktree.",
     "repoUnbound": "No repository bound to this pool; launches use the first Paseo project.",
     "repoEmpty": "No code repository available.",
-    "create": "Create"
+    "create": "Create",
+    "chooseAgent": "Choose agent…"
   },
   "detail": {
     "start": "Start work",
@@ -206,7 +207,8 @@
     "childPending": "{count} subtasks are still open",
     "parentTask": "Parent task: {title}",
     "parentTrash": "Parent task is in the trash",
-    "orchestrate": "Orchestrate with omp"
+    "orchestrate": "Orchestrate with omp",
+    "chooseAgent": "Choose agent"
   },
   "board": {
     "operationFailed": "The operation did not finish. Try again.",

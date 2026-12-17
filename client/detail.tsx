@@ -21,7 +21,7 @@ export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
  * Full text and every action of one note: the detail sheet on the board and phones, the right pane of list views.
  * Frequent actions come first (开始处理 / 复制 / 编辑, status); pin, priority and delete sit on a quieter second row.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, poolName, moduleName, pools, modules, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace }: { theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string; onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>; quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: () => void;
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, poolName, moduleName, pools, modules, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent }: { theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string; onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>; quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: () => void;
   /** Where the task is filed, and the tree to move it in. */
   poolName?: string; moduleName?: string | null; pools?: readonly { id: string; name: string }[]; modules?: readonly { id: string; poolId: string; name: string }[]; onFiling?: (poolId: string, moduleId: string | null) => void;
   /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
@@ -31,7 +31,9 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   /** Direct children, unfinished first; opening one pushes a new detail onto the trail. */
   children?: readonly BoardItem[]; onOpenItem?: (item: BoardItem) => void; onCreateChild?: () => void;
   /** Links an existing Paseo workspace to this note, and unlinks one that was linked. */
-  onBindWorkspace?: () => void; onUnbindWorkspace?: (launchId: string) => void }) {
+  onBindWorkspace?: () => void; onUnbindWorkspace?: (launchId: string) => void;
+  /** Opens 启动设置 to pick the Agent 配置 (and workspace options) by hand before starting. */
+  onChooseAgent?: () => void }) {
   const { colors } = theme, trashed = item.deletedAt !== null, grow = compact, high = item.priority === "high";
   const [historyOpen, setHistoryOpen] = useState(false);
   const [previewRevision, setPreviewRevision] = useState<number | null>(null);
@@ -48,9 +50,10 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const start = <Button key="start" theme={theme} label={item.kind === "task" && item.projectId !== INBOX_PROJECT_ID ? t("detail.orchestrate") : t("detail.start")} icon="Play" variant={item.kind === "prompt" ? "secondary" : "primary"} tone={item.kind === "prompt" ? "info" : undefined} grow={grow} busy={busy} onPress={() => actions.start(item)} />;
   const copy = <Button key="copy" theme={theme} label={t("detail.copy")} icon="Copy" variant={item.kind === "prompt" && !trashed ? "primary" : "secondary"} grow={grow} onPress={() => actions.copy(item)} />;
   const edit = <Button key="edit" theme={theme} label={t("detail.edit")} icon="Pencil" grow={grow} disabled={busy} onPress={() => actions.edit(item)} />;
+  const choose = onChooseAgent ? <Button key="choose" theme={theme} label={t("detail.chooseAgent")} icon="Settings2" grow={grow} disabled={busy} onPress={onChooseAgent} /> : null;
   const primaryRow = trashed ? [<Button key="restore" theme={theme} label={t("detail.restore")} icon="RotateCcw" variant="primary" grow={grow} busy={busy} onPress={() => actions.restore(item)} />, copy]
-    : (item.kind === "prompt" ? [copy, edit, start] : [start, edit, copy]).filter(button =>
-      !(hideStart && button.key === "start") && !(hideEdit && button.key === "edit"));
+    : (item.kind === "prompt" ? [copy, edit, choose, start] : [start, choose, edit, copy]).filter(button =>
+      button !== null && !(hideStart && (button.key === "start" || button.key === "choose")) && !(hideEdit && button.key === "edit"));
   // The phone has its own sticky primary bar and header pencil; an inline row would only leave copy and push the body down.
   const inlineActions = !(compact && hideStart && hideEdit && !trashed);
   return <View style={{ gap: space.lg }}>

@@ -12,7 +12,7 @@ import { ProjexDialog } from "./projex-ui";
 import { DUE_FILTERS, collectTags, matchesDue, tagKey, type DueFilter } from "../shared/organize";
 import { EditorForm, editorFor, newFields, type Editor } from "./editor";
 import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, InlineInput, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type MenuAction } from "./kit";
-import { LaunchDialog } from "./launch";
+import { LaunchDialog, rememberedAgentId } from "./launch";
 import { orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
 import { inferFields } from "../shared/infer";
 import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from "./sync";
@@ -775,6 +775,10 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     closeSheet();
   };
   const closeLaunch = (open: boolean) => setLaunchOpen(open);
+  /** Opens 启动设置 for this note, where the Agent 配置 (and workspace options) can be picked by hand. */
+  const chooseAgent = (item: BoardItem) => { setLaunchItem(item); setLaunchOpen(true); };
+  /** 创建并开始 with 选智能体: save the draft, then open 启动设置 on the saved note. */
+  const startWithAgent = async (fields: NoteFields) => save(true, fields, true);
   const unbindWorkspaceFrom = async (launchId: string) => {
     try {
       await unbindWorkspace({ launchId });
@@ -785,7 +789,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     } catch (error) { if (mounted.current) setOperationError(errorText(error)); }
   };
   const updateDraft = (fields: Partial<Editor["fields"]>) => setSheet(current => current?.mode === "editor" ? { ...current, editor: { ...current.editor, fields: { ...current.editor.fields, ...fields } } } : current);
-  const save = async (start = false, override?: NoteFields) => {
+  const save = async (start = false, override?: NoteFields, askAgent = false) => {
     if (sheet?.mode !== "editor") return;
     const { editor: draft, returnTo } = sheet;
     if (!projects.some(project => project.id === draft.projectId)) { setOperationError(t("board.invalidProject")); return; }
@@ -829,7 +833,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
         patchBoard(result.board);
         if (start) {
           const created = result.board.items.find(item => item.id === result.itemId);
-          if (created) void startNote(created);
+          if (created && askAgent) chooseAgent(created);
+          else if (created) void startNote(created);
         } else toast.show(t("library.saved"), { variant: "success" });
       }).catch(error => {
         if (!mounted.current) return;
@@ -901,15 +906,16 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     setSheet({ mode: "detail", key });
   };
 
-  /** One click starts a note in its configured repository; no settings dialog unless asked for from the card menu. */
+  /** One click starts a note in its configured repository with the remembered Agent 配置; 启动设置 can change it. */
   const startNote = async (item: BoardItem) => {
     if (starting.current.has(item.id)) return;
     starting.current.add(item.id);
     setPendingKey(itemKey(item));
     try {
       setSheet(null);
+      const profileId = rememberedAgentId();
       const result = await orchestrate({ launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
-        sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId, ...(item.repoId ? { repoId: item.repoId } : {}) });
+        sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId, ...(item.repoId ? { repoId: item.repoId } : {}), ...(profileId ? { profileId } : {}) });
       void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", host.id] });
       if (!mounted.current) return;
       if (result.error) setOperationError(result.error);
@@ -1186,11 +1192,11 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
           <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setErase({ item: sheetItem }); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={() => openDesign(sheetItem.id)} {...filing(sheetItem)}
             parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
             onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
-            onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} />
+            onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgent(sheetItem)} />
         </> : null}
         {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
           pools={pools} modules={modules} repos={editorRepos} knownTags={knownTags} onFiling={(poolId, moduleId) => updateDraft({ poolId, moduleId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
-          onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={fields => void save(true, fields)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
+          onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={fields => void save(true, fields)} onChooseAgent={fields => void startWithAgent(fields)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} /> : null}
       </Modal.Content>
     </Modal>
@@ -1223,7 +1229,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
           onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={() => openDesign(sheetItem.id)} hideStart hideEdit {...filing(sheetItem)}
           parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
           onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
-          onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} />
+          onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgent(sheetItem)} />
       </ScrollView>
       <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
         {sheetItem.deletedAt ? <Button theme={theme} label={t("detail.restore")} icon="RotateCcw" grow onPress={() => actions.restore(sheetItem)} />
@@ -1245,7 +1251,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       { key: "move", section: t("board.sectionView"), label: t("detail.move"), icon: "FolderInput", onPress: () => setMoving([cardMenu]) },
       { key: "pin", section: t("board.sectionManage"), label: cardMenu.pinned ? t("detail.pinned") : t("detail.pin"), icon: "Pin", onPress: () => actions.update(cardMenu, { pinned: !cardMenu.pinned }) },
       { key: "priority", section: t("board.sectionManage"), label: cardMenu.priority === "high" ? t("detail.priority") : t("detail.markPriority"), icon: "Flag", onPress: () => actions.update(cardMenu, { priority: cardMenu.priority === "high" ? "normal" : "high" }) },
-      ...(cardMenu.deletedAt === null ? [{ key: "launch", section: t("board.sectionManage"), label: t("launchUi.settings"), icon: "Settings2", onPress: () => { setLaunchItem(cardMenu); setLaunchOpen(true); } }] : []),
+      ...(cardMenu.deletedAt === null ? [      { key: "launch", section: t("board.sectionManage"), label: t("launchUi.settings"), icon: "Settings2", onPress: () => chooseAgent(cardMenu) }] : []),
       { key: "delete", section: t("board.sectionMaintain"), label: t("detail.delete"), icon: "Trash2", tone: "danger", onPress: () => actions.remove(cardMenu) },
     ] : []} />
   </View>;

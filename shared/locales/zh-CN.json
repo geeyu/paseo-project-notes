@@ -158,7 +158,8 @@
     "repoDefaultHint": "默认使用这个仓库；启动时新建独立工作区。",
     "repoUnbound": "当前需求池未绑定仓库，启动时默认第一个 Paseo 项目。",
     "repoEmpty": "没有可用的代码仓库。",
-    "create": "创建"
+    "create": "创建",
+    "chooseAgent": "选智能体…"
   },
   "detail": {
     "start": "开始处理",
@@ -200,7 +201,8 @@
     "childPending": "还有 {count} 个子任务未完成",
     "parentTask": "父任务：{title}",
     "parentTrash": "父任务已在回收站",
-    "orchestrate": "中控 omp"
+    "orchestrate": "中控 omp",
+    "chooseAgent": "选智能体"
   },
   "board": {
     "operationFailed": "操作没有完成，请重试。",

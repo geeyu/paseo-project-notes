@@ -26,8 +26,16 @@ const isolationTones = { worktree: "teal", local: "indigo" } as const;
 function newLaunchId() { return `launch-${Date.now().toString(36)}-${(++launchSequence).toString(36)}-${Math.random().toString(36).slice(2, 11)}`; }
 /** The Agent 配置 picked last time; a dialog opens on it instead of the first preset the catalog happens to list. */
 const LAST_AGENT_KEY = "project-notes.launch-agent";
-function lastAgentId() { try { return globalThis.localStorage?.getItem(LAST_AGENT_KEY) || null; } catch { return null; } }
+/** The Agent 配置 the user last picked by hand; the one-click start sends it too. */
+export function rememberedAgentId(): string | null { try { return globalThis.localStorage?.getItem(LAST_AGENT_KEY) || null; } catch { return null; } }
 function rememberAgentId(id: string | null) { try { if (id) globalThis.localStorage?.setItem(LAST_AGENT_KEY, id); } catch { /* storage unavailable: the next launch starts at the first preset */ } }
+/** The preset a one-click start would use when nothing was picked by hand: 实现 for tasks, else the first ready one. */
+function defaultPresetId(options: LaunchOptions, kind: BoardItem["kind"]): string | null {
+  const taskDefault = options.agents.find(agent => agent.id === "implementation" && agent.provider === "omp") ?? options.agents.find(agent => agent.provider === "omp");
+  if (kind === "task" && taskDefault) return taskDefault.id;
+  const ready = options.agents.find(agent => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0));
+  return (ready ?? taskDefault ?? options.agents[0])?.id ?? null;
+}
 function message(error: unknown) { return error instanceof Error ? error.message : t("launchUi.requestFailed"); }
 /** Provider ids and errors come from Paseo; known status words are plugin display text. */
 function providerStatus(status: string): string {
@@ -159,8 +167,8 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     if (session.initialized && session.catalogProjectId === optionsProjectId) return;
     const project = options.data.projects.find(value => value.id === optionsProjectId && value.id !== INBOX_PROJECT_ID && value.path.trim());
     const provider = project ? options.data.providers.find(value => value.status === "ready" && value.models.length > 0) ?? options.data.providers.find(value => value.models.length > 0) : undefined;
-    const preferred = lastAgentId(), agents = options.data.agents;
-    const agent = project ? agents.find(value => value.id === preferred) ?? agents[0] : undefined;
+    const preferred = rememberedAgentId(), agents = options.data.agents;
+    const agent = project ? agents.find(value => value.id === preferred) ?? agents.find(value => value.id === defaultPresetId(options.data, item.kind)) ?? agents[0] : undefined;
     const initial = { ...session.form, ...(agent ? profileDefaults(agent, options.data.providers) : providerDefaults(provider)), profileId: agent?.id ?? null, projectId: project?.id ?? "", isolation: project?.kind === "git" ? "worktree" as const : "local" as const };
     session.form = initial; session.initialized = true; session.catalogProjectId = optionsProjectId; setForm(initial);
   }, [options.data, optionsProjectId, session]);

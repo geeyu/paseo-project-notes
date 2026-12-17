@@ -491,6 +491,21 @@ describe("one-click orchestration", () => {
 });
 
 
+describe("manual Agent pick", () => {
+  it("sends the remembered Agent 配置 from the one-click start", async () => {
+    host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-9", error: null, replayed: false }));
+    (globalThis as unknown as { localStorage: { getItem(key: string): string | null; setItem(key: string, value: string): void } }).localStorage = { getItem: key => key === "project-notes.launch-agent" ? "review" : null, setItem: () => undefined };
+    try {
+      const root = await mount();
+      await press(root, "上线检查");
+      await press(root, "中控 omp");
+      await advance(0);
+      const call = host.calls.filter(entry => entry.method === "project-notes.orchestrate")[0];
+      expect(call!.input).toMatchObject({ profileId: "review" });
+    } finally { delete (globalThis as Record<string, unknown>).localStorage; }
+  });
+});
+
 describe("colour semantics", () => {
   it("keeps kinds, statuses and marks on their fixed colours", () => {
     expect(KIND_TONES).toEqual({ task: "blue", prompt: "violet", idea: "amber" });

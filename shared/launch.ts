@@ -55,6 +55,8 @@ export const orchestrateRpc = defineRpc({
     projectId: launchInputSchema.shape.projectId,
     /** The repository chosen on the note or in the create form; absent means the pool default. */
     repoId: z.string().max(512).optional(),
+    /** The Agent 配置 picked by hand in 启动设置; absent means the built-in default preset. */
+    profileId: z.string().max(512).optional(),
   }),
   output: launchReceiptSchema,
 });
