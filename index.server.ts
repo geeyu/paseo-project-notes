@@ -1,3 +1,5 @@
+import { appendFile, mkdir, stat } from "node:fs/promises";
+import path from "node:path";
 import { createLocaleService } from "./server/i18n-server";
 import { BUILTIN_CATALOGS } from "./server/locales";
 import { registerClientChunks } from "./server/ui-chunk";
@@ -18,14 +20,18 @@ import { projexPreviewRpc, projexStatusRpc, projexSyncRpc } from "./shared/proje
 import type { ProjexWorkItem } from "./shared/projex";
 import { DashboardService, ProjectDirectory, boardProjects } from "./server/dashboard";
 import { INBOX_PROJECT_ID, projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaPathRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
-import { LaunchService, loadLaunchOptions } from "./server/launch";
+import { LaunchService, agentPresets, loadLaunchOptions } from "./server/launch";
 import { AnalyzeService } from "./server/analyze";
 import { AutoOrganizer, type OrganizeScope } from "./server/auto-organize";
 import { analyzeRpc } from "./shared/analyze";
-import { chooseRepoId, noteLaunchInput, notesCliPath, orchestrationInput } from "./server/orchestrate";
+import { noteLaunchInput, notesCliPath, orchestrationInput, resolveNoteRepoId } from "./server/orchestrate";
 import { TaskLifecycle } from "./server/lifecycle";
 import { lifecycleSettings } from "./shared/lifecycle";
-import { bindableWorkspacesRpc, bindNewNoteRpc, bindWorkspaceRpc, designStatusRpc, launchesRpc, spaceDraftRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc, workspaceNoteRpc } from "./shared/launch";
+import { bindableWorkspacesRpc, bindNewNoteRpc, bindWorkspaceRpc, cancelQueuedRpc, designStatusRpc, launchesRpc, spaceDraftRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc, workspaceNoteRpc } from "./shared/launch";
+import { WorkflowStore } from "./server/workflows";
+import { SpacesService } from "./server/spaces";
+import { workflowsReadRpc, workflowsWriteRpc } from "./shared/workflows";
+import { closeSpaceRpc, spacePanelRpc } from "./shared/spaces";
 import { DesignStatusService } from "./server/design-status";
 import { ComposerLibrary } from "./server/composer";
 import { probeProject } from "./server/enhance";
@@ -36,6 +42,11 @@ import { daemonHome, readSendCapabilities } from "./server/steerable-providers";
 import { QuickPrompts } from "./server/quick";
 import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
+import { precheckReportExport, type DesignLibraryEntryView } from "./shared/report";
+import { designLibraryCleanRpc, designLibraryListRpc, reportExportRpc, reportListRpc, reportStopRpc } from "./shared/report-rpc";
+import { assertSafeSegment, cleanDesign, designLibraryRoot, listDesigns } from "./server/design-library";
+import { getExportRecord, listExportRecords, publishReport, readDesignManifest, reportRoot, stopExport } from "./server/report";
+import type { BoardItem } from "./shared/schema";
 
 export default function contribute(server: PluginServerContext) {
   const locales = createLocaleService(server, { pluginId: "project-notes", builtins: BUILTIN_CATALOGS });
@@ -43,13 +54,15 @@ export default function contribute(server: PluginServerContext) {
   const projects = new ProjectDirectory();
   const dashboard = new DashboardService(store, projects);
   const taxonomy = new TaxonomyStore();
-  const launches = new LaunchService(store, projects);
+  const workflows = new WorkflowStore();
+  const spaces = new SpacesService();
+  const launches = new LaunchService(store, projects, undefined, { workflows, spaces });
   const designs = new DesignStatusService();
   const lifecycleState = typeof server.registerSettings === "function" ? server.registerSettings(lifecycleSettings) : null;
   const lifecycle = new TaskLifecycle(launches, async () => {
     const state = lifecycleState ? await lifecycleState.read() : null;
     return state?.status === "ready" ? state.values : { archiveOnDone: true, restoreOnReopen: true };
-  });
+  }, { spaces, boards: store, workflows: async () => (await workflows.read()).config });
   const composer = new ComposerLibrary(store, projects);
   // One ledger for every prompt sent to an existing agent, sent now or queued for 「等这一轮结束再发」, in one file beside
   // the boards, kept across reloads. It plans a send now again from the daemon's provider config. After a reload it has
@@ -84,7 +97,20 @@ export default function contribute(server: PluginServerContext) {
       const used = boards.some(board => board.items.some(item => item.deletedAt === null && (item.poolId ?? item.projectId) === operation.id));
       if (used) throw new Error(t("tree.poolInUse"));
     }
+    if ((operation.type === "module.create" || operation.type === "module.update") && operation.repoId) {
+      const listed = await projects.list(paseo).catch(() => []);
+      if (listed.length && !listed.some(project => project.projectId === operation.repoId)) throw new Error(t("tree.repoMissing"));
+    }
     return taxonomy.write(current.revision, value => applyTaxonomyOperation(value, operation));
+  });
+  const availableProfiles = async (paseo: Parameters<typeof agentPresets>[0]) => (await agentPresets(paseo).catch(() => [])).map(agent => agent.id);
+  handle(workflowsReadRpc, async (_input, { paseo }) => {
+    const read = await workflows.read();
+    return { ...read, issues: await workflows.validate(read.config, { availableProfiles: await availableProfiles(paseo) }) };
+  });
+  handle(workflowsWriteRpc, async ({ expectedRevision, config }, { paseo }) => {
+    const written = await workflows.write(expectedRevision, config);
+    return { ...written, issues: await workflows.validate(written.config, { availableProfiles: await availableProfiles(paseo) }) };
   });
   handle(promptEnvironmentRpc, ({ projectId }, { paseo }) => probeProject(projectId, paseo, projects));
   handle(composerSearchRpc, (input, { paseo }) => composer.search(paseo, input.query, input.promptsOnly));
@@ -120,8 +146,19 @@ export default function contribute(server: PluginServerContext) {
     return { provider: preset.provider, model, ...(preset.modeId ?? provider.defaultModeId ? { modeId: preset.modeId ?? provider.defaultModeId ?? undefined } : {}), ...(preset.thinkingOptionId ? { thinkingOptionId: preset.thinkingOptionId } : {}) };
   };
   // 自动整理: local inference answers at once; a background agent may refine it and is archived after one turn.
-  handle(analyzeRpc, (input, { paseo }) => new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId)).analyze(input));
-  handle(launchRpc, (input, { paseo }) => launches.start(input, paseo));
+  const analysisPrompt = async () => (await workflows.read()).config.templates.analyze;
+  handle(analyzeRpc, (input, { paseo }) => new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId), analysisPrompt).analyze(input));
+  handle(launchRpc, async (input, { paseo }) => {
+    const board = await store.read(input.sourceProjectId);
+    const note = board.items.find(item => item.id === input.itemId && !item.deletedAt);
+    const library = await taxonomy.read().catch(() => null);
+    const pool = note && library ? library.pools.find(value => value.id === (note.poolId ?? note.projectId)) : undefined;
+    return launches.start({
+      ...input,
+      ...(input.poolId !== undefined ? {} : { poolId: note ? note.poolId ?? note.projectId : undefined }),
+      ...(input.poolName !== undefined ? {} : { poolName: pool?.name }),
+    }, paseo);
+  });
   handle(orchestrateRpc, async (input, { paseo }) => {
     const board = await store.read(input.sourceProjectId);
     const note = board.items.find(item => item.id === input.itemId && !item.deletedAt);
@@ -131,24 +168,144 @@ export default function contribute(server: PluginServerContext) {
     const listed = await projects.list(paseo);
     const valid = new Set(listed.map(project => project.projectId));
     // The taxonomy file already exists once the board is open; reading it directly avoids scanning every board on a start.
-    const pool = (await taxonomy.read()).pools.find(value => value.id === (note.poolId ?? note.projectId));
-    // Explicit choice, then the note's own repository, then the pool's bound order, then the old board id, then the
-    // first Paseo project: starting a note never opens a picker to satisfy a missing setting.
-    const repoId = chooseRepoId([input.repoId, note.repoId, ...(pool?.repoIds ?? []), input.projectId, listed[0]?.projectId], valid);
+    const library = await taxonomy.read();
+    const pool = library.pools.find(value => value.id === (note.poolId ?? note.projectId));
+    const module = note.moduleId ? library.modules.find(value => value.id === note.moduleId) : undefined;
+    // Explicit choice, then the note's own repository, then the module's binding, then the pool's bound order, then the
+    // old board id, then the first Paseo project: starting a note never opens a picker for a missing setting.
+    const repoId = resolveNoteRepoId({
+      explicit: input.repoId, noteRepoId: note.repoId, moduleRepoId: module?.repoId, poolRepoIds: pool?.repoIds,
+      boardProjectId: input.projectId, firstProjectId: listed[0]?.projectId,
+    }, valid);
     if (!repoId) throw new Error(t("serverLaunch.projectMissing"));
     const options = await loadLaunchOptions(paseo, repoId, async () => listed);
+    const config = (await workflows.read()).config;
     return launches.start(note.kind === "task"
-      ? orchestrationInput(input, note, options, await notesCliPath(paseo), parent)
+      ? orchestrationInput(input, note, options, await notesCliPath(paseo), parent, config, { pool: pool?.name, poolId: pool?.id, module: module?.name })
       : noteLaunchInput(input, note, options), paseo);
   });
-  handle(launchStatusRpc, (input, { paseo }) => launches.status(input.launchId, paseo));
+  handle(launchStatusRpc, async (input, { paseo }) => {
+    await launches.reclaimQueued(paseo).catch(() => undefined);
+    return launches.status(input.launchId, paseo);
+  });
+  handle(cancelQueuedRpc, async ({ launchId }) => { await launches.cancelQueued(launchId); return { ok: true as const }; });
+  handle(spacePanelRpc, async (input, { paseo }) => {
+    const { records } = await launches.records();
+    const boards = await store.readAll();
+    const config = (await workflows.read()).config;
+    return { spaces: await spaces.panel(paseo, input, records, boards, config) };
+  });
+  handle(closeSpaceRpc, async (input, { paseo }) => {
+    const { records } = await launches.records();
+    const entry = await spaces.closeSpace(paseo, input, records);
+    await launches.cancelQueuedInWorkspace(entry.workspaceId);
+    return { ok: true as const, entry };
+  });
   handle(designStatusRpc, ({ itemIds }) => designs.status(itemIds));
+  const designLibraryView = async (): Promise<DesignLibraryEntryView[]> => {
+    const [entries, boards] = await Promise.all([listDesigns(), store.readAll().catch(() => [])]);
+    const notes = new Map<string, BoardItem>();
+    for (const board of boards) {
+      for (const item of board.items) {
+        const previous = notes.get(item.id);
+        if (!previous || (previous.deletedAt !== null && item.deletedAt === null)) notes.set(item.id, item);
+      }
+    }
+    const root = designLibraryRoot();
+    return Promise.all(entries.map(async entry => {
+      let description: string | undefined;
+      let artboards: string[] = [];
+      try {
+        const manifest = await readDesignManifest(path.join(root, entry.key, entry.slug));
+        if (manifest.description) description = manifest.description;
+        artboards = manifest.artboards.map(artboard => artboard.title);
+      } catch { /* a folder without a readable manifest still lists by its slug and git metadata */ }
+      const noteId = /^note-(.+)$/.exec(entry.key)?.[1];
+      const note = noteId ? notes.get(noteId) : undefined;
+      return {
+        key: entry.key,
+        slug: entry.slug,
+        title: entry.title,
+        ...(description ? { description } : {}),
+        commit: entry.lastCommit ?? "",
+        createdAt: entry.lastCommitAt ?? entry.updatedAt ?? "",
+        ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
+        archived: note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false,
+        ...(noteId ? { noteId } : {}),
+        ...(note ? { noteTitle: note.title } : {}),
+        ...(note && note.kind === "task" ? { taskStatus: note.status } : {}),
+        artboards,
+      };
+    }));
+  };
+  const resolveDesignDir = async (key: string | undefined, slug: string): Promise<string> => {
+    const root = designLibraryRoot();
+    const inside = async (safeKey: string, safeSlug: string) => {
+      const dir = path.join(root, safeKey, safeSlug);
+      const info = await stat(dir).catch(() => null);
+      if (!info?.isDirectory()) throw new Error(t("reportExport.errorDesignNotFound", { design: `${safeKey}/${safeSlug}` }));
+      return dir;
+    };
+    if (key) return inside(assertSafeSegment(key, "key"), assertSafeSegment(slug, "slug"));
+    const matches = (await listDesigns()).filter(entry => entry.slug === slug);
+    if (!matches.length) throw new Error(t("reportExport.errorDesignNotFound", { design: slug }));
+    if (matches.length > 1) throw new Error(t("reportExport.errorDesignAmbiguous", { design: slug }));
+    return inside(matches[0]!.key, matches[0]!.slug);
+  };
+  handle(designLibraryListRpc, async () => ({ designs: await designLibraryView() }));
+  handle(designLibraryCleanRpc, async ({ key, slug }) => {
+    const result = await cleanDesign(key, slug);
+    if (result.removed.length) {
+      const root = reportRoot();
+      const line = JSON.stringify({ at: new Date().toISOString(), key, ...(slug ? { slug } : {}), removed: result.removed, commit: result.commit });
+      await mkdir(root, { recursive: true })
+        .then(() => appendFile(path.join(root, "design-library-clean.log"), `${line}\n`, "utf8"))
+        .catch(() => undefined);
+    }
+    return result;
+  });
+  handle(reportExportRpc, async input => {
+    const precheck = precheckReportExport({
+      scope: input.scope,
+      ...(input.title ? { title: input.title } : {}),
+      ...(input.include ? { include: input.include } : {}),
+      confirmed: true,
+    });
+    if (!precheck.ok) throw new Error(t(precheck.code === "no-content" ? "reportExport.errorNoContent" : "reportExport.errorMissingDesign"));
+    let request = precheck.request;
+    if (request.scope === "design") {
+      const designDir = await resolveDesignDir(request.key, request.slug ?? "");
+      request = { ...request, designDir };
+    }
+    const root = reportRoot();
+    const published = await publishReport({ root, request });
+    const record = await getExportRecord(published.id, { root });
+    if (!record?.url) throw new Error(t("reportExport.errorRecordMissing"));
+    return {
+      id: record.id,
+      url: record.url,
+      title: record.title,
+      dir: record.dir,
+      createdAt: record.createdAt,
+      snapshotAt: record.snapshotAt,
+      shareId: record.shareId,
+      host: record.host,
+      port: record.port,
+      status: record.status,
+    };
+  });
+  handle(reportListRpc, async () => {
+    const records = await listExportRecords({ root: reportRoot() });
+    return { exports: records.sort((a, b) => b.createdAt.localeCompare(a.createdAt)) };
+  });
+  handle(reportStopRpc, async ({ id }) => stopExport(id, { root: reportRoot() }));
   handle(bindableWorkspacesRpc, async (_input, { paseo }) => ({ workspaces: await launches.bindableWorkspaces(paseo) }));
   handle(bindWorkspaceRpc, (input, { paseo }) => launches.bind(input, paseo));
   handle(bindNewNoteRpc, (input, { paseo }) => launches.bindNew(input, paseo));
   handle(spaceDraftRpc, ({ agentId }, { paseo }) => launches.draftFromAgent(agentId, paseo));
   handle(unbindWorkspaceRpc, async ({ launchId }) => { await launches.unbind(launchId); return { ok: true as const }; });
   handle(launchesRpc, async ({ revision, itemId }, { paseo }) => {
+    await launches.reclaimQueued(paseo).catch(() => undefined);
     const result = await launches.records(itemId ? { itemId, paseo } : {});
     return !itemId && revision === result.revision ? { unchanged: true as const, revision } : result;
   });
@@ -206,13 +363,17 @@ export default function contribute(server: PluginServerContext) {
     const before = await store.read(input.projectId);
     const result = await store.write(input);
     const previous = before.items.find(item => item.id === result.itemId), current = result.board.items.find(item => item.id === result.itemId);
-    if (current && previous && previous.status !== current.status && current.kind === "task") lifecycle.schedule(current.id, current.status, paseo);
+    if (current && previous && current.kind === "task") {
+      if (!previous.deletedAt && current.deletedAt) lifecycle.scheduleDelete(current.id, paseo);
+      else if (previous.deletedAt && !current.deletedAt) lifecycle.scheduleRestore(current.id, paseo);
+      else if (!current.deletedAt && previous.status !== current.status) lifecycle.schedule(current.id, current.status, paseo);
+    }
     // A new card was already saved from local inference; the agent refines it afterwards, off this request.
     if (current && input.operation.type === "create" && input.operation.organize) {
       const scope: OrganizeScope = { title: false, workType: false, priority: false, tags: false, pool: false, module: false, ...input.operation.organize };
       organizer.schedule({ projectId: input.projectId, itemId: current.id, scope, analyze: async () => {
         const library = await taxonomy.read(await legacyPools(paseo));
-        return new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId)).analyze({
+        return new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId), analysisPrompt).analyze({
           projectId: input.projectId, itemId: current.id, body: current.body, title: current.title, kind: current.kind,
           pools: library.pools.map(({ id, name }) => ({ id, name })), modules: library.modules.map(({ id, poolId, name }) => ({ id, poolId, name })),
           knownTags: [...new Set(before.items.flatMap(item => item.tags ?? []))],
