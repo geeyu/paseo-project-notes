@@ -964,29 +964,6 @@
     "skillsDefaults": "默认技能（逗号分隔）",
     "skillsDefaultsHint": "阶段未指定技能时注入这些技能。"
   },
-  "slides": {
-    "title": "幻灯片",
-    "exit": "退出幻灯片",
-    "prev": "上一页",
-    "next": "下一页",
-    "progress": "{current} / {total}",
-    "goTo": "第 {page} 页",
-    "overviewKicker": "概览",
-    "overviewHint": "按当前筛选与排序生成；只由人手动翻页，不自动播放。",
-    "statTotal": "当前条目",
-    "statDoing": "进行中",
-    "statTodo": "待办",
-    "statDone": "已完成",
-    "statHigh": "重点",
-    "taskKicker": "任务 {current} / {total}",
-    "priorityHigh": "重点",
-    "pinned": "已置顶",
-    "archived": "已归档",
-    "trashed": "回收站",
-    "emptyTitle": "当前筛选没有任务",
-    "emptyMessage": "回到看板调整筛选后再打开幻灯片。",
-    "keyboardHint": "← → / PageUp PageDown 翻页 · Esc 退出"
-  },
   "designLibrary": {
     "title": "设计库",
     "subtitle": "设计稿快照按任务目录存于独立 git 仓库；归档或删除任务不会删除设计稿。",
@@ -1009,11 +986,6 @@
     "commitTime": "快照 {commit} · {time}",
     "noCommit": "尚无快照提交",
     "review": "幻灯片回看",
-    "reviewTitle": "设计稿回看 · {title}",
-    "reviewHint": "设计快照来自 plugin-data 设计库；活跃编辑请回到设计画布。",
-    "reviewArtboardsHint": "逐页查看快照 design.json 中的画板标题；完整交互请导出 HTML 或回到画布。",
-    "noArtboards": "快照中没有画板",
-    "noArtboardsMessage": "design.json 缺少可读的 artboards 列表。",
     "exportHtml": "导出 HTML",
     "exporting": "导出中…",
     "exportedTitle": "已导出 {design}",
@@ -1029,7 +1001,9 @@
     "close": "关闭",
     "cleanDone": "已清理快照 {design}",
     "cleanFailed": "清理设计稿快照失败",
-    "retentionHint": "归档不影响回看：任务完成或进入回收站后，设计稿仍保留在设计库；只有显式清理才会删除。"
+    "retentionHint": "归档不影响回看：任务完成或进入回收站后，设计稿仍保留在设计库；只有显式清理才会删除。",
+    "slides": "幻灯片",
+    "liveTag": "实时设计"
   },
   "reportExport": {
     "title": "导出与分享",
@@ -1098,5 +1072,21 @@
     "errorDesignNotFound": "设计库中找不到设计稿 {design}。",
     "errorDesignAmbiguous": "设计库中有多个同名设计稿 {design}，请同时提供 key。",
     "errorRecordMissing": "导出记录写入失败，找不到刚生成的分享链接。"
+  },
+  "designSlides": {
+    "title": "设计稿幻灯片",
+    "titleWith": "设计稿幻灯片 · {title}",
+    "exit": "退出",
+    "prev": "上一页",
+    "next": "下一页",
+    "goTo": "第 {page} 张：{title}",
+    "keyboardHint": "← → 翻页 · Esc 退出",
+    "noArtboards": "这份设计还没有画板",
+    "noArtboardsMessage": "在画布里添加画板后可在这里逐张翻看。",
+    "loadFailedTitle": "画板加载失败",
+    "retry": "重试",
+    "liveHint": "实时设计，尚未发布快照",
+    "emptyTitle": "还没有可翻看的设计稿",
+    "emptyMessage": "在设计画布创建画板后会出现在这里。"
   }
 }

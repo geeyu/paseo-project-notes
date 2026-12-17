@@ -1,6 +1,8 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import {
+  designLibraryArtboardInputSchema,
+  designLibraryArtboardOutputSchema,
   designLibraryEntrySchema,
   exportRecordSchema,
   reportExportRpcInputSchema,
@@ -11,6 +13,12 @@ export const designLibraryListRpc = defineRpc({
   name: "project-notes.design-library.list",
   input: z.object({}),
   output: z.object({ designs: z.array(designLibraryEntrySchema) }),
+});
+
+export const designLibraryArtboardRpc = defineRpc({
+  name: "project-notes.design-library.artboard",
+  input: designLibraryArtboardInputSchema,
+  output: designLibraryArtboardOutputSchema,
 });
 
 export const designLibraryCleanRpc = defineRpc({

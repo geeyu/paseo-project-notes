@@ -28,7 +28,7 @@ import { designTarget, type DesignOpener } from "./design-open";
 import { QuickManager, QuickStrip, isTemplate, quickChanges, quickCorrections, useQuickList, useQuickSave } from "./quick-ui";
 import { quickRef, type QuickEntry } from "../shared/quick";
 import { readTaxonomyRpc, writeTaxonomyRpc, type Module, type Pool, type SavedFilter, type Taxonomy, type TaxonomyOperation } from "../shared/taxonomy";
-import { SlidesOverlay } from "./slides";
+import { DesignSlides, type DesignSlideTarget } from "./design-slides";
 import { DesignsPanel } from "./designs";
 import { ExportPanel } from "./export";
 
@@ -362,6 +362,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const [dueFilter, setDueFilter] = useState<DueFilter>("all");
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [projexOpen, setProjexOpen] = useState(false);
+  const [slidesTarget, setSlidesTarget] = useState<DesignSlideTarget | null>(null);
   const [slidesOpen, setSlidesOpen] = useState(false);
   const [designsOpen, setDesignsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
@@ -858,7 +859,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   };
   // Web shortcuts, ignored while typing: n creates, t toggles today's deadline filter, e clears filters.
   useEffect(() => {
-    if (Platform?.OS !== "web" || typeof window === "undefined" || sheet !== null || projexOpen || slidesOpen || designsOpen || exportOpen) return;
+    if (Platform?.OS !== "web" || typeof window === "undefined" || sheet !== null || projexOpen || slidesOpen || designsOpen || exportOpen || slidesTarget !== null) return;
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
@@ -869,7 +870,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sheet, projexOpen, slidesOpen, designsOpen, exportOpen, kind, trash]);
+  }, [sheet, projexOpen, slidesOpen, designsOpen, exportOpen, slidesTarget, kind, trash]);
   const selectedItems = useMemo(() => selectedIds ? activeItems.filter(item => selectedIds.has(item.id)) : [], [activeItems, selectedIds]);
   const toggleSelect = (id: string) => setSelectedIds(current => { const next = new Set(current ?? []); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const bulkChange = async (fields: (item: BoardItem) => Partial<NoteFields>) => {
@@ -1039,7 +1040,9 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const create = trash ? null : compact ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={!board.data} onPress={() => openCreate()} />
     : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={!board.data} onPress={() => openCreate()} />;
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
-  const slidesButton = <IconButton theme={theme} icon="Presentation" label={t("board.slides")} active={slidesOpen} onPress={() => setSlidesOpen(true)} />;
+  const openSlides = () => { setSlidesTarget(null); setSlidesOpen(true); };
+  const openDesignSlides = (design: { key: string; slug: string }, artboardId?: string) => { setSlidesTarget({ key: design.key, slug: design.slug, ...(artboardId ? { artboardId } : {}) }); setSlidesOpen(true); };
+  const slidesButton = <IconButton theme={theme} icon="Presentation" label={t("board.slides")} active={slidesOpen} onPress={openSlides} />;
   const designsButton = <IconButton theme={theme} icon="Library" label={t("board.designLibrary")} active={designsOpen} onPress={() => setDesignsOpen(true)} />;
   const exportButton = <IconButton theme={theme} icon="Share2" label={t("board.export")} active={exportOpen} onPress={() => setExportOpen(true)} />;
   // Icons appear only while there is room; the same actions stay in 「···」 below that width.
@@ -1104,7 +1107,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     ...(!medium ? [{ key: "select", section: t("board.sectionView"), label: t("library.select"), icon: "CheckSquare", onPress: () => setSelectedIds(current => current ? null : new Set()) }] : []),
     ...(!medium ? [{ key: "filters", section: t("board.sectionView"), label: t("library.filters"), icon: "Filter", onPress: () => setFilterOpen(true) }] : []),
     ...(!wide ? [{ key: "manage", section: t("board.sectionManage"), label: t("library.manage"), icon: "FolderTree", onPress: () => setManageOpen(true) }] : []),
-    ...(!trash ? [{ key: "slides", section: t("board.sectionDeliver"), label: t("board.slides"), icon: "Presentation", onPress: () => setSlidesOpen(true) }] : []),
+    ...(!trash ? [{ key: "slides", section: t("board.sectionDeliver"), label: t("board.slides"), icon: "Presentation", onPress: openSlides }] : []),
     { key: "designs", section: t("board.sectionDeliver"), label: t("board.designLibrary"), icon: "Library", onPress: () => setDesignsOpen(true) },
     { key: "export", section: t("board.sectionDeliver"), label: t("board.export"), icon: "Share2", onPress: () => setExportOpen(true) },
     { key: "projex", section: t("board.sectionSync"), label: t("projex.title"), icon: "CloudDownload", hint: t("projex.description"), onPress: () => setProjexOpen(true) },
@@ -1226,9 +1229,12 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       </Modal.Content>
     </Modal>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
-    <SlidesOverlay theme={theme} open={slidesOpen} scopeLabel={title} items={visibleItems} designs={designs} poolNameOf={poolLabel} moduleNameOf={moduleLabel} compact={compact}
-      onClose={() => setSlidesOpen(false)} onOpenDesign={openDesign} />
-    <DesignsPanel theme={theme} open={designsOpen} onClose={() => setDesignsOpen(false)} />
+    <DesignSlides theme={theme} open={slidesOpen && slidesTarget === null} initial={null}
+      onClose={() => { setSlidesOpen(false); setSlidesTarget(null); }} />
+    <DesignSlides theme={theme} open={slidesOpen && slidesTarget !== null} initial={slidesTarget}
+      onClose={() => { setSlidesOpen(false); setSlidesTarget(null); }} />
+    <DesignsPanel theme={theme} open={designsOpen} onClose={() => setDesignsOpen(false)}
+      onOpenSlides={(design, artboardId) => openDesignSlides(design, artboardId)} />
     <ExportPanel theme={theme} open={exportOpen} onClose={() => setExportOpen(false)} />
     <ProjexDialog theme={theme} projectId={defaultProjectId ?? INBOX_PROJECT_ID} open={projexOpen} onOpenChange={setProjexOpen} onSynced={() => void refresh()} />
     {services ? <QuickManager theme={theme} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} find={quickNote} busy={quickBusy} error={quickError}

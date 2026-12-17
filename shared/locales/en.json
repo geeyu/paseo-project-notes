@@ -1003,29 +1003,6 @@
     "skillsDefaults": "Default skills (comma separated)",
     "skillsDefaultsHint": "Injected when a stage lists no skills."
   },
-  "slides": {
-    "title": "Slides",
-    "exit": "Exit slides",
-    "prev": "Previous",
-    "next": "Next",
-    "progress": "{current} / {total}",
-    "goTo": "Page {page}",
-    "overviewKicker": "Overview",
-    "overviewHint": "Built from the current filter and sort order; pages move only by hand, never automatically.",
-    "statTotal": "Items shown",
-    "statDoing": "Doing",
-    "statTodo": "To do",
-    "statDone": "Done",
-    "statHigh": "Priority",
-    "taskKicker": "Task {current} / {total}",
-    "priorityHigh": "Priority",
-    "pinned": "Pinned",
-    "archived": "Archived",
-    "trashed": "Trash",
-    "emptyTitle": "No tasks match the current filter",
-    "emptyMessage": "Adjust the board filter, then open slides again.",
-    "keyboardHint": "← → / PageUp PageDown to move · Esc to exit"
-  },
   "designLibrary": {
     "title": "Design library",
     "subtitle": "Design snapshots live in a separate git repository per task folder; archiving or deleting a task never removes its design.",
@@ -1048,11 +1025,6 @@
     "commitTime": "Snapshot {commit} · {time}",
     "noCommit": "No snapshot commit yet",
     "review": "Review slides",
-    "reviewTitle": "Design review · {title}",
-    "reviewHint": "This snapshot comes from the plugin-data design library; edit the live design in the canvas.",
-    "reviewArtboardsHint": "Step through the artboard titles recorded in design.json; export HTML or return to the canvas for full interactivity.",
-    "noArtboards": "No artboards in this snapshot",
-    "noArtboardsMessage": "design.json has no readable artboards list.",
     "exportHtml": "Export HTML",
     "exporting": "Exporting…",
     "exportedTitle": "Exported {design}",
@@ -1068,7 +1040,9 @@
     "close": "Close",
     "cleanDone": "Cleaned snapshot {design}",
     "cleanFailed": "Could not clean the design snapshot",
-    "retentionHint": "Archiving never affects review: completed or trashed tasks keep their designs in the library until explicitly cleaned."
+    "retentionHint": "Archiving never affects review: completed or trashed tasks keep their designs in the library until explicitly cleaned.",
+    "slides": "Slides",
+    "liveTag": "Live"
   },
   "reportExport": {
     "title": "Export & share",
@@ -1137,5 +1111,21 @@
     "errorDesignNotFound": "Design {design} was not found in the library.",
     "errorDesignAmbiguous": "Several designs share the slug {design}; include the key as well.",
     "errorRecordMissing": "The export record could not be written, so there is no share link."
+  },
+  "designSlides": {
+    "title": "Design slides",
+    "titleWith": "Design slides · {title}",
+    "exit": "Exit",
+    "prev": "Previous",
+    "next": "Next",
+    "goTo": "Artboard {page}: {title}",
+    "keyboardHint": "← → to page · Esc to exit",
+    "noArtboards": "This design has no artboards yet",
+    "noArtboardsMessage": "Add artboards in the canvas to review them here.",
+    "loadFailedTitle": "Could not load the artboard",
+    "retry": "Retry",
+    "liveHint": "Live design, not published yet",
+    "emptyTitle": "No designs to present yet",
+    "emptyMessage": "Designs appear here after you create artboards in the canvas."
   }
 }

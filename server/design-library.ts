@@ -20,7 +20,155 @@ export function designLibraryRoot(env: Record<string, string | undefined> = proc
   return path.join(paseoHome(env), "plugin-data", "project-notes", "designs");
 }
 
-export function assertSafeSegment(value: string, label: string): string {
+export interface DesignArtboardMeta {
+  id: string;
+  title: string;
+  file: string;
+  width?: number;
+  height?: number;
+}
+
+export interface ActiveDesignSource {
+  key: string;
+  slug: string;
+  title: string;
+  description?: string;
+  noteId?: string;
+  dir: string;
+  artboards: DesignArtboardMeta[];
+  updatedAt?: string;
+}
+
+function isSafeRelative(file: string): boolean {
+  if (!file || file.startsWith("/") || file.includes("\\")) return false;
+  const parts = file.split("/");
+  return parts.every(part => part && part !== "." && part !== "..");
+}
+
+function parseManifestArtboards(raw: unknown): { title: string; description?: string; artboards: DesignArtboardMeta[] } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const record = raw as Record<string, unknown>;
+  const title = typeof record.title === "string" && record.title.trim() ? record.title : "";
+  const description = typeof record.description === "string" && record.description.trim() ? record.description : undefined;
+  const list = Array.isArray(record.artboards) ? record.artboards : [];
+  const artboards: DesignArtboardMeta[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as Record<string, unknown>;
+    if (typeof entry.id !== "string" || typeof entry.file !== "string") continue;
+    if (!SEGMENT.test(entry.id) || !isSafeRelative(entry.file)) continue;
+    artboards.push({
+      id: entry.id,
+      title: typeof entry.title === "string" && entry.title.trim() ? entry.title : entry.id,
+      file: entry.file,
+      ...(typeof entry.width === "number" ? { width: Math.trunc(entry.width) } : {}),
+      ...(typeof entry.height === "number" ? { height: Math.trunc(entry.height) } : {}),
+    });
+  }
+  return { title, ...(description ? { description } : {}), artboards };
+}
+
+/** Reads design.json without throwing; missing or malformed manifests return null. */
+export async function readDesignFolderManifest(dir: string): Promise<{ title: string; description?: string; artboards: DesignArtboardMeta[] } | null> {
+  try {
+    const raw: unknown = JSON.parse(await readFile(path.join(dir, "design.json"), "utf8"));
+    return parseManifestArtboards(raw);
+  } catch { return null; }
+}
+
+/**
+ * Active design folders from design-canvas' registry, used to show live designs beside the snapshot library
+ * (the library stays the archive authority once a design has been published).
+ */
+export async function listActiveDesigns(env: Record<string, string | undefined> = process.env): Promise<ActiveDesignSource[]> {
+  const registryPath = path.join(paseoHome(env), "plugin-data", "design-canvas", "registry.json");
+  let registry: unknown;
+  try { registry = JSON.parse(await readFile(registryPath, "utf8")); } catch { return []; }
+  if (!registry || typeof registry !== "object") return [];
+  const record = registry as { repo?: unknown; entries?: unknown };
+  const repo = typeof record.repo === "string" ? record.repo : "";
+  const entries = record.entries && typeof record.entries === "object" ? Object.values(record.entries as Record<string, unknown>) : [];
+  const sources: ActiveDesignSource[] = [];
+  for (const rawEntry of entries) {
+    if (!rawEntry || typeof rawEntry !== "object") continue;
+    const entry = rawEntry as Record<string, unknown>;
+    const dirRelative = typeof entry.dir === "string" ? entry.dir : "";
+    if (!repo || !dirRelative || dirRelative.startsWith("/") || dirRelative.includes("..")) continue;
+    const rootDir = path.join(repo, dirRelative);
+    const noteId = typeof entry.noteId === "string" && entry.noteId.trim() ? entry.noteId.trim() : undefined;
+    const designKey = typeof entry.designKey === "string" && entry.designKey.trim() ? entry.designKey.trim() : undefined;
+    const entryKey = designKey ?? (typeof entry.key === "string" && entry.key.trim() ? entry.key.trim() : undefined);
+    const key = noteId ? (noteId.startsWith("note-") ? noteId : `note-${noteId}`) : entryKey;
+    if (!key || !SEGMENT.test(key)) continue;
+    // A registry folder can be one design directly (design.json at its root) or a group of slugs.
+    const direct = await readDesignFolderManifest(rootDir);
+    const slugs: Array<{ slug: string; dir: string; manifest: { title: string; description?: string; artboards: DesignArtboardMeta[] } | null }> = [];
+    if (direct) slugs.push({ slug: path.basename(rootDir), dir: rootDir, manifest: direct });
+    else {
+      const children = await readdir(rootDir, { withFileTypes: true }).catch(() => []);
+      for (const child of children.filter(item => item.isDirectory() && !item.name.startsWith("."))) {
+        const childDir = path.join(rootDir, child.name);
+        const manifest = await readDesignFolderManifest(childDir);
+        if (manifest) slugs.push({ slug: child.name, dir: childDir, manifest });
+      }
+    }
+    for (const item of slugs) {
+      if (!SEGMENT.test(item.slug)) continue;
+      const info = await stat(path.join(item.dir, "design.json")).catch(() => null);
+      sources.push({
+        key,
+        slug: item.slug,
+        title: item.manifest?.title || item.slug,
+        ...(item.manifest?.description ? { description: item.manifest.description } : {}),
+        ...(noteId ? { noteId: noteId.replace(/^note-/, "") } : {}),
+        dir: item.dir,
+        artboards: item.manifest?.artboards ?? [],
+        ...(info ? { updatedAt: info.mtime.toISOString() } : {}),
+      });
+    }
+  }
+  return sources;
+}
+
+/** Resolves a design folder by key + slug: the snapshot library first, then active design-canvas folders. */
+export async function resolveDesignFolder(key: string, slug: string, env: Record<string, string | undefined> = process.env): Promise<{ dir: string; live: boolean } | null> {
+  const safeKey = assertSafeSegment(key, "设计库 key"); // i18n-ignore
+  const safeSlug = assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+  const libraryDir = path.join(designLibraryRoot(env), safeKey, safeSlug);
+  if ((await stat(libraryDir).catch(() => null))?.isDirectory()) return { dir: libraryDir, live: false };
+  const active = await listActiveDesigns(env);
+  const match = active.find(entry => entry.key === safeKey && entry.slug === safeSlug);
+  return match ? { dir: match.dir, live: true } : null;
+}
+
+/** Reads one artboard from a design folder, inlining linked local stylesheets so it renders in an opaque iframe. */
+export async function readArtboardDocument(designDir: string, file: string): Promise<{ html: string; artboard: DesignArtboardMeta }> {
+  if (!isSafeRelative(file)) throw new Error(`非法的画板文件：${file}`); // i18n-ignore
+  const root = path.resolve(designDir);
+  const target = path.resolve(root, file);
+  if (!isInside(root, target)) throw new Error(`画板路径越界：${file}`); // i18n-ignore
+  const manifest = await readDesignFolderManifest(root);
+  const artboard = manifest?.artboards.find(item => item.file === file);
+  if (!artboard) throw new Error(`design.json 中没有该画板：${file}`); // i18n-ignore
+  let html = await readFile(target, "utf8");
+  // Inline local stylesheets (design.css and siblings); remote URLs stay untouched and are blocked by the sandbox.
+  const links = [...html.matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*>/gi)];
+  for (const match of links) {
+    const tag = match[0];
+    const href = /href=["']([^"']+)["']/i.exec(tag)?.[1];
+    if (!href || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) continue;
+    const relative = href.replace(/^\.\//, "").replace(/[?#].*$/, "");
+    if (!isSafeRelative(relative)) continue;
+    const cssPath = path.resolve(root, relative);
+    if (!isInside(root, cssPath)) continue;
+    const css = await readFile(cssPath, "utf8").catch(() => null);
+    if (css === null) continue;
+    html = html.replace(tag, `<style data-inlined-from="${relative}">${css}</style>`);
+  }
+  return { html, artboard };
+}
+
+export function assertSafeSegment(value: string, label: string): string { // i18n-ignore
   if (!SEGMENT.test(value) || value === "." || value === "..") throw new Error(`非法的${label}：${value}`); // i18n-ignore
   return value;
 }
@@ -168,8 +316,8 @@ export class DesignLibrary {
   }
 
   private targetDir(key: string, slug: string): { key: string; slug: string; dir: string; absolute: string } {
-    assertSafeSegment(key, "设计库 key"); // i18n-ignore
-    assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+    assertSafeSegment(key, "设计库 key"); // i18n-ignore // i18n-ignore
+    assertSafeSegment(slug, "设计 slug"); // i18n-ignore // i18n-ignore
     const absolute = path.resolve(this.root, key, slug);
     if (!isInside(this.root, absolute)) throw new Error(`路径越界：${key}/${slug}`); // i18n-ignore
     return { key, slug, dir: `${key}/${slug}`, absolute };

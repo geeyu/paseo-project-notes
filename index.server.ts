@@ -43,8 +43,8 @@ import { QuickPrompts } from "./server/quick";
 import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
 import { precheckReportExport, type DesignLibraryEntryView } from "./shared/report";
-import { designLibraryCleanRpc, designLibraryListRpc, reportExportRpc, reportListRpc, reportStopRpc } from "./shared/report-rpc";
-import { assertSafeSegment, cleanDesign, designLibraryRoot, listDesigns } from "./server/design-library";
+import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryListRpc, reportExportRpc, reportListRpc, reportStopRpc } from "./shared/report-rpc";
+import { assertSafeSegment, cleanDesign, designLibraryRoot, listActiveDesigns, listDesigns, readArtboardDocument, resolveDesignFolder } from "./server/design-library";
 import { getExportRecord, listExportRecords, publishReport, readDesignManifest, reportRoot, stopExport } from "./server/report";
 import type { BoardItem } from "./shared/schema";
 
@@ -203,7 +203,7 @@ export default function contribute(server: PluginServerContext) {
   });
   handle(designStatusRpc, ({ itemIds }) => designs.status(itemIds));
   const designLibraryView = async (): Promise<DesignLibraryEntryView[]> => {
-    const [entries, boards] = await Promise.all([listDesigns(), store.readAll().catch(() => [])]);
+    const [entries, boards, active] = await Promise.all([listDesigns(), store.readAll().catch(() => []), listActiveDesigns().catch(() => [])]);
     const notes = new Map<string, BoardItem>();
     for (const board of boards) {
       for (const item of board.items) {
@@ -212,16 +212,27 @@ export default function contribute(server: PluginServerContext) {
       }
     }
     const root = designLibraryRoot();
-    return Promise.all(entries.map(async entry => {
+    const snapshotted = new Set(entries.map(entry => `${entry.key}/${entry.slug}`));
+    const viewForNote = (noteId: string | undefined, note: BoardItem | undefined) => ({
+      archived: note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false,
+      ...(noteId ? { noteId } : {}),
+      ...(note ? { noteTitle: note.title } : {}),
+      ...(note && note.kind === "task" ? { taskStatus: note.status } : {}),
+    });
+    const refsOf = (artboards: Array<{ id: string; title: string; file: string; width?: number; height?: number }>) =>
+      artboards.map(artboard => ({ id: artboard.id, title: artboard.title, file: artboard.file,
+        ...(artboard.width ? { width: artboard.width } : {}), ...(artboard.height ? { height: artboard.height } : {}) }));
+    const fromSnapshots = await Promise.all(entries.map(async entry => {
       let description: string | undefined;
       let artboards: string[] = [];
+      let artboardRefs: DesignLibraryEntryView["artboardRefs"] = [];
       try {
         const manifest = await readDesignManifest(path.join(root, entry.key, entry.slug));
         if (manifest.description) description = manifest.description;
         artboards = manifest.artboards.map(artboard => artboard.title);
+        artboardRefs = refsOf(manifest.artboards);
       } catch { /* a folder without a readable manifest still lists by its slug and git metadata */ }
       const noteId = /^note-(.+)$/.exec(entry.key)?.[1];
-      const note = noteId ? notes.get(noteId) : undefined;
       return {
         key: entry.key,
         slug: entry.slug,
@@ -230,13 +241,26 @@ export default function contribute(server: PluginServerContext) {
         commit: entry.lastCommit ?? "",
         createdAt: entry.lastCommitAt ?? entry.updatedAt ?? "",
         ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
-        archived: note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false,
-        ...(noteId ? { noteId } : {}),
-        ...(note ? { noteTitle: note.title } : {}),
-        ...(note && note.kind === "task" ? { taskStatus: note.status } : {}),
+        ...viewForNote(noteId, noteId ? notes.get(noteId) : undefined),
         artboards,
+        artboardRefs,
       };
     }));
+    // Live designs not yet published to the snapshot library are listed too, so the slideshow works before the first publish.
+    const fromActive = active.filter(entry => !snapshotted.has(`${entry.key}/${entry.slug}`)).map(entry => ({
+      key: entry.key,
+      slug: entry.slug,
+      title: entry.title,
+      ...(entry.description ? { description: entry.description } : {}),
+      commit: "",
+      createdAt: entry.updatedAt ?? "",
+      ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
+      ...viewForNote(entry.noteId, entry.noteId ? notes.get(entry.noteId) : undefined),
+      artboards: entry.artboards.map(artboard => artboard.title),
+      artboardRefs: refsOf(entry.artboards),
+      live: true,
+    }));
+    return [...fromSnapshots, ...fromActive].sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt));
   };
   const resolveDesignDir = async (key: string | undefined, slug: string): Promise<string> => {
     const root = designLibraryRoot();
@@ -253,6 +277,13 @@ export default function contribute(server: PluginServerContext) {
     return inside(matches[0]!.key, matches[0]!.slug);
   };
   handle(designLibraryListRpc, async () => ({ designs: await designLibraryView() }));
+  handle(designLibraryArtboardRpc, async ({ key, slug, file }) => {
+    const folder = await resolveDesignFolder(key, slug);
+    if (!folder) throw new Error(t("reportExport.errorDesignNotFound", { design: `${key}/${slug}` }));
+    const { html, artboard } = await readArtboardDocument(folder.dir, file);
+    return { html, artboardId: artboard.id, title: artboard.title,
+      ...(artboard.width ? { width: artboard.width } : {}), ...(artboard.height ? { height: artboard.height } : {}) };
+  });
   handle(designLibraryCleanRpc, async ({ key, slug }) => {
     const result = await cleanDesign(key, slug);
     if (result.removed.length) {

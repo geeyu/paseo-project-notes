@@ -514,6 +514,15 @@ window.__REPORT__ = ${safeJsonForScript({ title: snapshot.title, designs: data }
 }
 
 /** One design snapshot in the library, enriched with the task it belongs to when a board still knows that note. */
+export const designArtboardRefSchema = z.object({
+  id: z.string().min(1).max(128),
+  title: z.string().min(1).max(200),
+  file: z.string().min(1).max(512),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+});
+export type DesignArtboardRef = z.infer<typeof designArtboardRefSchema>;
+
 export const designLibraryEntrySchema = z.object({
   key: z.string().min(1).max(128),
   slug: z.string().min(1).max(128),
@@ -530,8 +539,27 @@ export const designLibraryEntrySchema = z.object({
   taskStatus: statusSchema.optional(),
   /** Artboard titles from design.json; empty when the manifest is missing or unreadable. */
   artboards: z.array(z.string().max(200)),
+  /** Artboard references for the design slideshow; live designs not yet snapshotted have `live: true`. */
+  artboardRefs: z.array(designArtboardRefSchema).default([]),
+  live: z.boolean().optional(),
 });
 export type DesignLibraryEntryView = z.infer<typeof designLibraryEntrySchema>;
+
+export const designLibraryArtboardInputSchema = z.object({
+  key: z.string().min(1).max(128),
+  slug: z.string().min(1).max(128),
+  file: z.string().min(1).max(512),
+});
+export type DesignLibraryArtboardInput = z.infer<typeof designLibraryArtboardInputSchema>;
+
+export const designLibraryArtboardOutputSchema = z.object({
+  html: z.string(),
+  artboardId: z.string(),
+  title: z.string(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+});
+export type DesignLibraryArtboardView = z.infer<typeof designLibraryArtboardOutputSchema>;
 
 /** The export scope the panel picks from: one board, one design snapshot, or the whole pool including archived notes. */
 export const reportExportScopeInputSchema = z.object({

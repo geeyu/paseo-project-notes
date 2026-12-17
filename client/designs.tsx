@@ -15,8 +15,8 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-/** Design library: browse snapshots (including archived tasks), review artboards, export one or explicitly clean it. */
-export function DesignsPanel({ theme, open, onClose }: { theme: PluginTheme; open: boolean; onClose(): void }) {
+/** Design library: browse snapshots (including archived tasks), open the design slideshow, export one or explicitly clean it. */
+export function DesignsPanel({ theme, open, onClose, onOpenSlides }: { theme: PluginTheme; open: boolean; onClose(): void; onOpenSlides(design: DesignLibraryEntryView, artboardId?: string): void }) {
   const { colors } = theme;
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -29,8 +29,6 @@ export function DesignsPanel({ theme, open, onClose }: { theme: PluginTheme; ope
   const [busy, setBusy] = useState<string | null>(null);
   const [exported, setExported] = useState<{ key: string; slug: string; url: string } | null>(null);
   const [pendingClean, setPendingClean] = useState<DesignLibraryEntryView | null>(null);
-  const [review, setReview] = useState<DesignLibraryEntryView | null>(null);
-  const [artboardIndex, setArtboardIndex] = useState(0);
   const query = useQuery({
     queryKey: ["project-notes", "design-library", "list"],
     enabled: open,
@@ -49,8 +47,6 @@ export function DesignsPanel({ theme, open, onClose }: { theme: PluginTheme; ope
   }), [designs, filter, needle]);
   const designId = (design: DesignLibraryEntryView) => `${design.key}/${design.slug}`;
   const refresh = () => void query.refetch();
-  const reviewArtboards = review?.artboards ?? [];
-  const reviewIndex = reviewArtboards.length ? Math.min(artboardIndex, reviewArtboards.length - 1) : 0;
 
   const runExport = async (design: DesignLibraryEntryView) => {
     if (busy) return;
@@ -76,7 +72,6 @@ export function DesignsPanel({ theme, open, onClose }: { theme: PluginTheme; ope
     try {
       await cleanDesign({ key: design.key, slug: design.slug, confirm: true });
       setPendingClean(null);
-      if (review && designId(review) === designId(design)) setReview(null);
       if (exported && exported.key === design.key && exported.slug === design.slug) setExported(null);
       await queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
       toast.show(t("designLibrary.cleanDone", { design: designId(design) }), { variant: "success" });
@@ -105,6 +100,8 @@ export function DesignsPanel({ theme, open, onClose }: { theme: PluginTheme; ope
               { value: "all", label: t("designLibrary.filterAll"), count: designs.length },
               { value: "archived", label: t("designLibrary.filterArchived"), count: archivedCount },
             ]} />
+          <Button theme={theme} label={t("designLibrary.slides")} icon="Presentation" size="sm" disabled={visible.length === 0}
+            onPress={() => { const first = visible[0]; if (first) { onClose(); onOpenSlides(first); } }} />
           <IconButton theme={theme} icon="RefreshCw" label={t("designLibrary.refresh")} disabled={query.isFetching} onPress={refresh} />
         </View>
         {query.isError ? <Banner theme={theme} tone="danger" message={t("designLibrary.loadFailed", { message: errorMessage(query.error, "") })}
@@ -129,6 +126,10 @@ export function DesignsPanel({ theme, open, onClose }: { theme: PluginTheme; ope
                 backgroundColor: design.archived ? colors.surface2 : colors.surface1, padding: space.md, gap: space.xs + 2 }}>
                 <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
                   <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600", lineHeight: 20 }}>{design.title}</Text>
+                  {design.live ? <View style={{ borderRadius: radius.full, paddingHorizontal: 8, paddingVertical: 2, borderWidth: hairline,
+                    borderColor: toneColor(theme, "warning", "line"), backgroundColor: toneColor(theme, "warning", "soft") }}>
+                    <Text style={{ color: toneColor(theme, "warning", "mark"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("designLibrary.liveTag")}</Text>
+                  </View> : null}
                   {statusChip(design.archived ? t("designLibrary.archivedTag") : t("designLibrary.activeTag"), design.archived ? "warning" : "success")}
                 </View>
                 {design.description ? <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{design.description}</Text> : null}
@@ -148,7 +149,8 @@ export function DesignsPanel({ theme, open, onClose }: { theme: PluginTheme; ope
                   ? t("designLibrary.commitTime", { commit: design.commit.slice(0, 7), time: design.createdAt ? relativeTime(design.createdAt) : "" })
                   : t("designLibrary.noCommit")}</Text>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2, marginTop: space.xs }}>
-                  <Button theme={theme} label={t("designLibrary.review")} icon="Presentation" size="sm" onPress={() => { setArtboardIndex(0); setReview(design); }} />
+                  <Button theme={theme} label={t("designLibrary.review")} icon="Presentation" size="sm" disabled={design.artboardRefs.length === 0}
+                    onPress={() => { onClose(); onOpenSlides(design); }} />
                   <Button theme={theme} label={exporting ? t("designLibrary.exporting") : t("designLibrary.exportHtml")} icon="FileDown" size="sm" busy={exporting} disabled={busy !== null} onPress={() => void runExport(design)} />
                   <Button theme={theme} label={cleaning ? t("designLibrary.cleaning") : t("designLibrary.clean")} icon="Trash2" size="sm" tone="danger" disabled={busy !== null} onPress={() => setPendingClean(design)} />
                 </View>
@@ -156,30 +158,6 @@ export function DesignsPanel({ theme, open, onClose }: { theme: PluginTheme; ope
             })}
           </View>}
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("designLibrary.retentionHint")}</Text>
-      </Modal.Content>
-    </Modal>
-    <Modal title={review ? t("designLibrary.reviewTitle", { title: review.title }) : t("designLibrary.review")} open={review !== null} onOpenChange={value => { if (!value) setReview(null); }}>
-      <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-        {review ? <>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{`${review.key}/${review.slug}`}</Text>
-          {review.description ? <Text style={{ color: colors.foreground, fontSize: fontSize.small, lineHeight: 20 }}>{review.description}</Text> : null}
-          {reviewArtboards.length ? <>
-            <View style={{ borderWidth: hairline, borderColor: colors.border, borderRadius: radius.lg, backgroundColor: colors.surface1, padding: space.lg, gap: space.sm, minHeight: 160, justifyContent: "center" }}>
-              <Text style={{ color: colors.accent, fontSize: fontSize.meta, fontWeight: "600" }}>{t("slides.progress", { current: reviewIndex + 1, total: reviewArtboards.length })}</Text>
-              <Text style={{ color: colors.foreground, fontSize: fontSize.heading, fontWeight: "700" }}>{reviewArtboards[reviewIndex]}</Text>
-              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designLibrary.reviewHint")}</Text>
-            </View>
-            <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap" }}>
-              <Button theme={theme} label={t("slides.prev")} icon="ChevronLeft" size="sm" disabled={reviewIndex <= 0} onPress={() => setArtboardIndex(Math.max(0, reviewIndex - 1))} />
-              <Button theme={theme} label={t("slides.next")} icon="ChevronRight" size="sm" disabled={reviewIndex >= reviewArtboards.length - 1} onPress={() => setArtboardIndex(Math.min(reviewArtboards.length - 1, reviewIndex + 1))} />
-            </View>
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designLibrary.reviewArtboardsHint")}</Text>
-          </> : <EmptyState theme={theme} icon="Presentation" tone="neutral" title={t("designLibrary.noArtboards")} message={t("designLibrary.noArtboardsMessage")} />}
-          <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap" }}>
-            <Button theme={theme} label={t("designLibrary.exportHtml")} icon="FileDown" size="sm" busy={busy === `export:${designId(review)}`} disabled={busy !== null} onPress={() => void runExport(review)} />
-            <Button theme={theme} label={t("designLibrary.close")} size="sm" variant="ghost" onPress={() => setReview(null)} />
-          </View>
-        </> : null}
       </Modal.Content>
     </Modal>
     <Modal title={t("designLibrary.cleanConfirmTitle")} open={pendingClean !== null} onOpenChange={value => { if (!value && !busy) setPendingClean(null); }}>
