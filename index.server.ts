@@ -264,7 +264,7 @@ export default function contribute(server: PluginServerContext) {
     }
     return result;
   });
-  handle(reportExportRpc, async input => {
+  handle(reportExportRpc, async (input, { paseo }) => {
     const precheck = precheckReportExport({
       scope: input.scope,
       ...(input.title ? { title: input.title } : {}),
@@ -278,7 +278,8 @@ export default function contribute(server: PluginServerContext) {
       request = { ...request, designDir };
     }
     const root = reportRoot();
-    const published = await publishReport({ root, request });
+    const cliPath = (await notesCliPath(paseo)) ?? undefined;
+    const published = await publishReport({ root, request, ...(cliPath ? { cliPath } : {}) });
     const record = await getExportRecord(published.id, { root });
     if (!record?.url) throw new Error(t("reportExport.errorRecordMissing"));
     return {

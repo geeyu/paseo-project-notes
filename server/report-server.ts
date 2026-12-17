@@ -25,13 +25,27 @@ export interface HostSelectionOptions {
   local?: boolean;
 }
 
-function firstLanIPv4(): string | null {
-  for (const entries of Object.values(networkInterfaces())) {
+/** Virtual/tunnel adapters (utun, VPN, AWDL, bridge) are not reachable by other LAN devices. */
+const VIRTUAL_INTERFACE = /^(utun|tun|tap|ppp|awdl|llw|bridge|vmnet|vboxnet|docker|veth|zt|wg)/i;
+
+function isPrivateIPv4(address: string): boolean {
+  const octets = address.split(".").map(Number);
+  if (octets.length !== 4 || octets.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+  const a = octets[0] ?? -1;
+  const b = octets[1] ?? -1;
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+}
+
+function firstLanIPv4(ifaces: ReturnType<typeof networkInterfaces> = networkInterfaces()): string | null {
+  const candidates: Array<{ address: string; name: string; private: boolean }> = [];
+  for (const [name, entries] of Object.entries(ifaces)) {
+    if (VIRTUAL_INTERFACE.test(name)) continue;
     for (const entry of entries ?? []) {
-      if (!entry.internal && entry.family === "IPv4") return entry.address;
+      if (entry.internal || entry.family !== "IPv4" || entry.address.startsWith("169.254.")) continue;
+      candidates.push({ address: entry.address, name, private: isPrivateIPv4(entry.address) });
     }
   }
-  return null;
+  return candidates.find(c => c.private)?.address ?? candidates[0]?.address ?? null;
 }
 
 export function assertBindHost(host: string): string {
@@ -370,6 +384,8 @@ export interface EnsureHubOptions {
   root: string;
   host: string;
   port: number;
+  /** Path to the `notes` CLI entry (`bin/notes.mjs`); the plugin host passes it from Paseo config. */
+  cliPath?: string;
   waitMs?: number;
 }
 
@@ -390,8 +406,8 @@ export async function ensureHubServer(options: EnsureHubOptions): Promise<HubSta
   }
   if (existing) await stopHubProcess(root).catch(() => undefined);
   await mkdir(root, { recursive: true });
-  const script = process.argv[1];
-  if (!script || !/\.[cm]?[jt]s$/.test(script)) throw new Error("无法定位 notes CLI 入口，不能启动局域网服务"); // i18n-ignore
+  const script = options.cliPath ?? process.argv[1];
+  if (!script || !/\.[cm]?[jt]s$/.test(script) || !(await stat(script).then(s => s.isFile(), () => false))) throw new Error("无法定位 notes CLI 入口，不能启动局域网服务"); // i18n-ignore
   const readyFile = path.join(tmpdir(), `pn-report-ready-${randomUUID()}.json`);
   const hostArgs = host === "127.0.0.1" ? ["--host", host, "--local"] : ["--host", host];
   const child = spawn(process.execPath, [script, "report", "serve", "--root", root, ...hostArgs, "--port", String(port), "--ready-file", readyFile], {

@@ -570,8 +570,10 @@ export interface PublishReportOptions {
   host?: string;
   local?: boolean;
   port?: number;
+  /** Path to the `notes` CLI entry; passed to the hub spawn (plugin host supplies it from Paseo config). */
+  cliPath?: string;
   /** Test seam: start or reuse the LAN hub; defaults to spawning a detached `notes report serve` process. */
-  ensureHub?: (options: { root: string; host: string; port: number }) => Promise<{ host: string; port: number; reused?: boolean }>;
+  ensureHub?: (options: { root: string; host: string; port: number; cliPath?: string }) => Promise<{ host: string; port: number; reused?: boolean }>;
 }
 
 /**
@@ -595,7 +597,7 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
     host,
     port,
   });
-  const hub = await (options.ensureHub ?? ensureHubServer)({ root, host, port });
+  const hub = await (options.ensureHub ?? ensureHubServer)({ root, host, port, ...(options.cliPath ? { cliPath: options.cliPath } : {}) });
   const url = `http://${hub.host}:${hub.port}/s/${result.record.shareId}/`;
   const updated = await updateExportRecord(result.record.id, { host: hub.host, port: hub.port, url, status: "serving" }, { root });
   if (!updated) throw new Error("导出记录写入失败"); // i18n-ignore
