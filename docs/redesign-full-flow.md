@@ -32,7 +32,26 @@
 - **任务归属需求池**：不变。
 - **Page 归属任务**：`agent.labels["project-notes.item-id"]`；一个任务可有多页（设计页、实现页、中控页）。
 - **Space 生命周期**：仅当仓库解绑/需求池删除/用户显式「关闭 Space」时归档；任务完成只归档该任务的页面（agent），不归档 Space。
-- **设计产物**：仍归 design-canvas，`design.key = note-<itemId>` 放 Space metadata；同 Space 多任务时设计目录按 note 分开，不冲突。
+- **设计产物**：仍归 design-canvas，但绑定从「Space 级单值 metadata」改成「按任务的 key」，见 2.1.1。
+
+### 2.1.1 跨插件设计命名空间（与 design-canvas 的契约）
+
+现状冲突：design-canvas 的 `designKey` 是 Space 级 metadata 单值（`workspace.metadata["design.key"]`），registry 的 `entryForDir` 一个目录只对应一个 key，`designRoot(root)` 纯按目录解析。Space 复用一个仓库/池后，同 Space 多任务会互相覆盖 metadata、全落进同一个设计目录。
+
+改成「key 归任务」：
+
+- **key 规则不变**：`note-<itemId>`；目录 `paseo-designs/designs/note-<itemId>/` 不变（每个任务一个设计目录）。
+- **解析顺序**（design-canvas `ensureDesign` / `designRoot(root, key?)`）：
+  1. 显式 `itemId`（面板按手记打开，`DesignLine` 已知 itemId）；
+  2. agent label `project-notes.item-id`（agent 会话内，`agent.open.before` 拿得到）；
+  3. Space metadata 映射表 `design.keys: JSON object`（`{ "<itemId>": "note-<itemId>" }`，供列表/浏览用）——project-notes 每次写一个 key 是合并而不是覆盖；
+  4. 旧的单值 `design.key`（兼容旧 Space）；
+  5. registry 按目录 → 只有当目录下只有一个 key 时才有效；
+  6. 兜底 `ws-<hash(目录)>` 仅旧路径保留，共享 Space 不允许回落。
+- **registry 允许一目录多 key**：`entryForDir` 返回 `entries` 列表；`entryForDir(root, key)` 精确匹配；`registry.json` 一条记录 = 一个 key，`workspaceDirs` 可与其他记录共享同一目录。
+- **`isInitialized(root, key?)`**：带 key 判断该 key 目录是否已初始化；不带 key 只在目录只有一条记录时返回 true。
+- **project-notes 侧**：`metadata["design.keys"]` 写入用读改写合并（并发用 metadata 版本重试），失败不建 agent；`launch` 记录仍带 `designKey`。
+- **design-canvas 文档**：`docs/DESIGN-task-space.md` §8/§9「一任务一 Space」按本条标注为被本重设计覆盖；`design.key` 单值降级为兼容读取。
 
 ### 2.2 空间策略（可配置）
 
