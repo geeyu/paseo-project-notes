@@ -11,7 +11,7 @@ import { NoteDetail, type QuickToggle } from "./detail";
 import { WideSheet } from "./wide-sheet";
 import { collectTags, tagKey } from "../shared/organize";
 import { EditorForm, editorFor, newFields, type Editor } from "./editor";
-import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, space, toneColor, withAlpha, type MenuAction } from "./kit";
+import { ActionMenu, Banner, Button, Chip, ChipBar, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, space, toneColor, withAlpha, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
 import { orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
 import { inferFields } from "../shared/infer";
@@ -999,7 +999,20 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   return <View style={{ flex: 1, minHeight: 0 }}>
     {toolbar}
     {mobileTabs}
-    {filterPanelOpen ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm }}>
+    <ChipBar theme={theme} border>
+      {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]}
+        selected={filters.workType === type} onPress={() => setFilters({ workType: filters.workType === type ? "all" : type })} testID={`quick-worktype-${type}`} />)}
+      <Chip theme={theme} label={t("ui.priority")} tone="danger" selected={filters.priority === "high"}
+        onPress={() => setFilters({ priority: filters.priority === "high" ? "all" : "high" })} testID="quick-priority-high" />
+      {STATUSES.map(status => <Chip key={status} theme={theme} label={STATUS_LABELS[status]}
+        selected={filters.status === status} onPress={() => setFilters({ status: filters.status === status ? "all" : status })} testID={`quick-status-${status}`} />)}
+      <Chip theme={theme} label={t("filters.waiting")} selected={filters.waiting} onPress={() => setFilters({ waiting: !filters.waiting })} testID="quick-waiting" />
+      <Chip theme={theme} label={t("filters.hasDesign")} selected={filters.hasDesign} onPress={() => setFilters({ hasDesign: !filters.hasDesign })} testID="quick-has-design" />
+      <Chip theme={theme} label={t("filters.dueOverdue")} selected={filters.due === "overdue"} onPress={() => setFilters({ due: filters.due === "overdue" ? "all" : "overdue" })} testID="quick-due-overdue" />
+      {hasActiveFilters(filters) ? <Chip theme={theme} label={t("filters.clearAll")} selected onPress={clearFilters} testID="quick-clear" /> : null}
+      <Chip theme={theme} label={t("library.filters")} icon="Filter" selected={filterPanelOpen} onPress={() => setFilterPanelOpen(value => !value)} testID="quick-more" />
+    </ChipBar>
+    {filterPanelOpen ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}>
       <FilterPanel theme={theme} spaces={spaceFilterOptions} tags={tagsInScope} />
     </View> : null}
     {selectedIds ? <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 48, flexGrow: 0, flexShrink: 0, borderTopWidth: hairline, borderBottomWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}
