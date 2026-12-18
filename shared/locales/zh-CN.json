@@ -793,13 +793,10 @@
     "ideas": "想法",
     "newPool": "新建需求池",
     "poolName": "需求池名称",
-    "newModule": "新建模块",
-    "moduleName": "模块名称",
     "manage": "管理需求池与模块",
     "emptyPools": "还没有需求池。先建一个，比如「AI 伴学」。",
     "rename": "重命名",
     "deletePool": "删除需求池",
-    "deleteModule": "删除模块",
     "saved": "已保存",
     "needs": "需要我",
     "filters": "筛选",
@@ -1392,18 +1389,8 @@
     "poolDeleteImpact": "将影响 {tasks} 个任务；Space：{space}。删除后任务仍保留，模块一并移除。",
     "poolDeleted": "需求池已删除",
     "noSpace": "未绑定",
-    "modulesTitle": "模块（每个模块绑定单个代码仓库）",
-    "moduleTasks": "{count} 条手记",
-    "moduleRepoLabel": "默认仓库",
-    "moduleRepoImpact": "切换仓库将影响 {count} 个任务；新的默认仓库：{repo}。",
-    "confirmChange": "确认切换",
-    "moduleRepoHint": "新建任务默认取模块绑定的仓库；未指定时取需求池第一个仓库。",
-    "repoNone": "不指定",
     "pathSeparator": " / ",
     "actionFailed": "操作没有完成，请重试。",
-    "moduleCount": "{count} 个模块",
-    "noModules": "还没有模块。",
-    "createPool": "创建需求池",
-    "createModule": "创建模块"
+    "createPool": "创建需求池"
   }
 }

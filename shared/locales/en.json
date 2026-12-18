@@ -829,13 +829,10 @@
     "ideas": "Ideas",
     "newPool": "New pool",
     "poolName": "Pool name",
-    "newModule": "New module",
-    "moduleName": "Module name",
     "manage": "Manage pools and modules",
     "emptyPools": "No pools yet. Create one, such as AI Tutoring.",
     "rename": "Rename",
     "deletePool": "Delete pool",
-    "deleteModule": "Delete module",
     "saved": "Saved",
     "needs": "Needs you",
     "filters": "Views",
@@ -1428,18 +1425,8 @@
     "poolDeleteImpact": "Affects {tasks} tasks; Space: {space}. Tasks are kept and the pool's modules are removed.",
     "poolDeleted": "Pool deleted",
     "noSpace": "Not bound",
-    "modulesTitle": "Modules (each binds one repository)",
-    "moduleTasks": "{count} notes",
-    "moduleRepoLabel": "Default repository",
-    "moduleRepoImpact": "Switching the repository affects {count} tasks; new default: {repo}.",
-    "confirmChange": "Confirm switch",
-    "moduleRepoHint": "New tasks use the module's repository; otherwise the pool's first repository.",
-    "repoNone": "Not set",
     "pathSeparator": " / ",
     "actionFailed": "The action did not complete. Try again.",
-    "moduleCount": "{count} modules",
-    "noModules": "No modules yet.",
-    "createPool": "Create pool",
-    "createModule": "Create module"
+    "createPool": "Create pool"
   }
 }

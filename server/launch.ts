@@ -648,7 +648,7 @@ export class LaunchService {
     const body = said.join("\n\n").slice(0, 32000);
     const firstLine = said[0]?.split("\n").map(line => line.replace(/^[#>*\-\s]+/, "").trim()).find(line => line.length > 0) ?? "";
     const title = Array.from(firstLine).slice(0, 60).join("").trim() || t("serverLaunch.newNoteTitle");
-    return { title, body, workType: inferFields({ title, body, kind: "task", pools: [], knownTags: [] }).workType ?? "requirement" };
+    return { title, body, workType: inferFields({ title, body, kind: "task", pools: [], knownTags: [], modules: [] } as unknown as Parameters<typeof inferFields>[0]).workType ?? "requirement" };
   }
 
   /** Types a note in the Space itself: it is created in 收集箱 and linked in one step, so the Space is never left half bound. */
