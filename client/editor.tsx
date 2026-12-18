@@ -60,6 +60,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   const [analysis, setAnalysis] = useState<{ original: string; suggestion: InferResult; source: "local" | "ai" } | null>(null);
   const [parentOpen, setParentOpen] = useState(false);
   const [repoOpen, setRepoOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [pasting, setPasting] = useState(false);
   // The form owns what is being typed. A keystroke rerenders only this sheet, never the board behind it; that keeps
   // Chinese IME composition and fast typing from stalling on a whole-board reconciliation.
@@ -234,24 +235,22 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
     {error ? <Banner theme={theme} tone="danger" message={t("editor.errorDraftKept", { error })} /> : null}
   </View> : null;
   const bar = { gap: space.md, paddingHorizontal: space.xl, paddingVertical: space.md, borderColor: colors.surface2 };
-  const bodyField = <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => update({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
+  const bodyField = <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => update({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={compact && creating && fields.kind === "task" ? t("editor.mobileBodyHintTask") : BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
     below={imageStrip}
-    footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : { text: t("editor.imageHint") }}
+    footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : compact ? null : { text: t("editor.imageHint") }}
     corner={canPickFiles() ? <IconButton theme={theme} icon="Plus" label={t("editor.attach")} disabled={busy || pasting} onPress={() => void attach()} /> : undefined} />;
   const parentCandidates = parentOptions.filter(option => option.id !== editor.original?.id);
   const parentLabel = fields.parentId ? (parentOptions.find(option => option.id === fields.parentId)?.title ?? parentTitle) : null;
   return <View style={{ flex: 1, minHeight: 0 }}>
-    {compact ? <View style={[bar, { borderBottomWidth: hairline }]}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}><Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{fields.kind === "task" ? `${pool?.name ?? t("board.unnamedProject")} / ${module?.name ?? t("checklist.ungrouped")}` : ""}</Text>{choose}{start}{save}</View>
-      {banners}
-    </View> : null}
-    <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: space.lg, padding: space.xl }}>
+    {compact && banners ? <View style={[bar, { borderBottomWidth: hairline }]}>{banners}</View> : null}
+    <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: compact ? space.md : space.lg, padding: compact ? space.lg : space.xl }}>
       {parentTitle ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 24 }}>
         <Icon name="Layers" size={14} color={colors.foregroundMuted} />
         <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("editor.childOf", { title: parentTitle })}</Text>
       </View> : null}
       {creating ? null : <Button theme={theme} label={t("editor.projectLocked", { name: projectName })} icon="Folder" disabled onPress={() => undefined} />}
-      <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />
+      {compact && creating ? null
+        : <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />}
       {bodyField}
       {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.filing")}</FieldLabel>
@@ -310,8 +309,9 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
               </View> : null}
             </View>;
           })()}
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{repos.length ? t("editor.repoDefaultHint") : t("editor.repoUnbound")}</Text>
+        {compact ? null : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{repos.length ? t("editor.repoDefaultHint") : t("editor.repoUnbound")}</Text>}
       </View> : null}
+      {(!compact || moreOpen) ? <>
       {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.parentLabel")}</FieldLabel>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
@@ -327,10 +327,12 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
             </Pressable>)}
         </View> : null}
       </View> : null}
+      </> : null}
       <View style={{ gap: space.sm }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
           <Button theme={theme} label={analyzing ? t("editor.aiOrganizing") : t("editor.aiOrganize")} icon="Sparkles" size="sm" busy={analyzing} disabled={busy || (!fields.title.trim() && !fields.body.trim())} onPress={() => { void organize(); }} />
           {fields.kind === "prompt" ? <Button theme={theme} label={t("editor.generateTemplate")} icon="WandSparkles" size="sm" busy={enhancing} disabled={busy || changedElsewhere} onPress={() => { void enhance(); }} /> : null}
+          {compact && creating && fields.kind === "task" && moreOpen ? choose : null}
         </View>
         {analyzeNotice ? <Banner theme={theme} tone={analyzeNotice.tone} message={analyzeNotice.message} /> : null}
         {enhanceNotice ? <Banner theme={theme} tone="info" message={enhanceNotice} /> : null}
@@ -353,6 +355,8 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
           </View>
         </View> : null}
       </View>
+      {compact ? <Button theme={theme} label={t(moreOpen ? "editor.lessOptions" : "editor.moreOptions")} icon={moreOpen ? "ChevronUp" : "ChevronDown"} size="sm" variant="ghost" onPress={() => setMoreOpen(value => !value)} /> : null}
+      {(!compact || moreOpen) ? <>
       {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.workType")}</FieldLabel>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
@@ -400,9 +404,17 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
           </View>
         </View>
       </View>
-      {compact ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>{copyDraft}<Spacer />{cancel}</View> : null}
+      </> : null}
+      {compact && creating && fields.kind !== "task" ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>{copyDraft}</View> : null}
     </ScrollView>
-    {compact ? null : <View style={[bar, { borderTopWidth: hairline }]}>
+    {compact ? <View style={[bar, { borderTopWidth: hairline, paddingHorizontal: space.lg, paddingVertical: space.sm }]}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        {creating && fields.kind === "task" ? <>
+          <Button theme={theme} label={t("editor.create")} variant="secondary" grow disabled={!canSave} onPress={() => onSave(latest.current.fields)} />
+          {onStart ? <Button theme={theme} label={t("editor.createAndStart")} icon="Play" variant="primary" grow busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields)} /> : null}
+        </> : <Button theme={theme} label={t(creating ? "editor.create" : "editor.save")} variant="primary" grow busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />}
+      </View>
+    </View> : <View style={[bar, { borderTopWidth: hairline }]}>
       {banners}
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>{copyDraft}{choose}<Spacer />{cancel}{save}{start}</View>
     </View>}

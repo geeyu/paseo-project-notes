@@ -1,0 +1,107 @@
+import { describe, expect, it, vi } from "vitest";
+import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } from "react";
+import { create, type ReactTestRenderer } from "react-test-renderer";
+
+// The phone's design viewer (native branch, not the web canvas) rendered through react-test-renderer:
+// the same RPCs the fused plugin registers drive it, and snapshot designs disable sending with a reason.
+
+const host = vi.hoisted(() => {
+  const calls: Array<{ name: string; input: unknown }> = [];
+  const sent: string[] = [];
+  return { calls, sent };
+});
+
+vi.mock("react-native", () => ({
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator",
+  SafeAreaView: "SafeAreaView", Image: "Image", ScrollView: "ScrollView",
+  Platform: { OS: "ios" },
+  Linking: { openURL: async () => undefined },
+  PanResponder: { create: () => ({ panHandlers: {} }) },
+}));
+
+vi.mock("@getpaseo/plugin/client", () => {
+  const cache = new Map<string, (input: unknown) => Promise<unknown>>();
+  return {
+    usePaseo: () => ({ agents: { ref: () => ({ send: async (text: string) => { host.sent.push(text); }, reload: async () => undefined }) } }),
+    useRpc: (contract: { name: string }) => {
+      if (!cache.has(contract.name)) cache.set(contract.name, async (input: unknown) => {
+        host.calls.push({ name: contract.name, input });
+        return handlers[contract.name]?.(input);
+      });
+      return cache.get(contract.name)!;
+    },
+  };
+});
+
+vi.mock("@getpaseo/plugin/client/ui", () => {
+  const HtmlFrame = forwardRef((props: Record<string, unknown>, ref) => {
+    useImperativeHandle(ref, () => ({ postMessage() {} }));
+    return createElement("HtmlFrame", props);
+  });
+  const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: ReactNode }) =>
+    open ? createElement("Modal", { title }, children) : null, { Content: ({ children }: { children: ReactNode }) => createElement("Content", null, children) });
+  return {
+    Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput",
+    copyText: async () => undefined, useToast: () => ({ show() {}, error() {} }), HtmlFrame,
+  };
+});
+
+const DESIGN = {
+  slug: "result-page",
+  directory: "/tmp/designs/result-page",
+  version: "v1",
+  error: null,
+  commentsError: null,
+  tweakValues: {},
+  manifest: { version: 1, title: "拍照诊断结果页改版", kind: "prototype", artboards: [{ id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 }] },
+  artboards: [{ id: "default", title: "结果页 · 默认", file: "default.html", width: 1440, height: null, kind: "html", html: "<main data-dc-id='title'>结果页</main>", image: null, error: null, version: "v1", source: "s1" }],
+  comments: [{ id: "c-aaaa", number: 1, body: "按钮太小", status: "pending", createdAt: 1, anchor: { artboardId: "default", dcId: "title", path: "body > main", tag: "main", text: "结果页", html: "<main>", rect: { x: 0, y: 0, width: 10, height: 10 } } }],
+};
+
+const handlers: Record<string, (input: unknown) => unknown> = {
+  "project-notes.canvas.list_designs": () => ({ initialized: true, designs: [{ slug: "result-page", title: "拍照诊断结果页改版", kind: "prototype", artboards: 1, openComments: 1, error: null }], version: "v1" }),
+  "project-notes.canvas.get_design_version": () => ({ version: "v1" }),
+  "project-notes.canvas.get_design": () => DESIGN,
+  "project-notes.canvas.publish_design": () => ({ url: "http://report", version: 1 }),
+  "project-notes.canvas.add_comment": () => ({ comment: { ...DESIGN.comments[0], id: "c-bbbb", number: 2 } }),
+  "project-notes.canvas.mark_comments_sent": () => ({}),
+};
+
+const { MobileCanvasPanel } = await import("../client/canvas/mobile");
+const t = (key: string, values?: Record<string, string | number>) => values ? `${key}:${JSON.stringify(values)}` : key;
+const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusDanger"].map(k => [k, "#111111"])) } as never;
+const textOf = (renderer: ReactTestRenderer): string => JSON.stringify(renderer.toJSON());
+const isPressable = (node: { type: unknown }) => node.type === "Pressable";
+const labels = (renderer: ReactTestRenderer): string[] => renderer.root.findAll((node) => typeof node.props.accessibilityLabel === "string" && isPressable(node)).map(node => node.props.accessibilityLabel as string);
+
+async function mount(overrides: Record<string, unknown>) {
+  host.calls.length = 0;
+  let renderer!: ReactTestRenderer;
+  await act(async () => {
+    renderer = create(createElement(MobileCanvasPanel, { theme, workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001", initialSlug: "result-page", agentId: "agent-1", sendDisabledReason: null, t, ...overrides } as never), { unstable_isConcurrent: true } as never);
+  });
+  await act(async () => { await Promise.resolve(); });
+  return renderer;
+}
+
+describe("native mobile canvas viewer", () => {
+  it("renders the phone viewer for a live design with the artboard, view modes and annotate controls", async () => {
+    const renderer = await mount({});
+    const tree = textOf(renderer);
+    expect(tree).toContain("拍照诊断结果页改版");
+    expect(tree).toContain("结果页 · 默认");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["viewDesktop", "viewPhone", "annotate", "comments"]));
+    expect(host.calls.find(call => call.name === "project-notes.canvas.list_designs")?.input).toEqual({ workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001" });
+    expect(host.calls.find(call => call.name === "project-notes.canvas.get_design")?.input).toMatchObject({ workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001", slug: "result-page" });
+  });
+
+  it("disables sending for a snapshot design and says why", async () => {
+    const renderer = await mount({ workspaceId: "pn:snap:note-00000000-0000-4000-8000-000000000009", agentId: null, sendDisabledReason: "这是归档快照，无法发送评论" });
+    const send = renderer.root.findAll((node) => isPressable(node) && String(node.props.accessibilityLabel).startsWith("sendComments"));
+    expect(send.length).toBeGreaterThan(0);
+    expect(send[0]!.props.disabled).toBe(true);
+    const comments = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "comments");
+    await act(async () => { comments.props.onPress(); });
+    expect(textOf(renderer)).toContain("这是归档快照，无法发送评论");
+  });
+});

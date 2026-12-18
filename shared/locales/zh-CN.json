@@ -179,7 +179,10 @@
     "aiAnalyzeTitle": "需求整理（analyze）",
     "repoModuleDefault": "默认 · 模块绑定",
     "repoOptionAvailable": "可作为本次仓库",
-    "repoPickerLabel": "选择代码仓库"
+    "repoPickerLabel": "选择代码仓库",
+    "mobileBodyHintTask": "直接说要做的事，标题会自动生成",
+    "moreOptions": "更多选项",
+    "lessOptions": "收起选项"
   },
   "detail": {
     "start": "开始处理",
@@ -1038,7 +1041,6 @@
     "backToFolders": "全部文件夹",
     "backToDesigns": "返回设计稿",
     "designsHome": "设计稿",
-    "mobileReadonly": "手机端设计稿为只读：{count} 个画板（{kind}）。在电脑上打开可编辑、评论与运行原型。",
     "liveShort": "实时设计",
     "snapshotShort": "快照",
     "archivedSnapshotShort": "任务已完成 · 页面已归档 · 快照回看",

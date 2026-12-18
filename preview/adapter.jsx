@@ -8,6 +8,7 @@ import { call } from "./fixtures.js";
 
 export { FlatList, ScrollView, TextInput };
 
+export function HtmlFrame() { return null; }
 export class PluginWorkspaceUnavailableError extends Error {
   constructor(message = "Workspace layout unavailable") { super(message); this.name = "PluginWorkspaceUnavailableError"; }
 }
@@ -18,6 +19,9 @@ export function Icon({ name, size = 16, color = "currentColor" }) {
   return <Glyph size={size} color={color} strokeWidth={2} style={{ flexShrink: 0, display: "block" }} aria-hidden="true" />;
 }
 
+export function useAgent(_ref, selector) {
+  return selector ? selector({ status: "idle" }) : { status: "idle" };
+}
 export function usePaseo() {
   return { agents: { ref: () => ({ send: async () => undefined, reload: async () => undefined }) }, workspaces: { ref: () => ({ refresh: async () => undefined, directory: "/home/user/projects/web-app" }) } };
 }

@@ -1,8 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { usePaseo, useRpc } from "@getpaseo/plugin/client";
+import { useAgent, usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
-import { Platform, Text, View } from "react-native";
+import { Platform, View } from "react-native";
 import { mountCanvas, type CanvasApi, type CanvasHandle } from "./canvas/canvas";
 import { pickZip } from "./canvas/files";
 import en from "./canvas/locales/en.json";
@@ -28,8 +28,7 @@ import {
 } from "../shared/canvas/rpc";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { currentLanguage } from "../shared/i18n";
-import { fontSize, space } from "./kit";
-import { t } from "../shared/text";
+import { MobileCanvasPanel } from "./canvas/mobile";
 
 const MESSAGES: Record<string, string> = zhCN as Record<string, string>;
 const MESSAGES_EN: Record<string, string> = en as Record<string, string>;
@@ -68,6 +67,7 @@ export function DesignCanvasView({ theme, entry, openAgent, onConnectionError }:
 }) {
   const workspaceId = canvasWorkspaceId(entry);
   const paseo = usePaseo();
+  const agentStatus = useAgent(entry.agentId ?? "", agent => ({ status: agent.status }))?.status ?? null;
   const queryClient = useQueryClient();
   const hostRef = useRef<View>(null);
   const handleRef = useRef<CanvasHandle | null>(null);
@@ -167,14 +167,14 @@ export function DesignCanvasView({ theme, entry, openAgent, onConnectionError }:
   }, [api, entry.key, entry.slug, currentLanguage()]);
 
   useEffect(() => { handleRef.current?.setTheme(theme.colors as never, undefined); }, [theme]);
+  // The review stream queues a send while the agent is working.
+  useEffect(() => { handleRef.current?.setAgentStatus(agentStatus as never); }, [agentStatus, api]);
 
   if (Platform.OS !== "web") {
-    return <View style={{ flex: 1, padding: space.lg, gap: space.sm }}>
-      <Text style={{ color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{entry.title}</Text>
-      <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.small }}>
-        {t("designLibrary.mobileReadonly", { count: entry.artboards.length, kind: t(entry.live ? "designLibrary.liveShort" : "designLibrary.snapshotShort") })}
-      </Text>
-    </View>;
+    return <MobileCanvasPanel theme={theme} workspaceId={workspaceId} initialSlug={entry.slug}
+      agentId={entry.agentId ?? null}
+      sendDisabledReason={entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
+      openAgent={openAgent} t={translate} />;
   }
   return <View ref={hostRef} style={{ flex: 1, minHeight: 0, position: "relative", overflow: "hidden" }} />;
 }

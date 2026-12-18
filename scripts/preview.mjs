@@ -13,7 +13,7 @@ export const PREVIEW_PORT = previewPort();
 await mkdir(output, { recursive: true });
 await build({
   absWorkingDir: root, entryPoints: ["preview/index.jsx"], bundle: true, outfile: join(output, "app.js"), platform: "browser", format: "iife", target: ["es2020"], jsx: "automatic", logLevel: "warning",
-  alias: { "react-native": "react-native-web", "@getpaseo/plugin/client": "./preview/adapter.jsx", "@getpaseo/plugin/client/react-native": "./preview/adapter.jsx" },
+  alias: { "react-native": "react-native-web", "@getpaseo/plugin/client/ui": "./preview/adapter.jsx", "@getpaseo/plugin/client/react-native": "./preview/adapter.jsx", "@getpaseo/plugin/client": "./preview/adapter.jsx" },
   define: { "process.env.NODE_ENV": '"development"', __DEV__: "true" },
 });
 await writeFile(join(output, "index.html"), await readFile(join(root, "preview", "index.html")));

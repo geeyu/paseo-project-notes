@@ -179,7 +179,10 @@
     "aiAnalyzeTitle": "Requirement analysis",
     "repoModuleDefault": "Default · module binding",
     "repoOptionAvailable": "Can be used for this task",
-    "repoPickerLabel": "Choose repository"
+    "repoPickerLabel": "Choose repository",
+    "mobileBodyHintTask": "Say what to do; the title is generated for you",
+    "moreOptions": "More options",
+    "lessOptions": "Fewer options"
   },
   "detail": {
     "start": "Start work",
@@ -1074,7 +1077,6 @@
     "backToFolders": "All folders",
     "backToDesigns": "Back to designs",
     "designsHome": "Designs",
-    "mobileReadonly": "Designs are read-only on phones: {count} artboards ({kind}). Open on a computer to edit, comment and run the prototype.",
     "liveShort": "Live design",
     "snapshotShort": "Snapshot",
     "archivedSnapshotShort": "Task done · pages archived · snapshot view",

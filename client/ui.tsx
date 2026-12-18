@@ -229,7 +229,7 @@ function NoteText({ theme, item, project, previewLines }: { theme: PluginTheme; 
       <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, lineHeight: 20, fontWeight: "500" }}>{item.title}</Text>
     </View>
     {!done && item.tags?.length ? <TagChips theme={theme} tags={item.tags} /> : null}
-    {preview ? <Text numberOfLines={previewLines} style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{preview}</Text> : null}
+    {preview && previewLines > 0 ? <Text numberOfLines={previewLines} style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{preview}</Text> : null}
     <View style={{ paddingTop: 1 }}><NoteMeta theme={theme} item={item} project={project} /></View>
   </View>;
 }
@@ -249,7 +249,7 @@ function SelectBox({ theme, item, selected, onPress }: { theme: PluginTheme; ite
  * Board card: status glyph (the one inline action), title, a short excerpt and the colored meta, then what the agents
  * it started are doing (pressing that opens the agent). Tap elsewhere opens the detail.
  */
-export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, selected = false, onSelect, spaceTitle, onOpenSpace, pagePill }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; selected?: boolean; onSelect?: () => void; spaceTitle?: string | null; onOpenSpace?: () => void; pagePill?: { stage: string; status: string; queuedPosition?: number } | null }) {
+export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, selected = false, onSelect, spaceTitle, onOpenSpace, pagePill, compact = false, hasLaunch = false }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; selected?: boolean; onSelect?: () => void; spaceTitle?: string | null; onOpenSpace?: () => void; pagePill?: { stage: string; status: string; queuedPosition?: number } | null; compact?: boolean; hasLaunch?: boolean }) {
   const { colors } = theme, [hovered, setHovered] = useState(false), trashed = item.deletedAt !== null;
   const toggle = (fields: Partial<NoteFields>) => { if (!busy) actions.update(item, fields); };
   const quick = !trashed && !selectable && (hovered || onMore) ? <View style={{ position: "absolute", top: 6, right: 6, flexDirection: "row", alignItems: "center", gap: 2, borderRadius: radius.sm, backgroundColor: colors.surface1, borderWidth: hairline, borderColor: colors.border }}>
@@ -263,7 +263,7 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
     <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={colors.surface1} hovered={colors.surface2} style={{ borderWidth: 1, borderColor: selected ? toneColor(theme, KIND_TONES[item.kind], "line") : colors.border }}>
       <View style={{ paddingTop: space.md - 2, paddingLeft: space.md - 2 }}>{selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} />}</View>
       <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: space.md }]}>
-        <NoteText theme={theme} item={item} project={project} previewLines={2} />
+        <NoteText theme={theme} item={item} project={project} previewLines={compact ? 0 : 2} />
         {!trashed && pagePill ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 }}>
           <PagePill theme={theme} stage={pagePill.stage} status={pagePill.status} queuedPosition={pagePill.queuedPosition} />
           {spaceTitle && onOpenSpace ? <SpaceTag theme={theme} title={spaceTitle} onPress={onOpenSpace} /> : null}
@@ -271,6 +271,9 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
         {!trashed && !pagePill && launches ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
         {!trashed && !pagePill && spaceTitle && onOpenSpace ? <SpaceTag theme={theme} title={spaceTitle} onPress={onOpenSpace} /> : null}
         {!trashed ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
+        {compact && !trashed && !selectable && item.kind === "task" && item.status !== "done" && !hasLaunch ? <View style={{ flexDirection: "row" }}>
+          <Button theme={theme} label={t("detail.start")} icon="Play" size="sm" variant="secondary" busy={busy} onPress={() => actions.start(item)} />
+        </View> : null}
       </View>
       {quick}
     </PressableFrame>

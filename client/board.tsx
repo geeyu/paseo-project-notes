@@ -887,7 +887,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
   const toolbar = compact ? <Toolbar theme={theme} border={false}>
     <View style={{ flex: 1, minWidth: 0 }}>{searchField}</View>
-    <Spacer />{sync}{settingsButton}{create}{more}
+    <Spacer />{sync}{filterButton}{more}
   </Toolbar> : <Toolbar theme={theme}>
     {scopeSelect}
     <View style={{ flexBasis: 200, flexShrink: 1, minWidth: 130 }}>{searchField}</View>
@@ -906,6 +906,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       { key: "kind-prompt", section: t("board.sectionContent"), label: t("library.prompts"), icon: "Quote", hint: t("boardShell.kindCount", { count: kindCounts.prompt }), onPress: () => { setFilters({ kind: "prompt" }); setSelection({ kind: "all" }); } },
       { key: "kind-idea", section: t("board.sectionContent"), label: t("library.ideas"), icon: "Lightbulb", hint: t("boardShell.kindCount", { count: kindCounts.idea }), onPress: () => { setFilters({ kind: "idea" }); setSelection({ kind: "all" }); } },
     ] : []),
+    ...(compact ? [{ key: "settings", section: t("board.sectionOther"), label: t("boardShell.projectSettings"), icon: "Settings", onPress: openSettings }] : []),
     { key: "manage", section: t("board.sectionManage"), label: t("library.manage"), icon: "FolderTree", onPress: () => setManageOpen(true) },
     ...(spaceEntries.length ? [{ key: "space-panel", section: t("board.sectionManage"), label: t("boardShell.spacePanel"), icon: "LayoutGrid", hint: t("boardShell.spaceCount", { count: spaceEntries.length }), onPress: () => openSpacePanel(undefined) }] : []),
     { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: doneCount }), onPress: () => setArchiveTab("done") },
@@ -931,7 +932,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   // One card: page pill (stage · state) + Space tag; pressing the tag opens the Space panel on that Space.
   const card = (item: BoardItem) => {
     const space = spaceOf(item);
-    return <NoteCard theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches}
+    return <NoteCard theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches} compact={compact} hasLaunch={(launches?.records(item.id)?.length ?? 0) > 0}
       design={designs[item.id] ?? null} onOpenDesign={openDesign} pagePill={notePagePill(space, item.id)}
       spaceTitle={space ? space.entry.title || space.entry.key : null} onOpenSpace={space ? () => openSpacePanel({ key: space.entry.key }) : undefined}
       selectable={selectedIds !== null} selected={selectedIds?.has(item.id)} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />;

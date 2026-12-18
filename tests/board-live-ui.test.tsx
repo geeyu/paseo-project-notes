@@ -27,6 +27,7 @@ vi.mock("@getpaseo/plugin/client", () => {
   return {
     usePaseo: () => ({ agents: { ref: () => ({ send: async () => undefined }) } }),
     useWorkspace: () => null,
+    useAgent: () => null,
     useRpc: (contract: PluginRpcContract) => {
       if (!cache.has(contract.name)) cache.set(contract.name, async (input: unknown) => {
         const parsed = await contract.input.parseAsync(input);
