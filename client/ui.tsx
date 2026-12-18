@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type StyleProp, type ViewStyle } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus } from "../shared/board";
-import { dueState, localDay } from "../shared/organize";
+import { dueState, groupTags, localDay } from "../shared/organize";
 import { Button, Chip, IconButton, ProjectMark, SearchField, Sheet, StatusDot, Tabs, control, fontSize, hairline, hue, radius, relativeTime, space, toneColor, useOwnedText, type Hue, type Tone } from "./kit";
 import { LaunchChip, useItemLaunches, type LaunchLinks } from "./launch-ui";
 import { byRecent, launchPending } from "./launch-status";
@@ -563,7 +563,7 @@ export function ArchiveTabs({ theme, value, onChange, counts }: { theme: PluginT
 
 interface ActiveFilter { key: string; label: string; clear: Partial<NotesFilters> }
 
-function activeFilterList(filters: NotesFilters, spaces: readonly { key: string; title: string }[]): ActiveFilter[] {
+export function activeFilterList(filters: NotesFilters, spaces: readonly { key: string; title: string }[]): ActiveFilter[] {
   const list: ActiveFilter[] = [];
   if (filters.status !== "all") list.push({ key: "status", label: t("filters.chipLabel", { name: t("filters.groupStatus"), value: STATUS_LABELS[filters.status] }), clear: { status: "all" } });
   if (filters.spaceKey !== null) {
@@ -626,9 +626,16 @@ export function FilterPanel({ theme, spaces = [], tags = [] }: { theme: PluginTh
     {spaces.length ? group(t("filters.groupSpace"),
       <><Chip theme={theme} label={t("filters.all")} selected={filters.spaceKey === null} onPress={() => setFilters({ spaceKey: null })} testID="filter-space-all" />
       {spaces.map(entry => <Chip key={entry.key} theme={theme} label={entry.title} selected={filters.spaceKey === entry.key} onPress={() => setFilters({ spaceKey: entry.key })} testID={`filter-space-${entry.key}`} />)}</>) : null}
-    {tags.length ? group(t("filters.groupTag"),
-      <><Chip theme={theme} label={t("filters.all")} selected={filters.tag === null} onPress={() => setFilters({ tag: null })} testID="filter-tag-all" />
-      {tags.map(tag => <Chip key={tag} theme={theme} label={tag} selected={filters.tag === tag} onPress={() => setFilters({ tag: tag === filters.tag ? null : tag })} testID={`filter-tag-${tag}`} />)}</>) : null}
+    {tags.length ? <View style={{ gap: space.xs }}>
+      <FieldLabel theme={theme}>{t("filters.groupTag")}</FieldLabel>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
+        <Chip theme={theme} label={t("filters.all")} selected={filters.tag === null} onPress={() => setFilters({ tag: null })} testID="filter-tag-all" />
+      </View>
+      {groupTags(tags).map(group => <View key={group.parent} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
+        <Chip theme={theme} label={group.parent} selected={filters.tag === group.parent} onPress={() => setFilters({ tag: group.parent === filters.tag ? null : group.parent })} testID={`filter-tag-parent-${group.parent}`} />
+        {group.children.map(tag => <Chip key={tag} theme={theme} label={tag.slice(group.parent.length + 1)} selected={filters.tag === tag} onPress={() => setFilters({ tag: tag === filters.tag ? null : tag })} testID={`filter-tag-${tag}`} />)}
+      </View>)}
+    </View> : null}
     {group(t("filters.groupDue"),
       <><Chip theme={theme} label={t("filters.all")} selected={filters.due === "all"} onPress={() => setFilters({ due: "all" })} testID="filter-due-all" />
       <Chip theme={theme} label={t("filters.dueToday")} selected={filters.due === "today"} onPress={() => setFilters({ due: "today" })} testID="filter-due-today" />

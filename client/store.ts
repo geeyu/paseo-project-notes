@@ -1,6 +1,7 @@
 import { createContext, createElement, useCallback, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import type { BoardItem, NoteKind, TaskStatus } from "../shared/schema";
 import type { WorkflowConfig } from "../shared/workflows";
+import { matchesDue, tagMatches } from "../shared/organize";
 
 /** A task's work type; kept here so pure filter helpers need no React Native imports. */
 export type WorkType = NonNullable<BoardItem["workType"]>;
@@ -120,7 +121,7 @@ export function matchesFilters(item: BoardItem, filters: NotesFilters, options: 
   if (filters.status !== "all" && (item.kind !== "task" || item.status !== filters.status)) return false;
   if (filters.workType !== "all" && (item.kind !== "task" || workTypeFor(item) !== filters.workType)) return false;
   if (filters.priority === "high" && item.priority !== "high") return false;
-  if (filters.tag !== null && !(item.tags ?? []).includes(filters.tag)) return false;
+  if (filters.tag !== null && !(item.tags ?? []).some(tag => tagMatches(tag, filters.tag))) return false;
   if (filters.hasDesign && !options.hasDesign) return false;
   if (filters.waiting && !options.waiting) return false;
   if (filters.spaceKey !== null) {

@@ -150,20 +150,12 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const workflows = useQuery({ queryKey: ["project-notes", "workflows", currentLanguage()], queryFn: () => workflowsRpc({}), enabled: open && !submitted, retry: false, refetchOnWindowFocus: false, staleTime: 30_000 });
   const workflowConfig = workflows.data?.config ?? null;
   const workflowEntries = useMemo(() => workflowConfig ? Object.entries(workflowConfig.workflows.items) : [], [workflowConfig]);
-  const selectedWorkflowId = form.workflow || workflowConfig?.workflows.default || workflowEntries[0]?.[0] || "";
+  const selectedWorkflowId = form.workflow;
   const selectedWorkflow = workflowConfig?.workflows.items[selectedWorkflowId];
   const spaceQuery = useQuery({
     queryKey: ["project-notes", "space-panel", "launch", currentLanguage()],
     queryFn: () => spacePanel({}), enabled: open && !submitted && Boolean(workflowConfig), retry: false, refetchOnWindowFocus: false, staleTime: 10_000,
   });
-  useEffect(() => {
-    if (!workflowConfig || session.input || form.workflow) return;
-    const preferred = workflowConfig.workflows.default;
-    const id = workflowConfig.workflows.items[preferred] ? preferred : Object.keys(workflowConfig.workflows.items)[0] ?? "";
-    if (!id) return;
-    session.form = { ...session.form, workflow: id };
-    setForm(previous => previous.workflow ? previous : { ...previous, workflow: id });
-  }, [workflowConfig, form.workflow, session]);
   const status = useQuery({ queryKey: statusKey, queryFn: async () => {
     const value = await getStatus({ launchId });
     // A previous receipt query may settle after an explicit new intent began.
@@ -243,6 +235,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const agentRole = firstStage ? stageRole(firstStage) : undefined;
   const validationItems = useMemo(() => {
     const items = new Map<string, { reason: string; settings: boolean }>();
+    if (workflowConfig && !selectedWorkflowId) items.set("workflow.required", { reason: t("launchUi.checkWorkflowRequired"), settings: false });
     for (const issue of workflows.data?.issues ?? []) {
       if (!selectedWorkflowId || !issue.path.startsWith(`workflows.items.${selectedWorkflowId}.`)) continue;
       if (["skill.missing", "skill.invalid", "template.empty", "template.invalid_variable", "stage.after_missing"].includes(issue.code)) items.set(`${issue.code}:${issue.path}`, { reason: issue.message, settings: true });
@@ -367,7 +360,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
           {sourceChanged && !submitted ? <Banner theme={theme} tone="warning" message={t("launchUi.sourceChanged")} action={{ label: t("launchUi.loadLatest"), onPress: loadSource }} /> : null}
           {options.data && !submitted ? <>
             {workflowConfig && workflowEntries.length ? <View style={{ gap: space.xs + 2 }}>
-              <Select theme={theme} label={t("launchUi.workflow")} value={selectedWorkflowId} options={workflowEntries.map(([id, workflow]) => ({ id, label: workflow.name || id, detail: workflow.stages.map(stage => stage.id).join(" → ") }))} onChange={workflow => { agentTouched.current = false; update({ workflow }); }} hint={t("launchUi.workflowHint")} />
+              <Select theme={theme} label={t("launchUi.workflow")} value={selectedWorkflowId} options={[{ id: "", label: t("launchUi.workflowChoose"), detail: "" }, ...workflowEntries.map(([id, workflow]) => ({ id, label: workflow.name || id, detail: workflow.stages.map(stage => stage.id).join(" → ") }))]} onChange={workflow => { agentTouched.current = false; update({ workflow }); }} hint={t("launchUi.workflowChooseHint")} />
               {selectedWorkflow ? <View style={{ gap: space.xs }}>
                 <FieldLabel theme={theme}>{t("launchUi.stagePreview")}</FieldLabel>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>

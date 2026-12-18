@@ -64,8 +64,9 @@ export function normalizeTags(tags: readonly string[] | undefined | null): strin
   const seen = new Set<string>(), out: string[] = [];
   for (const raw of tags) {
     if (typeof raw !== "string") continue;
-    const tag = raw.trim().replace(/\s+/g, " ");
-    if (!tag || tag.length > 24) continue;
+    // A tag may be hierarchical (`ddd/xxxx`) and people often type a leading `#`; both are kept as one tag without the hash.
+    const tag = raw.trim().replace(/^#+/, "").replace(/\s+/g, " ").replace(/\s*\/\s*/g, "/").replace(/\/+$/, "");
+    if (!tag || tag.length > 64) continue;
     const key = tagKey(tag);
     if (seen.has(key)) continue;
     seen.add(key); out.push(tag);
@@ -83,4 +84,25 @@ export function collectTags(items: readonly { tags?: readonly string[] }[]): { t
     else counts.set(key, { tag, count: 1 });
   }
   return [...counts.values()].sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+}
+
+/** Groups hierarchical tags (`ddd/xxxx`) under their parent; a parent tag itself stays selectable. */
+export function groupTags(tags: readonly string[]): { parent: string; children: string[] }[] {
+  const index = new Map<string, { parent: string; children: string[] }>();
+  for (const tag of tags) {
+    const slash = tag.indexOf("/");
+    const parent = slash < 0 ? tag : tag.slice(0, slash);
+    let entry = index.get(parent);
+    if (!entry) { entry = { parent, children: [] }; index.set(parent, entry); }
+    if (slash >= 0) entry.children.push(tag);
+  }
+  return [...index.values()];
+}
+
+/** A selected tag matches itself and every child under it (`ddd` matches `ddd/xxxx`). */
+export function tagMatches(tag: string, selected: string | null): boolean {
+  if (selected === null) return false;
+  const wanted = tagKey(selected);
+  const key = tagKey(tag);
+  return key === wanted || key.startsWith(`${wanted}/`);
 }

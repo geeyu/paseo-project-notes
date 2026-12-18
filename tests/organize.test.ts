@@ -42,10 +42,11 @@ describe("deadline filters", () => {
 
 describe("tags", () => {
   it("trims, de-duplicates case-insensitively and caps the count", () => {
-    expect(normalizeTags([" 线上问题 ", "线上问题", "Bug 修复", "", "   ", "x".repeat(30)])).toEqual(["线上问题", "Bug 修复"]);
+    expect(normalizeTags([" 线上问题 ", "线上问题", "Bug 修复", "", "   ", "x".repeat(70)])).toEqual(["线上问题", "Bug 修复"]);
     expect(normalizeTags(["a", "A", "b"])).toEqual(["a", "b"]);
     expect(normalizeTags(Array.from({ length: 20 }, (_, index) => `t${index}`))).toHaveLength(12);
     expect(normalizeTags(null)).toEqual([]);
+    expect(normalizeTags(["#ddd/xxxx", " ddd / yyyy ", "ddd"])).toEqual(["ddd/xxxx", "ddd/yyyy", "ddd"]);
     expect(tagKey(" Bug ")).toBe("bug");
   });
 

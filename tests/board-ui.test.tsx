@@ -566,7 +566,8 @@ describe("large-board search", () => {
 describe("pool name input", () => {
   it("keeps the text in the field itself and creates the pool from the final name", async () => {
     const root = await mount();
-    await press(root, "更多操作");
+    const scope = root.findAll(node => is(node, "Pressable") && node.props.accessibilityState?.expanded === false)[0]!;
+    await act(async () => scope.props.onPress());
     await press(root, "管理需求池与模块");
     await press(root, "新建需求池");
     const field = () => root.find(node => is(node, "TextInput") && node.props.placeholder === "需求池名称");

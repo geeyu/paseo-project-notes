@@ -16,7 +16,7 @@ import { LaunchDialog } from "./launch";
 import { orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
 import { inferFields } from "../shared/infer";
 import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from "./sync";
-import { FilterPanel, GroupHeader, KIND_ICONS, KIND_LABELS, KIND_TONES, NoteCard, NoteRow, PrimaryIconButton, STATUSES, STATUS_LABELS, STATUS_TONES, StatusGlyph, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, workTypeOf, itemKey, statusColor, statusText, type ArchiveTab, type NoteActions } from "./ui";
+import { FilterPanel, activeFilterList, GroupHeader, KIND_ICONS, KIND_LABELS, KIND_TONES, NoteCard, NoteRow, PrimaryIconButton, STATUSES, STATUS_LABELS, STATUS_TONES, StatusGlyph, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, workTypeOf, itemKey, statusColor, statusText, type ArchiveTab, type NoteActions } from "./ui";
 import { useForeground } from "./visibility";
 import { searchText } from "./search";
 import type { AgentDirectory } from "./agent-directory";
@@ -896,6 +896,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     {viewSegmented}
     {kindSegmented}
     {filterButton}
+    <IconButton theme={theme} icon="Archive" label={t("board.completed")} onPress={() => setArchiveTab("done")} />
+    <IconButton theme={theme} icon="Trash2" label={t("board.trash")} tone="red" onPress={() => setArchiveTab("trash")} />
     {settingsButton}
     {sync}{create}{more}
   </Toolbar>;
@@ -907,10 +909,10 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       { key: "kind-idea", section: t("board.sectionContent"), label: t("library.ideas"), icon: "Lightbulb", hint: t("boardShell.kindCount", { count: kindCounts.idea }), onPress: () => { setFilters({ kind: "idea" }); setSelection({ kind: "all" }); } },
     ] : []),
     ...(compact ? [{ key: "settings", section: t("board.sectionOther"), label: t("boardShell.projectSettings"), icon: "Settings", onPress: openSettings }] : []),
-    { key: "manage", section: t("board.sectionManage"), label: t("library.manage"), icon: "FolderTree", onPress: () => setManageOpen(true) },
-    ...(spaceEntries.length ? [{ key: "space-panel", section: t("board.sectionManage"), label: t("boardShell.spacePanel"), icon: "LayoutGrid", hint: t("boardShell.spaceCount", { count: spaceEntries.length }), onPress: () => openSpacePanel(undefined) }] : []),
-    { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: doneCount }), onPress: () => setArchiveTab("done") },
-    { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red", hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => setArchiveTab("trash") },
+    ...(compact ? [
+      { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: doneCount }), onPress: () => setArchiveTab("done") },
+      { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => setArchiveTab("trash") },
+    ] : []),
     ...(width < 900 ? [{ key: "designs", section: t("board.sectionShare"), label: t("board.designLibrary"), icon: "Library", onPress: () => { setDesignFocusNote(null); setDesignsOpen(true); } }] : []),
     { key: "export", section: t("board.sectionShare"), label: t("board.export"), icon: "Share2", onPress: () => setExportOpen(true) },
     { key: "select", section: t("board.sectionOther"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => setSelectedIds(current => current ? null : new Set()) },
@@ -996,22 +998,14 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const detailOnOpenSpace = openWorkspace ? (workspaceId?: string) => { if (workspaceId) openWorkspace(workspaceId); } : undefined;
   const spaceFilterOptions = spaceEntries.map(entry => ({ key: entry.entry.key, title: entry.entry.title || entry.entry.key }));
   const tagsInScope = collectTags(scoped).map(entry => entry.tag);
+  const activeFilters = activeFilterList(filters, spaceFilterOptions);
   return <View style={{ flex: 1, minHeight: 0 }}>
     {toolbar}
     {mobileTabs}
-    <ChipBar theme={theme} border>
-      {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]}
-        selected={filters.workType === type} onPress={() => setFilters({ workType: filters.workType === type ? "all" : type })} testID={`quick-worktype-${type}`} />)}
-      <Chip theme={theme} label={t("ui.priority")} tone="danger" selected={filters.priority === "high"}
-        onPress={() => setFilters({ priority: filters.priority === "high" ? "all" : "high" })} testID="quick-priority-high" />
-      {STATUSES.map(status => <Chip key={status} theme={theme} label={STATUS_LABELS[status]}
-        selected={filters.status === status} onPress={() => setFilters({ status: filters.status === status ? "all" : status })} testID={`quick-status-${status}`} />)}
-      <Chip theme={theme} label={t("filters.waiting")} selected={filters.waiting} onPress={() => setFilters({ waiting: !filters.waiting })} testID="quick-waiting" />
-      <Chip theme={theme} label={t("filters.hasDesign")} selected={filters.hasDesign} onPress={() => setFilters({ hasDesign: !filters.hasDesign })} testID="quick-has-design" />
-      <Chip theme={theme} label={t("filters.dueOverdue")} selected={filters.due === "overdue"} onPress={() => setFilters({ due: filters.due === "overdue" ? "all" : "overdue" })} testID="quick-due-overdue" />
-      {hasActiveFilters(filters) ? <Chip theme={theme} label={t("filters.clearAll")} selected onPress={clearFilters} testID="quick-clear" /> : null}
-      <Chip theme={theme} label={t("library.filters")} icon="Filter" selected={filterPanelOpen} onPress={() => setFilterPanelOpen(value => !value)} testID="quick-more" />
-    </ChipBar>
+    {activeFilters.length ? <ChipBar theme={theme} border>
+      {activeFilters.map(entry => <Chip key={entry.key} theme={theme} label={entry.label} selected onRemove={() => setFilters(entry.clear)} testID={`active-filter-${entry.key}`} />)}
+      <Chip theme={theme} label={t("filters.clearAll")} onPress={clearFilters} testID="quick-clear" />
+    </ChipBar> : null}
     {filterPanelOpen ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}>
       <FilterPanel theme={theme} spaces={spaceFilterOptions} tags={tagsInScope} />
     </View> : null}

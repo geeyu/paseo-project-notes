@@ -116,7 +116,7 @@ export default function contribute(server: PluginServerContext) {
     }
     return taxonomy.write(current.revision, value => applyTaxonomyOperation(value, operation));
   });
-  const availableProfiles = async (paseo: Parameters<typeof agentPresets>[0]) => (await agentPresets(paseo).catch(() => [])).map(agent => agent.id);
+  const availableProfiles = async (paseo: Parameters<typeof agentPresets>[0]) => { const profiles = await agentPresets(paseo).catch(() => []); return profiles.length ? profiles.map(agent => agent.id) : undefined; };
   handle(workflowsReadRpc, async (_input, { paseo }) => {
     const read = await workflows.read();
     return { ...read, issues: await workflows.validate(read.config, { availableProfiles: await availableProfiles(paseo) }) };

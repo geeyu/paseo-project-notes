@@ -12,7 +12,7 @@ import { fileReferences } from "../shared/files";
 import { inferFields } from "../shared/infer";
 import { fileMeta } from "./files";
 import { ProjectDirectory, withTimeout, type PaseoProject } from "./dashboard";
-import { BoardStore, defaultStorageRoot } from "./store";
+import { BoardStore, defaultStorageRoot, paseoHome } from "./store";
 import { SpacesService, spaceKeyForNote, spaceTitle } from "./spaces";
 import type { WorkflowConfig } from "../shared/workflows";
 import type { WorkflowStore } from "./workflows";
@@ -100,13 +100,25 @@ const agentsCache = new WeakMap<Paseo, { at: number; value: Promise<AgentPreset[
 export function agentPresets(paseo: Paseo): Promise<AgentPreset[]> {
   const cached = agentsCache.get(paseo);
   if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.value;
-  const value = paseo.config.get().then(({ config }) => (((config as { daemon?: { agentProfiles?: unknown } }).daemon?.agentProfiles ?? (config as { agentProfiles?: unknown }).agentProfiles ?? []) as {
+  const readProfiles = (raw: unknown) => ((raw as { daemon?: { agentProfiles?: unknown }; agentProfiles?: unknown } | null)?.daemon?.agentProfiles
+    ?? (raw as { agentProfiles?: unknown } | null)?.agentProfiles ?? []) as {
     id: string; name: string; provider: string; model?: string; modeId?: string; thinkingOptionId?: string; featureValues?: Record<string, unknown>;
-  }[]).map(profile => ({
-    id: profile.id, name: profile.name, provider: profile.provider, model: profile.model ?? null,
-    modeId: profile.modeId ?? null, thinkingOptionId: profile.thinkingOptionId ?? null,
-    ...(profile.featureValues ? { featureValues: profile.featureValues } : {}),
-  })));
+  }[];
+  const value = paseo.config.get().then(async ({ config }) => {
+    let profiles = readProfiles(config);
+    if (!profiles.length) {
+      // Some daemon builds answer config.get without daemon.agentProfiles; the on-disk config is the same authority.
+      try {
+        const disk: unknown = JSON.parse(await readFile(path.join(paseoHome(), "config.json"), "utf8"));
+        profiles = readProfiles(disk);
+      } catch { /* no disk config */ }
+    }
+    return profiles.map(profile => ({
+      id: profile.id, name: profile.name, provider: profile.provider, model: profile.model ?? null,
+      modeId: profile.modeId ?? null, thinkingOptionId: profile.thinkingOptionId ?? null,
+      ...(profile.featureValues ? { featureValues: profile.featureValues } : {}),
+    }));
+  });
   agentsCache.set(paseo, { at: Date.now(), value });
   value.catch(() => { if (agentsCache.get(paseo)?.value === value) agentsCache.delete(paseo); });
   return value;
@@ -636,18 +648,18 @@ export class LaunchService {
     const body = said.join("\n\n").slice(0, 32000);
     const firstLine = said[0]?.split("\n").map(line => line.replace(/^[#>*\-\s]+/, "").trim()).find(line => line.length > 0) ?? "";
     const title = Array.from(firstLine).slice(0, 60).join("").trim() || t("serverLaunch.newNoteTitle");
-    return { title, body, workType: inferFields({ title, body, kind: "task", pools: [], modules: [], knownTags: [] }).workType ?? "requirement" };
+    return { title, body, workType: inferFields({ title, body, kind: "task", pools: [], knownTags: [] }).workType ?? "requirement" };
   }
 
   /** Types a note in the Space itself: it is created in 收集箱 and linked in one step, so the Space is never left half bound. */
-  async bindNew(input: { workspaceId: string; title: string; body: string; workType?: "requirement" | "bug" | "chore"; poolId?: string | null; moduleId?: string | null }, paseo: Paseo): Promise<LaunchRecord> {
+  async bindNew(input: { workspaceId: string; title: string; body: string; workType?: "requirement" | "bug" | "chore"; poolId?: string | null }, paseo: Paseo): Promise<LaunchRecord> {
     const workspace = (await this.bindableWorkspaces(paseo)).find(entry => entry.id === input.workspaceId);
     if (!workspace) throw new Error(t("serverLaunch.workspaceMissing"));
     const created = await this.boards.write({
       projectId: INBOX_PROJECT_ID, requestId: `bindnew-${randomUUID()}`,
       operation: { type: "create", fields: {
         kind: "task", title: input.title, body: input.body, status: "todo", priority: "normal", pinned: false,
-        ...(input.workType ? { workType: input.workType } : {}), poolId: input.poolId ?? null, moduleId: input.moduleId ?? null, repoId: workspace.projectId,
+        ...(input.workType ? { workType: input.workType } : {}), poolId: input.poolId ?? null, repoId: workspace.projectId,
       } },
     });
     return this.bind({ itemId: created.itemId, sourceProjectId: INBOX_PROJECT_ID, workspaceId: input.workspaceId }, paseo);
