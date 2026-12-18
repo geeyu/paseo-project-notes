@@ -18,6 +18,9 @@ export function Icon({ name, size = 16, color = "currentColor" }) {
   return <Glyph size={size} color={color} strokeWidth={2} style={{ flexShrink: 0, display: "block" }} aria-hidden="true" />;
 }
 
+export function usePaseo() {
+  return { agents: { ref: () => ({ send: async () => undefined, reload: async () => undefined }) }, workspaces: { ref: () => ({ refresh: async () => undefined, directory: "/home/user/projects/web-app" }) } };
+}
 export function useRpc(contract) {
   return useMemo(() => async input => contract.output.parse(await call(contract.name, await contract.input.parseAsync(input))), [contract]);
 }

@@ -45,8 +45,23 @@ import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryListRpc, 
 import { assertSafeSegment, cleanDesign, designLibraryRoot, listActiveDesigns, listDesigns, readArtboardDocument, resolveDesignFolder } from "./server/design-library";
 import { buildExport, getExportRecord, listExportRecords, publishReport, readDesignComments, readDesignManifest, reportRoot, stopExport } from "./server/report";
 import type { BoardItem } from "./shared/schema";
+import { registerHandlers as registerCanvasHandlers } from "./canvas/server/handlers";
+import { flushRegistry, isInitializedForWorkspace } from "./canvas/server/registry";
+import { designKeyFromLabels } from "./canvas/server/repo";
+import { flushAll as flushCanvasDesigns } from "./canvas/server/sync";
+import { createDesignTools } from "./canvas/server/tools";
+import { ENABLED_LABEL } from "./canvas/shared/prompts";
 
 export default function contribute(server: PluginServerContext) {
+  // The design canvas lives in this plugin: its RPCs serve both the design page here and agents' tools.
+  registerCanvasHandlers(server);
+  const canvasTools = createDesignTools();
+  const stopCanvasHook = typeof server.addHook === "function" ? server.addHook("agent.open.before", async ({ request }) => {
+    if (request.purpose !== "interactive") return;
+    const designKey = designKeyFromLabels(request.labels) ?? undefined;
+    if (request.labels[ENABLED_LABEL] !== "true" && !isInitializedForWorkspace(request.cwd, designKey)) return;
+    return { ...request, tools: [...request.tools, ...canvasTools] };
+  }) : () => undefined;
   const locales = createLocaleService(server, { pluginId: "project-notes", builtins: BUILTIN_CATALOGS });
   const store = new BoardStore();
   const projects = new ProjectDirectory();
@@ -203,6 +218,11 @@ export default function contribute(server: PluginServerContext) {
   handle(designStatusRpc, ({ itemIds }) => designs.status(itemIds));
   const designLibraryView = async (): Promise<DesignLibraryEntryView[]> => {
     const [entries, boards, active] = await Promise.all([listDesigns(), store.readAll().catch(() => []), listActiveDesigns().catch(() => [])]);
+    const launchRecords = await launches.records().then(result => result.records).catch(() => []);
+    const agentByNote = new Map<string, string>();
+    for (const record of [...launchRecords].sort((a, b) => a.at.localeCompare(b.at))) {
+      if (record.itemId && record.agentId && !record.archivedAt) agentByNote.set(record.itemId, record.agentId);
+    }
     const notes = new Map<string, BoardItem>();
     for (const board of boards) {
       for (const item of board.items) {
@@ -214,7 +234,7 @@ export default function contribute(server: PluginServerContext) {
     const snapshotted = new Set(entries.map(entry => `${entry.key}/${entry.slug}`));
     const viewForNote = (noteId: string | undefined, note: BoardItem | undefined) => ({
       archived: note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false,
-      ...(noteId ? { noteId } : {}),
+      ...(noteId ? { noteId, agentId: agentByNote.get(noteId) ?? null } : {}),
       ...(note ? { noteTitle: note.title } : {}),
       ...(note && note.poolId ? { poolId: note.poolId } : {}),
       ...(note && note.kind === "task" ? { taskStatus: note.status } : {}),
@@ -397,5 +417,11 @@ export default function contribute(server: PluginServerContext) {
     }
     return result;
   });
-  return async () => { locales.dispose(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop(); };
+  return async () => {
+    stopCanvasHook();
+    locales.dispose(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop();
+    // Commits still waiting out their debounce would otherwise be lost when the plugin unloads.
+    await flushCanvasDesigns().catch(() => undefined);
+    await flushRegistry().catch(() => undefined);
+  };
 }

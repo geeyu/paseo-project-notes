@@ -59,6 +59,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   const [analyzeNotice, setAnalyzeNotice] = useState<{ message: string; tone: "info" | "warning" } | null>(null);
   const [analysis, setAnalysis] = useState<{ original: string; suggestion: InferResult; source: "local" | "ai" } | null>(null);
   const [parentOpen, setParentOpen] = useState(false);
+  const [repoOpen, setRepoOpen] = useState(false);
   const [pasting, setPasting] = useState(false);
   // The form owns what is being typed. A keystroke rerenders only this sheet, never the board behind it; that keeps
   // Chinese IME composition and fast typing from stalling on a whole-board reconciliation.
@@ -283,16 +284,32 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
       {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.repo")}</FieldLabel>
         {repos.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("editor.repoEmpty")}</Text>
-          : repos.length === 1 ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 28 }}>
-            <Icon name="FolderGit2" size={14} color={colors.foregroundMuted} />
-            <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.body }}>{repos[0]!.name}</Text>
-            <Text style={{ color: toneColor(theme, "info"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("library.repoDefault")}</Text>
-          </View>
-          : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>{(() => {
+          : (() => {
             const defaultId = defaultRepo?.(fields.poolId ?? editor.projectId, fields.moduleId) ?? repos[0]?.id;
-            return repos.map(repo => <Chip key={repo.id} theme={theme} label={repo.id === defaultId ? `${repo.name} · ${t("library.repoDefault")}` : repo.name}
-              selected={fields.repoId === repo.id} onPress={() => { if (!busy) update({ repoId: repo.id }); }} />);
-          })()}</View>}
+            const current = repos.find(repo => repo.id === fields.repoId) ?? repos.find(repo => repo.id === defaultId) ?? repos[0]!;
+            return <View style={{ gap: space.xs }}>
+              <Pressable accessibilityRole="button" accessibilityLabel={t("editor.repoPickerLabel")} aria-expanded={repoOpen} disabled={busy}
+                onPress={() => { if (!busy) setRepoOpen(value => !value); }}
+                style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 34, paddingHorizontal: space.md, borderWidth: hairline, borderColor: repoOpen ? colors.accent : colors.border, borderRadius: radius.md, backgroundColor: colors.surface1 }}>
+                <Icon name="FolderGit2" size={14} color={colors.foregroundMuted} />
+                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body }}>{current.name}</Text>
+                {current.id === defaultId ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.repoModuleDefault")}</Text> : null}
+                <Icon name={repoOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
+              </Pressable>
+              {repoOpen ? <View style={{ borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface1, padding: space.xs }}>
+                {repos.map(repo => {
+                  const selected = repo.id === current.id;
+                  return <Pressable key={repo.id} accessibilityRole="button" accessibilityLabel={repo.name} aria-selected={selected}
+                    onPress={() => { if (!busy) { update({ repoId: repo.id }); setRepoOpen(false); } }}
+                    style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "info", "soft") : "transparent" }}>
+                    <Icon name={selected ? "Check" : "FolderGit2"} size={14} color={selected ? colors.accent : colors.foregroundMuted} />
+                    <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: selected ? colors.accent : colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{repo.name}</Text>
+                    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{repo.id === defaultId ? t("editor.repoModuleDefault") : t("editor.repoOptionAvailable")}</Text>
+                  </Pressable>;
+                })}
+              </View> : null}
+            </View>;
+          })()}
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{repos.length ? t("editor.repoDefaultHint") : t("editor.repoUnbound")}</Text>
       </View> : null}
       {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>

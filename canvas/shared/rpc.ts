@@ -1,0 +1,358 @@
+import { defineRpc, defineSubscription } from "@getpaseo/plugin";
+import { z } from "zod";
+import {
+  anchorSchema,
+  artboardSchema,
+  commentSchema,
+  commentStatusSchema,
+  designKindSchema,
+  editTextSchema,
+  moveStyleSchema,
+  manifestSchema,
+  slugSchema,
+  textTargetSchema,
+} from "./design";
+import { tweakValueSchema } from "./tweaks";
+
+const workspaceInput = z.object({ workspaceId: z.string().min(1) });
+const designInput = workspaceInput.extend({ slug: slugSchema });
+
+export const designSummarySchema = z.object({
+  slug: slugSchema,
+  title: z.string(),
+  kind: designKindSchema.nullable(),
+  artboards: z.number().int(),
+  openComments: z.number().int(),
+  /** Why design.json could not be read; null when it is fine. */
+  error: z.string().nullable(),
+});
+export type DesignSummary = z.infer<typeof designSummarySchema>;
+
+export const listDesigns = defineRpc({
+  name: "project-notes.canvas.list_designs",
+  input: workspaceInput,
+  output: z.object({
+    /** Whether the workspace has design/canvas.json. */
+    initialized: z.boolean(),
+    designs: z.array(designSummarySchema),
+    /** Changes whenever a design is added, removed or renamed. */
+    version: z.string(),
+  }),
+});
+
+export const artboardViewSchema = artboardSchema.extend({
+  /** The page with its local CSS, images and fonts inlined; null for an image artboard and when it could not be read. */
+  html: z.string().nullable(),
+  /** An image artboard's file as a data URI (`data:image/webp;base64,...`); null for an html artboard. */
+  image: z.string().nullable(),
+  error: z.string().nullable(),
+  /** Changes whenever the page or a file it uses changes. */
+  version: z.string(),
+  /** A hash of the page's own HTML, which an edit must match to be written. */
+  source: z.string(),
+});
+export type ArtboardView = z.infer<typeof artboardViewSchema>;
+
+export const designViewSchema = z.object({
+  slug: slugSchema,
+  /** The absolute folder holding this workspace's designs; canvas.json and the guide live there. */
+  directory: z.string(),
+  manifest: manifestSchema.nullable(),
+  /** Why design.json could not be used; null when it is fine. */
+  error: z.string().nullable(),
+  /** Why comments.json could not be read; null when it is fine. The design itself is unaffected. */
+  commentsError: z.string().nullable(),
+  artboards: z.array(artboardViewSchema),
+  comments: z.array(commentSchema),
+  /** The tweaks the user moved away from their defaults. */
+  tweakValues: z.record(z.string(), tweakValueSchema),
+  version: z.string(),
+});
+export type DesignView = z.infer<typeof designViewSchema>;
+
+export const getDesign = defineRpc({
+  name: "project-notes.canvas.get_design",
+  input: designInput,
+  output: designViewSchema,
+});
+
+/** Cheap enough to poll: the same version `get_design` returns, without reading the pages. */
+export const getDesignVersion = defineRpc({
+  name: "project-notes.canvas.get_design_version",
+  input: designInput,
+  output: z.object({ version: z.string() }),
+});
+
+/** A change signal: the new version, or why the version could not be read. */
+const versionEventSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("changed"), version: z.string() }),
+  z.object({ type: z.literal("error"), message: z.string().max(500) }),
+]);
+
+/** Pushes one design's version whenever its files change; the same version `get_design` returns. */
+export const watchDesign = defineSubscription({
+  name: "project-notes.canvas.watch_design",
+  // Without a slug it watches the workspace's whole design folder, for panels that have none yet.
+  input: z.object({ workspaceId: z.string().min(1), slug: slugSchema.optional() }),
+  event: versionEventSchema,
+});
+
+/** Pushes the version of every visible workspace's designs, for the home screen. */
+export const watchHome = defineSubscription({
+  name: "project-notes.canvas.watch_home",
+  input: z.object({}),
+  event: versionEventSchema,
+});
+
+export const addComment = defineRpc({
+  name: "project-notes.canvas.add_comment",
+  input: designInput.extend({ body: z.string().trim().min(1).max(4000), anchor: anchorSchema }),
+  output: z.object({ comment: commentSchema }),
+});
+
+export const updateComment = defineRpc({
+  name: "project-notes.canvas.update_comment",
+  input: designInput.extend({
+    id: z.string(),
+    body: z.string().trim().min(1).max(4000).optional(),
+    status: commentStatusSchema.optional(),
+  }),
+  output: z.object({ comment: commentSchema }),
+});
+
+export const deleteComment = defineRpc({
+  name: "project-notes.canvas.delete_comment",
+  input: designInput.extend({ id: z.string() }),
+  output: z.object({}),
+});
+
+/** Marks comments as handed to the agent, after the message carrying them went out. */
+export const markCommentsSent = defineRpc({
+  name: "project-notes.canvas.mark_comments_sent",
+  input: designInput.extend({ ids: z.array(z.string()).min(1) }),
+  output: z.object({}),
+});
+
+/** Points the workspace at its design folder in the design repository and writes the guide there. */
+export const initCanvas = defineRpc({
+  name: "project-notes.canvas.init_canvas",
+  input: workspaceInput,
+  output: z.object({
+    created: z.boolean(),
+    /** The absolute folder holding this workspace's designs. */
+    directory: z.string(),
+  }),
+});
+
+/** Writes a dragged element's new position into its page, if the page is still the one the canvas showed. */
+export const moveElement = defineRpc({
+  name: "project-notes.canvas.move_element",
+  input: designInput.extend({
+    artboardId: slugSchema,
+    dcId: z.string().min(1).max(120),
+    style: moveStyleSchema,
+    /** The `source` hash the canvas last saw. */
+    expected: z.string(),
+  }),
+  output: z.object({ source: z.string(), version: z.string() }),
+});
+
+/** Remembers where an artboard was dragged; null puts it back in the automatic layout. */
+export const moveArtboard = defineRpc({
+  name: "project-notes.canvas.move_artboard",
+  input: designInput.extend({
+    artboardId: slugSchema,
+    position: z.object({ x: z.number().int(), y: z.number().int() }).nullable(),
+  }),
+  output: z.object({}),
+});
+
+/** Renames a design: its title in design.json, not its folder. */
+export const renameDesign = defineRpc({
+  name: "project-notes.canvas.rename_design",
+  input: designInput.extend({ title: z.string().trim().min(1).max(200) }),
+  output: z.object({ title: z.string() }),
+});
+
+/** Moves a design to design/.trash/, from where it can be moved back by hand. */
+export const deleteDesign = defineRpc({
+  name: "project-notes.canvas.delete_design",
+  input: designInput,
+  output: z.object({ trashedTo: z.string() }),
+});
+
+/** Replaces one text node's text in its page, if the page is still the one the canvas showed. */
+export const editText = defineRpc({
+  name: "project-notes.canvas.edit_text",
+  input: designInput.extend({
+    artboardId: slugSchema,
+    target: textTargetSchema,
+    before: editTextSchema,
+    after: editTextSchema,
+    expected: z.string(),
+  }),
+  output: z.object({ source: z.string(), version: z.string() }),
+});
+
+/** Saves tweak values and regenerates tweaks.css. */
+export const saveTweaks = defineRpc({
+  name: "project-notes.canvas.save_tweaks",
+  input: designInput.extend({
+    values: z.record(z.string(), tweakValueSchema),
+  }),
+  output: z.object({
+    values: z.record(z.string(), tweakValueSchema),
+    /** Each artboard's version after the write. */
+    versions: z.record(z.string(), z.string()),
+  }),
+});
+
+export const homeDesignSchema = designSummarySchema.extend({
+  /** When a file of the design last changed, in ms since the epoch. */
+  updatedAt: z.number(),
+  /** The agent that created the design, when the canvas knows it. */
+  agentId: z.string().nullable(),
+});
+export type HomeDesign = z.infer<typeof homeDesignSchema>;
+
+export const homeProjectSchema = z.object({
+  workspaceId: z.string(),
+  /** The workspace's folder; other workspaces on the same folder share its designs. */
+  directory: z.string(),
+  /** The project's name, e.g. the repository. */
+  project: z.string(),
+  /** The workspace's name, e.g. its branch; the same as `project` for a plain checkout. */
+  workspace: z.string(),
+  designs: z.array(homeDesignSchema),
+});
+export type HomeProject = z.infer<typeof homeProjectSchema>;
+
+/** Every workspace on this host, with the designs of those that use the canvas. */
+export const listHome = defineRpc({
+  name: "project-notes.canvas.list_home",
+  input: z.object({}),
+  output: z.object({ projects: z.array(homeProjectSchema) }),
+});
+
+/** A design's first artboard, for its card on the home screen. */
+export const getCover = defineRpc({
+  name: "project-notes.canvas.get_cover",
+  input: designInput,
+  output: z.object({ cover: artboardViewSchema.nullable() }),
+});
+
+/** The design as a zip to share: its folder, laid out as under design/. */
+export const exportDesign = defineRpc({
+  name: "project-notes.canvas.export_design",
+  input: designInput,
+  output: z.object({ fileName: z.string(), base64: z.string() }),
+});
+
+/** Unpacks an exported design into the workspace's design/ folder, under a free name. */
+export const importDesign = defineRpc({
+  name: "project-notes.canvas.import_design",
+  input: workspaceInput.extend({ base64: z.string().min(1).max(40_000_000) }),
+  output: z.object({
+    slug: slugSchema,
+    title: z.string(),
+    /** Shared files the workspace already had with other contents, left as they were. */
+    kept: z.array(z.string()),
+  }),
+});
+
+/** Whether the workspace uses the canvas (a registry entry, or the older design/canvas.json). */
+export const usesCanvas = defineRpc({
+  name: "project-notes.canvas.uses_canvas",
+  input: workspaceInput,
+  output: z.object({ initialized: z.boolean() }),
+});
+
+/** A link the canvas puts on an anchor: only http(s), so a `javascript:` URL cannot run from a hub reply. */
+const reportUrlSchema = z
+  .string()
+  .max(2000)
+  .refine((value) => /^https?:\/\/[^\s]+$/i.test(value), "must be an http(s) URL");
+
+/** What `report-hub publish-design --json` prints, and so what a published design looks like. */
+export const publishedReportSchema = z.object({
+  id: z.string(),
+  url: reportUrlSchema,
+  title: z.string(),
+  artboards: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      file: z.string(),
+      /** The screenshot the hub took of the artboard; null when it could not. */
+      png: z.string().nullable(),
+    }),
+  ),
+  /** The snapshot this publish made or reused; report-hub from before snapshots sent none. */
+  snapshot: z.string().optional(),
+  /** Whether this publish made a snapshot, or reused the latest one because nothing changed. */
+  snapshotCreated: z.boolean().optional(),
+  /** The snapshot before this one; null on the first publish. */
+  previous: z.string().nullable().optional(),
+  /** The page comparing this snapshot with the previous one; null when there is nothing to compare. */
+  compareUrl: reportUrlSchema.nullable().optional(),
+  /** How many snapshots the report holds. */
+  versions: z.number().int().min(0).optional(),
+  /** The report's PDF, once one was exported. */
+  pdfUrl: reportUrlSchema.nullable().optional(),
+});
+export type PublishedReport = z.infer<typeof publishedReportSchema>;
+
+/** Publishes the design to report-hub, which keeps it with screenshots and a shareable report page. */
+export const publishDesign = defineRpc({
+  name: "project-notes.canvas.publish_design",
+  input: designInput.extend({ title: z.string().trim().min(1).max(200).optional() }),
+  output: publishedReportSchema,
+});
+
+/** One design key's folder in the repository, and whether it is still there. */
+export const designSyncEntrySchema = z.object({
+  designKey: z.string(),
+  /** Relative to the repository root. */
+  dir: z.string(),
+  exists: z.boolean(),
+  /** The last commit this plugin made for the key. */
+  lastCommit: z.string().nullable(),
+});
+export type DesignSyncEntry = z.infer<typeof designSyncEntrySchema>;
+
+/** Where the design repository stands: its commit, uncommitted work and any push still owed. */
+export const designSyncStatusSchema = z.object({
+  repo: z.string(),
+  branch: z.string().nullable(),
+  /** Whether `designs/` has uncommitted changes. */
+  dirty: z.boolean(),
+  /** The repository's current commit. */
+  lastCommit: z.string().nullable(),
+  /** A commit is waiting to be pushed; the next flush retries it with backoff. */
+  pendingPush: z.boolean(),
+  /** A push could not be reconciled with the remote and needs a person. */
+  needsManual: z.boolean(),
+  designs: z.array(designSyncEntrySchema),
+});
+export type DesignSyncStatus = z.infer<typeof designSyncStatusSchema>;
+
+/** The design repository's state, for a workspace's design folder. */
+export const designRepoStatus = defineRpc({
+  name: "project-notes.canvas.design_repo_status",
+  input: workspaceInput.extend({ slug: slugSchema.optional() }),
+  output: designSyncStatusSchema,
+});
+
+/** Commits the workspace's design folder now instead of waiting for the quiet period. */
+export const designRepoSync = defineRpc({
+  name: "project-notes.canvas.design_repo_sync",
+  input: workspaceInput,
+  output: designSyncStatusSchema,
+});
+
+/** The message that hands the design to an agent implementing it in the app; nothing is sent. */
+export const handoffDesign = defineRpc({
+  name: "project-notes.canvas.handoff_design",
+  input: designInput.extend({ reportUrl: z.string().max(2000).optional() }),
+  output: z.object({ prompt: z.string() }),
+});

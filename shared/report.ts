@@ -551,6 +551,8 @@ export const designLibraryEntrySchema = z.object({
   /** Artboard references for the design slideshow; live designs not yet snapshotted have `live: true`. */
   artboardRefs: z.array(designArtboardRefSchema).default([]),
   live: z.boolean().optional(),
+  /** The agent that generated this design (the note's newest launch), when one still exists; null otherwise. */
+  agentId: z.string().max(160).nullable().optional(),
   /** Comments saved beside the design, so the library can show them without another round trip. */
   comments: z.array(reportCommentSchema).optional(),
   commentCount: z.number().int().nonnegative().optional(),

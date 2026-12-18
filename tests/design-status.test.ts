@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { DesignStatusService, designRegistryFile } from "../server/design-status";
-import { designTarget } from "../client/design-open";
 import type { LaunchRecord } from "../shared/launch";
 
 const run = promisify(execFile);
@@ -58,22 +57,5 @@ describe("design status", () => {
       [itemId]: { branch: null, commit: null, updatedAt: "2026-12-01T00:00:00.000Z" },
       [otherId]: null,
     });
-  });
-});
-
-describe("where a note's design opens", () => {
-  const record = (patch: Partial<LaunchRecord> = {}): LaunchRecord => ({ launchId: "launch-0001", itemId, stage: "started", workspaceId: "ws-1", agentId: "agent-1", error: null, at: "2026-12-01T00:00:00.000Z", ...patch });
-
-  it("takes the newest launch that has a workspace, preferring one still around over an archived one", () => {
-    expect(designTarget(undefined)).toBeNull();
-    expect(designTarget([record({ workspaceId: null, agentId: null })])).toBeNull();
-    expect(designTarget([
-      record({ launchId: "l1", workspaceId: "ws-old", agentId: "a-old", at: "2026-12-01T00:00:00.000Z", archivedAt: "2026-12-02T00:00:00.000Z" }),
-      record({ launchId: "l2", workspaceId: "ws-new", agentId: "a-new", at: "2026-12-03T00:00:00.000Z" }),
-    ])).toEqual({ workspaceId: "ws-new", agentId: "a-new" });
-    expect(designTarget([
-      record({ launchId: "l1", workspaceId: "ws-new", agentId: "a-new", at: "2026-12-03T00:00:00.000Z", archivedAt: "2026-12-04T00:00:00.000Z" }),
-      record({ launchId: "l2", workspaceId: "ws-old", agentId: "a-old", at: "2026-12-01T00:00:00.000Z" }),
-    ])).toEqual({ workspaceId: "ws-old", agentId: "a-old" });
   });
 });

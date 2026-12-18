@@ -25,6 +25,7 @@ vi.mock("../client/motion", () => ({ Ping: () => null, Breathe: ({ children }: {
 vi.mock("@getpaseo/plugin/client", () => {
   const cache = new Map<string, unknown>();
   return {
+    usePaseo: () => ({ agents: { ref: () => ({ send: async () => undefined }) } }),
     useWorkspace: () => null,
     useRpc: (contract: PluginRpcContract) => {
       if (!cache.has(contract.name)) cache.set(contract.name, async (input: unknown) => {
@@ -147,21 +148,19 @@ describe("task cards follow the agents their notes started", () => {
     expect(labels(root).some(label => label.startsWith("打开 Agent"))).toBe(false);
   });
 
-  it("shows the branch and commit of a note's design, and opens the design panel on that note's agent", async () => {
-    const live = fakeDirectory([lite({})]), openDesign = vi.fn(() => ({ ok: true as const }));
-    const root = await mount({ directory: live.directory, quick: fakeQuick([]), openDesign });
-    expect(texts(root)).toContain("设计 · main · 0123456");
-    await press(root, /^打开设计面板/);
-    expect(openDesign).toHaveBeenCalledWith("ws-1", "agent-1");
-    // A note without a design shows no line at all.
-    expect(labels(root).filter(label => label.startsWith("打开设计面板"))).toHaveLength(1);
-  });
-
-  it("says so when the client cannot open the design panel", async () => {
+  it("shows the branch and commit of a note's design, and opens it in this plugin's design page", async () => {
     const live = fakeDirectory([lite({})]);
+    host.handlers.set("project-notes.design-library.list", async () => ({ designs: [{
+      key: `note-${taskId}`, slug: "task-design", title: "任务设计稿", commit: "", createdAt: now, updatedAt: now,
+      archived: false, noteId: taskId, noteTitle: "测试任务", artboards: ["总览"], artboardRefs: [], live: true, agentId: "agent-1",
+    }] }));
     const root = await mount({ directory: live.directory, quick: fakeQuick([]) });
-    await press(root, /^打开设计面板/);
-    expect(host.toasts).toEqual(["当前客户端不支持打开设计面板"]);
+    expect(texts(root)).toContain("设计 · main · 0123456");
+    await press(root, /^打开设计稿/);
+    expect(calls("project-notes.design-library.list")).toHaveLength(1);
+    expect(texts(root)).toContain("任务设计稿");
+    // A note without a design shows no line at all.
+    expect(labels(root).filter(label => label.startsWith("打开设计稿"))).toHaveLength(1);
   });
 
   it("stops following the directory in the background", async () => {

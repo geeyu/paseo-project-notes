@@ -3,12 +3,13 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryListRpc, reportExportRpc } from "../shared/report-rpc";
 import type { DesignArtboardRef, DesignLibraryEntryView } from "../shared/report";
 import { readTaxonomyRpc } from "../shared/taxonomy";
 import { Banner, Button, EmptyState, SearchField, Skeleton, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
+import { DesignCanvasView } from "./design-canvas-view";
 
 const REPOSITORY_PATH = "plugin-data/project-notes/designs";
 
@@ -66,14 +67,12 @@ function DesignThumb({ theme, design }: { theme: PluginTheme; design: DesignLibr
  * 设计稿 home: browse design snapshots (including archived tasks) like the design-canvas home feed.
  * Clicking a card opens the design whiteboard; export, clean, comments and storage notes stay available.
  */
-export function DesignsPanel({ theme, hostId, open, onClose, onOpenDesign }: {
+export function DesignsPanel({ theme, open, onClose, focusNoteId = null }: {
   theme: PluginTheme;
-  /** Paseo host/server id, used to jump to the design plugin's own home screen when a design has no live agent. */
-  hostId: string;
   open: boolean;
   onClose(): void;
-  /** Opens the design in the design-canvas plugin (its agent panel). */
-  onOpenDesign?(design: DesignLibraryEntryView): boolean | void;
+  /** A task whose design should open straight away (e.g. 「打开设计稿」 from a task card or detail). */
+  focusNoteId?: string | null;
 }) {
   const { colors } = theme;
   const toast = useToast();
@@ -92,6 +91,7 @@ export function DesignsPanel({ theme, hostId, open, onClose, onOpenDesign }: {
   const [pendingClean, setPendingClean] = useState<DesignLibraryEntryView | null>(null);
   const [commentsDesign, setCommentsDesign] = useState<DesignLibraryEntryView | null>(null);
   const [storageOpen, setStorageOpen] = useState(false);
+  const [selected, setSelected] = useState<DesignLibraryEntryView | null>(null);
   const query = useQuery({
     queryKey: ["project-notes", "design-library", "list"],
     enabled: open,
@@ -124,13 +124,8 @@ export function DesignsPanel({ theme, hostId, open, onClose, onOpenDesign }: {
     ];
   }, [designs, poolName, archivedCount]);
   const needle = search.trim().toLowerCase();
-  const openInDesignPlugin = (design: DesignLibraryEntryView) => {
-    const opened = onOpenDesign?.(design);
-    if (opened !== false) return;
-    // No live agent for this design (or no note binding): land on the design plugin's own home screen.
-    const route = `/h/${encodeURIComponent(hostId)}/plugin/design-canvas/sidebar/home`;
-    window.location.assign(route);
-  };
+  // The design opens in place: the canvas renderer is part of this plugin, no other plugin is involved.
+  const openDesign = (design: DesignLibraryEntryView) => setSelected(design);
   const folders = useMemo(() => {
     const map = new Map<string, DesignLibraryEntryView[]>();
     for (const design of designs) {
@@ -155,9 +150,21 @@ export function DesignsPanel({ theme, hostId, open, onClose, onOpenDesign }: {
     return [design.title, design.noteTitle ?? "", design.noteId ?? "", design.slug, design.key, design.description ?? "", design.poolId ?? ""].join(" ").toLowerCase().includes(needle);
   }).sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)), [designs, chip, needle, inFolder, folder]);
 
+  // Leaving the panel resets the view to the folder home.
+  useEffect(() => {
+    if (open) return;
+    setSelected(null); setFolder(null); setSearch(""); setChip("all");
+  }, [open]);
+  // A task's 「打开设计稿」 jumps straight into its design when the library has one.
+  useEffect(() => {
+    if (!open || selected !== null || !focusNoteId || designs.length === 0) return;
+    const match = designs.find(design => design.noteId === focusNoteId);
+    if (match) setSelected(match);
+  }, [open, selected, focusNoteId, designs]);
   const refresh = () => void query.refetch();
   const syncSnapshots = async () => {
     await query.refetch();
+    void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
     toast.show(t("designLibrary.syncedToast"), { variant: "success" });
   };
   const openRepository = () => {
@@ -218,30 +225,26 @@ export function DesignsPanel({ theme, hostId, open, onClose, onOpenDesign }: {
     { title: t("designLibrary.noteCanvasTitle"), body: t("designLibrary.noteCanvasBody") },
   ];
 
-  const folderCards = query.isPending ? null : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 22 }}>
-    {folders.map(item => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={t("designLibrary.openFolder", { name: item.label, count: item.designs.length })}
-      onPress={() => setFolder(item.id)}
-      style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexGrow: 1, flexBasis: narrow ? "100%" : 280, minWidth: narrow ? "100%" : 240, maxWidth: narrow ? "100%" : 360,
-        borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surface1, borderWidth: hairline,
-        borderColor: hovered ? colors.accent : colors.border })}>
-      <View style={{ position: "relative" }}>
-        <DesignThumb theme={theme} design={item.designs[0]!} />
-        <View style={{ position: "absolute", top: 10, left: 10, flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingVertical: 4,
-          borderRadius: radius.full, backgroundColor: colors.surface0, borderWidth: hairline, borderColor: colors.border }}>
-          <Icon name="Folder" size={13} color={colors.accent} />
-          <Text style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{t("designLibrary.designCount", { count: item.designs.length })}</Text>
+  // Project folders (one per pool) stay on top of the home; the design cards below follow the chosen folder.
+  const folderCards = query.isPending ? null : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+    {folders.map(item => {
+      const active = folder === item.id;
+      return <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={t("designLibrary.openFolder", { name: item.label, count: item.designs.length })}
+        onPress={() => setFolder(active ? null : item.id)}
+        style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm,
+          minWidth: narrow ? "100%" : 200, borderRadius: radius.md, backgroundColor: active ? toneColor(theme, "accent", "soft") : colors.surface1,
+          borderWidth: hairline, borderColor: active ? colors.accent : hovered ? colors.accent : colors.border })}>
+        <Icon name="Folder" size={16} color={colors.accent} />
+        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{item.label}</Text>
+          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{item.archived > 0
+            ? t("designLibrary.folderSubtitleArchived", { total: item.designs.length, archived: item.archived })
+            : t("designLibrary.folderSubtitle", { total: item.designs.length })}</Text>
         </View>
-      </View>
-      <View style={{ paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.md, gap: 4 }}>
-        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{item.label}</Text>
-        <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{item.archived > 0
-          ? t("designLibrary.folderSubtitleArchived", { total: item.designs.length, archived: item.archived })
-          : t("designLibrary.folderSubtitle", { total: item.designs.length })}</Text>
-      </View>
-    </Pressable>)}
+      </Pressable>;
+    })}
   </View>;
-  const showFolders = !query.isPending && !needle && chip === "all" && folder === null && folders.length > 0;
-  const cards = query.isPending ? <Skeleton theme={theme} rows={4} /> : showFolders ? folderCards : visible.length === 0 ? <EmptyState theme={theme} icon="PenTool" tone="neutral"
+  const cards = query.isPending ? <Skeleton theme={theme} rows={4} /> : visible.length === 0 ? <EmptyState theme={theme} icon="PenTool" tone="neutral"
     title={designs.length ? t("designLibrary.emptyFilteredTitle") : t("designLibrary.emptyTitle")}
     message={designs.length ? t("designLibrary.emptyFilteredMessage") : t("designLibrary.emptyMessage")} />
     : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 22 }}>
@@ -251,32 +254,55 @@ export function DesignsPanel({ theme, hostId, open, onClose, onOpenDesign }: {
         const comments = commentCountOf(design);
         const pool = design.poolId ? poolName.get(design.poolId) ?? design.poolId : null;
         const subtitle = [pool, design.noteTitle ?? t("designLibrary.noNote")].filter(Boolean).join(" · ");
-        return <Pressable key={id} accessibilityRole="button" accessibilityLabel={t("designLibrary.openWhiteboard", { title: design.title })}
-          onPress={() => openInDesignPlugin(design)}
-          style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexGrow: 1, flexBasis: narrow ? "100%" : 280, minWidth: narrow ? "100%" : 240, maxWidth: narrow ? "100%" : 360,
-            borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surface1, borderWidth: hairline,
-            borderColor: hovered ? colors.accent : colors.border, opacity: design.archived ? 0.9 : 1 })}>
-          <DesignThumb theme={theme} design={design} />
-          <View style={{ paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.xs, gap: 4 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{design.title}</Text>
-              {design.live ? statusChip(t("designLibrary.liveTag"), "warning") : design.archived ? statusChip(t("designLibrary.archivedTag"), "warning") : null}
+        return <View key={id} style={{ flexGrow: 1, flexBasis: narrow ? "100%" : 280, minWidth: narrow ? "100%" : 240, maxWidth: narrow ? "100%" : 360,
+            borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surface1, borderWidth: hairline, borderColor: colors.border, opacity: design.archived ? 0.9 : 1 }}>
+          <Pressable accessibilityRole="button" accessibilityLabel={t("designLibrary.openWhiteboard", { title: design.title })}
+            onPress={() => openDesign(design)}
+            style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ backgroundColor: hovered ? toneColor(theme, "accent", "soft") : "transparent" })}>
+            <DesignThumb theme={theme} design={design} />
+            <View style={{ paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.xs, gap: 4 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{design.title}</Text>
+                {design.live ? statusChip(t("designLibrary.liveTag"), "warning") : design.archived ? statusChip(t("designLibrary.archivedTag"), "warning") : null}
+              </View>
+              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{subtitle}</Text>
+              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{design.commit
+                ? t("designLibrary.commitTime", { commit: design.commit.slice(0, 7), time: design.createdAt ? relativeTime(design.createdAt) : "" })
+                : t("designLibrary.noCommit")}</Text>
             </View>
-            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{subtitle}</Text>
-            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{design.commit
-              ? t("designLibrary.commitTime", { commit: design.commit.slice(0, 7), time: design.createdAt ? relativeTime(design.createdAt) : "" })
-              : t("designLibrary.noCommit")}</Text>
-          </View>
+          </Pressable>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingBottom: space.sm }}>
             <Button theme={theme} label={exporting ? t("designLibrary.exporting") : t("designLibrary.exportHtml")} icon="FileDown" size="sm" variant="ghost" busy={exporting} disabled={busy !== null} onPress={() => void runExport(design)} />
             {comments > 0 ? <Button theme={theme} label={t("designLibrary.commentsButton", { count: comments })} icon="MessageSquareText" size="sm" variant="ghost" onPress={() => setCommentsDesign(design)} /> : null}
             <Button theme={theme} label={cleaning ? t("designLibrary.cleaning") : t("designLibrary.clean")} icon="Trash2" size="sm" variant="ghost" tone="danger" disabled={busy !== null} onPress={() => setPendingClean(design)} />
           </View>
-        </Pressable>;
+        </View>;
       })}
     </View>;
 
   if (!open) return null;
+
+  if (selected !== null) {
+    const selectedComments = commentCountOf(selected);
+    return <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 60, backgroundColor: colors.surface0 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: narrow ? space.md : space.xl, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+        <Button theme={theme} label={t("designLibrary.designsHome")} icon="ArrowLeft" size="sm" variant="ghost" onPress={() => setSelected(null)} accessibilityLabel={t("designLibrary.backToDesigns")} />
+        <View style={{ flexGrow: 1, minWidth: 80, gap: 1 }}>
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{selected.title}</Text>
+          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+            {selected.live ? t("designLibrary.liveShort") : selected.archived ? t("designLibrary.archivedSnapshotShort") : t("designLibrary.snapshotShort")}
+            {selected.noteTitle ? ` · ${selected.noteTitle}` : ""}
+            {selectedComments > 0 ? ` · ${t("designLibrary.commentsCount", { count: selectedComments })}` : ""}
+          </Text>
+        </View>
+        <Button theme={theme} label={t("designLibrary.storageTitle")} icon="HardDrive" size="sm" onPress={() => setStorageOpen(true)} />
+        <Button theme={theme} label={t("designLibrary.close")} icon="X" size="sm" variant="ghost" onPress={onClose} />
+      </View>
+      <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+        <DesignCanvasView theme={theme} entry={selected} />
+      </View>
+    </View>;
+  }
 
   return <>
     <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 60, backgroundColor: colors.surface0 }}>
@@ -319,7 +345,10 @@ export function DesignsPanel({ theme, hostId, open, onClose, onOpenDesign }: {
               <Button theme={theme} label={t("designLibrary.close")} size="sm" variant="ghost" onPress={() => setExported(null)} />
             </View>
           </View> : null}
-          <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never }}>
+          <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, gap: space.md }}>
+            {!needle && chip === "all" && folders.length > 0 ? <View style={{ gap: space.sm }}>
+              {folderCards}
+            </View> : null}
             {cards}
           </View>
         </View>

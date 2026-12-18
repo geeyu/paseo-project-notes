@@ -12,7 +12,6 @@ import { contributePromptPills } from "./client/composer-pills";
 import { notesAttachmentSource } from "./shared/composer-boot";
 import { showComposerNotice } from "./client/composer-notice";
 import { createAgentDirectory } from "./client/agent-directory";
-import { openDesignPanel } from "./client/design-open";
 import { ChatNoteFooter, type ChatFooterProps } from "./client/chat-footer";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
@@ -78,8 +77,7 @@ export default function contribute(client: PluginClientContext) {
   const openSettings = () => {
     try { if (typeof client.openSettings === "function") client.openSettings("language"); } catch { /* older hosts have no settings screen */ }
   };
-  const services = { directory: createAgentDirectory(client.paseo), quick: createQuickStore(client),
-    openDesign: (workspaceId: string, agentId: string) => openDesignPanel(client, workspaceId, agentId), openSettings };
+  const services = { directory: createAgentDirectory(client.paseo), quick: createQuickStore(client), openSettings };
   const withServices = (Lazy: ComponentType<any>) => function NotesView(props: object) {
     return createElement(Lazy, { ...props, services });
   };

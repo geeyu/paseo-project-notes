@@ -176,7 +176,10 @@
     "aiApplied": "Applied the suggestion to this note; save to keep it.",
     "aiNewUnavailable": "Cannot create a new task while editing an existing note; apply to this note or create one from the board.",
     "aiNone": "none",
-    "aiAnalyzeTitle": "Requirement analysis"
+    "aiAnalyzeTitle": "Requirement analysis",
+    "repoModuleDefault": "Default · module binding",
+    "repoOptionAvailable": "Can be used for this task",
+    "repoPickerLabel": "Choose repository"
   },
   "detail": {
     "start": "Start work",
@@ -385,10 +388,8 @@
     "unknownBranch": "unknown branch",
     "unknownCommit": "no commit",
     "archived": "Archived · stays in the library",
-    "open": "Open the design panel ({detail})",
-    "noLaunch": "This note has no launch yet, so its design cannot be opened",
-    "unavailable": "This client cannot open the design panel",
-    "openFailed": "Could not open the design panel: {message}"
+    "open": "Open design ({detail})",
+    "noLaunch": "This note has no launch yet, so its design cannot be opened"
   },
   "quick": {
     "invalid": "The one-tap list was not saved: {error}",
@@ -844,8 +845,7 @@
     "selectedCount": "{count} selected",
     "moveToShort": "Move to…",
     "archiveDone": "Done & archive",
-    "openTask": "Open task",
-    "repoDefault": "Default"
+    "openTask": "Open task"
   },
   "tree": {
     "poolMissing": "The pool is gone. Refresh the library.",
@@ -1071,7 +1071,14 @@
     "designCount": "{count} designs",
     "folderSubtitle": "Project folder · {total} designs",
     "folderSubtitleArchived": "Project folder · {total} · {archived} archived",
-    "backToFolders": "All folders"
+    "backToFolders": "All folders",
+    "backToDesigns": "Back to designs",
+    "designsHome": "Designs",
+    "mobileReadonly": "Designs are read-only on phones: {count} artboards ({kind}). Open on a computer to edit, comment and run the prototype.",
+    "liveShort": "Live design",
+    "snapshotShort": "Snapshot",
+    "archivedSnapshotShort": "Task done · pages archived · snapshot view",
+    "commentsCount": "{count} comments"
   },
   "reportExport": {
     "title": "Export & share",

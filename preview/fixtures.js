@@ -297,7 +297,7 @@ export async function call(method, input) {
       return { revision: workflowState.revision, config: structuredClone(workflowState.config), defaults: structuredClone(workflowsDefaults), issues: [] };
     }
     case "project-notes.design-library.list": return { designs: [
-      { key: "note-preview-1", slug: "result-page", title: "拍照诊断结果页改版", description: "结果页诊断结论与操作按钮布局调整", commit: "a1b2c3d4e5f6", createdAt: new Date(NOW - 30 * 60_000).toISOString(), updatedAt: new Date(NOW - 30 * 60_000).toISOString(), archived: false, noteId: "preview-1", noteTitle: "拍照诊断结果页文案调整", poolId: "prj_web", taskStatus: "doing", artboards: ["结果页 · 默认", "结果页 · 有诊断"], artboardRefs: [
+      { key: "note-preview-1", slug: "result-page", title: "拍照诊断结果页改版", description: "结果页诊断结论与操作按钮布局调整", commit: "a1b2c3d4e5f6", createdAt: new Date(NOW - 30 * 60_000).toISOString(), updatedAt: new Date(NOW - 30 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "preview-1", noteTitle: "拍照诊断结果页文案调整", poolId: "prj_web", taskStatus: "doing", artboards: ["结果页 · 默认", "结果页 · 有诊断"], artboardRefs: [
         { id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 },
         { id: "diagnosed", title: "结果页 · 有诊断", file: "diagnosed.html", width: 1440 },
       ] },
@@ -310,6 +310,55 @@ export async function call(method, input) {
       const title = titles[input.file] ?? input.file;
       return { html: `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f5f6f8;color:#111827}.page{padding:48px 56px;max-width:1200px;margin:0 auto}.kicker{color:#2563eb;font-weight:700;font-size:14px;letter-spacing:.08em;text-transform:uppercase}.h1{font-size:44px;font-weight:800;margin:12px 0 8px}.sub{color:#6b7280;font-size:18px}.card{margin-top:32px;background:#fff;border:1px solid #e5e7eb;border-radius:18px;padding:28px;display:grid;grid-template-columns:1fr 1fr;gap:24px}.box{border:1px solid #e5e7eb;border-radius:14px;padding:20px;background:#fafafa}.box h3{margin:0 0 8px;font-size:18px}.box p{margin:0;color:#6b7280;line-height:1.6}.btn{margin-top:20px;display:inline-block;background:#2563eb;color:#fff;padding:12px 20px;border-radius:10px;font-weight:600}.row{display:flex;gap:12px;margin-top:20px}.tag{font-size:12px;background:#eef2ff;color:#3730a3;border-radius:999px;padding:4px 10px}</style></head><body><div class="page"><div class="kicker">设计稿预览 · ${title}</div><h1>${title}</h1><p class="sub">这是设计库里的真实画板 HTML，在沙盒 iframe 中按设计宽度渲染。</p><div class="card"><div class="box"><h3>诊断结论</h3><p>结果页的诊断结论改为两行，操作按钮从底部搬到结论下方。</p><div class="row"><span class="tag">需求</span><span class="tag">模块 诊断</span><span class="tag">高优</span></div><div class="btn">查看诊断</div></div><div class="box"><h3>操作按钮</h3><p>按钮位置随结论移动，窄屏自动换行。</p><div class="row"><span class="tag">设计快照</span><span class="tag">可回看</span></div></div></div></div></body></html>`, artboardId: input.file, title, width: 1440 };
     }
+    case "project-notes.canvas.list_designs": {
+      const live = input.workspaceId.startsWith("pn:key:");
+      const list = live
+        ? [{ slug: "result-page", title: "拍照诊断结果页改版", kind: "prototype", artboards: 2, openComments: 1, error: null }]
+        : [{ slug: "login", title: "统一登录失败提示", kind: "prototype", artboards: 1, openComments: 0, error: null }];
+      return { initialized: true, designs: list, version: "preview-v1" };
+    }
+    case "project-notes.canvas.get_design_version": return { version: "preview-v1" };
+    case "project-notes.canvas.get_design": {
+      const live = input.workspaceId.startsWith("pn:key:");
+      const resultPages = {
+        "default.html": `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;background:#f5f6f8;color:#111827}.page{padding:48px 56px;max-width:1200px;margin:0 auto}.kicker{color:#2563eb;font-weight:700;font-size:14px;letter-spacing:.08em}.h1{font-size:44px;font-weight:800;margin:12px 0 8px}.sub{color:#6b7280;font-size:18px}.card{margin-top:32px;background:#fff;border:1px solid #e5e7eb;border-radius:18px;padding:28px;display:grid;grid-template-columns:1fr 1fr;gap:24px}.box{border:1px solid #e5e7eb;border-radius:14px;padding:20px;background:#fafafa}.box h3{margin:0 0 8px;font-size:18px}.box p{margin:0;color:#6b7280;line-height:1.6}.btn{margin-top:24px;display:inline-flex;padding:12px 22px;border-radius:12px;background:#2563eb;color:#fff;font-weight:600;border:0}</style></head><body><main class="page" data-dc-id="result-default"><div class="kicker" data-dc-id="kicker">拍照诊断 · 结果页</div><h1 class="h1" data-dc-id="title">已完成诊断，共发现 3 处问题</h1><p class="sub" data-dc-id="subtitle">按严重程度为你排好了修改顺序，逐条处理即可。</p><section class="card" data-dc-id="summary"><div class="box" data-dc-id="issue-1"><h3>第 1 题 · 步骤缺失</h3><p>关键计算步骤未写出，建议补充推导过程。</p></div><div class="box" data-dc-id="issue-2"><h3>第 2 题 · 单位错误</h3><p>结果单位应为米每秒，当前写成了千米每小时。</p></div></section><button class="btn" data-dc-id="next" onclick="document.querySelector('[data-dc-id=title]').textContent='已进入逐题讲解'">开始逐题讲解</button></main></body></html>`,
+        "diagnosed.html": `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;background:#eef2ff;color:#1e1b4b}.page{padding:48px 56px;max-width:1200px;margin:0 auto}.kicker{color:#4338ca;font-weight:700;font-size:14px}.h1{font-size:44px;font-weight:800;margin:12px 0 8px}.card{margin-top:28px;background:#fff;border:1px solid #c7d2fe;border-radius:18px;padding:26px}.row{display:flex;gap:12px;align-items:center;padding:14px 0;border-top:1px dashed #c7d2fe}.badge{background:#dcfce7;color:#166534;border-radius:999px;padding:4px 10px;font-size:13px;font-weight:600}</style></head><body><main class="page" data-dc-id="result-diagnosed"><div class="kicker" data-dc-id="kicker">拍照诊断 · 有诊断</div><h1 class="h1" data-dc-id="title">诊断结论：思路正确，细节需修正</h1><section class="card" data-dc-id="findings"><div class="row" data-dc-id="finding-1"><span class="badge">已定位</span><span>第 1 题缺少关键步骤</span></div><div class="row" data-dc-id="finding-2"><span class="badge">已定位</span><span>第 2 题单位换算错误</span></div></section></main></body></html>`,
+      };
+      const loginPages = {
+        "login.html": `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;background:#fff7ed;color:#7c2d12}.page{padding:48px 56px;max-width:900px;margin:0 auto}.h1{font-size:40px;font-weight:800;margin:8px 0 12px}.box{background:#fff;border:1px solid #fdba74;border-radius:16px;padding:24px}.btn{margin-top:20px;padding:12px 22px;border-radius:10px;background:#ea580c;color:#fff;border:0;font-weight:600}</style></head><body><main class="page" data-dc-id="login-error"><h1 class="h1" data-dc-id="title">登录失败：验证码已过期</h1><div class="box" data-dc-id="hint">请重新获取验证码，或使用密码登录。</div><button class="btn" data-dc-id="retry" onclick="document.querySelector('[data-dc-id=hint]').textContent='已重新发送验证码'">重新获取</button></main></body></html>`,
+      };
+      const pages = live ? resultPages : loginPages;
+      const manifest = live
+        ? { version: 1, title: "拍照诊断结果页改版", kind: "prototype", description: "结果页诊断结论与操作按钮布局调整", artboards: [
+            { id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 },
+            { id: "diagnosed", title: "结果页 · 有诊断", file: "diagnosed.html", width: 1440 },
+          ] }
+        : { version: 1, title: "统一登录失败提示", kind: "prototype", artboards: [{ id: "login-error", title: "登录 · 失败", file: "login.html", width: 1440 }] };
+      const artboards = manifest.artboards.map(artboard => ({
+        ...artboard, kind: "html", html: pages[artboard.file], image: null, error: null, version: "preview-v1", source: "preview-source",
+      }));
+      const comments = live ? [{
+        id: "c-prev0001", number: 1, body: "仓库下拉这里要显示默认来自模块，不要让用户以为只能选一个。", status: "pending", createdAt: NOW,
+        anchor: { artboardId: "default", dcId: "kicker", path: "body > main:nth-of-type(1) > div:nth-of-type(1)", tag: "div", text: "拍照诊断 · 结果页", html: '<div class="kicker" data-dc-id="kicker">拍照诊断 · 结果页</div>', rect: { x: 56, y: 48, width: 180, height: 20 } },
+      }] : [];
+      return { slug: input.slug, directory: live ? "~/paseo-designs/designs/note-preview-1" : "~/plugin-data/project-notes/designs/note-preview-2", manifest, error: null, commentsError: null, artboards, comments, tweakValues: {}, version: "preview-v1" };
+    }
+    case "project-notes.canvas.add_comment":
+      return { comment: { id: "c-prev0002", number: 2, body: input.body, anchor: input.anchor, status: "pending", createdAt: NOW } };
+    case "project-notes.canvas.update_comment":
+      return { comment: { id: input.id, number: 1, body: input.body ?? "评论", anchor: { artboardId: "default", path: "body > main:nth-of-type(1)", tag: "main", text: "", html: "", rect: { x: 0, y: 0, width: 1, height: 1 } }, status: input.status ?? "pending", createdAt: NOW } };
+    case "project-notes.canvas.delete_comment": return {};
+    case "project-notes.canvas.mark_comments_sent": return {};
+    case "project-notes.canvas.move_element": return { source: "preview-source", version: "preview-v1" };
+    case "project-notes.canvas.edit_text": return { source: "preview-source", version: "preview-v1" };
+    case "project-notes.canvas.move_artboard": return {};
+    case "project-notes.canvas.save_tweaks": return { values: input.values, versions: {} };
+    case "project-notes.canvas.rename_design": return { title: input.title };
+    case "project-notes.canvas.delete_design": return { trashedTo: ".trash/" + input.slug };
+    case "project-notes.canvas.export_design": return { fileName: input.slug + ".zip", base64: "" };
+    case "project-notes.canvas.import_design": return { slug: "imported", title: "导入设计", kept: [] };
+    case "project-notes.canvas.publish_design": throw new Error("预览环境不支持发布");
+    case "project-notes.canvas.handoff_design": return { prompt: "按设计实现" };
     case "project-notes.launch-status": {
       const launch = launches.get(input.launchId);
       return launch ? { ...launch, replayed: true } : null;

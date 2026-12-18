@@ -24,7 +24,6 @@ import { launchEntries, primaryLaunch } from "./launch-status";
 import type { QuickStore } from "./quick-store";
 import { useLaunchLinks, WorkspaceBinder } from "./launch-ui";
 import { DESIGN_BATCH, useDesignStatus } from "./design";
-import { designTarget, type DesignOpener } from "./design-open";
 import { QuickManager, QuickStrip, isTemplate, quickChanges, quickCorrections, useQuickList, useQuickSave } from "./quick-ui";
 import { quickRef, type QuickEntry } from "../shared/quick";
 import { readTaxonomyRpc, writeTaxonomyRpc, type Module, type Pool, type SavedFilter, type TaxonomyOperation } from "../shared/taxonomy";
@@ -40,7 +39,6 @@ import { SpacePanel, notePagePill, spaceKeyForNote, spaceOfNote, useSpaceConfig,
 export interface NotesServices {
   directory: AgentDirectory;
   quick: QuickStore;
-  openDesign?: DesignOpener;
   /** Opens the host's project settings screen (the top bar's ⚙); wired by index.client.tsx. */
   openSettings?: () => void;
   /** Opens a Space workspace in Paseo; falls back to `navigation.openWorkspace`. */
@@ -205,6 +203,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const initialView = useMemo(() => readViewState(host.id), [host.id]);
   const [selection, setSelection] = useState<ScopeSelection>(initialView?.selection ?? { kind: "all" });
   const [designsOpen, setDesignsOpen] = useState(false);
+  const [designFocusNote, setDesignFocusNote] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [boardLayout, setBoardLayout] = useState(initialView?.boardLayout ?? true);
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
@@ -571,12 +570,13 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     if (kind === "task") return COMPACT_ORDER.map(status => ({ key: `status:${status}`, title: STATUS_LABELS[status], status, items: byStatus[status], collapsible: true }));
     return [{ key: "all", title: "", items: visibleItems, collapsible: false }];
   }, [kind, visibleItems, byStatus]);
+  // A task's design opens inside this plugin's design page, focused on that task's design.
   const openDesign = useCallback((itemId: string) => {
-    const target = designTarget(launches?.records(itemId));
-    if (!target) { toast.show(t("designs.noLaunch"), { variant: "error" }); return; }
-    const result = services?.openDesign?.(target.workspaceId, target.agentId) ?? { ok: false as const, reason: "unavailable" as const };
-    if (!result.ok) toast.show(result.reason === "unavailable" ? t("designs.unavailable") : t("designs.openFailed", { message: result.message ?? "" }), { variant: "error" });
-  }, [launches, services, toast]);
+    const design = designs[itemId] ?? null;
+    if (!design) { toast.show(t("designs.noLaunch"), { variant: "error" }); return; }
+    setDesignFocusNote(itemId);
+    setDesignsOpen(true);
+  }, [designs, toast]);
   const editor = sheet?.mode === "editor" ? sheet.editor : null;
   const latestEditorItem = editor?.original ? allItems.find(item => item.id === editor.original?.id && item.projectId === editor.projectId) ?? null : null;
   const editorChangedElsewhere = Boolean(editor?.original && latestEditorItem && latestEditorItem.revision !== editor.original.revision);
@@ -881,7 +881,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       { value: "prompt", label: t("library.prompts") },
       { value: "idea", label: t("library.ideas") },
     ]} onChange={kind => { setFilters({ kind }); setSelection({ kind: "all" }); }} />;
-  const designsButton = <Button theme={theme} label={t("board.designLibrary")} icon="Library" size="sm" variant={designsOpen ? "primary" : "secondary"} onPress={() => setDesignsOpen(true)} />;
+  const designsButton = <Button theme={theme} label={t("board.designLibrary")} icon="Library" size="sm" variant={designsOpen ? "primary" : "secondary"} onPress={() => { setDesignFocusNote(null); setDesignsOpen(true); }} />;
   const create = compact ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={!board.data} onPress={() => openCreate()} />
     : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={!board.data} onPress={() => openCreate()} />;
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
@@ -910,7 +910,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     ...(spaceEntries.length ? [{ key: "space-panel", section: t("board.sectionManage"), label: t("boardShell.spacePanel"), icon: "LayoutGrid", hint: t("boardShell.spaceCount", { count: spaceEntries.length }), onPress: () => openSpacePanel(undefined) }] : []),
     { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: doneCount }), onPress: () => setArchiveTab("done") },
     { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red", hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => setArchiveTab("trash") },
-    ...(width < 900 ? [{ key: "designs", section: t("board.sectionShare"), label: t("board.designLibrary"), icon: "Library", onPress: () => setDesignsOpen(true) }] : []),
+    ...(width < 900 ? [{ key: "designs", section: t("board.sectionShare"), label: t("board.designLibrary"), icon: "Library", onPress: () => { setDesignFocusNote(null); setDesignsOpen(true); } }] : []),
     { key: "export", section: t("board.sectionShare"), label: t("board.export"), icon: "Share2", onPress: () => setExportOpen(true) },
     { key: "select", section: t("board.sectionOther"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => setSelectedIds(current => current ? null : new Set()) },
   ];
@@ -1038,16 +1038,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
         onOpenSession={openAgent} onOpenSettings={openSettings} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} /> : null}
     </WideSheet>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
-    <DesignsPanel theme={theme} hostId={host.id} open={designsOpen} onClose={() => setDesignsOpen(false)}
-      onOpenDesign={design => {
-        if (!design.noteId) return false;
-        const target = designTarget(launches?.records(design.noteId));
-        if (!target) return false;
-        const result = services?.openDesign?.(target.workspaceId, target.agentId) ?? { ok: false as const, reason: "unavailable" as const };
-        if (!result.ok) return false;
-        setDesignsOpen(false);
-        return true;
-      }} />
+    <DesignsPanel theme={theme} open={designsOpen} focusNoteId={designFocusNote} onClose={() => { setDesignsOpen(false); setDesignFocusNote(null); }} />
     <ExportPanel theme={theme} open={exportOpen} onClose={() => setExportOpen(false)} />
     <SpacePanel theme={theme} hostId={host.id} open={spaceOpen} onClose={() => setSpaceOpen(false)}
       initialKey={spaceTarget?.key ?? null} initialWorkspaceId={spaceTarget?.workspaceId ?? null}

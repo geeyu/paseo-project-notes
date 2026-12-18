@@ -1,0 +1,399 @@
+import { readFile, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import {
+  type Artboard,
+  artboardKind,
+  artboardSchema,
+  designKindSchema,
+  isOpen,
+  type Manifest,
+  manifestSchema,
+  MANIFEST_FILE,
+  README_FILE,
+  slugSchema,
+} from "../shared/design";
+import { formatComment, formatTweaks } from "../shared/prompts";
+import { checkPages } from "./check";
+import { TWEAKS_CSS, tweaksListSchema } from "../shared/tweaks";
+import { compressToWebp } from "./compress";
+import { designDir, designKeyFor, designRoot } from "./paths";
+import { agentLabels, designKeyFromLabels } from "./repo";
+import * as store from "./store";
+import * as sync from "./sync";
+
+function placeholderPage(title: string, artboardTitle: string): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title} · ${artboardTitle}</title>
+<style>
+  :root { --bg: #f6f5f1; --ink: #1f1e1c; --muted: #6b6963; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
+  p { color: var(--muted); }
+</style>
+</head>
+<body>
+  <main data-dc-id="placeholder">
+    <h1>${artboardTitle}</h1>
+    <p>Placeholder: write this artboard's design here.</p>
+  </main>
+</body>
+</html>
+`;
+}
+
+function text(value: string, structuredContent?: unknown) {
+  return structuredContent === undefined ? { text: value } : { text: value, structuredContent };
+}
+
+function failure(message: string) {
+  return { text: message, isError: true };
+}
+
+const REFERENCE_SOURCE = /\.(png|jpe?g|webp|heic|heif)$/i;
+
+/** Local stylesheet hrefs a page links via <link rel="stylesheet">. */
+function linkedStylesheets(html: string): string[] {
+  const hrefs: string[] = [];
+  for (const match of html.matchAll(/<link\b([^>]*)>/gi)) {
+    const attrs = match[1] ?? "";
+    const rel = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+    const relValue = rel?.[1] ?? rel?.[2] ?? rel?.[3] ?? "";
+    if (!relValue.toLowerCase().split(/\s+/).includes("stylesheet")) continue;
+    const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
+    const value = href?.[1] ?? href?.[2] ?? href?.[3];
+    if (value) hrefs.push(value.replace(/&amp;/g, "&"));
+  }
+  return hrefs;
+}
+
+/** A reference image's artboard id: ASCII from the title, with a stable fallback for other scripts. */
+function referenceId(title: string): string {
+  const base = title
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 56);
+  return base || "reference";
+}
+
+/** The signatures of the image formats a reference may come in, so a renamed file is refused. */
+function looksLikeImage(head: Buffer): boolean {
+  if (head.length >= 8 && head.readUInt32BE(0) === 0x89504e47) return true;
+  if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return true;
+  if (head.length >= 12 && head.toString("ascii", 0, 4) === "RIFF" && head.toString("ascii", 8, 12) === "WEBP") return true;
+  if (head.length >= 12 && head.toString("ascii", 4, 8) === "ftyp") {
+    const brand = head.toString("ascii", 8, 12);
+    return /^(?:hei[cxms]|heis|mif1|msf1)$/.test(brand);
+  }
+  return false;
+}
+
+const createInput = z.object({
+  slug: slugSchema.describe("Folder name under design/, e.g. pricing-page"),
+  title: z.string().min(1).max(200).describe("Shown on the canvas"),
+  kind: designKindSchema.describe("prototype, wireframe, one-pager, slides or other"),
+  description: z.string().max(4000).optional().describe("What the design is for"),
+  artboards: z
+    .array(
+      artboardSchema.extend({
+        file: artboardSchema.shape.file.optional().describe("Defaults to <id>.html"),
+      }),
+    )
+    .min(1)
+    .max(48)
+    .describe("Screens to draw; variants of one screen share a group"),
+});
+
+export function createDesignTools(now: () => number = Date.now): AgentToolDefinition[] {
+  async function currentKey(paseo: Parameters<typeof agentLabels>[0], agent: { id: string; workspaceId: string | null; cwd: string }) {
+    const labels = await agentLabels(paseo, agent.workspaceId, agent.id);
+    return designKeyFromLabels(labels) ?? designKeyFor(agent.cwd) ?? undefined;
+  }
+
+  const designCreate = defineAgentTool({
+    name: "design_create",
+    title: "Create a design",
+    description: `Create a design on the Paseo Design canvas: makes <design folder>/<slug>/ with design.json and a placeholder HTML page per artboard, which you then overwrite with the real design. Read the design folder's ${README_FILE} for the conventions — in particular: the phone viewer has a 电脑 view (default, page at its designed width, pan/zoom) and a 手机 view where an artboard without a height reflows to the phone's width (~390px), so such a page must be responsive (single-column narrow layout, no horizontal overflow); a fixed-height artboard keeps its designed size and is scaled down. After the design is implemented in the app, screenshot the result at the same viewport and add it beside its artboard with design_add_reference, so the canvas shows the implementation next to the design.`,
+    input: createInput,
+    async execute(input, { agent, paseo }) {
+      const root = agent.cwd;
+      const manifest: Manifest = {
+        version: 1,
+        title: input.title,
+        kind: input.kind,
+        ...(input.description ? { description: input.description } : {}),
+        artboards: input.artboards.map((artboard) => ({ ...artboard, file: artboard.file ?? `${artboard.id}.html` })),
+      };
+      const checked = manifestSchema.safeParse(manifest);
+      if (!checked.success) return failure(`Invalid design: ${checked.error.issues.map((issue) => issue.message).join("; ")}`);
+      const labels = await agentLabels(paseo, agent.workspaceId, agent.id);
+      const design = await store.initCanvas(root, { paseo, workspaceId: agent.workspaceId, labels });
+      const designKey = design.designKey;
+      const designFolder = design.directory;
+      const dir = designDir(root, input.slug, designKey);
+      // Creating the folder without `recursive` is the claim: one creator wins, the others get EEXIST,
+      // so two agents naming a design alike cannot overwrite each other's pages.
+      try {
+        await mkdir(dir);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        return failure(`${dir}/ already exists. Pick another slug, or edit that design.`);
+      }
+      try {
+        await store.writeManifest(root, input.slug, checked.data, designKey);
+        for (const artboard of checked.data.artboards) {
+          if (artboardKind(artboard) !== "html") continue;
+          await writeFile(path.join(dir, artboard.file), placeholderPage(checked.data.title, artboard.title), "utf8");
+        }
+      } catch (error) {
+        // Give the name back: a half-written folder would block that slug for good.
+        await rm(dir, { recursive: true, force: true });
+        throw error;
+      }
+      // Only lets the home screen open the design next to this agent's chat; the design works without it.
+      await store.rememberDesignAgent(root, input.slug, agent.id, designKey).catch(() => {});
+      sync.touch(designKey);
+      const files = checked.data.artboards.map((artboard) => `- ${dir}/${artboard.file} (${artboard.title}, ${artboard.width}px wide)`);
+      return text(
+        [
+          `Created ${dir}/. It shows on the Design canvas now. Replace each placeholder page with the design:`,
+          ...files,
+          "",
+          `Conventions are in ${designFolder}/${README_FILE}: self-contained pages with local assets only, data-dc-id on every element the user may comment on and on every clickable element, tunable values as CSS custom properties. On the phone the viewer defaults to the 电脑 view (page at its designed width, pan/zoom) and offers a 手机 view where an artboard without a height reflows to the viewer's width (~390px): write responsive CSS and check there is no horizontal overflow; set a height only for phone frames (390x844) or slides. To add artboards later, edit ${MANIFEST_FILE}. When the design is implemented, screenshot the result at the same viewport and add it beside the matching artboard with design_add_reference.`,
+        ].join("\n"),
+        { slug: input.slug, directory: dir, manifest: checked.data },
+      );
+    },
+  });
+
+  const designAddReference = defineAgentTool({
+    name: "design_add_reference",
+    title: "Add a reference image",
+    description:
+      "Add a screenshot or reference picture to a design as an image artboard: compresses it to a WebP under references/, at most 2048 px wide and normally under 500 KB, then puts it on the canvas. Use pairWith to sit it beside the artboard it belongs to. After implementing a design, screenshot the result at the same viewport and add it with pairWith set to that artboard's id.",
+    input: z.object({
+      slug: slugSchema.optional().describe("The design; may be left out when the workspace has exactly one"),
+      title: z.string().min(1).max(120).describe("Shown on the canvas, e.g. Built desktop"),
+      source: z.string().min(1).describe("Absolute path to a PNG, JPEG, WebP or HEIC image"),
+      pairWith: slugSchema.optional().describe("The artboard this reference sits beside"),
+      note: z.string().max(4000).optional().describe("One line about the image, such as the viewport it was taken at"),
+    }),
+    async execute({ slug: wanted, title, source, pairWith, note }, { agent, paseo }) {
+      const root = agent.cwd;
+      if (!path.isAbsolute(source)) return failure(`source must be an absolute path, not ${source}`);
+      const info = await stat(source).catch(() => null);
+      if (!info?.isFile()) return failure(`${source} is not a file`);
+      if (!REFERENCE_SOURCE.test(source)) return failure(`${source} is not a PNG, JPEG, WebP or HEIC image`);
+      const handle = await readFile(source).catch(() => null);
+      if (!handle || !looksLikeImage(handle.subarray(0, 16))) return failure(`${source} does not look like an image`);
+
+      const labels = await agentLabels(paseo, agent.workspaceId, agent.id);
+      const design = await store.initCanvas(root, { paseo, workspaceId: agent.workspaceId, labels });
+      const designKey = design.designKey;
+      let slug = wanted;
+      if (slug === undefined) {
+        const slugs = await store.listSlugs(root, designKey);
+        if (slugs.length !== 1) {
+          return failure(slugs.length === 0 ? `No designs in ${designRoot(root, designKey)}/ yet` : `Name the design with slug: ${slugs.join(", ")}`);
+        }
+        slug = slugs[0]!;
+      }
+      const read = await store.readManifest(root, slug, designKey);
+      if (!read.manifest) return failure(read.error);
+      const pair = pairWith ? read.manifest.artboards.find((artboard) => artboard.id === pairWith) : undefined;
+      if (pairWith && !pair) return failure(`No artboard ${pairWith} in "${slug}"`);
+
+      const ids = new Set(read.manifest.artboards.map((artboard) => artboard.id));
+      let id = referenceId(title);
+      for (let n = 2; ids.has(id); n++) id = `${referenceId(title)}-${n}`;
+      const group = pair?.group ?? pair?.title ?? title;
+
+      let compressed;
+      try {
+        compressed = await compressToWebp(source, path.join(designDir(root, slug, designKey), "references", `${id}.webp`));
+      } catch (error) {
+        return failure(error instanceof Error ? error.message : String(error));
+      }
+      if (compressed.width < 160 || compressed.width > 4096 || compressed.height < 120 || compressed.height > 8192) {
+        return failure(`The compressed image is ${compressed.width}x${compressed.height}, outside the artboard range (160-4096 wide, 120-8192 high)`);
+      }
+      const artboard: Artboard = {
+        id,
+        title,
+        kind: "image",
+        file: `references/${id}.webp`,
+        width: compressed.width,
+        height: compressed.height,
+        group,
+        ...(pairWith ? { pairWith } : {}),
+        ...(note ? { note } : {}),
+      };
+      try {
+        await store.addArtboard(root, slug, artboard, pairWith, designKey);
+      } catch (error) {
+        return failure(error instanceof Error ? error.message : String(error));
+      }
+      sync.touch(designKey);
+      const kb = Math.round(compressed.bytes / 1024);
+      return text(
+        [
+          `Added "${title}" to "${slug}" as artboard ${id}: ${compressed.width}x${compressed.height}, ${kb} KB WebP${compressed.quality ? ` at quality ${compressed.quality}` : ""}.`,
+          pair ? `It sits beside "${pair.title}" in group "${group}".` : `It is in its own group "${group}".`,
+          `File: ${designDir(root, slug, designKey)}/references/${id}.webp`,
+        ].join("\n"),
+        { artboardId: id, bytes: compressed.bytes, quality: compressed.quality, width: compressed.width, height: compressed.height },
+      );
+    },
+  });
+
+  const designList = defineAgentTool({
+    name: "design_list",
+    title: "List designs",
+    description: "List the designs in the workspace's design folder with their artboard and open comment counts.",
+    input: z.object({}),
+    async execute(_input, { agent, paseo }) {
+      const designKey = await currentKey(paseo, agent);
+      const slugs = await store.listSlugs(agent.cwd, designKey);
+      if (slugs.length === 0) {
+        return text(`No designs in ${designRoot(agent.cwd, designKey)}/ yet. Use design_create to start one.`, { designs: [] });
+      }
+      const designs = await Promise.all(slugs.map((slug) => store.summarize(agent.cwd, slug, designKey)));
+      const lines = designs.map((design) =>
+        design.error
+          ? `- ${design.slug}: ${design.error}`
+          : `- ${design.slug}: "${design.title}" (${design.kind}), ${design.artboards} artboards, ${design.openComments} open comments`,
+      );
+      return text(lines.join("\n"), { designs });
+    },
+  });
+
+  const designRead = defineAgentTool({
+    name: "design_read",
+    title: "Read a design",
+    description: "Read a design's manifest, its open comments (each with the element it points at) and the tweak values the user set.",
+    input: z.object({
+      slug: slugSchema,
+      includeResolved: z.boolean().optional().describe("Also list resolved comments"),
+    }),
+    async execute({ slug, includeResolved }, { agent, paseo }) {
+      const designKey = await currentKey(paseo, agent);
+      const read = await store.readManifest(agent.cwd, slug, designKey);
+      if (!read.manifest) return failure(read.error);
+      const all = (await store.readComments(agent.cwd, slug, designKey)).comments;
+      const comments = includeResolved ? all : all.filter(isOpen);
+      const header = `${designDir(agent.cwd, slug, designKey)}/${MANIFEST_FILE}:\n${JSON.stringify(read.manifest, null, 2)}`;
+      const body = comments.length
+        ? `${includeResolved ? "Comments" : "Open comments"}:\n\n${comments.map((comment) => formatComment(comment, read.manifest)).join("\n\n")}`
+        : "No open comments.";
+      const values = await store.readTweakValues(agent.cwd, slug, designKey).catch(() => ({}));
+      const tweaks = read.manifest.tweaks?.length ? `\n\nTweak values set on the canvas:\n${formatTweaks(read.manifest, values)}` : "";
+      return text(`${header}\n\n${body}${tweaks}`, { manifest: read.manifest, comments, tweakValues: values });
+    },
+  });
+
+  const designResolve = defineAgentTool({
+    name: "design_resolve_comments",
+    title: "Resolve design comments",
+    description:
+      "Mark comments on a design as resolved once you have made the change, each with one line on what you changed for that comment. The canvas shows each note on its own comment.",
+    input: z.object({
+      slug: slugSchema,
+      resolutions: z
+        .array(
+          z.object({
+            comment: z.union([z.number().int().min(1), z.string().min(1)]).describe("Comment number (e.g. 3) or id"),
+            note: z.string().min(1).max(2000).describe("One line on what you changed for this comment"),
+          }),
+        )
+        .min(1),
+    }),
+    async execute({ slug, resolutions }, { agent, paseo }) {
+      const designKey = await currentKey(paseo, agent);
+      const result = await store.resolveComments(agent.cwd, slug, resolutions, now(), designKey);
+      sync.touch(designKey ?? designKeyFor(agent.cwd));
+      const parts: string[] = [];
+      if (result.resolved.length) parts.push(`Resolved ${result.resolved.map((n) => `#${n}`).join(", ")}.`);
+      if (result.unknown.length) parts.push(`No such comments: ${result.unknown.join(", ")}.`);
+      return { text: parts.join(" "), structuredContent: result, isError: result.resolved.length === 0 };
+    },
+  });
+
+  const designSetTweaks = defineAgentTool({
+    name: "design_set_tweaks",
+    title: "Set a design's tweaks",
+    description: `Declare the controls the canvas shows beside a design: each tweak drives one CSS custom property the pages read (color, range, toggle between two CSS values, or select among several). Replaces the design's whole tweak list; an empty list removes them. Values the user already set are kept when they still fit. Pages should link ${TWEAKS_CSS} last in <head>.`,
+    input: z.object({ slug: slugSchema, tweaks: tweaksListSchema }),
+    async execute({ slug, tweaks }, { agent, paseo }) {
+      const designKey = await currentKey(paseo, agent);
+      const read = await store.readManifest(agent.cwd, slug, designKey);
+      if (!read.manifest) return failure(read.error);
+      const { unused } = await store.setTweaks(agent.cwd, slug, tweaks, designKey);
+      sync.touch(designKey ?? designKeyFor(agent.cwd));
+      const lines = [tweaks.length ? `Set ${tweaks.length} tweaks on "${slug}". They show in the canvas's Tweaks panel.` : `Removed the tweaks of "${slug}".`];
+      if (unused.length) lines.push(`No page reads ${unused.join(", ")} yet: use var(${unused[0]}) in the CSS, or the control will do nothing.`);
+      return text(lines.join("\n"), { unused });
+    },
+  });
+
+  const designCheck = defineAgentTool({
+    name: "design_check",
+    title: "Check a design's pages",
+    description:
+      "Run the canvas's deterministic quality floor over a design's HTML pages, including the local stylesheets they link: remote/network resources, localStorage (blocked in the sandbox), icon buttons without an accessible name, missing alt text or data-dc-id, clickable controls without data-dc-id, transition: all, missing reduced-motion fallback, outline: none without :focus-visible, text below 12px, and phone readability (an artboard without a fixed height reflows to ~390px on a phone and needs a viewport meta and a narrow-screen media query). Read-only. Run it before saying a design is done, and fix every error.",
+    input: z.object({ slug: slugSchema }),
+    async execute({ slug }, { agent, paseo }) {
+      const designKey = await currentKey(paseo, agent);
+      const dir = designDir(agent.cwd, slug, designKey);
+      const read = await store.readManifest(agent.cwd, slug, designKey);
+      if (!read.manifest) return failure(read.error);
+      const pages: { file: string; html: string; reflow: boolean }[] = [];
+      const styles: { file: string; css: string }[] = [];
+      const seenStyles = new Set<string>();
+      for (const artboard of read.manifest.artboards) {
+        if (artboardKind(artboard) !== "html") continue;
+        const pagePath = path.join(dir, artboard.file);
+        let html: string;
+        try {
+          html = await readFile(pagePath, "utf8");
+        } catch {
+          // A missing page is reported by design_read; the check only reads what exists.
+          continue;
+        }
+        pages.push({ file: artboard.file, html, reflow: artboard.height == null });
+        for (const href of linkedStylesheets(html)) {
+          if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) continue;
+          const clean = (href.split(/[?#]/)[0] ?? "").trim();
+          if (clean === "") continue;
+          const abs = path.resolve(path.dirname(pagePath), clean);
+          const rel = path.relative(dir, abs);
+          if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) continue;
+          if (seenStyles.has(abs)) continue;
+          seenStyles.add(abs);
+          try {
+            styles.push({ file: rel.split(path.sep).join("/"), css: await readFile(abs, "utf8") });
+          } catch {
+            // A missing stylesheet is reported by design_read; the check only reads what exists.
+          }
+        }
+      }
+      const findings = checkPages([...pages, ...styles]);
+      const errors = findings.filter((finding) => finding.level === "error").length;
+      const warns = findings.length - errors;
+      const scope = styles.length === 0 ? `${pages.length} page(s)` : `${pages.length} page(s) and ${styles.length} stylesheet(s)`;
+      if (findings.length === 0) {
+        return text(`Checked ${scope} of "${slug}": no findings.`, { findings, pages: pages.length, stylesheets: styles.length });
+      }
+      const lines = findings.map((finding) => `${finding.file}:${finding.line} [${finding.level}] ${finding.rule}: ${finding.message}`);
+      const summary = `Checked ${scope} of "${slug}": ${errors} error(s), ${warns} warning(s).\n\n${lines.join("\n")}`;
+      return { text: summary, structuredContent: { findings, pages: pages.length, stylesheets: styles.length }, isError: errors > 0 };
+    },
+  });
+
+  return [designCreate, designAddReference, designList, designRead, designResolve, designSetTweaks, designCheck];
+}
