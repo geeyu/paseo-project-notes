@@ -84,25 +84,33 @@ export async function readDesignFolderManifest(dir: string): Promise<{ title: st
   } catch { return null; }
 }
 
-/** This plugin's design canvas registry: one index shared by the live design workspace and status views. */
+/** This plugin's design canvas registry: the single source for both the live design workspace and status views. */
 export function canvasRegistryFile(env: Record<string, string | undefined> = process.env): string {
   return path.join(paseoHome(env), "plugin-data", "project-notes", "canvas-registry.json");
 }
 
-function legacyCanvasRegistryFile(env: Record<string, string | undefined> = process.env): string {
+/** The legacy design-canvas index, read only when the primary file does not exist. */
+export function legacyCanvasRegistryFile(env: Record<string, string | undefined> = process.env): string {
   return path.join(paseoHome(env), "plugin-data", "design-canvas", "registry.json");
 }
 
+/**
+ * Reads this plugin's canvas registry. The legacy design-canvas file is read only when the primary file does not
+ * exist; a primary file that exists but is corrupt yields null instead of silently showing old data.
+ */
 async function readCanvasRegistry(env: Record<string, string | undefined>): Promise<{ repo?: unknown; entries?: unknown } | null> {
-  for (const file of [canvasRegistryFile(env), legacyCanvasRegistryFile(env)]) {
-    const raw = await readFile(file, "utf8").catch(() => null);
-    if (raw === null) continue;
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as { repo?: unknown; entries?: unknown };
-    } catch { /* try the next location */ }
+  let raw: string | null = null;
+  try {
+    raw = await readFile(canvasRegistryFile(env), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
   }
-  return null;
+  if (raw === null) raw = await readFile(legacyCanvasRegistryFile(env), "utf8").catch(() => null);
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as { repo?: unknown; entries?: unknown } : null;
+  } catch { return null; }
 }
 
 /**
@@ -113,13 +121,9 @@ async function readCanvasRegistry(env: Record<string, string | undefined>): Prom
 export async function liveDesignRepoRoot(env: Record<string, string | undefined> = process.env): Promise<string | null> {
   const configured = env.PASEO_DESIGN_REPO?.trim();
   if (configured) return configured;
-  const raw = await readFile(canvasRegistryFile(env), "utf8").catch(() => null);
-  if (raw === null) return null;
-  try {
-    const registry: unknown = JSON.parse(raw);
-    const repo = (registry as { repo?: unknown } | null)?.repo;
-    return typeof repo === "string" && repo.trim() ? repo.trim() : null;
-  } catch { return null; }
+  const record = await readCanvasRegistry(env);
+  const repo = record?.repo;
+  return typeof repo === "string" && repo.trim() ? repo.trim() : null;
 }
 
 /** Reports live beside the design keys in their own folder: <design repo>/designs/reports/<slug>/. */

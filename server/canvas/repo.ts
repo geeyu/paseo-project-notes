@@ -56,7 +56,7 @@ designs/
 \`\`\`
 
 - 目录名就是 designKey：\`note-<itemId>\` 优先，否则 \`ws-<sha256(workspaceDir)[:12]>\`。
-- 索引在 \`$PASEO_HOME/plugin-data/design-canvas/registry.json\`（默认 \`~/.paseo\`）。
+- 索引在 \`$PASEO_HOME/plugin-data/project-notes/canvas-registry.json\`（默认 \`~/.paseo\`）。
   git 目录是真相，索引丢了可以按目录重建。
 - 工作区的 \`design/\` 不再是软链：插件按 registry 把 \`designRoot()\` 解析到这里的对应目录。
 - 旧 Space 的 \`design/\` 在第一次初始化时被复制进来，原目录保留。
@@ -64,7 +64,7 @@ designs/
 ## 手动维护
 
 \`\`\`sh
-cd ~/space/code/geeyu/paseo-designs
+cd "$PASEO_DESIGN_REPO"     # 未设置时为已配置的设计仓库路径（默认 $PASEO_HOME/plugin-data/project-notes/designs-workspace）
 git status --short          # 看未提交的改动
 git add -A -- designs/<key> ':!**/.env*' ':!**/*.pem' ':!**/*.key'
 git commit -m "design: <slug>"

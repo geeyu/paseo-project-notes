@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { DesignStatus } from "../shared/launch";
 import { daemonHome } from "./steerable-providers";
+import { legacyRegistryFile, registryFile } from "./canvas/registry";
 
 const run = promisify(execFile);
 /** A design read must never delay the board: git answers within this, or the branch is simply unknown. */
@@ -44,11 +45,7 @@ async function defaultNoteWorkspaces(): Promise<Map<string, Set<string>>> {
 
 /** `$PASEO_HOME/plugin-data/project-notes/canvas-registry.json`, where this plugin records its designs. */
 export function designRegistryFile(home = daemonHome()): string {
-  return join(home, "plugin-data", "project-notes", "canvas-registry.json");
-}
-
-function legacyDesignRegistryFile(home = daemonHome()): string {
-  return join(home, "plugin-data", "design-canvas", "registry.json");
+  return registryFile({ PASEO_HOME: home });
 }
 
 /**
@@ -76,7 +73,7 @@ export class DesignStatusService {
     for (const id of ids) result[id] = null;
     if (!ids.length) return result;
     const primary = this.registryFile();
-    const files = primary === designRegistryFile() ? [primary, legacyDesignRegistryFile()] : [primary];
+    const files = primary === designRegistryFile() ? [primary, legacyRegistryFile({ PASEO_HOME: daemonHome() })] : [primary];
     let registry: RegistryFile | null = null;
     for (let index = 0; index < files.length && !registry; index += 1) {
       const file = files[index]!;

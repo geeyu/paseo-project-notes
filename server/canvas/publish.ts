@@ -33,19 +33,21 @@ export interface PublishToHubOptions {
 
 async function resolveCliPath(readConfig: ReadDaemonConfig | undefined, options: PublishToHubOptions): Promise<string | undefined> {
   if (options.cliPath) return options.cliPath;
-  const fromEnv = process.env[PROJECT_NOTES_CLI_ENV]?.trim();
+  const env = options.env ?? process.env;
+  const fromEnv = env[PROJECT_NOTES_CLI_ENV]?.trim();
   if (fromEnv) return fromEnv;
   if (!readConfig) return undefined;
+  // A config read failure is reported to the caller; only a missing plugin entry or binary means no CLI path.
+  const { config } = await readConfig();
+  const pluginDir = config.plugins?.[PROJECT_NOTES_PLUGIN]?.path?.trim();
+  if (!pluginDir) return undefined;
+  const candidate = path.join(pluginDir, "bin", "notes.mjs");
   try {
-    const { config } = await readConfig();
-    const pluginDir = config.plugins?.[PROJECT_NOTES_PLUGIN]?.path?.trim();
-    if (!pluginDir) return undefined;
-    const candidate = path.join(pluginDir, "bin", "notes.mjs");
     await access(candidate);
-    return candidate;
   } catch {
     return undefined;
   }
+  return candidate;
 }
 
 /** Publishes a design through the in-process project-notes report builder. */

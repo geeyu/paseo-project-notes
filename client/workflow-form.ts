@@ -118,12 +118,6 @@ export function setRole(config: WorkflowConfig, role: string, profileId: string)
   return { ...config, roles: { ...config.roles, [role]: profileId } };
 }
 
-export function addRole(config: WorkflowConfig, name: string): WorkflowConfig {
-  const role = name.trim();
-  if (!role || Object.prototype.hasOwnProperty.call(config.roles, role)) return config;
-  return { ...config, roles: { ...config.roles, [role]: "" } };
-}
-
 export function setDefaultWorkflow(config: WorkflowConfig, workflowId: string): WorkflowConfig {
   if (!config.workflows.items[workflowId]) return config;
   return { ...config, workflows: { ...config.workflows, default: workflowId } };
@@ -135,11 +129,11 @@ export function renameWorkflow(config: WorkflowConfig, workflowId: string, name:
   return { ...config, workflows: { ...config.workflows, items: { ...config.workflows.items, [workflowId]: { ...workflow, name } } } };
 }
 
-export function addWorkflow(config: WorkflowConfig, defaultAgent = "implementation"): { config: WorkflowConfig; id: string } {
+export function addWorkflow(config: WorkflowConfig): { config: WorkflowConfig; id: string } {
   let sequence = Object.keys(config.workflows.items).length + 1;
   let id = `workflow-${sequence}`;
   while (config.workflows.items[id]) id = `workflow-${++sequence}`;
-  const workflow: Workflow = { name: t("workflowSettings.workflowsNewName"), stages: [{ id: t("workflowSettings.workflowsNewStage"), agent: defaultAgent }] };
+  const workflow: Workflow = { name: t("workflowSettings.workflowsNewName"), stages: [{ id: t("workflowSettings.workflowsNewStage"), role: "orchestrator" }] };
   return {
     id,
     config: { ...config, workflows: { ...config.workflows, items: { ...config.workflows.items, [id]: workflow } } },
@@ -182,12 +176,12 @@ export function renameStage(config: WorkflowConfig, workflowId: string, index: n
   });
 }
 
-export function addStage(config: WorkflowConfig, workflowId: string, defaultAgent = "implementation"): WorkflowConfig {
+export function addStage(config: WorkflowConfig, workflowId: string): WorkflowConfig {
   return updateWorkflow(config, workflowId, workflow => {
     let sequence = workflow.stages.length + 1;
     let id = `stage-${sequence}`;
     while (workflow.stages.some(stage => stage.id === id)) id = `stage-${++sequence}`;
-    return { ...workflow, stages: [...workflow.stages, { id, agent: defaultAgent }] };
+    return { ...workflow, stages: [...workflow.stages, { id, role: "orchestrator" }] };
   });
 }
 

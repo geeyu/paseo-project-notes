@@ -167,6 +167,13 @@ export function templatePlaceholders(template: string): string[] {
   return names;
 }
 
+/** How many times a template substitutes one variable; each occurrence becomes its own copy of the value. */
+export function templatePlaceholderCount(template: string, name: string): number {
+  let count = 0;
+  for (const match of template.matchAll(TOKEN)) if ((match[1] ?? match[2]) === name) count += 1;
+  return count;
+}
+
 export type TemplateVars = Record<string, string | number | null | undefined>;
 
 /**
@@ -197,6 +204,30 @@ export const TEMPLATE_VARIABLES: Record<WorkflowTemplateKey | "spaceTitle", read
 
 export function templateVariables(key: WorkflowTemplateKey, _config?: WorkflowConfig): readonly string[] {
   return TEMPLATE_VARIABLES[key];
+}
+
+/** The designDoc template applied to a stage; empty unless the stage opts into design-canvas. */
+export function designDocTemplate(config: WorkflowConfig, stage: WorkflowStage): string {
+  return stage.labels?.["design-canvas/enabled"] === "true" && config.templates.designDoc.trim() ? config.templates.designDoc : "";
+}
+
+export interface DesignStageVars {
+  id: string;
+  itemId: string;
+  title: string;
+  body: string;
+  pool?: string | null;
+  cli?: string | null;
+}
+
+/** Render the design-stage brief appended to a design stage's prompt; empty for other stages or a blank template. */
+export function renderStageDesignDoc(config: WorkflowConfig, stage: WorkflowStage, vars: DesignStageVars): string {
+  const template = designDocTemplate(config, stage);
+  if (!template) return "";
+  return renderTemplate(template, {
+    id: vars.id, itemId: vars.itemId, title: vars.title, body: vars.body,
+    pool: vars.pool ?? "", cli: vars.cli ?? "",
+  });
 }
 
 /** The logical role a stage names (`role` or `agent: "role:x"`), if any. */
@@ -268,9 +299,10 @@ export function validateWorkflowConfig(config: WorkflowConfig, availableProfiles
       stageIds.add(stage.id);
       const role = stageRole(stage);
       if (role) {
+        const rolePath = `${stagePath}.${stage.role ? "role" : "agent"}`;
         const profileId = config.roles[role];
-        if (!profileId) push("role.unmapped", `${stagePath}.role`, t("workflows.roleUnmapped", { role }));
-        else if (availableProfiles && !availableProfiles.includes(profileId)) push("profile.missing", `${stagePath}.role`, t("workflows.profileMissing", { profile: profileId }));
+        if (!profileId) push("role.unmapped", rolePath, t("workflows.roleUnmapped", { role }));
+        else if (availableProfiles && !availableProfiles.includes(profileId)) push("profile.missing", rolePath, t("workflows.profileMissing", { profile: profileId }));
       } else if (stage.agent) {
         if (availableProfiles && !availableProfiles.includes(stage.agent)) push("profile.missing", `${stagePath}.agent`, t("workflows.profileMissing", { profile: stage.agent }));
       } else {

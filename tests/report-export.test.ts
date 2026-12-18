@@ -273,6 +273,9 @@ describe("buildExport", () => {
     await writeFile(path.join(root, "launches", "launch-2.json"), JSON.stringify({
       launchId: "launch-2", workspaceId: "wks_space_1", agentId: "agent-2", stage: "archived", archivedAt: "2026-01-03T00:00:00.000Z", createdAt: "2026-01-03T00:00:00.000Z",
     }), "utf8");
+    await writeFile(path.join(root, "launches", "launch-3.json"), JSON.stringify({
+      launchId: "launch-3", workspaceId: null, spaceId: "wks_space_1", agentId: "agent-3", stage: "started", createdAt: "2026-01-04T00:00:00.000Z",
+    }), "utf8");
     const built = await buildExport({
       scope: "board",
       include: { notes: false, designs: false, comments: false, spacePages: true, launches: true },
@@ -285,8 +288,9 @@ describe("buildExport", () => {
     expect(snapshot.spacePages).toEqual([
       expect.objectContaining({ spaceId: "wks_space_1", spaceTitle: "前端 Space", pageId: "agent-1", stage: "design", status: "started" }),
       expect.objectContaining({ spaceId: "wks_space_1", pageId: "agent-2", status: "archived" }),
+      expect.objectContaining({ spaceId: "wks_space_1", pageId: "agent-3", status: "started" }),
     ]);
-    expect(snapshot.launches.map((item: { launchId: string }) => item.launchId)).toEqual(["launch-1", "launch-2"]);
+    expect(snapshot.launches.map((item: { launchId: string }) => item.launchId)).toEqual(["launch-1", "launch-2", "launch-3"]);
   });
 
   it("packs active canvas designs associated with a launch Space", async () => {
