@@ -175,7 +175,8 @@
     "repoPickerLabel": "Choose repository",
     "mobileBodyHintTask": "Say what to do; the title is generated for you",
     "moreOptions": "More options",
-    "lessOptions": "Fewer options"
+    "lessOptions": "Fewer options",
+    "repoModuleDefault": "Default · module binding"
   },
   "detail": {
     "start": "Start work",
@@ -853,7 +854,9 @@
     "poolInUse": "This pool still has tasks. Move or delete them first.",
     "filterLimit": "Saved views are limited to 40.",
     "filterMissing": "That saved view is gone. Refresh the library.",
-    "repoMissing": "The chosen repository is not in the current project list. Refresh and select it again."
+    "repoMissing": "The chosen repository is not in the current project list. Refresh and select it again.",
+    "moduleLimit": "Modules are limited to 300.",
+    "moduleMissing": "The module is gone. Refresh the library."
   },
   "bind": {
     "title": "Link a workspace",
@@ -1427,6 +1430,7 @@
     "reposTitle": "Bound repositories",
     "addRepo": "Add repository",
     "repoRemove": "Remove repository {name}",
-    "setDefaultRepo": "Set as default repository"
+    "setDefaultRepo": "Set as default repository",
+    "pathSeparator": " / "
   }
 }

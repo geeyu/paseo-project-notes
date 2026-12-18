@@ -175,7 +175,8 @@
     "repoPickerLabel": "选择代码仓库",
     "mobileBodyHintTask": "直接说要做的事，标题会自动生成",
     "moreOptions": "更多选项",
-    "lessOptions": "收起选项"
+    "lessOptions": "收起选项",
+    "repoModuleDefault": "默认 · 模块绑定"
   },
   "detail": {
     "start": "开始处理",
@@ -817,7 +818,9 @@
     "poolInUse": "这个需求池里还有任务，先移走或删除它们。",
     "filterLimit": "筛选最多 40 个。",
     "filterMissing": "筛选已不存在，请刷新。",
-    "repoMissing": "所选仓库不在当前项目列表中，请刷新后重新选择。"
+    "repoMissing": "所选仓库不在当前项目列表中，请刷新后重新选择。",
+    "moduleLimit": "模块最多 300 个。",
+    "moduleMissing": "模块已不存在，请刷新。"
   },
   "bind": {
     "title": "关联工作区",
@@ -1391,6 +1394,7 @@
     "reposTitle": "绑定仓库",
     "addRepo": "添加仓库",
     "repoRemove": "移除仓库 {name}",
-    "setDefaultRepo": "设为默认仓库"
+    "setDefaultRepo": "设为默认仓库",
+    "pathSeparator": " / "
   }
 }
