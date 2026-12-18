@@ -345,3 +345,22 @@ export function expandSkillRoot(root: string, home: string, env: Record<string, 
 export function renderSpaceTitle(template: string, vars: TemplateVars): string {
   return renderTemplate(template, vars, { lenient: true }).trim();
 }
+/** Maximum prompt length the plugin hands to Paseo; shared by the server budget and the launch dialog. */
+export const PROMPT_LIMIT = 32_000;
+
+/** Truncate with an ellipsis so the result never exceeds `limit` characters. */
+export function clipPrompt(text: string, limit: number): string {
+  return text.length <= limit ? text : limit > 0 ? `${text.slice(0, limit - 1)}…` : "";
+}
+
+/**
+ * Append a rendered design brief to the task text while keeping the whole prompt within the limit. The brief is
+ * kept whole and only the task text is clipped first; a brief larger than the limit is clipped on its own.
+ */
+export function promptWithDesignDoc(taskText: string, designDoc: string, limit: number = PROMPT_LIMIT): string {
+  if (!designDoc || taskText.includes(designDoc)) return clipPrompt(taskText, limit);
+  const separator = "\n\n";
+  const room = limit - designDoc.length - separator.length;
+  if (room <= 0) return clipPrompt(designDoc, limit);
+  return `${clipPrompt(taskText, room)}${separator}${designDoc}`;
+}

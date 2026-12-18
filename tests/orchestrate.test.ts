@@ -78,6 +78,20 @@ describe("design stage brief", () => {
     expect(prompt).toContain("—— 设计阶段要求 ——\n正文：");
     expect(prompt.endsWith("\n设计说明结尾")).toBe(true);
   });
+
+  it("budgets a prepended sync note so the design brief survives a huge body", () => {
+    const syncNote = "先同步手记：{itemId}｜{title}\n";
+    const config = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
+      templates: { syncNote, designDoc: "—— 设计阶段要求 ——\n标题：{title}｜池：{pool}\n正文摘要：{body}\n设计说明结尾" },
+      workflows: { default: "custom", items: { custom: { name: "自定义", stages: [{ id: "run", role: "orchestrator", syncNote: true, labels: { "design-canvas/enabled": "true" } }] } } },
+    });
+    const title = "超长正文的任务";
+    const prompt = orchestrationInput({ ...input, workflow: "custom" }, item(childId, title, "长".repeat(40_000)), options, "/plugin/bin/notes.mjs", null, config, { pool: "AI 伴学" }).prompt;
+    expect(prompt.length).toBeLessThanOrEqual(32_000);
+    expect(prompt.startsWith(`先同步手记：${childId}｜${title}\n`)).toBe(true);
+    expect(prompt).toContain("—— 设计阶段要求 ——\n标题：超长正文的任务｜池：AI 伴学\n正文摘要：");
+    expect(prompt.endsWith("\n设计说明结尾")).toBe(true);
+  });
 });
 
 describe("prompt and idea launches", () => {

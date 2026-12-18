@@ -61,6 +61,7 @@ beforeEach(() => {
   vi.useFakeTimers(); host.calls.length = 0; host.handlers.clear();
   item = { id: `00000000-0000-4000-8000-${(++sequence).toString().padStart(12, "0")}`, projectId: project.id, revision: 1, kind: "task", title: "原始标题", body: "原始任务", status: "todo", priority: "normal", pinned: false, createdAt: now, updatedAt: now, deletedAt: null };
   host.handlers.set("project-notes.launch-options", async () => ({ projects: [project], project, providers: [{ id: "claude", label: "Claude", status: "ready", error: null, models: [{ id: "default", label: "默认模型", isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null }], modes: [], defaultModeId: null }], agents: [] }));
+  host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 0, pools: [], filters: [] }));
   host.handlers.set("project-notes.launch-status", async () => null);
 });
 afterEach(async () => { await act(async () => renderer?.unmount()); client?.clear(); vi.useRealTimers(); });
@@ -205,21 +206,47 @@ describe("workflow selection", () => {
     expect(prompt.split("设计说明：")).toHaveLength(2);
   });
 
-  it("includes global workflow issues in the launch validation list", async () => {
+  it("blocks on workflow errors but leaves warnings and other workflows out", async () => {
     const config = structuredClone(DEFAULT_WORKFLOW_CONFIG);
     host.handlers.set("project-notes.workflows.read", async () => ({
       revision: 1, config, defaults: config,
       issues: [
         { code: "template.invalid_variable", path: "templates.task", message: "模板变量 x 不可用" },
-        { code: "template.invalid_variable", path: "workflows.items.other.stages.0.template", message: "其他工作流的问题" },
+        { code: "role.unmapped", path: "workflows.items.direct.stages.0.role", message: "角色 orchestrator 未映射" },
+        { code: "role.unmapped", path: "workflows.items.other.stages.0.role", message: "其他工作流的问题" },
       ],
     }));
     host.handlers.set("project-notes.space-panel", async () => ({ spaces: [] }));
     await mount();
     await press("工作流");
     await press("通用直接实现");
-    expect(texts()).toContain("模板变量 x 不可用");
+    expect(texts()).toContain("角色 orchestrator 未映射");
+    expect(texts()).not.toContain("模板变量 x 不可用");
     expect(texts()).not.toContain("其他工作流的问题");
     expect(buttons("创建工作区并开始")[0]!.props.disabled).toBe(true);
+  });
+
+  it("renders the pool name in the design brief and keeps an oversized prompt within the limit", async () => {
+    const poolId = "pool-ai";
+    item = { ...item, poolId };
+    host.handlers.set("project-notes.taxonomy.read", async () => ({
+      revision: 1, pools: [{ id: poolId, name: "AI 伴学", color: "blue", order: 0, createdAt: now, repoIds: [] }], filters: [],
+    }));
+    const config = structuredClone(DEFAULT_WORKFLOW_CONFIG);
+    config.templates.designDoc = "设计说明：{title}｜{pool}\n结尾标记";
+    host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config, defaults: config, issues: [] }));
+    host.handlers.set("project-notes.space-panel", async () => ({ spaces: [] }));
+    host.handlers.set("project-notes.launch", async (input: LaunchInput) => receipt(input.launchId));
+    await mount();
+    await press("工作流");
+    await press("先设计再实现");
+    await change("任务说明", "长".repeat(40_000));
+    await press("创建工作区并开始");
+    await advance(0);
+    const prompt = launches()[0]!.input.prompt;
+    const designDoc = "设计说明：原始标题｜AI 伴学\n结尾标记";
+    expect(prompt.length).toBeLessThanOrEqual(32_000);
+    expect(prompt.endsWith(`\n\n${designDoc}`)).toBe(true);
+    expect(prompt.split("设计说明：")).toHaveLength(2);
   });
 });
