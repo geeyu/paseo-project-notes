@@ -5,8 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { publishToHub } from "../server/canvas/publish";
 import { ensureRepo } from "../server/canvas/repo";
 import { listEntries, registryFile, repoPath } from "../server/canvas/registry";
-import { listActiveDesigns, liveDesignRepoRoot } from "../server/design-library";
-import { reportRoot } from "../server/report";
+import { listActiveDesigns, liveDesignRepoRoot, resolveDesignFolder } from "../server/design-library";
+import { buildExport, listExportRecords, reportRoot } from "../server/report";
 
 const directories: string[] = [];
 
@@ -103,6 +103,64 @@ describe("self-contained design data paths", () => {
     const env = { PASEO_HOME: home };
     expect(await liveDesignRepoRoot(env)).toBeNull();
     expect(await listActiveDesigns(env)).toEqual([]);
+  });
+
+  it("never leaks host designs or export records into an isolated env", async () => {
+    const base = await mkdtemp(path.join(tmpdir(), "pn-s2-isolation-"));
+    directories.push(base);
+    const hostHome = path.join(base, "host-home");
+    const isoHome = path.join(base, "iso-home");
+    const hostKey = "note-00000000-0000-4000-8000-000000000011";
+    const isoKey = "note-00000000-0000-4000-8000-000000000012";
+    const hostRepo = path.join(hostHome, "plugin-data", "project-notes", "designs-workspace");
+    const isoRepo = path.join(isoHome, "plugin-data", "project-notes", "designs-workspace");
+    const writeDesign = async (dir: string, title: string) => {
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, "design.json"), JSON.stringify({ version: 1, title, artboards: [] }), "utf8");
+    };
+    // The external host home carries a live design, a snapshot-library design, a legacy registry and an export record.
+    await writeDesign(path.join(hostRepo, "designs", hostKey, "host-demo"), "宿主机设计");
+    await writeFile(path.join(hostHome, "plugin-data", "project-notes", "canvas-registry.json"), JSON.stringify({
+      version: 1, repo: hostRepo, entries: { [hostKey]: { designKey: hostKey, dir: `designs/${hostKey}`, workspaceIds: [] } },
+    }), "utf8");
+    await writeDesign(path.join(hostHome, "plugin-data", "project-notes", "designs", hostKey, "snap-demo"), "宿主机快照设计");
+    const legacy = path.join(hostHome, "plugin-data", "design-canvas", "registry.json");
+    await mkdir(path.dirname(legacy), { recursive: true });
+    await writeFile(legacy, JSON.stringify({
+      version: 1, repo: hostRepo, entries: { [hostKey]: { designKey: hostKey, dir: `designs/${hostKey}`, workspaceIds: [] } },
+    }), "utf8");
+    const stamp = "2026-03-04T05:06:07.000Z";
+    await writeFile(path.join(hostHome, "plugin-data", "project-notes", "exports.json"), JSON.stringify({
+      version: 1,
+      exports: [{ id: "exp-host", dir: "exports/exp-host", title: "宿主机导出", scope: "design", createdAt: stamp, snapshotAt: stamp, shareId: "a".repeat(32), host: "127.0.0.1", port: 0, status: "exported" }],
+    }), "utf8");
+
+    await writeDesign(path.join(isoRepo, "designs", isoKey, "iso-demo"), "隔离设计");
+    await writeFile(path.join(isoHome, "plugin-data", "project-notes", "canvas-registry.json"), JSON.stringify({
+      version: 1, repo: isoRepo, entries: { [isoKey]: { designKey: isoKey, dir: `designs/${isoKey}`, workspaceIds: [] } },
+    }), "utf8");
+
+    const saved = { home: process.env.PASEO_HOME, repo: process.env.PASEO_DESIGN_REPO };
+    delete process.env.PASEO_DESIGN_REPO;
+    process.env.PASEO_HOME = hostHome;
+    try {
+      const env = { PASEO_HOME: isoHome };
+      expect((await listActiveDesigns(env)).map(entry => `${entry.key}/${entry.slug}`)).toEqual([`${isoKey}/iso-demo`]);
+      expect(await resolveDesignFolder(hostKey, "host-demo", env)).toBeNull();
+      expect(await resolveDesignFolder(hostKey, "snap-demo", env)).toBeNull();
+      expect(await listExportRecords({ env })).toEqual([]);
+
+      const result = await buildExport(
+        { scope: "pool", include: { notes: false, designs: true, comments: false, spacePages: false, launches: false } },
+        { env, root: reportRoot(env), loadBoard: async () => ({ boards: [], projects: [] }) },
+      );
+      expect(result.snapshot.designs.map(design => `${design.key}/${design.slug}`)).toEqual([`${isoKey}/iso-demo`]);
+      expect(JSON.stringify(result.snapshot)).not.toContain("宿主机设计");
+      expect(JSON.stringify(result.snapshot)).not.toContain("宿主机快照设计");
+    } finally {
+      if (saved.home === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = saved.home;
+      if (saved.repo === undefined) delete process.env.PASEO_DESIGN_REPO; else process.env.PASEO_DESIGN_REPO = saved.repo;
+    }
   });
 
   it("writes a generic design README with the plugin registry path", async () => {

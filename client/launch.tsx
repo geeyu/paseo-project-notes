@@ -8,12 +8,13 @@ import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { launchOptionsRpc, launchRpc, launchStatusRpc, type LaunchInput, type LaunchOptions, type LaunchReceipt } from "../shared/launch";
 import { spacePanelRpc } from "../shared/spaces";
-import { issuesForWorkflow, renderStageDesignDoc, stageRole, workflowsReadRpc } from "../shared/workflows";
+import { readTaxonomyRpc } from "../shared/taxonomy";
+import { issuesForWorkflow, promptWithDesignDoc, renderStageDesignDoc, stageRole, workflowsReadRpc } from "../shared/workflows";
 import { fileReferences } from "../shared/files";
 import { Banner, Button, Chip, Divider, aria, MetaLine, ProjectMark, SearchField, Skeleton, Spacer, fontSize, hairline, radius, space, toneColor, type Tone } from "./kit";
 import { FieldLabel, FormField, PickerButton } from "./ui";
 import { useForeground } from "./visibility";
-import { workflowHasDesignStage } from "./workflow-form";
+import { issueLevel, workflowHasDesignStage } from "./workflow-form";
 
 type Form = { projectId: string; title: string; prompt: string; baseBranch: string; profileId: string | null; provider: string; model: string; modeId: string; thinkingOptionId: string; workflow: string };
 type LaunchSession = { launchId: string; form: Form; input: LaunchInput | null; receipt: LaunchReceipt | null; error: string | null; initialized: boolean; autoOpened: boolean; options: LaunchOptions | null; optionsProjectId: string | null; catalogProjectId: string | null; sourceRevision: number; sourceTitle: string; sourceBody: string; emptyStatusCount: number };
@@ -138,6 +139,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const launch = useRpc(launchRpc);
   const getStatus = useRpc(launchStatusRpc);
   const workflowsRpc = useRpc(workflowsReadRpc);
+  const taxonomyRpc = useRpc(readTaxonomyRpc);
   const spacePanel = useRpc(spacePanelRpc);
   const queryClient = useQueryClient();
   const foreground = useForeground();
@@ -148,6 +150,8 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     // The catalog changes when a provider starts or stops, not between two launches; a cached dialog opens at once.
     staleTime: 5 * 60_000, placeholderData: session.optionsProjectId === optionsProjectId ? session.options ?? undefined : undefined });
   const workflows = useQuery({ queryKey: ["project-notes", "workflows", currentLanguage()], queryFn: () => workflowsRpc({}), enabled: open && !submitted, retry: false, refetchOnWindowFocus: false, staleTime: 30_000 });
+  const taxonomy = useQuery({ queryKey: ["project-notes", "taxonomy", host.id], queryFn: () => taxonomyRpc({}), enabled: open && !submitted, retry: false, refetchOnWindowFocus: false, staleTime: 60_000 });
+  const poolName = taxonomy.data?.pools.find(pool => pool.id === (item.poolId ?? item.projectId))?.name ?? "";
   const workflowConfig = workflows.data?.config ?? null;
   const workflowEntries = useMemo(() => workflowConfig ? Object.entries(workflowConfig.workflows.items) : [], [workflowConfig]);
   const selectedWorkflowId = form.workflow;
@@ -238,7 +242,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     const items = new Map<string, { reason: string; settings: boolean }>();
     if (workflowConfig && !selectedWorkflowId) items.set("workflow.required", { reason: t("launchUi.checkWorkflowRequired"), settings: false });
     for (const issue of selectedWorkflowId ? issuesForWorkflow(workflows.data?.issues ?? [], selectedWorkflowId) : []) {
-      if (["skill.missing", "skill.invalid", "template.empty", "template.invalid_variable", "stage.after_missing"].includes(issue.code)) items.set(`${issue.code}:${issue.path}`, { reason: issue.message, settings: true });
+      if (issueLevel(issue) === "error") items.set(`${issue.code}:${issue.path}`, { reason: issue.message, settings: true });
     }
     if (workflowConfig && selectedWorkflow && firstStage) {
       const role = stageRole(firstStage);
@@ -260,8 +264,8 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
     const stage = selectedWorkflow?.stages[0];
     const workflowMeta = workflowConfig && selectedWorkflow && stage ? { defId: selectedWorkflowId, workflowStage: stage.id, workflowVersion: workflowConfig.version, ...(stage.labels ? { labels: stage.labels } : {}) } : {};
     const promptText = form.prompt.trim();
-    const designDoc = workflowConfig && stage ? renderStageDesignDoc(workflowConfig, stage, { id: item.id.slice(0, 8), itemId: item.id, title: item.title, body: item.body, pool: "", cli: "" }) : "";
-    const prompt = designDoc && !promptText.includes(designDoc) ? `${promptText}\n\n${designDoc}` : promptText;
+    const designDoc = workflowConfig && stage ? renderStageDesignDoc(workflowConfig, stage, { id: item.id.slice(0, 8), itemId: item.id, title: item.title, body: item.body, pool: poolName, cli: "" }) : "";
+    const prompt = promptWithDesignDoc(promptText, designDoc);
     const input: LaunchInput = session.input ?? { launchId, sourceProjectId: item.projectId, itemId: item.id, projectId: form.projectId, title: form.title.trim(), prompt, isolation: effectiveIsolation, ...(worktree && form.baseBranch.trim() ? { baseBranch: form.baseBranch.trim() } : {}), profileId: form.profileId, provider: form.provider, model: form.model, modeId: form.modeId || null, thinkingOptionId: form.thinkingOptionId || null, ...workflowMeta };
     // A retry replays the sealed input, even if the first response was lost after acceptance.
     session.input = input; session.emptyStatusCount = 0; session.error = null;

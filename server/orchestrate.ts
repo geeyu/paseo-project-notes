@@ -2,18 +2,11 @@ import path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { BoardItem } from "../shared/board";
 import type { LaunchInput, LaunchOptions, OrchestrateInput } from "../shared/launch";
-import { designDocTemplate, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, templatePlaceholders, WorkflowError, type WorkflowConfig } from "../shared/workflows";
+import { clipPrompt, designDocTemplate, PROMPT_LIMIT, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, templatePlaceholders, WorkflowError, type WorkflowConfig } from "../shared/workflows";
 import { t } from "../shared/text";
 import { DEFAULT_WORKFLOW_CONFIG, resolveSkills } from "./workflows";
 
 type Paseo = PluginHandlerContext["paseo"];
-
-const PROMPT_LIMIT = 32_000;
-
-/** Truncate with an ellipsis so the result never exceeds `limit` characters. */
-function clip(text: string, limit: number): string {
-  return text.length <= limit ? text : limit > 0 ? `${text.slice(0, limit - 1)}…` : "";
-}
 
 /** Where the note CLI sits for the agent that updates the note; null when the daemon does not report the plugin path. */
 export async function notesCliPath(paseo: Paseo): Promise<string | null> {
@@ -85,7 +78,8 @@ export function orchestrationInput(
   const designTemplate = designDocTemplate(config, stage);
   const designVars = { id: note.id.slice(0, 8), itemId: note.id, title: note.title, pool: names.pool ?? "", cli: cli ?? "" };
   const designScaffold = designTemplate ? renderStageDesignDoc(config, stage, { ...designVars, body: "" }) : "";
-  const fixed = parentScaffold.length + taskScaffold.length + skillText.length + designScaffold.length + 20;
+  const prependsSyncNote = Boolean(syncNote) && !templatePlaceholders(taskTemplate).includes("syncNote");
+  const fixed = parentScaffold.length + taskScaffold.length + skillText.length + designScaffold.length + (prependsSyncNote ? syncNote.length : 0) + 20;
   const available = Math.max(0, PROMPT_LIMIT - fixed);
   // The same note body may appear in the task and the design brief (and the parent body in both parent and task):
   // budget every substituted copy so the final prompt stays within the limit and the design brief is never cut off.
@@ -95,13 +89,13 @@ export function orchestrationInput(
   let parentBody = "";
   if (parent && parentSlots > 0) {
     const parentRoom = Math.floor(available / 3 / parentSlots);
-    parentBody = clip(parent.body, parentRoom);
+    parentBody = clipPrompt(parent.body, parentRoom);
     remaining -= parentBody.length * parentSlots;
   }
-  const body = bodySlots > 0 ? clip(note.body, Math.floor(remaining / bodySlots)) : "";
+  const body = bodySlots > 0 ? clipPrompt(note.body, Math.floor(remaining / bodySlots)) : "";
   const parentContext = parent ? renderTemplate(parentTemplate, { title: parent.title, body: parentBody }) : "";
   let taskPrompt = renderTemplate(taskTemplate, { ...taskVars, body, "parent.body": parentBody });
-  if (syncNote && !templatePlaceholders(taskTemplate).includes("syncNote")) taskPrompt = `${syncNote}${taskPrompt}`;
+  if (prependsSyncNote) taskPrompt = `${syncNote}${taskPrompt}`;
   const designDocText = designTemplate ? renderStageDesignDoc(config, stage, { ...designVars, body }) : "";
   const designDoc = designDocText ? `\n\n${designDocText}` : "";
   const prompt = `${parentContext}${taskPrompt}${skillText}${designDoc}`;
