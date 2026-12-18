@@ -425,5 +425,8 @@ export function setTextSource(source: TextSource): void {
 /** Asks this bundle's text source for the catalog again; nothing to do without one. */
 export const refreshText = (): Promise<void> => textSource?.refresh?.() ?? Promise.resolve();
 
+/** Asks this bundle's text source for the full catalog (lazy resident stubs load it on first need). */
+export const readyText = (): Promise<void> => textSource?.ready() ?? Promise.resolve();
+
 /** "a、b、c" in Chinese, "a, b, c" in English. */
 export const joinList = (items: readonly string[]): string => items.join(t("kitText.listSeparator"));

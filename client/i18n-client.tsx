@@ -7,6 +7,7 @@ import {
   normalizeLanguage,
   SOURCE_LANGUAGE,
   onTextChange,
+  readyText,
   t,
   translator,
   type Catalog,
@@ -294,9 +295,14 @@ export function createClientI18n(client: PluginClientContext, options: {
   return store;
 }
 
-/** Redraws the calling component when the language or catalog changes; returns `t` and the language spoken. */
-export function useI18n(): { t: typeof t; language: string } {
+/**
+ * Redraws the calling component when the language or catalog changes; returns `t` and the language spoken.
+ * `full` asks for the full catalog (not just the resident boot text) once the calling surface opens.
+ */
+export function useI18n(options: { full?: boolean } = {}): { t: typeof t; language: string } {
   const [, setChanges] = useState(0);
+  const full = options.full === true;
   useEffect(() => onTextChange(() => setChanges((value) => value + 1)), []);
+  useEffect(() => { if (full) void readyText(); }, [full]);
   return { t, language: translator().language };
 }

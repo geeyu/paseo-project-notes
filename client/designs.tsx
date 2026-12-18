@@ -164,7 +164,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
   // A task's 「打开设计稿」 jumps straight into its design when the library has one.
   useEffect(() => {
     if (!open || selected !== null || !focusNoteId || designs.length === 0) return;
-    const match = designs.find(design => design.noteId === focusNoteId);
+    const match = designs.find(design => design.noteId === focusNoteId || design.key === focusNoteId || design.key === `note-${focusNoteId}`);
     if (match) setSelected(match);
   }, [open, selected, focusNoteId, designs]);
   // Direct from a task card: the large overlay fills the viewport (a 大屏弹窗) rather than the plugin panel.

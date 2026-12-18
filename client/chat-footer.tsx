@@ -125,6 +125,7 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
   theme: PluginTheme; client: PluginClientContext; agentId: string; workspaceId: string; open: boolean;
   onOpenChange(open: boolean): void; onBound(note: ChatNote): void;
 }) {
+  useI18n({ full: open });
   const { colors } = theme;
   const fontSize = (theme as SizedTheme).fontSize;
   const small = fontSize?.sm ?? 11, base = fontSize?.base ?? 13;
