@@ -3,10 +3,10 @@ import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
 import { Platform, Text, View } from "react-native";
-import { mountCanvas, type CanvasApi, type CanvasHandle } from "../canvas/client/canvas";
-import { pickZip } from "../canvas/client/files";
-import en from "../canvas/client/locales/en.json";
-import zhCN from "../canvas/client/locales/zh-CN.json";
+import { mountCanvas, type CanvasApi, type CanvasHandle } from "./canvas/canvas";
+import { pickZip } from "./canvas/files";
+import en from "./canvas/locales/en.json";
+import zhCN from "./canvas/locales/zh-CN.json";
 import {
   addComment,
   deleteComment,
@@ -25,7 +25,7 @@ import {
   renameDesign,
   saveTweaks,
   updateComment,
-} from "../canvas/shared/rpc";
+} from "../shared/canvas/rpc";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { currentLanguage } from "../shared/i18n";
 import { fontSize, space } from "./kit";
@@ -51,9 +51,19 @@ export function canvasWorkspaceId(entry: Pick<DesignLibraryEntryView, "key" | "l
  * The design canvas embedded in the project plugin's design page: same renderer, comments, run mode and
  * review stream as the design canvas plugin, mounted over the RPCs that live in this plugin now.
  */
-export function DesignCanvasView({ theme, entry, onConnectionError }: {
+/** New implementation agents get the setup of the agent the user started last (same rule as design-canvas). */
+async function defaultAgentConfig(paseo: ReturnType<typeof usePaseo>): Promise<{ provider: string; modeId?: string }> {
+  const { entries } = await paseo.agents.list({ sort: [{ key: "created_at", direction: "desc" }], page: { limit: 20 } });
+  const agent = entries.map(entry => entry.agent).find(candidate => !candidate.internal);
+  if (!agent) return { provider: "claude" };
+  return { provider: agent.model ? `${agent.provider}/${agent.model}` : agent.provider, ...(agent.currentModeId ? { modeId: agent.currentModeId } : {}) };
+}
+
+export function DesignCanvasView({ theme, entry, openAgent, onConnectionError }: {
   theme: PluginTheme;
   entry: DesignLibraryEntryView;
+  /** Opens the chat of a newly started implementation agent. */
+  openAgent?(agentId: string): void;
   onConnectionError?(message: string | null): void;
 }) {
   const workspaceId = canvasWorkspaceId(entry);
@@ -67,8 +77,8 @@ export function DesignCanvasView({ theme, entry, onConnectionError }: {
   const callSaveTweaks = useRpc(saveTweaks), callMoveArtboard = useRpc(moveArtboard), callRename = useRpc(renameDesign);
   const callDelete = useRpc(deleteDesign), callExport = useRpc(exportDesign), callImport = useRpc(importDesign);
   const callPublish = useRpc(publishDesign), callHandoff = useRpc(handoffDesign);
-  const latest = useRef({ callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, paseo, agentId: entry.agentId ?? null, onConnectionError });
-  latest.current = { callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, paseo, agentId: entry.agentId ?? null, onConnectionError };
+  const latest = useRef({ callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, openAgent, onConnectionError });
+  latest.current = { callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, openAgent, onConnectionError };
 
   const api = useMemo<CanvasApi>(() => ({
     listDesigns: () => latest.current.callList({ workspaceId }),
@@ -98,18 +108,37 @@ export function DesignCanvasView({ theme, entry, onConnectionError }: {
     publishDesign: (slug, title) => latest.current.callPublish({ workspaceId, slug, ...(title ? { title } : {}) }),
     handoffDesign: async (slug, reportUrl) => (await latest.current.callHandoff({ workspaceId, slug, ...(reportUrl ? { reportUrl } : {}) })).prompt,
     sendToAgent: async (text) => {
-      const agentId = latest.current.agentId;
-      if (!agentId) throw new Error(translate("noAgent"));
+      const { agentId, live } = latest.current;
+      if (!agentId) throw new Error(translate(live ? "noAgent" : "snapshotNoAgent"));
       await latest.current.paseo.agents.ref(agentId).send(text);
     },
     startDesign: async () => {
       throw new Error(translate("startDesignNeedsTask"));
     },
-    startImplementation: async ({ prompt }) => {
-      const agentId = latest.current.agentId;
-      if (!agentId) throw new Error(translate("noAgent"));
-      await latest.current.paseo.agents.ref(agentId).send(prompt);
-      queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] }).catch(() => undefined);
+    startImplementation: async ({ title, prompt }) => {
+      const { workspaceId, agentId, paseo: current } = latest.current;
+      // Same Space as the design task: a separate implementation page opens, the design stays here to look back at.
+      if (workspaceId) {
+        try {
+          const config = await defaultAgentConfig(current);
+          const agent = await current.workspaces.ref(workspaceId).agents.create({
+            config,
+            title: translate("implementationTitle", { title }),
+            // The label attaches the design tools, so the implementation agent can read the design and its comments.
+            labels: { "design-canvas/enabled": "true" },
+            prompt,
+          });
+          latest.current.openAgent?.(agent.id);
+          void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
+          return "agent";
+        } catch {
+          // No separate agent could be started: keep the prompt useful in the note's chat when one exists.
+          if (!agentId) throw new Error(translate(latest.current.live ? "noAgent" : "snapshotNoAgent"));
+        }
+      }
+      if (!agentId) throw new Error(translate(latest.current.live ? "noAgent" : "snapshotNoAgent"));
+      await current.agents.ref(agentId).send(prompt);
+      void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
       return "chat";
     },
   }), [workspaceId, queryClient]);
@@ -126,6 +155,7 @@ export function DesignCanvasView({ theme, entry, onConnectionError }: {
       fontSizes: undefined,
       initialSlug: entry.slug,
       onSlugChange: () => undefined,
+      sendDisabledReason: entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent"),
     });
     handleRef.current = handle;
     return () => {

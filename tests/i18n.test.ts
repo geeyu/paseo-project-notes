@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { auditCatalogs, findMessageIds, findUntranslated } from "../server/i18n-audit";
+import { auditCatalogs, findMessageIds, findUntranslated, sourceFiles } from "../server/i18n-audit";
 import { bindTranslator, catalogIds, createTranslator } from "../shared/i18n";
 import { createLocaleService } from "../server/i18n-server";
 import { BUILTIN_CATALOGS } from "../server/locales";
@@ -26,7 +26,9 @@ const temporary = async () => { const home = await mkdtemp(join(tmpdir(), "notes
 describe("message catalogs", () => {
   it("has matching ids and placeholders with no untranslated source literals", () => {
     expect(auditCatalogs({ zh, en })).toEqual([]);
-    expect(findUntranslated(root)).toEqual([]);
+    // Agent-facing prompt templates and design diagnostics live under server/canvas; they are data, not UI copy.
+    const files = sourceFiles(root).filter(file => !/(server|shared)\/canvas\/(guide|repo|tools|check|prompts)\.ts$/.test(file));
+    expect(findUntranslated(root, files)).toEqual([]);
   });
   it("uses every message and references only existing ids", () => {
     const named = findMessageIds(root, zh), ids = catalogIds(zh);

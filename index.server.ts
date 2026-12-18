@@ -45,12 +45,12 @@ import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryListRpc, 
 import { assertSafeSegment, cleanDesign, designLibraryRoot, listActiveDesigns, listDesigns, readArtboardDocument, resolveDesignFolder } from "./server/design-library";
 import { buildExport, getExportRecord, listExportRecords, publishReport, readDesignComments, readDesignManifest, reportRoot, stopExport } from "./server/report";
 import type { BoardItem } from "./shared/schema";
-import { registerHandlers as registerCanvasHandlers } from "./canvas/server/handlers";
-import { flushRegistry, isInitializedForWorkspace } from "./canvas/server/registry";
-import { designKeyFromLabels } from "./canvas/server/repo";
-import { flushAll as flushCanvasDesigns } from "./canvas/server/sync";
-import { createDesignTools } from "./canvas/server/tools";
-import { ENABLED_LABEL } from "./canvas/shared/prompts";
+import { registerHandlers as registerCanvasHandlers } from "./server/canvas/handlers";
+import { flushRegistry, isInitializedForWorkspace } from "./server/canvas/registry";
+import { designKeyFromLabels } from "./server/canvas/repo";
+import { flushAll as flushCanvasDesigns } from "./server/canvas/sync";
+import { createDesignTools } from "./server/canvas/tools";
+import { ENABLED_LABEL } from "./shared/canvas/prompts";
 
 export default function contribute(server: PluginServerContext) {
   // The design canvas lives in this plugin: its RPCs serve both the design page here and agents' tools.
@@ -220,8 +220,10 @@ export default function contribute(server: PluginServerContext) {
     const [entries, boards, active] = await Promise.all([listDesigns(), store.readAll().catch(() => []), listActiveDesigns().catch(() => [])]);
     const launchRecords = await launches.records().then(result => result.records).catch(() => []);
     const agentByNote = new Map<string, string>();
+    const workspaceByNote = new Map<string, string>();
     for (const record of [...launchRecords].sort((a, b) => a.at.localeCompare(b.at))) {
       if (record.itemId && record.agentId && !record.archivedAt) agentByNote.set(record.itemId, record.agentId);
+      if (record.itemId && record.workspaceId && !record.archivedAt) workspaceByNote.set(record.itemId, record.workspaceId);
     }
     const notes = new Map<string, BoardItem>();
     for (const board of boards) {
@@ -234,7 +236,7 @@ export default function contribute(server: PluginServerContext) {
     const snapshotted = new Set(entries.map(entry => `${entry.key}/${entry.slug}`));
     const viewForNote = (noteId: string | undefined, note: BoardItem | undefined) => ({
       archived: note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false,
-      ...(noteId ? { noteId, agentId: agentByNote.get(noteId) ?? null } : {}),
+      ...(noteId ? { noteId, agentId: agentByNote.get(noteId) ?? null, workspaceId: workspaceByNote.get(noteId) ?? null } : {}),
       ...(note ? { noteTitle: note.title } : {}),
       ...(note && note.poolId ? { poolId: note.poolId } : {}),
       ...(note && note.kind === "task" ? { taskStatus: note.status } : {}),

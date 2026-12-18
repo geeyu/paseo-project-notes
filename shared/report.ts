@@ -553,6 +553,8 @@ export const designLibraryEntrySchema = z.object({
   live: z.boolean().optional(),
   /** The agent that generated this design (the note's newest launch), when one still exists; null otherwise. */
   agentId: z.string().max(160).nullable().optional(),
+  /** The Paseo workspace of the note's newest launch, where a separate implementation agent starts; null when archived. */
+  workspaceId: z.string().max(160).nullable().optional(),
   /** Comments saved beside the design, so the library can show them without another round trip. */
   comments: z.array(reportCommentSchema).optional(),
   commentCount: z.number().int().nonnegative().optional(),

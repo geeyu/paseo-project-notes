@@ -67,12 +67,14 @@ function DesignThumb({ theme, design }: { theme: PluginTheme; design: DesignLibr
  * 设计稿 home: browse design snapshots (including archived tasks) like the design-canvas home feed.
  * Clicking a card opens the design whiteboard; export, clean, comments and storage notes stay available.
  */
-export function DesignsPanel({ theme, open, onClose, focusNoteId = null }: {
+export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAgent }: {
   theme: PluginTheme;
   open: boolean;
   onClose(): void;
   /** A task whose design should open straight away (e.g. 「打开设计稿」 from a task card or detail). */
   focusNoteId?: string | null;
+  /** Opens the chat of an agent started from the embedded canvas. */
+  openAgent?(agentId: string): void;
 }) {
   const { colors } = theme;
   const toast = useToast();
@@ -299,7 +301,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null }: {
         <Button theme={theme} label={t("designLibrary.close")} icon="X" size="sm" variant="ghost" onPress={onClose} />
       </View>
       <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-        <DesignCanvasView theme={theme} entry={selected} />
+        <DesignCanvasView theme={theme} entry={selected} openAgent={openAgent} />
       </View>
     </View>;
   }

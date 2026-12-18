@@ -1038,7 +1038,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
         onOpenSession={openAgent} onOpenSettings={openSettings} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} /> : null}
     </WideSheet>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
-    <DesignsPanel theme={theme} open={designsOpen} focusNoteId={designFocusNote} onClose={() => { setDesignsOpen(false); setDesignFocusNote(null); }} />
+    <DesignsPanel theme={theme} open={designsOpen} focusNoteId={designFocusNote} openAgent={openAgent} onClose={() => { setDesignsOpen(false); setDesignFocusNote(null); }} />
     <ExportPanel theme={theme} open={exportOpen} onClose={() => setExportOpen(false)} />
     <SpacePanel theme={theme} hostId={host.id} open={spaceOpen} onClose={() => setSpaceOpen(false)}
       initialKey={spaceTarget?.key ?? null} initialWorkspaceId={spaceTarget?.workspaceId ?? null}
