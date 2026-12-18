@@ -54,6 +54,10 @@ const DESIGN = {
   commentsError: null,
   tweakValues: {},
   manifest: { version: 1, title: "拍照诊断结果页改版", kind: "prototype", artboards: [{ id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 }] },
+  stages: [{ id: "pages", title: "04 页面", kind: "screens", order: 0 }],
+  workflow: { version: 1, state: "drafting", activeBaseline: null, workingVersion: "v1.0", pendingChanges: [], baselines: [], decisions: [], updatedAt: "2026-12-19T00:00:00.000Z" },
+  reports: [],
+  devAgents: [],
   artboards: [{ id: "default", title: "结果页 · 默认", file: "default.html", width: 1440, height: null, kind: "html", html: "<main data-dc-id='title'>结果页</main>", image: null, error: null, version: "v1", source: "s1" }],
   comments: [{ id: "c-aaaa", number: 1, body: "按钮太小", status: "pending", createdAt: 1, anchor: { artboardId: "default", dcId: "title", path: "body > main", tag: "main", text: "结果页", html: "<main>", rect: { x: 0, y: 0, width: 10, height: 10 } } }],
 };
@@ -85,23 +89,27 @@ async function mount(overrides: Record<string, unknown>) {
 }
 
 describe("native mobile canvas viewer", () => {
-  it("renders the phone viewer for a live design with the artboard, view modes and annotate controls", async () => {
+  it("renders the phone viewer for a live design with one compact top bar, directory and primary action", async () => {
     const renderer = await mount({});
     const tree = textOf(renderer);
     expect(tree).toContain("拍照诊断结果页改版");
     expect(tree).toContain("结果页 · 默认");
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["viewDesktop", "viewPhone", "annotate", "comments"]));
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["more", "catalog", "comments", "actionConfirmDesign"]));
     expect(host.calls.find(call => call.name === "project-notes.canvas.list_designs")?.input).toEqual({ workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001" });
     expect(host.calls.find(call => call.name === "project-notes.canvas.get_design")?.input).toMatchObject({ workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001", slug: "result-page" });
+    const more = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "more");
+    await act(async () => { more.props.onPress(); });
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone", "menuViewDesktop", "menuHistory", "menuPublish"]));
   });
 
-  it("disables sending for a snapshot design and says why", async () => {
+  it("keeps comments readable but disables sending for a snapshot design and says why", async () => {
     const renderer = await mount({ workspaceId: "pn:snap:note-00000000-0000-4000-8000-000000000009", agentId: null, sendDisabledReason: "这是归档快照，无法发送评论" });
-    const send = renderer.root.findAll((node) => isPressable(node) && String(node.props.accessibilityLabel).startsWith("sendComments"));
-    expect(send.length).toBeGreaterThan(0);
-    expect(send[0]!.props.disabled).toBe(true);
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["actionShare"]));
     const comments = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "comments");
     await act(async () => { comments.props.onPress(); });
+    const send = renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "send");
+    expect(send.length).toBeGreaterThan(0);
+    expect(send[0]!.props.disabled).toBe(true);
     expect(textOf(renderer)).toContain("这是归档快照，无法发送评论");
   });
 });

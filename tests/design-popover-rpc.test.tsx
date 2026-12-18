@@ -10,7 +10,7 @@ import type { CallRpc } from "../client/design-canvas-view";
 type ProbeDesign = { key: string; slug: string; title: string; kind: string; live: boolean; archived: boolean; artboards: string[]; artboardRefs: string[]; workspaceId?: string; folderKey?: string };
 const defaultDesigns: ProbeDesign[] = [{ key: "note-task-1", slug: "home", title: "首页", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [] }];
 const probe = vi.hoisted(() => ({
-  views: [] as Array<{ rpc?: CallRpc; entry?: { key: string; slug: string } }>,
+  views: [] as Array<{ rpc?: CallRpc; entry?: { key: string; slug: string }; compact?: boolean; onClose?: () => void }>,
   hostRpcContracts: [] as string[],
   designs: [] as ProbeDesign[],
   platform: "web",
@@ -42,13 +42,13 @@ vi.mock("@getpaseo/plugin/client", () => ({
   },
 }));
 vi.mock("../client/design-canvas-view", () => ({
-  DesignCanvasView: (props: { rpc?: CallRpc; entry?: { key: string; slug: string } }) => {
+  DesignCanvasView: (props: { rpc?: CallRpc; entry?: { key: string; slug: string }; compact?: boolean; onClose?: () => void }) => {
     probe.views.push(props);
     return createElement("CanvasView");
   },
 }));
 
-const { DesignPopover, TaskDialog } = await import("../client/design-popover");
+const { DesignDialog, DesignPopover, TaskDialog } = await import("../client/design-popover");
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground"].map(key => [key, "#000000"])) } as never;
 const props = { theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" as const }, itemId: "task-1", close: () => undefined };
 
@@ -80,51 +80,51 @@ describe("DesignPopover RPC routing", () => {
     expect(probe.hostRpcContracts).toContain("project-notes.design-library.list");
   });
 
-  it("mounts the first design straight away when no design links to the task", async () => {
+  it("shows an empty state and never opens another task's design or a report entry", async () => {
     probe.designs = [
       { key: "other-task", slug: "home", title: "其他任务设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [] },
-      { key: "another-task", slug: "home", title: "第二份设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [] },
+      { key: "note-task-1", slug: "report-home", title: "任务日报", kind: "report", live: true, archived: false, artboards: [], artboardRefs: [] },
     ];
     const tree = await mount(createElement(DesignPopover, props));
-    expect(probe.views).toHaveLength(1);
-    expect(probe.views[0]!.entry?.key).toBe("other-task");
-    // No intermediate list: the switch list opens only from the header arrow.
-    expect(tree.root.findAll(node => node.props.accessibilityLabel === "其他任务设计")).toHaveLength(0);
-    expect(tree.root.findAll(node => node.props.accessibilityLabel === "切换设计").length).toBe(1);
+    await act(async () => { await Promise.resolve(); });
+    expect(probe.views).toHaveLength(0);
+    const texts = JSON.stringify(tree.toJSON());
+    expect(texts).toContain("这个任务还没有设计稿");
+    expect(texts).not.toContain("其他任务设计");
+    expect(texts).not.toContain("任务日报");
   });
 
-  it("opens the switch list with linked designs first and lets another canvas be picked", async () => {
+  it("keeps the switch list to designs linked to this task", async () => {
     probe.designs = [
       { key: "other-task", slug: "home", title: "其他任务设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [] },
       { key: "note-task-1", slug: "home", title: "关联设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [] },
+      { key: "note-task-1", slug: "flow", title: "关联流程", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [] },
     ];
     const tree = await mount(createElement(DesignPopover, props));
-    expect(probe.views[0]!.entry?.key).toBe("note-task-1");
+    expect(probe.views[0]!.entry?.slug).toBe("home");
     const arrow = tree.root.findAll(node => node.props.accessibilityLabel === "切换设计")[0]!;
     await act(async () => { await arrow.props.onPress(); });
-    const labels = tree.root.findAll(node => typeof node.props.accessibilityLabel === "string" && ["关联设计", "其他任务设计"].includes(node.props.accessibilityLabel))
+    const labels = tree.root.findAll(node => typeof node.props.accessibilityLabel === "string" && ["关联设计", "关联流程", "其他任务设计"].includes(node.props.accessibilityLabel))
       .map(node => node.props.accessibilityLabel);
-    expect(labels).toEqual(["关联设计", "其他任务设计"]);
-    const target = tree.root.findAll(node => node.props.accessibilityLabel === "其他任务设计")[0]!;
+    expect(labels).toEqual(["关联设计", "关联流程"]);
+    const target = tree.root.findAll(node => node.props.accessibilityLabel === "关联流程")[0]!;
     await act(async () => { await target.props.onPress(); });
-    await vi.waitFor(() => expect(probe.views.at(-1)?.entry?.key).toBe("other-task"));
+    await vi.waitFor(() => expect(probe.views.at(-1)?.entry?.slug).toBe("flow"));
   });
 
-  it("keeps the title and switch arrow in one compact row on native and loads the full catalog when a dialog opens", async () => {
+  it("renders a single-layer full-screen modal on native and compact, with no extra header stacked above the canvas", async () => {
     probe.platform = "ios";
-    probe.designs = [
-      { key: "other-task", slug: "home", title: "其他任务设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [] },
-      { key: "another-task", slug: "home", title: "第二份设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [] },
-    ];
+    probe.designs = [{ key: "note-task-1", slug: "home", title: "关联设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [] }];
     const ready = vi.fn(async () => undefined);
     setTextSource({ ready, translator: () => translator(), subscribe: () => () => undefined });
-    const tree = await mount(createElement(DesignPopover, { ...props, layout: { compact: true, platform: "ios" as const }, fill: true }));
-    expect(probe.views[0]!.entry?.key).toBe("other-task");
+    const tree = await mount(createElement(DesignDialog, { ...props, layout: { compact: true, platform: "ios" as const } }));
     expect(ready).toHaveBeenCalled();
-    expect(tree.root.findAll(node => node.props.accessibilityLabel === "切换设计")).toHaveLength(1);
-    const arrow = tree.root.findAll(node => node.props.accessibilityLabel === "切换设计")[0]!;
-    await act(async () => { await arrow.props.onPress(); });
-    expect(tree.root.findAll(node => node.props.accessibilityLabel === "其他任务设计").length).toBeGreaterThan(0);
+    expect(probe.views).toHaveLength(1);
+    expect(probe.views[0]!.compact).toBe(true);
+    expect(typeof probe.views[0]!.onClose).toBe("function");
+    expect(tree.root.findAllByType("RNModal" as never)).toHaveLength(1);
+    expect(tree.root.findAll(node => node.props.accessibilityLabel === "切换设计")).toHaveLength(0);
+    expect(tree.root.findAll(node => node.props.accessibilityLabel === "关闭")).toHaveLength(0);
   });
 
   it("drops the duplicate 48px header on the native task dialog", async () => {

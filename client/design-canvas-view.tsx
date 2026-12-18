@@ -9,12 +9,15 @@ import en from "./canvas/locales/en.json";
 import zhCN from "./canvas/locales/zh-CN.json";
 import {
   addComment,
+  approveDesign,
   deleteComment,
   deleteDesign,
+  discardRevision,
   editText,
   exportDesign,
   getDesign,
   getDesignVersion,
+  getReport,
   handoffDesign,
   importDesign,
   listDesigns,
@@ -23,7 +26,11 @@ import {
   moveElement,
   publishDesign,
   renameDesign,
+  resolveDecision,
   saveTweaks,
+  startRevision,
+  submitReview,
+  syncRevisionToDev,
   updateComment,
 } from "../shared/canvas/rpc";
 import type { DesignLibraryEntryView } from "../shared/report";
@@ -106,6 +113,9 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
   const callSaveTweaks = useRpc(saveTweaks), callMoveArtboard = useRpc(moveArtboard), callRename = useRpc(renameDesign);
   const callDelete = useRpc(deleteDesign), callExport = useRpc(exportDesign), callImport = useRpc(importDesign);
   const callPublish = useRpc(publishDesign), callHandoff = useRpc(handoffDesign);
+  const callSubmitReview = useRpc(submitReview), callApprove = useRpc(approveDesign), callStartRevision = useRpc(startRevision);
+  const callDiscardRevision = useRpc(discardRevision), callResolveDecision = useRpc(resolveDecision);
+  const callSyncRevisionToDev = useRpc(syncRevisionToDev), callGetReport = useRpc(getReport);
   const callRpc = useMemo<CallRpc>(() => {
     const calls = new Map<unknown, (input: never) => Promise<unknown>>([
       [listDesigns, callList], [getDesign, callGet], [getDesignVersion, callVersion],
@@ -114,6 +124,9 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
       [saveTweaks, callSaveTweaks], [moveArtboard, callMoveArtboard], [renameDesign, callRename],
       [deleteDesign, callDelete], [exportDesign, callExport], [importDesign, callImport],
       [publishDesign, callPublish], [handoffDesign, callHandoff],
+      [submitReview, callSubmitReview], [approveDesign, callApprove], [startRevision, callStartRevision],
+      [discardRevision, callDiscardRevision], [resolveDecision, callResolveDecision],
+      [syncRevisionToDev, callSyncRevisionToDev], [getReport, callGetReport],
       [readDashboardRpc, callDashboard], [workflowsReadRpc, callWorkflows], [orchestrateRpc, callOrchestrate],
     ]);
     return ((contract: { name: string }, input: unknown) => {
@@ -121,7 +134,7 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
       if (!handler) return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
       return handler(input as never);
     }) as CallRpc;
-  }, [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, callDashboard, callWorkflows, callOrchestrate]);
+  }, [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callSyncRevisionToDev, callGetReport, callDashboard, callWorkflows, callOrchestrate]);
   return <DesignCanvasViewBody {...props} callRpc={callRpc} />;
 }
 
@@ -258,7 +271,7 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
     return <MobileCanvasPanel theme={theme} workspaceId={workspaceId} initialSlug={entry.slug}
       agentId={entry.agentId ?? null}
       sendDisabledReason={entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
-      openAgent={openAgent} onClose={onClose} hideTopBar={dialog && Platform.OS !== "web"} t={translate} />;
+      openAgent={openAgent} onClose={onClose} t={translate} rpc={callRpc} onStartImplementation={api.startImplementation} />;
   }
   return <View ref={hostRef} style={{ flex: 1, minHeight: 0, position: "relative", overflow: "hidden" }} />;
 }

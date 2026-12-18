@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readDashboardRpc, type BoardItem } from "../shared/board";
-import { bindNewNoteRpc, bindWorkspaceRpc, spaceDraftRpc, workspaceNoteRpc, type ChatNote } from "../shared/launch";
+import { bindNewNoteRpc, bindWorkspaceRpc, designStatusRpc, spaceDraftRpc, workspaceNoteRpc, type ChatNote, type DesignStatus } from "../shared/launch";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
 import { workTypeSchema } from "../shared/schema";
 import { t } from "../shared/text";
@@ -47,6 +47,7 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const workspaceId = agent?.workspaceId ?? null;
   const itemId = agent?.itemId ?? null;
   const [note, setNote] = useState<ChatNote | null>(null), [picker, setPicker] = useState(false);
+  const [designStatus, setDesignStatus] = useState<DesignStatus | null>(null);
   const dialog = useSpaceDialog(agentId);
   const callRpc = useCallback<CallRpc>((contract, input) => client.rpc(contract, input), [client]);
   const [queryClient] = useState(() => new QueryClient());
@@ -73,6 +74,17 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
     return () => { live = false; };
   }, [client, workspaceId, itemId]);
 
+  useEffect(() => {
+    const noteId = note?.itemId;
+    if (!noteId) { setDesignStatus(null); return; }
+    let live = true;
+    client.rpc(designStatusRpc, { itemIds: [noteId] }).then(
+      result => { if (live) setDesignStatus(result[noteId] ?? null); },
+      () => { if (live) setDesignStatus(null); },
+    );
+    return () => { live = false; };
+  }, [client, note?.itemId]);
+
   const { colors } = theme;
   const fontSize = (theme as SizedTheme).fontSize;
   if (!workspaceId) return null;
@@ -94,6 +106,19 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const type = note.workType ?? "requirement";
   const typeColor = type === "bug" ? colors.statusWarning : type === "chore" ? colors.foregroundMuted : colors.accent;
   const status = note.status === "done" ? colors.statusSuccess : note.status === "doing" ? colors.accent : colors.foregroundMuted;
+  const designPill = !designStatus
+    ? null
+    : designStatus.needsDevSync
+      ? t("boot.designPillNeedsSync")
+      : designStatus.lifecycleState === "revising"
+        ? t("boot.designPillRevising", { version: designStatus.workingVersion ?? "" })
+        : designStatus.lifecycleState === "in_review"
+          ? t("boot.designPillInReview")
+          : designStatus.lifecycleState === "approved"
+            ? t("boot.designPillApproved", { version: designStatus.activeBaseline ?? designStatus.workingVersion ?? "" })
+            : designStatus.lifecycleState === "drafting"
+              ? t("boot.designPillDraft")
+              : t("boot.designLabel");
   return <View style={shell}>
     <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterOpen", { title: note.title })}
       onPress={() => openTaskDialog(note.itemId, agentId)}
@@ -101,17 +126,17 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
       <Icon name="NotebookPen" size={13} color={colors.foregroundMuted} />
       <Text style={{ fontSize: fontSize?.sm ?? 11, fontWeight: "600", color: typeColor }}>{t(TYPE_LABEL[type])}</Text>
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: fontSize?.base ?? 13, color: colors.foreground }}>{note.title}</Text>
-      <Pressable accessibilityRole="button" accessibilityLabel={t("boot.designLabel")}
+      {designPill ? <Pressable accessibilityRole="button" accessibilityLabel={designPill}
         onPress={event => { event?.stopPropagation?.(); openDesignDialog(note.itemId, agentId); }}
         style={state => ({ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
         <Icon name="Palette" size={11} color={colors.accent} />
-        <Text style={{ fontSize: fontSize?.sm ?? 11, fontWeight: "600", color: colors.accent }}>{t("boot.designLabel")}</Text>
-      </Pressable>
+        <Text style={{ fontSize: fontSize?.sm ?? 11, fontWeight: "600", color: colors.accent }}>{designPill}</Text>
+      </Pressable> : null}
       <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: status }} />
       <Text style={{ fontSize: fontSize?.sm ?? 11, color: colors.foregroundMuted }}>{t(STATUS_LABEL[note.status])}</Text>
     </Pressable>
     {dialog ? <QueryClientProvider client={queryClient}>
-      {dialog.kind === "design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} rpc={callRpc} /> : null}
+      {dialog.kind === "design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc} /> : null}
       {dialog.kind === "task" ? <TaskDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc} /> : null}
     </QueryClientProvider> : null}
   </View>;

@@ -66,7 +66,12 @@
     "chatFooterNewBody": "Body",
     "chatFooterNewAction": "Create and link",
     "designLabel": "Design",
-    "designTitle": "Designs"
+    "designTitle": "Designs",
+    "designPillDraft": "Design · Draft",
+    "designPillInReview": "Design · To confirm",
+    "designPillRevising": "Design · Revise {version}",
+    "designPillNeedsSync": "Design · Sync needed",
+    "designPillApproved": "Design · {version}"
   },
   "settings": {
     "description": "Tasks, prompts and ideas organized by project.",
@@ -997,6 +1002,9 @@
     "retry": "Retry",
     "emptyTitle": "No design snapshots yet",
     "emptyMessage": "Publish or confirm a design in the canvas, and its snapshot appears here.",
+    "noTaskDesignTitle": "No design for this task yet",
+    "noTaskDesignBody": "Once the design agent draws artboards in this task's session, they open here directly; other tasks' designs are never mixed in.",
+    "openLibrary": "Open design library",
     "emptyFilteredTitle": "No designs match",
     "emptyFilteredMessage": "Clear the search or filter to see more.",
     "archivedTag": "Archived task",

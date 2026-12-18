@@ -30,10 +30,11 @@ function directoryFor(workspaceId: string | null, itemId: string | null = null):
   return { ready: () => true, get: () => workspaceId ? { workspaceId, itemId } as never : { workspaceId: null } as never, list: () => [], subscribe: () => () => undefined, version: () => 1, dispose: () => undefined };
 }
 
-function mount(options: { workspaceId?: string | null; note?: ChatNote | null; itemId?: string | null; items?: BoardItem[] } = {}) {
+function mount(options: { workspaceId?: string | null; note?: ChatNote | null; itemId?: string | null; items?: BoardItem[]; designStatus?: unknown } = {}) {
   const openScreen = vi.fn(), bind = vi.fn(async () => ({ launchId: "bind-1", stage: "started", workspaceId: "wks_1", agentId: "agent-1", error: null, replayed: false }));
   const rpc = vi.fn(async (contract: { name: string }) => {
     if (contract.name === "project-notes.workspace-note") return { note: "note" in options ? options.note : note };
+    if (contract.name === "project-notes.design-status") return { [task.id]: "designStatus" in options ? options.designStatus : null };
     if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: options.items ?? [task] }] };
     if (contract.name === "project-notes.bind-workspace") return bind();
     if (contract.name === "project-notes.bind-new-note") return { launchId: "bind-new-1", stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: "00000000-0000-4000-8000-000000000002", error: null, replayed: false };
@@ -143,5 +144,17 @@ describe("chat footer", () => {
     await act(async () => { await Promise.resolve(); });
     expect(client.rpc).not.toHaveBeenCalled();
     expect(tree.toJSON()).toBeNull();
+  });
+
+  it("shows the task's real design state on the design pill and hides it without a design", async () => {
+    const { tree } = mount({ designStatus: { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "in_review", workingVersion: "v1.0", openDecisions: 1 } });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(text(tree)).toContain("设计 · 待确认");
+    await act(async () => tree.unmount());
+
+    const plain = mount({ designStatus: null });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(text(plain.tree)).not.toContain("设计 · ");
+    expect(plain.tree.root.findAll(node => node.props.accessibilityLabel === "设计")).toHaveLength(0);
   });
 });

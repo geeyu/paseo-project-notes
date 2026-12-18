@@ -1,23 +1,47 @@
-import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
+import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { copyText, HtmlFrame, type HtmlFrameHandle, Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Image, Linking, Pressable, SafeAreaView, Text, TextInput, View } from "react-native";
-import { type Anchor, type Comment, type CommentStatus } from "../../shared/canvas/design";
+import {
+  type Anchor,
+  type ArtboardLayout,
+  type Comment,
+  type CommentStatus,
+  effectiveArtboardLayout,
+} from "../../shared/canvas/design";
 import {
   type ArtboardView,
   addComment,
+  approveDesign,
   type DesignSummary,
   type DesignView,
+  discardRevision,
   getDesign,
   getDesignVersion,
+  getReport,
+  handoffDesign,
   listDesigns,
   markCommentsSent,
   publishDesign,
+  resolveDecision,
+  startRevision,
+  syncRevisionToDev,
 } from "../../shared/canvas/rpc";
 import { commentsPrompt, newDesignPrompt } from "../../shared/canvas/prompts";
 import { HOST_CAPS, PROTOCOL_MARK, RUNTIME_REV, type RuntimeCommand } from "../../shared/canvas/runtime-protocol";
+import type { CallRpc } from "../design-canvas-view";
 import { ImageStage, type ImageStageHandle } from "./image-stage";
+import { MobileMoreMenu, MobileNavDrawer, type MobileMoreAction } from "./mobile-drawer";
+import {
+  blockingOpenDecisions,
+  groupArtboardsByStage,
+  needsDevSyncOf,
+  openDecisionsOf,
+  type MobileCanvasMode,
+} from "./mobile-overview";
+import { MobileOverview } from "./mobile-overview";
+import { MobileReport } from "./mobile-report";
 import { fitScale, parseRuntimeMessage, previewHtml } from "./preview";
 
 /** The phone's zoom pill drives the page through this handle, since only the page owns its fit. */
@@ -27,6 +51,7 @@ interface PageCanvasControl {
 
 /** How the phone viewer lays out an artboard: at its designed desktop width, or reflowed to the phone. */
 type ViewMode = "desktop" | "phone";
+type ConfirmKind = "approve" | "sync" | "discard";
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -39,10 +64,14 @@ const STATUS_LABELS = { pending: "status_pending", sent: "status_sent", resolved
 const COMPARE_OPACITIES = [0, 0.5, 0.3, 0.7] as const;
 const compareOpacity = (step: number): number => COMPARE_OPACITIES[step] ?? 0;
 
+const space = { xs: 4, sm: 8, md: 12, lg: 16 } as const;
+const font = { meta: 12, small: 13, body: 14, title: 16, lg: 20 } as const;
+const radius = { sm: 6, md: 8, lg: 12, full: 999 } as const;
+
 /**
- * The design as a phone shows it: a full-bleed viewer, one artboard at a time, panned and zoomed
- * like any picture and tappable through the prototype. Reading only — comments and tweaks stay on
- * the desktop and web canvas.
+ * The design as a phone shows it: one compact top bar, switchable overview/artboard/report
+ * body and a fixed three-slot bottom bar. Reading, annotating and workflow actions are all
+ * available here; tweaks and element moves stay on the desktop and web canvas.
  */
 export interface MobileCanvasPanelProps {
   theme: PluginTheme;
@@ -54,41 +83,113 @@ export interface MobileCanvasPanelProps {
   agentId: string | null;
   /** Why comments cannot be sent (a snapshot with no live agent); null when they can. */
   sendDisabledReason: string | null;
-  /** Opens the chat of an agent (for a new design started from the empty state). */
+  /** Opens the chat of an agent (for a new design started from the empty state or a running development page). */
   openAgent?(agentId: string): void;
-  /** Shows a close button in the toolbar (dialog without its own header). */
+  /** Closes the container (the top-left button); without it the button returns to the overview. */
   onClose?(): void;
-  /** Native dialog already has the host Modal header: hide the toolbar and move its actions into the bottom bar. */
-  hideTopBar?: boolean;
+  /** RPC caller supplied by surfaces outside a contributed plugin surface (e.g. the chat footer). */
+  rpc?: CallRpc;
+  /** Starts an implementation page for a confirmed design (wired to the host canvas handoff). */
+  onStartImplementation?(input: { slug: string; title: string; prompt: string }): Promise<"agent" | "chat">;
+  /** Opens the design library from the overflow menu when the host supports it. */
+  onOpenLibrary?(): void;
   t(key: string, values?: Record<string, string | number>): string;
 }
 
-export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, sendDisabledReason, openAgent, t, onClose, hideTopBar = false }: MobileCanvasPanelProps) {
-  const colors = theme.colors;
-  const size = { sm: 13, base: 16, lg: 20 };
-  const paseo = usePaseo();
-  const toast = useToast();
+export function MobileCanvasPanel(props: MobileCanvasPanelProps) {
+  if (props.rpc) return <MobileCanvasPanelBody {...props} callRpc={props.rpc} />;
+  return <MobileCanvasPanelWithHostRpc {...props} />;
+}
 
-  const [tabState, setTabState] = useState<{ slug: string | null }>({ slug: initialSlug });
+function MobileCanvasPanelWithHostRpc(props: MobileCanvasPanelProps) {
   const callListDesigns = useRpc(listDesigns);
   const callGetDesign = useRpc(getDesign);
   const callGetDesignVersion = useRpc(getDesignVersion);
   const callPublishDesign = useRpc(publishDesign);
   const callAddComment = useRpc(addComment);
   const callMarkCommentsSent = useRpc(markCommentsSent);
+  const callHandoffDesign = useRpc(handoffDesign);
+  const callApproveDesign = useRpc(approveDesign);
+  const callStartRevision = useRpc(startRevision);
+  const callDiscardRevision = useRpc(discardRevision);
+  const callResolveDecision = useRpc(resolveDecision);
+  const callSyncRevisionToDev = useRpc(syncRevisionToDev);
+  const callGetReport = useRpc(getReport);
+  const callRpc = useMemo<CallRpc>(() => {
+    const calls = new Map<unknown, (input: never) => Promise<unknown>>([
+      [listDesigns, callListDesigns],
+      [getDesign, callGetDesign],
+      [getDesignVersion, callGetDesignVersion],
+      [publishDesign, callPublishDesign],
+      [addComment, callAddComment],
+      [markCommentsSent, callMarkCommentsSent],
+      [handoffDesign, callHandoffDesign],
+      [approveDesign, callApproveDesign],
+      [startRevision, callStartRevision],
+      [discardRevision, callDiscardRevision],
+      [resolveDecision, callResolveDecision],
+      [syncRevisionToDev, callSyncRevisionToDev],
+      [getReport, callGetReport],
+    ]);
+    return ((contract: { name: string }, input: unknown) => {
+      const handler = calls.get(contract);
+      if (!handler) return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
+      return handler(input as never);
+    }) as CallRpc;
+  }, [
+    callListDesigns,
+    callGetDesign,
+    callGetDesignVersion,
+    callPublishDesign,
+    callAddComment,
+    callMarkCommentsSent,
+    callHandoffDesign,
+    callApproveDesign,
+    callStartRevision,
+    callDiscardRevision,
+    callResolveDecision,
+    callSyncRevisionToDev,
+    callGetReport,
+  ]);
+  return <MobileCanvasPanelBody {...props} callRpc={callRpc} />;
+}
 
+function MobileCanvasPanelBody({
+  theme,
+  workspaceId,
+  initialSlug,
+  agentId,
+  sendDisabledReason,
+  openAgent,
+  onClose,
+  onStartImplementation,
+  onOpenLibrary,
+  t,
+  callRpc,
+}: MobileCanvasPanelProps & { callRpc: CallRpc }) {
+  const colors = theme.colors;
+  const size = font;
+  const paseo = usePaseo();
+  const toast = useToast();
+
+  const [tabState, setTabState] = useState<{ slug: string | null }>({ slug: initialSlug });
   const [designs, setDesigns] = useState<DesignSummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [view, setView] = useState<{ slug: string; view: DesignView } | null>(null);
   const [designError, setDesignError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const [mode, setMode] = useState<MobileCanvasMode | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
   // The viewer's visible area: the page pans inside it and fitting measures against it.
   const [canvasWidth, setCanvasWidth] = useState(0);
   const [canvasHeight, setCanvasHeight] = useState(0);
-  const [visible, setVisible] = useState(0);
   const [heights, setHeights] = useState<Record<string, number>>({});
-  // Desktop is the default: the user judges the designed layout, then can switch to the phone view.
   const [viewMode, setViewMode] = useState<ViewMode>("desktop");
   const pendingCenter = useRef<Set<string>>(new Set());
   const [publishing, setPublishing] = useState(false);
@@ -107,17 +208,16 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
   const [draftError, setDraftError] = useState<string | null>(null);
   // The comment a pin was tapped for.
   const [openComment, setOpenComment] = useState<Comment | null>(null);
-  // The pending-comment sheet the bar opens, and its send.
+  // The pending-comment sheet the bottom bar opens, and its send.
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [sendingComments, setSendingComments] = useState(false);
   const [commentsError, setCommentsError] = useState<string | null>(null);
-  // The page's fit toggle, reached from the floating bar.
+  // The page's fit toggle, reached from the page's controls.
   const canvasControl = useRef<PageCanvasControl | null>(null);
   // The comparison overlay's position in the cycle: off, 50%, 30%, 70%.
   const [compareStep, setCompareStep] = useState(0);
-  // Each page's zoom as the page itself reports it, so a remount keeps the view the reader had.
+  // Each page's zoom/pan as the page itself reports it, keyed by artboard and view mode.
   const pageScales = useRef<Record<string, number>>({});
-  // The page's own translate, so pins and the overlay can ride along with it.
   const pagePans = useRef<Record<string, { x: number; y: number }>>({});
   const [, setPageScaleTick] = useState(0);
   // Artboard documents are large (their assets are inlined) and only change with the page's version.
@@ -126,6 +226,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
   const frames = useRef(new Map<string, HtmlFrameHandle>());
   // A reflowing page's measured height per view mode, readable in the same tick its `ready` reports it.
   const measuredHeights = useRef<Record<string, number>>({});
+  const landedSlug = useRef<string | null>(null);
 
   // A task card or detail opened the design page on a specific design.
   useEffect(() => {
@@ -140,14 +241,14 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
   const loadDesigns = useCallback(async () => {
     setListError(null);
     try {
-      const result = await callListDesigns({ workspaceId });
+      const result = await callRpc(listDesigns, { workspaceId });
       setDesigns(result.designs);
       return result.designs;
     } catch (failure) {
       setListError(describe(failure));
       return null;
     }
-  }, [callListDesigns, workspaceId]);
+  }, [callRpc, workspaceId]);
 
   const loadDesign = useCallback(
     async (slug: string) => {
@@ -156,18 +257,17 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
       try {
         const current = loaded.current;
         if (current?.slug === slug) {
-          // Ask the cheap version first, so an unchanged design does not resend every page.
-          const { version } = await callGetDesignVersion({ workspaceId, slug });
+          const { version } = await callRpc(getDesignVersion, { workspaceId, slug });
           if (token === request.current && version === current.view.version) return;
         }
-        const next = await callGetDesign({ workspaceId, slug });
+        const next = await callRpc(getDesign, { workspaceId, slug });
         if (token !== request.current) return;
         setView({ slug, view: next });
       } catch (failure) {
         if (token === request.current) setDesignError(describe(failure));
       }
     },
-    [callGetDesign, callGetDesignVersion, workspaceId],
+    [callRpc, workspaceId],
   );
 
   useEffect(() => {
@@ -184,7 +284,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
 
   useEffect(() => {
     if (activeSlug !== tabState.slug) setTabState({ slug: activeSlug });
-  }, [activeSlug, tabState.slug, setTabState]);
+  }, [activeSlug, tabState.slug]);
 
   useEffect(() => {
     if (!activeSlug) {
@@ -211,9 +311,8 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     }
   }
 
-  // A different design starts at its first artboard; a refresh of the same design keeps its page.
+  // A different design starts fresh: landing, page state and transient modals reset.
   useEffect(() => {
-    setVisible(0);
     setHeights({});
     measuredHeights.current = {};
     setViewMode("desktop");
@@ -222,7 +321,6 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     pagePans.current = {};
     setPublished(null);
     setPublishError(null);
-    setPickerOpen(false);
     setAnnotate(false);
     setAnnotateOffHint(false);
     setDraft(null);
@@ -230,6 +328,13 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     setCommentsOpen(false);
     setCommentsError(null);
     setCompareStep(0);
+    setMode(null);
+    setDrawerOpen(false);
+    setMenuOpen(false);
+    setHistoryOpen(false);
+    setConfirm(null);
+    setConfirmError(null);
+    landedSlug.current = null;
   }, [activeSlug]);
 
   async function refresh() {
@@ -248,6 +353,10 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
 
   const current = view && view.slug === activeSlug ? view.view : null;
   const artboards = useMemo(() => (current?.manifest ? current.artboards : []), [current]);
+  const stages = current?.stages ?? [];
+  const reports = current?.reports ?? [];
+  const workflow = current?.workflow;
+  const readOnly = workspaceId.startsWith("pn:snap:") || (agentId === null && Boolean(sendDisabledReason));
   const openByArtboard = useMemo(() => {
     const counts = new Map<string, number>();
     for (const comment of current?.comments ?? []) {
@@ -263,7 +372,8 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
         .sort((a, b) => a.number - b.number),
     [current],
   );
-  const activeBoard = artboards[Math.min(Math.max(visible, 0), Math.max(0, artboards.length - 1))] ?? null;
+  const activeBoard = mode?.kind === "artboard" ? artboards.find((artboard) => artboard.id === mode.id) ?? null : null;
+  const reportMeta = mode?.kind === "report" ? reports.find((report) => report.id === mode.id) ?? null : null;
   // The screenshot taken of the screen on show, if one was paired with it.
   const compareBoard = useMemo(
     () =>
@@ -276,30 +386,85 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     () => (current?.comments ?? []).filter((comment) => comment.anchor.artboardId === activeBoard?.id),
     [current, activeBoard],
   );
-  // A page index past the last artboard, left by a refresh that removed some, falls back to the last.
-  useEffect(() => {
-    setVisible((at) => (at < artboards.length ? at : Math.max(0, artboards.length - 1)));
-  }, [artboards.length]);
   const summary = designs?.find((design) => design.slug === activeSlug) ?? null;
   const title = current?.manifest?.title ?? summary?.title ?? null;
-  const canSwitch = (designs?.length ?? 0) > 1;
-  const canSend = brief.trim() !== "" && agentId !== null && !sending;
-  const canDeliver = Boolean(current?.manifest) && !publishing;
+  const devAgents = current?.devAgents ?? [];
+  const needsSync = workflow ? needsDevSyncOf(workflow, devAgents) : false;
+  const openDecisionCount = workflow ? openDecisionsOf(workflow).length : 0;
 
-  const muted = { color: colors.foregroundMuted, fontSize: size.sm };
-  const errorText = { color: colors.statusDanger, fontSize: size.sm };
+  // First load of a design lands on the overview when review, revisions, decisions or dev sync need attention.
+  useEffect(() => {
+    if (!current || !activeSlug || landedSlug.current === activeSlug) return;
+    landedSlug.current = activeSlug;
+    const w = current.workflow;
+    const attention =
+      w.state === "in_review" ||
+      w.state === "revising" ||
+      w.decisions.some((decision) => decision.status === "open") ||
+      needsDevSyncOf(w, current.devAgents ?? []);
+    const first = current.artboards[0];
+    if (attention || !first) setMode({ kind: "overview" });
+    else setMode({ kind: "artboard", id: first.id });
+  }, [current, activeSlug]);
+
+  // Keep the mode valid as designs refresh.
+  useEffect(() => {
+    if (!current || !mode) return;
+    if (mode.kind === "artboard" && !artboards.some((artboard) => artboard.id === mode.id)) {
+      const first = artboards[0];
+      setMode(first ? { kind: "artboard", id: first.id } : { kind: "overview" });
+    } else if (mode.kind === "report" && !reports.some((report) => report.id === mode.id)) {
+      setMode({ kind: "overview" });
+    }
+  }, [current, mode, artboards, reports]);
+
+  // Each artboard picks its own comfortable initial view mode: flow reflows, diagram/fixed fit the screen.
+  useEffect(() => {
+    if (!activeBoard) return;
+    const layout = effectiveArtboardLayout(activeBoard);
+    setViewMode(layout === "flow" ? "phone" : "desktop");
+    setCompareStep(0);
+    setAnnotate(false);
+    // Only an artboard change resets the mode; layout edits keep the reader's choice until remount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeBoard?.id]);
+
+  // A picture has no elements to pick.
+  useEffect(() => {
+    if (activeBoard?.kind === "image") setAnnotate(false);
+  }, [activeBoard?.id, activeBoard?.kind]);
+
+  const muted = { color: colors.foregroundMuted, fontSize: size.small };
+  const errorText = { color: colors.statusDanger, fontSize: size.small };
+
+  function openOverview() {
+    setAnnotate(false);
+    setMode({ kind: "overview" });
+  }
+
+  function openArtboard(id: string) {
+    setAnnotate(false);
+    setMode({ kind: "artboard", id });
+  }
+
+  function openReport(id: string) {
+    setAnnotate(false);
+    setMode({ kind: "report", id });
+  }
 
   const go = useCallback(
     (index: number) => {
-      if (index < 0 || index >= artboards.length) return;
-      setVisible(index);
+      const target = artboards[index];
+      if (target) openArtboard(target.id);
     },
-    [artboards.length],
+    [artboards],
   );
 
-  // The viewer's visible area, the whole block under the chips: a page pans and fits against it.
+  // The viewer's visible area under the top bar: a page pans and fits against it.
   const viewWidth = Math.max(1, canvasWidth);
   const viewHeight = Math.max(1, canvasHeight);
+
+  const scaleKey = (artboard: ArtboardView): string => `${artboard.id}:${viewMode}`;
 
   function heightKey(artboard: ArtboardView): string {
     return `${artboard.id}:${viewMode}`;
@@ -332,11 +497,16 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     return fitScale(frame.width, frame.height, viewWidth, viewHeight);
   }
 
-  // The floating bar reads the active page's own zoom the same way the page's fit pill did.
   const activeFit = activeBoard ? fitFor(activeBoard) : 1;
-  const activeScale = activeBoard ? (pageScales.current[activeBoard.id] ?? 1) : 1;
+  const activeScale = activeBoard ? (pageScales.current[scaleKey(activeBoard)] ?? 1) : 1;
   const activeFitted = activeFit < 1 && Math.abs(activeScale - activeFit) < 0.005;
   const activePercent = Math.round(activeScale * 100);
+
+  /** The natural starting scale for a freshly opened artboard/view mode. */
+  function defaultScaleFor(artboard: ArtboardView): number {
+    if (viewMode === "phone" && effectiveArtboardLayout(artboard) === "flow") return 1;
+    return fitFor(artboard);
+  }
 
   /** Sends one command to a page: every command carries the marker the runtime filters by. */
   function postCommand(artboard: ArtboardView, command: RuntimeCommand): void {
@@ -345,7 +515,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
 
   function sendScale(artboard: ArtboardView, scale: number, center = false): void {
     postCommand(artboard, { type: "page-zoom", scale, viewport: zoomViewport(artboard), ...(center ? { center: true } : {}) });
-    pageScales.current = { ...pageScales.current, [artboard.id]: scale };
+    pageScales.current = { ...pageScales.current, [scaleKey(artboard)]: scale };
     setPageScaleTick((tick) => tick + 1);
   }
 
@@ -366,21 +536,24 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     }
     // The page scales itself; this host only says which scale and which window to keep inside.
     if (parsed.type === "ready") {
-      const center = pendingCenter.current.has(artboard.id);
+      const key = scaleKey(artboard);
+      const stored = pageScales.current[key];
+      const center = pendingCenter.current.has(artboard.id) || stored === undefined;
       pendingCenter.current.delete(artboard.id);
-      sendScale(artboard, pageScales.current[artboard.id] ?? 1, center);
+      sendScale(artboard, stored ?? defaultScaleFor(artboard), center);
       postCommand(artboard, { type: "annotate", on: annotate });
       return;
     }
     if (parsed.type === "page-scale") {
       // A pinch in flight only updates the readout; the scale it settles on is the one to keep.
       if (parsed.active === true) return;
+      const key = scaleKey(artboard);
       const pan = parsed.pan ?? { x: 0, y: 0 };
-      const previousPan = pagePans.current[artboard.id];
+      const previousPan = pagePans.current[key];
       // The page reports after every gesture, so only a changed view is worth a render.
-      if (previousPan?.x === pan.x && previousPan?.y === pan.y && pageScales.current[artboard.id] === parsed.scale) return;
-      pageScales.current = { ...pageScales.current, [artboard.id]: parsed.scale };
-      pagePans.current = { ...pagePans.current, [artboard.id]: pan };
+      if (previousPan?.x === pan.x && previousPan?.y === pan.y && pageScales.current[key] === parsed.scale) return;
+      pageScales.current = { ...pageScales.current, [key]: parsed.scale };
+      pagePans.current = { ...pagePans.current, [key]: pan };
       setPageScaleTick((tick) => tick + 1);
       return;
     }
@@ -404,46 +577,34 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     else toast.show(t("noSuchArtboard", { id: parsed.artboard ?? "" }), { variant: "warning" });
   }
 
-  // A viewer that changed size shows the page's stored zoom inside the new window; each frame asks
-  // for its own scale when it is ready.
+  // A viewer that changed size shows the page's stored zoom inside the new window.
   useEffect(() => {
-    if (canvasWidth <= 0) return;
-    for (const artboard of artboards) {
-      postCommand(artboard, {
-        type: "page-zoom",
-        scale: pageScales.current[artboard.id] ?? 1,
-        viewport: zoomViewport(artboard),
-      });
-    }
+    if (canvasWidth <= 0 || !activeBoard) return;
+    postCommand(activeBoard, {
+      type: "page-zoom",
+      scale: pageScales.current[scaleKey(activeBoard)] ?? defaultScaleFor(activeBoard),
+      viewport: zoomViewport(activeBoard),
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canvasWidth, canvasHeight, heights, activeSlug, viewMode]);
+  }, [canvasWidth, canvasHeight, heights, activeBoard?.id, viewMode]);
 
   /** Switches the layout between the designed desktop view and the phone view, fitting the page again. */
-  function switchViewMode(mode: ViewMode): void {
-    if (mode === viewMode) return;
-    setViewMode(mode);
-    for (const artboard of artboards) pendingCenter.current.add(artboard.id);
-    // The frames relayout on the next render and ask for their scale when they report ready; keep the
-    // stored scale in step with the new frame width so text is legible instead of clipped.
-    for (const artboard of artboards) {
-      const width = artboard.height != null ? artboard.width : mode === "desktop" ? artboard.width : viewWidth;
-      const height = artboard.height ?? measuredHeights.current[`${artboard.id}:${mode}`] ?? viewHeight;
-      const fit = fitScale(width, Math.max(1, height), viewWidth, viewHeight);
-      pageScales.current = { ...pageScales.current, [artboard.id]: fit };
-    }
+  function switchViewMode(next: ViewMode): void {
+    if (!activeBoard || next === viewMode) return;
+    setViewMode(next);
+    pendingCenter.current.add(activeBoard.id);
+    const width = activeBoard.height != null ? activeBoard.width : next === "desktop" ? activeBoard.width : viewWidth;
+    const height = activeBoard.height ?? measuredHeights.current[`${activeBoard.id}:${next}`] ?? viewHeight;
+    const fit = fitScale(width, Math.max(1, height), viewWidth, viewHeight);
+    const natural = next === "phone" && effectiveArtboardLayout(activeBoard) === "flow" ? 1 : fit;
+    pageScales.current = { ...pageScales.current, [`${activeBoard.id}:${next}`]: natural };
     setPageScaleTick((tick) => tick + 1);
   }
 
-  // Annotate is a mode of each page, so the switch reaches every artboard on screen.
+  // Annotate is a mode of each page, so the switch reaches the page on screen.
   useEffect(() => {
     for (const artboard of artboards) postCommand(artboard, { type: "annotate", on: annotate });
   }, [annotate, artboards]);
-
-  // A picture has no elements to pick, and each artboard starts with the comparison off.
-  useEffect(() => {
-    if (activeBoard?.kind === "image") setAnnotate(false);
-    setCompareStep(0);
-  }, [activeBoard?.id, activeBoard?.kind]);
 
   /** The report's extra pages open in the browser; a phone without a handler keeps the link copyable. */
   async function openUrl(url: string) {
@@ -470,7 +631,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     setPublishing(true);
     setPublishError(null);
     try {
-      const report = await callPublishDesign({ workspaceId, slug: wanted, title: wantedTitle });
+      const report = await callRpc(publishDesign, { workspaceId, slug: wanted, title: wantedTitle });
       setPublished({
         slug: wanted,
         url: report.url,
@@ -488,6 +649,12 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     }
   }
 
+  function applyWorkflow(slug: string, next: DesignView["workflow"]): void {
+    setView((previous) =>
+      previous && previous.slug === slug ? { ...previous, view: { ...previous.view, workflow: next } } : previous,
+    );
+  }
+
   async function submitDraft() {
     const pending = draft;
     if (!pending || !activeSlug || savingDraft) return;
@@ -496,7 +663,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     setSavingDraft(true);
     setDraftError(null);
     try {
-      await callAddComment({ workspaceId, slug: activeSlug, body, anchor: pending.anchor });
+      await callRpc(addComment, { workspaceId, slug: activeSlug, body, anchor: pending.anchor });
       setDraft(null);
       // The new comment changed the design's version, so this reads the design back with its pins.
       await loadDesign(activeSlug);
@@ -526,9 +693,9 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
 
   /** Opens the pending sheet; located comments jump to their artboard, and the sheet closes. */
   function locateComment(comment: Comment) {
-    const index = artboards.findIndex((candidate) => candidate.id === comment.anchor.artboardId);
+    const target = artboards.find((candidate) => candidate.id === comment.anchor.artboardId);
     setCommentsOpen(false);
-    if (index >= 0) go(index);
+    if (target) openArtboard(target.id);
   }
 
   /** Adding another comment closes the sheet and turns on picking, so the next tap anchors it. */
@@ -551,7 +718,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     setCommentsError(null);
     try {
       await paseo.agents.ref(agentId).send(commentsPrompt(activeSlug, current.manifest, batch, current.directory));
-      await callMarkCommentsSent({ workspaceId, slug: activeSlug, ids: batch.map((comment) => comment.id) });
+      await callRpc(markCommentsSent, { workspaceId, slug: activeSlug, ids: batch.map((comment) => comment.id) });
       await loadDesign(activeSlug);
       setCommentsOpen(false);
       toast.show(t("sent", { count: batch.length }), { variant: "success" });
@@ -562,13 +729,144 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     }
   }
 
+  function requestId(kind: string): string {
+    return `${kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  async function resolveDecisionRpc(decisionId: string, chosenOptionId: string | null): Promise<void> {
+    if (!activeSlug || !workflow) return;
+    const result = await callRpc(resolveDecision, {
+      workspaceId,
+      slug: activeSlug,
+      decisionId,
+      chosenOptionId,
+    });
+    applyWorkflow(activeSlug, result.workflow);
+  }
+
+  async function runApprove(acceptRecommended: boolean): Promise<void> {
+    if (!activeSlug || !workflow || confirmBusy) return;
+    setConfirmBusy(true);
+    setConfirmError(null);
+    try {
+      const result = await callRpc(approveDesign, {
+        workspaceId,
+        slug: activeSlug,
+        requestId: requestId("approve"),
+        ...(acceptRecommended ? { acceptRecommendedDefaults: true } : {}),
+      });
+      applyWorkflow(activeSlug, result.workflow);
+      setConfirm(null);
+      toast.show(t("approvedToast", { version: result.baseline.version }), { variant: "success" });
+    } catch (failure) {
+      setConfirmError(describe(failure));
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  async function runStartRevision(): Promise<void> {
+    if (!activeSlug || actionBusy) return;
+    setActionBusy("revision");
+    try {
+      const result = await callRpc(startRevision, { workspaceId, slug: activeSlug });
+      applyWorkflow(activeSlug, result.workflow);
+      toast.show(t("revisionStartedToast", { version: result.workflow.workingVersion }), { variant: "success" });
+    } catch (failure) {
+      toast.error(t("actionFailed", { error: describe(failure) }));
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function runDiscardRevision(): Promise<void> {
+    if (!activeSlug || !workflow || confirmBusy) return;
+    setConfirmBusy(true);
+    setConfirmError(null);
+    try {
+      const result = await callRpc(discardRevision, {
+        workspaceId,
+        slug: activeSlug,
+        confirm: true,
+        requestId: requestId("discard"),
+      });
+      applyWorkflow(activeSlug, result.workflow);
+      setConfirm(null);
+      toast.show(t("discardedToast"), { variant: "success" });
+    } catch (failure) {
+      setConfirmError(describe(failure));
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  async function runSyncToDev(): Promise<void> {
+    if (!activeSlug || !workflow || confirmBusy) return;
+    const baselineVersion = workflow.activeBaseline;
+    if (!baselineVersion) return;
+    setConfirmBusy(true);
+    setConfirmError(null);
+    try {
+      const result = await callRpc(syncRevisionToDev, {
+        workspaceId,
+        slug: activeSlug,
+        baselineVersion,
+        requestId: requestId("sync"),
+      });
+      setView((previous) =>
+        previous && previous.slug === activeSlug
+          ? {
+              ...previous,
+              view: {
+                ...previous.view,
+                workflow: result.workflow,
+                devAgents: previous.view.devAgents.map((agent) =>
+                  agent.agentId === result.syncedAgentId ? { ...agent, syncedVersion: baselineVersion } : agent,
+                ),
+              },
+            }
+          : previous,
+      );
+      setConfirm(null);
+      toast.show(t("syncedToast"), { variant: "success" });
+    } catch (failure) {
+      setConfirmError(describe(failure));
+    } finally {
+      setConfirmBusy(false);
+    }
+  }
+
+  async function runStartImplementation(): Promise<void> {
+    if (!activeSlug || !current?.manifest || actionBusy) return;
+    if (!onStartImplementation) {
+      toast.error(t("startImplementationUnavailable"));
+      return;
+    }
+    setActionBusy("start");
+    try {
+      const { prompt } = await callRpc(handoffDesign, { workspaceId, slug: activeSlug });
+      await onStartImplementation({ slug: activeSlug, title: current.manifest.title, prompt });
+      toast.show(t("implementationStartedToast"), { variant: "success" });
+    } catch (failure) {
+      toast.error(t("startImplementationFailed", { error: describe(failure) }));
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  function runOpenDevPage(): void {
+    const first = devAgents[0];
+    if (first && openAgent) openAgent(first.agentId);
+    else toast.error(t("openDevPageFailed"));
+  }
+
   function notice(text: string, retry = false) {
     return (
       <View style={{ padding: 24, gap: 12 }}>
         <Text style={muted}>{text}</Text>
         {retry ? (
-          <Pressable accessibilityRole="button" onPress={() => void refresh()}>
-            <Text style={{ color: colors.accent, fontSize: size.sm }}>{t("retry")}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={t("retry")} onPress={() => void refresh()}>
+            <Text style={{ color: colors.accent, fontSize: size.small }}>{t("retry")}</Text>
           </Pressable>
         ) : null}
       </View>
@@ -618,45 +916,8 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
           backgroundColor: colors.surface2,
         }}
       >
-        <Text style={{ color: colors.foreground, fontSize: size.sm - 2, fontWeight: "600" }}>{count}</Text>
+        <Text style={{ color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{count}</Text>
       </View>
-    );
-  }
-
-  function chip(artboard: ArtboardView, index: number) {
-    const on = index === visible;
-    return (
-      <Pressable
-        key={artboard.id}
-        accessibilityRole="button"
-        accessibilityState={{ selected: on }}
-        accessibilityLabel={t("showArtboard", { title: artboard.title })}
-        onPress={() => go(index)}
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 5,
-          height: 38,
-          paddingHorizontal: 10,
-          borderRadius: 19,
-          borderWidth: 1,
-          borderColor: on ? colors.accent : colors.border,
-          backgroundColor: on ? colors.surface2 : colors.surface1,
-        }}
-      >
-        <Text style={{ color: on ? colors.foreground : colors.foregroundMuted, fontSize: size.sm }}>{index + 1}</Text>
-        <Text
-          numberOfLines={1}
-          style={{
-            maxWidth: 150,
-            color: on ? colors.foreground : colors.foregroundMuted,
-            fontSize: size.sm,
-            fontWeight: on ? "600" : "400",
-          }}
-        >
-          {artboard.pairWith ? `${artboard.title} ${t("paired")}` : artboard.title}
-        </Text>
-      </Pressable>
     );
   }
 
@@ -670,193 +931,11 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     return html;
   }
 
-  function reviewBar() {
-    const hasPending = openTotal > 0;
-    const canSend = hasPending && agentId !== null && !sendDisabledReason;
-    return (
-      <View pointerEvents="box-none" style={{ position: "absolute", left: 8, right: 8, bottom: 6 }}>
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            height: 40,
-            paddingHorizontal: 4,
-            borderRadius: 20,
-            borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: colors.surface1,
-          }}
-        >
-          {hasPending ? <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("comments")}
-            onPress={() => {
-              setCommentsError(null);
-              setCommentsOpen(true);
-            }}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 6,
-              height: 36,
-              paddingHorizontal: 10,
-              borderRadius: 18,
-              flexShrink: 1,
-              minWidth: 0,
-              backgroundColor: hasPending ? colors.surface2 : "transparent",
-            }}
-          >
-            <View
-              style={{
-                width: 7,
-                height: 7,
-                borderRadius: 3.5,
-                backgroundColor: hasPending ? PIN_COLORS.pending : colors.border,
-              }}
-            />
-            <Text
-              numberOfLines={1}
-              style={{ color: hasPending ? colors.foreground : colors.foregroundMuted, fontSize: size.sm }}
-            >
-              {t("draftCount", { count: openTotal })}
-            </Text>
-          </Pressable> : null}
-          <View style={{ flex: 1 }} />
-          {activeBoard && activeBoard.kind !== "image" && activeBoard.height == null ? (
-            <View
-              style={{
-                flexDirection: "row",
-                height: 36,
-                padding: 2,
-                borderRadius: 18,
-                backgroundColor: colors.surface2,
-              }}
-            >
-              {(["desktop", "phone"] as const).map((mode) => {
-                const on = viewMode === mode;
-                const label = t(mode === "desktop" ? "viewDesktop" : "viewPhone");
-                return (
-                  <Pressable
-                    key={mode}
-                    accessibilityRole="button"
-                    accessibilityLabel={label}
-                    accessibilityState={{ selected: on }}
-                    onPress={() => switchViewMode(mode)}
-                    style={{
-                      height: 32,
-                      paddingHorizontal: 9,
-                      borderRadius: 16,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      backgroundColor: on ? colors.surface1 : "transparent",
-                    }}
-                  >
-                    <Text style={{ color: on ? colors.foreground : colors.foregroundMuted, fontSize: size.sm, fontWeight: on ? "600" : "400" }}>
-                      {label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("zoomFit")}
-            accessibilityState={{ selected: activeFitted }}
-            disabled={!activeBoard}
-            onPress={() => canvasControl.current?.toggleFit()}
-            style={{
-              height: 36,
-              paddingHorizontal: 10,
-              borderRadius: 18,
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: colors.surface2,
-            }}
-          >
-            <Text style={{ color: colors.foreground, fontSize: size.sm }}>
-              {activeFitted ? t("zoomFit") : `${activePercent}%`}
-            </Text>
-          </Pressable>
-          {hideTopBar && activeBoard && activeBoard.kind !== "image" ? <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("annotate")}
-            accessibilityState={{ selected: annotate }}
-            onPress={toggleAnnotate}
-            style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center", borderRadius: 18, borderWidth: 1, borderColor: annotate ? colors.accent : colors.border, backgroundColor: annotate ? colors.accent : colors.surface2 }}
-          >
-            <Icon name="PenLine" size={16} color={annotate ? colors.accentForeground : colors.foregroundMuted} />
-          </Pressable> : null}
-          {hideTopBar ? <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("deliver")}
-            disabled={!canDeliver}
-            onPress={() => void deliver()}
-            style={{ height: 36, paddingHorizontal: 10, borderRadius: 18, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: canDeliver ? colors.accent : colors.border, backgroundColor: canDeliver ? colors.accent : colors.surface2 }}
-          >
-            {publishing ? <ActivityIndicator size="small" color={colors.foregroundMuted} /> : <Text style={{ color: canDeliver ? colors.accentForeground : colors.foregroundMuted, fontSize: size.sm }}>{t("deliver")}</Text>}
-          </Pressable> : null}
-          {hideTopBar ? <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("refresh")}
-            disabled={refreshing}
-            onPress={() => void refresh()}
-            style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}
-          >
-            <Icon name={refreshing ? "Loader" : "RefreshCw"} size={17} color={colors.foregroundMuted} />
-          </Pressable> : null}
-          {hideTopBar && onClose ? <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={onClose} style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}>
-            <Icon name="X" size={17} color={colors.foregroundMuted} />
-          </Pressable> : null}
-          {hasPending ? <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("sendComments", { count: openTotal })}
-            disabled={!canSend}
-            onPress={() => {
-              setCommentsError(null);
-              setCommentsOpen(true);
-            }}
-            style={{
-              height: 36,
-              paddingHorizontal: 12,
-              borderRadius: 18,
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "center",
-              backgroundColor: canSend ? colors.accent : colors.surface2,
-            }}
-          >
-            {sendingComments ? (
-              <ActivityIndicator size="small" color={colors.foregroundMuted} />
-            ) : (
-              <>
-                <Icon name="Send" size={15} color={canSend ? colors.accentForeground : colors.foregroundMuted} />
-                <Text style={{ marginLeft: 4, color: canSend ? colors.accentForeground : colors.foregroundMuted, fontSize: size.sm }}>
-                  {t("send")}
-                </Text>
-              </>
-            )}
-          </Pressable> : null}
-        </View>
-      </View>
-    );
-  }
-
   function pager() {
-    const index = Math.max(0, Math.min(artboards.length - 1, visible));
-    const artboard = artboards[index];
+    const index = Math.max(0, artboards.findIndex((item) => item.id === activeBoard?.id));
+    const artboard = activeBoard;
     return (
       <View style={{ flex: 1 }}>
-        {artboards.length > 1 ? <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={{ flexGrow: 0 }}
-          contentContainerStyle={{ paddingHorizontal: 10, gap: 6, paddingVertical: 4 }}
-        >
-          {artboards.map((item, at) => chip(item, at))}
-        </ScrollView> : null}
-        {/* Everything under the chips is the picture: the page gets it whole and moves inside it. */}
         <View
           style={{ flex: 1 }}
           onLayout={(event) => {
@@ -875,10 +954,10 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
               open={openByArtboard.get(artboard.id) ?? 0}
               viewport={{ width: viewWidth, height: viewHeight }}
               viewMode={viewMode}
-              measuredHeight={heights[`${artboard.id}:${viewMode}`]}
-              zoom={pageScales.current[artboard.id]}
-              pan={pagePans.current[artboard.id] ?? { x: 0, y: 0 }}
-              annotate={annotate}
+              measuredHeight={heights[heightKey(artboard)]}
+              zoom={pageScales.current[scaleKey(artboard)]}
+              pan={pagePans.current[scaleKey(artboard)] ?? { x: 0, y: 0 }}
+              annotate={annotate && artboard.kind !== "image"}
               pins={boardComments}
               compare={
                 compareBoard?.image ? { source: compareBoard.image, opacity: compareOpacity(compareStep) } : null
@@ -904,9 +983,43 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
               badge={badge}
             />
           ) : null}
-          {reviewBar()}
         </View>
       </View>
+    );
+  }
+
+  function overviewView() {
+    if (!current) return null;
+    return (
+      <MobileOverview
+        theme={theme}
+        view={current}
+        readOnly={readOnly}
+        readOnlyReason={sendDisabledReason}
+        t={t}
+        onOpenArtboard={openArtboard}
+        onOpenStage={(stageId) => {
+          const entry = groupArtboardsByStage(current.stages, current.artboards).groups.find((group) => group.stage.id === stageId);
+          const first = entry?.artboards[0];
+          if (first) openArtboard(first.id);
+        }}
+        onOpenReport={openReport}
+        onResolveDecision={resolveDecisionRpc}
+      />
+    );
+  }
+
+  function reportView() {
+    if (!reportMeta || !activeSlug) return notice(t("reportMissing"), true);
+    return (
+      <MobileReport
+        key={`${reportMeta.id}:${reportMeta.updatedAt}`}
+        theme={theme}
+        meta={reportMeta}
+        artboards={artboards}
+        load={() => callRpc(getReport, { workspaceId, slug: activeSlug, reportId: reportMeta.id })}
+        t={t}
+      />
     );
   }
 
@@ -919,7 +1032,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
           <>
             {openAgent && agentId ? (
               <Pressable accessibilityRole="button" accessibilityLabel={t("openAgentChat")} onPress={() => openAgent(agentId)} style={{ alignSelf: "flex-start", paddingHorizontal: 12, minHeight: 44, justifyContent: "center", borderRadius: 10, borderWidth: 1, borderColor: colors.border }}>
-                <Text style={{ color: colors.accent, fontSize: size.base }}>{t("openAgentChat")}</Text>
+                <Text style={{ color: colors.accent, fontSize: size.body }}>{t("openAgentChat")}</Text>
               </Pressable>
             ) : null}
             <TextInput
@@ -939,7 +1052,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
                 borderColor: colors.border,
                 backgroundColor: colors.surface1,
                 color: colors.foreground,
-                fontSize: size.base,
+                fontSize: size.body,
                 textAlignVertical: "top",
               }}
             />
@@ -951,14 +1064,14 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
               style={{
                 alignSelf: "flex-start",
                 paddingHorizontal: 14,
-                height: 36,
+                minHeight: 44,
                 borderRadius: 10,
                 alignItems: "center",
                 justifyContent: "center",
                 backgroundColor: canSend ? colors.accent : colors.surface2,
               }}
             >
-              <Text style={{ color: canSend ? colors.accentForeground : colors.foregroundMuted, fontSize: size.base }}>
+              <Text style={{ color: canSend ? colors.accentForeground : colors.foregroundMuted, fontSize: size.body }}>
                 {sending ? t("sending") : t("startDesign")}
               </Text>
             </Pressable>
@@ -969,11 +1082,499 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
           <Text style={muted}>{t("mobileNoAgent")}</Text>
         )}
         <Pressable accessibilityRole="button" onPress={() => void refresh()}>
-          <Text style={{ color: colors.accent, fontSize: size.sm }}>{t("refresh")}</Text>
+          <Text style={{ color: colors.accent, fontSize: size.small }}>{t("refresh")}</Text>
         </Pressable>
       </ScrollView>
     );
   }
+
+  const canSend = brief.trim() !== "" && agentId !== null && !sending;
+
+  function statusLabel(): string | null {
+    if (readOnly) return workflow?.activeBaseline ? `${t("statusArchived")} · ${workflow.activeBaseline}` : t("statusArchived");
+    if (!workflow) return null;
+    if (workflow.state === "drafting") return t("statusDraft");
+    if (workflow.state === "in_review") return t("statusInReview");
+    if (workflow.state === "revising") return t("statusRevising", { version: workflow.workingVersion });
+    return t("statusApproved", { version: workflow.activeBaseline ?? workflow.workingVersion });
+  }
+
+  const directoryLabel = (() => {
+    if (!mode || mode.kind === "overview") return t("overviewLabel");
+    if (mode.kind === "report") return t("report");
+    if (!activeBoard) return t("overviewLabel");
+    const group = current
+      ? groupArtboardsByStage(current.stages, current.artboards).groups.find((entry) =>
+          entry.artboards.some((artboard) => artboard.id === activeBoard.id),
+        )
+      : undefined;
+    if (group) {
+      const index = group.artboards.findIndex((artboard) => artboard.id === activeBoard.id);
+      return `${group.stage.title} · ${index + 1}/${group.artboards.length}`;
+    }
+    const index = artboards.findIndex((artboard) => artboard.id === activeBoard.id);
+    return `${activeBoard.title} · ${index + 1}/${artboards.length}`;
+  })();
+
+  const topBar = (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+        minHeight: 48,
+        maxHeight: 52,
+        paddingHorizontal: 6,
+        borderBottomWidth: 1,
+        borderBottomColor: colors.border,
+        backgroundColor: colors.surface0,
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={onClose ? t("close") : t("back")}
+        onPress={onClose ?? (mode && mode.kind !== "overview" ? openOverview : () => void refresh())}
+        style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}
+      >
+        <Icon name={onClose ? "X" : mode && mode.kind !== "overview" ? "ChevronLeft" : "RefreshCw"} size={19} color={colors.foreground} />
+      </Pressable>
+      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: size.body, fontWeight: "600" }}>
+          {title ?? t("panelTitle")}
+        </Text>
+        {statusLabel() ? (
+          <View style={{ flexShrink: 0, paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.full, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
+            <Text numberOfLines={1} style={{ color: readOnly ? colors.foregroundMuted : workflow?.state === "in_review" ? colors.statusWarning : colors.accent, fontSize: size.meta, fontWeight: "600" }}>
+              {statusLabel()}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("more")}
+        onPress={() => setMenuOpen(true)}
+        style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}
+      >
+        <Icon name="Ellipsis" size={19} color={colors.foregroundMuted} />
+      </Pressable>
+    </View>
+  );
+
+  function shareAction() {
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("actionShare")}
+        accessibilityState={{ disabled: publishing || !current?.manifest, busy: publishing }}
+        disabled={publishing || !current?.manifest}
+        onPress={() => void deliver()}
+        style={({ pressed }) => ({
+          flex: 1,
+          minHeight: 44,
+          alignItems: "center",
+          justifyContent: "center",
+          borderRadius: radius.md,
+          borderWidth: 1,
+          borderColor: colors.accent,
+          backgroundColor: colors.surface1,
+          opacity: publishing || !current?.manifest ? 0.45 : pressed ? 0.8 : 1,
+        })}
+      >
+        {publishing ? (
+          <ActivityIndicator size="small" color={colors.accent} />
+        ) : (
+          <Text numberOfLines={1} style={{ color: colors.accent, fontSize: size.small, fontWeight: "600" }}>{t("actionShare")}</Text>
+        )}
+      </Pressable>
+    );
+  }
+
+  function bottomBar() {
+    if (!current?.manifest || !workflow) return null;
+    if (mode?.kind === "report") {
+      return (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.sm, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("actionBackOverview")}
+            onPress={openOverview}
+            style={({ pressed }) => ({ flex: 1, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, borderRadius: radius.md, backgroundColor: colors.surface1, opacity: pressed ? 0.8 : 1 })}
+          >
+            <Icon name="ChevronLeft" size={16} color={colors.foreground} />
+            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>{t("actionBackOverview")}</Text>
+          </Pressable>
+          {shareAction()}
+        </View>
+      );
+    }
+
+    const hasPending = openTotal > 0;
+    const middleDisabled = hasPending ? false : readOnly || !activeBoard || activeBoard.kind === "image";
+    const middleLabel = hasPending ? t("pendingSlot", { count: openTotal }) : annotate ? t("annotateDone") : t("commentsSlot");
+    const middleA11y = hasPending ? t("comments") : t("annotate");
+    const onMiddle = () => {
+      if (hasPending) {
+        setCommentsError(null);
+        setCommentsOpen(true);
+      } else if (activeBoard && activeBoard.kind !== "image" && !readOnly) {
+        toggleAnnotate();
+      }
+    };
+
+    const primary = (() => {
+      if (readOnly || !current?.manifest) {
+        return { key: "share", label: t("actionShare"), disabled: publishing, onPress: () => void deliver() };
+      }
+      if (workflow.state === "drafting" || workflow.state === "in_review") {
+        return {
+          key: "confirm-design",
+          label: t("actionConfirmDesign"),
+          disabled: actionBusy !== null,
+          onPress: () => {
+            setConfirmError(null);
+            setConfirm("approve");
+          },
+        };
+      }
+      if (workflow.state === "revising") {
+        return {
+          key: "confirm-revision",
+          label: t("actionConfirmRevision"),
+          disabled: actionBusy !== null,
+          onPress: () => {
+            setConfirmError(null);
+            setConfirm("approve");
+          },
+        };
+      }
+      if (devAgents.length === 0) {
+        return {
+          key: "start-implementation",
+          label: t("actionStartImplementation"),
+          disabled: actionBusy !== null,
+          onPress: () => void runStartImplementation(),
+        };
+      }
+      if (needsSync) {
+        return {
+          key: "sync-dev",
+          label: t("actionSyncToDev"),
+          disabled: actionBusy !== null,
+          onPress: () => {
+            setConfirmError(null);
+            setConfirm("sync");
+          },
+        };
+      }
+      return { key: "open-dev", label: t("actionOpenDevPage"), disabled: false, onPress: runOpenDevPage };
+    })();
+
+    return (
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: space.sm,
+          paddingHorizontal: space.sm,
+          paddingTop: space.sm,
+          paddingBottom: space.sm,
+          borderTopWidth: 1,
+          borderTopColor: colors.border,
+          backgroundColor: colors.surface0,
+        }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("catalog")}
+          onPress={() => setDrawerOpen(true)}
+          style={({ pressed }) => ({
+            flex: 1,
+            minWidth: 0,
+            minHeight: 44,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 4,
+            paddingHorizontal: space.sm,
+            borderRadius: radius.md,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: pressed ? colors.surface2 : colors.surface1,
+          })}
+        >
+          <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{directoryLabel}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>▴</Text>
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={middleA11y}
+          accessibilityState={{ disabled: middleDisabled, selected: annotate && !hasPending }}
+          disabled={middleDisabled}
+          onPress={onMiddle}
+          style={({ pressed }) => ({
+            flex: 0.9,
+            minWidth: 0,
+            minHeight: 44,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 4,
+            paddingHorizontal: space.sm,
+            borderRadius: radius.md,
+            borderWidth: 1,
+            borderColor: annotate && !hasPending ? colors.accent : colors.border,
+            backgroundColor: hasPending ? colors.surface2 : annotate && !hasPending ? colors.accent : pressed ? colors.surface2 : colors.surface1,
+            opacity: middleDisabled ? 0.45 : 1,
+          })}
+        >
+          <Icon
+            name={hasPending ? "MessageSquareText" : "PenLine"}
+            size={14}
+            color={annotate && !hasPending ? colors.accentForeground : colors.foregroundMuted}
+          />
+          <Text numberOfLines={1} style={{ color: annotate && !hasPending ? colors.accentForeground : colors.foreground, fontSize: size.meta, fontWeight: "600" }}>
+            {middleLabel}
+          </Text>
+        </Pressable>
+
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={primary.label}
+          accessibilityState={{ disabled: primary.disabled }}
+          disabled={primary.disabled}
+          onPress={primary.onPress}
+          style={({ pressed }) => ({
+            flex: 1.15,
+            minWidth: 0,
+            minHeight: 44,
+            alignItems: "center",
+            justifyContent: "center",
+            paddingHorizontal: space.sm,
+            borderRadius: radius.md,
+            backgroundColor: colors.accent,
+            opacity: primary.disabled ? 0.5 : pressed ? 0.8 : 1,
+          })}
+        >
+          {actionBusy === "start" && primary.key === "start-implementation" ? (
+            <ActivityIndicator size="small" color={colors.accentForeground} />
+          ) : (
+            <Text numberOfLines={1} style={{ color: colors.accentForeground, fontSize: size.small, fontWeight: "600" }}>{primary.label}</Text>
+          )}
+        </Pressable>
+      </View>
+    );
+  }
+
+  const moreActions = ((): MobileMoreAction[] => {
+    const actions: MobileMoreAction[] = [];
+    if (mode?.kind === "artboard") {
+      actions.push({
+        key: "view-phone",
+        label: t("menuViewPhone"),
+        icon: "PenLine",
+        disabled: viewMode === "phone",
+        onPress: () => switchViewMode("phone"),
+      });
+      actions.push({
+        key: "view-desktop",
+        label: t("menuViewDesktop"),
+        icon: "Layers",
+        disabled: viewMode === "desktop",
+        onPress: () => switchViewMode("desktop"),
+      });
+    }
+    actions.push({ key: "history", label: t("menuHistory"), icon: "History", onPress: () => setHistoryOpen(true) });
+    if (!readOnly && workflow?.state === "approved") {
+      actions.push({ key: "start-revision", label: t("menuStartRevision"), icon: "PenLine", disabled: actionBusy !== null, onPress: () => void runStartRevision() });
+    }
+    if (!readOnly && workflow?.state === "revising") {
+      actions.push({
+        key: "discard-revision",
+        label: t("menuDiscardRevision"),
+        icon: "RotateCcw",
+        tone: "danger",
+        disabled: actionBusy !== null,
+        onPress: () => {
+          setConfirmError(null);
+          setConfirm("discard");
+        },
+      });
+    }
+    actions.push({ key: "publish", label: t("menuPublish"), icon: "Link", disabled: publishing || !current?.manifest, onPress: () => void deliver() });
+    actions.push({ key: "refresh", label: t("menuRefresh"), icon: "RefreshCw", disabled: refreshing, onPress: () => void refresh() });
+    if (onOpenLibrary) actions.push({ key: "library", label: t("menuOpenLibrary"), icon: "Library", onPress: onOpenLibrary });
+    return actions;
+  })();
+
+  const blocking = workflow ? blockingOpenDecisions(workflow) : [];
+  const activeBaseline = workflow?.activeBaseline ?? null;
+  const activeBaselineRecord = activeBaseline ? workflow?.baselines.find((baseline) => baseline.version === activeBaseline) ?? null : null;
+  const confirmVersion = workflow?.state === "revising" ? workflow.workingVersion : workflow?.workingVersion ?? "v1.0";
+
+  function confirmDialog() {
+    if (!confirm || !workflow) return null;
+    const title =
+      confirm === "sync"
+        ? t("syncTitle", { version: activeBaseline ?? confirmVersion })
+        : confirm === "discard"
+          ? t("discardTitle")
+          : workflow.state === "revising"
+            ? t("confirmRevisionTitle", { version: confirmVersion })
+            : t("confirmDesignTitle", { version: confirmVersion });
+    return (
+      <Modal
+        title={title}
+        open={confirm !== null}
+        onOpenChange={(open) => {
+          if (!open && !confirmBusy) {
+            setConfirm(null);
+            setConfirmError(null);
+          }
+        }}
+      >
+        <Modal.Content contentContainerStyle={{ gap: space.md }}>
+          {confirm === "approve" ? (
+            <>
+              <Text style={{ color: colors.foreground, fontSize: size.body, lineHeight: 20 }}>{t("confirmDesignBody")}</Text>
+              {blocking.length > 0 ? (
+                <View style={{ gap: 6, padding: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.statusWarning, backgroundColor: colors.surface1 }}>
+                  <Text style={{ color: colors.statusWarning, fontSize: size.small, fontWeight: "600" }}>
+                    {t("blockingDecisionsTitle", { count: blocking.length })}
+                  </Text>
+                  {blocking.map((decision) => (
+                    <Text key={decision.id} style={{ color: colors.foreground, fontSize: size.small }}>{`${decision.id} · ${decision.title}`}</Text>
+                  ))}
+                  <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>{t("blockingDecisionsHint")}</Text>
+                </View>
+              ) : null}
+            </>
+          ) : null}
+          {confirm === "sync" ? (
+            <>
+              <Text style={{ color: colors.foreground, fontSize: size.body, lineHeight: 20 }}>{t("syncBody")}</Text>
+              <View style={{ gap: 4, padding: space.sm, borderRadius: radius.md, backgroundColor: colors.surface1 }}>
+                {(activeBaselineRecord?.changes ?? []).length === 0 ? (
+                  <Text style={{ color: colors.foregroundMuted, fontSize: size.small }}>{t("syncNoChanges")}</Text>
+                ) : (
+                  (activeBaselineRecord?.changes ?? []).map((change, index) => (
+                    <Text key={index} style={{ color: colors.foreground, fontSize: size.meta, lineHeight: 18 }}>
+                      {`[${t(`change${change.kind === "added" ? "Added" : change.kind === "deprecated" ? "Deprecated" : "Modified"}`)}] ${change.summary}`}
+                    </Text>
+                  ))
+                )}
+              </View>
+            </>
+          ) : null}
+          {confirm === "discard" ? (
+            <Text style={{ color: colors.foreground, fontSize: size.body, lineHeight: 20 }}>
+              {t("discardBody", { version: activeBaseline ?? "-" })}
+            </Text>
+          ) : null}
+          {confirmError ? <Text style={errorText}>{t("approveFailed", { error: confirmError })}</Text> : null}
+          <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap", justifyContent: "flex-end" }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("cancel")}
+              disabled={confirmBusy}
+              onPress={() => {
+                setConfirm(null);
+                setConfirmError(null);
+              }}
+              style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }}
+            >
+              <Text style={{ color: colors.foregroundMuted, fontSize: size.small }}>{t("cancel")}</Text>
+            </Pressable>
+            {confirm === "approve" && blocking.length > 0 ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("goResolveDecisions")}
+                disabled={confirmBusy}
+                onPress={() => {
+                  setConfirm(null);
+                  setConfirmError(null);
+                  openOverview();
+                }}
+                style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }}
+              >
+                <Text style={{ color: colors.foreground, fontSize: size.small }}>{t("goResolveDecisions")}</Text>
+              </Pressable>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                confirm === "approve"
+                  ? blocking.length > 0
+                    ? t("acceptRecommendedAndConfirm")
+                    : t("confirm")
+                  : confirm === "sync"
+                    ? t("syncConfirm")
+                    : t("discardConfirm")
+              }
+              disabled={confirmBusy}
+              onPress={() => {
+                if (confirm === "approve") void runApprove(blocking.length > 0);
+                else if (confirm === "sync") void runSyncToDev();
+                else void runDiscardRevision();
+              }}
+              style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: confirm === "discard" ? colors.statusDanger : colors.accent, opacity: confirmBusy ? 0.5 : 1 }}
+            >
+              {confirmBusy ? (
+                <ActivityIndicator size="small" color={colors.accentForeground} />
+              ) : (
+                <Text style={{ color: colors.accentForeground, fontSize: size.small, fontWeight: "600" }}>
+                  {confirm === "approve"
+                    ? blocking.length > 0
+                      ? t("acceptRecommendedAndConfirm")
+                      : t("confirm")
+                    : confirm === "sync"
+                      ? t("syncConfirm")
+                      : t("discardConfirm")}
+                </Text>
+              )}
+            </Pressable>
+          </View>
+        </Modal.Content>
+      </Modal>
+    );
+  }
+
+  function historyDialog() {
+    const baselines = workflow?.baselines ?? [];
+    return (
+      <Modal title={t("historyTitle")} open={historyOpen} onOpenChange={(open) => { if (!open) setHistoryOpen(false); }}>
+        <Modal.Content scrollable={false} contentContainerStyle={{ gap: space.sm }}>
+          <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ gap: space.sm }}>
+            {baselines.length === 0 ? (
+              <Text style={muted}>{t("historyEmpty")}</Text>
+            ) : (
+              [...baselines].reverse().map((baseline) => (
+                <View key={baseline.version} style={{ gap: 2, padding: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                    <Text style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>{baseline.version}</Text>
+                    {baseline.version === activeBaseline ? (
+                      <Text style={{ color: colors.accent, fontSize: size.meta, fontWeight: "600" }}>{t("historyCurrent")}</Text>
+                    ) : null}
+                  </View>
+                  <Text style={muted}>{new Date(baseline.approvedAt).toLocaleString()}</Text>
+                  {baseline.note ? <Text style={{ color: colors.foreground, fontSize: size.small, lineHeight: 18 }}>{baseline.note}</Text> : null}
+                  {baseline.changes.length > 0 ? (
+                    <Text style={muted}>{baseline.changes.map((change) => change.summary).join("; ")}</Text>
+                  ) : null}
+                  {baseline.syncedAgentIds.length > 0 ? (
+                    <Text style={muted}>{t("historySynced", { count: baseline.syncedAgentIds.length })}</Text>
+                  ) : null}
+                </View>
+              ))
+            )}
+          </ScrollView>
+        </Modal.Content>
+      </Modal>
+    );
+  }
+
+  const showChrome = Boolean(current?.manifest && !listError && !designError && designs && designs.length > 0);
 
   function body() {
     if (listError) return notice(t("error", { error: listError }), true);
@@ -983,122 +1584,15 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     if (designError) return notice(t("error", { error: designError }), true);
     if (!current) return skeleton();
     if (!current.manifest) return notice(t("error", { error: current.error ?? t("emptyTitle") }), true);
-    return pager();
+    if (mode?.kind === "overview") return overviewView();
+    if (mode?.kind === "report") return reportView();
+    if (mode?.kind === "artboard" && activeBoard) return pager();
+    return skeleton();
   }
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
-      {hideTopBar ? null : <View
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 6,
-          paddingHorizontal: 12,
-          paddingVertical: 4,
-          minHeight: 44,
-          borderBottomWidth: 1,
-          borderColor: colors.border,
-        }}
-      >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("designPicker")}
-          disabled={!canSwitch}
-          onPress={() => setPickerOpen(true)}
-          style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0 }}
-        >
-          <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: size.sm, fontWeight: "600" }}>
-            {title ?? t("panelTitle")}
-          </Text>
-          {canSwitch ? <Icon name="ChevronDown" size={15} color={colors.foregroundMuted} /> : null}
-        </Pressable>
-        <View style={{ flex: 1 }} />
-        {activeBoard && activeBoard.kind !== "image" ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("annotate")}
-            accessibilityState={{ selected: annotate }}
-            onPress={toggleAnnotate}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              height: 36,
-              paddingHorizontal: 8,
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: annotate ? colors.accent : colors.border,
-              backgroundColor: annotate ? colors.accent : colors.surface2,
-            }}
-          >
-            <Icon name="PenLine" size={14} color={annotate ? colors.accentForeground : colors.foregroundMuted} />
-            <Text style={{ color: annotate ? colors.accentForeground : colors.foregroundMuted, fontSize: size.sm }}>
-              {t("annotate")}
-            </Text>
-          </Pressable>
-        ) : null}
-        {compareBoard ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("compare")}
-            accessibilityState={{ selected: compareStep > 0 }}
-            onPress={() => setCompareStep((step) => (step + 1) % COMPARE_OPACITIES.length)}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 4,
-              height: 44,
-              paddingHorizontal: 10,
-              borderRadius: 8,
-              borderWidth: 1,
-              borderColor: compareStep > 0 ? colors.accent : colors.border,
-              backgroundColor: compareStep > 0 ? colors.surface2 : colors.surface1,
-            }}
-          >
-            <Icon name="Layers" size={14} color={compareStep > 0 ? colors.foreground : colors.foregroundMuted} />
-            <Text style={{ color: compareStep > 0 ? colors.foreground : colors.foregroundMuted, fontSize: size.sm }}>
-              {compareStep === 0 ? t("compare") : `${t("compare")} ${Math.round(compareOpacity(compareStep) * 100)}%`}
-            </Text>
-          </Pressable>
-        ) : null}
-        {openTotal > 0 ? badge(openTotal) : null}
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("deliver")}
-          disabled={!canDeliver}
-          onPress={() => void deliver()}
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            height: 32,
-            paddingHorizontal: 12,
-            borderRadius: 8,
-            borderWidth: 1,
-            borderColor: canDeliver ? colors.accent : colors.border,
-            backgroundColor: canDeliver ? colors.accent : colors.surface2,
-          }}
-        >
-          {publishing ? <ActivityIndicator size="small" color={colors.foregroundMuted} /> : null}
-          <Text style={{ color: canDeliver ? colors.accentForeground : colors.foregroundMuted, fontSize: size.sm }}>
-            {publishing ? t("delivering") : t("deliver")}
-          </Text>
-        </Pressable>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("refresh")}
-          disabled={refreshing}
-          onPress={() => void refresh()}
-          style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}
-        >
-          <Icon name={refreshing ? "Loader" : "RefreshCw"} size={18} color={colors.foregroundMuted} />
-        </Pressable>
-        {onClose ? (
-          <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={onClose} style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}>
-            <Icon name="X" size={18} color={colors.foregroundMuted} />
-          </Pressable>
-        ) : null}
-      </View>}
+      {topBar}
       {published && published.slug === activeSlug ? (
         <View
           style={{
@@ -1111,11 +1605,11 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
           }}
         >
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Text numberOfLines={1} style={{ flex: 1, color: colors.foregroundMuted, fontSize: size.sm }}>
+            <Text numberOfLines={1} style={{ flex: 1, color: colors.foregroundMuted, fontSize: size.small }}>
               {t("published", { url: published.url })}
             </Text>
-            <Pressable accessibilityRole="button" onPress={() => void copyLink(published.url)}>
-              <Text style={{ color: colors.accent, fontSize: size.sm }}>{t("copyReportLink")}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={t("copyReportLink")} onPress={() => void copyLink(published.url)} style={{ minHeight: 44, justifyContent: "center" }}>
+              <Text style={{ color: colors.accent, fontSize: size.small }}>{t("copyReportLink")}</Text>
             </Pressable>
           </View>
           {/* The hub's newer fields; a report from before them shows the report link alone. */}
@@ -1125,51 +1619,76 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
               ...(published.compareUrl ? [{ label: t("implementationCompare"), url: published.compareUrl }] : []),
               ...(published.pdfUrl ? [{ label: t("pdf"), url: published.pdfUrl }] : []),
             ].map((item) => (
-              <Pressable key={item.url} accessibilityRole="link" onPress={() => void openUrl(item.url)}>
-                <Text style={{ color: colors.accent, fontSize: size.sm }}>{item.label}</Text>
+              <Pressable key={item.url} accessibilityRole="link" accessibilityLabel={item.label} onPress={() => void openUrl(item.url)} style={{ minHeight: 36, justifyContent: "center" }}>
+                <Text style={{ color: colors.accent, fontSize: size.small }}>{item.label}</Text>
               </Pressable>
             ))}
           </View>
         </View>
       ) : null}
       {publishError ? (
-        <Text style={{ paddingHorizontal: 16, paddingVertical: 8, color: colors.statusDanger, fontSize: size.sm }}>
+        <Text style={{ paddingHorizontal: 16, paddingVertical: 8, color: colors.statusDanger, fontSize: size.small }}>
           {publishError}
         </Text>
       ) : null}
       {body()}
+      {annotateOffHint ? (
+        <View
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            left: 16,
+            right: 16,
+            bottom: 84,
+            alignItems: "center",
+          }}
+        >
+          <View
+            style={{
+              paddingHorizontal: 12,
+              paddingVertical: 6,
+              borderRadius: 14,
+              backgroundColor: colors.surface2,
+              borderWidth: 1,
+              borderColor: colors.border,
+            }}
+          >
+            <Text style={{ color: colors.foreground, fontSize: size.small }}>{t("annotateOffHint")}</Text>
+          </View>
+        </View>
+      ) : null}
+      {showChrome ? bottomBar() : null}
       <SafeAreaView style={{ backgroundColor: colors.surface0 }} />
-      <Modal title={t("designPicker")} open={pickerOpen} onOpenChange={setPickerOpen}>
-        <Modal.Content contentContainerStyle={{ gap: 4 }}>
-          {(designs ?? []).map((design) => {
-            const on = design.slug === activeSlug;
-            const meta = [t("artboards", { count: design.artboards }), design.error].filter(Boolean);
-            return (
-              <Pressable
-                key={design.slug}
-                accessibilityRole="button"
-                accessibilityState={{ selected: on }}
-                onPress={() => {
-                  setPickerOpen(false);
-                  setTabState({ slug: design.slug });
-                }}
-                style={{ paddingVertical: 10, paddingHorizontal: 8, borderRadius: 10, gap: 2, backgroundColor: on ? colors.surface2 : "transparent" }}
-              >
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                  <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: size.base, fontWeight: "500" }}>
-                    {design.title}
-                  </Text>
-                  {design.openComments > 0 ? badge(design.openComments) : null}
-                  {on ? <Icon name="Check" size={15} color={colors.foreground} /> : null}
-                </View>
-                <Text numberOfLines={1} style={muted}>
-                  {meta.join(" · ")}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </Modal.Content>
-      </Modal>
+
+      {showChrome && current ? (
+        <>
+          <MobileNavDrawer
+            open={drawerOpen}
+            theme={theme}
+            t={t}
+            view={current}
+            active={mode}
+            openDecisions={openDecisionCount}
+            onClose={() => setDrawerOpen(false)}
+            onSelectOverview={() => {
+              setDrawerOpen(false);
+              openOverview();
+            }}
+            onSelectArtboard={(id) => {
+              setDrawerOpen(false);
+              openArtboard(id);
+            }}
+            onSelectReport={(id) => {
+              setDrawerOpen(false);
+              openReport(id);
+            }}
+          />
+          <MobileMoreMenu open={menuOpen} theme={theme} title={t("more")} actions={moreActions} onClose={() => setMenuOpen(false)} />
+        </>
+      ) : null}
+      {historyDialog()}
+      {confirmDialog()}
+
       <Modal
         title={t("newComment")}
         open={draft !== null}
@@ -1204,7 +1723,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
               borderColor: colors.border,
               backgroundColor: colors.surface1,
               color: colors.foreground,
-              fontSize: size.base,
+              fontSize: size.body,
               textAlignVertical: "top",
             }}
           />
@@ -1212,23 +1731,27 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
           <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: 18 }}>
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel={t("cancel")}
               disabled={savingDraft}
               onPress={() => {
                 setDraft(null);
                 setDraftError(null);
               }}
+              style={{ minHeight: 44, justifyContent: "center" }}
             >
-              <Text style={{ color: colors.foregroundMuted, fontSize: size.base }}>{t("cancel")}</Text>
+              <Text style={{ color: colors.foregroundMuted, fontSize: size.body }}>{t("cancel")}</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel={t("addComment")}
               disabled={savingDraft || (draft?.text.trim() ?? "") === ""}
               onPress={() => void submitDraft()}
+              style={{ minHeight: 44, justifyContent: "center" }}
             >
               <Text
                 style={{
                   color: savingDraft || (draft?.text.trim() ?? "") === "" ? colors.foregroundMuted : colors.accent,
-                  fontSize: size.base,
+                  fontSize: size.body,
                   fontWeight: "600",
                 }}
               >
@@ -1243,7 +1766,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
           {openComment ? (
             <>
               <Text style={muted}>{t(STATUS_LABELS[openComment.status])}</Text>
-              <Text style={{ color: colors.foreground, fontSize: size.base }}>{openComment.body}</Text>
+              <Text style={{ color: colors.foreground, fontSize: size.body }}>{openComment.body}</Text>
             </>
           ) : null}
         </Modal.Content>
@@ -1284,21 +1807,21 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
                   >
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                       <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: PIN_COLORS.pending }} />
-                      <Text style={{ color: colors.foreground, fontSize: size.sm, fontWeight: "600" }}>
+                      <Text style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>
                         {`#${comment.number}`}
                       </Text>
                       {board ? (
-                        <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foregroundMuted, fontSize: size.sm }}>
+                        <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foregroundMuted, fontSize: size.small }}>
                           {board.title}
                         </Text>
                       ) : null}
                       <View style={{ flex: 1 }} />
-                      <Text style={{ color: colors.accent, fontSize: size.sm }}>{t("locate")}</Text>
+                      <Text style={{ color: colors.accent, fontSize: size.small }}>{t("locate")}</Text>
                     </View>
                     <Text numberOfLines={1} style={muted}>
                       {element}
                     </Text>
-                    <Text style={{ color: colors.foreground, fontSize: size.base }}>{comment.body}</Text>
+                    <Text style={{ color: colors.foreground, fontSize: size.body }}>{comment.body}</Text>
                   </Pressable>
                 );
               })}
@@ -1309,14 +1832,16 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
             <Pressable
               accessibilityRole="button"
-              disabled={activeBoard?.kind === "image" || sendingComments}
+              accessibilityLabel={t("addAnotherComment")}
+              disabled={activeBoard?.kind === "image" || sendingComments || readOnly}
               onPress={addAnotherComment}
+              style={{ minHeight: 44, justifyContent: "center" }}
             >
               <Text
                 style={{
                   color:
-                    activeBoard?.kind === "image" || sendingComments ? colors.foregroundMuted : colors.accent,
-                  fontSize: size.sm,
+                    activeBoard?.kind === "image" || sendingComments || readOnly ? colors.foregroundMuted : colors.accent,
+                  fontSize: size.small,
                 }}
               >
                 {t("addAnotherComment")}
@@ -1324,10 +1849,11 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
             </Pressable>
             <Pressable
               accessibilityRole="button"
+              accessibilityLabel={t("send")}
               disabled={openTotal === 0 || agentId === null || Boolean(sendDisabledReason) || sendingComments}
               onPress={() => void sendPendingComments()}
               style={{
-                height: 44,
+                minHeight: 44,
                 paddingHorizontal: 16,
                 borderRadius: 10,
                 alignItems: "center",
@@ -1342,7 +1868,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
                     openTotal > 0 && agentId !== null && !sendDisabledReason && !sendingComments
                       ? colors.accentForeground
                       : colors.foregroundMuted,
-                  fontSize: size.sm,
+                  fontSize: size.small,
                   fontWeight: "600",
                 }}
               >
@@ -1352,31 +1878,6 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
           </View>
         </Modal.Content>
       </Modal>
-      {annotateOffHint ? (
-        <View
-          pointerEvents="none"
-          style={{
-            position: "absolute",
-            left: 16,
-            right: 16,
-            bottom: 72,
-            alignItems: "center",
-          }}
-        >
-          <View
-            style={{
-              paddingHorizontal: 12,
-              paddingVertical: 6,
-              borderRadius: 14,
-              backgroundColor: colors.surface2,
-              borderWidth: 1,
-              borderColor: colors.border,
-            }}
-          >
-            <Text style={{ color: colors.foreground, fontSize: size.sm }}>{t("annotateOffHint")}</Text>
-          </View>
-        </View>
-      ) : null}
     </View>
   );
 }
@@ -1387,7 +1888,7 @@ interface PageCanvasProps {
   total: number;
   html: string | null;
   open: number;
-  /** The visible area under the chips, in screen pixels: the page pans and fits inside it. */
+  /** The visible area under the top bar, in screen pixels: the page pans and fits inside it. */
   viewport: { width: number; height: number };
   viewMode: ViewMode;
   measuredHeight: number | undefined;
@@ -1406,13 +1907,13 @@ interface PageCanvasProps {
   fit: number;
   /** The bar asks for a scale; `center` puts the content in the middle of the viewer. */
   onScale(scale: number, center?: boolean): void;
-  /** The bar's fit toggle, since only the page owns its picture stage. */
+  /** The page's fit control, since only the page owns its picture stage. */
   controlRef?: { current: PageCanvasControl | null };
   onRefresh(): void;
   onMessage(message: unknown): void;
   onFrame(handle: HtmlFrameHandle | null): void;
   colors: PluginTheme["colors"];
-  size: { sm: number; base: number; lg: number };
+  size: { meta: number; small: number; body: number; title: number; lg: number };
   labels: {
     pageMissing: string;
     retry: string;
@@ -1425,7 +1926,7 @@ interface PageCanvasProps {
 /**
  * One artboard filling the viewer at its designed size: the page moves itself with one finger and
  * zooms with two, so this only sizes the frame, clips it to the visible area and reports the zoom
- * the page settled on. The few controls float over the page in pills instead of boxing it in.
+ * the page settled on. Pins and the paired screenshot ride along with the page transform.
  */
 function PageCanvas({
   artboard,
@@ -1467,7 +1968,7 @@ function PageCanvas({
   // Fitting only ever shrinks, so a page at 100% toggles to it and a page showing it reads as fitted.
   const fitted = fit < 1 && Math.abs(scale - fit) < 0.005;
   const pill = { minHeight: 26, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 13, backgroundColor: colors.surface1 };
-  const pillText = { color: colors.foregroundMuted, fontSize: size.sm - 1 };
+  const pillText = { color: colors.foregroundMuted, fontSize: size.meta };
 
   useEffect(() => {
     if (!controlRef) return;
@@ -1576,14 +2077,14 @@ function PageCanvas({
         </View>
       ) : (
         <View style={{ position: "absolute", left: 0, top: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", padding: 24, gap: 8 }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: size.sm }}>{labels.pageMissing}</Text>
-          {artboard.error ? <Text style={{ color: colors.statusDanger, fontSize: size.sm }}>{artboard.error}</Text> : null}
-          <Pressable accessibilityRole="button" onPress={onRefresh}>
-            <Text style={{ color: colors.accent, fontSize: size.sm }}>{labels.retry}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: size.small }}>{labels.pageMissing}</Text>
+          {artboard.error ? <Text style={{ color: colors.statusDanger, fontSize: size.small }}>{artboard.error}</Text> : null}
+          <Pressable accessibilityRole="button" onPress={onRefresh} style={{ minHeight: 44, justifyContent: "center" }}>
+            <Text style={{ color: colors.accent, fontSize: size.small }}>{labels.retry}</Text>
           </Pressable>
         </View>
       )}
-      {/* The page under these strips gets every touch the pills do not take. */}
+      {/* A light floating label: where this artboard sits and its title. */}
       <View
         pointerEvents="box-none"
         style={{
@@ -1610,27 +2111,20 @@ function PageCanvas({
         >
           <Text style={pillText}>{`${index + 1}/${total}`}</Text>
           <View style={{ flexShrink: 1, minWidth: 0 }}>
-            <Text
-              numberOfLines={1}
-              style={{ color: colors.foreground, fontSize: size.sm, fontWeight: "600" }}
-            >
+            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>
               {artboard.title}
             </Text>
             {artboard.note ? (
-              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: size.sm - 2 }}>
+              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: size.meta }}>
                 {artboard.note}
               </Text>
             ) : null}
           </View>
           {open > 0 ? badge(open) : null}
         </View>
-        <View style={{ flex: 1 }} />
-        <View style={{ ...pill }}>
-          <Text style={pillText}>{`${artboard.width}${artboard.height ? `×${artboard.height}` : ""}`}</Text>
-        </View>
       </View>
       {annotate ? (
-        <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: 64, alignItems: "center" }}>
+        <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: 12, alignItems: "center" }}>
           <View style={{ ...pill, paddingHorizontal: 10 }}>
             <Text style={pillText}>{labels.annotateHint}</Text>
           </View>
