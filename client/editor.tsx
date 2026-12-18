@@ -16,10 +16,7 @@ import { canPickFiles, pathOfFile, pickFiles } from "./desktop";
 import { MediaPicture, useMediaImagesDirect, usePasteImages } from "./media";
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
 import { analyzeRpc } from "../shared/analyze";
-import { spacePanelRpc } from "../shared/spaces";
-import { renderTemplate, workflowsReadRpc } from "../shared/workflows";
 import type { InferResult } from "../shared/infer";
-import { defaultWorkflowStartsDesign, isDesignStage, workflowStages } from "./workflow-form";
 import { FieldLabel, FormField, MARK_HUES, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, workTypeOf, shortDay } from "./ui";
 
 export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
@@ -58,28 +55,15 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceNotice, setEnhanceNotice] = useState<string | null>(null);
   const analyze = useRpc(analyzeRpc);
-  const readWorkflows = useRpc(workflowsReadRpc);
   const [analyzing, setAnalyzing] = useState(false);
   const [analyzeNotice, setAnalyzeNotice] = useState<{ message: string; tone: "info" | "warning" } | null>(null);
   const [analysis, setAnalysis] = useState<{ original: string; suggestion: InferResult; source: "local" | "ai" } | null>(null);
-  const [workflowId, setWorkflowId] = useState("");
   const [parentOpen, setParentOpen] = useState(false);
   const [pasting, setPasting] = useState(false);
-  // A new note only needs its body; deadline, tags and marks stay behind one optional row.
-  const [moreOpen, setMoreOpen] = useState(false);
   // The form owns what is being typed. A keystroke rerenders only this sheet, never the board behind it; that keeps
   // Chinese IME composition and fast typing from stalling on a whole-board reconciliation.
   const [fields, setFields] = useState<NoteFields>(editor.fields);
   const update = (patch: Partial<NoteFields>) => setFields(previous => ({ ...previous, ...patch }));
-  const workflows = useQuery({
-    queryKey: ["project-notes", "workflows", currentLanguage()], queryFn: () => readWorkflows({}),
-    enabled: fields.kind === "task", retry: false, refetchOnWindowFocus: false, staleTime: 30_000,
-  });
-  const readSpaces = useRpc(spacePanelRpc);
-  const spaces = useQuery({
-    queryKey: ["project-notes", "space-panel", "editor", currentLanguage()], queryFn: () => readSpaces({}),
-    enabled: fields.kind === "task" && Boolean(workflows.data), retry: false, refetchOnWindowFocus: false, staleTime: 10_000,
-  });
   const [dueText, setDueText] = useState(editor.fields.due ?? "");
   const [tagText, setTagText] = useState((editor.fields.tags ?? []).join(", "));
   const caret = useRef({ start: -1, end: -1 });
@@ -238,16 +222,9 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
     </View>)}
   </View> : null;
   const canSave = !busy && !enhancing && !analyzing && !changedElsewhere && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
-  const workflowConfig = workflows.data?.config;
-  const workflowEntries = workflowConfig ? Object.entries(workflowConfig.workflows.items) : [];
-  const selectedWorkflowId = workflowId && workflowConfig?.workflows.items[workflowId] ? workflowId : workflowConfig?.workflows.default ?? workflowEntries[0]?.[0] ?? "";
-  const selectedWorkflow = workflowConfig?.workflows.items[selectedWorkflowId] ?? null;
-  const selectedStage = selectedWorkflow?.stages[0] ?? null;
-  const defaultWorkflow = workflowConfig ? workflowStages(workflowConfig, workflowConfig.workflows.default) : null;
-  const startsDesign = selectedStage ? isDesignStage(selectedStage) : defaultWorkflowStartsDesign(workflowConfig);
-  const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={t(startsDesign ? "editor.createAndStartDesign" : "editor.createAndStart")} icon="Play" variant="primary" busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields, selectedWorkflowId || undefined)} /> : null;
+  const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={t("editor.createAndStart")} icon="Play" variant="primary" busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields)} /> : null;
   const choose = creating && fields.kind === "task" && onChooseAgent ? <Button theme={theme} label={t("editor.chooseAgent")} icon="Settings2" size="sm" variant="ghost" busy={busy} disabled={!canSave} onPress={() => onChooseAgent(latest.current.fields)} /> : null;
-  const save = <Button theme={theme} label={t(creating ? (fields.kind === "task" ? "editor.saveTodo" : "editor.create") : "editor.save")} variant={start ? "secondary" : "primary"} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
+  const save = <Button theme={theme} label={t(creating ? "editor.create" : "editor.save")} variant={start ? "secondary" : "primary"} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
   // Edit mode keeps a single 保存 action; copying a draft only exists while creating.
   const copyDraft = creating ? <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" size="sm" onPress={() => onCopyDraft(latest.current.fields)} /> : null;
   const cancel = <Button theme={theme} label={t("editor.cancel")} disabled={busy} onPress={onCancel} />;
@@ -256,32 +233,10 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
     {error ? <Banner theme={theme} tone="danger" message={t("editor.errorDraftKept", { error })} /> : null}
   </View> : null;
   const bar = { gap: space.md, paddingHorizontal: space.xl, paddingVertical: space.md, borderColor: colors.surface2 };
-  const bodyField = <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => update({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} autoFocus={creating} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
+  const bodyField = <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => update({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
     below={imageStrip}
     footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : { text: t("editor.imageHint") }}
     corner={canPickFiles() ? <IconButton theme={theme} icon="Plus" label={t("editor.attach")} disabled={busy || pasting} onPress={() => void attach()} /> : undefined} />;
-  const isolationLabel = workflowConfig?.space.isolation === "worktree" ? t("launchUi.worktree") : t("launchUi.local");
-  const spacePreview = useMemo(() => {
-    if (!workflowConfig) return null;
-    const mode = workflowConfig.space.mode;
-    if (mode === "per-task") return { text: t("editor.spaceTargetPerTask", { isolation: isolationLabel }), reuse: false };
-    const key = mode === "per-pool" ? `pool:${fields.poolId ?? editor.projectId}` : `repo:${fields.repoId ?? editor.projectId}`;
-    const existing = spaces.data?.spaces.find(space => space.entry.key === key);
-    return existing
-      ? { text: t("editor.spaceTargetReuse", { name: existing.entry.title || existing.entry.workspaceId }), reuse: true }
-      : { text: t("editor.spaceTargetNew", { isolation: isolationLabel }), reuse: false };
-  }, [workflowConfig, isolationLabel, fields.poolId, fields.repoId, editor.projectId, spaces.data]);
-  const templatePreview = useMemo(() => {
-    if (!workflowConfig || fields.kind !== "task") return "";
-    const template = selectedStage?.template ?? workflowConfig.templates.task;
-    const parent = fields.parentId ? parentOptions.find(option => option.id === fields.parentId)?.title ?? parentTitle ?? "" : "";
-    try {
-      return renderTemplate(template, {
-        id: (editor.original?.id ?? "new").slice(0, 8), itemId: editor.original?.id ?? "new", title: fields.title || TITLE_HINTS.task,
-        body: fields.body.slice(0, 240), pool: pool?.name ?? "", module: module?.name ?? "", cli: "", "parent.title": parent, "parent.body": "", syncNote: "",
-      }, { lenient: true });
-    } catch { return template; }
-  }, [workflowConfig, fields.kind, selectedStage, fields.parentId, fields.title, fields.body, parentOptions, parentTitle, editor.original?.id, pool?.name, module?.name]);
   const parentCandidates = parentOptions.filter(option => option.id !== editor.original?.id);
   const parentLabel = fields.parentId ? (parentOptions.find(option => option.id === fields.parentId)?.title ?? parentTitle) : null;
   return <View style={{ flex: 1, minHeight: 0 }}>
@@ -295,27 +250,8 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
         <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("editor.childOf", { title: parentTitle })}</Text>
       </View> : null}
       {creating ? null : <Button theme={theme} label={t("editor.projectLocked", { name: projectName })} icon="Folder" disabled onPress={() => undefined} />}
-      {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
-        <FieldLabel theme={theme}>{t("editor.workflowLabel")}</FieldLabel>
-        {workflowEntries.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-          {workflowEntries.map(([id, workflow]) => <Chip key={id} theme={theme} label={workflow.name || id} selected={selectedWorkflowId === id} onPress={() => { if (!busy) setWorkflowId(id); }} />)}
-        </View> : defaultWorkflow ? <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{defaultWorkflow.workflow.name} · {defaultWorkflow.workflow.stages[0]?.id ?? ""}</Text> : null}
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{t("editor.workflowHint")}</Text>
-        {spacePreview ? <View style={{ gap: 3 }}>
-          <FieldLabel theme={theme}>{t("editor.spaceTargetTitle")}</FieldLabel>
-          <Chip theme={theme} tone={spacePreview.reuse ? "success" : "info"} label={spacePreview.text} selected />
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{t("editor.spaceTargetHint")}</Text>
-        </View> : null}
-        {templatePreview ? <View style={{ gap: 3 }}>
-          <FieldLabel theme={theme}>{t("editor.templatePreview")}</FieldLabel>
-          <View style={{ padding: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-            <Text selectable numberOfLines={6} style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 18 }}>{templatePreview}</Text>
-          </View>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{t("editor.templateHint")}</Text>
-        </View> : null}
-      </View> : null}
-      {/* New notes start with the one thing a person must write; filing and repository are defaults below it. */}
-      {creating ? bodyField : null}
+      <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />
+      {bodyField}
       {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.filing")}</FieldLabel>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
@@ -374,10 +310,9 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
             </Pressable>)}
         </View> : null}
       </View> : null}
-      {creating ? null : <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />}
       <View style={{ gap: space.sm }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
-          {creating ? null : <Button theme={theme} label={analyzing ? t("editor.aiOrganizing") : t("editor.aiOrganize")} icon="Sparkles" size="sm" busy={analyzing} disabled={busy || (!fields.title.trim() && !fields.body.trim())} onPress={() => { void organize(); }} />}
+          <Button theme={theme} label={analyzing ? t("editor.aiOrganizing") : t("editor.aiOrganize")} icon="Sparkles" size="sm" busy={analyzing} disabled={busy || (!fields.title.trim() && !fields.body.trim())} onPress={() => { void organize(); }} />
           {fields.kind === "prompt" ? <Button theme={theme} label={t("editor.generateTemplate")} icon="WandSparkles" size="sm" busy={enhancing} disabled={busy || changedElsewhere} onPress={() => { void enhance(); }} /> : null}
         </View>
         {analyzeNotice ? <Banner theme={theme} tone={analyzeNotice.tone} message={analyzeNotice.message} /> : null}
@@ -401,19 +336,13 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
           </View>
         </View> : null}
       </View>
-      {fields.kind === "task" && !creating ? <View style={{ gap: space.xs + 2 }}>
+      {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.workType")}</FieldLabel>
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
           {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={(fields.workType ?? workTypeOf(fields)) === type}
             onPress={() => { if (!busy) update({ workType: type }); }} />)}
         </View>
       </View> : null}
-      {creating ? null : bodyField}
-      {creating ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-        <Spacer />
-        <Button theme={theme} label={moreOpen ? t("editor.fewerAttributes") : t("editor.moreAttributes")} icon={moreOpen ? "ChevronUp" : "SlidersHorizontal"} size="sm" variant="ghost" onPress={() => setMoreOpen(value => !value)} />
-      </View> : null}
-      {!creating || moreOpen ? <>
       <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.due")}</FieldLabel>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
@@ -454,7 +383,6 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
           </View>
         </View>
       </View>
-      </> : null}
       {compact ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>{copyDraft}<Spacer />{cancel}</View> : null}
     </ScrollView>
     {compact ? null : <View style={[bar, { borderTopWidth: hairline }]}>

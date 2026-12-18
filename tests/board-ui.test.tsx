@@ -278,19 +278,20 @@ describe("NotesSurface actions", () => {
     expect(pressables(root, "上线检查：移到已完成")).toHaveLength(1);
   });
 
-  it("creates a note from its body: no title field, the dialog closes before the write returns", async () => {
+  it("creates a note from the same form as edit: title and body, closes before the write returns", async () => {
     applyWrites();
     const root = await mount();
     await press(root, "新建任务");
-    const save = () => pressables(root, "保存待办")[0]!;
+    const save = () => pressables(root, "创建")[0]!;
     expect(save().props.accessibilityState).toMatchObject({ disabled: true });
+    await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "标题").props.onChangeText("写周报"); });
     await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("  写周报  "); });
     expect(save().props.accessibilityState).toMatchObject({ disabled: false });
     await act(async () => { save().props.onPress(); });
-    expect(pressables(root, "保存待办")).toHaveLength(0); // closed before the write settled
+    expect(pressables(root, "创建")).toHaveLength(0); // closed before the write settled
     await advance(0);
     expect(writes().map(call => call.input)).toEqual([expect.objectContaining({ projectId: "__inbox__", operation: expect.objectContaining({ type: "create", fields: expect.objectContaining({ kind: "task", status: "todo", title: "写周报", body: "  写周报  ", workType: "requirement" }) }) })]);
-    expect(writes()[0]!.input.operation.organize).toMatchObject({ title: true, workType: true });
+    expect(writes()[0]!.input.operation.organize).toMatchObject({ title: false, workType: true });
     expect(host.toasts).toEqual(["已保存"]);
     expect(texts(root)).toContain("写周报");
   });
@@ -300,7 +301,7 @@ describe("NotesSurface actions", () => {
     const root = await mount();
     await press(root, "新建任务");
     await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("修复登录页崩溃"); });
-    const save = () => pressables(root, "保存待办")[0]!;
+    const save = () => pressables(root, "创建")[0]!;
     expect(save().props.accessibilityState).toMatchObject({ disabled: false });
     await act(async () => { save().props.onPress(); });
     await advance(0);
@@ -308,7 +309,7 @@ describe("NotesSurface actions", () => {
       title: "修复登录页崩溃", body: "修复登录页崩溃", workType: "bug", priority: "high", poolId: "__inbox__", moduleId: null,
     } });
     expect(texts(root)).toContain("修复登录页崩溃");
-    expect(pressables(root, "保存待办")).toHaveLength(0);
+    expect(pressables(root, "创建")).toHaveLength(0);
   });
 
   it("creates a subtask with the parent's board, pool, module, work type and id", async () => {
@@ -318,8 +319,9 @@ describe("NotesSurface actions", () => {
     await press(root, "上线检查");
     await press(root, "新建子任务");
     expect(texts(root)).toContain("子任务：上线检查");
+    await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "标题").props.onChangeText("补一条重试提示"); });
     await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("补一条重试提示"); });
-    await press(root, "保存待办");
+    await press(root, "创建");
     await advance(0);
     expect(writes().map(call => call.input)).toEqual([expect.objectContaining({ projectId: "prj_git", operation: expect.objectContaining({ type: "create", fields: expect.objectContaining({
       kind: "task", title: "补一条重试提示", status: "todo", parentId: itemId, poolId: "prj_git", moduleId: "mod_one", workType: "bug",
