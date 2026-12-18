@@ -2,6 +2,7 @@
 // server/store.ts, server/dashboard.ts and server/launch.ts (revisions, expectedRevision, request replay,
 // launch stages). `?scenario=` switches failure and timing modes. Every call is logged to __notesCalls.
 import { inferFields } from "../shared/infer";
+import workflowsDefaults from "../shared/workflows.defaults.json";
 export const NOW = Date.parse("2026-09-23T15:00:00Z");
 const minutes = value => new Date(NOW - value * 60_000).toISOString();
 const hours = value => minutes(value * 60);
@@ -116,6 +117,7 @@ const snapshot = value => structuredClone({ projectId: value.projectId, revision
 const receipts = new Map();
 const histories = new Map();
 const launches = new Map();
+let workflowState = { revision: 1, config: structuredClone(workflowsDefaults) };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 let dashboardCount = 0;
 
@@ -287,6 +289,12 @@ export async function call(method, input) {
     case "project-notes.quick.note": {
       const found = board(input.projectId).items.find(item => item.id === input.itemId && !item.deletedAt && item.kind === "prompt");
       return found ? { ...structuredClone(found), projectName: projects.find(project => project.id === input.projectId)?.name ?? "" } : null;
+    }
+    case "project-notes.workflows.read": return { revision: workflowState.revision, config: structuredClone(workflowState.config), defaults: structuredClone(workflowsDefaults), issues: [] };
+    case "project-notes.workflows.write": {
+      if (input.expectedRevision !== workflowState.revision) throw new Error("工作流配置已被另一处修改，请刷新后重新保存。");
+      workflowState = { revision: workflowState.revision + 1, config: structuredClone(input.config) };
+      return { revision: workflowState.revision, config: structuredClone(workflowState.config), defaults: structuredClone(workflowsDefaults), issues: [] };
     }
     case "project-notes.design-library.list": return { designs: [
       { key: "note-preview-1", slug: "result-page", title: "拍照诊断结果页改版", description: "结果页诊断结论与操作按钮布局调整", commit: "a1b2c3d4e5f6", createdAt: new Date(NOW - 30 * 60_000).toISOString(), updatedAt: new Date(NOW - 30 * 60_000).toISOString(), archived: false, noteId: "preview-1", noteTitle: "拍照诊断结果页文案调整", poolId: "prj_web", taskStatus: "doing", artboards: ["结果页 · 默认", "结果页 · 有诊断"], artboardRefs: [

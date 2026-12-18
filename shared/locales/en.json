@@ -931,7 +931,6 @@
   },
   "workflowSettings": {
     "title": "Project plugin · Settings",
-    "info": "Configure Space policy, role mapping, workflows and prompt templates. Saved changes apply to the next launch, not to running pages.",
     "tabsSpace": "Space",
     "tabsRoles": "Roles",
     "tabsWorkflows": "Workflows",
@@ -958,7 +957,6 @@
     "importApply": "Import and overwrite current edits",
     "importInvalid": "JSON validation failed: {error}",
     "importApplied": "Configuration imported; save to apply.",
-    "issuesTitle": "Validation results",
     "issuesNone": "Configuration passed validation",
     "issuesGoto": "Go to {tab}",
     "levelError": "Error",
@@ -986,7 +984,6 @@
     "rolesOrchestrator": "Orchestrator",
     "rolesDesigner": "Designer",
     "rolesReviewer": "Reviewer",
-    "workflowsDefault": "Default workflow",
     "workflowsHint": "The default workflow powers one-click Start. Each workflow is a list of stages.",
     "workflowsAdd": "Add workflow",
     "workflowsNewName": "New workflow",
@@ -1031,7 +1028,14 @@
     "sectionReset": "Reset",
     "more": "More",
     "issuesGroupCount": "{count} places",
-    "restoreTitle": "Restore defaults"
+    "restoreTitle": "Restore defaults",
+    "unsaved": "Unsaved changes",
+    "workflowsStages": "Stages",
+    "stageAdvanced": "Advanced",
+    "stageAdvancedConfigured": "Template / skills / labels / sync set",
+    "stageAdvancedHint": "Template, skills, labels, sync",
+    "templatesPreviewEmpty": "Not set",
+    "skillsTitle": "Skills"
   },
   "designLibrary": {
     "title": "Designs",
@@ -1335,7 +1339,8 @@
     "cancelQueued": "Cancel queue",
     "waitingConfirm": "Waiting for confirmation",
     "waitingHint": "The page is idle; wake it again after checking. The task status changes only by hand.",
-    "goSettings": "Open settings"
+    "goSettings": "Open settings",
+    "workType": "Type"
   },
   "spacePanelUi": {
     "title": "Space panel",
@@ -1434,7 +1439,6 @@
     "scopeTitle": "Choose pool and module",
     "manageHint": "Pools and modules decide filing and the default repository; a Space binding lives on the Space itself and is verified by the Space RPC.",
     "poolsTitle": "Pools",
-    "poolTitle": "Pool",
     "poolDeleteConfirm": "Confirm deleting pool",
     "poolDeleteImpact": "Affects {tasks} tasks; Space: {space}. Tasks are kept and the pool's modules are removed.",
     "poolDeleted": "Pool deleted",
@@ -1459,12 +1463,16 @@
     "moduleRepoImpact": "Switching the repository affects {count} tasks; new default: {repo}.",
     "confirmChange": "Confirm switch",
     "moduleRepoHint": "Default repository order: explicit choice > note repoId > module binding > pool order > first project.",
-    "repoClear": "No repository",
     "repoNone": "Not set",
     "policyTitle": "Current Space policy",
     "bindingKey": "Binding key",
     "dataOwnerHint": "Pools, modules and repository order live in taxonomy.json; Space bindings live in spaces.json. Both are personal project-notes data outside the plugin folder.",
     "pathSeparator": " / ",
-    "actionFailed": "The action did not complete. Try again."
+    "actionFailed": "The action did not complete. Try again.",
+    "poolTasks": "{count} tasks",
+    "moduleCount": "{count} modules",
+    "noModules": "No modules yet.",
+    "createPool": "Create pool",
+    "createModule": "Create module"
   }
 }

@@ -895,7 +895,6 @@
   },
   "workflowSettings": {
     "title": "项目插件 · 设置",
-    "info": "配置 Space 策略、角色映射、工作流与提示词模板；保存后立即影响下一次启动，不影响在跑页面。",
     "tabsSpace": "空间",
     "tabsRoles": "角色",
     "tabsWorkflows": "工作流",
@@ -922,7 +921,6 @@
     "importApply": "导入并覆盖当前编辑",
     "importInvalid": "JSON 校验失败：{error}",
     "importApplied": "已导入配置，保存后生效。",
-    "issuesTitle": "校验结果",
     "issuesNone": "配置通过校验",
     "issuesGoto": "转到{tab}",
     "levelError": "错误",
@@ -950,7 +948,6 @@
     "rolesOrchestrator": "编排（orchestrator）",
     "rolesDesigner": "设计（designer）",
     "rolesReviewer": "审查（reviewer）",
-    "workflowsDefault": "默认工作流",
     "workflowsHint": "默认工作流用于一键「开始处理 / 开始设计」；每个工作流由若干阶段组成。",
     "workflowsAdd": "新增工作流",
     "workflowsNewName": "新工作流",
@@ -995,7 +992,14 @@
     "sectionReset": "重置",
     "more": "更多操作",
     "issuesGroupCount": "共 {count} 处",
-    "restoreTitle": "恢复默认配置"
+    "restoreTitle": "恢复默认配置",
+    "unsaved": "有未保存更改",
+    "workflowsStages": "工作流阶段",
+    "stageAdvanced": "高级选项",
+    "stageAdvancedConfigured": "已配置模板 / 技能 / 标签 / 同步",
+    "stageAdvancedHint": "模板、技能、标签、同步",
+    "templatesPreviewEmpty": "未填写",
+    "skillsTitle": "技能"
   },
   "designLibrary": {
     "title": "设计稿",
@@ -1299,7 +1303,8 @@
     "cancelQueued": "取消排队",
     "waitingConfirm": "等待确认",
     "waitingHint": "页面已空闲；确认后重新唤醒，不会自动改任务状态。",
-    "goSettings": "去设置"
+    "goSettings": "去设置",
+    "workType": "类型"
   },
   "spacePanelUi": {
     "title": "Space 面板",
@@ -1398,7 +1403,6 @@
     "scopeTitle": "选择需求池与模块",
     "manageHint": "需求池与模块决定任务归类与默认仓库；Space 绑定挂在 Space 本体，由 Space RPC 核对。",
     "poolsTitle": "需求池",
-    "poolTitle": "需求池",
     "poolDeleteConfirm": "确认删除需求池",
     "poolDeleteImpact": "将影响 {tasks} 个任务；Space：{space}。删除后任务仍保留，模块一并移除。",
     "poolDeleted": "需求池已删除",
@@ -1423,12 +1427,16 @@
     "moduleRepoImpact": "切换仓库将影响 {count} 个任务；新的默认仓库：{repo}。",
     "confirmChange": "确认切换",
     "moduleRepoHint": "默认仓库解析顺序：显式指定 > 手记 repoId > 模块绑定仓库 > 需求池绑定顺序 > 第一个项目。",
-    "repoClear": "不指定仓库",
     "repoNone": "不指定",
     "policyTitle": "当前空间策略",
     "bindingKey": "绑定键",
     "dataOwnerHint": "需求池、模块、仓库顺序归 taxonomy.json；Space 绑定归 spaces.json，两者都属 project-notes 个人数据，不进插件目录。",
     "pathSeparator": " / ",
-    "actionFailed": "操作没有完成，请重试。"
+    "actionFailed": "操作没有完成，请重试。",
+    "poolTasks": "任务 {count}",
+    "moduleCount": "{count} 个模块",
+    "noModules": "还没有模块。",
+    "createPool": "创建需求池",
+    "createModule": "创建模块"
   }
 }

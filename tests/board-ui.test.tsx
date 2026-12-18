@@ -559,13 +559,14 @@ describe("pool name input", () => {
     const root = await mount();
     await press(root, "更多操作");
     await press(root, "管理需求池与模块");
+    await press(root, "新建需求池");
     const field = () => root.find(node => is(node, "TextInput") && node.props.placeholder === "需求池名称");
     // 文本框自持文本：没有受控 value 往返，中文输入法的组合过程不会被父组件重渲染打断。
     expect(field().props.value).toBeUndefined();
     expect(field().props.defaultValue).toBe("");
     await act(async () => field().props.onChangeText("中文"));
     await act(async () => field().props.onChangeText("中文需求池"));
-    await press(root, "新建需求池");
+    await press(root, "创建需求池");
     await act(async () => { await Promise.resolve(); });
     const write = host.calls.filter(call => call.method === "project-notes.taxonomy.write").at(-1)!;
     expect(write.input).toMatchObject({ expectedRevision: 1, operation: { type: "pool.create", name: "中文需求池" } });
