@@ -221,9 +221,11 @@ export default function contribute(server: PluginServerContext) {
     const launchRecords = await launches.records().then(result => result.records).catch(() => []);
     const agentByNote = new Map<string, string>();
     const workspaceByNote = new Map<string, string>();
+    const noteByAgent = new Map<string, string>();
+    const noteByWorkspace = new Map<string, string>();
     for (const record of [...launchRecords].sort((a, b) => a.at.localeCompare(b.at))) {
-      if (record.itemId && record.agentId && !record.archivedAt) agentByNote.set(record.itemId, record.agentId);
-      if (record.itemId && record.workspaceId && !record.archivedAt) workspaceByNote.set(record.itemId, record.workspaceId);
+      if (record.itemId && record.agentId && !record.archivedAt) { agentByNote.set(record.itemId, record.agentId); noteByAgent.set(record.agentId, record.itemId); }
+      if (record.itemId && record.workspaceId && !record.archivedAt) { workspaceByNote.set(record.itemId, record.workspaceId); noteByWorkspace.set(record.workspaceId, record.itemId); }
     }
     const notes = new Map<string, BoardItem>();
     for (const board of boards) {
@@ -275,6 +277,19 @@ export default function contribute(server: PluginServerContext) {
       };
     }));
     // Live designs not yet published to the snapshot library are listed too, so the slideshow works before the first publish.
+    // A workspace-keyed design belongs to the task whose launch ran in one of that folder's Spaces (or agents).
+    const activeNote = (entry: (typeof active)[number]): string | undefined => {
+      if (entry.noteId) return entry.noteId;
+      for (const workspaceId of entry.workspaceIds ?? []) {
+        const noteId = noteByWorkspace.get(workspaceId);
+        if (noteId) return noteId;
+      }
+      for (const agentId of entry.agentIds ?? []) {
+        const noteId = noteByAgent.get(agentId);
+        if (noteId) return noteId;
+      }
+      return undefined;
+    };
     const fromActive = await Promise.all(active.filter(entry => !snapshotted.has(`${entry.key}/${entry.slug}`)).map(async entry => ({
       key: entry.key,
       slug: entry.slug,
@@ -283,7 +298,7 @@ export default function contribute(server: PluginServerContext) {
       commit: "",
       createdAt: entry.updatedAt ?? "",
       ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
-      ...viewForNote(entry.noteId, entry.noteId ? notes.get(entry.noteId) : undefined),
+      ...viewForNote(activeNote(entry), notes.get(activeNote(entry) ?? "")),
       artboards: entry.artboards.map(artboard => artboard.title),
       artboardRefs: refsOf(entry.artboards),
       live: true,

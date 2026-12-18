@@ -49,6 +49,40 @@ describe("design status", () => {
     });
   });
 
+  it("finds the design bound to a task's Space when the registry key is the workspace", async () => {
+    const repo = await mkdtemp(join(tmpdir(), "notes-designs-"));
+    await run("git", ["init", "-q", "--initial-branch=designs", repo]);
+    await run("git", ["-C", repo, "-c", "user.name=notes", "-c", "user.email=notes@example.com", "commit", "--allow-empty", "-qm", "init"]);
+    const root = await home({ repo, entries: {
+      "ws-622f6d5cd2b0": { designKey: "ws-622f6d5cd2b0", noteId: null, state: "active", lastCommit: "da56a70", updatedAt: "2026-12-18T00:00:00.000Z", workspaceIds: ["wks_ba205f1fa624c15f"] },
+    } });
+    const linked = new DesignStatusService({
+      registryFile: () => designRegistryFile(root), defaultRepo: () => repo,
+      noteWorkspaces: async () => new Map([[itemId, new Set(["wks_ba205f1fa624c15f"])]]),
+    });
+    expect(await linked.status([itemId, otherId])).toEqual({
+      [itemId]: { branch: "designs", commit: "da56a70", updatedAt: "2026-12-18T06:00:00.000Z".slice(0, 10) + "T00:00:00.000Z" },
+      [otherId]: null,
+    });
+  });
+
+  it("reads launch records for the task's Space when no explicit link is given", async () => {
+    const repo = await mkdtemp(join(tmpdir(), "notes-designs-"));
+    const root = await home({ repo, entries: {
+      "ws-aaaaaaaabbbb": { designKey: "ws-aaaaaaaabbbb", noteId: null, state: "active", lastCommit: "abc1234", updatedAt: "2026-12-18T00:00:00.000Z", workspaceIds: ["wks_1"] },
+    } });
+    await mkdir(join(root, "plugin-data", "project-notes", "launches"), { recursive: true });
+    await writeFile(join(root, "plugin-data", "project-notes", "launches", "launch-1.json"), JSON.stringify({ itemId, workspaceId: "wks_1", stage: "started", archivedAt: null }));
+    const previous = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = root;
+    try {
+      const status = await new DesignStatusService({ registryFile: () => designRegistryFile(root), defaultRepo: () => repo }).status([itemId]);
+      expect(status[itemId]).toMatchObject({ commit: "abc1234" });
+    } finally {
+      if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
+    }
+  });
+
   it("keeps the commit when the repository cannot be read, and never reports an unknown note", async () => {
     const root = await home({ repo: join(tmpdir(), "no-such-design-repo"), entries: {
       [`note-${itemId}`]: { designKey: `note-${itemId}`, noteId: itemId, state: "active", lastCommit: null, updatedAt: "2026-12-01T00:00:00.000Z" },

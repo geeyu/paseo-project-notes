@@ -34,6 +34,10 @@ export interface ActiveDesignSource {
   title: string;
   description?: string;
   noteId?: string;
+  /** Agent ids recorded against this workspace's designs (for linking a task by its launch agent). */
+  agentIds?: string[];
+  /** Paseo workspace ids recorded against this design folder. */
+  workspaceIds?: string[];
   dir: string;
   artboards: DesignArtboardMeta[];
   updatedAt?: string;
@@ -101,6 +105,8 @@ export async function listActiveDesigns(env: Record<string, string | undefined> 
     const key = noteId ? (noteId.startsWith("note-") ? noteId : `note-${noteId}`) : entryKey;
     if (!key || !SEGMENT.test(key)) continue;
     // A registry folder can be one design directly (design.json at its root) or a group of slugs.
+    const agents = entry.agents && typeof entry.agents === "object" ? Object.values(entry.agents as Record<string, unknown>).filter((value): value is string => typeof value === "string" && value.trim().length > 0) : [];
+    const workspaceIds = Array.isArray(entry.workspaceIds) ? entry.workspaceIds.filter((value): value is string => typeof value === "string" && value.trim().length > 0) : [];
     const direct = await readDesignFolderManifest(rootDir);
     const slugs: Array<{ slug: string; dir: string; manifest: { title: string; description?: string; artboards: DesignArtboardMeta[] } | null }> = [];
     if (direct) slugs.push({ slug: path.basename(rootDir), dir: rootDir, manifest: direct });
@@ -121,6 +127,8 @@ export async function listActiveDesigns(env: Record<string, string | undefined> 
         title: item.manifest?.title || item.slug,
         ...(item.manifest?.description ? { description: item.manifest.description } : {}),
         ...(noteId ? { noteId: noteId.replace(/^note-/, "") } : {}),
+        ...(agents.length ? { agentIds: agents } : {}),
+        ...(workspaceIds.length ? { workspaceIds } : {}),
         dir: item.dir,
         artboards: item.manifest?.artboards ?? [],
         ...(info ? { updatedAt: info.mtime.toISOString() } : {}),

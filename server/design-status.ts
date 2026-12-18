@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -25,6 +25,25 @@ function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
 }
 
+/** note id → the Space workspace ids its launches ran in (`plugin-data/project-notes/launches/*.json`). */
+async function defaultNoteWorkspaces(): Promise<Map<string, Set<string>>> {
+  const map = new Map<string, Set<string>>();
+  const dir = join(daemonHome(), "plugin-data", "project-notes", "launches");
+  const files = await readdir(dir).catch(() => [] as string[]);
+  await Promise.all(files.filter(file => file.endsWith(".json")).map(async (file) => {
+    try {
+      const record: unknown = JSON.parse(await readFile(join(dir, file), "utf8"));
+      if (!isObject(record) || record.archivedAt) return;
+      const itemId = text(record.itemId), workspaceId = text(record.workspaceId);
+      if (!itemId || !workspaceId) return;
+      const set = map.get(itemId) ?? new Set<string>();
+      set.add(workspaceId);
+      map.set(itemId, set);
+    } catch { /* one unreadable launch record must not hide the rest */ }
+  }));
+  return map;
+}
+
 /** `$PASEO_HOME/plugin-data/design-canvas/registry.json`, where the design canvas records its designs. */
 export function designRegistryFile(home = daemonHome()): string {
   return join(home, "plugin-data", "design-canvas", "registry.json");
@@ -40,11 +59,13 @@ export class DesignStatusService {
   private readonly registryFile: () => string;
   private readonly defaultRepo: () => string;
   private readonly now: () => number;
+  private readonly noteWorkspaces: () => Promise<Map<string, Set<string>>>;
 
-  constructor(options: { registryFile?: () => string; defaultRepo?: () => string; now?: () => number } = {}) {
+  constructor(options: { registryFile?: () => string; defaultRepo?: () => string; now?: () => number; noteWorkspaces?: () => Promise<Map<string, Set<string>>> } = {}) {
     this.registryFile = options.registryFile ?? (() => designRegistryFile());
     this.defaultRepo = options.defaultRepo ?? DEFAULT_REPO;
     this.now = options.now ?? Date.now;
+    this.noteWorkspaces = options.noteWorkspaces ?? defaultNoteWorkspaces;
   }
 
   async status(itemIds: readonly string[]): Promise<Record<string, DesignStatus | null>> {
@@ -60,20 +81,34 @@ export class DesignStatusService {
     if (!registry) return result;
     const entries = isObject(registry.entries) ? registry.entries : {};
     const byNote = new Map<string, RegistryEntry>();
+    const byWorkspace = new Map<string, RegistryEntry>();
     for (const entry of Object.values(entries)) {
       if (!isObject(entry) || entry.state === "purged") continue;
       const noteId = text(entry.noteId);
       if (noteId) byNote.set(noteId, entry);
+      for (const workspaceId of Array.isArray(entry.workspaceIds) ? entry.workspaceIds : []) {
+        if (typeof workspaceId === "string" && workspaceId && !byWorkspace.has(workspaceId)) byWorkspace.set(workspaceId, entry);
+      }
     }
+    // A design bound to a task's Space (launch record) is that task's design even when it is keyed by the workspace.
+    let workspaces: Map<string, Set<string>> | null = null;
     const pick = (id: string): RegistryEntry | undefined => {
       const direct = entries[`note-${id}`];
       if (isObject(direct) && direct.state !== "purged") return direct;
-      return byNote.get(id);
+      const named = byNote.get(id);
+      return named;
     };
     const repo = this.repoOf(registry);
     const branch = await this.branchOf(repo);
     for (const id of ids) {
-      const entry = pick(id);
+      let entry = pick(id);
+      if (!entry) {
+        workspaces ??= await this.noteWorkspaces().catch(() => new Map<string, Set<string>>());
+        for (const workspaceId of workspaces.get(id) ?? []) {
+          entry = byWorkspace.get(workspaceId);
+          if (entry) break;
+        }
+      }
       if (!entry) continue;
       result[id] = { branch, commit: text(entry.lastCommit), updatedAt: text(entry.updatedAt) };
     }
