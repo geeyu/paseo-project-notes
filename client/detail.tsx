@@ -126,15 +126,15 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
 
   let primaryRow: (ReactElement | null)[];
   if (trashed) primaryRow = [<Button key="restore" theme={theme} label={t("detail.restore")} icon="RotateCcw" variant="primary" grow={grow} busy={busy} onPress={() => actions.restore(item)} />, copy];
-  else if (item.kind !== "task") primaryRow = [copy, edit, choose, start];
+  else if (item.kind !== "task") primaryRow = [copy, choose, start, edit];
   else if (item.status === "done") primaryRow = [reopen, session, copy, edit];
-  else if (isQueued) primaryRow = [queuedButton, cancelButton, choose, edit, copy];
-  else if (isRunning) primaryRow = [session, choose, edit, copy];
-  else if (needImplement) primaryRow = [start, session, choose, edit, copy];
-  else if (waiting) primaryRow = [wake, session, choose, edit, copy];
-  else if (failed) primaryRow = [session, wake, choose, edit, copy];
-  else if (phase) primaryRow = [wake, session, choose, edit, copy];
-  else primaryRow = [start, session, choose, edit, copy];
+  else if (isQueued) primaryRow = [queuedButton, cancelButton, edit];
+  else if (isRunning) primaryRow = [session ?? wake, edit, copy];
+  else if (needImplement) primaryRow = [start, session, edit, copy];
+  else if (waiting) primaryRow = [session ?? wake, edit, copy];
+  else if (failed) primaryRow = [wake, session, edit, copy];
+  else if (phase) primaryRow = [session ?? wake, copy, edit];
+  else primaryRow = [start, choose, edit, copy];
   primaryRow = primaryRow.filter(button =>
     button !== null && !(hideStart && (button.key === "start" || button.key === "choose" || button.key === "wake" || button.key === "queued" || button.key === "cancel-queued" || button.key === "reopen")) && !(hideEdit && button.key === "edit"));
   // The phone has its own sticky primary bar and header pencil; an inline row would only leave copy and push the body down.
@@ -171,9 +171,9 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         action={onOpenSettings ? { label: t("detailUi.goSettings"), onPress: onOpenSettings } : undefined} /> : null}
       {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
       {inlineActions && !primaryFooter ? <View style={{ gap: space.sm }}>
-        {primaryButton ? <View style={{ flexDirection: "row" }}>{cloneElement(primaryButton as ReactElement<{ grow?: boolean }>, { grow: true })}</View> : null}
+        {primaryButton ? <View style={{ flexDirection: "row" }}>{cloneElement(primaryButton as ReactElement<{ grow?: boolean; variant?: string }>, { grow: true })}</View> : null}
         {secondaryButtons.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-          {secondaryButtons.map(button => cloneElement(button as ReactElement<{ size?: "sm"; grow?: boolean }>, { size: "sm", grow: false }))}
+          {secondaryButtons.map(button => cloneElement(button as ReactElement<{ size?: "sm"; grow?: boolean; variant?: string }>, { size: "sm", grow: false, variant: "secondary" }))}
         </View> : null}
       </View> : null}
     </View>
@@ -195,8 +195,21 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
           <Text numberOfLines={1} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>
             {poolName ?? t("board.unnamedProject")}{" / "}{moduleName ?? t("checklist.ungrouped")}
           </Text>
-          {onFiling ? <Button theme={theme} label={t("detail.move")} icon="FolderInput" size="sm" variant="ghost" disabled={busy} onPress={() => setFilingOpen(true)} /> : null}
+          {onFiling ? <Button theme={theme} label={t("detail.move")} icon="FolderInput" size="sm" variant="ghost" disabled={busy} onPress={() => setFilingOpen(value => !value)} /> : null}
         </View>
+        {filingOpen && onFiling ? <View style={{ gap: 2, padding: space.xs, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+          {pools?.map(pool => <View key={pool.id} style={{ gap: 1 }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", paddingHorizontal: space.sm, paddingTop: space.xs }}>{pool.name}</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel={`${pool.name} · ${t("checklist.ungrouped")}`} onPress={() => { onFiling(pool.id, null); setFilingOpen(false); }}
+              style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: !moduleName && item.poolId === pool.id ? toneColor(theme, "info", "soft") : "transparent" }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("checklist.ungrouped")}</Text>
+            </Pressable>
+            {modules?.filter(module => module.poolId === pool.id).map(module => <Pressable key={module.id} accessibilityRole="button" accessibilityLabel={`${pool.name} · ${module.name}`} onPress={() => { onFiling(pool.id, module.id); setFilingOpen(false); }}
+              style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: module.id === item.moduleId ? toneColor(theme, "info", "soft") : "transparent" }}>
+              <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{module.name}</Text>
+            </Pressable>)}
+          </View>)}
+        </View> : null}
         <View style={{ gap: space.xs }}>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("detailUi.workType")}</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
@@ -275,21 +288,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     </View> : null}
     {/* 启动记录: kept for older bound workspaces and retries; the primary surface is 本任务的页面 above. */}
     {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} onNewSession={() => actions.start(item)} onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace} /> : null}
-    <Modal title={t("detail.move")} open={filingOpen} onOpenChange={setFilingOpen}>
-      <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.xs }}>
-        {pools?.map(pool => <View key={pool.id} style={{ gap: 2 }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", paddingTop: space.sm }}>{pool.name}</Text>
-          <Pressable accessibilityRole="button" onPress={() => { onFiling?.(pool.id, null); setFilingOpen(false); }}
-            style={{ paddingVertical: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: colors.surface2 }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body }}>{t("checklist.ungrouped")}</Text>
-          </Pressable>
-          {modules?.filter(module => module.poolId === pool.id).map(module => <Pressable key={module.id} accessibilityRole="button" onPress={() => { onFiling?.(pool.id, module.id); setFilingOpen(false); }}
-            style={{ paddingVertical: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: module.id === item.moduleId ? toneColor(theme, "info", "soft") : "transparent" }}>
-            <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{module.name}</Text>
-          </Pressable>)}
-        </View>)}
-      </Modal.Content>
-    </Modal>
     <Modal title={imagePreview ? t("detail.imageOpen") : ""} open={imagePreview !== null} onOpenChange={open => { if (!open) setImagePreview(null); }}>
       <Modal.Content contentContainerStyle={{ padding: space.md, gap: space.md }}>
         {imagePreview ? <MediaPicture image={imagePreview} /> : null}
