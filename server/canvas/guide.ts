@@ -1,5 +1,5 @@
-import { SIZE_PRESETS } from "../shared/design";
-import { TWEAKS_CSS, TWEAKS_FILE } from "../shared/tweaks";
+import { SIZE_PRESETS } from "../../shared/canvas/design";
+import { TWEAKS_CSS, TWEAKS_FILE } from "../../shared/canvas/tweaks";
 
 const sizes = Object.entries(SIZE_PRESETS)
   .map(([name, size]) => `${name} ${size.width}x${size.height}`)
@@ -11,6 +11,7 @@ const sizes = Object.entries(SIZE_PRESETS)
  * use; an absolute path would put this machine's home into the repository.
  */
 export function designGuide(): string {
+  // i18n-ignore
   return `# Designs
 
 This folder holds designs shown on the Design canvas in Paseo. The user looks at them there,

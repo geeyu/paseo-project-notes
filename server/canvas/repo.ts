@@ -5,7 +5,7 @@ import { cp, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import type { PaseoApi } from "@getpaseo/client";
-import { CANVAS_FILE, canvasFileSchema, DESIGN_DIR, README_FILE, TRASH_DIR } from "../shared/design";
+import { CANVAS_FILE, canvasFileSchema, DESIGN_DIR, README_FILE, TRASH_DIR } from "../../shared/canvas/design";
 import * as registry from "./registry";
 
 const run = promisify(execFile);
@@ -38,6 +38,7 @@ export interface EnsuredDesign {
   migrated: boolean;
 }
 
+// i18n-ignore
 const README = `# Paseo designs
 
 设计稿仓库：Paseo Design canvas 插件的全部设计都在这里，一个任务（一条手记）一个目录。

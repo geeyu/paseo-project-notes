@@ -1,4 +1,4 @@
-import { PROTOCOL_MARK, RUNTIME_REV } from "../shared/runtime-protocol";
+import { PROTOCOL_MARK, RUNTIME_REV } from "../../shared/canvas/runtime-protocol";
 import { COMMENT_CURSOR } from "./cursors";
 
 /**

@@ -1,4 +1,4 @@
-import type { Rect } from "../shared/design";
+import type { Rect } from "../../shared/canvas/design";
 
 export const ROW_GAP = 160;
 export const COLUMN_GAP = 96;

@@ -194,5 +194,6 @@
   "shortcutEscape": "先关浮层，再退出运行",
   "shortcutRun": "悬停链接看目标，点击跳转",
   "noAgent": "还没有可用于这个设计任务的 Agent 会话。",
-  "startDesignNeedsTask": "新建设计请从任务里选择「先出设计」工作流启动设计阶段。"
+  "startDesignNeedsTask": "新建设计请从任务里选择「先出设计」工作流启动设计阶段。",
+  "snapshotNoAgent": "这是归档快照，没有关联的 Agent 会话；如需修改，请打开对应任务或从任务重新启动设计。"
 }

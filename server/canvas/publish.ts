@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { access, stat } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { type PublishedReport, publishedReportSchema } from "../shared/rpc";
+import { type PublishedReport, publishedReportSchema } from "../../shared/canvas/rpc";
 import { designDir } from "./paths";
 
 const run = promisify(execFile);

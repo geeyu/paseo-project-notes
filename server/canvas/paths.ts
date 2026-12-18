@@ -1,6 +1,6 @@
 import { realpath } from "node:fs/promises";
 import path from "node:path";
-import { DESIGN_DIR } from "../shared/design";
+import { DESIGN_DIR } from "../../shared/canvas/design";
 import { designDirFor, entriesForDir, entryForDir, isValidDesignKey, paseoHome, repoPath } from "./registry";
 
 const SYNTHETIC_KEY = /^pn:key:(.+)$/;

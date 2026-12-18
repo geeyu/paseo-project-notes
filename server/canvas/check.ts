@@ -200,7 +200,7 @@ export function checkPages(sources: readonly CheckSource[]): Finding[] {
         line: 1,
         rule: "phone-layout",
         level: "error",
-        message:
+        message: // i18n-ignore
           "artboard has no fixed height, so the phone viewer's 手机 view reflows it to ~390px wide, but the design has no narrow-screen media query; add responsive CSS (e.g. @media (max-width: 820px): grids stack to one column, sidebars become a top bar, tables scroll inside their card, no horizontal body overflow) or give the artboard a height if it must stay at its designed size",
       });
     }

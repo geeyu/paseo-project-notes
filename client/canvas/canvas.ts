@@ -1,6 +1,6 @@
-import { type Anchor, type Comment, type CommentStatus, isOpen, type MoveStyle, type TextTarget } from "../shared/design";
-import { applyTweaksPrompt, commentsPrompt, tweaksPrompt } from "../shared/prompts";
-import type { ArtboardView, DesignSummary, DesignView, PublishedReport } from "../shared/rpc";
+import { type Anchor, type Comment, type CommentStatus, isOpen, type MoveStyle, type TextTarget } from "../../shared/canvas/design";
+import { applyTweaksPrompt, commentsPrompt, tweaksPrompt } from "../../shared/canvas/prompts";
+import type { ArtboardView, DesignSummary, DesignView, PublishedReport } from "../../shared/canvas/rpc";
 import {
   type CanvasMode,
   type FromRuntime,
@@ -14,7 +14,7 @@ import {
   RUNTIME_REV,
   type RuntimeCommand,
   type Selection,
-} from "../shared/runtime-protocol";
+} from "../../shared/canvas/runtime-protocol";
 import {
   checkValue,
   effectiveValue,
@@ -25,7 +25,7 @@ import {
   type TweakValue,
   type TweakValues,
   usesVariable,
-} from "../shared/tweaks";
+} from "../../shared/canvas/tweaks";
 import { fileToBase64 } from "./files";
 import { icon, type IconName } from "./icons";
 import {
@@ -114,6 +114,8 @@ export interface CanvasOptions {
   onSlugChange(slug: string | null): void;
   /** How often to look for changes on disk. */
   pollMs?: number;
+  /** Why comments cannot be sent to an agent (a snapshot without a live session); null when they can. */
+  sendDisabledReason?: string | null;
 }
 
 export interface CanvasHandle {
@@ -173,6 +175,7 @@ function describe(error: unknown): string {
 
 export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const { host, t, api } = options;
+  const sendDisabledReason = options.sendDisabledReason ?? null;
   const doc = host.ownerDocument;
   const win = doc.defaultView;
   if (!win) throw new Error("The canvas needs a window");
@@ -1200,9 +1203,10 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       : count
         ? t("sendComments", { count: String(count) })
         : t("sendNone");
-    sendButton.disabled = count === 0 || sending || !slug;
+    sendButton.disabled = count === 0 || sending || !slug || Boolean(sendDisabledReason);
     sendButton.classList.toggle("dc-on", queuedSend);
-    if (sending) sendHint.textContent = t("sending");
+    if (sendDisabledReason && count > 0) sendHint.textContent = sendDisabledReason;
+    else if (sending) sendHint.textContent = t("sending");
     else if (running && count > 0) sendHint.textContent = queuedSend ? t("sendQueuedHint") : t("agentBusyQueue");
     else if (count === 0) sendHint.textContent = t("sendNoneHint");
     else sendHint.textContent = "";
@@ -1464,6 +1468,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   async function sendComments(): Promise<void> {
     const batch = pending();
     if (!slug || !design || batch.length === 0 || sending) return;
+    if (sendDisabledReason) { fail(new Error(sendDisabledReason)); return; }
     queuedSend = false;
     sending = true;
     renderSide();

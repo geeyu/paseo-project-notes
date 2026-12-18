@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { CANVAS_FILE, DESIGN_DIR } from "../shared/design";
+import { CANVAS_FILE, DESIGN_DIR } from "../../shared/canvas/design";
 
 /**
  * The index from a workspace to its folder in the design repository.

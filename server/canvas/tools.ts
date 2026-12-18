@@ -13,10 +13,10 @@ import {
   MANIFEST_FILE,
   README_FILE,
   slugSchema,
-} from "../shared/design";
-import { formatComment, formatTweaks } from "../shared/prompts";
+} from "../../shared/canvas/design";
+import { formatComment, formatTweaks } from "../../shared/canvas/prompts";
 import { checkPages } from "./check";
-import { TWEAKS_CSS, tweaksListSchema } from "../shared/tweaks";
+import { TWEAKS_CSS, tweaksListSchema } from "../../shared/canvas/tweaks";
 import { compressToWebp } from "./compress";
 import { designDir, designKeyFor, designRoot } from "./paths";
 import { agentLabels, designKeyFromLabels } from "./repo";
@@ -119,6 +119,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
   const designCreate = defineAgentTool({
     name: "design_create",
     title: "Create a design",
+    // i18n-ignore
     description: `Create a design on the Paseo Design canvas: makes <design folder>/<slug>/ with design.json and a placeholder HTML page per artboard, which you then overwrite with the real design. Read the design folder's ${README_FILE} for the conventions — in particular: the phone viewer has a 电脑 view (default, page at its designed width, pan/zoom) and a 手机 view where an artboard without a height reflows to the phone's width (~390px), so such a page must be responsive (single-column narrow layout, no horizontal overflow); a fixed-height artboard keeps its designed size and is scaled down. After the design is implemented in the app, screenshot the result at the same viewport and add it beside its artboard with design_add_reference, so the canvas shows the implementation next to the design.`,
     input: createInput,
     async execute(input, { agent, paseo }) {

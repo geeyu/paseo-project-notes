@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { artboardKind, type Comment } from "../shared/design";
-import { handoffPrompt } from "../shared/prompts";
+import { artboardKind, type Comment } from "../../shared/canvas/design";
+import { handoffPrompt } from "../../shared/canvas/prompts";
 import {
   addComment,
   deleteComment,
@@ -29,7 +29,7 @@ import {
   updateComment,
   watchDesign,
   watchHome,
-} from "../shared/rpc";
+} from "../../shared/canvas/rpc";
 import { designDir, designKeyFor, designRoot } from "./paths";
 import * as store from "./store";
 import * as sync from "./sync";

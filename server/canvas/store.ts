@@ -22,7 +22,7 @@ import {
   slugSchema,
   type TextTarget,
   TRASH_DIR,
-} from "../shared/design";
+} from "../../shared/canvas/design";
 import {
   prune,
   renderTweaksCss,
@@ -32,8 +32,8 @@ import {
   type TweakValues,
   tweaksFileSchema,
   usesVariable,
-} from "../shared/tweaks";
-import type { ArtboardView, DesignSummary, DesignView } from "../shared/rpc";
+} from "../../shared/canvas/tweaks";
+import type { ArtboardView, DesignSummary, DesignView } from "../../shared/canvas/rpc";
 import { designGuide } from "./guide";
 import { findByDcId, replaceText, setInlineStyle } from "./html-patch";
 import { inlineHtml } from "./inline";
