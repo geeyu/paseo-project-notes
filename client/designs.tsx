@@ -67,10 +67,12 @@ function DesignThumb({ theme, design }: { theme: PluginTheme; design: DesignLibr
  * 设计稿 home: browse design snapshots (including archived tasks) like the design-canvas home feed.
  * Clicking a card opens the design whiteboard; export, clean, comments and storage notes stay available.
  */
-export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAgent }: {
+export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct = false, openAgent }: {
   theme: PluginTheme;
   open: boolean;
   onClose(): void;
+  /** Opens the design itself in a large overlay straight from a task card, without stopping at folders or lists. */
+  direct?: boolean;
   /** A task whose design should open straight away (e.g. 「打开设计稿」 from a task card or detail). */
   focusNoteId?: string | null;
   /** Opens the chat of an agent started from the embedded canvas. */
@@ -170,6 +172,8 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
     const match = designs.find(design => design.noteId === focusNoteId);
     if (match) setSelected(match);
   }, [open, selected, focusNoteId, designs]);
+  // Direct from a task card: the large overlay fills the viewport (a 大屏弹窗) rather than the plugin panel.
+  const fullScreen = direct && selected !== null;
   const refresh = () => void query.refetch();
   const syncSnapshots = async () => {
     await query.refetch();
@@ -301,9 +305,10 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
 
   if (selected !== null) {
     const selectedComments = commentCountOf(selected);
-    return <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 60, backgroundColor: colors.surface0 }}>
+    return <View style={{ position: fullScreen && Platform?.OS === "web" ? "fixed" as never : "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: fullScreen ? 100 : 60, backgroundColor: colors.surface0, ...(fullScreen ? { boxShadow: "0 0 0 100vmax rgba(0,0,0,0.45)" } : {}) }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: narrow ? space.md : space.xl, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-        <Button theme={theme} label={t("designLibrary.designsHome")} icon="ArrowLeft" size="sm" variant="ghost" onPress={() => setSelected(null)} accessibilityLabel={t("designLibrary.backToDesigns")} />
+        <Button theme={theme} label={direct ? t("designLibrary.backToBoard") : t("designLibrary.designsHome")} icon="ArrowLeft" size="sm" variant="ghost"
+          onPress={() => direct ? onClose() : setSelected(null)} accessibilityLabel={direct ? t("designLibrary.backToBoard") : t("designLibrary.backToDesigns")} />
         <View style={{ flexGrow: 1, minWidth: 80, gap: 1 }}>
           <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{selected.title}</Text>
           <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
@@ -360,7 +365,8 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
             </View>
           </View> : null}
           <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, gap: space.md }}>
-            {currentFolder ? cards : folderCards}
+            {direct && selected === null ? (query.isPending ? <Skeleton theme={theme} rows={4} /> : <EmptyState theme={theme} icon="PenTool" tone="neutral"
+              title={t("designs.noLaunch")} message={t("designLibrary.emptyMessage")} />) : currentFolder ? cards : folderCards}
           </View>
         </View>
       </View>

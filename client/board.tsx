@@ -889,13 +889,13 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     <View style={{ flex: 1, minWidth: 0 }}>{searchField}</View>
     <Spacer />{sync}{filterButton}{more}
   </Toolbar> : <Toolbar theme={theme}>
+    {width >= 900 ? designsButton : null}
     {scopeSelect}
     <View style={{ flexBasis: 200, flexShrink: 1, minWidth: 130 }}>{searchField}</View>
     <Spacer />
     {viewSegmented}
     {kindSegmented}
     {filterButton}
-    {width >= 900 ? designsButton : null}
     {settingsButton}
     {sync}{create}{more}
   </Toolbar>;
@@ -1039,7 +1039,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
         onOpenSession={openAgent} onOpenSettings={openSettings} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} /> : null}
     </WideSheet>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
-    <DesignsPanel theme={theme} open={designsOpen} focusNoteId={designFocusNote} openAgent={openAgent} onClose={() => { setDesignsOpen(false); setDesignFocusNote(null); }} />
+    <DesignsPanel theme={theme} open={designsOpen} direct={designFocusNote !== null} focusNoteId={designFocusNote} openAgent={openAgent} onClose={() => { setDesignsOpen(false); setDesignFocusNote(null); }} />
     <ExportPanel theme={theme} open={exportOpen} onClose={() => setExportOpen(false)} />
     <SpacePanel theme={theme} hostId={host.id} open={spaceOpen} onClose={() => setSpaceOpen(false)}
       initialKey={spaceTarget?.key ?? null} initialWorkspaceId={spaceTarget?.workspaceId ?? null}

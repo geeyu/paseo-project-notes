@@ -1080,7 +1080,8 @@
     "openFolder": "Open folder {title}",
     "folderCount": "{designs} designs · {artboards} artboards · {groups} groups",
     "backToFolders": "All designs",
-    "folderSubtitle": "{total} designs · {artboards} artboards"
+    "folderSubtitle": "{total} designs · {artboards} artboards",
+    "backToBoard": "Back to board"
   },
   "reportExport": {
     "title": "Export & share",

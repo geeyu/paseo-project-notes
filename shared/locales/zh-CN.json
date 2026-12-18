@@ -1044,7 +1044,8 @@
     "openFolder": "打开文件夹 {title}",
     "folderCount": "{designs} 个设计 · {artboards} 张画板 · {groups} 组",
     "backToFolders": "所有设计",
-    "folderSubtitle": "{total} 个设计 · {artboards} 张画板"
+    "folderSubtitle": "{total} 个设计 · {artboards} 张画板",
+    "backToBoard": "返回看板"
   },
   "reportExport": {
     "title": "导出与分享",
