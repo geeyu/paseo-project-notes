@@ -9,22 +9,17 @@ import { readDashboardRpc } from "../shared/board";
 import { readTaxonomyRpc } from "../shared/taxonomy";
 import { workflowsReadRpc } from "../shared/workflows";
 import { Banner, Button, Skeleton, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { readPref, writePref } from "./prefs";
 
 const ONBOARDED_KEY = "project-notes.onboarded";
 
 function readOnboarded(): boolean {
-  try {
-    if (typeof window === "undefined" || !window.localStorage) return true;
-    return window.localStorage.getItem(ONBOARDED_KEY) === "1";
-  } catch {
-    return true;
-  }
+  // Without Web Storage (tests, first render before hydration) the guide is skipped.
+  return readPref(ONBOARDED_KEY, typeof window === "undefined" ? "1" : null) === "1";
 }
 
 function markOnboarded(): void {
-  try {
-    if (typeof window !== "undefined" && window.localStorage) window.localStorage.setItem(ONBOARDED_KEY, "1");
-  } catch { /* private mode or storage disabled: the guide simply shows again next time */ }
+  writePref(ONBOARDED_KEY, "1");
 }
 
 function errorMessage(error: unknown, fallback: string): string {

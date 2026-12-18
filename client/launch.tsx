@@ -7,7 +7,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { launchOptionsRpc, launchRpc, launchStatusRpc, type LaunchInput, type LaunchOptions, type LaunchReceipt } from "../shared/launch";
-import { spacePanelRpc } from "../shared/spaces";
 import { readTaxonomyRpc } from "../shared/taxonomy";
 import { issuesForWorkflow, promptWithDesignDoc, renderStageDesignDoc, stageRole, workflowsReadRpc } from "../shared/workflows";
 import { fileReferences } from "../shared/files";
@@ -15,6 +14,7 @@ import { Banner, Button, Chip, Divider, aria, MetaLine, ProjectMark, SearchField
 import { FieldLabel, FormField, PickerButton } from "./ui";
 import { useForeground } from "./visibility";
 import { issueLevel, workflowHasDesignStage } from "./workflow-form";
+import { useSpacePanelQuery } from "./space-panel";
 
 type Form = { projectId: string; title: string; prompt: string; baseBranch: string; profileId: string | null; provider: string; model: string; modeId: string; thinkingOptionId: string; workflow: string };
 type LaunchSession = { launchId: string; form: Form; input: LaunchInput | null; receipt: LaunchReceipt | null; error: string | null; initialized: boolean; autoOpened: boolean; options: LaunchOptions | null; optionsProjectId: string | null; catalogProjectId: string | null; sourceRevision: number; sourceTitle: string; sourceBody: string; emptyStatusCount: number };
@@ -140,7 +140,6 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const getStatus = useRpc(launchStatusRpc);
   const workflowsRpc = useRpc(workflowsReadRpc);
   const taxonomyRpc = useRpc(readTaxonomyRpc);
-  const spacePanel = useRpc(spacePanelRpc);
   const queryClient = useQueryClient();
   const foreground = useForeground();
   const toast = useToast();
@@ -157,10 +156,8 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const selectedWorkflowId = form.workflow;
   const designWorkflowId = useMemo(() => workflowEntries.find(([, workflow]) => workflowHasDesignStage(workflow))?.[0] ?? "", [workflowEntries]);
   const selectedWorkflow = workflowConfig?.workflows.items[selectedWorkflowId];
-  const spaceQuery = useQuery({
-    queryKey: ["project-notes", "space-panel", "launch", currentLanguage()],
-    queryFn: () => spacePanel({}), enabled: open && !submitted && Boolean(workflowConfig), retry: false, refetchOnWindowFocus: false, staleTime: 10_000,
-  });
+  // Shares the board's Space cache instead of fetching a second, launch-only copy.
+  const spaceQuery = useSpacePanelQuery(host.id, open && !submitted && Boolean(workflowConfig));
   const status = useQuery({ queryKey: statusKey, queryFn: async () => {
     const value = await getStatus({ launchId });
     // A previous receipt query may settle after an explicit new intent began.
