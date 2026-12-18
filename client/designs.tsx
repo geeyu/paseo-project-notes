@@ -9,7 +9,6 @@ import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryListRpc, 
 import type { DesignArtboardRef, DesignLibraryEntryView } from "../shared/report";
 import { readTaxonomyRpc } from "../shared/taxonomy";
 import { Banner, Button, EmptyState, SearchField, Skeleton, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
-import { DesignBoard } from "./design-board";
 
 const REPOSITORY_PATH = "plugin-data/project-notes/designs";
 
@@ -67,12 +66,14 @@ function DesignThumb({ theme, design }: { theme: PluginTheme; design: DesignLibr
  * 设计稿 home: browse design snapshots (including archived tasks) like the design-canvas home feed.
  * Clicking a card opens the design whiteboard; export, clean, comments and storage notes stay available.
  */
-export function DesignsPanel({ theme, open, onClose, onOpenDesign }: {
+export function DesignsPanel({ theme, hostId, open, onClose, onOpenDesign }: {
   theme: PluginTheme;
+  /** Paseo host/server id, used to jump to the design plugin's own home screen when a design has no live agent. */
+  hostId: string;
   open: boolean;
   onClose(): void;
-  /** Opens the live designer; when absent the whiteboard is read-only. */
-  onOpenDesign?(design: DesignLibraryEntryView): void;
+  /** Opens the design in the design-canvas plugin (its agent panel). */
+  onOpenDesign?(design: DesignLibraryEntryView): boolean | void;
 }) {
   const { colors } = theme;
   const toast = useToast();
@@ -84,7 +85,7 @@ export function DesignsPanel({ theme, open, onClose, onOpenDesign }: {
   const { width } = useWindowDimensions();
   const [search, setSearch] = useState("");
   const [chip, setChip] = useState("all");
-  const [boardDesign, setBoardDesign] = useState<DesignLibraryEntryView | null>(null);
+  const [folder, setFolder] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [exported, setExported] = useState<{ key: string; slug: string; url: string } | null>(null);
@@ -123,12 +124,36 @@ export function DesignsPanel({ theme, open, onClose, onOpenDesign }: {
     ];
   }, [designs, poolName, archivedCount]);
   const needle = search.trim().toLowerCase();
+  const openInDesignPlugin = (design: DesignLibraryEntryView) => {
+    const opened = onOpenDesign?.(design);
+    if (opened !== false) return;
+    // No live agent for this design (or no note binding): land on the design plugin's own home screen.
+    const route = `/h/${encodeURIComponent(hostId)}/plugin/design-canvas/sidebar/home`;
+    window.location.assign(route);
+  };
+  const folders = useMemo(() => {
+    const map = new Map<string, DesignLibraryEntryView[]>();
+    for (const design of designs) {
+      const id = design.poolId ?? "__other__";
+      const list = map.get(id) ?? [];
+      list.push(design);
+      map.set(id, list);
+    }
+    return [...map.entries()].map(([id, items]) => ({
+      id,
+      label: id === "__other__" ? t("designLibrary.poolOther") : poolName.get(id) ?? id,
+      designs: items.sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)),
+      archived: items.filter(item => item.archived).length,
+    })).sort((a, b) => b.designs.length - a.designs.length || a.label.localeCompare(b.label));
+  }, [designs, poolName]);
+  const inFolder = folder !== null && !needle && chip === "all";
   const visible = useMemo(() => designs.filter(design => {
+    if (inFolder && (design.poolId ?? "__other__") !== folder) return false;
     if (chip === "archived" && !design.archived) return false;
     if (chip !== "all" && chip !== "archived" && (design.poolId ?? "__other__") !== chip) return false;
     if (!needle) return true;
     return [design.title, design.noteTitle ?? "", design.noteId ?? "", design.slug, design.key, design.description ?? "", design.poolId ?? ""].join(" ").toLowerCase().includes(needle);
-  }).sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)), [designs, chip, needle]);
+  }).sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)), [designs, chip, needle, inFolder, folder]);
 
   const refresh = () => void query.refetch();
   const syncSnapshots = async () => {
@@ -193,7 +218,30 @@ export function DesignsPanel({ theme, open, onClose, onOpenDesign }: {
     { title: t("designLibrary.noteCanvasTitle"), body: t("designLibrary.noteCanvasBody") },
   ];
 
-  const cards = query.isPending ? <Skeleton theme={theme} rows={4} /> : visible.length === 0 ? <EmptyState theme={theme} icon="PenTool" tone="neutral"
+  const folderCards = query.isPending ? null : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 22 }}>
+    {folders.map(item => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={t("designLibrary.openFolder", { name: item.label, count: item.designs.length })}
+      onPress={() => setFolder(item.id)}
+      style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexGrow: 1, flexBasis: narrow ? "100%" : 280, minWidth: narrow ? "100%" : 240, maxWidth: narrow ? "100%" : 360,
+        borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surface1, borderWidth: hairline,
+        borderColor: hovered ? colors.accent : colors.border })}>
+      <View style={{ position: "relative" }}>
+        <DesignThumb theme={theme} design={item.designs[0]!} />
+        <View style={{ position: "absolute", top: 10, left: 10, flexDirection: "row", alignItems: "center", gap: 5, paddingHorizontal: 8, paddingVertical: 4,
+          borderRadius: radius.full, backgroundColor: colors.surface0, borderWidth: hairline, borderColor: colors.border }}>
+          <Icon name="Folder" size={13} color={colors.accent} />
+          <Text style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{t("designLibrary.designCount", { count: item.designs.length })}</Text>
+        </View>
+      </View>
+      <View style={{ paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.md, gap: 4 }}>
+        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{item.label}</Text>
+        <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{item.archived > 0
+          ? t("designLibrary.folderSubtitleArchived", { total: item.designs.length, archived: item.archived })
+          : t("designLibrary.folderSubtitle", { total: item.designs.length })}</Text>
+      </View>
+    </Pressable>)}
+  </View>;
+  const showFolders = !query.isPending && !needle && chip === "all" && folder === null && folders.length > 0;
+  const cards = query.isPending ? <Skeleton theme={theme} rows={4} /> : showFolders ? folderCards : visible.length === 0 ? <EmptyState theme={theme} icon="PenTool" tone="neutral"
     title={designs.length ? t("designLibrary.emptyFilteredTitle") : t("designLibrary.emptyTitle")}
     message={designs.length ? t("designLibrary.emptyFilteredMessage") : t("designLibrary.emptyMessage")} />
     : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 22 }}>
@@ -204,7 +252,7 @@ export function DesignsPanel({ theme, open, onClose, onOpenDesign }: {
         const pool = design.poolId ? poolName.get(design.poolId) ?? design.poolId : null;
         const subtitle = [pool, design.noteTitle ?? t("designLibrary.noNote")].filter(Boolean).join(" · ");
         return <Pressable key={id} accessibilityRole="button" accessibilityLabel={t("designLibrary.openWhiteboard", { title: design.title })}
-          onPress={() => setBoardDesign(design)}
+          onPress={() => openInDesignPlugin(design)}
           style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexGrow: 1, flexBasis: narrow ? "100%" : 280, minWidth: narrow ? "100%" : 240, maxWidth: narrow ? "100%" : 360,
             borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surface1, borderWidth: hairline,
             borderColor: hovered ? colors.accent : colors.border, opacity: design.archived ? 0.9 : 1 })}>
@@ -250,10 +298,16 @@ export function DesignsPanel({ theme, open, onClose, onOpenDesign }: {
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs, paddingHorizontal: narrow ? space.md : space.xl, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
           {chips.map(item => {
             const selected = chip === item.id;
-            return <Button key={item.id} theme={theme} size="sm" label={`${item.label} ${item.count}`} variant={selected ? "primary" : "ghost"} onPress={() => setChip(item.id)} accessibilityLabel={item.label} />;
+            return <Button key={item.id} theme={theme} size="sm" label={`${item.label} ${item.count}`} variant={selected ? "primary" : "ghost"} onPress={() => { setChip(item.id); setFolder(null); }} accessibilityLabel={item.label} />;
           })}
         </View>
         <View style={{ flex: 1, minHeight: 0, padding: narrow ? space.md : space.xl, gap: space.md }}>
+          {folder !== null ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+            <Button theme={theme} label={t("designLibrary.backToFolders")} icon="ArrowLeft" size="sm" variant="ghost" onPress={() => setFolder(null)} />
+            <Icon name="Folder" size={15} color={colors.accent} />
+            <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{folders.find(item => item.id === folder)?.label ?? folder}</Text>
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designLibrary.designCount", { count: visible.length })}</Text>
+          </View> : null}
           {query.isError ? <Banner theme={theme} tone="danger" message={t("designLibrary.loadFailed", { message: errorMessage(query.error, "") })}
             action={{ label: t("designLibrary.retry"), onPress: refresh }} /> : null}
           {error ? <Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /> : null}
@@ -271,10 +325,6 @@ export function DesignsPanel({ theme, open, onClose, onOpenDesign }: {
         </View>
       </View>
     </View>
-    <DesignBoard theme={theme} design={boardDesign} open={boardDesign !== null}
-      onBack={() => setBoardDesign(null)}
-      onClose={() => { setBoardDesign(null); onClose(); }}
-      onOpenDesign={boardDesign && onOpenDesign ? () => { const design = boardDesign; setBoardDesign(null); onClose(); onOpenDesign(design); } : undefined} />
     <Modal title={t("designLibrary.storageTitle")} open={storageOpen} onOpenChange={setStorageOpen}>
       <Modal.Content scrollable contentContainerStyle={{ padding: space.lg, gap: space.md }}>
         <View style={{ gap: space.xs }}>

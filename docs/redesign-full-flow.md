@@ -33,7 +33,7 @@
 - **Page 归属任务**：`agent.labels["project-notes.item-id"]`；一个任务可有多页（设计页、实现页、中控页）。
 - **Space 生命周期与任务联动**：Space 状态由 Space 内活跃任务聚合推导——有活跃任务 → active；无活跃任务（全部完成或删除）→ Space 自动归档并记「任务全部结束」。任务重新打开 / 从回收站恢复 / 同 Space 起新任务 → 自动解档复用同一个 Space（找不到才新建并绑定）。仓库解绑 / 需求池删除 / 用户显式「关闭 Space」也归档 Space 并记入同一份归档日志，需二次确认。任务完成时同步归档该任务的页面（agent）。
 - **模块绑定单个仓库**：每个模块可绑一个代码仓库（taxonomy.json 里 `module.repoId`，单选）；默认仓库解析顺序：显式指定 → 手记 repoId → 模块绑定仓库 → 需求池绑定顺序 → 第一个项目。
-- **设计产物**：仍归 design-canvas，但绑定从「Space 级单值 metadata」改成「按任务的 key」，见 2.1.1；快照存 `plugin-data/project-notes/designs`（独立 git 仓库，`note-<itemId>/`），任务/Space 归档不影响回看（设计库 + 幻灯片）。
+- **设计产物**：仍归 design-canvas，但绑定从「Space 级单值 metadata」改成「按任务的 key」，见 2.1.1；快照存 `plugin-data/project-notes/designs`（独立 git 仓库，`note-<itemId>/`），任务/Space 归档不影响回看（设计稿列表 + 复用 design-canvas 白板）。
 - **导出分享**：内置 report-hub 快照导出（可交互 HTML），局域网只读服务给出分享 URL；不依赖外部 report-hub 命令。
 
 ### 2.1.1 跨插件设计命名空间（与 design-canvas 的契约）

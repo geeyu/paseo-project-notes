@@ -1045,8 +1045,16 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       </Modal.Content>
     </Modal>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
-    <DesignsPanel theme={theme} open={designsOpen} onClose={() => setDesignsOpen(false)}
-      onOpenDesign={design => { if (design.noteId) openDesign(design.noteId); }} />
+    <DesignsPanel theme={theme} hostId={host.id} open={designsOpen} onClose={() => setDesignsOpen(false)}
+      onOpenDesign={design => {
+        if (!design.noteId) return false;
+        const target = designTarget(launches?.records(design.noteId));
+        if (!target) return false;
+        const result = services?.openDesign?.(target.workspaceId, target.agentId) ?? { ok: false as const, reason: "unavailable" as const };
+        if (!result.ok) return false;
+        setDesignsOpen(false);
+        return true;
+      }} />
     <ExportPanel theme={theme} open={exportOpen} onClose={() => setExportOpen(false)} />
     <ProjexDialog theme={theme} projectId={defaultProjectId ?? INBOX_PROJECT_ID} open={projexOpen} onOpenChange={setProjexOpen} onSynced={() => void refresh()} />
     <SpacePanel theme={theme} hostId={host.id} open={spaceOpen} onClose={() => setSpaceOpen(false)}

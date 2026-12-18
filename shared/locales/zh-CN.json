@@ -1069,7 +1069,6 @@
     "noteLegacyBody": "早期 Space 的单个 design.key 在首次打开时自动映射回按任务 key，列表只按任务显示一份，不双显、不迁移文件。",
     "noteCanvasTitle": "与画布分工",
     "noteCanvasBody": "设计库只负责回看与导出；活跃编辑一律在画布面板里进行，两边打开同一份快照。",
-    "openDesign": "打开设计",
     "commentsButton": "查看评论 {count}",
     "openRepo": "打开 git 仓库",
     "syncSnapshots": "同步快照",
@@ -1077,7 +1076,12 @@
     "commentsTitleEmpty": "评论",
     "commentsEmpty": "这份设计还没有评论。",
     "poolOther": "其他",
-    "openWhiteboard": "打开设计稿白板：{title}"
+    "openWhiteboard": "打开设计稿白板：{title}",
+    "openFolder": "打开文件夹 {name}（{count} 份设计稿）",
+    "designCount": "{count} 份设计稿",
+    "folderSubtitle": "项目文件夹 · {total} 份设计稿",
+    "folderSubtitleArchived": "项目文件夹 · {total} 份 · {archived} 份已归档",
+    "backToFolders": "全部文件夹"
   },
   "reportExport": {
     "title": "导出与分享",
@@ -1400,7 +1404,7 @@
     "policySpaceTitle": "Space 其它归档来源",
     "policySpaceBody": "仓库解绑 / 需求池删除 / 显式「关闭 Space…」；必须二次确认并列出运行中页面，记录写入同一份归档日志。",
     "policyDesignTitle": "设计稿回看",
-    "policyDesignBody": "归档只影响任务与 Space；设计稿存于 plugin-data 的独立 git 仓库（按任务 note-<itemId> 一个目录），归档后仍可在设计库浏览与幻灯片回看。"
+    "policyDesignBody": "归档只影响任务与 Space；设计稿存于 plugin-data 的独立 git 仓库（按任务 note-<itemId> 一个目录），归档后仍可在设计库浏览与设计稿白板查看。"
   },
   "taxonomyUi": {
     "scopeSelect": "需求池：{name}",
@@ -1439,19 +1443,5 @@
     "dataOwnerHint": "需求池、模块、仓库顺序归 taxonomy.json；Space 绑定归 spaces.json，两者都属 project-notes 个人数据，不进插件目录。",
     "pathSeparator": " / ",
     "actionFailed": "操作没有完成，请重试。"
-  },
-  "designBoard": {
-    "backToLibrary": "返回设计稿",
-    "artboardCount": "{count} 个画板",
-    "liveHint": "实时设计，尚未发布快照",
-    "zoomOut": "缩小",
-    "zoomIn": "放大",
-    "fit": "适应",
-    "zoomTo100": "100%",
-    "noArtboards": "这份设计还没有画板",
-    "noArtboardsMessage": "在画布里添加画板后可在这里查看。",
-    "loadFailedTitle": "画板加载失败",
-    "retry": "重试",
-    "hint": "拖动空白平移 · 滚轮缩放"
   }
 }

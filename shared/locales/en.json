@@ -1105,7 +1105,6 @@
     "noteLegacyBody": "A legacy single design.key maps back to the per-task key on first open; the list shows one entry per task without duplicating or moving files.",
     "noteCanvasTitle": "Split with the canvas",
     "noteCanvasBody": "The library only reviews and exports; live editing happens in the canvas panel, and both open the same snapshot.",
-    "openDesign": "Open design",
     "commentsButton": "Comments {count}",
     "openRepo": "Open git repository",
     "syncSnapshots": "Sync snapshots",
@@ -1113,7 +1112,12 @@
     "commentsTitleEmpty": "Comments",
     "commentsEmpty": "This design has no comments yet.",
     "poolOther": "Other",
-    "openWhiteboard": "Open design whiteboard: {title}"
+    "openWhiteboard": "Open design whiteboard: {title}",
+    "openFolder": "Open folder {name} ({count} designs)",
+    "designCount": "{count} designs",
+    "folderSubtitle": "Project folder · {total} designs",
+    "folderSubtitleArchived": "Project folder · {total} · {archived} archived",
+    "backToFolders": "All folders"
   },
   "reportExport": {
     "title": "Export & share",
@@ -1475,19 +1479,5 @@
     "dataOwnerHint": "Pools, modules and repository order live in taxonomy.json; Space bindings live in spaces.json. Both are personal project-notes data outside the plugin folder.",
     "pathSeparator": " / ",
     "actionFailed": "The action did not complete. Try again."
-  },
-  "designBoard": {
-    "backToLibrary": "Back to designs",
-    "artboardCount": "{count} artboards",
-    "liveHint": "Live design, not published yet",
-    "zoomOut": "Zoom out",
-    "zoomIn": "Zoom in",
-    "fit": "Fit",
-    "zoomTo100": "100%",
-    "noArtboards": "This design has no artboards yet",
-    "noArtboardsMessage": "Add artboards in the canvas to see them here.",
-    "loadFailedTitle": "Could not load the artboard",
-    "retry": "Retry",
-    "hint": "Drag blank space to pan · wheel to zoom"
   }
 }
