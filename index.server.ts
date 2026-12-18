@@ -5,7 +5,7 @@ import { createLocaleService } from "./server/i18n-server";
 import { BUILTIN_CATALOGS } from "./server/locales";
 import { registerClientChunks } from "./server/ui-chunk";
 import { join } from "node:path";
-import type { PluginHandlerContext, PluginServerContext, PluginSubscriptionContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginHookContext, PluginServerContext, PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import type { PluginRpcContract, PluginSubscriptionContract } from "@getpaseo/plugin";
 import type { PaseoAgentUpdate } from "@getpaseo/client";
 import { z } from "zod";
@@ -102,6 +102,22 @@ export default function contribute(server: PluginServerContext) {
       if (typeof off === "function") agentWatchers.set(paseo, off);
     } catch { /* Without the event stream the read paths still advance the queue. */ }
   };
+  // Lifecycle hooks run even when no RPC arrives after a reload: an agent finishing wakes the queue and attaches the
+  // event stream; the RPC handlers keep watchAgents as a fallback for hosts without lifecycle hooks.
+  const stopHooks: (() => void)[] = [];
+  if (typeof server.addHook === "function") {
+    const wakeQueue = async (_payload: unknown, context: PluginHookContext) => {
+      try {
+        watchAgents(context?.paseo);
+        if (context?.paseo) await launches.reclaimQueued(context.paseo);
+      } catch (error) {
+        console.warn(`[project-notes] hook wake failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    };
+    for (const name of ["agent.turn.after", "agent.close.after", "agent.archive.after"] as const) {
+      try { stopHooks.push(server.addHook(name, wakeQueue)); } catch { /* Older hosts may not know this hook. */ }
+    }
+  }
   // A heterogeneous passthrough: every handler observes the deferred-send ledger before running.
   function handle<I extends z.ZodType, O extends z.ZodType>(contract: PluginRpcContract<I, O>, handler: (input: z.output<I>, context: PluginHandlerContext) => z.input<O> | Promise<z.input<O>>): void;
   function handle<I extends z.ZodType, E extends z.ZodType>(contract: PluginSubscriptionContract<I, E>, handler: (input: z.output<I>, context: PluginSubscriptionContext<z.input<E>>) => void | Promise<void>): void;
@@ -524,6 +540,7 @@ export default function contribute(server: PluginServerContext) {
   });
   return async () => {
     stopCanvasHook();
+    for (const off of stopHooks.splice(0)) { try { off(); } catch { /* already released */ } }
     for (const off of agentWatchers.values()) { try { off(); } catch { /* already released */ } }
     agentWatchers.clear();
     locales.dispose(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop();

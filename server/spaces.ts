@@ -66,13 +66,13 @@ export class SpaceStore {
     if (raw === null) return structuredClone(EMPTY);
     try { return spacesFileSchema.parse(JSON.parse(raw)); }
     catch {
-      await rename(this.file, `${this.file}.broken-${Date.now()}`).catch(() => undefined);
+      await rename(this.file, `${this.file}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
       return structuredClone(EMPTY);
     }
   }
 
   update(change: (current: SpacesFile) => SpacesFile | void): Promise<SpacesFile> {
-    const run = this.queue.catch(() => undefined).then(() => withFileLock(this.lock, async () => {
+    const run = this.queue.catch(() => undefined).then(() => withFileLock(this.lock, async owned => {
       const current = await this.readFile();
       const draft = structuredClone(current);
       const next = change(draft) ?? draft;
@@ -80,6 +80,7 @@ export class SpaceStore {
       await mkdir(this.root, { recursive: true });
       const temp = `${this.file}.${randomUUID()}.tmp`;
       await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+      await owned();
       await rename(temp, this.file);
       return value;
     }, this.lockOptions));

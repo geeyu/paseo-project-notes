@@ -24,22 +24,22 @@ export class TaxonomyStore {
     // The library is its own tree: boards seed it once, when the file is first written. Reading it again never
     // brings back a pool the person deleted, even while that pool's board file still exists.
     if (exists || !legacy.length) return stored;
-    return withFileLock(this.lock, async () => {
+    return withFileLock(this.lock, async owned => {
       const { value: current, exists: nowExists } = await this.load();
       if (nowExists) return current;
       const now = new Date().toISOString();
       const pools = legacy.map((entry, index): Pool => ({
         id: entry.id, name: entry.name.slice(0, 60), color: COLORS[index % COLORS.length]!, order: index, createdAt: now, repoIds: [],
       }));
-      return this.commit({ ...current, pools }, current.revision);
+      return this.commit({ ...current, pools }, current.revision, owned);
     }, this.lockOptions);
   }
 
   write(expectedRevision: number, change: (taxonomy: Taxonomy) => Taxonomy): Promise<Taxonomy> {
-    const run = this.queue.catch(() => undefined).then(() => withFileLock(this.lock, async () => {
+    const run = this.queue.catch(() => undefined).then(() => withFileLock(this.lock, async owned => {
       const { value: stored } = await this.load();
       if (stored.revision !== expectedRevision) throw new Error(t("tree.revision"));
-      return this.commit(change(stored), expectedRevision);
+      return this.commit(change(stored), expectedRevision, owned);
     }, this.lockOptions));
     this.queue = run;
     return run;
@@ -50,15 +50,16 @@ export class TaxonomyStore {
     if (raw === null) return { value: EMPTY, exists: false };
     // A broken file is replaced only after it has been copied aside; a hand edit must not wipe the tree.
     try { return { value: taxonomySchema.parse(JSON.parse(raw)), exists: true }; }
-    catch { await rename(this.file, `${this.file}.broken-${Date.now()}`).catch(() => undefined); return { value: EMPTY, exists: false }; }
+    catch { await rename(this.file, `${this.file}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined); return { value: EMPTY, exists: false }; }
   }
 
-  private async commit(next: Taxonomy, expectedRevision: number): Promise<Taxonomy> {
+  private async commit(next: Taxonomy, expectedRevision: number, owned?: () => Promise<void>): Promise<Taxonomy> {
     const revision = expectedRevision + 1;
     const value = taxonomySchema.parse({ ...next, revision });
     await mkdir(this.root, { recursive: true });
     const temp = `${this.file}.${randomUUID()}.tmp`;
     await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+    await owned?.();
     await rename(temp, this.file);
     return value;
   }

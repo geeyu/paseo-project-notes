@@ -13,7 +13,7 @@ import { inferFields } from "../shared/infer";
 import { fileMeta } from "./files";
 import { ProjectDirectory, withTimeout, type PaseoProject } from "./dashboard";
 import { BoardStore, defaultStorageRoot, paseoHome } from "./store";
-import { acquireFileLock, isFileLockHeld } from "./file-lock";
+import { acquireFileLock, isFileLockHeld, withFileLock } from "./file-lock";
 import { SpacesService, spaceKeyForNote, spaceTitle } from "./spaces";
 import type { WorkflowConfig } from "../shared/workflows";
 import type { WorkflowStore } from "./workflows";
@@ -221,7 +221,7 @@ export class LaunchService {
     try { return journalSchema.parse(JSON.parse(await readFile(this.file(id), "utf8"))); }
     catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return null; throw new Error(t("serverLaunch.journalReadFailed")); }
   }
-  private async save(record: Journal) {
+  private async save(record: Journal, owned?: () => Promise<void>) {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     // A unique temp file: an overlapping writer (e.g. the old process during a reload) must not interleave bytes.
     const target = this.file(record.launchId), tmp = `${target}.${randomUUID()}.tmp`;
@@ -229,10 +229,23 @@ export class LaunchService {
       const h = await open(tmp, "wx", 0o600);
       try { await h.writeFile(JSON.stringify(record, null, 2) + "\n"); await h.sync(); }
       finally { await h.close(); }
+      await owned?.();
       await rename(tmp, target);
       const directory = await open(this.root, "r");
       try { await directory.sync(); } finally { await directory.close(); }
     } finally { await unlink(tmp).catch(() => {}); }
+  }
+  /** Read-modify-write of one journal under a per-record lock, so concurrent edits (move Space, archive) never drop each other. */
+  private async updateJournal(id: string, change: (record: Journal) => Journal | null): Promise<Journal | null> {
+    return withFileLock(path.join(this.root, `${id}.journal.lock`), async owned => {
+      const current = await this.read(id);
+      if (!current) return null;
+      const next = change(current);
+      if (!next) return current;
+      await this.save(next, owned);
+      this.scanned.delete(`${id}.json`);
+      return next;
+    });
   }
   private receipt(record: Journal, replayed = false): LaunchReceipt {
     const { inputHash: _hash, projectId: _project, isolation: _isolation, itemId: _item, sourceProjectId: _source, createdAt: _created, archivedAt: _archived, labels: _labels, poolId: _poolId, poolName: _poolName, ...receipt } = record;
@@ -335,7 +348,15 @@ export class LaunchService {
       return (await this.status(input.launchId, paseo))!;
     }
     // One plugin process runs a launch at a time; the lock also tells the others that its journal is live, not lost.
-    const lock = await acquireFileLock(path.join(this.root, `${input.launchId}.run.lock`));
+    let lock: Awaited<ReturnType<typeof acquireFileLock>>;
+    try { lock = await acquireFileLock(path.join(this.root, `${input.launchId}.run.lock`)); }
+    catch (error) {
+      // A duplicate start from another process while the first is still running: report that live launch.
+      const running = await this.read(input.launchId);
+      if (!running) throw error;
+      if (running.inputHash !== this.hash(input)) throw new Error(t("serverLaunch.idReusedCheck"));
+      return (await this.status(input.launchId, paseo))!;
+    }
     try {
       const raced = await this.read(input.launchId);
       if (raced) {
@@ -424,38 +445,42 @@ export class LaunchService {
         const key = spaceKeyForNote(config.space.mode, prepared.note, project.id);
         if (!key) throw new Error(t("spaces.keyMissing"));
         await this.withSpaceGate(key, async () => {
-          const poolId = prepared.note.poolId ?? prepared.note.projectId;
-          const title = spaceTitle(config, { poolName: input.poolName ?? null, repoName: project.name, title: input.title, projectId: project.id, poolId, repoId: project.id });
-          let createdHandle: PaseoWorkspaceHandle | null = null;
-          const ensured = await this.spaces.ensureSpace(paseo, config, {
-            key, projectId: project.id, projectPath: project.path, projectKind: project.kind, poolId, poolName: input.poolName ?? null,
-            repoName: project.name, title, isolation: config.space.isolation,
-          }, async (idempotencyKey, workspaceTitle, isolation) => {
-            const suffix = launchSuffix(idempotencyKey);
-            createdHandle = await paseo.workspaces.create({
-              idempotencyKey, title: workspaceTitle,
-              source: isolation === "worktree" ? {
-                kind: "worktree", projectId: project.id, cwd: project.path,
-                action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
-                ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
-              } : { kind: "directory", projectId: project.id, path: project.path },
+          // Across plugin processes, one Space's slot check and page creation must not interleave either.
+          const spaceLock = await acquireFileLock(path.join(this.root, `space-${createHash("sha256").update(key).digest("hex").slice(0, 32)}.lock`));
+          try {
+            const poolId = prepared.note.poolId ?? prepared.note.projectId;
+            const title = spaceTitle(config, { poolName: input.poolName ?? null, repoName: project.name, title: input.title, projectId: project.id, poolId, repoId: project.id });
+            let createdHandle: PaseoWorkspaceHandle | null = null;
+            const ensured = await this.spaces.ensureSpace(paseo, config, {
+              key, projectId: project.id, projectPath: project.path, projectKind: project.kind, poolId, poolName: input.poolName ?? null,
+              repoName: project.name, title, isolation: config.space.isolation,
+            }, async (idempotencyKey, workspaceTitle, isolation) => {
+              const suffix = launchSuffix(idempotencyKey);
+              createdHandle = await paseo.workspaces.create({
+                idempotencyKey, title: workspaceTitle,
+                source: isolation === "worktree" ? {
+                  kind: "worktree", projectId: project.id, cwd: project.path,
+                  action: "branch-off", branchName: `notes/${suffix}`, worktreeSlug: `notes-${suffix}`,
+                  ...(input.baseBranch ? { baseBranch: input.baseBranch } : {}),
+                } : { kind: "directory", projectId: project.id, path: project.path },
+              });
+              return createdHandle;
             });
-            return createdHandle;
-          });
-          const workspaceId = ensured.entry.workspaceId;
-          record.workspaceId = workspaceId; record.spaceId = workspaceId; record.stage = "workspace_ready"; await this.save(record);
-          this.checkAlive();
-          // A reused Space admits at most `concurrent` running pages; the rest wait in the ledger and resume later.
-          const running = ensured.created ? 0 : await this.runningInSpace(paseo, workspaceId);
-          if (running >= config.space.concurrent) {
-            record.stage = "queued"; record.error = null;
-            await this.saveQueuedInput(input);
-            await this.save(record);
-            return;
-          }
-          // Shared Space: the design key is a per-task map entry; a failed metadata write never creates a page.
-          await this.spaces.bindDesign(paseo, workspaceId, input.itemId);
-          await this.createPage(record, input, prepared, createdHandle ?? paseo.workspaces.ref(workspaceId));
+            const workspaceId = ensured.entry.workspaceId;
+            record.workspaceId = workspaceId; record.spaceId = workspaceId; record.stage = "workspace_ready"; await this.save(record);
+            this.checkAlive();
+            // A reused Space admits at most `concurrent` running pages; the rest wait in the ledger and resume later.
+            const running = ensured.created ? 0 : await this.runningInSpace(paseo, workspaceId, record.launchId);
+            if (running >= config.space.concurrent) {
+              record.stage = "queued"; record.error = null;
+              await this.saveQueuedInput(input);
+              await this.save(record);
+              return;
+            }
+            // Shared Space: the design key is a per-task map entry; a failed metadata write never creates a page.
+            await this.spaces.bindDesign(paseo, workspaceId, input.itemId);
+            await this.createPage(record, input, prepared, createdHandle ?? paseo.workspaces.ref(workspaceId));
+          } finally { await spaceLock.release().catch(() => undefined); }
         });
       } else {
         const suffix = launchSuffix(input.launchId);
@@ -535,14 +560,41 @@ export class LaunchService {
   private async clearQueuedInput(id: string) { await unlink(this.queuedFile(id)).catch(() => undefined); }
 
   /** Running pages of one Space; the agent directory is authoritative, launch records are the offline fallback. */
-  private async runningInSpace(paseo: Paseo, workspaceId: string): Promise<number> {
+  private async runningInSpace(paseo: Paseo, workspaceId: string, excludeLaunchId?: string): Promise<number> {
+    const seenAgents = new Set<string>(), seenLaunches = new Set<string>();
+    let count = 0, listed = false;
     try {
-      const result = await withTimeout(paseo.agents.list({ filter: { statuses: ["running", "initializing"] }, page: { limit: 200 } }), 5_000, t("serverLaunch.agentLookupTimeout"));
-      return result.entries.filter(({ agent }) => agent.workspaceId === workspaceId && !agent.archivedAt && (agent.status === "running" || agent.status === "initializing")).length;
-    } catch {
-      const records = await this.scanRecords();
-      return records.filter(record => record.workspaceId === workspaceId && record.stage === "started" && record.agentId && !record.archivedAt).length;
+      // Read every non-archived agent, not only running ones: a just-created agent's absence from the directory can
+      // then be told apart from one that is already idle.
+      const result = await withTimeout(paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } }), 5_000, t("serverLaunch.agentLookupTimeout"));
+      listed = true;
+      for (const { agent } of result.entries) {
+        if (agent.workspaceId !== workspaceId) continue;
+        seenAgents.add(agent.id);
+        const launchId = (agent.labels ?? {})[LAUNCH_LABEL];
+        if (launchId) seenLaunches.add(launchId);
+        if (agent.archivedAt || (agent.status !== "running" && agent.status !== "initializing")) continue;
+        count++;
+      }
+    } catch { /* Fall back to launch records below. */ }
+    if (!listed) {
+      for (const record of await this.scanRecords()) {
+        if (record.workspaceId !== workspaceId || record.stage !== "started" || !record.agentId || record.archivedAt) continue;
+        count++;
+        seenAgents.add(record.agentId);
+        seenLaunches.add(record.launchId);
+      }
     }
+    // Pages this process is still creating or started before the daemon directory sees them; an agent the directory
+    // already knows (running or idle) is never counted twice.
+    for (const { record } of this.active.values()) {
+      if (record.workspaceId !== workspaceId || record.launchId === excludeLaunchId) continue;
+      if (record.stage === "queued" || record.stage === "rejected" || record.stage === "uncertain" || record.stage === "prepared" || record.stage === "creating_workspace") continue;
+      if (record.agentId && seenAgents.has(record.agentId)) continue;
+      if (seenLaunches.has(record.launchId)) continue;
+      count++;
+    }
+    return count;
   }
 
   /** Resume queued launches in FIFO order when their Space has a free concurrent slot; called from reads and agent events. */
@@ -550,12 +602,26 @@ export class LaunchService {
     // A wake that arrives while a pass is running must not be merged into it: the pass may have already skipped the
     // launch that just became eligible, so run one more pass before settling.
     if (this.reclaiming) { this.reclaimPending = true; return this.reclaiming; }
-    const run = (async () => {
-      do {
-        this.reclaimPending = false;
-        await this.doReclaim(paseo);
-      } while (this.reclaimPending);
-    })().finally(() => { if (this.reclaiming === run) this.reclaiming = null; });
+    let run!: Promise<void>;
+    run = (async () => {
+      try {
+        for (;;) {
+          this.reclaimPending = false;
+          await this.doReclaim(paseo);
+          if (this.reclaimPending) continue;
+          // The pending check and clearing `reclaiming` share one synchronous turn, so a wake that lands after this
+          // pass starts a fresh run instead of being dropped at the tail.
+          if (this.reclaiming === run) this.reclaiming = null;
+          return;
+        }
+      } finally {
+        if (this.reclaiming === run) this.reclaiming = null;
+        if (this.reclaimPending) {
+          this.reclaimPending = false;
+          void this.reclaimQueued(paseo).catch(error => console.warn(`[project-notes] woken queue failed: ${message(error)}`));
+        }
+      }
+    })();
     this.reclaiming = run;
     return run;
   }
@@ -797,23 +863,18 @@ export class LaunchService {
     let moved = 0;
     for (const record of await this.scanRecords()) {
       if (record.workspaceId !== fromWorkspaceId || record.bound) continue;
-      const journal = await this.read(record.launchId).catch(() => null);
-      if (!journal || journal.workspaceId !== fromWorkspaceId || journal.bound) continue;
-      journal.workspaceId = toWorkspaceId;
-      journal.spaceId = toWorkspaceId;
-      await this.save(journal);
-      this.scanned.delete(`${journal.launchId}.json`);
-      moved++;
+      const updated = await this.updateJournal(record.launchId, journal => {
+        if (journal.workspaceId !== fromWorkspaceId || journal.bound) return null;
+        return { ...journal, workspaceId: toWorkspaceId, spaceId: toWorkspaceId };
+      }).catch(() => null);
+      if (updated && updated.workspaceId === toWorkspaceId) moved++;
     }
     return moved;
   }
 
   /** Records the archive/restore a finished task caused, so undoing completion acts once per launch. */
   async markArchived(launchId: string, archived: boolean): Promise<void> {
-    const record = await this.read(launchId);
-    if (!record) return;
-    record.archivedAt = archived ? new Date().toISOString() : null;
-    await this.save(record);
+    await this.updateJournal(launchId, record => ({ ...record, archivedAt: archived ? new Date().toISOString() : null }));
   }
   async stop() {
     this.stopping = true;

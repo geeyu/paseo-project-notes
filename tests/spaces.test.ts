@@ -150,6 +150,64 @@ describe("reusable Spaces", () => {
     expect((await store.read()).entries["pool:prj"]).toMatchObject({ workspaceId: "ws-1", state: "active" });
   });
 
+  it("serializes two plugin instances creating and filling the same Space", async () => {
+    const h = fakePaseo(notes);
+    const storeA = new SpaceStore(dir), storeB = new SpaceStore(dir);
+    const other = new LaunchService({ read: async () => ({ projectId: "prj", revision: 1, items: notes }) } as unknown as BoardStore, projects, join(dir, "launches"), {
+      config: config(), spaces: new SpacesService(storeB, { restoreWorkspace: async () => {} }),
+    });
+    try {
+      await Promise.all([
+        service.start(inputFor("launch-two-proc-1", ITEM_A), h.paseo),
+        other.start(inputFor("launch-two-proc-2", ITEM_B), h.paseo),
+      ]);
+      const receipts = [await settle("launch-two-proc-1", h.paseo), await settle("launch-two-proc-2", h.paseo)];
+      expect(receipts.map(receipt => receipt.stage).sort()).toEqual(["queued", "started"]);
+      expect(h.api.workspaces.create).toHaveBeenCalledTimes(1);
+      expect(h.log.agents).toHaveLength(1);
+      expect(Object.keys((await storeA.read()).entries)).toEqual(["pool:prj"]);
+      expect((await storeB.read()).entries["pool:prj"]).toMatchObject({ workspaceId: "ws-1", state: "active" });
+    } finally { await other.stop(); }
+  });
+
+  it("counts pages this process is creating before the daemon directory lists them, without double counting", async () => {
+    const h = fakePaseo(notes);
+    const internal = service as unknown as {
+      active: Map<string, { record: Record<string, unknown>; done: Promise<void> }>;
+      runningInSpace: (paseo: Paseo, workspaceId: string) => Promise<number>;
+    };
+    internal.active.set("launch-local-0001", {
+      record: { launchId: "launch-local-0001", workspaceId: "ws-1", agentId: "agent-local", stage: "started" },
+      done: Promise.resolve(),
+    });
+    expect(await internal.runningInSpace(h.paseo, "ws-1")).toBe(1);
+    h.agents.push({ id: "agent-local", workspaceId: "ws-1", status: "running", archivedAt: null, labels: { "project-notes.launch-id": "launch-local-0001" } });
+    expect(await internal.runningInSpace(h.paseo, "ws-1")).toBe(1);
+    h.agents[0]!.status = "idle";
+    expect(await internal.runningInSpace(h.paseo, "ws-1")).toBe(0);
+  });
+
+  it("runs another pass when a queue wake arrives after the pass's last pending check", async () => {
+    const h = fakePaseo(notes);
+    const internal = service as unknown as { doReclaim: (paseo: Paseo) => Promise<void> };
+    let passes = 0, wake: Promise<void> | undefined;
+    internal.doReclaim = () => {
+      passes += 1;
+      if (passes > 1) return Promise.resolve();
+      // Resolve the pass, then queue the wake one microtask later: after the pass made its last pending check but
+      // before the old implementation's outer `.finally` cleared `reclaiming`.
+      return {
+        then(resolve: (value: undefined) => void) {
+          queueMicrotask(() => { resolve(undefined); queueMicrotask(() => { wake = service.reclaimQueued(h.paseo); }); });
+        },
+      } as unknown as Promise<void>;
+    };
+    await service.reclaimQueued(h.paseo);
+    await vi.waitFor(() => expect(wake).toBeTruthy());
+    await wake;
+    expect(passes).toBe(2);
+  });
+
   it("keys a per-repo Space by repository", () => {
     expect(spaceKeyForNote("per-repo", item(ITEM_A), "repo-a")).toBe("repo:repo-a");
     expect(spaceKeyForNote("per-pool", item(ITEM_A))).toBe("pool:prj");

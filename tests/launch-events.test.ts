@@ -10,6 +10,7 @@ import type { input as ZodInput } from "zod";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
 import { writeBoardRpc, type NoteFields } from "../shared/board";
+import { BoardStore } from "../server/store";
 import { launchRpc, launchStatusRpc, type LaunchInput } from "../shared/launch";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -70,9 +71,22 @@ function fakePaseo() {
 /** Loads index.server.ts like the daemon and validates every RPC like the host and client do. */
 function host(paseo: Paseo) {
   const handlers = new Map<string, { contract: PluginRpcContract; handler: (input: unknown, context: { paseo: unknown }) => unknown }>();
+  const hooks = new Map<string, Array<(payload: unknown, context: { paseo: Paseo; signal: AbortSignal }) => unknown>>();
   const server = {
     handle: (contract: PluginRpcContract, handler: never) => { handlers.set(contract.name, { contract, handler }); },
-    on() {}, before() {}, registerSettings() { return { read: async () => ({ status: "ready", values: { language: "zh-CN" } }), subscribe: () => () => {} }; }, registerProvider() {},
+    on() {}, before() {},
+    addHook: (name: string, handler: (payload: unknown, context: { paseo: Paseo; signal: AbortSignal }) => unknown) => {
+      const list = hooks.get(name) ?? [];
+      list.push(handler);
+      hooks.set(name, list);
+      return () => {
+        const current = hooks.get(name) ?? [];
+        const index = current.indexOf(handler);
+        if (index >= 0) current.splice(index, 1);
+        if (!current.length) hooks.delete(name);
+      };
+    },
+    registerSettings() { return { read: async () => ({ status: "ready", values: { language: "zh-CN" } }), subscribe: () => () => {} }; }, registerProvider() {},
   };
   const cleanup = contribute(server as unknown as PluginServerContext);
   const invoke = async (method: string, input: unknown) => {
@@ -81,7 +95,10 @@ function host(paseo: Paseo) {
   };
   const call = async <C extends PluginRpcContract>(contract: C, input: ZodInput<C["input"]>): Promise<RpcOutput<C>> =>
     contract.output.parseAsync(await invoke(contract.name, await contract.input.parseAsync(input))) as Promise<RpcOutput<C>>;
-  return { call, cleanup };
+  const fireHook = async (name: string, payload: unknown = {}) => {
+    for (const handler of [...(hooks.get(name) ?? [])]) await handler(payload, { paseo, signal: new AbortController().signal });
+  };
+  return { call, cleanup, hooks, fireHook };
 }
 
 const launchInput = (launchId: string, itemId: string): LaunchInput => ({
@@ -130,5 +147,38 @@ describe("agent event driven queue", () => {
     expect(h.agents).toHaveLength(2);
     await cleanup();
     expect(h.agentListeners.size).toBe(0);
+  });
+
+  it("wakes the queue from an agent lifecycle hook after plugin load without any RPC", async () => {
+    const h = fakePaseo();
+    const created = await new BoardStore().write({ projectId: "__inbox__", requestId: "events-seed-queued", operation: { type: "create", fields } });
+    const itemId = created.itemId;
+    const projectNotes = join(home, "plugin-data", "project-notes");
+    await writeFile(join(projectNotes, "spaces.json"), JSON.stringify({
+      version: 1,
+      entries: { "pool:__inbox__": { key: "pool:__inbox__", workspaceId: "wks_queued", title: "随手记", projectId: "__inbox__", poolId: "__inbox__", isolation: "local", state: "active", createdAt: now, updatedAt: now } },
+      log: [],
+    }));
+    const launches = join(projectNotes, "launches");
+    await mkdir(launches, { recursive: true });
+    await writeFile(join(launches, "launch-events-queued.json"), JSON.stringify({
+      launchId: "launch-events-queued", inputHash: "seed", stage: "queued", workspaceId: "wks_queued", spaceId: "wks_queued", agentId: null, error: null,
+      itemId, sourceProjectId: "__inbox__", projectId: "prj_git", isolation: "local", createdAt: now,
+    }));
+    await writeFile(join(launches, "launch-events-queued.queued.json"), JSON.stringify(launchInput("launch-events-queued", itemId)));
+    const { cleanup, hooks, fireHook } = host(h.paseo);
+    // Loading the plugin registered the hooks before any RPC ever hands over the daemon context.
+    expect(hooks.has("agent.turn.after")).toBe(true);
+    expect(h.agentListeners.size).toBe(0);
+    await fireHook("agent.turn.after", { agent: { id: "agent-other" }, turnId: null, outcome: { kind: "completed" } });
+    await vi.waitFor(async () => {
+      const record = JSON.parse(await readFile(join(launches, "launch-events-queued.json"), "utf8"));
+      expect(record.stage).toBe("started");
+    });
+    expect(h.agents).toHaveLength(1);
+    expect(h.agentListeners.size).toBe(1);
+    await cleanup();
+    expect(h.agentListeners.size).toBe(0);
+    expect(hooks.size).toBe(0);
   });
 });

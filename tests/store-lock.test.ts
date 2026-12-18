@@ -1,12 +1,13 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, readdir, readlink, rm, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { build } from "esbuild";
 import { BoardStore } from "../server/store";
+import { acquireFileLock } from "../server/file-lock";
 import { DashboardService, ProjectDirectory } from "../server/dashboard";
 import type { NoteFields } from "../shared/board";
 
@@ -103,6 +104,33 @@ describe("cross-process lock", () => {
     expect((await store.write({ projectId: "project-a", requestId: "reused-pid-1", operation: create("pid 被复用") })).board.items).toHaveLength(2);
   });
 
+  it("reclaims a stale unreadable lock only after it ages and takes over a dead holder's lock at once", async () => {
+    const root = await temp("project-notes-lock-");
+    const lock = join(root, "probe.lock");
+    await writeFile(lock, "garbage\n");
+    await expect(acquireFileLock(lock, { waitMs: 80, staleMs: 5_000 })).rejects.toThrow(/正被另一个进程修改/);
+    await ago(lock, 6_000);
+    const reclaimed = await acquireFileLock(lock, { waitMs: 500, staleMs: 5_000 });
+    await reclaimed.release();
+    await expect(stat(lock)).rejects.toThrow();
+    await writeFile(lock, await lockRecord(await exitedPid()));
+    const dead = await acquireFileLock(lock, { waitMs: 500, staleMs: 60_000 });
+    await dead.release();
+    await expect(stat(lock)).rejects.toThrow();
+  });
+
+  it("checks owned() before commit and leaves a taken-over lock alone on release", async () => {
+    const root = await temp("project-notes-lock-");
+    const lock = join(root, "probe.lock");
+    const handle = await acquireFileLock(lock, { waitMs: 500, staleMs: 60_000 });
+    await handle.owned();
+    const foreign = await lockRecord(process.pid, { token: "foreign-writer-token" });
+    await writeFile(lock, foreign);
+    await expect(handle.owned()).rejects.toThrow(/锁被其他进程接管/);
+    await handle.release();
+    expect(await readFile(lock, "utf8")).toBe(foreign);
+  });
+
   it("reclaims a lock it cannot check only once it is clearly overdue", async () => {
     const root = await temp("project-notes-lock-");
     const store = new BoardStore(root, { waitMs: 200, staleMs: 60_000 });
@@ -118,6 +146,46 @@ describe("cross-process lock", () => {
     }
     expect((await store.read("project-a")).items).toHaveLength(5);
     expect(await leftovers(root)).toEqual([]);
+  });
+});
+
+describe("taxonomy seeding across processes", () => {
+  it("serializes the first pool seeding so two processes never write twice", async () => {
+    const home = await temp("project-notes-taxonomy-");
+    const out = await temp("project-notes-taxonomy-build-");
+    const bundle = join(out, "taxonomy.mjs"), script = join(out, "seed.mjs");
+    await build({ entryPoints: [join(__dirname, "..", "server", "taxonomy.ts")], bundle: true, platform: "node", target: "node22", format: "esm", outfile: bundle, logLevel: "silent" });
+    await writeFile(script, `import { writeFile } from "node:fs/promises";
+import { pathToFileURL } from "node:url";
+const { TaxonomyStore } = await import(pathToFileURL(process.argv[2]).href);
+const store = new TaxonomyStore(process.argv[3], { waitMs: 5000, staleMs: 60000 });
+await writeFile(process.argv[4], "ready");
+const result = await store.read([{ id: "__inbox__", name: "收集箱" }, { id: "prj_web", name: "AI 伴学" }]);
+console.log(JSON.stringify({ revision: result.revision, pools: result.pools.map(pool => [pool.id, pool.name]) }));
+`);
+    const held = await acquireFileLock(join(home, "taxonomy.json.lock"), { waitMs: 5_000, staleMs: 60_000 });
+    try {
+      const child = (ready: string) => {
+        const proc = spawn(process.execPath, [script, bundle, home, ready], { stdio: ["ignore", "pipe", "inherit"] });
+        children.push(proc);
+        let output = "";
+        proc.stdout.on("data", chunk => { output += chunk; });
+        return { proc, closed: once(proc, "close"), output: () => output };
+      };
+      const readyA = join(home, "ready-a"), readyB = join(home, "ready-b");
+      const a = child(readyA), b = child(readyB);
+      await vi.waitFor(async () => { await stat(readyA); await stat(readyB); }, { timeout: 5_000 });
+      await new Promise(resolve => setTimeout(resolve, 150));
+      expect(a.proc.exitCode).toBeNull();
+      expect(b.proc.exitCode).toBeNull();
+      await held.release();
+      await Promise.all([a.closed, b.closed]);
+      const expected = { revision: 1, pools: [["__inbox__", "收集箱"], ["prj_web", "AI 伴学"]] };
+      expect(JSON.parse(a.output().trim())).toEqual(expected);
+      expect(JSON.parse(b.output().trim())).toEqual(expected);
+      expect(JSON.parse(await readFile(join(home, "taxonomy.json"), "utf8"))).toMatchObject({ revision: 1, pools: expected.pools.map(([id, name]) => expect.objectContaining({ id, name })) });
+      expect(await leftovers(home)).not.toContain("taxonomy.json.lock");
+    } finally { await held.release().catch(() => undefined); }
   });
 });
 

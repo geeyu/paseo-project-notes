@@ -187,6 +187,89 @@ describe("configuration RPCs", () => {
   });
 });
 
+describe("Space cleanup on pool changes", () => {
+  const spaceEntry = (key: string, poolId: string, workspaceId = "wks_space") => ({
+    key, workspaceId, title: "Space", projectId: "prj_git", poolId, isolation: "local" as const, state: "active" as const,
+    createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-17T00:00:00.000Z",
+  });
+  async function writeSpaces(entries: Record<string, unknown>) {
+    const dir = join(home, "plugin-data", "project-notes");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "spaces.json"), JSON.stringify({ version: 1, entries, log: [] }));
+  }
+  async function readSpaces() {
+    return JSON.parse(await readFile(join(home, "plugin-data", "project-notes", "spaces.json"), "utf8"));
+  }
+
+  it("archives and drops the Space of a deleted pool, recording pool-deleted in the Space log", async () => {
+    const paseo = fakePaseo();
+    const { call } = host(paseo);
+    const base = await call(readTaxonomyRpc, {});
+    const created = await call(writeTaxonomyRpc, { expectedRevision: base.revision, operation: { type: "pool.create", name: "废弃池" } });
+    const poolId = created.pools.find(pool => pool.name === "废弃池")!.id;
+    const key = `pool:${poolId}`;
+    await writeSpaces({ [key]: spaceEntry(key, poolId) });
+    await call(writeTaxonomyRpc, { expectedRevision: created.revision, operation: { type: "pool.delete", id: poolId } });
+    const spaces = await readSpaces();
+    expect(spaces.entries).toEqual({});
+    expect(spaces.log).toEqual([expect.objectContaining({ key, workspaceId: "wks_space", reason: "pool-deleted", archivedPages: 0 })]);
+  });
+
+  it("keeps the Space of a deleted pool while an active task is still linked to it", async () => {
+    const paseo = fakePaseo();
+    const { call } = host(paseo);
+    const base = await call(readTaxonomyRpc, {});
+    const created = await call(writeTaxonomyRpc, { expectedRevision: base.revision, operation: { type: "pool.create", name: "仍在使用" } });
+    const poolId = created.pools.find(pool => pool.name === "仍在使用")!.id;
+    const key = `pool:${poolId}`;
+    await writeSpaces({ [key]: spaceEntry(key, poolId) });
+    const item = await call(writeBoardRpc, { projectId: "__inbox__", requestId: "spaces-active-task", operation: { type: "create", fields } });
+    const launches = join(home, "plugin-data", "project-notes", "launches");
+    await mkdir(launches, { recursive: true });
+    await writeFile(join(launches, "launch-linked-0001.json"), JSON.stringify({
+      launchId: "launch-linked-0001", inputHash: "h", stage: "started", workspaceId: "wks_space", agentId: "agent-linked",
+      itemId: item.itemId, sourceProjectId: "__inbox__", createdAt: "2026-12-17T00:00:00.000Z", error: null,
+    }));
+    await call(writeTaxonomyRpc, { expectedRevision: created.revision, operation: { type: "pool.delete", id: poolId } });
+    const spaces = await readSpaces();
+    expect(spaces.entries[key]).toBeDefined();
+    expect(spaces.log).toEqual([]);
+  });
+
+  it("drops a repo Space when its pool unbound that repository, and logs repo-unbound", async () => {
+    const paseo = fakePaseo();
+    const { call } = host(paseo);
+    await call(workflowsWriteRpc, { expectedRevision: 0, config: { space: { mode: "per-repo" } } });
+    const base = await call(readTaxonomyRpc, {});
+    const withPool = await call(writeTaxonomyRpc, { expectedRevision: base.revision, operation: { type: "pool.create", name: "多仓库池" } });
+    const poolId = withPool.pools.find(pool => pool.name === "多仓库池")!.id;
+    const bound = await call(writeTaxonomyRpc, { expectedRevision: withPool.revision, operation: { type: "pool.update", id: poolId, repoIds: ["prj_git"] } });
+    const key = "repo:prj_git";
+    await writeSpaces({ [key]: spaceEntry(key, poolId) });
+    await call(writeTaxonomyRpc, { expectedRevision: bound.revision, operation: { type: "pool.update", id: poolId, repoIds: [] } });
+    const spaces = await readSpaces();
+    expect(spaces.entries).toEqual({});
+    expect(spaces.log).toEqual([expect.objectContaining({ key, workspaceId: "wks_space", reason: "repo-unbound", archivedPages: 0 })]);
+  });
+
+  it("keeps a repo Space while an active task still belongs to that repository", async () => {
+    const paseo = fakePaseo();
+    const { call } = host(paseo);
+    await call(workflowsWriteRpc, { expectedRevision: 0, config: { space: { mode: "per-repo" } } });
+    const base = await call(readTaxonomyRpc, {});
+    const withPool = await call(writeTaxonomyRpc, { expectedRevision: base.revision, operation: { type: "pool.create", name: "多仓库池" } });
+    const poolId = withPool.pools.find(pool => pool.name === "多仓库池")!.id;
+    const bound = await call(writeTaxonomyRpc, { expectedRevision: withPool.revision, operation: { type: "pool.update", id: poolId, repoIds: ["prj_git"] } });
+    const key = "repo:prj_git";
+    await writeSpaces({ [key]: spaceEntry(key, poolId) });
+    await call(writeBoardRpc, { projectId: "prj_git", requestId: "repo-active-task", operation: { type: "create", fields: { ...fields, repoId: "prj_git" } } });
+    await call(writeTaxonomyRpc, { expectedRevision: bound.revision, operation: { type: "pool.update", id: poolId, repoIds: [] } });
+    const spaces = await readSpaces();
+    expect(spaces.entries[key]).toBeDefined();
+    expect(spaces.log).toEqual([]);
+  });
+});
+
 describe("launch RPCs", () => {
   async function seed(call: ReturnType<typeof host>["call"]) {
     return (await call(writeBoardRpc, { projectId: "__inbox__", requestId: "rpc-seed-1", operation: { type: "create", fields } })).itemId;
