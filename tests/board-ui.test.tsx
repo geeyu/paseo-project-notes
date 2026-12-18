@@ -289,14 +289,13 @@ describe("NotesSurface actions", () => {
     await press(root, "新建任务");
     const save = () => pressables(root, "创建")[0]!;
     expect(save().props.accessibilityState).toMatchObject({ disabled: true });
-    await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "标题").props.onChangeText("写周报"); });
-    await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("  写周报  "); });
+    await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("写周报"); });
     expect(save().props.accessibilityState).toMatchObject({ disabled: false });
     await act(async () => { save().props.onPress(); });
     expect(pressables(root, "创建")).toHaveLength(0); // closed before the write settled
     await advance(0);
-    expect(writes().map(call => call.input)).toEqual([expect.objectContaining({ projectId: "__inbox__", operation: expect.objectContaining({ type: "create", fields: expect.objectContaining({ kind: "task", status: "todo", title: "写周报", body: "  写周报  ", workType: "requirement" }) }) })]);
-    expect(writes()[0]!.input.operation.organize).toMatchObject({ title: false, workType: true });
+    expect(writes().map(call => call.input)).toEqual([expect.objectContaining({ projectId: "__inbox__", operation: expect.objectContaining({ type: "create", fields: expect.objectContaining({ kind: "task", status: "todo", title: "写周报", body: "写周报", workType: "requirement" }) }) })]);
+    expect(writes()[0]!.input.operation.organize).toMatchObject({ workType: true });
     expect(host.toasts).toEqual(["已保存"]);
     expect(texts(root)).toContain("写周报");
   });
@@ -324,7 +323,6 @@ describe("NotesSurface actions", () => {
     await press(root, "上线检查");
     await press(root, "新建子任务");
     expect(texts(root)).toContain("子任务：上线检查");
-    await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "标题").props.onChangeText("补一条重试提示"); });
     await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("补一条重试提示"); });
     await press(root, "创建");
     await advance(0);

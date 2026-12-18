@@ -126,9 +126,9 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
   // The design opens in place: the canvas renderer is part of this plugin, no other plugin is involved.
   const openDesign = (design: DesignLibraryEntryView) => setSelected(design);
   const folders = useMemo(() => {
-    const grouped = new Map<string, { key: string; title: string; designs: DesignLibraryEntryView[]; updatedAt: string }>();
+    const grouped = new Map<string, { key: string; title: string; note: string; designs: DesignLibraryEntryView[]; updatedAt: string }>();
     for (const entry of folderEntries) {
-      grouped.set(entry.key, { key: entry.key, title: entry.title ?? entry.key, designs: [], updatedAt: entry.updatedAt ?? "" });
+      grouped.set(entry.key, { key: entry.key, title: entry.title ?? entry.key, note: entry.note ?? "", designs: [], updatedAt: entry.updatedAt ?? "" });
     }
     for (const design of designs) {
       const key = design.folderKey ?? design.key;
@@ -136,9 +136,10 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
       const at = design.updatedAt ?? design.createdAt;
       if (current) {
         current.designs.push(design);
-        if (at > current.updatedAt) { current.updatedAt = at; current.title = design.folderTitle ?? current.title; }
+        if (!current.note && design.folderNote) current.note = design.folderNote;
+        if (at > current.updatedAt) { current.updatedAt = at; if (!current.title || current.title === key) current.title = design.folderTitle ?? current.title; }
       } else {
-        grouped.set(key, { key, title: design.folderTitle ?? design.title, designs: [design], updatedAt: at });
+        grouped.set(key, { key, title: design.folderTitle ?? design.title, note: design.folderNote ?? "", designs: [design], updatedAt: at });
       }
     }
     return [...grouped.values()].map(item => ({ ...item, designs: item.designs.sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)) }))
@@ -296,7 +297,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
       {visibleFolders.map(item => {
         const artboards = item.designs.reduce((sum, design) => sum + (design.artboardRefs ?? []).length, 0);
         const groups = new Set(item.designs.flatMap(design => (design.artboardRefs ?? []).map(artboard => artboard.group).filter((value): value is string => Boolean(value)))).size;
-        const note = item.designs.find(design => design.folderNote)?.folderNote ?? "";
+        const note = item.note || item.designs.find(design => design.folderNote)?.folderNote || "";
         return <View key={item.key} style={{ flexGrow: 1, flexBasis: narrow ? "100%" : 280, minWidth: narrow ? "100%" : 240, maxWidth: narrow ? "100%" : 360,
             borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surface1, borderWidth: hairline, borderColor: colors.border }}>
           <Pressable accessibilityRole="button" accessibilityLabel={t("designLibrary.openFolder", { title: item.title })}
@@ -402,7 +403,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
             <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("designLibrary.searchPlaceholder")} accessibilityLabel={t("designLibrary.searchPlaceholder")} />
           </View>
           {currentFolder ? <>
-            <Button theme={theme} label={t("designLibrary.editFolder")} icon="Pencil" size="sm" onPress={() => { setError(null); setFolderEdit({ key: currentFolder.key, title: currentFolder.title, note: currentFolder.designs.find(design => design.folderNote)?.folderNote ?? "" }); }} />
+            <Button theme={theme} label={t("designLibrary.editFolder")} icon="Pencil" size="sm" onPress={() => { setError(null); setFolderEdit({ key: currentFolder.key, title: currentFolder.title, note: currentFolder.note || currentFolder.designs.find(design => design.folderNote)?.folderNote || "" }); }} />
             <Button theme={theme} label={t("designLibrary.newDesign")} icon="Plus" size="sm" onPress={() => { setError(null); setCreateTarget({ folderKey: currentFolder.key, title: "" }); }} />
           </> : null}
           {!currentFolder ? <Button theme={theme} label={t("designLibrary.newFolder")} icon="FolderPlus" size="sm" onPress={() => { setError(null); setNewFolder({ title: "", note: "" }); }} /> : null}

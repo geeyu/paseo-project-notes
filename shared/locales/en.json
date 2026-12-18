@@ -140,7 +140,6 @@
     "dueCustom": "Or type a date",
     "imageRemove": "Remove this image from the body",
     "imageMissing": "Image missing",
-    "workType": "Type",
     "filing": "Filed under",
     "changeFiling": "Change",
     "newIn": "New task in {name}",
@@ -159,11 +158,6 @@
     "repoEmpty": "No code repository available.",
     "create": "Create",
     "chooseAgent": "Choose agent…",
-    "parentLabel": "Parent task",
-    "parentPlaceholder": "Link a parent task (optional)",
-    "parentPick": "Choose parent task",
-    "parentClear": "Clear parent task",
-    "parentEmpty": "No parent tasks available",
     "aiOriginal": "Original",
     "aiSuggestionTitle": "Analysis",
     "aiFieldTitle": "Title: {value}",
@@ -177,12 +171,12 @@
     "aiNewUnavailable": "Cannot create a new task while editing an existing note; apply to this note or create one from the board.",
     "aiNone": "none",
     "aiAnalyzeTitle": "Requirement analysis",
-    "repoModuleDefault": "Default · module binding",
     "repoOptionAvailable": "Can be used for this task",
     "repoPickerLabel": "Choose repository",
     "mobileBodyHintTask": "Say what to do; the title is generated for you",
     "moreOptions": "More options",
-    "lessOptions": "Fewer options"
+    "lessOptions": "Fewer options",
+    "repoPoolDefault": "Default · pool binding"
   },
   "detail": {
     "start": "Start work",
@@ -568,7 +562,8 @@
     "worktreeUnsupported": "The space policy requires a worktree, but this repository is not a git project; switch the project settings to directory.",
     "workflowChoose": "Choose a workflow for this launch",
     "workflowChooseHint": "Pick a workflow on every launch instead of using a preset default.",
-    "checkWorkflowRequired": "Choose the workflow for this launch."
+    "checkWorkflowRequired": "Choose the workflow for this launch.",
+    "designFirstToggle": "Design first"
   },
   "analyze": {
     "invalidJson": "The AI answer is not JSON",
@@ -854,9 +849,7 @@
   },
   "tree": {
     "poolMissing": "The pool is gone. Refresh the library.",
-    "moduleMissing": "The module is gone. Refresh the library.",
     "poolLimit": "Pools are limited to 60.",
-    "moduleLimit": "Modules are limited to 300.",
     "revision": "The library changed elsewhere. Try again.",
     "poolInUse": "This pool still has tasks. Move or delete them first.",
     "filterLimit": "Saved views are limited to 40.",
@@ -1430,7 +1423,6 @@
     "poolDeleteImpact": "Affects {tasks} tasks; Space: {space}. Tasks are kept and the pool's modules are removed.",
     "poolDeleted": "Pool deleted",
     "noSpace": "Not bound",
-    "pathSeparator": " / ",
     "actionFailed": "The action did not complete. Try again.",
     "createPool": "Create pool",
     "reposTitle": "Bound repositories",

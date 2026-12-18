@@ -225,10 +225,10 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   </View> : null;
   const canSave = !busy && !enhancing && !analyzing && !changedElsewhere && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
   const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={t("editor.createAndStart")} icon="Play" variant="primary" busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields)} /> : null;
-  const choose = creating && fields.kind === "task" && onChooseAgent ? <Button theme={theme} label={t("editor.chooseAgent")} icon="Settings2" size="sm" variant="ghost" busy={busy} disabled={!canSave} onPress={() => onChooseAgent(latest.current.fields)} /> : null;
+  const choose = creating && fields.kind === "task" && onChooseAgent ? <Button theme={theme} label={t("editor.chooseAgent")} icon="Settings2" variant="ghost" busy={busy} disabled={!canSave} onPress={() => onChooseAgent(latest.current.fields)} /> : null;
   const save = <Button theme={theme} label={t(creating ? "editor.create" : "editor.save")} variant={start ? "secondary" : "primary"} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
   // Edit mode keeps a single 保存 action; copying a draft only exists while creating.
-  const copyDraft = creating ? <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" size="sm" onPress={() => onCopyDraft(latest.current.fields)} /> : null;
+  const copyDraft = creating ? <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" onPress={() => onCopyDraft(latest.current.fields)} /> : null;
   const cancel = <Button theme={theme} label={t("editor.cancel")} disabled={busy} onPress={onCancel} />;
   const banners = changedElsewhere || error ? <View style={{ gap: space.sm }}>
     {changedElsewhere ? <Banner theme={theme} tone="warning" message={t("editor.changedElsewhere")} action={{ label: t("editor.loadLatest"), onPress: onLoadLatest }} /> : null}
@@ -249,7 +249,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
         <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("editor.childOf", { title: parentTitle })}</Text>
       </View> : null}
       {creating ? null : <Button theme={theme} label={t("editor.projectLocked", { name: projectName })} icon="Folder" disabled onPress={() => undefined} />}
-      {compact && creating ? null
+      {creating ? null
         : <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />}
       {bodyField}
       {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
@@ -311,23 +311,6 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
           })()}
         {compact ? null : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{repos.length ? t("editor.repoDefaultHint") : t("editor.repoUnbound")}</Text>}
       </View> : null}
-      {(!compact || moreOpen) ? <>
-      {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
-        <FieldLabel theme={theme}>{t("editor.parentLabel")}</FieldLabel>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: parentLabel ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.body }}>{parentLabel ?? t("editor.parentPlaceholder")}</Text>
-          {fields.parentId ? <Button theme={theme} label={t("editor.parentClear")} size="sm" variant="ghost" disabled={busy} onPress={() => { update({ parentId: null }); setParentOpen(false); }} /> : null}
-          <Button theme={theme} label={t("editor.parentPick")} icon="Layers" size="sm" variant="ghost" disabled={busy || !parentCandidates.length} onPress={() => setParentOpen(value => !value)} />
-        </View>
-        {parentOpen ? <View style={{ gap: 2, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, padding: space.xs }}>
-          {parentCandidates.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, padding: space.xs }}>{t("editor.parentEmpty")}</Text>
-            : parentCandidates.slice(0, 60).map(option => <Pressable key={option.id} accessibilityRole="button" onPress={() => { if (busy) return; update({ parentId: option.id }); setParentOpen(false); }}
-              style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: option.id === fields.parentId ? toneColor(theme, "info", "soft") : "transparent" }}>
-              <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small }}>{option.title}</Text>
-            </Pressable>)}
-        </View> : null}
-      </View> : null}
-      </> : null}
       <View style={{ gap: space.sm }}>
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
           <Button theme={theme} label={analyzing ? t("editor.aiOrganizing") : t("editor.aiOrganize")} icon="Sparkles" size="sm" busy={analyzing} disabled={busy || (!fields.title.trim() && !fields.body.trim())} onPress={() => { void organize(); }} />
@@ -357,13 +340,6 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
       </View>
       {compact ? <Button theme={theme} label={t(moreOpen ? "editor.lessOptions" : "editor.moreOptions")} icon={moreOpen ? "ChevronUp" : "ChevronDown"} size="sm" variant="ghost" onPress={() => setMoreOpen(value => !value)} /> : null}
       {(!compact || moreOpen) ? <>
-      {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
-        <FieldLabel theme={theme}>{t("editor.workType")}</FieldLabel>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-          {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={(fields.workType ?? workTypeOf(fields)) === type}
-            onPress={() => { if (!busy) update({ workType: type }); }} />)}
-        </View>
-      </View> : null}
       <View style={{ gap: space.xs + 2 }}>
         <FieldLabel theme={theme}>{t("editor.due")}</FieldLabel>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
@@ -416,7 +392,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
       </View>
     </View> : <View style={[bar, { borderTopWidth: hairline }]}>
       {banners}
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>{copyDraft}{choose}<Spacer />{cancel}{save}{start}</View>
+      <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm, rowGap: space.sm }}>{copyDraft}{choose}<Spacer />{cancel}{save}{start}</View>
     </View>}
   </View>;
 }

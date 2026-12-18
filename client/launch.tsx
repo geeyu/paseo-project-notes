@@ -151,6 +151,7 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const workflowConfig = workflows.data?.config ?? null;
   const workflowEntries = useMemo(() => workflowConfig ? Object.entries(workflowConfig.workflows.items) : [], [workflowConfig]);
   const selectedWorkflowId = form.workflow;
+  const designWorkflowId = useMemo(() => workflowEntries.find(([, workflow]) => workflowHasDesignStage(workflow))?.[0] ?? "", [workflowEntries]);
   const selectedWorkflow = workflowConfig?.workflows.items[selectedWorkflowId];
   const spaceQuery = useQuery({
     queryKey: ["project-notes", "space-panel", "launch", currentLanguage()],
@@ -361,6 +362,10 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
           {options.data && !submitted ? <>
             {workflowConfig && workflowEntries.length ? <View style={{ gap: space.xs + 2 }}>
               <Select theme={theme} label={t("launchUi.workflow")} value={selectedWorkflowId} options={[{ id: "", label: t("launchUi.workflowChoose"), detail: "" }, ...workflowEntries.map(([id, workflow]) => ({ id, label: workflow.name || id, detail: workflow.stages.map(stage => stage.id).join(" → ") }))]} onChange={workflow => { agentTouched.current = false; update({ workflow }); }} hint={t("launchUi.workflowChooseHint")} />
+              {designWorkflowId ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                <Chip theme={theme} icon={selectedWorkflowId === designWorkflowId ? "Check" : undefined} label={t("launchUi.designFirstToggle")} selected={selectedWorkflowId === designWorkflowId}
+                  onPress={() => { agentTouched.current = false; update({ workflow: selectedWorkflowId === designWorkflowId ? "" : designWorkflowId }); }} testID="launch-design-first" />
+              </View> : null}
               {selectedWorkflow ? <View style={{ gap: space.xs }}>
                 <FieldLabel theme={theme}>{t("launchUi.stagePreview")}</FieldLabel>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>

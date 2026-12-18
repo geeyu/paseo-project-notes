@@ -140,7 +140,6 @@
     "dueCustom": "或填写具体日期",
     "imageRemove": "从正文移除这张图片",
     "imageMissing": "图片缺失",
-    "workType": "任务类型",
     "filing": "归属",
     "changeFiling": "更改",
     "newIn": "在「{name}」新建任务",
@@ -159,11 +158,6 @@
     "repoEmpty": "没有可用的代码仓库。",
     "create": "创建",
     "chooseAgent": "选智能体…",
-    "parentLabel": "父任务",
-    "parentPlaceholder": "关联父任务（可选）",
-    "parentPick": "选择父任务",
-    "parentClear": "清除父任务",
-    "parentEmpty": "没有可选的父任务",
     "aiOriginal": "原文",
     "aiSuggestionTitle": "分析结果",
     "aiFieldTitle": "标题：{value}",
@@ -177,12 +171,12 @@
     "aiNewUnavailable": "编辑已有手记时不能直接新建任务；可先「只改当前手记」或从看板新建。",
     "aiNone": "无",
     "aiAnalyzeTitle": "需求整理（analyze）",
-    "repoModuleDefault": "默认 · 模块绑定",
     "repoOptionAvailable": "可作为本次仓库",
     "repoPickerLabel": "选择代码仓库",
     "mobileBodyHintTask": "直接说要做的事，标题会自动生成",
     "moreOptions": "更多选项",
-    "lessOptions": "收起选项"
+    "lessOptions": "收起选项",
+    "repoPoolDefault": "默认 · 需求池绑定"
   },
   "detail": {
     "start": "开始处理",
@@ -538,7 +532,8 @@
     "worktreeUnsupported": "空间策略设为独立 Worktree，但这个仓库不是 Git 项目；请到项目设置改为项目目录。",
     "workflowChoose": "选择本次工作流",
     "workflowChooseHint": "每次启动时选择本轮使用的工作流，不预设默认。",
-    "checkWorkflowRequired": "请选择本次启动使用的工作流。"
+    "checkWorkflowRequired": "请选择本次启动使用的工作流。",
+    "designFirstToggle": "进行设计稿设计"
   },
   "analyze": {
     "invalidJson": "AI 返回的不是 JSON",
@@ -818,9 +813,7 @@
   },
   "tree": {
     "poolMissing": "需求池已不存在，请刷新。",
-    "moduleMissing": "模块已不存在，请刷新。",
     "poolLimit": "需求池最多 60 个。",
-    "moduleLimit": "模块最多 300 个。",
     "revision": "需求池已在另一处更新，请重试。",
     "poolInUse": "这个需求池里还有任务，先移走或删除它们。",
     "filterLimit": "筛选最多 40 个。",
@@ -1394,7 +1387,6 @@
     "poolDeleteImpact": "将影响 {tasks} 个任务；Space：{space}。删除后任务仍保留，模块一并移除。",
     "poolDeleted": "需求池已删除",
     "noSpace": "未绑定",
-    "pathSeparator": " / ",
     "actionFailed": "操作没有完成，请重试。",
     "createPool": "创建需求池",
     "reposTitle": "绑定仓库",
