@@ -312,8 +312,10 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
 }
 
 export const reportServerStateSchema = z.object({
-  pid: z.number().int().positive(),
-  host: z.string().min(1),
+  pid: z.number().int().min(2),
+  host: z.string().min(1).refine(value => {
+    try { return assertBindHost(value) === value.trim(); } catch { return false; }
+  }, "host must be a concrete IPv4 address"),
   port: z.number().int().min(1).max(65535),
   startedAt: z.string(),
 });
@@ -333,10 +335,12 @@ export async function readReportServerState(root: string): Promise<ReportServerS
 }
 
 export async function writeReportServerState(root: string, state: ReportServerState): Promise<void> {
+  const checked = reportServerStateSchema.parse(state);
+  assertBindHost(checked.host);
   const file = reportServerStateFile(root);
   await mkdir(path.dirname(file), { recursive: true });
   const temp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
-  await writeFile(temp, `${JSON.stringify(state, null, 2)}\n`, "utf8");
+  await writeFile(temp, `${JSON.stringify(checked, null, 2)}\n`, "utf8");
   await rename(temp, file);
 }
 
@@ -361,9 +365,15 @@ export function tcpAlive(host: string, port: number, timeoutMs = 800): Promise<b
   });
 }
 
+/** Stops the recorded hub process after validating its concrete bind address; never signals this process or pid 1. */
 export async function stopHubProcess(root: string): Promise<void> {
   const state = await readReportServerState(root);
   if (!state) return;
+  assertBindHost(state.host);
+  if (state.pid === process.pid || state.pid <= 1) {
+    await clearReportServerState(root, state.pid);
+    return;
+  }
   const alive = await tcpAlive(state.host, state.port, 400);
   if (alive) {
     try { process.kill(state.pid, "SIGTERM"); } catch (error) {
@@ -432,8 +442,9 @@ export async function ensureHubServer(options: EnsureHubOptions): Promise<HubSta
       try {
         const parsed = readyFileSchema.safeParse(JSON.parse(raw));
         if (parsed.success) {
+          const host = assertBindHost(parsed.data.host);
           await unlink(readyFile).catch(() => undefined);
-          return { host: parsed.data.host, port: parsed.data.port, reused: false };
+          return { host, port: parsed.data.port, reused: false };
         }
       } catch { /* the child may still be writing; retry next tick */ }
     }

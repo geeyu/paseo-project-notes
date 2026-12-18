@@ -23,6 +23,8 @@ export const reportExportRequestSchema = z.object({
   scope: reportScopeSchema,
   /** Project id or name when exporting one board; omitted for every board. */
   boardPath: z.string().min(1).max(1024).optional(),
+  /** Pool id when exporting one pool (`item.poolId ?? item.projectId`); omitted for every pool. */
+  poolId: z.string().min(1).max(512).optional(),
   /** The design folder holding design.json, for scope "design". */
   designDir: z.string().min(1).max(4096).optional(),
   /** Design library key, e.g. note-<itemId>; defaults to the slug. */
@@ -55,6 +57,7 @@ export const exportRecordSchema = z.object({
   /** What the export covered, kept so a record can be re-exported with the same scope and contents. */
   designKey: z.string().max(128).optional(),
   designSlug: z.string().max(128).optional(),
+  poolId: z.string().min(1).max(512).optional(),
   itemIds: z.array(z.string().max(200)).max(2000).optional(),
   include: reportIncludeSchema.optional(),
 });
@@ -594,6 +597,8 @@ export type DesignLibraryArtboardView = z.infer<typeof designLibraryArtboardOutp
 export const reportExportScopeInputSchema = z.object({
   kind: reportScopeSchema,
   boardPath: z.string().min(1).max(1024).optional(),
+  /** Pool id when kind is "pool". */
+  poolId: z.string().min(1).max(512).optional(),
   key: z.string().min(1).max(128).optional(),
   slug: z.string().min(1).max(128).optional(),
   /** Note ids when kind is "tasks". */
@@ -675,7 +680,7 @@ export function toReportExportRpcInput(draft: {
       ? { kind: "board", ...(scope.boardPath?.trim() ? { boardPath: scope.boardPath.trim() } : {}) }
       : scope.kind === "tasks"
         ? { kind: "tasks", itemIds: [...new Set((scope.itemIds ?? []).map(id => id.trim()).filter(Boolean))] }
-        : { kind: "pool" };
+        : { kind: "pool", ...(scope.poolId?.trim() ? { poolId: scope.poolId.trim() } : {}) };
   return {
     scope: normalizedScope,
     ...(title ? { title } : {}),
@@ -738,7 +743,15 @@ export function precheckReportExport(draft: {
     if (!itemIds.length) return { ok: false, code: "missing-tasks" };
     return { ok: true, request: { scope: "tasks", itemIds, ...(title ? { title } : {}), include } };
   }
-  return { ok: true, request: { scope: "pool", ...(title ? { title } : {}), include } };
+  return {
+    ok: true,
+    request: {
+      scope: "pool",
+      ...(scope.poolId?.trim() ? { poolId: scope.poolId.trim() } : {}),
+      ...(title ? { title } : {}),
+      include,
+    },
+  };
 }
 
 export const designLibraryFolderInputSchema = z.object({

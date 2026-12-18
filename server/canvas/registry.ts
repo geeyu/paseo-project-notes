@@ -82,13 +82,18 @@ export function paseoHome(): string {
   return configured || path.join(homedir(), ".paseo");
 }
 
-/** Where the design repository is configured to be: the environment, else the default. */
+/** Where the design repository is configured to be: the environment, else this plugin's data folder. */
 function repoRoot(): string {
   const configured = process.env.PASEO_DESIGN_REPO?.trim();
-  return configured || path.join(homedir(), "space/code/geeyu/paseo-designs");
+  return configured || path.join(paseoHome(), "plugin-data", "project-notes", "designs-workspace");
 }
 
+/** This plugin owns the registry; the old design-canvas file is only read as a compatibility fallback. */
 export function registryFile(): string {
+  return path.join(paseoHome(), "plugin-data", "project-notes", "canvas-registry.json");
+}
+
+function legacyRegistryFile(): string {
   return path.join(paseoHome(), "plugin-data", "design-canvas", "registry.json");
 }
 
@@ -177,7 +182,7 @@ function coerceRegistry(value: unknown): RegistryFile | null {
   }
   return {
     version: 1,
-    repo: typeof value.repo === "string" && value.repo.trim() ? value.repo.trim() : repoRoot(),
+    repo: repoRoot(),
     updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : new Date().toISOString(),
     entries,
   };
@@ -198,7 +203,11 @@ let loadedData: RegistryFile | null = null;
 let loadedError: string | null = null;
 
 function load(): void {
-  const file = registryFile();
+  const primary = registryFile();
+  let file = primary;
+  try { statSync(primary); } catch {
+    try { statSync(legacyRegistryFile()); file = legacyRegistryFile(); } catch { /* neither exists */ }
+  }
   const stamp = stampOf(file);
   if (stamp === stamped) return;
   stamped = stamp;
@@ -433,18 +442,29 @@ async function writePending(): Promise<void> {
     let current: RegistryFile | null = null;
     try {
       current = coerceRegistry(JSON.parse(readFileSync(file, "utf8")));
-    } catch {
-      // Keep the unreadable file: the entries it held may still be recovered by hand.
+      if (!current) throw new Error(`${file} is not a design registry`);
+    } catch (error) {
       current = null;
-      try {
-        renameSync(file, `${file}.bad-${Date.now()}`);
-      } catch {
-        // No file to keep.
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+        // Keep the unreadable file: the entries it held may still be recovered by hand.
+        try {
+          renameSync(file, `${file}.bad-${Date.now()}`);
+        } catch {
+          // No file to keep.
+        }
+      }
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        // First write: carry over entries from the legacy registry without modifying it.
+        try {
+          current = coerceRegistry(JSON.parse(readFileSync(legacyRegistryFile(), "utf8")));
+        } catch {
+          current = null;
+        }
       }
     }
     const entries = { ...(current?.entries ?? {}) };
     for (const [key, entry] of batch) entries[key] = entry;
-    const data: RegistryFile = { version: 1, repo: current?.repo ?? repoRoot(), updatedAt: new Date().toISOString(), entries };
+    const data: RegistryFile = { version: 1, repo: repoRoot(), updatedAt: new Date().toISOString(), entries };
     mkdirSync(path.dirname(file), { recursive: true });
     const temporary = `${file}.${process.pid}.tmp`;
     writeFileSync(temporary, `${JSON.stringify(data, null, 2)}\n`, "utf8");

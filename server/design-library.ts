@@ -84,22 +84,42 @@ export async function readDesignFolderManifest(dir: string): Promise<{ title: st
   } catch { return null; }
 }
 
+/** This plugin's design canvas registry: one index shared by the live design workspace and status views. */
+export function canvasRegistryFile(env: Record<string, string | undefined> = process.env): string {
+  return path.join(paseoHome(env), "plugin-data", "project-notes", "canvas-registry.json");
+}
+
+function legacyCanvasRegistryFile(env: Record<string, string | undefined> = process.env): string {
+  return path.join(paseoHome(env), "plugin-data", "design-canvas", "registry.json");
+}
+
+async function readCanvasRegistry(env: Record<string, string | undefined>): Promise<{ repo?: unknown; entries?: unknown } | null> {
+  for (const file of [canvasRegistryFile(env), legacyCanvasRegistryFile(env)]) {
+    const raw = await readFile(file, "utf8").catch(() => null);
+    if (raw === null) continue;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as { repo?: unknown; entries?: unknown };
+    } catch { /* try the next location */ }
+  }
+  return null;
+}
+
 /**
- * Active design folders from design-canvas' registry, used to show live designs beside the snapshot library
+ * Active design folders from this plugin's canvas registry, used to show live designs beside the snapshot library
  * (the library stays the archive authority once a design has been published).
  */
-/** Path of the live design repository: `$PASEO_DESIGN_REPO`, else the registry's `repo`, else the default checkout. */
+/** Path of the live design repository: `$PASEO_DESIGN_REPO`, else this plugin's canvas registry `repo`; null when unset. */
 export async function liveDesignRepoRoot(env: Record<string, string | undefined> = process.env): Promise<string | null> {
   const configured = env.PASEO_DESIGN_REPO?.trim();
   if (configured) return configured;
+  const raw = await readFile(canvasRegistryFile(env), "utf8").catch(() => null);
+  if (raw === null) return null;
   try {
-    const registry: unknown = JSON.parse(await readFile(path.join(paseoHome(env), "plugin-data", "design-canvas", "registry.json"), "utf8"));
+    const registry: unknown = JSON.parse(raw);
     const repo = (registry as { repo?: unknown } | null)?.repo;
-    if (typeof repo === "string" && repo.trim()) return repo.trim();
-  } catch { /* no registry */ }
-  if (env.PASEO_HOME?.trim()) return null;
-  const fallback = path.join(env.HOME ?? "", "space/code/geeyu/paseo-designs");
-  return (await stat(fallback).catch(() => null))?.isDirectory() ? fallback : null;
+    return typeof repo === "string" && repo.trim() ? repo.trim() : null;
+  } catch { return null; }
 }
 
 /** Reports live beside the design keys in their own folder: <design repo>/designs/reports/<slug>/. */
@@ -135,12 +155,10 @@ export async function listReportDesigns(env: Record<string, string | undefined> 
 }
 
 export async function listActiveDesigns(env: Record<string, string | undefined> = process.env): Promise<ActiveDesignSource[]> {
-  const registryPath = path.join(paseoHome(env), "plugin-data", "design-canvas", "registry.json");
-  let registry: unknown;
-  try { registry = JSON.parse(await readFile(registryPath, "utf8")); } catch { return []; }
-  if (!registry || typeof registry !== "object") return [];
-  const record = registry as { repo?: unknown; entries?: unknown };
-  const repo = typeof record.repo === "string" ? record.repo : "";
+  const record = await readCanvasRegistry(env);
+  if (!record) return [];
+  const configured = env.PASEO_DESIGN_REPO?.trim();
+  const repo = configured || (typeof record.repo === "string" ? record.repo : "");
   const entries = record.entries && typeof record.entries === "object" ? Object.values(record.entries as Record<string, unknown>) : [];
   const sources: ActiveDesignSource[] = [];
   for (const rawEntry of entries) {
