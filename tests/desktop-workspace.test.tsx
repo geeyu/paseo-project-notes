@@ -88,11 +88,13 @@ const press = async (renderer: ReactTestRenderer, label: string) => {
 async function waitFor(check: () => boolean) {
   for (let i = 0; i < 60 && !check(); i += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
 }
-async function mount() {
+function canvasElement(client: QueryClient, entryValue: DesignLibraryEntryView = entry): ReactNode {
+  return createElement(QueryClientProvider, { client },
+    createElement(DesignCanvasView, { theme, entry: entryValue, openAgent: () => undefined } as never)) as ReactNode;
+}
+async function mount(entryOverride: Partial<DesignLibraryEntryView> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const element = createElement(QueryClientProvider, { client },
-    createElement(DesignCanvasView, { theme, entry, openAgent: () => undefined } as never)) as ReactNode;
-  const renderer = await act(async () => create(element as never, { createNodeMock: () => ({}) }));
+  const renderer = await act(async () => create(canvasElement(client, { ...entry, ...entryOverride }) as never, { createNodeMock: () => ({}) }));
   await waitFor(() => renderer.root.findAll(node => is(node, "Text") && String(node.props.children ?? "").includes("设计目标与范围")).length > 0);
   return renderer;
 }
@@ -206,6 +208,54 @@ describe("desktop three-column design workspace", () => {
     await press(renderer, "确认");
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.approve_design"));
     await waitFor(() => allText(renderer).includes("已锁定基线 v1.0"));
+    await act(async () => renderer.unmount());
+  });
+
+  it("keeps decision and approve actions usable for a live design with no agent", async () => {
+    const reviewView = makeView({ workflow: { ...workflowBase, state: "in_review", activeBaseline: null, workingVersion: "v1.0", baselines: [], decisions: [] }, devAgents: [] });
+    host.handlers.set("project-notes.canvas.get_design", async () => reviewView);
+    host.handlers.set("project-notes.canvas.approve_design", async input => {
+      expect(input).toMatchObject({ slug: entry.slug });
+      return {
+        workflow: { ...workflowBase, state: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", baselines: [workflowBase.baselines[0]!], decisions: [] },
+        baseline: workflowBase.baselines[0]!, snapshotCommit: workflowBase.baselines[0]!.commit,
+      };
+    });
+    const renderer = await mount({ agentId: null });
+    expect(allText(renderer)).not.toContain("已归档");
+    await press(renderer, "确认设计");
+    expect(allText(renderer)).toContain("确认并锁定基线 v1.0");
+    await press(renderer, "确认");
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.approve_design"));
+    await waitFor(() => allText(renderer).includes("已锁定基线 v1.0"));
+    await act(async () => renderer.unmount());
+  });
+
+  it("resets the workspace state when switching to another design", async () => {
+    host.handlers.set("project-notes.canvas.get_design", async input => {
+      const request = input as { slug: string; baselineVersion?: string };
+      if (request.slug === "other-ui") return makeView({ slug: "other-ui" });
+      if (request.baselineVersion === "v1.0") {
+        return makeView({ workflow: { ...workflowBase, state: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", baselines: workflowBase.baselines.slice(0, 1), decisions: [] }, reports: [] });
+      }
+      return makeView();
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderer = await act(async () => create(canvasElement(client) as never, { createNodeMock: () => ({}) }));
+    await waitFor(() => allText(renderer).includes("把设计稿流转打通"));
+    await press(renderer, "基线版本");
+    await press(renderer, "查看历史基线 v1.0");
+    await waitFor(() => allText(renderer).includes("正在查看历史基线 v1.0 · 只读"));
+    expect(host.calls.some(call => call.name === "project-notes.canvas.get_design" && typeof call.input === "object" && call.input !== null && "baselineVersion" in call.input && call.input.baselineVersion === "v1.0")).toBe(true);
+
+    const nextEntry: DesignLibraryEntryView = { ...entry, key: "note-00000000-0000-4000-8000-000000000002", slug: "other-ui", title: "另一个设计" };
+    await act(async () => { renderer.update(canvasElement(client, nextEntry) as never); });
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.get_design" && typeof call.input === "object" && call.input !== null && "slug" in call.input && call.input.slug === "other-ui"));
+    await waitFor(() => !allText(renderer).includes("正在查看历史基线 v1.0 · 只读"));
+    expect(host.calls.some(call => {
+      if (call.name !== "project-notes.canvas.get_design" || typeof call.input !== "object" || call.input === null) return false;
+      return "slug" in call.input && call.input.slug === "other-ui" && "baselineVersion" in call.input && call.input.baselineVersion === "v1.0";
+    })).toBe(false);
     await act(async () => renderer.unmount());
   });
 });

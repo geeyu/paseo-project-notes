@@ -81,6 +81,8 @@ export interface MobileCanvasPanelProps {
   initialSlug: string | null;
   /** An attached report to open straight away (from a task detail's report row). */
   initialReportId?: string | null;
+  /** True for archived snapshots; defaults to the snapshot workspace prefix. */
+  readOnly?: boolean;
   /** The agent of the design's newest launch; null for snapshots or archived tasks. */
   agentId: string | null;
   /** Why comments cannot be sent (a snapshot with no live agent); null when they can. */
@@ -161,6 +163,7 @@ function MobileCanvasPanelBody({
   workspaceId,
   initialSlug,
   initialReportId,
+  readOnly,
   agentId,
   sendDisabledReason,
   openAgent,
@@ -240,6 +243,7 @@ function MobileCanvasPanelBody({
   const loaded = useRef(view);
   loaded.current = view;
   const request = useRef(0);
+  const activeSlugRef = useRef<string | null>(initialSlug);
 
   const loadDesigns = useCallback(async () => {
     setListError(null);
@@ -261,13 +265,14 @@ function MobileCanvasPanelBody({
         const current = loaded.current;
         if (current?.slug === slug) {
           const { version } = await callRpc(getDesignVersion, { workspaceId, slug });
-          if (token === request.current && version === current.view.version) return;
+          if (token !== request.current || activeSlugRef.current !== slug) return;
+          if (version === current.view.version) return;
         }
         const next = await callRpc(getDesign, { workspaceId, slug });
-        if (token !== request.current) return;
+        if (token !== request.current || activeSlugRef.current !== slug) return;
         setView({ slug, view: next });
       } catch (failure) {
-        if (token === request.current) setDesignError(describe(failure));
+        if (token === request.current && activeSlugRef.current === slug) setDesignError(describe(failure));
       }
     },
     [callRpc, workspaceId],
@@ -284,6 +289,7 @@ function MobileCanvasPanelBody({
     if (wanted && designs.some((design) => design.slug === wanted)) return wanted;
     return designs[0]?.slug ?? null;
   }, [tabState.slug, designs]);
+  activeSlugRef.current = activeSlug;
 
   useEffect(() => {
     if (activeSlug !== tabState.slug) setTabState({ slug: activeSlug });
@@ -359,7 +365,7 @@ function MobileCanvasPanelBody({
   const stages = current?.stages ?? [];
   const reports = current?.reports ?? [];
   const workflow = current?.workflow;
-  const readOnly = workspaceId.startsWith("pn:snap:") || (agentId === null && Boolean(sendDisabledReason));
+  const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
   const openByArtboard = useMemo(() => {
     const counts = new Map<string, number>();
     for (const comment of current?.comments ?? []) {
@@ -667,17 +673,19 @@ function MobileCanvasPanelBody({
   async function submitDraft() {
     const pending = draft;
     if (!pending || !activeSlug || savingDraft) return;
+    const slug = activeSlug;
     const body = pending.text.trim();
     if (!body) return;
     setSavingDraft(true);
     setDraftError(null);
     try {
-      await callRpc(addComment, { workspaceId, slug: activeSlug, body, anchor: pending.anchor });
+      await callRpc(addComment, { workspaceId, slug, body, anchor: pending.anchor });
+      if (activeSlugRef.current !== slug) return;
       setDraft(null);
       // The new comment changed the design's version, so this reads the design back with its pins.
-      await loadDesign(activeSlug);
+      await loadDesign(slug);
     } catch (failure) {
-      setDraftError(describe(failure));
+      if (activeSlugRef.current === slug) setDraftError(describe(failure));
     } finally {
       setSavingDraft(false);
     }
@@ -719,6 +727,7 @@ function MobileCanvasPanelBody({
   async function sendPendingComments() {
     const batch = pendingComments;
     if (!batch.length || !activeSlug || !current || sendingComments) return;
+    const slug = activeSlug;
     if (!agentId || sendDisabledReason) {
       setCommentsError(sendDisabledReason ?? t("mobileNoAgent"));
       return;
@@ -726,13 +735,14 @@ function MobileCanvasPanelBody({
     setSendingComments(true);
     setCommentsError(null);
     try {
-      await paseo.agents.ref(agentId).send(commentsPrompt(activeSlug, current.manifest, batch, current.directory));
-      await callRpc(markCommentsSent, { workspaceId, slug: activeSlug, ids: batch.map((comment) => comment.id) });
-      await loadDesign(activeSlug);
+      await paseo.agents.ref(agentId).send(commentsPrompt(slug, current.manifest, batch, current.directory));
+      await callRpc(markCommentsSent, { workspaceId, slug, ids: batch.map((comment) => comment.id) });
+      if (activeSlugRef.current !== slug) return;
+      await loadDesign(slug);
       setCommentsOpen(false);
       toast.show(t("sent", { count: batch.length }), { variant: "success" });
     } catch (failure) {
-      setCommentsError(describe(failure));
+      if (activeSlugRef.current === slug) setCommentsError(describe(failure));
     } finally {
       setSendingComments(false);
     }
@@ -1003,8 +1013,8 @@ function MobileCanvasPanelBody({
       <MobileOverview
         theme={theme}
         view={current}
-        readOnly={readOnly}
-        readOnlyReason={sendDisabledReason}
+        readOnly={isReadOnly}
+        readOnlyReason={isReadOnly ? sendDisabledReason : null}
         t={t}
         onOpenArtboard={openArtboard}
         onOpenStage={(stageId) => {
@@ -1100,7 +1110,7 @@ function MobileCanvasPanelBody({
   const canSend = brief.trim() !== "" && agentId !== null && !sending;
 
   function statusLabel(): string | null {
-    if (readOnly) return workflow?.activeBaseline ? `${t("statusArchived")} · ${workflow.activeBaseline}` : t("statusArchived");
+    if (isReadOnly) return workflow?.activeBaseline ? `${t("statusArchived")} · ${workflow.activeBaseline}` : t("statusArchived");
     if (!workflow) return null;
     if (workflow.state === "drafting") return t("statusDraft");
     if (workflow.state === "in_review") return t("statusInReview");
@@ -1153,7 +1163,7 @@ function MobileCanvasPanelBody({
         </Text>
         {statusLabel() ? (
           <View style={{ flexShrink: 0, paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.full, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
-            <Text numberOfLines={1} style={{ color: readOnly ? colors.foregroundMuted : workflow?.state === "in_review" ? colors.statusWarning : colors.accent, fontSize: size.meta, fontWeight: "600" }}>
+            <Text numberOfLines={1} style={{ color: isReadOnly ? colors.foregroundMuted : workflow?.state === "in_review" ? colors.statusWarning : colors.accent, fontSize: size.meta, fontWeight: "600" }}>
               {statusLabel()}
             </Text>
           </View>
@@ -1219,20 +1229,20 @@ function MobileCanvasPanelBody({
     }
 
     const hasPending = openTotal > 0;
-    const middleDisabled = hasPending ? false : readOnly || !activeBoard || activeBoard.kind === "image";
+    const middleDisabled = hasPending ? false : isReadOnly || !activeBoard || activeBoard.kind === "image";
     const middleLabel = hasPending ? t("pendingSlot", { count: openTotal }) : annotate ? t("annotateDone") : t("commentsSlot");
     const middleA11y = hasPending ? t("comments") : t("annotate");
     const onMiddle = () => {
       if (hasPending) {
         setCommentsError(null);
         setCommentsOpen(true);
-      } else if (activeBoard && activeBoard.kind !== "image" && !readOnly) {
+      } else if (activeBoard && activeBoard.kind !== "image" && !isReadOnly) {
         toggleAnnotate();
       }
     };
 
     const primary = (() => {
-      if (readOnly || !current?.manifest) {
+      if (isReadOnly || !current?.manifest) {
         return { key: "share", label: t("actionShare"), disabled: publishing, onPress: () => void deliver() };
       }
       if (workflow.state === "drafting" || workflow.state === "in_review") {
@@ -1395,10 +1405,10 @@ function MobileCanvasPanelBody({
       });
     }
     actions.push({ key: "history", label: t("menuHistory"), icon: "History", onPress: () => setHistoryOpen(true) });
-    if (!readOnly && workflow?.state === "approved") {
+    if (!isReadOnly && workflow?.state === "approved") {
       actions.push({ key: "start-revision", label: t("menuStartRevision"), icon: "PenLine", disabled: actionBusy !== null, onPress: () => void runStartRevision() });
     }
-    if (!readOnly && workflow?.state === "revising") {
+    if (!isReadOnly && workflow?.state === "revising") {
       actions.push({
         key: "discard-revision",
         label: t("menuDiscardRevision"),
@@ -1842,14 +1852,14 @@ function MobileCanvasPanelBody({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={t("addAnotherComment")}
-              disabled={activeBoard?.kind === "image" || sendingComments || readOnly}
+              disabled={activeBoard?.kind === "image" || sendingComments || isReadOnly}
               onPress={addAnotherComment}
               style={{ minHeight: 44, justifyContent: "center" }}
             >
               <Text
                 style={{
                   color:
-                    activeBoard?.kind === "image" || sendingComments || readOnly ? colors.foregroundMuted : colors.accent,
+                    activeBoard?.kind === "image" || sendingComments || isReadOnly ? colors.foregroundMuted : colors.accent,
                   fontSize: size.small,
                 }}
               >

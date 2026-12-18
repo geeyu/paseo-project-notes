@@ -689,9 +689,11 @@ export async function readReportContent(
     throw new DesignWorkflowError("INVALID_REPORT_FILE", `报告路径不合法：${meta.file}`); // i18n-ignore
   }
   const reportsDir = path.join(dir, REPORTS_DIR);
-  const target = path.resolve(dir, meta.file);
-  const relative = path.relative(reportsDir, target);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+  let target: string;
+  try {
+    target = await resolveInside(reportsDir, dir, meta.file);
+  } catch (error) {
+    if (isMissing(error)) throw new DesignWorkflowError("REPORT_FILE_MISSING", `报告文件缺失：${meta.file}`); // i18n-ignore
     throw new DesignWorkflowError("INVALID_REPORT_FILE", `报告路径越界：${meta.file}`); // i18n-ignore
   }
   let text: string;

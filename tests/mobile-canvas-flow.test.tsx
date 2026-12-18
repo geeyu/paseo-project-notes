@@ -406,6 +406,50 @@ describe("mobile canvas flow", () => {
     expect(treeText(renderer)).toContain("statusApproved");
   });
 
+  it("keeps workflow actions available for a live design with no agent while gating comment sending", async () => {
+    current = makeDesign({
+      workflow: {
+        state: "in_review",
+        decisions: [
+          {
+            id: "d-null01",
+            title: "首屏默认落点",
+            blocking: true,
+            options: [{ id: "opt-a", label: "方案 A", recommended: true }, { id: "opt-b", label: "方案 B" }],
+            status: "open",
+            createdAt: "2026-12-19T00:00:00.000Z",
+          },
+        ],
+      },
+      comments: [
+        {
+          id: "c-pending",
+          number: 1,
+          body: "按钮太小",
+          anchor: { artboardId: "a1", path: "body", tag: "body", text: "", html: "", rect: { x: 0, y: 0, width: 1, height: 1 } },
+          status: "pending",
+          createdAt: 1,
+        },
+      ],
+    });
+    const { renderer } = await mountPanel({ agentId: null, sendDisabledReason: "noAgent" });
+    expect(treeText(renderer)).not.toContain("statusArchived");
+    expect(labels(renderer)).toContain("actionConfirmDesign");
+
+    await pressLabel(renderer, "方案 A");
+    await pressLabel(renderer, "overviewResolveDecision");
+    await pressLabel(renderer, "actionConfirmDesign");
+    await pressLabel(renderer, "confirm");
+    expect(host.calls.some((call) => call.name === "project-notes.canvas.approve_design")).toBe(true);
+    expect(treeText(renderer)).toContain("statusApproved");
+
+    await pressLabel(renderer, "comments");
+    expect(treeText(renderer)).toContain("noAgent");
+    const send = renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "send")[0]!;
+    expect(send.props.disabled).toBe(true);
+    await act(async () => renderer.unmount());
+  });
+
   it("syncs a confirmed revision to the development page and then switches the primary action to opening it", async () => {
     current = makeDesign({
       workflow: {

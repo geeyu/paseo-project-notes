@@ -203,8 +203,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       await store.refreshGuide(root).catch(() => {});
     }
     if (baselineVersion) {
-      const workflow = await store.readWorkflow(root, slug);
-      const baseline = workflow.baselines.find((candidate) => candidate.version === baselineVersion);
+      const liveWorkflow = await store.readWorkflow(root, slug);
+      const baseline = liveWorkflow.baselines.find((candidate) => candidate.version === baselineVersion);
       if (!baseline) throw new Error(`找不到基线 ${baselineVersion}`); // i18n-ignore
       const key = libraryKeyFor(root, workspaceId);
       if (!key) throw new Error(`找不到基线 ${baselineVersion} 的快照库`); // i18n-ignore
@@ -212,7 +212,21 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       try {
         await restoreDesignSnapshot({ key, slug, commit: baseline.commit, targetDir: designDir(scratch, slug) });
         const snapshot = await store.viewDesign(scratch, slug);
-        return { ...snapshot, directory: designDir(root, slug), devAgents: [] };
+        const idx = liveWorkflow.baselines.findIndex((candidate) => candidate.version === baseline.version);
+        const historyBaselines = idx >= 0 ? liveWorkflow.baselines.slice(0, idx + 1) : [baseline];
+        return {
+          ...snapshot,
+          directory: designDir(root, slug),
+          devAgents: [],
+          workflow: {
+            ...snapshot.workflow,
+            state: "approved" as const,
+            activeBaseline: baseline.version,
+            workingVersion: baseline.version,
+            pendingChanges: [],
+            baselines: historyBaselines,
+          },
+        };
       } finally {
         await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
       }

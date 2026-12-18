@@ -270,14 +270,17 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
   // The review stream queues a send while the agent is working.
   useEffect(() => { handleRef.current?.setAgentStatus(agentStatus as never); }, [agentStatus, api]);
 
+  const readOnly = entry.live !== true || entry.archived === true;
   if (Platform.OS !== "web" || compact) {
-    return <MobileCanvasPanel theme={theme} workspaceId={workspaceId} initialSlug={entry.slug}
+    return <MobileCanvasPanel key={`${workspaceId}:${entry.slug}`} theme={theme} workspaceId={workspaceId} initialSlug={entry.slug}
+      readOnly={readOnly}
       agentId={entry.agentId ?? null}
       sendDisabledReason={entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
       openAgent={openAgent} onClose={onClose} t={translate} rpc={callRpc} onStartImplementation={api.startImplementation}
       {...(initialReportId ? { initialReportId } : {})} />;
   }
-  return <DesktopWorkspace theme={theme} workspaceId={workspaceId} entry={entry} callRpc={callRpc} translate={translate} hostRef={hostRef}
+  return <DesktopWorkspace key={`${workspaceId}:${entry.slug}`} theme={theme} workspaceId={workspaceId} entry={entry} callRpc={callRpc} translate={translate} hostRef={hostRef}
+    readOnly={readOnly}
     agentId={entry.agentId ?? null} sendDisabledReason={entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
     openAgent={openAgent} onClose={onClose} onStartImplementation={api.startImplementation}
     {...(initialReportId ? { initialReportId } : {})} />;

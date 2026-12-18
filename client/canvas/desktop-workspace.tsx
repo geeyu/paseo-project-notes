@@ -42,6 +42,8 @@ export interface DesktopWorkspaceProps {
   translate: TranslateMessages;
   /** The canvas host node; mountCanvas owns what lives inside it. */
   hostRef: RefObject<View | null>;
+  /** True for archived snapshots; defaults to the snapshot workspace prefix. */
+  readOnly?: boolean;
   agentId: string | null;
   sendDisabledReason: string | null;
   openAgent?(agentId: string): void;
@@ -68,7 +70,7 @@ export function DesktopWorkspace({
   callRpc,
   translate,
   hostRef,
-  agentId,
+  readOnly,
   sendDisabledReason,
   openAgent,
   onClose,
@@ -118,7 +120,7 @@ export function DesktopWorkspace({
   const displayedView = baselineVersion ? baselineQuery.data ?? null : view;
   const workflow = view?.workflow ?? null;
   const manifest = view?.manifest ?? null;
-  const readOnly = workspaceId.startsWith("pn:snap:") || (agentId === null && Boolean(sendDisabledReason));
+  const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
   const { groups, other } = useMemo(() => workflow ? groupArtboardsByStage(view?.stages ?? [], view?.artboards ?? []) : { groups: [], other: [] }, [view?.stages, view?.artboards, workflow]);
   const openDecisionList = workflow ? openDecisionsOf(workflow) : [];
   const blockingDecisions = workflow ? blockingOpenDecisions(workflow) : [];
@@ -282,7 +284,7 @@ export function DesktopWorkspace({
   };
 
   const primary = (() => {
-    if (readOnly || !manifest) return { key: "share", label: t("actionShare"), disabled: actionBusy !== null, onPress: () => void publishAction() };
+    if (isReadOnly || !manifest) return { key: "share", label: t("actionShare"), disabled: actionBusy !== null, onPress: () => void publishAction() };
     if (workflow?.state === "drafting" || workflow?.state === "in_review") {
       return { key: "confirm-design", label: t("actionConfirmDesign"), disabled: actionBusy !== null, onPress: () => { setActionError(null); setConfirm("approve"); } };
     }
@@ -299,7 +301,7 @@ export function DesktopWorkspace({
   })();
 
   const statusLabel = (() => {
-    if (readOnly) return activeBaseline ? `${t("statusArchived")} · ${activeBaseline}` : t("statusArchived");
+    if (isReadOnly) return activeBaseline ? `${t("statusArchived")} · ${activeBaseline}` : t("statusArchived");
     if (!workflow) return null;
     if (workflow.state === "drafting") return t("statusDraft");
     if (workflow.state === "in_review") return t("statusInReview");
@@ -393,7 +395,7 @@ export function DesktopWorkspace({
         </Pressable> : null}
         <Text numberOfLines={1} style={{ maxWidth: 260, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{manifest?.title ?? entry.title ?? t("panelTitle")}</Text>
         {statusLabel ? <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 9, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
-          <Text style={{ color: readOnly ? muted : workflow?.state === "in_review" ? warning : workflow?.state === "approved" ? success : colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{statusLabel}</Text>
+          <Text style={{ color: isReadOnly ? muted : workflow?.state === "in_review" ? warning : workflow?.state === "approved" ? success : colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{statusLabel}</Text>
         </View> : null}
         {workflow ? <View style={{ position: "relative" as never }}>
           <Pressable accessibilityRole="button" accessibilityLabel={t("desktopBaselinePicker")} onPress={() => setBaselineMenuOpen(value => !value)}
@@ -508,7 +510,7 @@ export function DesktopWorkspace({
                 </Text></View>
                   : view && mode.kind === "report" && selectedReport && !baselineVersion
                     ? <DesktopReport theme={theme} meta={selectedReport} artboards={view.artboards} load={() => callRpc(getReport, { workspaceId, slug: entry.slug, reportId: selectedReport.id }) as Promise<ReportContent>} t={t} />
-                    : <DesktopOverview theme={theme} view={displayedView} readOnly={readOnly || baselineVersion !== null} readOnlyReason={sendDisabledReason} t={t}
+                    : <DesktopOverview theme={theme} view={displayedView} readOnly={isReadOnly || baselineVersion !== null} readOnlyReason={isReadOnly ? sendDisabledReason : null} t={t}
                       onOpenArtboard={id => openBoard(id)} onOpenStage={stageId => {
                         const first = groupArtboardsByStage(displayedView.stages, displayedView.artboards).groups.find(group => group.stage.id === stageId)?.artboards[0];
                         openBoard(first?.id ?? null);
@@ -553,12 +555,12 @@ export function DesktopWorkspace({
               : null}
             {drawerTab === "decisions" && workflow ? (workflow.decisions.length === 0 ? <Text style={{ color: muted, fontSize: FONT.small }}>{t("desktopDecisionsEmpty")}</Text>
               : [...workflow.decisions].sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved")).map(decision =>
-                <DesktopDecisionCard key={decision.id} theme={theme} t={t} decision={decision} readOnly={readOnly || baselineVersion !== null} busy={actionBusy === `decision:${decision.id}`} onResolve={resolveDecisionAction} />)) : null}
+                <DesktopDecisionCard key={decision.id} theme={theme} t={t} decision={decision} readOnly={isReadOnly || baselineVersion !== null} busy={actionBusy === `decision:${decision.id}`} onResolve={resolveDecisionAction} />)) : null}
             {drawerTab === "baselines" && workflow ? <>
               <View style={{ flexDirection: "row", gap: 6, flexWrap: "wrap" }}>
-                {!readOnly && workflow.state === "approved" ? <Pressable accessibilityRole="button" accessibilityLabel={t("desktopStartRevision")} disabled={actionBusy !== null} onPress={() => void startRevisionAction()}
+                {!isReadOnly && workflow.state === "approved" ? <Pressable accessibilityRole="button" accessibilityLabel={t("desktopStartRevision")} disabled={actionBusy !== null} onPress={() => void startRevisionAction()}
                   style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 10, borderRadius: 7, borderWidth: 1, borderColor: colors.border }}><Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopStartRevision")}</Text></Pressable> : null}
-                {!readOnly && workflow.state === "revising" ? <Pressable accessibilityRole="button" accessibilityLabel={t("menuDiscardRevision")} disabled={actionBusy !== null} onPress={() => { setActionError(null); setConfirm("discard"); }}
+                {!isReadOnly && workflow.state === "revising" ? <Pressable accessibilityRole="button" accessibilityLabel={t("menuDiscardRevision")} disabled={actionBusy !== null} onPress={() => { setActionError(null); setConfirm("discard"); }}
                   style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 10, borderRadius: 7, borderWidth: 1, borderColor: danger }}><Text style={{ color: danger, fontSize: FONT.meta, fontWeight: "600" }}>{t("menuDiscardRevision")}</Text></Pressable> : null}
               </View>
               {workflow.baselines.length === 0 ? <Text style={{ color: muted, fontSize: FONT.small }}>{t("historyEmpty")}</Text>

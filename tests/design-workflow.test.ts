@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -383,6 +383,16 @@ describe("workflow store state machine", () => {
     }));
     // The schema refuses the unsafe file before it is even served; any thrown error is a refusal.
     await expect(store.readReportContent(root, "checkout", md.id)).rejects.toThrow();
+
+    // A symlink inside reports/ pointing outside the design folder is refused on read.
+    const secret = path.join(root, "secret.md");
+    await writeFile(secret, "# 外部文件");
+    await symlink(secret, path.join(dir, "reports", "link.md"));
+    await writeFile(path.join(dir, "reports.json"), JSON.stringify({
+      version: 1,
+      reports: [{ ...md, id: "r-symlink", file: "reports/link.md" }],
+    }));
+    await expect(store.readReportContent(root, "checkout", "r-symlink")).rejects.toThrow(/INVALID_REPORT_FILE/);
   });
 });
 
@@ -552,6 +562,12 @@ describe("server RPC handlers and library integration", () => {
     expect(approved.snapshotCommit).toMatch(/^[0-9a-f]{40}$/);
     const replay = await call<{ snapshotCommit: string }>(approveDesignRpc, { workspaceId, slug, requestId: "rpc-approve-1" });
     expect(replay.snapshotCommit).toBe(approved.snapshotCommit);
+
+    const historical = await call<{ workflow: { state: string; activeBaseline: string; workingVersion: string; pendingChanges: unknown[]; baselines: Array<{ version: string }> } }>(getDesign, {
+      workspaceId, slug, baselineVersion: "v1.0",
+    });
+    expect(historical.workflow).toMatchObject({ state: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", pendingChanges: [] });
+    expect(historical.workflow.baselines.map((baseline) => baseline.version)).toEqual(["v1.0"]);
 
     const revision = await call<{ workflow: { state: string; workingVersion: string } }>(startRevisionRpc, { workspaceId, slug, reason: "开发中发现遗漏" });
     expect(revision.workflow).toMatchObject({ state: "revising", workingVersion: "v1.1" });
