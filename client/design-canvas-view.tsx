@@ -28,6 +28,9 @@ import {
 } from "../shared/canvas/rpc";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { currentLanguage } from "../shared/i18n";
+import { readDashboardRpc } from "../shared/board";
+import { orchestrateRpc } from "../shared/launch";
+import { stageRole, workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
 import { MobileCanvasPanel } from "./canvas/mobile";
 
 const MESSAGES: Record<string, string> = zhCN as Record<string, string>;
@@ -49,10 +52,17 @@ export function canvasWorkspaceId(entry: Pick<DesignLibraryEntryView, "key" | "l
   return `${entry.live ? "pn:key" : "pn:snap"}:${entry.key}`;
 }
 
-/**
- * The design canvas embedded in the project plugin's design page: same renderer, comments, run mode and
- * review stream as the design canvas plugin, mounted over the RPCs that live in this plugin now.
- */
+/** A workflow's stage that hands the note to implementation, preferring the design-first flow a design belongs to. */
+function implementStage(config: WorkflowConfig): { workflow: string; stage: string } | null {
+  const items = config.workflows.items;
+  const order = ["design-first", config.workflows.default, ...Object.keys(items)].filter((id, index, list) => items[id] && list.indexOf(id) === index);
+  for (const workflowId of order) {
+    const stage = items[workflowId]!.stages.find(candidate => candidate.id.toLowerCase().includes("implement") || stageRole(candidate) === "orchestrator");
+    if (stage) return { workflow: workflowId, stage: stage.id };
+  }
+  return null;
+}
+
 /** New implementation agents get the setup of the agent the user started last (same rule as design-canvas). */
 async function defaultAgentConfig(paseo: ReturnType<typeof usePaseo>): Promise<{ provider: string; modeId?: string }> {
   const { entries } = await paseo.agents.list({ sort: [{ key: "created_at", direction: "desc" }], page: { limit: 20 } });
@@ -79,6 +89,10 @@ export interface DesignCanvasViewProps {
   rpc?: CallRpc;
 }
 
+/**
+ * The design canvas embedded in the project plugin's design page: same renderer, comments, run mode and
+ * review stream as the design canvas plugin, mounted over the RPCs that live in this plugin now.
+ */
 export function DesignCanvasView(props: DesignCanvasViewProps) {
   if (props.rpc) return <DesignCanvasViewBody {...props} callRpc={props.rpc} />;
   return <DesignCanvasViewWithHostRpc {...props} />;
@@ -86,6 +100,7 @@ export function DesignCanvasView(props: DesignCanvasViewProps) {
 
 function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
   const callList = useRpc(listDesigns), callGet = useRpc(getDesign), callVersion = useRpc(getDesignVersion);
+  const callDashboard = useRpc(readDashboardRpc), callWorkflows = useRpc(workflowsReadRpc), callOrchestrate = useRpc(orchestrateRpc);
   const callAddComment = useRpc(addComment), callUpdateComment = useRpc(updateComment), callDeleteComment = useRpc(deleteComment);
   const callMarkSent = useRpc(markCommentsSent), callMoveElement = useRpc(moveElement), callEditText = useRpc(editText);
   const callSaveTweaks = useRpc(saveTweaks), callMoveArtboard = useRpc(moveArtboard), callRename = useRpc(renameDesign);
@@ -99,13 +114,14 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
       [saveTweaks, callSaveTweaks], [moveArtboard, callMoveArtboard], [renameDesign, callRename],
       [deleteDesign, callDelete], [exportDesign, callExport], [importDesign, callImport],
       [publishDesign, callPublish], [handoffDesign, callHandoff],
+      [readDashboardRpc, callDashboard], [workflowsReadRpc, callWorkflows], [orchestrateRpc, callOrchestrate],
     ]);
     return ((contract: { name: string }, input: unknown) => {
       const handler = calls.get(contract);
       if (!handler) return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
       return handler(input as never);
     }) as CallRpc;
-  }, [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff]);
+  }, [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, callDashboard, callWorkflows, callOrchestrate]);
   return <DesignCanvasViewBody {...props} callRpc={callRpc} />;
 }
 
@@ -116,8 +132,8 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
   const queryClient = useQueryClient();
   const hostRef = useRef<View>(null);
   const handleRef = useRef<CanvasHandle | null>(null);
-  const latest = useRef({ onEscape, callRpc, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, openAgent, onConnectionError });
-  latest.current = { onEscape, callRpc, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, openAgent, onConnectionError };
+  const latest = useRef({ onEscape, callRpc, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, openAgent, onConnectionError });
+  latest.current = { onEscape, callRpc, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, openAgent, onConnectionError };
 
   const api = useMemo<CanvasApi>(() => ({
     listDesigns: () => latest.current.callRpc(listDesigns, { workspaceId }),
@@ -155,7 +171,35 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
       throw new Error(translate("startDesignNeedsTask"));
     },
     startImplementation: async ({ title, prompt }) => {
-      const { workspaceId, agentId, paseo: current } = latest.current;
+      const { workspaceId, agentId, noteId, paseo: current, callRpc: rpc } = latest.current;
+      // A design that belongs to a note starts through the shared launch path: workflow stage, role preset, Space
+      // concurrency queue and the note/launch labels all come from the same orchestration the board uses.
+      if (noteId) {
+        const dashboard = await rpc(readDashboardRpc, {});
+        const note = dashboard.unchanged ? undefined : dashboard.boards.flatMap(board => board.items).find(item => item.id === noteId && item.deletedAt === null);
+        if (note) {
+          const config = await rpc(workflowsReadRpc, {}).then(result => result.config).catch(() => null);
+          const picked = config ? implementStage(config) : null;
+          const result = await rpc(orchestrateRpc, {
+            launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
+            sourceProjectId: note.projectId,
+            itemId: note.id,
+            projectId: note.projectId,
+            ...(note.repoId ? { repoId: note.repoId } : {}),
+            ...(picked ? { workflow: picked.workflow, stage: picked.stage } : {}),
+          });
+          if (result.error) throw new Error(result.error);
+          void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
+          if (result.stage === "queued") return "agent";
+          if (result.agentId) {
+            latest.current.openAgent?.(result.agentId);
+            return "agent";
+          }
+          if (result.stage === "rejected" || result.stage === "uncertain") throw new Error(translate("handoffFailed", { error: result.stage }));
+          return "agent";
+        }
+      }
+      // Designs not owned by a note (or a note that no longer exists) keep the unowned-canvas fallback.
       // Same Space as the design task: a separate implementation page opens, the design stays here to look back at.
       if (workspaceId) {
         try {
