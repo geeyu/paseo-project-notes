@@ -1,11 +1,11 @@
 import { t } from "../shared/text";
 import { createHash, randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
-import { mkdir, rename, open, unlink, chmod, readdir, readFile, readlink, stat } from "node:fs/promises";
-import { homedir, hostname } from "node:os";
+import { mkdir, rename, open, unlink, chmod, readdir, readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
+import { LOCK_STALE_MS, LOCK_WAIT_MS, withFileLock } from "./file-lock";
 import { BOARD_FILE_LIMIT_BYTES, OVERVIEW_LIMIT_BYTES, fieldsSchema, noteVersionSchema, itemSchema, snapshotSchema, writeBoardInputSchema, type BoardSnapshot, type NoteFields, type NoteVersion, type UnavailableBoard, type WriteBoardInput } from "../shared/schema";
 
 const storedItemSchema = itemSchema.extend({ history: z.array(noteVersionSchema).optional(), historyKeys: z.array(z.string()).optional() });
@@ -29,14 +29,6 @@ function normalizeFields<T extends object>(fields: T): T {
 }
 const versionKey = (version: NoteVersion) => createHash("sha256").update(JSON.stringify(version)).digest("hex");
 type BoardDocument = z.infer<typeof documentSchema>;
-/** Cross-process lock: the plugin subprocess and the CLI (bin/notes.mjs) may write the same board. */
-const LOCK_WAIT_MS = 10_000;
-/**
- * A lock whose holder cannot be checked from here (unreadable, or written on another host or in another PID namespace)
- * is reclaimed only after this long. A holder keeps its lock for one read-modify-write of a board of at most 32 MiB,
- * normally well under a second, so a minute is clearly overdue.
- */
-const LOCK_STALE_MS = 60_000;
 const READ_CONCURRENCY = 8;
 const BOARD_FILE = /^[a-f0-9]{64}\.json$/;
 const SINGLE = { get invalid() { return t("serverStore.invalidFile"); }, get tooLarge() { return t("serverStore.fileTooLarge"); } };
@@ -69,58 +61,6 @@ export function paseoHome(env: Record<string, string | undefined> = process.env)
 }
 export function defaultStorageRoot(env: Record<string, string | undefined> = process.env): string {
   return path.join(paseoHome(env), "plugin-data", "project-notes", "boards");
-}
-
-/**
- * Who holds a board lock. The lock file holds one JSON line: pid, a random token for this holder, host name, PID namespace
- * and (Linux) process start time. 0.8.0 and earlier wrote `<pid> <time>`, which still parses: no token, same host.
- */
-interface LockOwner { pid: number; token: string | null; host: string | null; ns: string | null; start: string | null }
-const pidSchema = z.number().int().positive().max(0x7fffffff);
-const lockSchema = z.object({ pid: pidSchema, token: z.string().min(1), host: z.string(), ns: z.string().nullable(), start: z.string().nullable() });
-function parseOwner(raw: string): LockOwner | null {
-  try { return lockSchema.parse(JSON.parse(raw)); } catch { /* not the current format */ }
-  const legacy = /^(\d+) \S+\n?$/.exec(raw), pid = pidSchema.safeParse(Number(legacy?.[1]));
-  return pid.success ? { pid: pid.data, token: null, host: null, ns: null, start: null } : null;
-}
-/** Linux start time of a process (field 22 of /proc/<pid>/stat, clock ticks since boot); null elsewhere. */
-async function startTime(pid: number | "self"): Promise<string | null> {
-  try {
-    const line = await readFile(`/proc/${pid}/stat`, "utf8");
-    // Field 2 is the command name in parentheses and may contain spaces, so count the fields after the last ")".
-    return line.slice(line.lastIndexOf(")") + 2).split(" ")[19] ?? null;
-  } catch { return null; }
-}
-type Identity = { host: string; ns: string | null; start: string | null };
-let identity: Promise<Identity> | undefined;
-/** This process as its lock files describe it. */
-function self(): Promise<Identity> {
-  return identity ??= Promise.all([readlink("/proc/self/ns/pid").catch(() => null), startTime("self")]).then(([ns, start]) => ({ host: hostname(), ns, start }));
-}
-/** "gone": the holder exited, so its lock can go at once. "alive": wait for it. "unknown": its pid means nothing here. */
-async function holderState(owner: LockOwner | null): Promise<"alive" | "gone" | "unknown"> {
-  if (!owner) return "unknown";
-  const me = await self();
-  // A pid only names a process on the same host and in the same PID namespace (a sandboxed CLI may have its own).
-  if (owner.host !== null && (owner.host !== me.host || owner.ns !== me.ns)) return "unknown";
-  try { process.kill(owner.pid, 0); }
-  catch (e) { if ((e as NodeJS.ErrnoException).code === "ESRCH") return "gone"; } // EPERM: it runs as another user
-  if (owner.start && me.start) {
-    const start = await startTime(owner.pid);
-    if (start !== null && start !== owner.start) return "gone"; // the pid now names a different process
-  }
-  return "alive";
-}
-interface SeenLock { owner: LockOwner | null; ageMs: number }
-/** Reads a lock file once, content and age from the same open file; null when there is none. */
-async function inspect(lock: string): Promise<SeenLock | null> {
-  let handle;
-  try { handle = await open(lock, "r"); } catch (e) { if (missing(e)) return null; throw e; }
-  try {
-    const info = await handle.stat(), buffer = Buffer.alloc(1024);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    return { owner: parseOwner(buffer.subarray(0, bytesRead).toString("utf8")), ageMs: Date.now() - info.mtimeMs };
-  } finally { await handle.close(); }
 }
 
 /** Project IDs are hashed. Only plugin-owned files are written. */
@@ -442,69 +382,9 @@ export class BoardStore {
     const next = previous.catch(() => {}).then(() => this.apply(input)); this.queues.set(input.projectId, next);
     try { return await next; } finally { if (this.queues.get(input.projectId) === next) this.queues.delete(input.projectId); }
   }
-  /**
-   * Serializes read-modify-write across processes with an exclusive lock file next to the board. A waiter takes a lock
-   * over only when its holder has exited (or, when the holder cannot be checked, once the lock is clearly overdue), and
-   * a holder removes the lock only while it is still its own.
-   */
-  private async withLock<T>(projectId: string, fn: (owned: () => Promise<void>) => Promise<T>): Promise<T> {
-    await mkdir(this.root, { recursive: true, mode: 0o700 });
-    const lock = this.filename(projectId) + ".lock", token = randomUUID(), me = await self();
-    const record = JSON.stringify({ pid: process.pid, token, host: me.host, ns: me.ns, start: me.start, at: new Date().toISOString() }) + "\n";
-    const deadline = Date.now() + this.options.waitMs;
-    for (;;) {
-      let handle;
-      try { handle = await open(lock, "wx", 0o600); }
-      catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
-      if (handle) {
-        try { await handle.writeFile(record, "utf8"); await handle.close(); }
-        catch (e) { await handle.close().catch(() => {}); await unlink(lock).catch(() => {}); throw e; }
-        break;
-      }
-      const seen = await inspect(lock);
-      if (!seen) continue; // released meanwhile
-      if (await this.reclaimable(seen) && await this.reclaim(lock)) continue;
-      if (Date.now() > deadline) throw new Error(seen.owner ? t("serverStore.lockBusyPid", { pid: seen.owner.pid }) : t("serverStore.lockBusy"));
-      await sleep(20 + Math.floor(Math.random() * 60));
-    }
-    try { return await fn(() => this.assertOwned(lock, token)); }
-    finally { await this.release(lock, token); }
-  }
-  private async reclaimable(seen: SeenLock): Promise<boolean> {
-    const state = await holderState(seen.owner);
-    return state === "gone" || (state === "unknown" && seen.ageMs > this.options.staleMs);
-  }
-  /**
-   * Removes a lock judged stale. Two waiters can judge the same stale lock; the slower one must not then delete the lock
-   * the faster one has taken since. So a guard file admits one reclaimer at a time, and the lock is judged again under it.
-   */
-  private async reclaim(lock: string): Promise<boolean> {
-    const guard = lock + ".reclaim";
-    let handle;
-    try { handle = await open(guard, "wx", 0o600); }
-    catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      // A guard lives for one check and one unlink. One this old was left by a reclaimer that died in between.
-      const age = await stat(guard).then(info => Date.now() - info.mtimeMs, () => 0);
-      if (age > this.options.staleMs) await unlink(guard).catch(() => {});
-      return false;
-    }
-    try {
-      const seen = await inspect(lock);
-      if (!seen) return true;
-      if (!(await this.reclaimable(seen))) return false;
-      await unlink(lock).catch(e => { if (!missing(e)) throw e; });
-      return true;
-    } finally { await handle.close().catch(() => {}); await unlink(guard).catch(() => {}); }
-  }
-  /** Checked right before a board is committed: a writer whose lock was taken over must not overwrite the new holder's work. */
-  private async assertOwned(lock: string, token: string): Promise<void> {
-    if ((await inspect(lock))?.owner?.token !== token) throw new Error(t("serverStore.lockLost"));
-  }
-  /** Removes the lock only while it is still this writer's: a lock taken over meanwhile belongs to another writer now. */
-  private async release(lock: string, token: string): Promise<void> {
-    try { if ((await inspect(lock))?.owner?.token === token) await unlink(lock); }
-    catch { /* a lock that cannot be read or removed waits for the holder check */ }
+  /** Serializes read-modify-write across processes with an exclusive lock file next to the board. */
+  private withLock<T>(projectId: string, fn: (owned: () => Promise<void>) => Promise<T>): Promise<T> {
+    return withFileLock(this.filename(projectId) + ".lock", fn, { waitMs: this.options.waitMs, staleMs: this.options.staleMs });
   }
   private apply(input: WriteBoardInput) { return this.withLock(input.projectId, owned => this.applyLocked(input, owned)); }
   private async applyLocked(input: WriteBoardInput, owned: () => Promise<void>) {

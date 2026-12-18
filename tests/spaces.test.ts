@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
@@ -9,6 +9,7 @@ import { mergeWorkflowConfig } from "../shared/workflows";
 import { ProjectDirectory } from "../server/dashboard";
 import { LaunchService } from "../server/launch";
 import { SpaceStore, SpacesService, spaceKeyForNote } from "../server/spaces";
+import { TaxonomyStore } from "../server/taxonomy";
 import { DEFAULT_WORKFLOW_CONFIG } from "../server/workflows";
 import type { BoardStore } from "../server/store";
 
@@ -134,6 +135,21 @@ describe("reusable Spaces", () => {
     expect(spaces.entries["pool:prj"]).toMatchObject({ workspaceId: "ws-1", state: "active" });
   });
 
+  it("serializes concurrent starts in one Space so concurrent=1 is never exceeded", async () => {
+    const h = fakePaseo(notes);
+    const [first, second] = await Promise.all([
+      service.start(inputFor("launch-race-0001", ITEM_A), h.paseo),
+      service.start(inputFor("launch-race-0002", ITEM_B), h.paseo),
+    ]);
+    expect(first.stage).toBe("prepared");
+    expect(second.stage).toBe("prepared");
+    const receipts = [await settle("launch-race-0001", h.paseo), await settle("launch-race-0002", h.paseo)];
+    expect(receipts.map(receipt => receipt.stage).sort()).toEqual(["queued", "started"]);
+    expect(h.api.workspaces.create).toHaveBeenCalledTimes(1);
+    expect(h.log.agents).toHaveLength(1);
+    expect((await store.read()).entries["pool:prj"]).toMatchObject({ workspaceId: "ws-1", state: "active" });
+  });
+
   it("keys a per-repo Space by repository", () => {
     expect(spaceKeyForNote("per-repo", item(ITEM_A), "repo-a")).toBe("repo:repo-a");
     expect(spaceKeyForNote("per-pool", item(ITEM_A))).toBe("pool:prj");
@@ -174,6 +190,22 @@ describe("reusable Spaces", () => {
     expect(h.api.workspaces.create).toHaveBeenCalledTimes(1);
     expect(h.log.agents.map(agent => agent.workspaceId)).toEqual(["ws-1", "ws-1"]);
     await expect(stat(join(dir, "launches", "launch-queue-0002.queued.json"))).rejects.toThrow();
+  });
+
+  it("waits on another process's lock for spaces.json and taxonomy.json", async () => {
+    const root = await mkdtemp(join(tmpdir(), "notes-file-lock-"));
+    try {
+      const spaceStore = new SpaceStore(root, { waitMs: 120, staleMs: 60_000 });
+      await writeFile(join(root, "spaces.json.lock"), `${process.pid} held\n`);
+      await expect(spaceStore.update(() => undefined)).rejects.toThrow(/正被另一个进程修改/);
+      await rm(join(root, "spaces.json.lock"));
+      expect((await spaceStore.read()).entries).toEqual({});
+      const tree = new TaxonomyStore(root, { waitMs: 120, staleMs: 60_000 });
+      await writeFile(join(root, "taxonomy.json.lock"), `${process.pid} held\n`);
+      await expect(tree.write(0, value => value)).rejects.toThrow(/正被另一个进程修改/);
+      await rm(join(root, "taxonomy.json.lock"));
+      expect((await tree.read()).revision).toBe(0);
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   it("cancels a queued launch and marks it rejected", async () => {

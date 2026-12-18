@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { paseoHome } from "./store";
+import { withFileLock, type FileLockOptions } from "./file-lock";
 import { t } from "../shared/text";
 import { poolColorSchema, taxonomySchema, type Pool, type Taxonomy } from "../shared/taxonomy";
 import type { z } from "zod";
@@ -11,31 +12,35 @@ const COLORS = poolColorSchema.options;
 const EMPTY: Taxonomy = { revision: 0, pools: [], filters: [] };
 
 /**
- * Pools are one small JSON file for the whole plugin. Writes are serialized in-process and land with a
- * temp-file rename, so a reload mid-write never leaves half a tree.
+ * Pools are one small JSON file for the whole plugin. Every access holds a cross-process lock; writes are serialized
+ * in-process as well and land with a temp-file rename, so a reload mid-write never leaves half a tree.
  */
 export class TaxonomyStore {
   private queue: Promise<unknown> = Promise.resolve();
-  constructor(private readonly root = join(paseoHome(), "plugin-data", "project-notes")) {}
+  constructor(private readonly root = join(paseoHome(), "plugin-data", "project-notes"), private readonly lockOptions: FileLockOptions = {}) {}
 
   async read(legacy: readonly { id: string; name: string }[] = []): Promise<Taxonomy> {
     const { value: stored, exists } = await this.load();
     // The library is its own tree: boards seed it once, when the file is first written. Reading it again never
     // brings back a pool the person deleted, even while that pool's board file still exists.
     if (exists || !legacy.length) return stored;
-    const now = new Date().toISOString();
-    const pools = legacy.map((entry, index): Pool => ({
-      id: entry.id, name: entry.name.slice(0, 60), color: COLORS[index % COLORS.length]!, order: index, createdAt: now, repoIds: [],
-    }));
-    return this.commit({ ...stored, pools }, stored.revision);
+    return withFileLock(this.lock, async () => {
+      const { value: current, exists: nowExists } = await this.load();
+      if (nowExists) return current;
+      const now = new Date().toISOString();
+      const pools = legacy.map((entry, index): Pool => ({
+        id: entry.id, name: entry.name.slice(0, 60), color: COLORS[index % COLORS.length]!, order: index, createdAt: now, repoIds: [],
+      }));
+      return this.commit({ ...current, pools }, current.revision);
+    }, this.lockOptions);
   }
 
   write(expectedRevision: number, change: (taxonomy: Taxonomy) => Taxonomy): Promise<Taxonomy> {
-    const run = this.queue.catch(() => undefined).then(async () => {
+    const run = this.queue.catch(() => undefined).then(() => withFileLock(this.lock, async () => {
       const { value: stored } = await this.load();
       if (stored.revision !== expectedRevision) throw new Error(t("tree.revision"));
       return this.commit(change(stored), expectedRevision);
-    });
+    }, this.lockOptions));
     this.queue = run;
     return run;
   }
@@ -59,6 +64,7 @@ export class TaxonomyStore {
   }
 
   private get file() { return join(this.root, "taxonomy.json"); }
+  private get lock() { return this.file + ".lock"; }
 }
 
 type Operation = z.infer<typeof taxonomyOperationSchema>;

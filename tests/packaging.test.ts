@@ -23,7 +23,7 @@ describe("packaging", () => {
     const languageInputs = allInputs.filter(input => /^(server\/locales\.ts|shared\/(i18n\.ts|text\.ts|locales\/))/.test(input));
     expect(languageInputs.sort()).toEqual(["server/locales.ts", "shared/i18n.ts", "shared/locales/en.json", "shared/locales/kit/en.json", "shared/locales/kit/zh-CN.json", "shared/locales/zh-CN.json", "shared/text.ts"]);
     const inputs = allInputs.filter(input => !languageInputs.includes(input));
-    expect(inputs.filter(input => packageOf(input) === null).sort()).toEqual(["server/cli.ts", "server/design-library.ts", "server/report-server.ts", "server/report.ts", "server/store.ts", "shared/organize.ts", "shared/report.ts", "shared/schema.ts"]);
+    expect(inputs.filter(input => packageOf(input) === null).sort()).toEqual(["server/cli.ts", "server/design-library.ts", "server/file-lock.ts", "server/report-server.ts", "server/report.ts", "server/store.ts", "shared/organize.ts", "shared/report.ts", "shared/schema.ts"]);
     expect([...new Set(inputs.map(packageOf).filter(Boolean))]).toEqual(["zod"]);
   });
 

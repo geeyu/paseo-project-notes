@@ -140,6 +140,30 @@ describe("Space lifecycle linked to tasks", () => {
     } finally { await restart.stop(); }
   });
 
+  it("moves launch records to the rebuilt workspace when an archived Space cannot be restored", async () => {
+    await journal("launch-rebuilt-0001", { archivedAt: now });
+    await journal("launch-rebuilt-0002", { itemId: ITEM_B, agentId: "agent-b", pageId: "agent-b", archivedAt: now });
+    await spaces.update(file => { file.entries["pool:prj"]!.state = "archived"; });
+    board.items[0]!.status = "doing";
+    workspaceArchived = true;
+    const paseo = fakePaseo();
+    vi.mocked(paseo.workspaces.create).mockResolvedValueOnce({ id: "ws-2" } as never);
+    const fresh = new TaskLifecycle(launches, async () => settings, {
+      spaces: new SpacesService(spaces, { restoreWorkspace: async () => { throw new Error("旧工作区已不存在"); } }),
+      boards: { read: async () => board, readAll: async () => [board] } as unknown as BoardStore,
+      workflows: async () => config(),
+      restoreWorkspace: async () => { throw new Error("旧工作区已不存在"); },
+      unarchiveAgent: async id => { unarchived.push(id); },
+    });
+    fresh.schedule(ITEM_A, "doing", paseo);
+    await fresh.stop();
+    expect((await spaces.read()).entries["pool:prj"]).toMatchObject({ workspaceId: "ws-2", state: "active" });
+    expect(await readJournal("launch-rebuilt-0001")).toMatchObject({ workspaceId: "ws-2", spaceId: "ws-2", agentId: "agent-a", archivedAt: null });
+    // A page of another task follows its Space to the rebuilt workspace; its own reopen restores its page later.
+    expect(await readJournal("launch-rebuilt-0002")).toMatchObject({ workspaceId: "ws-2", spaceId: "ws-2", agentId: "agent-b", archivedAt: now });
+    expect(unarchived).toEqual(["agent-a"]);
+  });
+
   it("restores the Space before reopening its task pages", async () => {
     await journal("launch-restore-0001", { archivedAt: now });
     await spaces.update(file => { file.entries["pool:prj"]!.state = "archived"; });

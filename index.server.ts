@@ -7,6 +7,7 @@ import { registerClientChunks } from "./server/ui-chunk";
 import { join } from "node:path";
 import type { PluginHandlerContext, PluginServerContext, PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import type { PluginRpcContract, PluginSubscriptionContract } from "@getpaseo/plugin";
+import type { PaseoAgentUpdate } from "@getpaseo/client";
 import { z } from "zod";
 import { BoardStore } from "./server/store";
 import { defaultStorageRoot } from "./server/store";
@@ -23,13 +24,13 @@ import { AnalyzeService } from "./server/analyze";
 import { AutoOrganizer, type OrganizeScope } from "./server/auto-organize";
 import { analyzeRpc } from "./shared/analyze";
 import { noteLaunchInput, notesCliPath, orchestrationInput, resolveNoteRepoId } from "./server/orchestrate";
-import { TaskLifecycle } from "./server/lifecycle";
+import { TaskLifecycle, countActiveTasksForSpace } from "./server/lifecycle";
 import { lifecycleSettings } from "./shared/lifecycle";
 import { bindableWorkspacesRpc, bindNewNoteRpc, bindWorkspaceRpc, cancelQueuedRpc, designStatusRpc, launchesRpc, spaceDraftRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc, workspaceNoteRpc } from "./shared/launch";
 import { WorkflowStore } from "./server/workflows";
 import { SpacesService } from "./server/spaces";
 import { workflowsReadRpc, workflowsWriteRpc } from "./shared/workflows";
-import { closeSpaceRpc, spacePanelRpc } from "./shared/spaces";
+import { closeSpaceRpc, spacePanelRpc, type SpaceEntry } from "./shared/spaces";
 import { DesignStatusService } from "./server/design-status";
 import { ComposerLibrary } from "./server/composer";
 import { probeProject } from "./server/enhance";
@@ -83,12 +84,30 @@ export default function contribute(server: PluginServerContext) {
   // picker read.
   const deferred = new DeferredSend({ file: join(daemonHome(), "plugin-data", "project-notes", "deferred-send.json"), capabilities: readSendCapabilities });
   const organizer = new AutoOrganizer(store);
+  // A page turning idle or ending frees its Space slot: advance the queued ledger from the daemon's event stream.
+  const agentWatchers = new Map<object, () => void>();
+  const watchAgents = (paseo: unknown) => {
+    if (!paseo || typeof paseo !== "object" || agentWatchers.has(paseo)) return;
+    if (!("agents" in paseo) || !paseo.agents || typeof paseo.agents !== "object" || !("subscribe" in paseo.agents)) return;
+    const subscribe = paseo.agents.subscribe;
+    if (typeof subscribe !== "function") return;
+    // The host context is a validated PaseoApi; the agent stream is optional on older hosts.
+    const current = paseo as PluginHandlerContext["paseo"];
+    const onUpdate = (update: PaseoAgentUpdate) => {
+      if (update.kind === "upsert" && (update.agent.status === "running" || update.agent.status === "initializing") && !update.agent.archivedAt) return;
+      void launches.reclaimQueued(current).catch(error => console.warn(`[project-notes] woken queue failed: ${error instanceof Error ? error.message : String(error)}`));
+    };
+    try {
+      const off = (subscribe as (handler: (update: PaseoAgentUpdate) => void) => () => void)(onUpdate);
+      if (typeof off === "function") agentWatchers.set(paseo, off);
+    } catch { /* Without the event stream the read paths still advance the queue. */ }
+  };
   // A heterogeneous passthrough: every handler observes the deferred-send ledger before running.
   function handle<I extends z.ZodType, O extends z.ZodType>(contract: PluginRpcContract<I, O>, handler: (input: z.output<I>, context: PluginHandlerContext) => z.input<O> | Promise<z.input<O>>): void;
   function handle<I extends z.ZodType, E extends z.ZodType>(contract: PluginSubscriptionContract<I, E>, handler: (input: z.output<I>, context: PluginSubscriptionContext<z.input<E>>) => void | Promise<void>): void;
   function handle(contract: PluginRpcContract<z.ZodType, z.ZodType> | PluginSubscriptionContract<z.ZodType, z.ZodType>, handler: (input: never, context: never) => unknown): void {
-    if ("event" in contract) server.handle(contract, (input, context) => { deferred.use(context?.paseo); return handler(input as never, context as never) as void | Promise<void>; });
-    else server.handle(contract, (input, context) => { deferred.use(context?.paseo); return handler(input as never, context as never) as never; });
+    if ("event" in contract) server.handle(contract, (input, context) => { deferred.use(context?.paseo); watchAgents(context?.paseo); return handler(input as never, context as never) as void | Promise<void>; });
+    else server.handle(contract, (input, context) => { deferred.use(context?.paseo); watchAgents(context?.paseo); return handler(input as never, context as never) as never; });
   }
   // 一键发送: the list is a host setting (every app follows a change at once); the server only reads the note to send it.
   if (typeof server.registerSettings === "function") server.registerSettings(quickSettings);
@@ -102,6 +121,20 @@ export default function contribute(server: PluginServerContext) {
     return [{ id: INBOX_PROJECT_ID, name: t("serverStore.inbox") }, ...snapshots.map(snapshot => ({ id: snapshot.projectId, name: names.get(snapshot.projectId) ?? t("serverStore.historicalProject", { id: snapshot.projectId.slice(0, 12) }) }))];
   };
   handle(readTaxonomyRpc, async (_input, { paseo }) => taxonomy.read(await legacyPools(paseo)));
+  const removeUnusedSpaces = async (paseo: PluginHandlerContext["paseo"], reasonFor: (entry: SpaceEntry) => string | null) => {
+    const [boards, config, { records }, file] = await Promise.all([
+      store.readAll(), workflows.read().then(read => read.config), launches.records(), spaces.read(),
+    ]);
+    for (const entry of Object.values(file.entries)) {
+      const reason = reasonFor(entry);
+      if (!reason) continue;
+      const linked = new Set(records.filter(record => record.workspaceId === entry.workspaceId && record.itemId).map(record => record.itemId!));
+      if (countActiveTasksForSpace(entry, boards, config.space.mode, linked) > 0) continue;
+      const pages = records.filter(record => record.workspaceId === entry.workspaceId && record.agentId && !record.bound).length;
+      try { await spaces.purgeSpace(paseo, entry, reason, pages); }
+      catch (error) { console.warn(`[project-notes] clearing Space ${entry.key} failed: ${error instanceof Error ? error.message : String(error)}`); }
+    }
+  };
   handle(writeTaxonomyRpc, async (input, { paseo }) => {
     const current = await taxonomy.read(await legacyPools(paseo));
     const operation = input.operation;
@@ -115,7 +148,14 @@ export default function contribute(server: PluginServerContext) {
       const valid = new Set(listed.map(project => project.projectId));
       if (listed.length && operation.repoIds.some(repoId => !valid.has(repoId))) throw new Error(t("tree.repoMissing"));
     }
-    return taxonomy.write(current.revision, value => applyTaxonomyOperation(value, operation));
+    const written = await taxonomy.write(current.revision, value => applyTaxonomyOperation(value, operation));
+    if (operation.type === "pool.delete") {
+      await removeUnusedSpaces(paseo, entry => entry.poolId === operation.id || entry.key === `pool:${operation.id}` ? "pool-deleted" : null);
+    } else if (operation.type === "pool.update" && operation.repoIds) {
+      const bound = new Set(operation.repoIds);
+      await removeUnusedSpaces(paseo, entry => entry.key.startsWith("repo:") && entry.poolId === operation.id && !bound.has(entry.projectId) ? "repo-unbound" : null);
+    }
+    return written;
   });
   const availableProfiles = async (paseo: Parameters<typeof agentPresets>[0]) => { const profiles = await agentPresets(paseo).catch(() => []); return profiles.length ? profiles.map(agent => agent.id) : undefined; };
   handle(workflowsReadRpc, async (_input, { paseo }) => {
@@ -484,6 +524,8 @@ export default function contribute(server: PluginServerContext) {
   });
   return async () => {
     stopCanvasHook();
+    for (const off of agentWatchers.values()) { try { off(); } catch { /* already released */ } }
+    agentWatchers.clear();
     locales.dispose(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop();
     // Commits still waiting out their debounce would otherwise be lost when the plugin unloads.
     await flushCanvasDesigns().catch(() => undefined);

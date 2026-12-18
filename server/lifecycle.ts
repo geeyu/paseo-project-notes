@@ -160,7 +160,7 @@ export class TaskLifecycle {
     for (const entry of entries) {
       if (entry.state !== "archived") continue;
       const listed = await paseo.projects.list().then(result => result.projects).catch(() => []);
-      await this.deps.spaces.restoreSpace(paseo, entry.key, async existing => {
+      const updated = await this.deps.spaces.restoreSpace(paseo, entry.key, async existing => {
         const project = listed.find(item => item.projectId === existing.projectId);
         if (!project) throw new Error(t("serverLaunch.projectMissing"));
         const suffix = launchSuffix(`${existing.key}:${existing.workspaceId}`);
@@ -174,6 +174,8 @@ export class TaskLifecycle {
         });
         return workspace.id;
       });
+      // A rebuilt Space has a new workspace id; the task's launch records must follow it or pages lose their Space.
+      if (updated && updated.workspaceId !== entry.workspaceId) await this.launches.migrateWorkspace(entry.workspaceId, updated.workspaceId);
     }
     void config;
   }

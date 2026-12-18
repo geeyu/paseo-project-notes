@@ -12,6 +12,7 @@ import { renderSpaceTitle, type SpaceConfig, type WorkflowConfig } from "../shar
 import { t } from "../shared/text";
 import { restoreWorkspace } from "./daemon-rpc";
 import { paseoHome } from "./store";
+import { withFileLock, type FileLockOptions } from "./file-lock";
 
 type Paseo = PluginHandlerContext["paseo"];
 const EMPTY: SpacesFile = { version: 1, entries: {}, log: [] };
@@ -47,14 +48,20 @@ export function spaceTitle(config: WorkflowConfig, vars: { poolName?: string | n
   return rendered || vars.poolName || repo || vars.title || "Space";
 }
 
-/** `spaces.json` lives beside the boards; every change is a serialized atomic rewrite. */
+/** `spaces.json` lives beside the boards; every change holds a cross-process lock and lands as an atomic rewrite. */
 export class SpaceStore {
   private queue: Promise<unknown> = Promise.resolve();
-  constructor(private readonly root = join(paseoHome(), "plugin-data", "project-notes")) {}
+  constructor(private readonly root = join(paseoHome(), "plugin-data", "project-notes"), private readonly lockOptions: FileLockOptions = {}) {}
 
   get file() { return join(this.root, "spaces" + JSON_EXT); }
+  private get lock() { return this.file + ".lock"; }
 
   async read(): Promise<SpacesFile> {
+    return this.readFile();
+  }
+
+  /** Reads land only after an atomic rename, so a lock-free read always sees one complete file. */
+  private async readFile(): Promise<SpacesFile> {
     const raw = await readFile(this.file, "utf8").catch(error => { if (missingKey(error)) return null; throw error; });
     if (raw === null) return structuredClone(EMPTY);
     try { return spacesFileSchema.parse(JSON.parse(raw)); }
@@ -65,8 +72,8 @@ export class SpaceStore {
   }
 
   update(change: (current: SpacesFile) => SpacesFile | void): Promise<SpacesFile> {
-    const run = this.queue.catch(() => undefined).then(async () => {
-      const current = await this.read();
+    const run = this.queue.catch(() => undefined).then(() => withFileLock(this.lock, async () => {
+      const current = await this.readFile();
       const draft = structuredClone(current);
       const next = change(draft) ?? draft;
       const value = spacesFileSchema.parse(next);
@@ -75,7 +82,7 @@ export class SpaceStore {
       await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
       await rename(temp, this.file);
       return value;
-    });
+    }, this.lockOptions));
     this.queue = run;
     return run;
   }
@@ -196,6 +203,25 @@ export class SpacesService {
       current.log.push({ at, workspaceId: next.workspaceId, key: next.key, reason, archivedPages });
     });
     return next;
+  }
+
+  /** Archive an active Space and drop its entry once no active task depends on it; the archive log records why. */
+  async purgeSpace(paseo: Paseo, entry: SpaceEntry, reason: string, archivedPages: number): Promise<boolean> {
+    const file = await this.store.read();
+    const current = file.entries[entry.key];
+    if (!current || current.workspaceId !== entry.workspaceId) return false;
+    if (current.state === "active") {
+      const result = await paseo.workspaces.ref(current.workspaceId).archive();
+      if (result.error) throw new Error(result.error);
+    }
+    const at = new Date().toISOString();
+    await this.store.update(latest => {
+      const existing = latest.entries[entry.key];
+      if (!existing || existing.workspaceId !== entry.workspaceId) return;
+      delete latest.entries[entry.key];
+      latest.log.push({ at, workspaceId: entry.workspaceId, key: entry.key, reason, archivedPages });
+    });
+    return true;
   }
 
   /** Bring an archived Space back before opening a page in it; null when there is no entry for the key. */
