@@ -1081,7 +1081,21 @@
     "folderCount": "{designs} designs · {artboards} artboards · {groups} groups",
     "backToFolders": "All designs",
     "folderSubtitle": "{total} designs · {artboards} artboards",
-    "backToBoard": "Back to board"
+    "backToBoard": "Back to board",
+    "editFolder": "Edit folder",
+    "folderTitle": "Folder name",
+    "folderNote": "Note",
+    "folderTitleRequired": "Folder name is required",
+    "folderSaved": "Folder updated",
+    "folderSaveFailed": "Could not save folder",
+    "newDesign": "New design",
+    "renameDesign": "Rename",
+    "nameRequired": "Design name is required",
+    "renamed": "Design renamed",
+    "renameFailed": "Could not rename",
+    "created": "Design created",
+    "createFailed": "Could not create design",
+    "save": "Save"
   },
   "reportExport": {
     "title": "Export & share",

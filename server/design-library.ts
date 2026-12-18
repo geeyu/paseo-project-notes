@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { copyFile, mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { paseoHome } from "./store";
@@ -372,6 +372,18 @@ export class DesignLibrary {
     });
   }
 
+  /** Commits already-modified files under this library (e.g. a title rename) without copying a source tree. */
+  ensureCommitFor(paths: string[], message?: string): Promise<string | null> {
+    return this.serialize(async () => {
+      if (!(await exists(path.join(this.root, ".git")))) return null;
+      await runGit(this.root, ["add", "-A", "--", ...paths]);
+      const cached = await runGit(this.root, ["diff", "--cached", "--quiet"]).then(() => "").catch(error => String((error as Error).message));
+      if (!cached) return this.head();
+      await runGit(this.root, ["commit", "-q", "-m", message ?? `update ${paths.join(", ")}`, "--", ...paths]);
+      return this.head();
+    });
+  }
+
   /** Recent commit for one design folder; null when the library has no repository yet. */
   private async lastCommitFor(dir: string): Promise<{ commit: string; at: string } | null> {
     if (!(await exists(path.join(this.root, ".git")))) return null;
@@ -477,4 +489,100 @@ export function listDesigns(options: DesignLibraryFunctionsOptions = {}): Promis
 /** Module-level convenience wrapper: explicitly removes one design or key group from the default library. */
 export function cleanDesign(key: string, slug?: string, options: DesignLibraryFunctionsOptions = {}): Promise<CleanDesignResult> {
   return libraryFor(options).cleanDesign(key, slug);
+}
+
+/** Editable folder metadata (name + note) kept beside the libraries, so folders can be renamed and annotated. */
+export interface DesignFolderMeta {
+  title?: string;
+  note?: string;
+  updatedAt?: string;
+}
+
+export function designFoldersFile(env: Record<string, string | undefined> = process.env): string {
+  return path.join(paseoHome(env), "plugin-data", "project-notes", "design-folders.json");
+}
+
+export async function readDesignFolders(env: Record<string, string | undefined> = process.env): Promise<Record<string, DesignFolderMeta>> {
+  try {
+    const raw: unknown = JSON.parse(await readFile(designFoldersFile(env), "utf8"));
+    if (!raw || typeof raw !== "object") return {};
+    const out: Record<string, DesignFolderMeta> = {};
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      if (!SEGMENT.test(key) || !value || typeof value !== "object") continue;
+      const record = value as Record<string, unknown>;
+      out[key] = {
+        ...(typeof record.title === "string" && record.title.trim() ? { title: record.title.trim().slice(0, 120) } : {}),
+        ...(typeof record.note === "string" && record.note.trim() ? { note: record.note.trim().slice(0, 2000) } : {}),
+        ...(typeof record.updatedAt === "string" ? { updatedAt: record.updatedAt } : {}),
+      };
+    }
+    return out;
+  } catch { return {}; }
+}
+
+export async function updateDesignFolder(folderKey: string, patch: { title?: string; note?: string }, env: Record<string, string | undefined> = process.env): Promise<DesignFolderMeta> {
+  assertSafeSegment(folderKey, "文件夹 key"); // i18n-ignore
+  const all = await readDesignFolders(env);
+  const previous = all[folderKey] ?? {};
+  const next: DesignFolderMeta = {
+    ...(patch.title !== undefined ? (patch.title.trim() ? { title: patch.title.trim().slice(0, 120) } : {}) : previous.title ? { title: previous.title } : {}),
+    ...(patch.note !== undefined ? (patch.note.trim() ? { note: patch.note.trim().slice(0, 2000) } : {}) : previous.note ? { note: previous.note } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  all[folderKey] = next;
+  await mkdir(path.dirname(designFoldersFile(env)), { recursive: true });
+  const temporary = `${designFoldersFile(env)}.${randomUUID().slice(0, 8)}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(all, null, 2)}\n`, "utf8");
+  await rename(temporary, designFoldersFile(env));
+  return next;
+}
+
+/** Renames one design's title (snapshot library first, then the live design folder); the folder name stays technical. */
+export async function renameLibraryDesign(key: string, slug: string, title: string, env: Record<string, string | undefined> = process.env): Promise<{ title: string }> {
+  assertSafeSegment(key, "设计库 key"); // i18n-ignore
+  assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+  const clean = title.trim().slice(0, 200);
+  if (!clean) throw new Error("设计稿名称不能为空"); // i18n-ignore
+  const libraryDir = path.join(designLibraryRoot(env), key, slug);
+  const live = (await stat(libraryDir).catch(() => null))?.isDirectory() ? null : (await listActiveDesigns(env)).find(entry => entry.key === key && entry.slug === slug);
+  const dir = live ? live.dir : libraryDir;
+  const manifestFile = path.join(dir, "design.json");
+  const manifest = await readDesignFolderManifest(dir);
+  if (!manifest) throw new Error(`设计不存在：${key}/${slug}`); // i18n-ignore
+  const raw: unknown = JSON.parse(await readFile(manifestFile, "utf8"));
+  if (!raw || typeof raw !== "object") throw new Error(`design.json 无法解析：${key}/${slug}`); // i18n-ignore
+  await writeFile(manifestFile, `${JSON.stringify({ ...(raw as Record<string, unknown>), title: clean }, null, 2)}\n`, "utf8");
+  if (!live) {
+    const library = new DesignLibrary(designLibraryRoot(env));
+    // commit only the manifest change when the library repo exists
+    try {
+      await library.ensureCommitFor([`${key}/${slug}/design.json`], `rename ${key}/${slug} — ${clean}`);
+    } catch { /* the title is already saved; git history catches up on the next snapshot */ }
+  }
+  return { title: clean };
+}
+
+/** Creates a new empty design under a folder, committed to the snapshot library when git is available. */
+export async function createLibraryDesign(folderKey: string, title: string, env: Record<string, string | undefined> = process.env): Promise<{ key: string; slug: string; title: string }> {
+  assertSafeSegment(folderKey, "文件夹 key"); // i18n-ignore
+  const clean = title.trim().slice(0, 200);
+  if (!clean) throw new Error("设计稿名称不能为空"); // i18n-ignore
+  const library = new DesignLibrary(designLibraryRoot(env));
+  const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 12);
+  const slug = `design-${stamp}-${randomUUID().slice(0, 4)}`;
+  const key = folderKey;
+  if (!SEGMENT.test(slug)) throw new Error(`无法生成设计 slug：${slug}`); // i18n-ignore
+  const absolute = path.join(designLibraryRoot(env), key, slug);
+  const source = path.join(path.dirname(designLibraryRoot(env)), `.new-${slug}-${randomUUID().slice(0, 6)}`);
+  await mkdir(source, { recursive: true });
+  const html = `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>${clean.replace(/[<>&]/g, "")}</title>\n</head>\n<body style="margin:0;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;background:#f6f7f9;color:#1f2328">\n  <div style="text-align:center;max-width:560px;padding:32px">\n    <h1 style="font-size:24px;margin:0 0 12px">${clean.replace(/[<>&]/g, "")}</h1>\n    <p style="color:#6b7280;font-size:14px;line-height:1.6">New design. Ask the agent to draft the first screen, or edit the canvas directly.</p>\n  </div>\n</body>\n</html>\n`;
+  await writeFile(path.join(source, "index.html"), html, "utf8");
+  await writeFile(path.join(source, "design.json"), `${JSON.stringify({ version: 1, title: clean, kind: "prototype", artboards: [{ id: "index", title: "Home", file: "index.html", width: 1440, group: "Main" }] }, null, 2)}\n`, "utf8");
+  try {
+    await library.snapshotDesign({ key, slug, sourceDir: source, title: clean });
+  } finally {
+    await rm(source, { recursive: true, force: true }).catch(() => undefined);
+  }
+  void absolute;
+  return { key, slug, title: clean };
 }

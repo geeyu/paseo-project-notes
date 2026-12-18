@@ -5,10 +5,10 @@ import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/react-n
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
-import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryListRpc, reportExportRpc } from "../shared/report-rpc";
+import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, reportExportRpc } from "../shared/report-rpc";
 import type { DesignArtboardRef, DesignLibraryEntryView } from "../shared/report";
 import { readTaxonomyRpc } from "../shared/taxonomy";
-import { Banner, Button, EmptyState, SearchField, Skeleton, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
+import { Banner, Button, EmptyState, SearchField, Skeleton, TextField, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
 import { DesignCanvasView } from "./design-canvas-view";
 
 const REPOSITORY_PATH = "plugin-data/project-notes/designs";
@@ -83,6 +83,9 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
   const queryClient = useQueryClient();
   const loadDesigns = useRpc(designLibraryListRpc);
   const cleanDesign = useRpc(designLibraryCleanRpc);
+  const updateFolder = useRpc(designLibraryFolderRpc);
+  const renameDesignTitle = useRpc(designLibraryRenameRpc);
+  const createDesign = useRpc(designLibraryCreateRpc);
   const exportReport = useRpc(reportExportRpc);
   const loadTaxonomy = useRpc(readTaxonomyRpc);
   const { width } = useWindowDimensions();
@@ -96,6 +99,9 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
   const [storageOpen, setStorageOpen] = useState(false);
   const [selected, setSelected] = useState<DesignLibraryEntryView | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
+  const [folderEdit, setFolderEdit] = useState<{ key: string; title: string; note: string } | null>(null);
+  const [renameTarget, setRenameTarget] = useState<{ design: DesignLibraryEntryView; title: string } | null>(null);
+  const [createTarget, setCreateTarget] = useState<{ folderKey: string; title: string } | null>(null);
   const query = useQuery({
     queryKey: ["project-notes", "design-library", "list"],
     enabled: open,
@@ -199,6 +205,47 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
       setBusy(null);
     }
   };
+  const saveFolder = async () => {
+    if (!folderEdit || busy) return;
+    if (!folderEdit.title.trim()) { setError(t("designLibrary.folderTitleRequired")); return; }
+    setBusy("folder");
+    setError(null);
+    try {
+      await updateFolder({ folderKey: folderEdit.key, title: folderEdit.title.trim(), note: folderEdit.note.trim() });
+      setFolderEdit(null);
+      await queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
+      toast.show(t("designLibrary.folderSaved"), { variant: "success" });
+    } catch (failure) { setError(errorMessage(failure, t("designLibrary.folderSaveFailed"))); } finally { setBusy(null); }
+  };
+  const saveRename = async () => {
+    if (!renameTarget || busy) return;
+    const title = renameTarget.title.trim();
+    if (!title) { setError(t("designLibrary.nameRequired")); return; }
+    setBusy("rename");
+    setError(null);
+    try {
+      await renameDesignTitle({ key: renameTarget.design.key, slug: renameTarget.design.slug, title });
+      setRenameTarget(null);
+      await queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
+      toast.show(t("designLibrary.renamed"), { variant: "success" });
+    } catch (failure) { setError(errorMessage(failure, t("designLibrary.renameFailed"))); } finally { setBusy(null); }
+  };
+  const saveCreate = async () => {
+    if (!createTarget || busy) return;
+    const title = createTarget.title.trim();
+    if (!title) { setError(t("designLibrary.nameRequired")); return; }
+    setBusy("create");
+    setError(null);
+    try {
+      const created = await createDesign({ folderKey: createTarget.folderKey, title });
+      setCreateTarget(null);
+      await queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
+      await query.refetch();
+      const next = (await loadDesigns({})).designs.find(design => design.key === created.key && design.slug === created.slug);
+      if (next) setSelected(next);
+      toast.show(t("designLibrary.created"), { variant: "success" });
+    } catch (failure) { setError(errorMessage(failure, t("designLibrary.createFailed"))); } finally { setBusy(null); }
+  };
   const runClean = async () => {
     if (!pendingClean || busy) return;
     const design = pendingClean;
@@ -245,22 +292,29 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
       {visibleFolders.map(item => {
         const artboards = item.designs.reduce((sum, design) => sum + (design.artboardRefs ?? []).length, 0);
         const groups = new Set(item.designs.flatMap(design => (design.artboardRefs ?? []).map(artboard => artboard.group).filter((value): value is string => Boolean(value)))).size;
-        return <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={t("designLibrary.openFolder", { title: item.title })}
-          onPress={() => { setFolder(item.key); setChip("all"); }}
-          style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexGrow: 1, flexBasis: narrow ? "100%" : 280, minWidth: narrow ? "100%" : 240, maxWidth: narrow ? "100%" : 360,
-            borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surface1, borderWidth: hairline, borderColor: colors.border,
-            opacity: pressed ? 0.85 : 1, ...(hovered ? { borderColor: colors.accent } : {}) })}>
-          <View style={{ aspectRatio: 16 / 10, backgroundColor: toneColor(theme, "accent", "soft"), alignItems: "center", justifyContent: "center", gap: 8 }}>
-            <Icon name="Folder" size={40} color={colors.accent} />
-            <Text numberOfLines={1} style={{ maxWidth: "80%", color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{item.title}</Text>
+        const note = item.designs.find(design => design.folderNote)?.folderNote ?? "";
+        return <View key={item.key} style={{ flexGrow: 1, flexBasis: narrow ? "100%" : 280, minWidth: narrow ? "100%" : 240, maxWidth: narrow ? "100%" : 360,
+            borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surface1, borderWidth: hairline, borderColor: colors.border }}>
+          <Pressable accessibilityRole="button" accessibilityLabel={t("designLibrary.openFolder", { title: item.title })}
+            onPress={() => { setFolder(item.key); setChip("all"); }}
+            style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => ({ opacity: pressed ? 0.85 : 1, ...(hovered ? { borderColor: colors.accent } : {}) })}>
+            <View style={{ aspectRatio: 16 / 10, backgroundColor: toneColor(theme, "accent", "soft"), alignItems: "center", justifyContent: "center", gap: 8 }}>
+              <Icon name="Folder" size={40} color={colors.accent} />
+              <Text numberOfLines={1} style={{ maxWidth: "80%", color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{item.title}</Text>
+            </View>
+            <View style={{ paddingHorizontal: space.md, paddingTop: space.sm, gap: 4 }}>
+              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+                {t("designLibrary.folderCount", { designs: item.designs.length, artboards, groups })}
+              </Text>
+              {note ? <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{note}</Text> : null}
+              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{relativeTime(item.updatedAt)}</Text>
+            </View>
+          </Pressable>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingVertical: space.xs }}>
+            <Button theme={theme} label={t("designLibrary.editFolder")} icon="Pencil" size="sm" variant="ghost" onPress={() => { setError(null); setFolderEdit({ key: item.key, title: item.title, note }); }} />
+            <Button theme={theme} label={t("designLibrary.newDesign")} icon="Plus" size="sm" variant="ghost" onPress={() => { setError(null); setCreateTarget({ folderKey: item.key, title: "" }); }} />
           </View>
-          <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: 4 }}>
-            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-              {t("designLibrary.folderCount", { designs: item.designs.length, artboards, groups })}
-            </Text>
-            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{relativeTime(item.updatedAt)}</Text>
-          </View>
-        </Pressable>;
+        </View>;
       })}
     </View>;
   const cards = query.isPending ? <Skeleton theme={theme} rows={4} /> : visible.length === 0 ? <EmptyState theme={theme} icon="PenTool" tone="neutral"
@@ -293,6 +347,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
             </View>
           </Pressable>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingBottom: space.sm }}>
+            <Button theme={theme} label={t("designLibrary.renameDesign")} icon="Pencil" size="sm" variant="ghost" disabled={busy !== null} onPress={() => { setError(null); setRenameTarget({ design, title: design.title }); }} />
             <Button theme={theme} label={exporting ? t("designLibrary.exporting") : t("designLibrary.exportHtml")} icon="FileDown" size="sm" variant="ghost" busy={exporting} disabled={busy !== null} onPress={() => void runExport(design)} />
             {comments > 0 ? <Button theme={theme} label={t("designLibrary.commentsButton", { count: comments })} icon="MessageSquareText" size="sm" variant="ghost" onPress={() => setCommentsDesign(design)} /> : null}
             <Button theme={theme} label={cleaning ? t("designLibrary.cleaning") : t("designLibrary.clean")} icon="Trash2" size="sm" variant="ghost" tone="danger" disabled={busy !== null} onPress={() => setPendingClean(design)} />
@@ -317,6 +372,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
             {selectedComments > 0 ? ` · ${t("designLibrary.commentsCount", { count: selectedComments })}` : ""}
           </Text>
         </View>
+        <Button theme={theme} label={t("designLibrary.renameDesign")} icon="Pencil" size="sm" onPress={() => { setError(null); setRenameTarget({ design: selected, title: selected.title }); }} />
         <Button theme={theme} label={t("designLibrary.storageTitle")} icon="HardDrive" size="sm" onPress={() => setStorageOpen(true)} />
         <Button theme={theme} label={t("designLibrary.close")} icon="X" size="sm" variant="ghost" onPress={onClose} />
       </View>
@@ -341,6 +397,10 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
           <View style={{ flexGrow: 1, flexBasis: 220, maxWidth: 380, minWidth: 140 }}>
             <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("designLibrary.searchPlaceholder")} accessibilityLabel={t("designLibrary.searchPlaceholder")} />
           </View>
+          {currentFolder ? <>
+            <Button theme={theme} label={t("designLibrary.editFolder")} icon="Pencil" size="sm" onPress={() => { setError(null); setFolderEdit({ key: currentFolder.key, title: currentFolder.title, note: currentFolder.designs.find(design => design.folderNote)?.folderNote ?? "" }); }} />
+            <Button theme={theme} label={t("designLibrary.newDesign")} icon="Plus" size="sm" onPress={() => { setError(null); setCreateTarget({ folderKey: currentFolder.key, title: "" }); }} />
+          </> : null}
           <Button theme={theme} label={t("designLibrary.storageTitle")} icon="HardDrive" size="sm" onPress={() => setStorageOpen(true)} />
           <Button theme={theme} label={t("designLibrary.openRepo")} icon="GitBranch" size="sm" onPress={openRepository} />
           <Button theme={theme} label={t("designLibrary.syncSnapshots")} icon="RefreshCw" size="sm" busy={query.isFetching} onPress={() => void syncSnapshots()} />
@@ -419,6 +479,43 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
             </View>)}
           <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
             <Button theme={theme} label={t("designLibrary.close")} size="sm" onPress={() => setCommentsDesign(null)} />
+          </View>
+        </> : null}
+      </Modal.Content>
+    </Modal>
+    <Modal title={t("designLibrary.editFolder")} open={folderEdit !== null} onOpenChange={value => { if (!value && !busy) setFolderEdit(null); }}>
+      <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+        {folderEdit ? <>
+          {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
+          <TextField theme={theme} label={t("designLibrary.folderTitle")} value={folderEdit.title} onChangeText={title => setFolderEdit({ ...folderEdit, title })} placeholder={t("designLibrary.folderTitle")} />
+          <TextField theme={theme} label={t("designLibrary.folderNote")} value={folderEdit.note} onChangeText={note => setFolderEdit({ ...folderEdit, note })} placeholder={t("designLibrary.folderNote")} multiline minHeight={96} />
+          <View style={{ flexDirection: "row", gap: space.sm }}>
+            <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy !== null} onPress={() => setFolderEdit(null)} />
+            <Button theme={theme} label={t("designLibrary.save")} grow variant="primary" busy={busy === "folder"} disabled={busy !== null} onPress={() => void saveFolder()} />
+          </View>
+        </> : null}
+      </Modal.Content>
+    </Modal>
+    <Modal title={t("designLibrary.renameDesign")} open={renameTarget !== null} onOpenChange={value => { if (!value && !busy) setRenameTarget(null); }}>
+      <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+        {renameTarget ? <>
+          {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
+          <TextField theme={theme} label={t("designLibrary.renameDesign")} value={renameTarget.title} onChangeText={title => setRenameTarget({ ...renameTarget, title })} placeholder={t("designLibrary.renameDesign")} />
+          <View style={{ flexDirection: "row", gap: space.sm }}>
+            <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy !== null} onPress={() => setRenameTarget(null)} />
+            <Button theme={theme} label={t("designLibrary.save")} grow variant="primary" busy={busy === "rename"} disabled={busy !== null} onPress={() => void saveRename()} />
+          </View>
+        </> : null}
+      </Modal.Content>
+    </Modal>
+    <Modal title={t("designLibrary.newDesign")} open={createTarget !== null} onOpenChange={value => { if (!value && !busy) setCreateTarget(null); }}>
+      <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+        {createTarget ? <>
+          {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
+          <TextField theme={theme} label={t("designLibrary.folderTitle")} value={createTarget.title} onChangeText={title => setCreateTarget({ ...createTarget, title })} placeholder={t("designLibrary.nameRequired")} />
+          <View style={{ flexDirection: "row", gap: space.sm }}>
+            <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy !== null} onPress={() => setCreateTarget(null)} />
+            <Button theme={theme} label={t("designLibrary.newDesign")} icon="Plus" grow variant="primary" busy={busy === "create"} disabled={busy !== null} onPress={() => void saveCreate()} />
           </View>
         </> : null}
       </Modal.Content>

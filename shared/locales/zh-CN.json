@@ -1045,7 +1045,21 @@
     "folderCount": "{designs} 个设计 · {artboards} 张画板 · {groups} 组",
     "backToFolders": "所有设计",
     "folderSubtitle": "{total} 个设计 · {artboards} 张画板",
-    "backToBoard": "返回看板"
+    "backToBoard": "返回看板",
+    "editFolder": "编辑文件夹",
+    "folderTitle": "文件夹名称",
+    "folderNote": "备注",
+    "folderTitleRequired": "文件夹名称不能为空",
+    "folderSaved": "文件夹已更新",
+    "folderSaveFailed": "文件夹保存失败",
+    "newDesign": "新建设计",
+    "renameDesign": "重命名",
+    "nameRequired": "设计名称不能为空",
+    "renamed": "设计稿已重命名",
+    "renameFailed": "重命名失败",
+    "created": "设计稿已创建",
+    "createFailed": "创建失败",
+    "save": "保存"
   },
   "reportExport": {
     "title": "导出与分享",

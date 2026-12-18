@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { DesignLibrary } from "../server/design-library";
+import { DesignLibrary, createLibraryDesign, readDesignFolders, renameLibraryDesign, updateDesignFolder } from "../server/design-library";
 
 const run = promisify(execFile);
 const directories: string[] = [];
@@ -138,5 +138,20 @@ describe("DesignLibrary", () => {
     await expect(library.cleanDesign("../evil")).rejects.toThrow(/非法的设计库 key/);
     await expect(stat(path.join(root, "evil"))).rejects.toThrow();
     await expect(stat(path.join(root, "designs", "evil"))).rejects.toThrow();
+  });
+  it("renames folders and designs, and creates a new design under a folder", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-design-folders-"));
+    directories.push(root);
+    const env = { PASEO_HOME: root };
+    const meta = await updateDesignFolder("ws-622f6d5cd2b0", { title: "项目插件", note: "V3 定稿" }, env);
+    expect(meta.title).toBe("项目插件");
+    expect((await readDesignFolders(env))["ws-622f6d5cd2b0"]).toMatchObject({ title: "项目插件", note: "V3 定稿" });
+
+    const created = await createLibraryDesign("ws-622f6d5cd2b0", "新设计稿", env);
+    const dir = path.join(root, "plugin-data", "project-notes", "designs", created.key, created.slug);
+    expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).title).toBe("新设计稿");
+    await renameLibraryDesign(created.key, created.slug, "改名后的设计稿", env);
+    expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).title).toBe("改名后的设计稿");
+    expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).artboards).toHaveLength(1);
   });
 });

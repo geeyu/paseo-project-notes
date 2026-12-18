@@ -41,8 +41,8 @@ import { QuickPrompts } from "./server/quick";
 import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
 import { precheckReportExport, type DesignLibraryEntryView } from "./shared/report";
-import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryListRpc, reportExportRpc, reportListRpc, reportStopRpc } from "./shared/report-rpc";
-import { assertSafeSegment, cleanDesign, designLibraryRoot, listActiveDesigns, listDesigns, readArtboardDocument, resolveDesignFolder } from "./server/design-library";
+import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, reportExportRpc, reportListRpc, reportStopRpc } from "./shared/report-rpc";
+import { assertSafeSegment, cleanDesign, createLibraryDesign, designLibraryRoot, listActiveDesigns, listDesigns, readArtboardDocument, readDesignFolders, renameLibraryDesign, resolveDesignFolder, updateDesignFolder } from "./server/design-library";
 import { buildExport, getExportRecord, listExportRecords, publishReport, readDesignComments, readDesignManifest, reportRoot, stopExport } from "./server/report";
 import type { BoardItem } from "./shared/schema";
 import { registerHandlers as registerCanvasHandlers } from "./server/canvas/handlers";
@@ -217,7 +217,11 @@ export default function contribute(server: PluginServerContext) {
   });
   handle(designStatusRpc, ({ itemIds }) => designs.status(itemIds));
   const designLibraryView = async (paseo: { workspaces: { list(input: { sort?: unknown; page?: unknown }): Promise<{ entries: Array<{ id: string; name?: string | null; projectDisplayName?: string | null }>; pageInfo: { nextCursor?: string | null; hasMore: boolean } }> } }): Promise<DesignLibraryEntryView[]> => {
-    const [entries, boards, active] = await Promise.all([listDesigns(), store.readAll().catch(() => []), listActiveDesigns().catch(() => [])]);
+    const [entries, boards, active, folderMeta] = await Promise.all([listDesigns(), store.readAll().catch(() => []), listActiveDesigns().catch(() => []), readDesignFolders().catch(() => ({} as Record<string, { title?: string; note?: string; updatedAt?: string }>))]);
+    const metaFor = (folderKey: string): { folderTitle?: string; folderNote?: string } => {
+      const meta = folderMeta[folderKey];
+      return meta ? { ...(meta.title ? { folderTitle: meta.title } : {}), ...(meta.note ? { folderNote: meta.note } : {}) } : {};
+    };
     const workspaceTitles = new Map<string, string>();
     try {
       let cursor: string | undefined;
@@ -301,6 +305,7 @@ export default function contribute(server: PluginServerContext) {
         folderTitle: activeBySlug.get(entry.slug)
           ? folderTitleFor(activeBySlug.get(entry.slug)!.key, activeBySlug.get(entry.slug)!.workspaceIds, entry.title, notes.get(noteId ?? "")?.title)
           : folderTitleFor(entry.key, undefined, entry.title, noteId ? notes.get(noteId)?.title : undefined),
+        ...metaFor(activeBySlug.get(entry.slug)?.key ?? entry.key),
         artboards,
         artboardRefs,
         ...(await commentsOf(designDir)),
@@ -331,6 +336,7 @@ export default function contribute(server: PluginServerContext) {
       ...viewForNote(activeNote(entry), notes.get(activeNote(entry) ?? "")),
       folderKey: entry.key,
       folderTitle: folderTitleFor(entry.key, entry.workspaceIds, entry.title, activeNote(entry) ? notes.get(activeNote(entry)!)?.title : undefined),
+      ...metaFor(entry.key),
       artboards: entry.artboards.map(artboard => artboard.title),
       artboardRefs: refsOf(entry.artboards),
       live: true,
@@ -360,6 +366,11 @@ export default function contribute(server: PluginServerContext) {
     return { html, artboardId: artboard.id, title: artboard.title,
       ...(artboard.width ? { width: artboard.width } : {}), ...(artboard.height ? { height: artboard.height } : {}) };
   });
+  handle(designLibraryFolderRpc, async ({ folderKey, title, note }) => updateDesignFolder(folderKey, {
+    ...(title !== undefined ? { title } : {}), ...(note !== undefined ? { note } : {}),
+  }));
+  handle(designLibraryRenameRpc, async ({ key, slug, title }) => renameLibraryDesign(key, slug, title));
+  handle(designLibraryCreateRpc, async ({ folderKey, title }) => createLibraryDesign(folderKey, title));
   handle(designLibraryCleanRpc, async ({ key, slug }) => {
     const result = await cleanDesign(key, slug);
     if (result.removed.length) {

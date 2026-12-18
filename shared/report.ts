@@ -560,6 +560,7 @@ export const designLibraryEntrySchema = z.object({
   /** Folder grouping on the library home: one workspace/task folder holds all its designs. */
   folderKey: z.string().max(200).optional(),
   folderTitle: z.string().max(200).optional(),
+  folderNote: z.string().max(2000).optional(),
   /** Comments saved beside the design, so the library can show them without another round trip. */
   comments: z.array(reportCommentSchema).optional(),
   commentCount: z.number().int().nonnegative().optional(),
@@ -732,3 +733,26 @@ export function precheckReportExport(draft: {
   }
   return { ok: true, request: { scope: "pool", ...(title ? { title } : {}), include } };
 }
+
+export const designLibraryFolderInputSchema = z.object({
+  folderKey: z.string().min(1).max(200),
+  title: z.string().max(120).optional(),
+  note: z.string().max(2000).optional(),
+});
+export type DesignLibraryFolderInput = z.infer<typeof designLibraryFolderInputSchema>;
+export const designLibraryFolderOutputSchema = z.object({
+  title: z.string().optional(),
+  note: z.string().optional(),
+  updatedAt: z.string().optional(),
+});
+export const designLibraryRenameInputSchema = z.object({
+  key: z.string().min(1).max(128),
+  slug: z.string().min(1).max(128),
+  title: z.string().min(1).max(200),
+});
+export const designLibraryRenameOutputSchema = z.object({ title: z.string() });
+export const designLibraryCreateInputSchema = z.object({
+  folderKey: z.string().min(1).max(200),
+  title: z.string().min(1).max(200),
+});
+export const designLibraryCreateOutputSchema = z.object({ key: z.string(), slug: z.string(), title: z.string() });

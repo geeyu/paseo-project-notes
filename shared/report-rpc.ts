@@ -3,7 +3,13 @@ import { z } from "zod";
 import {
   designLibraryArtboardInputSchema,
   designLibraryArtboardOutputSchema,
+  designLibraryCreateInputSchema,
+  designLibraryCreateOutputSchema,
   designLibraryEntrySchema,
+  designLibraryFolderInputSchema,
+  designLibraryFolderOutputSchema,
+  designLibraryRenameInputSchema,
+  designLibraryRenameOutputSchema,
   exportRecordSchema,
   reportExportRpcInputSchema,
   reportExportRpcOutputSchema,
@@ -47,4 +53,22 @@ export const reportStopRpc = defineRpc({
   name: "project-notes.report.stop",
   input: z.object({ id: z.string().min(1).max(128) }),
   output: z.object({ id: z.string(), status: z.literal("stopped"), serverStopped: z.boolean() }),
+});
+
+export const designLibraryFolderRpc = defineRpc({
+  name: "project-notes.design-library.folder",
+  input: designLibraryFolderInputSchema,
+  output: designLibraryFolderOutputSchema,
+});
+
+export const designLibraryRenameRpc = defineRpc({
+  name: "project-notes.design-library.rename",
+  input: designLibraryRenameInputSchema,
+  output: designLibraryRenameOutputSchema,
+});
+
+export const designLibraryCreateRpc = defineRpc({
+  name: "project-notes.design-library.create",
+  input: designLibraryCreateInputSchema,
+  output: designLibraryCreateOutputSchema,
 });
