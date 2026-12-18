@@ -897,7 +897,6 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     {kindSegmented}
     {filterButton}
     <IconButton theme={theme} icon="Archive" label={t("board.completed")} onPress={() => setArchiveTab("done")} />
-    <IconButton theme={theme} icon="Trash2" label={t("board.trash")} tone="red" onPress={() => setArchiveTab("trash")} />
     {settingsButton}
     {sync}{create}{more}
   </Toolbar>;
