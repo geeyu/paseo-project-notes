@@ -557,6 +557,9 @@ export const designLibraryEntrySchema = z.object({
   agentId: z.string().max(160).nullable().optional(),
   /** The Paseo workspace of the note's newest launch, where a separate implementation agent starts; null when archived. */
   workspaceId: z.string().max(160).nullable().optional(),
+  /** Folder grouping on the library home: one workspace/task folder holds all its designs. */
+  folderKey: z.string().max(200).optional(),
+  folderTitle: z.string().max(200).optional(),
   /** Comments saved beside the design, so the library can show them without another round trip. */
   comments: z.array(reportCommentSchema).optional(),
   commentCount: z.number().int().nonnegative().optional(),

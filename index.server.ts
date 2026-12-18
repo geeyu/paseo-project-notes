@@ -216,8 +216,33 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const, entry };
   });
   handle(designStatusRpc, ({ itemIds }) => designs.status(itemIds));
-  const designLibraryView = async (): Promise<DesignLibraryEntryView[]> => {
+  const designLibraryView = async (paseo: { workspaces: { list(input: { sort?: unknown; page?: unknown }): Promise<{ entries: Array<{ id: string; name?: string | null; projectDisplayName?: string | null }>; pageInfo: { nextCursor?: string | null; hasMore: boolean } }> } }): Promise<DesignLibraryEntryView[]> => {
     const [entries, boards, active] = await Promise.all([listDesigns(), store.readAll().catch(() => []), listActiveDesigns().catch(() => [])]);
+    const workspaceTitles = new Map<string, string>();
+    try {
+      let cursor: string | undefined;
+      for (let page = 0; page < 10; page += 1) {
+        const result = await paseo.workspaces.list({ sort: [{ key: "activity_at", direction: "desc" }], page: { limit: 200, ...(cursor ? { cursor } : {}) } });
+        for (const workspace of result.entries) {
+          const title = workspace.name?.trim() || workspace.projectDisplayName?.trim();
+          if (title) workspaceTitles.set(workspace.id, title);
+        }
+        cursor = result.pageInfo.nextCursor ?? undefined;
+        if (!result.pageInfo.hasMore || !cursor) break;
+      }
+    } catch { /* workspace titles are a nicety; folders fall back to the design title */ }
+    const folderTitleFor = (key: string, workspaceIds: string[] | undefined, fallback: string, noteTitle?: string | null): string => {
+      if (workspaceIds?.length) {
+        for (const id of workspaceIds) { const title = workspaceTitles.get(id); if (title) return title; }
+      }
+      if (key.startsWith("ws-") && workspaceIds?.[0]) return workspaceIds[0];
+      return noteTitle?.trim() || fallback;
+    };
+    const activeBySlug = new Map<string, (typeof active)[number]>();
+    for (const entry of active) {
+      if (active.filter(candidate => candidate.slug === entry.slug).length !== 1) continue;
+      activeBySlug.set(entry.slug, entry);
+    }
     const launchRecords = await launches.records().then(result => result.records).catch(() => []);
     const agentByNote = new Map<string, string>();
     const workspaceByNote = new Map<string, string>();
@@ -272,6 +297,10 @@ export default function contribute(server: PluginServerContext) {
         createdAt: entry.lastCommitAt ?? entry.updatedAt ?? "",
         ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
         ...viewForNote(noteId, noteId ? notes.get(noteId) : undefined),
+        folderKey: activeBySlug.get(entry.slug)?.key ?? entry.key,
+        folderTitle: activeBySlug.get(entry.slug)
+          ? folderTitleFor(activeBySlug.get(entry.slug)!.key, activeBySlug.get(entry.slug)!.workspaceIds, entry.title, notes.get(noteId ?? "")?.title)
+          : folderTitleFor(entry.key, undefined, entry.title, noteId ? notes.get(noteId)?.title : undefined),
         artboards,
         artboardRefs,
         ...(await commentsOf(designDir)),
@@ -300,6 +329,8 @@ export default function contribute(server: PluginServerContext) {
       createdAt: entry.updatedAt ?? "",
       ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
       ...viewForNote(activeNote(entry), notes.get(activeNote(entry) ?? "")),
+      folderKey: entry.key,
+      folderTitle: folderTitleFor(entry.key, entry.workspaceIds, entry.title, activeNote(entry) ? notes.get(activeNote(entry)!)?.title : undefined),
       artboards: entry.artboards.map(artboard => artboard.title),
       artboardRefs: refsOf(entry.artboards),
       live: true,
@@ -321,7 +352,7 @@ export default function contribute(server: PluginServerContext) {
     if (matches.length > 1) throw new Error(t("reportExport.errorDesignAmbiguous", { design: slug }));
     return inside(matches[0]!.key, matches[0]!.slug);
   };
-  handle(designLibraryListRpc, async () => ({ designs: await designLibraryView() }));
+  handle(designLibraryListRpc, async (_input, { paseo }) => ({ designs: await designLibraryView(paseo as never) }));
   handle(designLibraryArtboardRpc, async ({ key, slug, file }) => {
     const folder = await resolveDesignFolder(key, slug);
     if (!folder) throw new Error(t("reportExport.errorDesignNotFound", { design: `${key}/${slug}` }));

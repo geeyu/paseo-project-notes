@@ -93,6 +93,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
   const [commentsDesign, setCommentsDesign] = useState<DesignLibraryEntryView | null>(null);
   const [storageOpen, setStorageOpen] = useState(false);
   const [selected, setSelected] = useState<DesignLibraryEntryView | null>(null);
+  const [folder, setFolder] = useState<string | null>(null);
   const query = useQuery({
     queryKey: ["project-notes", "design-library", "list"],
     enabled: open,
@@ -127,17 +128,41 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
   const needle = search.trim().toLowerCase();
   // The design opens in place: the canvas renderer is part of this plugin, no other plugin is involved.
   const openDesign = (design: DesignLibraryEntryView) => setSelected(design);
+  const folders = useMemo(() => {
+    const grouped = new Map<string, { key: string; title: string; designs: DesignLibraryEntryView[]; updatedAt: string }>();
+    for (const design of designs) {
+      const key = design.folderKey ?? design.key;
+      const current = grouped.get(key);
+      const at = design.updatedAt ?? design.createdAt;
+      if (current) {
+        current.designs.push(design);
+        if (at > current.updatedAt) { current.updatedAt = at; current.title = design.folderTitle ?? current.title; }
+      } else {
+        grouped.set(key, { key, title: design.folderTitle ?? design.title, designs: [design], updatedAt: at });
+      }
+    }
+    return [...grouped.values()].map(item => ({ ...item, designs: item.designs.sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)) }))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }, [designs]);
+  const visibleFolders = useMemo(() => folders.filter(item => {
+    if (chip === "archived") { if (!item.designs.some(design => design.archived)) return false; }
+    else if (chip !== "all") { if (!item.designs.some(design => (design.poolId ?? "__other__") === chip)) return false; }
+    if (!needle) return true;
+    return [item.title, ...item.designs.flatMap(design => [design.title, design.noteTitle ?? "", design.slug, design.key])].join(" ").toLowerCase().includes(needle);
+  }), [folders, chip, needle]);
   const visible = useMemo(() => designs.filter(design => {
+    if (folder !== null && (design.folderKey ?? design.key) !== folder) return false;
     if (chip === "archived" && !design.archived) return false;
     if (chip !== "all" && chip !== "archived" && (design.poolId ?? "__other__") !== chip) return false;
     if (!needle) return true;
     return [design.title, design.noteTitle ?? "", design.noteId ?? "", design.slug, design.key, design.description ?? "", design.poolId ?? ""].join(" ").toLowerCase().includes(needle);
-  }).sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)), [designs, chip, needle]);
+  }).sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)), [designs, folder, chip, needle]);
+  const currentFolder = folder === null ? null : folders.find(item => item.key === folder) ?? null;
 
   // Leaving the panel resets the view to the home.
   useEffect(() => {
     if (open) return;
-    setSelected(null); setSearch(""); setChip("all");
+    setSelected(null); setFolder(null); setSearch(""); setChip("all");
   }, [open]);
   // A task's 「打开设计稿」 jumps straight into its design when the library has one.
   useEffect(() => {
@@ -209,6 +234,31 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
     { title: t("designLibrary.noteCanvasTitle"), body: t("designLibrary.noteCanvasBody") },
   ];
 
+  const folderCards = query.isPending ? <Skeleton theme={theme} rows={4} /> : visibleFolders.length === 0 ? <EmptyState theme={theme} icon="Folder" tone="neutral"
+    title={designs.length ? t("designLibrary.emptyFilteredTitle") : t("designLibrary.emptyTitle")}
+    message={designs.length ? t("designLibrary.emptyFilteredMessage") : t("designLibrary.emptyMessage")} />
+    : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 22 }}>
+      {visibleFolders.map(item => {
+        const artboards = item.designs.reduce((sum, design) => sum + (design.artboardRefs ?? []).length, 0);
+        const groups = new Set(item.designs.flatMap(design => (design.artboardRefs ?? []).map(artboard => artboard.group).filter((value): value is string => Boolean(value)))).size;
+        return <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={t("designLibrary.openFolder", { title: item.title })}
+          onPress={() => { setFolder(item.key); setChip("all"); }}
+          style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexGrow: 1, flexBasis: narrow ? "100%" : 280, minWidth: narrow ? "100%" : 240, maxWidth: narrow ? "100%" : 360,
+            borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surface1, borderWidth: hairline, borderColor: colors.border,
+            opacity: pressed ? 0.85 : 1, ...(hovered ? { borderColor: colors.accent } : {}) })}>
+          <View style={{ aspectRatio: 16 / 10, backgroundColor: toneColor(theme, "accent", "soft"), alignItems: "center", justifyContent: "center", gap: 8 }}>
+            <Icon name="Folder" size={40} color={colors.accent} />
+            <Text numberOfLines={1} style={{ maxWidth: "80%", color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{item.title}</Text>
+          </View>
+          <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: 4 }}>
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+              {t("designLibrary.folderCount", { designs: item.designs.length, artboards, groups })}
+            </Text>
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{relativeTime(item.updatedAt)}</Text>
+          </View>
+        </Pressable>;
+      })}
+    </View>;
   const cards = query.isPending ? <Skeleton theme={theme} rows={4} /> : visible.length === 0 ? <EmptyState theme={theme} icon="PenTool" tone="neutral"
     title={designs.length ? t("designLibrary.emptyFilteredTitle") : t("designLibrary.emptyTitle")}
     message={designs.length ? t("designLibrary.emptyFilteredMessage") : t("designLibrary.emptyMessage")} />
@@ -275,10 +325,13 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
     <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 60, backgroundColor: colors.surface0 }}>
       <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: narrow ? space.md : space.xl, paddingVertical: space.md, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-          <Icon name="PenTool" size={18} color={colors.accent} />
+          {currentFolder ? <Button theme={theme} label={t("designLibrary.backToFolders")} icon="ArrowLeft" size="sm" variant="ghost" onPress={() => setFolder(null)} accessibilityLabel={t("designLibrary.backToFolders")} /> : null}
+          <Icon name={currentFolder ? "Folder" : "PenTool"} size={18} color={colors.accent} />
           <View style={{ flexGrow: 1, minWidth: 120, gap: 2 }}>
-            <Text style={{ color: colors.foreground, fontSize: fontSize.heading, fontWeight: "700" }}>{t("designLibrary.title")}</Text>
-            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designLibrary.subtitle", { total: designs.length, archived: archivedCount })}</Text>
+            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.heading, fontWeight: "700" }}>{currentFolder ? currentFolder.title : t("designLibrary.title")}</Text>
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{currentFolder
+              ? t("designLibrary.folderSubtitle", { total: currentFolder.designs.length, artboards: currentFolder.designs.reduce((sum, design) => sum + (design.artboardRefs ?? []).length, 0) })
+              : t("designLibrary.subtitle", { total: designs.length, archived: archivedCount })}</Text>
           </View>
           <View style={{ flexGrow: 1, flexBasis: 220, maxWidth: 380, minWidth: 140 }}>
             <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("designLibrary.searchPlaceholder")} accessibilityLabel={t("designLibrary.searchPlaceholder")} />
@@ -289,7 +342,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
           <Button theme={theme} label={t("designLibrary.close")} icon="X" size="sm" variant="ghost" onPress={onClose} />
         </View>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs, paddingHorizontal: narrow ? space.md : space.xl, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-          {chips.map(item => {
+          {(currentFolder ? chips : []).map(item => {
             const selected = chip === item.id;
             return <Button key={item.id} theme={theme} size="sm" label={`${item.label} ${item.count}`} variant={selected ? "primary" : "ghost"} onPress={() => setChip(item.id)} accessibilityLabel={item.label} />;
           })}
@@ -307,7 +360,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
             </View>
           </View> : null}
           <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, gap: space.md }}>
-            {cards}
+            {currentFolder ? cards : folderCards}
           </View>
         </View>
       </View>

@@ -1076,7 +1076,11 @@
     "snapshotShort": "Snapshot",
     "archivedSnapshotShort": "Task done · pages archived · snapshot view",
     "commentsCount": "{count} comments",
-    "artboardCount": "{count} artboards · {groups} groups"
+    "artboardCount": "{count} artboards · {groups} groups",
+    "openFolder": "Open folder {title}",
+    "folderCount": "{designs} designs · {artboards} artboards · {groups} groups",
+    "backToFolders": "All designs",
+    "folderSubtitle": "{total} designs · {artboards} artboards"
   },
   "reportExport": {
     "title": "Export & share",
