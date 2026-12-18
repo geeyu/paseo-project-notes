@@ -8,6 +8,7 @@ import { Pressable, Text, View } from "react-native";
 import type { SavedFilter, Module, Pool, TaxonomyOperation } from "../shared/taxonomy";
 import { closeSpaceRpc, type SpacePanelSpace } from "../shared/spaces";
 import { ActionMenu, Banner, Button, Chip, IconButton, InlineInput, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { WideSheet } from "./wide-sheet";
 import { useSpaceConfig, useSpacePanelQuery } from "./space-panel";
 
 /** Where the board sits inside the library: fixed views, a pool, one of its modules, or a saved view. */
@@ -81,22 +82,19 @@ export function ScopeSelect({ theme, pools, modules, filters, stats, needsCount,
   </>;
 }
 
-/** One bound repository in a pool's ordered list, with move up/down and remove. */
-function BoundRepoRow({ theme, repo, index, total, onMove, onRemove, disabled }: {
-  theme: PluginTheme; repo: { id: string; name: string; path?: string }; index: number; total: number;
-  onMove(delta: -1 | 1): void; onRemove(): void; disabled: boolean;
+/** One bound repository in a pool's ordered list: star makes it the default, X unbinds it. */
+function BoundRepoRow({ theme, repo, isDefault, onSetDefault, onRemove, disabled }: {
+  theme: PluginTheme; repo: { id: string; name: string; path?: string }; isDefault: boolean;
+  onSetDefault(): void; onRemove(): void; disabled: boolean;
 }) {
   const { colors } = theme;
   return <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+    <IconButton theme={theme} icon="Star" size="sm" active={isDefault} tone={isDefault ? "warning" : undefined} label={isDefault ? t("library.repoDefault") : t("taxonomyUi.setDefaultRepo", { name: repo.name })}
+      disabled={disabled || isDefault} onPress={onSetDefault} />
     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minWidth: 0 }}>
-        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{repo.name}</Text>
-        {index === 0 ? <Chip theme={theme} label={t("library.repoDefault")} tone="info" selected onPress={() => undefined} /> : null}
-      </View>
+      <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{repo.name}</Text>
       {repo.path ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{repo.path}</Text> : null}
     </View>
-    <IconButton theme={theme} icon="ChevronUp" size="sm" label={t("taxonomyUi.repoUp", { name: repo.name })} disabled={disabled || index === 0} onPress={() => onMove(-1)} />
-    <IconButton theme={theme} icon="ChevronDown" size="sm" label={t("taxonomyUi.repoDown", { name: repo.name })} disabled={disabled || index === total - 1} onPress={() => onMove(1)} />
     <IconButton theme={theme} icon="X" size="sm" label={t("taxonomyUi.repoRemove", { name: repo.name })} disabled={disabled} onPress={onRemove} />
   </View>;
 }
@@ -124,6 +122,7 @@ export function TaxonomyManager({ theme, hostId, open, onClose, pools, modules, 
   const [newModuleRepo, setNewModuleRepo] = useState<string | null>(null);
   const [renamingModule, setRenamingModule] = useState<{ id: string; name: string } | null>(null);
   const [repoPickerModule, setRepoPickerModule] = useState<Module | null>(null);
+  const [addRepoOpen, setAddRepoOpen] = useState(false);
   const [pendingRepoChange, setPendingRepoChange] = useState<{ module: Module; repoId: string | null } | null>(null);
   const [confirmPoolDelete, setConfirmPoolDelete] = useState<string | null>(null);
   const [confirmUnbind, setConfirmUnbind] = useState<string | null>(null);
@@ -154,10 +153,11 @@ export function TaxonomyManager({ theme, hostId, open, onClose, pools, modules, 
     setLocalError(null);
     if (await apply({ type: "module.create", poolId, name: moduleName.trim(), repoId: newModuleRepo })) { setModuleName(""); setNewModuleRepo(null); setAddingModuleFor(null); }
   };
-  const moveRepo = (pool: Pool, index: number, delta: -1 | 1) => {
-    const ids = [...(pool.repoIds ?? [])], to = index + delta;
-    if (to < 0 || to >= ids.length) return;
-    [ids[index], ids[to]] = [ids[to]!, ids[index]!];
+  const setDefaultRepo = (pool: Pool, index: number) => {
+    const ids = [...(pool.repoIds ?? [])];
+    if (index <= 0 || index >= ids.length) return;
+    const [picked] = ids.splice(index, 1);
+    ids.unshift(picked!);
     void apply({ type: "pool.update", id: pool.id, repoIds: ids });
   };
   const toggleRepo = (pool: Pool, repoId: string) => {
@@ -208,8 +208,8 @@ export function TaxonomyManager({ theme, hostId, open, onClose, pools, modules, 
   const modeLabel = spaceConfig?.mode === "per-pool" ? t("workflowSettings.spaceModePerPool") : spaceConfig?.mode === "per-repo" ? t("workflowSettings.spaceModePerRepo") : spaceConfig?.mode === "per-task" ? t("workflowSettings.spaceModePerTask") : "—";
   const isolationLabel = spaceConfig?.isolation === "worktree" ? t("spaceSection.isolationWorktree") : spaceConfig?.isolation === "local" ? t("spaceSection.isolationLocal") : "—";
 
-  return <Modal title={t("library.manage")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
-    <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+  return <WideSheet theme={theme} title={t("library.manage")} open={open} onClose={onClose} maxWidth={860}>
+    <View style={{ gap: space.md }}>
       {hint(t("taxonomyUi.manageHint"))}
       {message ? <Banner theme={theme} tone="danger" message={message} onDismiss={() => { setLocalError(null); onDismiss?.(); }} /> : null}
 
@@ -274,14 +274,13 @@ export function TaxonomyManager({ theme, hostId, open, onClose, pools, modules, 
             {(selectedPool.repoIds ?? []).map((repoId, index) => {
               const repo = repos.find(entry => entry.id === repoId);
               if (!repo) return null;
-              return <BoundRepoRow key={repo.id} theme={theme} repo={repo} index={index} total={(selectedPool.repoIds ?? []).length}
-                disabled={busy} onMove={delta => moveRepo(selectedPool, index, delta)} onRemove={() => toggleRepo(selectedPool, repo.id)} />;
+              return <BoundRepoRow key={repo.id} theme={theme} repo={repo} isDefault={index === 0}
+                disabled={busy} onSetDefault={() => setDefaultRepo(selectedPool, index)} onRemove={() => toggleRepo(selectedPool, repo.id)} />;
             })}
             {!(selectedPool.repoIds ?? []).length ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.repoNone")}</Text> : null}
           </View>
-          {repos.some(repo => !(selectedPool.repoIds ?? []).includes(repo.id)) ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-            {repos.filter(repo => !(selectedPool.repoIds ?? []).includes(repo.id)).map(repo =>
-              <Chip key={repo.id} theme={theme} label={repo.name} icon="Plus" onPress={() => { if (!busy) toggleRepo(selectedPool, repo.id); }} />)}
+          {repos.some(repo => !(selectedPool.repoIds ?? []).includes(repo.id)) ? <View style={{ flexDirection: "row" }}>
+            <Button theme={theme} label={t("taxonomyUi.addRepo")} icon="Plus" size="sm" variant="secondary" disabled={busy} onPress={() => setAddRepoOpen(true)} />
           </View> : null}
           {hint(t("library.repoBindHint"))}
         </View>
@@ -397,6 +396,11 @@ export function TaxonomyManager({ theme, hostId, open, onClose, pools, modules, 
           { key: "none", section: t("taxonomyUi.moduleRepoLabel"), label: t("taxonomyUi.repoNone"), icon: repoPickerModule.repoId ? undefined : "Check",
             onPress: () => { if (repoPickerModule.repoId) setPendingRepoChange({ module: repoPickerModule, repoId: null }); } },
         ] : []} />
-    </Modal.Content>
-  </Modal>;
+      <ActionMenu theme={theme} title={t("taxonomyUi.addRepo")} open={addRepoOpen} onClose={() => setAddRepoOpen(false)}
+        actions={selectedPool ? repos.filter(repo => !(selectedPool.repoIds ?? []).includes(repo.id)).map(repo => ({
+          key: repo.id, label: repo.name, icon: "Plus",
+          onPress: () => { if (!busy) toggleRepo(selectedPool, repo.id); },
+        })) : []} />
+    </View>
+  </WideSheet>;
 }

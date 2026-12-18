@@ -837,7 +837,7 @@
     "moveToShort": "移动到…",
     "archiveDone": "完成并归档",
     "openTask": "打开任务",
-    "repoBindHint": "勾选这个需求池启动时可用的仓库，第一个为默认。",
+    "repoBindHint": "逐个添加仓库，一个仓库一行；点星标设为默认仓库。",
     "repoDefault": "默认",
     "repoNone": "未绑定仓库，启动时默认第一个 Paseo 项目。"
   },
@@ -1406,9 +1406,7 @@
     "poolDeleteConfirm": "确认删除需求池",
     "poolDeleteImpact": "将影响 {tasks} 个任务；Space：{space}。删除后任务仍保留，模块一并移除。",
     "poolDeleted": "需求池已删除",
-    "reposTitle": "绑定仓库（按顺序取第一个可用的）",
-    "repoUp": "上移 {name}",
-    "repoDown": "下移 {name}",
+    "reposTitle": "绑定仓库",
     "repoRemove": "移除 {name}",
     "spaceBindTitle": "Space 绑定",
     "spaceBindBadge": "绑定在 Space 本体",
@@ -1437,6 +1435,8 @@
     "moduleCount": "{count} 个模块",
     "noModules": "还没有模块。",
     "createPool": "创建需求池",
-    "createModule": "创建模块"
+    "createModule": "创建模块",
+    "setDefaultRepo": "设为默认：{name}",
+    "addRepo": "添加仓库"
   }
 }

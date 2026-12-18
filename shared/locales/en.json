@@ -873,7 +873,7 @@
     "moveToShort": "Move to…",
     "archiveDone": "Done & archive",
     "openTask": "Open task",
-    "repoBindHint": "Pick the repositories this pool may start in; the first is the default.",
+    "repoBindHint": "Add repositories one by one; star one to make it the default.",
     "repoDefault": "Default",
     "repoNone": "No repository bound; launches default to the first Paseo project."
   },
@@ -1442,9 +1442,7 @@
     "poolDeleteConfirm": "Confirm deleting pool",
     "poolDeleteImpact": "Affects {tasks} tasks; Space: {space}. Tasks are kept and the pool's modules are removed.",
     "poolDeleted": "Pool deleted",
-    "reposTitle": "Bound repositories (the first available wins)",
-    "repoUp": "Move {name} up",
-    "repoDown": "Move {name} down",
+    "reposTitle": "Bound repositories",
     "repoRemove": "Remove {name}",
     "spaceBindTitle": "Space binding",
     "spaceBindBadge": "Bound on the Space",
@@ -1473,6 +1471,8 @@
     "moduleCount": "{count} modules",
     "noModules": "No modules yet.",
     "createPool": "Create pool",
-    "createModule": "Create module"
+    "createModule": "Create module",
+    "setDefaultRepo": "Set as default: {name}",
+    "addRepo": "Add repository"
   }
 }
