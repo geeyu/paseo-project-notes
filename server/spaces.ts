@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { BoardSnapshot } from "../shared/schema";
@@ -79,9 +79,11 @@ export class SpaceStore {
       const value = spacesFileSchema.parse(next);
       await mkdir(this.root, { recursive: true });
       const temp = `${this.file}.${randomUUID()}.tmp`;
-      await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-      await owned();
-      await rename(temp, this.file);
+      try {
+        await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+        await owned();
+        await rename(temp, this.file);
+      } finally { await unlink(temp).catch(() => {}); }
       return value;
     }, this.lockOptions));
     this.queue = run;

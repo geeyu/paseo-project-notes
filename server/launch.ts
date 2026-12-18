@@ -221,7 +221,8 @@ export class LaunchService {
     try { return journalSchema.parse(JSON.parse(await readFile(this.file(id), "utf8"))); }
     catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") return null; throw new Error(t("serverLaunch.journalReadFailed")); }
   }
-  private async save(record: Journal, owned?: () => Promise<void>) {
+  private journalLock(id: string) { return path.join(this.root, `${id}.journal.lock`); }
+  private async writeRecord(record: Journal, owned?: () => Promise<void>) {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     // A unique temp file: an overlapping writer (e.g. the old process during a reload) must not interleave bytes.
     const target = this.file(record.launchId), tmp = `${target}.${randomUUID()}.tmp`;
@@ -235,14 +236,20 @@ export class LaunchService {
       try { await directory.sync(); } finally { await directory.close(); }
     } finally { await unlink(tmp).catch(() => {}); }
   }
+  /** Every journal write (plain save and read-modify-write) holds the same per-record lock. */
+  private async save(record: Journal) {
+    this.file(record.launchId);
+    await withFileLock(this.journalLock(record.launchId), owned => this.writeRecord(record, owned));
+  }
   /** Read-modify-write of one journal under a per-record lock, so concurrent edits (move Space, archive) never drop each other. */
   private async updateJournal(id: string, change: (record: Journal) => Journal | null): Promise<Journal | null> {
-    return withFileLock(path.join(this.root, `${id}.journal.lock`), async owned => {
+    this.file(id);
+    return withFileLock(this.journalLock(id), async owned => {
       const current = await this.read(id);
       if (!current) return null;
       const next = change(current);
       if (!next) return current;
-      await this.save(next, owned);
+      await this.writeRecord(next, owned);
       this.scanned.delete(`${id}.json`);
       return next;
     });
@@ -566,17 +573,27 @@ export class LaunchService {
     try {
       // Read every non-archived agent, not only running ones: a just-created agent's absence from the directory can
       // then be told apart from one that is already idle.
-      const result = await withTimeout(paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } }), 5_000, t("serverLaunch.agentLookupTimeout"));
-      listed = true;
-      for (const { agent } of result.entries) {
-        if (agent.workspaceId !== workspaceId) continue;
-        seenAgents.add(agent.id);
-        const launchId = (agent.labels ?? {})[LAUNCH_LABEL];
-        if (launchId) seenLaunches.add(launchId);
-        if (agent.archivedAt || (agent.status !== "running" && agent.status !== "initializing")) continue;
-        count++;
+      let cursor: string | undefined;
+      const visited = new Set<string>();
+      for (let page = 0; page < 20; page++) {
+        const result = await withTimeout(paseo.agents.list({
+          filter: { includeArchived: false }, page: { limit: 200, ...(cursor ? { cursor } : {}) },
+        }), 5_000, t("serverLaunch.agentLookupTimeout"));
+        for (const { agent } of result.entries) {
+          if (agent.workspaceId !== workspaceId) continue;
+          seenAgents.add(agent.id);
+          const launchId = (agent.labels ?? {})[LAUNCH_LABEL];
+          if (launchId) seenLaunches.add(launchId);
+          if (agent.archivedAt || (agent.status !== "running" && agent.status !== "initializing")) continue;
+          count++;
+        }
+        listed = true;
+        if (!result.pageInfo?.hasMore) break;
+        const next = result.pageInfo.nextCursor;
+        if (!next || visited.has(next)) break;
+        visited.add(next); cursor = next;
       }
-    } catch { /* Fall back to launch records below. */ }
+    } catch { listed = false; /* Fall back to launch records below. */ }
     if (!listed) {
       for (const record of await this.scanRecords()) {
         if (record.workspaceId !== workspaceId || record.stage !== "started" || !record.agentId || record.archivedAt) continue;

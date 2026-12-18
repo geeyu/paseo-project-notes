@@ -71,9 +71,14 @@ function fakePaseo(notes: BoardItem[]) {
     agents: {
       list: vi.fn(async (options: { filter?: { statuses?: string[]; includeArchived?: boolean }; page?: { limit?: number; cursor?: string } } = {}) => {
         const wanted = options.filter?.statuses;
-        const entries = agents.filter(agent => (options.filter?.includeArchived || !agent.archivedAt) && (!wanted || wanted.includes(agent.status)))
+        const all = agents.filter(agent => (options.filter?.includeArchived || !agent.archivedAt) && (!wanted || wanted.includes(agent.status)))
           .map(agent => ({ agent: { id: agent.id, workspaceId: agent.workspaceId, status: agent.status, archivedAt: agent.archivedAt, labels: agent.labels ?? {} } }));
-        return { requestId: "r", entries, pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } };
+        const offset = options.page?.cursor ? Number(options.page.cursor) : 0;
+        const limit = options.page?.limit ?? all.length;
+        const entries = all.slice(offset, offset + limit);
+        const nextOffset = offset + entries.length;
+        const hasMore = nextOffset < all.length;
+        return { requestId: "r", entries, pageInfo: { nextCursor: hasMore ? String(nextOffset) : null, prevCursor: offset > 0 ? String(Math.max(0, offset - limit)) : null, hasMore } };
       }),
       ref: vi.fn((id: string) => ({ id, archive: vi.fn(async () => { const agent = agents.find(entry => entry.id === id); if (agent) agent.archivedAt = now; log.archivedAgents.push(id); }) })),
     },
@@ -185,6 +190,23 @@ describe("reusable Spaces", () => {
     expect(await internal.runningInSpace(h.paseo, "ws-1")).toBe(1);
     h.agents[0]!.status = "idle";
     expect(await internal.runningInSpace(h.paseo, "ws-1")).toBe(0);
+  });
+
+  it("pages past the first agent directory page when enforcing concurrent", async () => {
+    const h = fakePaseo(notes);
+    await service.start(inputFor("launch-page-0001", ITEM_A), h.paseo);
+    expect(await settle("launch-page-0001", h.paseo)).toMatchObject({ stage: "started" });
+    h.agents[0]!.status = "idle";
+    // Push the running agent of this Space onto the second directory page.
+    h.agents.unshift(...Array.from({ length: 200 }, (_, index) => ({
+      id: `agent-other-${index}`, workspaceId: "ws-other", status: "idle", archivedAt: null,
+    })));
+    h.agents[h.agents.length - 1]!.status = "running";
+
+    await service.start(inputFor("launch-page-0002", ITEM_B), h.paseo);
+    expect(await settle("launch-page-0002", h.paseo)).toMatchObject({ stage: "queued", workspaceId: "ws-1", agentId: null });
+    expect(h.log.agents).toHaveLength(1);
+    expect(h.api.agents.list).toHaveBeenCalledWith(expect.objectContaining({ page: { limit: 200, cursor: "200" } }));
   });
 
   it("runs another pass when a queue wake arrives after the pass's last pending check", async () => {

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { paseoHome } from "./store";
 import { withFileLock, type FileLockOptions } from "./file-lock";
@@ -58,9 +58,11 @@ export class TaxonomyStore {
     const value = taxonomySchema.parse({ ...next, revision });
     await mkdir(this.root, { recursive: true });
     const temp = `${this.file}.${randomUUID()}.tmp`;
-    await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-    await owned?.();
-    await rename(temp, this.file);
+    try {
+      await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+      await owned?.();
+      await rename(temp, this.file);
+    } finally { await unlink(temp).catch(() => {}); }
     return value;
   }
 
