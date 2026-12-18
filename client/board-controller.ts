@@ -153,6 +153,7 @@ export function useBoardController({ host, navigation, services, params, default
   const [designsOpen, setDesignsOpen] = useState(false);
   const [designFocusNote, setDesignFocusNote] = useState<string | null>(null);
   const [designFocusReport, setDesignFocusReport] = useState<string | null>(null);
+  const [designFocusArtboard, setDesignFocusArtboard] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [boardLayout, setBoardLayout] = useState(initialView?.boardLayout ?? true);
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
@@ -469,17 +470,22 @@ export function useBoardController({ host, navigation, services, params, default
     for (const item of visibleItems) columns[item.status].push(item);
     return columns;
   }, [visibleItems]);
-  // A task's design opens inside this plugin's design page, focused on that task's design.
-  const openDesign = useCallback((itemId: string) => {
+  // A task's design opens inside this plugin's design page, focused on that task's design (optionally one artboard).
+  const openDesign = useCallback((itemId: string, artboardId: string | null = null) => {
     const design = designs[itemId] ?? null;
     if (!design) { toast.show(t("designs.noLaunch"), { variant: "error" }); return; }
     setDesignFocusReport(null);
+    setDesignFocusArtboard(artboardId);
     setDesignFocusNote(itemId);
     setDesignsOpen(true);
   }, [designs, toast]);
+  const openDesignArtboard = useCallback((itemId: string, artboardId: string) => {
+    openDesign(itemId, artboardId);
+  }, [openDesign]);
   const openDesignReport = useCallback((itemId: string, reportId: string) => {
     const design = designs[itemId] ?? null;
     if (!design) { toast.show(t("designs.noLaunch"), { variant: "error" }); return; }
+    setDesignFocusArtboard(null);
     setDesignFocusReport(reportId);
     setDesignFocusNote(itemId);
     setDesignsOpen(true);
@@ -497,6 +503,8 @@ export function useBoardController({ host, navigation, services, params, default
     appliedDesign.current = token;
     if (designItem && designs[designItem]) { setDesignFocusNote(designItem); setDesignsOpen(true); return; }
     setDesignFocusNote(null);
+    setDesignFocusReport(null);
+    setDesignFocusArtboard(null);
     setDesignsOpen(true);
   }, [designParam, designItem, designs]);
   const editor = sheet?.mode === "editor" ? sheet.editor : null;
@@ -783,7 +791,7 @@ export function useBoardController({ host, navigation, services, params, default
     projects, repos, projectOf, projectName, poolOf, poolById, poolLabel, asProject, repoIdsFor, reposFor, defaultRepoFor, knownTags,
     search, setSearch, needle, settledSearch, clearFilters, filterPanelOpen, setFilterPanelOpen,
     spaceEntries, spaceMode, spaceConfig, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel,
-    designs, designIds, designsOpen, setDesignsOpen, designFocusNote, setDesignFocusNote, designFocusReport, setDesignFocusReport, openDesign, openDesignReport,
+    designs, designIds, designsOpen, setDesignsOpen, designFocusNote, setDesignFocusNote, designFocusReport, setDesignFocusReport, designFocusArtboard, setDesignFocusArtboard, openDesign, openDesignArtboard, openDesignReport,
     exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen, manageOpen, setManageOpen, openMenu,
     closedSections, openSection, toggleSection,
     sheet, setSheet, sheetItem, detailStack, editor, editorParent, editorRepos, editorChangedElsewhere, latestEditorItem,

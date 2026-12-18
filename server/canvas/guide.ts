@@ -15,8 +15,10 @@ export function designGuide(): string {
   return `# Designs
 
 This folder holds designs shown on the Design canvas in Paseo. The user looks at them there,
-points at elements and writes comments, and asks you to revise. This folder is the working
-directory every path below is relative to.
+points at elements and writes comments, and asks you to revise. Designs live in the plugin's own
+data library (\`$PASEO_HOME/plugin-data/project-notes/designs/<key>/<slug>/\`); never create a
+\`design/\` folder or \`canvas.json\` inside a business repository. Use the design tools (or the
+absolute \`directory\` returned by \`design_create\`) to resolve paths.
 
 ## Layout
 
@@ -69,6 +71,9 @@ directory every path below is relative to.
 
 A design for a product feature or flow is a staged design document in one slug, not a set of unrelated screens. Follow docs/DESIGN-DOC-SPEC.md in the plugin repo; the short form:
 
+- **Never pack several stages or seven or eight pages into one giant artboard.** Split by stage into separate small artboards, one artboard explains one thing clearly, and declare \`stageId\` plus \`layout\` (\`flow\` / \`diagram\` / \`fixed\`) on every artboard in \`design.json\`.
+- When reporting business relationships, architecture proposals or verification results, prefer \`design_add_report\` with a clear visual HTML report so the user can review it block by block on a phone.
+
 - One slug for the whole design. Groups: 00 总览, 01 概念, 02 方案, 03 流程, 04 页面, 05 交付.
 - Versions are progressive: V0 概念设计 → V1 方案与契约 → V2 完整流程 → V3 页面与状态 → V4 交付与验收. Do not jump to V3 pages before V1/V2 exist.
 - The first artboard (00-overview.html) carries a version list: current version/date, goal, deliverables, change list (added/changed/removed), checklist with ☑/☐ and IDs (V1-01…), open decisions with a default recommendation, and the condition to enter the next version.
@@ -76,7 +81,7 @@ A design for a product feature or flow is a staged design document in one slug, 
 - V0: goal/metrics, users/scenarios, in/out of scope, concepts/glossary, concept map, alternatives, risks, open decisions.
 - V1: entities/fields, data ownership, state machine, API contracts with real request/response JSON, sequences (normal/failure/retry/concurrency), slices/order, migration/rollback.
 - V2: end-to-end main flow, branches, error/edge cases, flow map linking to pages, clickable in Run mode.
-- V3: one artboard per screen/state, every V2 step covered, full state matrix (default/hover/focus/disabled/empty/loading/error/partial/forbidden/extreme), real fields and data, phone 390px, design_check 0 error.
+- V3: one small artboard per screen/state (never a giant multi-screen board), every V2 step covered, full state matrix (default/hover/focus/disabled/empty/loading/error/partial/forbidden/extreme), real fields and data, phone 390px, design_check 0 error.
 - V4: index (artboard ↔ flow step), acceptance checklist traceable to V0 metrics, open items with owner/default, implementation notes reusing existing concepts, Run main path working, implementation reference screenshots added.
 - When revising, update the overview version list first: version, date, goal, change list, checklist deltas. Keep existing data-dc-id and do not delete obsolete artboards; move them to group 99 作废.
 - If the user asks for one stage only, stop at that version and mark later versions as pending; never skip ahead.

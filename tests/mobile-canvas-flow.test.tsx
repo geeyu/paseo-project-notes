@@ -500,3 +500,34 @@ describe("mobile canvas flow", () => {
     expect(host.calls.filter((call) => call.name === "project-notes.canvas.get_report").map((call) => (call.input as { reportId: string }).reportId)).toEqual(["r-compare-1", "r-research-1"]);
   });
 });
+
+describe("mobile canvas block paging", () => {
+  it("enters the requested artboard directly from initialArtboardId, skipping the overview", async () => {
+    current = makeDesign({ workflow: { state: "in_review", workingVersion: "v1.0", decisions: [] } });
+    const { renderer } = await mountPanel({ initialArtboardId: "a2" });
+    const tree = treeText(renderer);
+    expect(tree).toContain("主流程");
+    expect(tree).toContain("03 完整流程 · 1/1");
+    expect(tree).not.toContain("overviewGoalTitle");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["artboardPrev", "artboardNext", "catalog"]));
+    expect(renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "artboardPrev")[0]!.props.disabled).toBe(false);
+    expect(renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "artboardNext")[0]!.props.disabled).toBe(true);
+    await act(async () => renderer.unmount());
+  });
+
+  it("steps through the ordered chapter sequence with prev/next and disables at the ends", async () => {
+    current = makeDesign({ workflow: { state: "drafting" } });
+    const { renderer } = await mountPanel();
+    // Draft lands on the first artboard of the ordered chapter sequence.
+    expect(treeText(renderer)).toContain("概念图");
+    expect(renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "artboardPrev")[0]!.props.disabled).toBe(true);
+    await pressLabel(renderer, "artboardNext");
+    expect(treeText(renderer)).toContain("主流程");
+    expect(treeText(renderer)).toContain("03 完整流程 · 1/1");
+    expect(renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "artboardNext")[0]!.props.disabled).toBe(true);
+    await pressLabel(renderer, "artboardPrev");
+    expect(treeText(renderer)).toContain("概念图");
+    expect(renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "artboardPrev")[0]!.props.disabled).toBe(true);
+    await act(async () => renderer.unmount());
+  });
+});

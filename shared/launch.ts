@@ -199,6 +199,22 @@ export const designStatusSchema = z.object({
   reportCount: z.number().int().nonnegative().optional(),
   /** A new baseline is confirmed but an active implementation page of the task has not received it yet. */
   needsDevSync: z.boolean().optional(),
+  /** Artboards grouped by their stage for direct deep links from the task detail (capped at 24 artboards). */
+  stageArtboards: z.array(z.object({
+    stageId: z.string(),
+    stageTitle: z.string(),
+    artboards: z.array(z.object({
+      id: z.string(),
+      title: z.string(),
+      changed: z.boolean().optional(),
+    })),
+  })).optional(),
+  /** Attached reports for direct deep links from the task detail (capped at 10 reports). */
+  reports: z.array(z.object({
+    id: z.string(),
+    title: z.string(),
+    kind: z.enum(["research", "review", "verify", "note"]),
+  })).optional(),
 });
 /**
  * Where each note's design stands, for cards and the detail: which branch the design repository is on and the commit

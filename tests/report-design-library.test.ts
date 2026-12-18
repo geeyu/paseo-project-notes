@@ -1,12 +1,9 @@
-import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { DesignLibrary, cleanDesign, createLibraryDesign, listActiveDesigns, readDesignFolders, renameLibraryDesign, updateDesignFolder } from "../server/design-library";
+import { DesignLibrary, cleanDesign, createLibraryDesign, listActiveDesigns, readDesignFolders, renameLibraryDesign, restoreDesignSnapshot, snapshotDesign, updateDesignFolder } from "../server/design-library";
 
-const run = promisify(execFile);
 const directories: string[] = [];
 
 afterEach(async () => {
@@ -56,7 +53,7 @@ describe("DesignLibrary", () => {
     expect(manifest.artboards[1]).toMatchObject({ file: "b2.html", group: "01 规则" });
   });
 
-  it("copies a design into the git library and commits it with slug, title and time", async () => {
+  it("copies an external design into the flat library and returns a stable 12-hex content fingerprint", async () => {
     const { source, library } = await designFixture();
     const result = await library.snapshotDesign({ key: "note-item-1", slug: "login", sourceDir: source, title: "登录改造" });
     expect(result.key).toBe("note-item-1");
@@ -64,7 +61,7 @@ describe("DesignLibrary", () => {
     expect(result.dir).toBe("note-item-1/login");
     expect(result.previous).toBeNull();
     expect(result.snapshotCreated).toBe(true);
-    expect(result.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(result.commit).toMatch(/^[0-9a-f]{12}$/);
     expect(result.files).toEqual(expect.arrayContaining(["design.json", "a1.html", "design.css", "references/logo.svg"]));
     expect(result.files).not.toContain(".git/config");
     expect(result.files).not.toContain(".secret");
@@ -73,30 +70,56 @@ describe("DesignLibrary", () => {
     expect(await readFile(path.join(target, "a1.html"), "utf8")).toContain("window.ready = true");
     await expect(stat(path.join(target, ".secret"))).rejects.toThrow();
     await expect(stat(path.join(target, ".git"))).rejects.toThrow();
+    await expect(stat(path.join(library.root, ".git"))).rejects.toThrow();
 
-    const { stdout } = await run("git", ["-C", library.root, "log", "-1", "--format=%H%n%s"], { timeout: 10_000 });
-    const [head, subject] = stdout.trim().split("\n");
-    expect(head).toBe(result.commit);
-    expect(subject).toContain("note-item-1/login");
-    expect(subject).toContain("登录改造");
-    expect(subject).toContain("2026-01-02T03:04:05.000Z");
+    // Same content → same fingerprint, independent of when it is snapshotted.
+    const again = await library.snapshotDesign({ key: "note-item-1", slug: "login", sourceDir: source, title: "登录改造" });
+    expect(again.commit).toBe(result.commit);
   });
 
-  it("makes a new commit on a second snapshot and keeps the previous commit", async () => {
+  it("updates the fingerprint and keeps the previous one when the source content changes", async () => {
     const { source, library } = await designFixture();
     const first = await library.snapshotDesign({ key: "note-item-2", slug: "login", sourceDir: source, title: "第一次" });
     await writeFile(path.join(source, "a1.html"), "<!doctype html><h1>第二版</h1>", "utf8");
     const second = await library.snapshotDesign({ key: "note-item-2", slug: "login", sourceDir: source, title: "第二次" });
     expect(second.commit).not.toBe(first.commit);
     expect(second.previous).toBe(first.commit);
-    const { stdout } = await run("git", ["-C", library.root, "rev-list", "--count", "HEAD"], { timeout: 10_000 });
-    expect(stdout.trim()).toBe("2");
-    const { stdout: log } = await run("git", ["-C", library.root, "log", "--format=%s"], { timeout: 10_000 });
-    expect(log).toContain("第二次");
+    expect(second.commit).toMatch(/^[0-9a-f]{12}$/);
     expect(await readFile(path.join(library.root, "note-item-2", "login", "a1.html"), "utf8")).toContain("第二版");
   });
 
-  it("lists designs with their latest commit and survives the source folder being archived or deleted", async () => {
+  it("stores baselines under baselines/<version>/ and restores working files while keeping live metadata", async () => {
+    const { source, library } = await designFixture();
+    const root = await mkdtemp(path.join(tmpdir(), "pn-baselines-"));
+    directories.push(root);
+    const env = { PASEO_HOME: root };
+    const created = await snapshotDesign({ key: "note-item-5", slug: "login", sourceDir: source, title: "登录改造" }, { env });
+    const target = path.join(root, "plugin-data", "project-notes", "designs", "note-item-5", "login");
+    expect(created.commit).toMatch(/^[0-9a-f]{12}$/);
+
+    const baseline = await snapshotDesign({ key: "note-item-5", slug: "login", sourceDir: target, version: "v1.0" }, { env });
+    expect(baseline.commit).toBe(created.commit);
+    expect(baseline.previous).toBeNull();
+    expect(await readFile(path.join(target, "baselines", "v1.0", "a1.html"), "utf8")).toContain("首页");
+    await expect(stat(path.join(target, "baselines", "v1.0", "baselines"))).rejects.toThrow();
+
+    await writeFile(path.join(target, "a1.html"), "<!doctype html><h1>改坏了</h1>", "utf8");
+    await writeFile(path.join(target, "workflow.json"), JSON.stringify({ version: 1, state: "revising" }));
+    await writeFile(path.join(target, "comments.json"), JSON.stringify({ version: 1, nextNumber: 1, comments: [] }));
+    await mkdir(path.join(target, "reports"), { recursive: true });
+    await writeFile(path.join(target, "reports", "r-keep01.md"), "# 保留");
+    await writeFile(path.join(target, "reports.json"), JSON.stringify({ version: 1, reports: [] }));
+
+    const restored = await restoreDesignSnapshot({ key: "note-item-5", slug: "login", version: "v1.0", targetDir: target }, { root: path.join(root, "plugin-data", "project-notes", "designs") });
+    expect(restored.files).toContain("a1.html");
+    expect(await readFile(path.join(target, "a1.html"), "utf8")).toContain("首页");
+    expect(JSON.parse(await readFile(path.join(target, "workflow.json"), "utf8"))).toMatchObject({ state: "revising" });
+    expect(await readFile(path.join(target, "reports", "r-keep01.md"), "utf8")).toBe("# 保留");
+    expect(await readFile(path.join(target, "baselines", "v1.0", "a1.html"), "utf8")).toContain("首页");
+    void library;
+  });
+
+  it("lists designs with their latest fingerprint and survives the source folder being archived or deleted", async () => {
     const { root, source, library } = await designFixture();
     const first = await library.snapshotDesign({ key: "note-item-3", slug: "login", sourceDir: source, title: "登录改造" });
     await rm(path.join(root, "source"), { recursive: true, force: true });
@@ -114,7 +137,7 @@ describe("DesignLibrary", () => {
 
     const cleaned = await library.cleanDesign("note-item-3", "login");
     expect(cleaned.removed).toEqual(["note-item-3/login"]);
-    expect(cleaned.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(cleaned.commit).toBeNull();
     expect(await library.listDesigns()).toEqual([]);
   });
 
@@ -130,7 +153,7 @@ describe("DesignLibrary", () => {
     expect(await library.listDesigns()).toEqual([]);
   });
 
-  it("rejects path traversal in key and slug", async () => {
+  it("rejects path traversal in key, slug and baseline version", async () => {
     const { root, source, library } = await designFixture();
     await expect(library.snapshotDesign({ key: "../evil", slug: "login", sourceDir: source })).rejects.toThrow(/非法的设计库 key/);
     await expect(library.snapshotDesign({ key: "note-1", slug: "../../evil", sourceDir: source })).rejects.toThrow(/非法的设计 slug/);
@@ -138,8 +161,13 @@ describe("DesignLibrary", () => {
     await expect(library.cleanDesign("../evil")).rejects.toThrow(/非法的设计库 key/);
     await expect(stat(path.join(root, "evil"))).rejects.toThrow();
     await expect(stat(path.join(root, "designs", "evil"))).rejects.toThrow();
+    const target = path.join(root, "designs", "note-1", "login");
+    await mkdir(target, { recursive: true });
+    await expect(library.snapshotDesign({ key: "note-1", slug: "login", sourceDir: target, version: "../../etc" })).rejects.toThrow();
+    await expect(restoreDesignSnapshot({ key: "note-1", slug: "login", version: "../../etc", targetDir: target })).rejects.toThrow();
   });
-  it("renames folders and designs, and creates a new design under a folder", async () => {
+
+  it("renames folders and designs, and creates a new design under a unified library folder", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "pn-design-folders-"));
     directories.push(root);
     const env = { PASEO_HOME: root };
@@ -153,42 +181,10 @@ describe("DesignLibrary", () => {
     await renameLibraryDesign(created.key, created.slug, "改名后的设计稿", env);
     expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).title).toBe("改名后的设计稿");
     expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).artboards).toHaveLength(1);
-  });
-  it("creates a new design in the live design repo when the folder is a live workspace, and cleans it from there", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "pn-live-create-"));
-    directories.push(root);
-    const repo = path.join(root, "design-repo");
-    const home = path.join(root, "home");
-    await mkdir(path.join(repo, "designs", "ws-live1", "existing"), { recursive: true });
-    await writeFile(path.join(repo, "designs", "ws-live1", "existing", "design.json"), JSON.stringify({ version: 1, title: "已有", artboards: [] }), "utf8");
-    await mkdir(path.join(home, "plugin-data", "project-notes"), { recursive: true });
-    await writeFile(path.join(home, "plugin-data", "project-notes", "canvas-registry.json"), JSON.stringify({ version: 1, repo, entries: { "ws-live1": { dir: "designs/ws-live1", designKey: "ws-live1" } } }), "utf8");
-    const env = { PASEO_HOME: home, PASEO_DESIGN_REPO: repo, HOME: root };
-    const created = await createLibraryDesign("ws-live1", "新建设计", env);
-    const liveFile = path.join(repo, "designs", "ws-live1", created.slug, "design.json");
-    expect(JSON.parse(await readFile(liveFile, "utf8")).title).toBe("新建设计");
-    expect((await listActiveDesigns(env)).map(item => item.slug)).toContain(created.slug);
-    // Snapshot library has no copy: the design lives in the live repo, so the agent can edit it.
-    expect(await stat(path.join(home, "plugin-data", "project-notes", "designs", "ws-live1", created.slug)).catch(() => null)).toBeNull();
-    const cleaned = await cleanDesign("ws-live1", created.slug, { env });
-    expect(cleaned.removed).toContain(path.join("designs", "ws-live1", created.slug));
-    expect(await stat(path.join(repo, "designs", "ws-live1", created.slug)).catch(() => null)).toBeNull();
-    expect(await stat(liveFile).catch(() => null)).toBeNull();
-  });
-  it("creates inside the snapshot library when the folder is not a live registry workspace", async () => {
-    const root = await mkdtemp(path.join(tmpdir(), "pn-snapshot-folder-"));
-    directories.push(root);
-    const repo = path.join(root, "design-repo");
-    const home = path.join(root, "home");
-    await mkdir(path.join(repo, "designs"), { recursive: true });
-    await mkdir(path.join(home, "plugin-data", "project-notes"), { recursive: true });
-    await writeFile(path.join(home, "plugin-data", "project-notes", "canvas-registry.json"), JSON.stringify({ version: 1, repo, entries: {} }), "utf8");
-    const env = { PASEO_HOME: home, PASEO_DESIGN_REPO: repo, HOME: root };
-    const created = await createLibraryDesign("folder-new", "快照库里的新设计", env);
-    const snap = path.join(home, "plugin-data", "project-notes", "designs", created.key, created.slug, "design.json");
-    expect(JSON.parse(await readFile(snap, "utf8")).title).toBe("快照库里的新设计");
-    expect(await stat(path.join(repo, "designs", created.key)).catch(() => null)).toBeNull();
-    const library = new DesignLibrary(path.join(home, "plugin-data", "project-notes", "designs"));
-    expect((await library.listDesigns()).map(item => `${item.key}/${item.slug}`)).toContain(`${created.key}/${created.slug}`);
+    expect((await listActiveDesigns(env)).map(item => `${item.key}/${item.slug}`)).toContain(`${created.key}/${created.slug}`);
+
+    const cleaned = await cleanDesign(created.key, created.slug, { env });
+    expect(cleaned.removed).toEqual([`${created.key}/${created.slug}`]);
+    expect(await stat(dir).catch(() => null)).toBeNull();
   });
 });

@@ -49,6 +49,7 @@ export interface DesktopWorkspaceProps {
   openAgent?(agentId: string): void;
   onClose?(): void;
   initialReportId?: string | null;
+  initialArtboardId?: string | null;
   onStartImplementation?(input: { slug: string; title: string; prompt: string }): Promise<"agent" | "chat">;
 }
 
@@ -75,6 +76,7 @@ export function DesktopWorkspace({
   openAgent,
   onClose,
   initialReportId,
+  initialArtboardId,
   onStartImplementation,
 }: DesktopWorkspaceProps) {
   const colors = theme.colors;
@@ -137,12 +139,17 @@ export function DesktopWorkspace({
     return counts;
   }, [view?.comments]);
 
-  // First load lands on the requested report, else on the overview when review/revision/decisions need attention.
+  // First load lands on the requested artboard or report, else on the overview when review/revision/decisions need attention.
   useEffect(() => {
     if (!view?.manifest || !entry.slug) return;
-    const landing = `${entry.slug}:${initialReportId ?? ""}`;
+    const landing = `${entry.slug}:${initialReportId ?? ""}:${initialArtboardId ?? ""}`;
     if (landed.current === landing) return;
     landed.current = landing;
+    if (initialArtboardId && view.artboards.some(artboard => artboard.id === initialArtboardId)) {
+      setSelectedArtboard(initialArtboardId);
+      setMode({ kind: "board" });
+      return;
+    }
     if (initialReportId && view.reports.some(report => report.id === initialReportId)) {
       setMode({ kind: "report", id: initialReportId });
       return;
@@ -150,7 +157,14 @@ export function DesktopWorkspace({
     const w = view.workflow;
     const attention = w.state === "in_review" || w.state === "revising" || w.decisions.some(decision => decision.status === "open") || needsDevSyncOf(w, view.devAgents ?? []);
     setMode(attention ? { kind: "overview" } : { kind: "board" });
-  }, [view, entry.slug, initialReportId]);
+  }, [view, entry.slug, initialReportId, initialArtboardId]);
+
+  // Bring the selected artboard into view once the canvas has rendered it.
+  useEffect(() => {
+    if (mode.kind !== "board" || !selectedArtboard) return;
+    const host = hostRef.current as unknown as { querySelector?: (selector: string) => { scrollIntoView?: (options: unknown) => void } | null } | null;
+    host?.querySelector?.(`[data-board="${selectedArtboard}"]`)?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  }, [mode.kind, selectedArtboard, hostRef, view?.version]);
 
   // Keep the current report/artboard valid while the design reloads.
   useEffect(() => {

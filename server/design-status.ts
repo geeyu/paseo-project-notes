@@ -1,21 +1,14 @@
-import { execFile } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { promisify } from "node:util";
+import { manifestSchema, normalizeStages, type AttachedReportKind, type Manifest } from "../shared/canvas/design";
+import { stageIdOf } from "../shared/canvas/view";
 import type { DesignStatus } from "../shared/launch";
 import { daemonHome } from "./steerable-providers";
-import { registryFile } from "./canvas/registry";
-import { isImplementationStage, needsDevSyncFor, readDesignState } from "./design-library";
+import { isImplementationStage, listDesigns, needsDevSyncFor, readDesignState } from "./design-library";
 
-const run = promisify(execFile);
-/** A design read must never delay the board: git answers within this, or the branch is simply unknown. */
-const GIT_TIMEOUT_MS = 5_000;
-const BRANCH_TTL_MS = 60_000;
 const MAX_ITEMS = 100;
-
-/** The board shows which branch and commit a note's design is on; this plugin's canvas registry owns the index. */
-interface RegistryEntry { noteId?: unknown; lastCommit?: unknown; updatedAt?: unknown; state?: unknown; dir?: unknown; designKey?: unknown }
-interface RegistryFile { repo?: unknown; entries?: unknown }
+const MAX_STAGE_ARTBOARDS = 24;
+const MAX_STAGE_REPORTS = 10;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -25,35 +18,16 @@ function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
 }
 
-/** note id → the Space workspace ids its launches ran in (`plugin-data/project-notes/launches/*.json`). */
-async function defaultNoteWorkspaces(): Promise<Map<string, Set<string>>> {
-  const map = new Map<string, Set<string>>();
-  const dir = join(daemonHome(), "plugin-data", "project-notes", "launches");
-  const files = await readdir(dir).catch(() => [] as string[]);
-  await Promise.all(files.filter(file => file.endsWith(".json")).map(async (file) => {
-    try {
-      const record: unknown = JSON.parse(await readFile(join(dir, file), "utf8"));
-      if (!isObject(record) || record.archivedAt) return;
-      const itemId = text(record.itemId), workspaceId = text(record.workspaceId);
-      if (!itemId || !workspaceId) return;
-      const set = map.get(itemId) ?? new Set<string>();
-      set.add(workspaceId);
-      map.set(itemId, set);
-    } catch { /* one unreadable launch record must not hide the rest */ }
-  }));
-  return map;
-}
-
-/** `$PASEO_HOME/plugin-data/project-notes/canvas-registry.json`, where this plugin records its designs. */
-export function designRegistryFile(home = daemonHome()): string {
-  return registryFile({ PASEO_HOME: home });
-}
-
 export interface LaunchAgentRecordLite {
   itemId?: string | null;
   agentId?: string | null;
   workflowStage?: string | null;
   archivedAt?: string | null;
+}
+
+/** `$PASEO_HOME/plugin-data/project-notes/designs` — the single flat design library. */
+export function designLibraryDir(home = daemonHome()): string {
+  return join(home, "plugin-data", "project-notes", "designs");
 }
 
 async function defaultNoteLaunchRecords(): Promise<LaunchAgentRecordLite[]> {
@@ -75,45 +49,22 @@ async function defaultNoteLaunchRecords(): Promise<LaunchAgentRecordLite[]> {
   return records;
 }
 
-async function designFolderFor(repo: string | null, entry: RegistryEntry): Promise<{ slug: string; dir: string; title: string | null } | null> {
-  const relative = text(entry.dir);
-  if (!repo || !relative || relative.startsWith("/") || relative.includes("..")) return null;
-  const root = join(repo, relative);
-  const children = await readdir(root, { withFileTypes: true }).catch(() => []);
-  const slugs = children.filter(child => child.isDirectory() && !child.name.startsWith(".")).map(child => child.name).sort();
-  for (const slug of slugs) {
-    const dir = join(root, slug);
-    try {
-      await readFile(join(dir, "design.json"), "utf8");
-      let title: string | null = null;
-      try {
-        const manifest: unknown = JSON.parse(await readFile(join(dir, "design.json"), "utf8"));
-        if (isObject(manifest) && typeof manifest.title === "string" && manifest.title.trim()) title = manifest.title.trim();
-      } catch { /* keep the slug as title */ }
-      return { slug, dir, title };
-    } catch { /* not a design folder */ }
-  }
-  return null;
+export interface DesignStatusServiceOptions {
+  /** Designs library root; defaults to `$PASEO_HOME/plugin-data/project-notes/designs`. */
+  root?: () => string;
+  noteLaunchRecords?: () => Promise<LaunchAgentRecordLite[]>;
 }
 
 /**
- * Design status per note, from this plugin's canvas registry and the design repository's current branch.
- * Anything unavailable — no registry, no entry, no repository — is null, never an error: the board must render
- * with or without a design.
+ * Design status per note, read straight from the flat library folder `designs/note-<itemId>/`.
+ * Anything unavailable — no folder, no slug, unreadable manifest — is null, never an error.
  */
 export class DesignStatusService {
-  private readonly branches = new Map<string, { value: string | null; at: number }>();
-  private readonly registryFile: () => string;
-  private readonly defaultRepo: () => string;
-  private readonly now: () => number;
-  private readonly noteWorkspaces: () => Promise<Map<string, Set<string>>>;
+  private readonly root: () => string;
   private readonly noteLaunchRecords: () => Promise<LaunchAgentRecordLite[]>;
 
-  constructor(options: { registryFile?: () => string; defaultRepo?: () => string; now?: () => number; noteWorkspaces?: () => Promise<Map<string, Set<string>>>; noteLaunchRecords?: () => Promise<LaunchAgentRecordLite[]> } = {}) {
-    this.registryFile = options.registryFile ?? (() => designRegistryFile());
-    this.defaultRepo = options.defaultRepo ?? (() => join(daemonHome(), "plugin-data", "project-notes", "designs-workspace"));
-    this.now = options.now ?? Date.now;
-    this.noteWorkspaces = options.noteWorkspaces ?? defaultNoteWorkspaces;
+  constructor(options: DesignStatusServiceOptions = {}) {
+    this.root = options.root ?? (() => designLibraryDir());
     this.noteLaunchRecords = options.noteLaunchRecords ?? defaultNoteLaunchRecords;
   }
 
@@ -122,102 +73,88 @@ export class DesignStatusService {
     const result: Record<string, DesignStatus | null> = {};
     for (const id of ids) result[id] = null;
     if (!ids.length) return result;
-    let raw: string;
-    try { raw = await readFile(this.registryFile(), "utf8"); }
-    catch { return result; }
-    let registry: RegistryFile | null = null;
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      registry = isObject(parsed) ? parsed : null;
-    } catch { return result; }
-    if (!registry) return result;
-    const entries = isObject(registry.entries) ? registry.entries : {};
-    const byNote = new Map<string, RegistryEntry>();
-    const byWorkspace = new Map<string, RegistryEntry>();
-    for (const entry of Object.values(entries)) {
-      if (!isObject(entry) || entry.state === "purged") continue;
-      const noteId = text(entry.noteId);
-      if (noteId) byNote.set(noteId, entry);
-      for (const workspaceId of Array.isArray(entry.workspaceIds) ? entry.workspaceIds : []) {
-        if (typeof workspaceId === "string" && workspaceId && !byWorkspace.has(workspaceId)) byWorkspace.set(workspaceId, entry);
-      }
-    }
-    // A design bound to a task's Space (launch record) is that task's design even when it is keyed by the workspace.
-    let workspaces: Map<string, Set<string>> | null = null;
-    const pick = (id: string): RegistryEntry | undefined => {
-      const direct = entries[`note-${id}`];
-      if (isObject(direct) && direct.state !== "purged") return direct;
-      const named = byNote.get(id);
-      return named;
-    };
-    const repo = this.repoOf(registry);
-    const branch = await this.branchOf(repo);
+    const root = this.root();
+    const entries = await listDesigns({ root }).catch(() => []);
     let launchRecords: LaunchAgentRecordLite[] | null = null;
     for (const id of ids) {
-      let entry = pick(id);
-      if (!entry) {
-        workspaces ??= await this.noteWorkspaces().catch(() => new Map<string, Set<string>>());
-        for (const workspaceId of workspaces.get(id) ?? []) {
-          entry = byWorkspace.get(workspaceId);
-          if (entry) break;
-        }
-      }
+      const key = `note-${id}`;
+      const entry = entries.find(candidate => candidate.key === key);
       if (!entry) continue;
-      const base: DesignStatus = { branch, commit: text(entry.lastCommit), updatedAt: text(entry.updatedAt) };
-      const folder = await designFolderFor(repo, entry).catch(() => null);
-      if (!folder) {
-        result[id] = base;
-        continue;
-      }
-      const state = await readDesignState(folder.dir).catch(() => null);
-      if (!state) {
-        result[id] = base;
-        continue;
-      }
-      launchRecords ??= await this.noteLaunchRecords().catch(() => []);
-      const activeImplementationAgentIds = [
-        ...new Set(
-          launchRecords
-            .filter(record => record.itemId === id && !record.archivedAt && record.agentId && isImplementationStage(record.workflowStage))
-            .map(record => record.agentId!)
-        ),
-      ];
-      result[id] = {
-        ...base,
-        key: text(entry.designKey) ?? `note-${id}`,
-        slug: folder.slug,
-        title: folder.title ?? folder.slug,
-        lifecycleState: state.workflow.state,
-        activeBaseline: state.workflow.activeBaseline,
-        workingVersion: state.workflow.workingVersion,
-        openDecisions: state.workflow.decisions.filter(decision => decision.status === "open").length,
-        openComments: state.openComments,
-        reportCount: state.reports.length,
-        needsDevSync: needsDevSyncFor(state.workflow, activeImplementationAgentIds),
+      const dir = join(root, entry.key, entry.slug);
+      const state = await readDesignState(dir).catch(() => null);
+      const base: DesignStatus = {
+        branch: null,
+        commit: entry.lastCommit,
+        updatedAt: entry.updatedAt,
+        key: entry.key,
+        slug: entry.slug,
+        title: entry.title,
+        ...(state ? {
+          lifecycleState: state.workflow.state,
+          activeBaseline: state.workflow.activeBaseline,
+          workingVersion: state.workflow.workingVersion,
+          openDecisions: state.workflow.decisions.filter(decision => decision.status === "open").length,
+          openComments: state.openComments,
+          reportCount: state.reports.length,
+        } : {}),
       };
+      if (state) {
+        const manifest = await readManifestFile(dir);
+        const stageArtboards = stageArtboardsOf(manifest, state.workflow.pendingChanges);
+        if (stageArtboards.length) base.stageArtboards = stageArtboards;
+        const reports = state.reports.slice(0, MAX_STAGE_REPORTS).map(report => ({
+          id: report.id,
+          title: report.title,
+          kind: report.kind as AttachedReportKind,
+        }));
+        if (reports.length) base.reports = reports;
+        launchRecords ??= await this.noteLaunchRecords().catch(() => []);
+        const activeImplementationAgentIds = [
+          ...new Set(
+            launchRecords
+              .filter(record => record.itemId === id && !record.archivedAt && record.agentId && isImplementationStage(record.workflowStage))
+              .map(record => record.agentId!),
+          ),
+        ];
+        base.needsDevSync = needsDevSyncFor(state.workflow, activeImplementationAgentIds);
+      }
+      result[id] = base;
     }
     return result;
   }
+}
 
-  private repoOf(registry: RegistryFile): string | null {
-    const configured = process.env.PASEO_DESIGN_REPO?.trim();
-    if (configured) return configured;
-    const recorded = text(registry.repo);
-    if (recorded) return recorded;
-    try { return this.defaultRepo(); } catch { return null; }
-  }
+type PendingChange = { artboardId?: string; stageId?: string };
 
-  private async branchOf(repo: string | null): Promise<string | null> {
-    if (!repo) return null;
-    const at = this.now(), cached = this.branches.get(repo);
-    if (cached && at - cached.at < BRANCH_TTL_MS) return cached.value;
-    let value: string | null = null;
-    try {
-      const { stdout } = await run("git", ["-C", repo, "rev-parse", "--abbrev-ref", "HEAD"], { timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 });
-      const branch = stdout.trim();
-      value = branch && branch !== "HEAD" ? branch : null;
-    } catch { value = null; }
-    this.branches.set(repo, { value, at });
-    return value;
+async function readManifestFile(dir: string): Promise<Manifest | null> {
+  try {
+    const parsed = manifestSchema.safeParse(JSON.parse(await readFile(join(dir, "design.json"), "utf8")));
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
   }
+}
+
+function stageArtboardsOf(
+  manifest: Manifest | null,
+  pending: readonly PendingChange[],
+): NonNullable<DesignStatus["stageArtboards"]> {
+  if (!manifest || manifest.artboards.length === 0) return [];
+  const stages = normalizeStages(manifest);
+  const buckets = new Map<string, { stageId: string; stageTitle: string; artboards: Array<{ id: string; title: string; changed?: boolean }> }>();
+  for (const stage of stages) buckets.set(stage.id, { stageId: stage.id, stageTitle: stage.title, artboards: [] });
+  let count = 0;
+  for (const artboard of manifest.artboards) {
+    if (count >= MAX_STAGE_ARTBOARDS) break;
+    const stageId = stageIdOf(artboard, stages);
+    const bucket = stageId ? buckets.get(stageId) : undefined;
+    const stage = stageId ? stages.find(candidate => candidate.id === stageId) : undefined;
+    const target = bucket ?? (stage ? { stageId: stage.id, stageTitle: stage.title, artboards: [] } : null);
+    if (!target) continue;
+    if (!bucket && stage) buckets.set(stage.id, target);
+    const changed = pending.some(change => change.artboardId === artboard.id || (!change.artboardId && change.stageId === target.stageId));
+    target.artboards.push({ id: artboard.id, title: artboard.title, ...(changed ? { changed: true } : {}) });
+    count += 1;
+  }
+  return [...buckets.values()].filter(bucket => bucket.artboards.length > 0);
 }

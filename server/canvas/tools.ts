@@ -31,7 +31,6 @@ import { compressToWebp } from "./compress";
 import { designDir, designKeyFor, designRoot } from "./paths";
 import { agentLabels, designKeyFromLabels } from "./repo";
 import * as store from "./store";
-import * as sync from "./sync";
 
 function placeholderPage(title: string, artboardTitle: string): string {
   return `<!doctype html>
@@ -132,7 +131,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
     name: "design_create",
     title: "Create a design",
     // i18n-ignore
-    description: `Create a design on the Paseo Design canvas: makes <design folder>/<slug>/ with design.json and a placeholder HTML page per artboard, which you then overwrite with the real design. Read the design folder's ${README_FILE} for the conventions — in particular: the phone viewer has a 电脑 view (default, page at its designed width, pan/zoom) and a 手机 view where an artboard without a height reflows to the phone's width (~390px), so such a page must be responsive (single-column narrow layout, no horizontal overflow); a fixed-height artboard keeps its designed size and is scaled down. After the design is implemented in the app, screenshot the result at the same viewport and add it beside its artboard with design_add_reference, so the canvas shows the implementation next to the design.`,
+    description: `Create a design on the Paseo Design canvas: makes <design folder>/<slug>/ with design.json and a placeholder HTML page per artboard, which you then overwrite with the real design. Split by stage into separate small artboards — never put several stages or seven or eight pages on one giant artboard — and set stageId plus layout (flow/diagram/fixed) on each artboard. Read the design folder's ${README_FILE} for the conventions — in particular: the phone viewer has a 电脑 view (default, page at its designed width, pan/zoom) and a 手机 view where an artboard without a height reflows to the phone's width (~390px), so such a page must be responsive (single-column narrow layout, no horizontal overflow); a fixed-height artboard keeps its designed size and is scaled down. After the design is implemented in the app, screenshot the result at the same viewport and add it beside its artboard with design_add_reference, so the canvas shows the implementation next to the design. For business relationships, architecture proposals or verification results, prefer design_add_report with visual HTML content the user can review block by block on a phone.`,
     input: createInput,
     async execute(input, { agent, paseo }) {
       const root = agent.cwd;
@@ -173,7 +172,6 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
       }
       // Only lets the home screen open the design next to this agent's chat; the design works without it.
       await store.rememberDesignAgent(root, input.slug, agent.id, designKey).catch(() => {});
-      sync.touch(designKey);
       const files = checked.data.artboards.map((artboard) => `- ${dir}/${artboard.file} (${artboard.title}, ${artboard.width}px wide)`);
       return text(
         [
@@ -254,7 +252,6 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));
       }
-      sync.touch(designKey);
       const kb = Math.round(compressed.bytes / 1024);
       return text(
         [
@@ -331,7 +328,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
     async execute({ slug, resolutions }, { agent, paseo }) {
       const designKey = await currentKey(paseo, agent);
       const result = await store.resolveComments(agent.cwd, slug, resolutions, now(), designKey);
-      sync.touch(designKey ?? designKeyFor(agent.cwd));
+
       const parts: string[] = [];
       if (result.resolved.length) parts.push(`Resolved ${result.resolved.map((n) => `#${n}`).join(", ")}.`);
       if (result.unknown.length) parts.push(`No such comments: ${result.unknown.join(", ")}.`);
@@ -349,7 +346,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
       const read = await store.readManifest(agent.cwd, slug, designKey);
       if (!read.manifest) return failure(read.error);
       const { unused } = await store.setTweaks(agent.cwd, slug, tweaks, designKey);
-      sync.touch(designKey ?? designKeyFor(agent.cwd));
+
       const lines = [tweaks.length ? `Set ${tweaks.length} tweaks on "${slug}". They show in the canvas's Tweaks panel.` : `Removed the tweaks of "${slug}".`];
       if (unused.length) lines.push(`No page reads ${unused.join(", ")} yet: use var(${unused[0]}) in the CSS, or the control will do nothing.`);
       return text(lines.join("\n"), { unused });
@@ -457,7 +454,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
       });
       try {
         const result = await store.addDecision(agent.cwd, input.slug, decision, nowIso, designKey);
-        sync.touch(designKey ?? designKeyFor(agent.cwd));
+  
         return text(`Registered open decision ${result.decision.id}: ${result.decision.title}.`, {
           decision: result.decision,
           workflow: result.workflow,
@@ -496,7 +493,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
           nowIso,
           designKey,
         );
-        sync.touch(designKey ?? designKeyFor(agent.cwd));
+  
         return text(`Recorded ${input.kind} change on "${input.slug}": ${input.summary}`, {
           change: result.change,
           workflow: result.workflow,
@@ -517,7 +514,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
       const designKey = await currentKey(paseo, agent);
       try {
         const workflow = await store.submitReview(agent.cwd, slug, new Date(now()).toISOString(), designKey);
-        sync.touch(designKey ?? designKeyFor(agent.cwd));
+  
         return text(`"${slug}" is now ${workflow.state}.`, { workflow });
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));
@@ -528,7 +525,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
   const designAddReport = defineAgentTool({
     name: "design_add_report",
     title: "Attach a read-only report",
-    description: `Write a read-only report under ${REPORTS_DIR}/ and register it on a design: research, review, verify or note; format markdown, html or compare (structured verification JSON with pairs and checklist). The report is linked to the current active baseline automatically.`,
+    description: `Write a read-only report under ${REPORTS_DIR}/ and register it on a design: research, review, verify or note; format markdown, html or compare (structured verification JSON with pairs and checklist). The report is linked to the current active baseline automatically. Prefer this visual report for business relationships, architecture proposals and verification results so the user can review it block by block on a phone.`,
     input: z.object({
       slug: slugSchema,
       id: z.string().regex(/^r-[a-z0-9-]{4,48}$/).optional().describe("Omitted generates one"),
@@ -580,7 +577,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
           nowIso,
           designKey,
         );
-        sync.touch(designKey ?? designKeyFor(agent.cwd));
+  
         return text(`Attached report "${report.title}" (${report.kind} · ${report.format}) at ${report.file}.`, { report });
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));

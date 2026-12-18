@@ -81,6 +81,8 @@ export interface MobileCanvasPanelProps {
   initialSlug: string | null;
   /** An attached report to open straight away (from a task detail's report row). */
   initialReportId?: string | null;
+  /** An artboard to open straight away (from a task detail's stage pill). */
+  initialArtboardId?: string | null;
   /** True for archived snapshots; defaults to the snapshot workspace prefix. */
   readOnly?: boolean;
   /** The agent of the design's newest launch; null for snapshots or archived tasks. */
@@ -165,6 +167,7 @@ function MobileCanvasPanelBody({
   workspaceId,
   initialSlug,
   initialReportId,
+  initialArtboardId,
   readOnly,
   agentId,
   sendDisabledReason,
@@ -404,12 +407,16 @@ function MobileCanvasPanelBody({
   const needsSync = workflow ? needsDevSyncOf(workflow, devAgents) : false;
   const openDecisionCount = workflow ? openDecisionsOf(workflow).length : 0;
 
-  // First load of a design lands on the requested report, else the overview when review, revisions, decisions or dev sync need attention.
+  // First load of a design lands on the requested artboard/report, else the overview when review, revisions, decisions or dev sync need attention.
   useEffect(() => {
     if (!current || !activeSlug) return;
-    const landing = `${activeSlug}:${initialReportId ?? ""}`;
+    const landing = `${activeSlug}:${initialReportId ?? ""}:${initialArtboardId ?? ""}`;
     if (landedSlug.current === landing) return;
     landedSlug.current = landing;
+    if (initialArtboardId && current.artboards.some((artboard) => artboard.id === initialArtboardId)) {
+      setMode({ kind: "artboard", id: initialArtboardId });
+      return;
+    }
     if (initialReportId && current.reports.some((report) => report.id === initialReportId)) {
       setMode({ kind: "report", id: initialReportId });
       return;
@@ -423,7 +430,7 @@ function MobileCanvasPanelBody({
     const first = current.artboards[0];
     if (attention || !first) setMode({ kind: "overview" });
     else setMode({ kind: "artboard", id: first.id });
-  }, [current, activeSlug, initialReportId]);
+  }, [current, activeSlug, initialReportId, initialArtboardId]);
 
   // Keep the mode valid as designs refresh.
   useEffect(() => {
@@ -1121,6 +1128,12 @@ function MobileCanvasPanelBody({
     return t("statusApproved", { version: workflow.activeBaseline ?? workflow.workingVersion });
   }
 
+  const orderedArtboards = useMemo(() => {
+    if (!current) return [];
+    const { groups, other } = groupArtboardsByStage(current.stages, current.artboards);
+    return [...groups.flatMap((group) => group.artboards), ...other];
+  }, [current]);
+  const activeOrder = activeBoard ? orderedArtboards.findIndex((artboard) => artboard.id === activeBoard.id) : -1;
   const directoryLabel = (() => {
     if (!mode || mode.kind === "overview") return t("overviewLabel");
     if (mode.kind === "report") return t("report");
@@ -1292,6 +1305,8 @@ function MobileCanvasPanelBody({
       return { key: "open-dev", label: t("actionOpenDevPage"), disabled: false, onPress: runOpenDevPage };
     })();
 
+    const atFirst = activeOrder <= 0;
+    const atLast = activeOrder < 0 || activeOrder >= orderedArtboards.length - 1;
     return (
       <View
         style={{
@@ -1306,28 +1321,62 @@ function MobileCanvasPanelBody({
           backgroundColor: colors.surface0,
         }}
       >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("catalog")}
-          onPress={() => setDrawerOpen(true)}
-          style={({ pressed }) => ({
-            flex: 1,
-            minWidth: 0,
-            minHeight: 44,
-            flexDirection: "row",
-            alignItems: "center",
-            justifyContent: "center",
-            gap: 4,
-            paddingHorizontal: space.sm,
-            borderRadius: radius.md,
-            borderWidth: 1,
-            borderColor: colors.border,
-            backgroundColor: pressed ? colors.surface2 : colors.surface1,
-          })}
-        >
-          <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{directoryLabel}</Text>
-          <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>▴</Text>
-        </Pressable>
+        {mode?.kind === "artboard" && activeBoard ? (
+          <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("artboardPrev")}
+              accessibilityState={{ disabled: atFirst }}
+              disabled={atFirst}
+              onPress={() => { const target = orderedArtboards[activeOrder - 1]; if (target) openArtboard(target.id); }}
+              style={{ width: 30, minHeight: 44, alignItems: "center", justifyContent: "center", opacity: atFirst ? 0.35 : 1 }}
+            >
+              <Text style={{ color: colors.foreground, fontSize: 18, fontWeight: "600" }}>{"<"}</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("catalog")}
+              onPress={() => setDrawerOpen(true)}
+              style={({ pressed }) => ({ flex: 1, minWidth: 0, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 2, paddingHorizontal: 4, backgroundColor: pressed ? colors.surface2 : "transparent" })}
+            >
+              <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{directoryLabel}</Text>
+              <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>▴</Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("artboardNext")}
+              accessibilityState={{ disabled: atLast }}
+              disabled={atLast}
+              onPress={() => { const target = orderedArtboards[activeOrder + 1]; if (target) openArtboard(target.id); }}
+              style={{ width: 30, minHeight: 44, alignItems: "center", justifyContent: "center", opacity: atLast ? 0.35 : 1 }}
+            >
+              <Text style={{ color: colors.foreground, fontSize: 18, fontWeight: "600" }}>{">"}</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("catalog")}
+            onPress={() => setDrawerOpen(true)}
+            style={({ pressed }) => ({
+              flex: 1,
+              minWidth: 0,
+              minHeight: 44,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 4,
+              paddingHorizontal: space.sm,
+              borderRadius: radius.md,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: pressed ? colors.surface2 : colors.surface1,
+            })}
+          >
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{directoryLabel}</Text>
+            <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>▴</Text>
+          </Pressable>
+        )}
 
         <Pressable
           accessibilityRole="button"

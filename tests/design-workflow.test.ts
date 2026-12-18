@@ -1,9 +1,7 @@
-import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   artboardSchema,
@@ -33,9 +31,8 @@ import { registerHandlers } from "../server/canvas/handlers";
 import * as store from "../server/canvas/store";
 import { createDesignTools } from "../server/canvas/tools";
 import { DesignLibrary, designLibraryRoot, restoreDesignSnapshot } from "../server/design-library";
-import { DesignStatusService, designRegistryFile } from "../server/design-status";
-
-const run = promisify(execFile);
+import { DesignStatusService } from "../server/design-status";
+import { designDir, designRoot } from "../server/canvas/paths";
 const PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>首页</title></head><body><main data-dc-id="main"><h1 data-dc-id="title">首页标题</h1></main></body></html>`;
 const PAGE2 = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>流程</title></head><body><main data-dc-id="flow"><h1 data-dc-id="flow-title">主流程</h1></main></body></html>`;
 
@@ -59,9 +56,10 @@ const manifestOf = (overrides: Partial<Manifest> = {}): Manifest => ({
 });
 
 async function seedDesign(root: string, slug = "checkout", manifest: Manifest = manifestOf(), designKey?: string): Promise<string> {
-  const dir = path.join(root, "design", slug);
+  const dir = designDir(root, slug, designKey);
+  const base = designRoot(root, designKey);
   await mkdir(dir, { recursive: true });
-  await writeFile(path.join(root, "design", "canvas.json"), JSON.stringify({ version: 1 }));
+  await writeFile(path.join(base, "canvas.json"), JSON.stringify({ version: 1 }));
   await writeFile(path.join(dir, "design.json"), JSON.stringify(manifest));
   await writeFile(path.join(dir, "home.html"), PAGE);
   await writeFile(path.join(dir, "flow.html"), PAGE2);
@@ -265,11 +263,11 @@ describe("workflow store state machine", () => {
     })).rejects.toThrow("restore failed");
     expect((await store.readWorkflow(root, "checkout")).state).toBe("revising");
 
-    const commits: string[] = [];
-    const restored = await store.discardRevision(root, "checkout", { requestId: "r-discard" }, "2026-12-19T04:00:00.000Z", async (commit) => {
-      commits.push(commit);
+    const versions: string[] = [];
+    const restored = await store.discardRevision(root, "checkout", { requestId: "r-discard" }, "2026-12-19T04:00:00.000Z", async (version) => {
+      versions.push(version);
     });
-    expect(commits).toEqual(["1111111aaaa"]);
+    expect(versions).toEqual(["v1.0"]);
     expect(restored).toMatchObject({ state: "approved", activeBaseline: "v1.0", pendingChanges: [] });
     const replay = await store.discardRevision(root, "checkout", { requestId: "r-discard" }, "2026-12-19T05:00:00.000Z", async () => {
       throw new Error("must not restore twice");
@@ -297,7 +295,7 @@ describe("workflow store state machine", () => {
       { id: "home", title: "首页", file: "home.html", width: 1440 },
       { id: "flow", title: "流程", file: "flow.html", width: 1440 },
     ] }));
-    const expected = createHash("sha1").update(await readFile(path.join(root, "design", "checkout", "home.html"), "utf8")).digest("hex").slice(0, 16);
+    const expected = createHash("sha1").update(await readFile(path.join(designDir(root, "checkout"), "home.html"), "utf8")).digest("hex").slice(0, 16);
 
     await store.submitReview(root, "checkout", "2026-12-19T00:00:00.000Z");
     expect((await store.readWorkflow(root, "checkout")).state).toBe("in_review");
@@ -464,7 +462,7 @@ describe("agent narrow tools", () => {
     expect(report.structuredContent).toMatchObject({ report: { baselineVersion: "v1.0", kind: "review", format: "markdown" } });
     const saved = await store.readReports(root, "checkout");
     expect(saved.reports).toHaveLength(1);
-    const reportFile = await readFile(path.join(root, "design", "checkout", saved.reports[0]!.file), "utf8");
+    const reportFile = await readFile(path.join(designDir(root, "checkout"), saved.reports[0]!.file), "utf8");
     expect(reportFile).toContain("通过");
 
     const badReport = await tool("design_add_report").execute({
@@ -487,20 +485,18 @@ describe("server RPC handlers and library integration", () => {
   let saved: Record<string, string | undefined> = {};
 
   beforeAll(async () => {
-    saved = { home: process.env.PASEO_HOME, repo: process.env.PASEO_DESIGN_REPO };
+    saved = { home: process.env.PASEO_HOME };
     const base = await mkdtemp(path.join(tmpdir(), "pn-workflow-rpc-"));
     created.push(base);
     home = path.join(base, "home");
-    repo = path.join(base, "designs-repo");
     process.env.PASEO_HOME = home;
-    process.env.PASEO_DESIGN_REPO = repo;
-    await mkdir(path.join(repo, "designs", key), { recursive: true });
-    await writeFile(path.join(repo, "designs", key, "canvas.json"), JSON.stringify({ version: 1 }));
+    repo = designLibraryRoot();
+    await mkdir(path.join(repo, key), { recursive: true });
+    await writeFile(path.join(repo, key, "canvas.json"), JSON.stringify({ version: 1 }));
   });
 
   afterAll(() => {
     if (saved.home === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = saved.home;
-    if (saved.repo === undefined) delete process.env.PASEO_DESIGN_REPO; else process.env.PASEO_DESIGN_REPO = saved.repo;
   });
 
   function harness(options: { agents?: unknown[]; sent?: string[] } = {}) {
@@ -525,7 +521,7 @@ describe("server RPC handlers and library integration", () => {
     { id: "home", title: "首页", file: "home.html", width: 1440, group: "页面" },
     { id: "flow", title: "流程", file: "flow.html", width: 1440, group: "流程" },
   ] })): Promise<string> {
-    const dir = path.join(repo, "designs", key, slug);
+    const dir = path.join(repo, key, slug);
     await rm(dir, { recursive: true, force: true });
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, "design.json"), JSON.stringify(manifest));
@@ -559,7 +555,7 @@ describe("server RPC handlers and library integration", () => {
     });
     expect(approved.workflow).toMatchObject({ state: "approved", activeBaseline: "v1.0" });
     expect(approved.baseline.version).toBe("v1.0");
-    expect(approved.snapshotCommit).toMatch(/^[0-9a-f]{40}$/);
+    expect(approved.snapshotCommit).toMatch(/^[0-9a-f]{12}$/);
     const replay = await call<{ snapshotCommit: string }>(approveDesignRpc, { workspaceId, slug, requestId: "rpc-approve-1" });
     expect(replay.snapshotCommit).toBe(approved.snapshotCommit);
 
@@ -621,7 +617,7 @@ describe("server RPC handlers and library integration", () => {
     const approved = await call<{ baseline: { commit: string } }>(approveDesignRpc, { workspaceId, slug, requestId: "rpc-discard-approve" });
     await call(startRevisionRpc, { workspaceId, slug });
     await writeFile(path.join(dir, "home.html"), "<!doctype html><html><body>改坏了</body></html>");
-    await store.recordRevisionChange(repo, slug, { artboardId: "home", kind: "modified", summary: "改坏" }, "2026-12-19T01:00:00.000Z", key);
+    await store.recordRevisionChange(workspaceId, slug, { artboardId: "home", kind: "modified", summary: "改坏" }, "2026-12-19T01:00:00.000Z");
 
     const discarded = await call<{ workflow: { state: string; activeBaseline: string; pendingChanges: unknown[] } }>(discardRevisionRpc, {
       workspaceId, slug, confirm: true, requestId: "rpc-discard-1",
@@ -631,11 +627,11 @@ describe("server RPC handlers and library integration", () => {
     const workflow = JSON.parse(await readFile(path.join(dir, "workflow.json"), "utf8")) as { state: string; activeBaseline: string };
     expect(workflow.state).toBe("approved");
     expect(workflow.activeBaseline).toBe("v1.0");
-    expect(approved.baseline.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(approved.baseline.commit).toMatch(/^[0-9a-f]{12}$/);
 
-    // Direct restore helper rejects traversal in key/slug/commit.
-    await expect(restoreDesignSnapshot({ key: "../evil", slug, commit: approved.baseline.commit, targetDir: dir })).rejects.toThrow();
-    await expect(restoreDesignSnapshot({ key, slug, commit: "../../etc", targetDir: dir })).rejects.toThrow();
+    // Direct restore helper rejects traversal in key/slug/version.
+    await expect(restoreDesignSnapshot({ key: "../evil", slug, version: "v1.0", targetDir: dir })).rejects.toThrow();
+    await expect(restoreDesignSnapshot({ key, slug, version: "../../etc", targetDir: dir })).rejects.toThrow();
   });
 
   it("resolves decisions through RPC and rejects unknown decisions", async () => {
@@ -643,7 +639,7 @@ describe("server RPC handlers and library integration", () => {
     await writeSyntheticDesign(slug, manifestOf({ artboards: [{ id: "home", title: "首页", file: "home.html", width: 1440 }] }));
     const { call } = harness();
     const workspaceId = `pn:key:${key}`;
-    await store.addDecision(repo, slug, decision("d-rpc001"), "2026-12-19T00:00:00.000Z", key);
+    await store.addDecision(workspaceId, slug, decision("d-rpc001"), "2026-12-19T00:00:00.000Z");
     const resolved = await call<{ decision: { status: string; chosenOptionId: string }; workflow: { decisions: Array<{ id: string; status: string }> } }>(resolveDecisionRpc, {
       workspaceId, slug, decisionId: "d-rpc001", chosenOptionId: "overview",
     });
@@ -656,38 +652,31 @@ describe("server RPC handlers and library integration", () => {
 describe("design status and design library enrichment", () => {
   it("returns business state on design-status and computes needsDevSync from active implementation agents", async () => {
     const home = await tempDir("pn-status-");
-    const repo = path.join(home, "repo");
+    const designsRoot = path.join(home, "plugin-data", "project-notes", "designs");
     const itemId = "22222222-2222-4222-8222-222222222222";
     const key = `note-${itemId}`;
-    const designDir = path.join(repo, "designs", key, "checkout");
-    await mkdir(designDir, { recursive: true });
-    await run("git", ["init", "-q", "--initial-branch=main", repo]);
-    await run("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--allow-empty", "-qm", "init"]);
-    await writeFile(path.join(designDir, "design.json"), JSON.stringify(manifestOf()));
-    await writeFile(path.join(designDir, "workflow.json"), JSON.stringify({
+    const statusDir = path.join(designsRoot, key, "checkout");
+    await mkdir(statusDir, { recursive: true });
+    await writeFile(path.join(statusDir, "design.json"), JSON.stringify(manifestOf()));
+    await writeFile(path.join(statusDir, "home.html"), PAGE);
+    await writeFile(path.join(statusDir, "workflow.json"), JSON.stringify({
       version: 1,
       state: "approved",
       activeBaseline: "v1.1",
       workingVersion: "v1.1",
       pendingChanges: [],
-      baselines: [{ version: "v1.1", commit: "abcdef1234567", approvedAt: "2026-12-19T00:00:00.000Z", changes: [], syncedAgentIds: [] }],
+      baselines: [{ version: "v1.1", commit: "abcdef123456", approvedAt: "2026-12-19T00:00:00.000Z", changes: [], syncedAgentIds: [] }],
       decisions: [decision("d-open002")],
       updatedAt: "2026-12-19T00:00:00.000Z",
     }));
-    await writeFile(path.join(designDir, "reports.json"), JSON.stringify({
+    await writeFile(path.join(statusDir, "reports.json"), JSON.stringify({
       version: 1,
       reports: [{ id: "r-stat01", title: "调研", kind: "research", format: "markdown", file: "reports/r-stat01.md", createdBy: "agent", createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z" }],
     }));
-    await writeFile(path.join(designDir, "comments.json"), JSON.stringify({
+    await writeFile(path.join(statusDir, "comments.json"), JSON.stringify({
       version: 1, nextNumber: 2, comments: [
         { id: "c-aaaa11", number: 1, body: "待处理", anchor: { artboardId: "home", path: "body", tag: "body", text: "", html: "", rect: { x: 0, y: 0, width: 1, height: 1 } }, status: "pending", createdAt: 1 },
       ],
-    }));
-    const registry = designRegistryFile(home);
-    await mkdir(path.dirname(registry), { recursive: true });
-    await writeFile(registry, JSON.stringify({
-      repo,
-      entries: { [key]: { designKey: key, noteId: itemId, dir: `designs/${key}`, state: "active", lastCommit: "abcdef1", updatedAt: "2026-12-19T00:00:00.000Z" } },
     }));
 
     let launchRecords: Array<{ itemId: string; agentId: string; workflowStage?: string; archivedAt?: string | null }> = [
@@ -695,15 +684,14 @@ describe("design status and design library enrichment", () => {
       { itemId, agentId: "agent-dev", workflowStage: "implement" },
     ];
     const service = new DesignStatusService({
-      registryFile: () => registry,
-      defaultRepo: () => repo,
+      root: () => designsRoot,
       noteLaunchRecords: async () => launchRecords,
     });
     const pending = await service.status([itemId, "tel-unknown"]);
     expect(pending[itemId]).toMatchObject({
-      branch: "main",
-      commit: "abcdef1",
-      updatedAt: "2026-12-19T00:00:00.000Z",
+      branch: null,
+      commit: expect.stringMatching(/^[0-9a-f]{12}$/),
+      updatedAt: expect.any(String),
       key,
       slug: "checkout",
       title: "结算页改版",
@@ -714,16 +702,17 @@ describe("design status and design library enrichment", () => {
       openComments: 1,
       reportCount: 1,
       needsDevSync: true,
+      reports: [{ id: "r-stat01", title: "调研", kind: "research" }],
     });
     expect(pending["tel-unknown"]).toBeNull();
 
-    await writeFile(path.join(designDir, "workflow.json"), JSON.stringify({
+    await writeFile(path.join(statusDir, "workflow.json"), JSON.stringify({
       version: 1,
       state: "approved",
       activeBaseline: "v1.1",
       workingVersion: "v1.1",
       pendingChanges: [],
-      baselines: [{ version: "v1.1", commit: "abcdef1234567", approvedAt: "2026-12-19T00:00:00.000Z", changes: [], syncedAgentIds: ["agent-dev"] }],
+      baselines: [{ version: "v1.1", commit: "abcdef123456", approvedAt: "2026-12-19T00:00:00.000Z", changes: [], syncedAgentIds: ["agent-dev"] }],
       decisions: [],
       updatedAt: "2026-12-19T00:00:00.000Z",
     }));
@@ -737,6 +726,7 @@ describe("design status and design library enrichment", () => {
     const previousRepo = process.env.PASEO_DESIGN_REPO;
     process.env.PASEO_HOME = base;
     delete process.env.PASEO_DESIGN_REPO;
+    let stop: (() => Promise<void>) | undefined;
     try {
       const library = new DesignLibrary(designLibraryRoot());
       const itemId = "33333333-3333-4333-8333-333333333333";
@@ -777,7 +767,7 @@ describe("design status and design library enrichment", () => {
         workspaces: { list: vi.fn(async () => ({ entries: [], pageInfo: { nextCursor: null, hasMore: false } })) },
         agents: { list: vi.fn(async () => ({ entries: [], pageInfo: { nextCursor: null, hasMore: false } })) },
       };
-      contribute(server as never);
+      stop = contribute(server as never);
       const call = async (input: unknown) => {
         const entry = handlers.get(designLibraryListRpc.name)!;
         const parsed = entry.contract.input.parse(input);
@@ -800,6 +790,7 @@ describe("design status and design library enrichment", () => {
       expect(reportsOnly.designs.map((design) => design.slug)).toEqual(["legacy-report"]);
       expect(reportsOnly.attachedReports).toHaveLength(1);
     } finally {
+      await stop?.();
       if (previousHome === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previousHome;
       if (previousRepo === undefined) delete process.env.PASEO_DESIGN_REPO; else process.env.PASEO_DESIGN_REPO = previousRepo;
     }

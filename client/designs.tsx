@@ -12,8 +12,6 @@ import { readTaxonomyRpc } from "../shared/taxonomy";
 import { Banner, Button, EmptyState, IconButton, SearchField, Skeleton, TextField, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
 import { DesignCanvasView } from "./design-canvas-view";
 
-const REPOSITORY_PATH = "plugin-data/project-notes/designs";
-
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
@@ -80,7 +78,7 @@ export function DesignsScreen(props: PluginScreenProps) {
  * 设计稿 home: browse design snapshots (including archived tasks) like the design-canvas home feed.
  * Clicking a card opens the design whiteboard; export, clean, comments and storage notes stay available.
  */
-export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initialReportId = null, direct = false, screen = false, openAgent }: {
+export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initialReportId = null, initialArtboardId = null, direct = false, screen = false, openAgent }: {
   theme: PluginTheme;
   open: boolean;
   onClose(): void;
@@ -92,6 +90,8 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
   focusNoteId?: string | null;
   /** An attached report to open inside the focused design (from a task detail's report row). */
   initialReportId?: string | null;
+  /** An artboard to open directly inside the focused design (from a task detail's stage pill). */
+  initialArtboardId?: string | null;
   /** Opens the chat of an agent started from the embedded canvas. */
   openAgent?(agentId: string): void;
 }) {
@@ -121,6 +121,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
   const [tab, setTab] = useState<"designs" | "reports">("designs");
   const [reportFilter, setReportFilter] = useState<"all" | "research" | "review" | "verify">("all");
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
+  const [selectedArtboardId, setSelectedArtboardId] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState<string | null>(null);
   const [folderEdit, setFolderEdit] = useState<{ key: string; title: string; note: string } | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ design: DesignLibraryEntryView; title: string } | null>(null);
@@ -159,9 +160,10 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
   const archivedCount = useMemo(() => designs.filter(design => design.archived).length, [designs]);
   const needle = search.trim().toLowerCase();
   // The design opens in place: the canvas renderer is part of this plugin, no other plugin is involved.
-  const openDesign = (design: DesignLibraryEntryView, reportId: string | null = null) => {
+  const openDesign = (design: DesignLibraryEntryView, reportId: string | null = null, artboardId: string | null = null) => {
     setSelected(design);
     setSelectedReportId(reportId);
+    setSelectedArtboardId(artboardId);
   };
   const folders = useMemo(() => {
     const grouped = new Map<string, { key: string; title: string; note: string; designs: DesignLibraryEntryView[]; updatedAt: string }>();
@@ -198,17 +200,18 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
   // Leaving the panel resets the view to the home.
   useEffect(() => {
     if (open) return;
-    setSelected(null); setSelectedReportId(null); setFolder(null); setEmptyFoldersOpen(false); setSearch(""); setTab("designs");
+    setSelected(null); setSelectedReportId(null); setSelectedArtboardId(null); setFolder(null); setEmptyFoldersOpen(false); setSearch(""); setTab("designs");
   }, [open]);
-  // A task's 「打开设计稿」 jumps straight into its design when the library has one, optionally on one report.
+  // A task's 「打开设计稿」 jumps straight into its design when the library has one, optionally on one report or artboard.
   useEffect(() => {
     if (!open || selected !== null || !focusNoteId || allDesigns.length === 0) return;
     const match = allDesigns.find(design => design.noteId === focusNoteId || design.key === focusNoteId || design.key === `note-${focusNoteId}`);
     if (match) {
       setSelected(match);
       setSelectedReportId(initialReportId);
+      setSelectedArtboardId(initialArtboardId);
     }
-  }, [open, selected, focusNoteId, initialReportId, allDesigns]);
+  }, [open, selected, focusNoteId, initialReportId, initialArtboardId, allDesigns]);
   // Direct from a task card: the large overlay fills the viewport (a 大屏弹窗) rather than the plugin panel.
   const fullScreen = direct && selected !== null;
   const refresh = () => void query.refetch();
@@ -216,10 +219,6 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
     await query.refetch();
     void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
     toast.show(t("designLibrary.syncedToast"), { variant: "success" });
-  };
-  const openRepository = () => {
-    void copyText(REPOSITORY_PATH);
-    toast.show(t("designLibrary.repoCopied", { path: REPOSITORY_PATH }), { variant: "success" });
   };
   const runExport = async (design: DesignLibraryEntryView) => {
     if (busy) return;
@@ -390,7 +389,6 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
     { title: t("designLibrary.noteGitTitle"), body: t("designLibrary.noteGitBody") },
     { title: t("designLibrary.noteBoundaryTitle"), body: t("designLibrary.noteBoundaryBody"), tone: "warning" },
     { title: t("designLibrary.noteCleanTitle"), body: t("designLibrary.noteCleanBody") },
-    { title: t("designLibrary.noteLegacyTitle"), body: t("designLibrary.noteLegacyBody") },
     { title: t("designLibrary.noteCanvasTitle"), body: t("designLibrary.noteCanvasBody") },
   ];
 
@@ -639,7 +637,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
         <Button theme={theme} label={t("designLibrary.storageTitle")} icon="HardDrive" size="sm" onPress={() => setStorageOpen(true)} />
       </View>
       <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-        <DesignCanvasView theme={theme} entry={selected} openAgent={openAgent} compact={narrow} initialReportId={selectedReportId} />
+        <DesignCanvasView theme={theme} entry={selected} openAgent={openAgent} compact={narrow} initialReportId={selectedReportId} initialArtboardId={selectedArtboardId} />
       </View>
     </View>;
   }
@@ -700,7 +698,6 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
           </View> : null}
           {folderActions}
           <Button theme={theme} label={t("designLibrary.storageTitle")} icon="HardDrive" size="sm" onPress={() => setStorageOpen(true)} />
-          <Button theme={theme} label={t("designLibrary.openRepo")} icon="GitBranch" size="sm" onPress={openRepository} />
           <Button theme={theme} label={t("designLibrary.syncSnapshots")} icon="RefreshCw" size="sm" busy={query.isFetching} onPress={() => void syncSnapshots()} />
           <Button theme={theme} label={t("designLibrary.close")} icon="X" size="sm" variant="ghost" onPress={onClose} />
         </View>}

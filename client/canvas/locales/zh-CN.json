@@ -354,5 +354,7 @@
   "desktopStartRevision": "发起修订",
   "desktopViewBaseline": "查看此基线",
   "desktopCommit": "提交 {{commit}}",
-  "desktopNoDesign": "还没有设计稿"
+  "desktopNoDesign": "还没有设计稿",
+  "artboardPrev": "上一块",
+  "artboardNext": "下一块"
 }

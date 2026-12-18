@@ -60,7 +60,6 @@ import { designGuide } from "./guide";
 import { findByDcId, replaceText, setInlineStyle } from "./html-patch";
 import { inlineHtml } from "./inline";
 import { designDir, designRoot, resolveInside } from "./paths";
-import * as registry from "./registry";
 import { ensureDesign, type EnsureDesignOptions } from "./repo";
 import { readZip, writeZip, type ZipEntry } from "./zip";
 
@@ -142,8 +141,8 @@ export async function refreshGuide(root: string, designKey?: string): Promise<vo
 
 export type ManifestRead = { manifest: Manifest; error: null } | { manifest: null; error: string };
 
-export async function readManifest(root: string, slug: string, designKey?: string): Promise<ManifestRead> {
-  const file = path.join(designDir(root, slug, designKey), MANIFEST_FILE);
+async function readManifestFromDir(dir: string, slug: string): Promise<ManifestRead> {
+  const file = path.join(dir, MANIFEST_FILE);
   let text: string;
   try {
     text = await readFile(file, "utf8");
@@ -159,6 +158,10 @@ export async function readManifest(root: string, slug: string, designKey?: strin
   const parsed = manifestSchema.safeParse(json);
   if (!parsed.success) return { manifest: null, error: `${slug}/${MANIFEST_FILE}: ${formatZodError(parsed.error)}` };
   return { manifest: parsed.data, error: null };
+}
+
+export function readManifest(root: string, slug: string, designKey?: string): Promise<ManifestRead> {
+  return readManifestFromDir(designDir(root, slug, designKey), slug);
 }
 
 export async function writeManifest(root: string, slug: string, manifest: Manifest, designKey?: string): Promise<void> {
@@ -307,7 +310,7 @@ export function approveDesign(
   slug: string,
   input: ApproveDesignInput,
   nowIso: string,
-  snapshot: () => Promise<{ commit: string }>,
+  snapshot: (version: string) => Promise<{ commit: string }>,
   designKey?: string,
 ): Promise<ApproveDesignResult> {
   const dir = designDir(root, slug, designKey);
@@ -356,7 +359,7 @@ export function approveDesign(
         ? current.workingVersion
         : nextMinorVersion(current.activeBaseline)
       : current.workingVersion || "v1.0";
-    const snap = await snapshot();
+    const snap = await snapshot(version);
     if (!snap?.commit) throw new Error("设计库快照未返回 commit"); // i18n-ignore
     const baseline = {
       version,
@@ -415,7 +418,7 @@ export function discardRevision(
   slug: string,
   input: DiscardRevisionInput,
   nowIso: string,
-  restore: (commit: string) => Promise<void>,
+  restore: (version: string) => Promise<void>,
   designKey?: string,
 ): Promise<DesignWorkflowFile> {
   const dir = designDir(root, slug, designKey);
@@ -429,7 +432,7 @@ export function discardRevision(
     if (!current.activeBaseline) throw new DesignWorkflowError("NO_BASELINE", "没有可还原的基线"); // i18n-ignore
     const baseline = current.baselines.find((candidate) => candidate.version === current.activeBaseline);
     if (!baseline) throw new DesignWorkflowError("NO_BASELINE", `找不到基线 ${current.activeBaseline}`); // i18n-ignore
-    await restore(baseline.commit);
+    await restore(baseline.version);
     const next: DesignWorkflowFile = {
       ...current,
       state: "approved",
@@ -766,8 +769,8 @@ export async function listSlugs(root: string, designKey?: string): Promise<strin
   return slugs.sort();
 }
 
-export async function readComments(root: string, slug: string, designKey?: string): Promise<CommentsFile> {
-  const file = path.join(designDir(root, slug, designKey), COMMENTS_FILE);
+async function readCommentsFromDir(dir: string, slug: string): Promise<CommentsFile> {
+  const file = path.join(dir, COMMENTS_FILE);
   let text: string;
   try {
     text = await readFile(file, "utf8");
@@ -778,6 +781,10 @@ export async function readComments(root: string, slug: string, designKey?: strin
   const parsed = commentsFileSchema.safeParse(JSON.parse(text));
   if (!parsed.success) throw new Error(`${slug}/${COMMENTS_FILE}: ${formatZodError(parsed.error)}`);
   return parsed.data;
+}
+
+export async function readComments(root: string, slug: string, designKey?: string): Promise<CommentsFile> {
+  return readCommentsFromDir(designDir(root, slug, designKey), slug);
 }
 
 /** Reads, changes and writes comments.json, one change at a time per design. */
@@ -936,6 +943,7 @@ async function walk(dir: string, out: string[]): Promise<void> {
   }
   for (const entry of entries) {
     if (out.length >= MAX_VERSIONED_FILES) return;
+    if (entry.name === "baselines") continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) await walk(full, out);
     else if (entry.isFile()) out.push(full);
@@ -944,8 +952,12 @@ async function walk(dir: string, out: string[]): Promise<void> {
 
 /** Changes when any file of the design changes. */
 export async function designVersion(root: string, slug: string, designKey?: string): Promise<string> {
+  return designVersionFromDir(designDir(root, slug, designKey));
+}
+
+async function designVersionFromDir(dir: string): Promise<string> {
   const files: string[] = [];
-  await walk(designDir(root, slug, designKey), files);
+  await walk(dir, files);
   files.sort();
   return hash(await Promise.all(files.map(statKey)));
 }
@@ -967,8 +979,6 @@ export async function designUpdatedAt(root: string, slug: string, designKey?: st
 
 /** The agent that created each design, by slug. */
 export async function readDesignAgents(root: string, designKey?: string): Promise<Record<string, string>> {
-  const entry = registry.entryForDir(root, designKey);
-  if (entry) return entry.agents;
   try {
     const parsed = canvasFileSchema.safeParse(
       JSON.parse(await readFile(path.join(designRoot(root, designKey), CANVAS_FILE), "utf8")),
@@ -979,13 +989,8 @@ export async function readDesignAgents(root: string, designKey?: string): Promis
   }
 }
 
-/** Remembers which agent created a design, in the registry (or canvas.json for an unrecorded workspace). */
+/** Remembers which agent created a design in the key folder's canvas.json. */
 export function rememberDesignAgent(root: string, slug: string, agentId: string, designKey?: string): Promise<void> {
-  const entry = registry.entryForDir(root, designKey) ?? (designKey ? registry.entryForKey(designKey) : null);
-  if (entry) {
-    registry.setAgents(entry.designKey, { [slug]: agentId });
-    return registry.flushRegistry();
-  }
   const file = path.join(designRoot(root, designKey), CANVAS_FILE);
   return serialize(file, async () => {
     let current: Record<string, unknown> = { version: 1 };
@@ -1206,37 +1211,41 @@ export async function summarize(root: string, slug: string, designKey?: string):
   };
 }
 
-export async function viewDesign(root: string, slug: string, designKey?: string): Promise<DesignView> {
-  const dir = designDir(root, slug, designKey);
+export function viewDesign(root: string, slug: string, designKey?: string): Promise<DesignView> {
+  return viewDesignFromDir(designDir(root, slug, designKey), slug, designRoot(root, designKey));
+}
+
+/** Renders one design directly from a folder (live working dir or `baselines/<version>/`). */
+export async function viewDesignFromDir(dir: string, slug: string, directory: string): Promise<DesignView> {
   const [read, version, workflow, reports] = await Promise.all([
-    readManifest(root, slug, designKey),
-    designVersion(root, slug, designKey),
+    readManifestFromDir(dir, slug),
+    designVersionFromDir(dir),
     readWorkflowFromDir(dir).catch(() => defaultWorkflow()),
     readReportsFromDir(dir).catch(() => ({ version: 1 as const, reports: [] })),
   ]);
   let comments: Comment[] = [];
   let commentsError: string | null = null;
   try {
-    comments = (await readComments(root, slug, designKey)).comments;
+    comments = (await readCommentsFromDir(dir, slug)).comments;
   } catch (error) {
     commentsError = describe(error);
   }
   const stages = normalizeStages(read.manifest);
   if (!read.manifest) {
     return {
-      slug, directory: designRoot(root, designKey), manifest: null, error: read.error, commentsError,
+      slug, directory, manifest: null, error: read.error, commentsError,
       artboards: [], comments, tweakValues: {}, version, stages, workflow, reports: reports.reports, devAgents: [],
     };
   }
   const artboards = await Promise.all(
-    read.manifest.artboards.map((artboard) => renderArtboard(root, slug, artboard, designKey)),
+    read.manifest.artboards.map((artboard) => renderArtboardFromDir(dir, artboard)),
   );
   const tweakValues = prune(
     read.manifest.tweaks ?? [],
-    await readTweakValues(root, slug, designKey).catch(() => ({})),
+    await readTweakValuesFromDir(dir, slug).catch(() => ({})),
   );
   return {
-    slug, directory: designRoot(root, designKey), manifest: read.manifest, error: null, commentsError,
+    slug, directory, manifest: read.manifest, error: null, commentsError,
     artboards, comments, tweakValues, version, stages, workflow, reports: reports.reports, devAgents: [],
   };
 }
@@ -1247,7 +1256,10 @@ function contentHash(text: string): string {
 
 /** One artboard as the canvas shows it: the inlined page, or the image file as a data URI. */
 async function renderArtboard(root: string, slug: string, artboard: Artboard, designKey?: string): Promise<ArtboardView> {
-  const dir = designDir(root, slug, designKey);
+  return renderArtboardFromDir(designDir(root, slug, designKey), artboard);
+}
+
+async function renderArtboardFromDir(dir: string, artboard: Artboard): Promise<ArtboardView> {
   if (artboardKind(artboard) === "image") {
     try {
       const file = await resolveInside(dir, dir, artboard.file);
@@ -1270,7 +1282,7 @@ async function renderArtboard(root: string, slug: string, artboard: Artboard, de
   try {
     const file = await resolveInside(dir, dir, artboard.file);
     const source = await readFile(file, "utf8");
-    const { html, files } = await inlineHtml(source, file, designRoot(root, designKey));
+    const { html, files } = await inlineHtml(source, file, dir);
     const keys = await Promise.all([file, ...files].map(statKey));
     return { ...artboard, html, image: null, error: null, version: hash(keys), source: contentHash(source) };
   } catch (error) {
@@ -1367,10 +1379,10 @@ export function moveArtboard(
 
 // ---- Tweaks ------------------------------------------------------------------------------
 
-export async function readTweakValues(root: string, slug: string, designKey?: string): Promise<TweakValues> {
+async function readTweakValuesFromDir(dir: string, slug: string): Promise<TweakValues> {
   let text: string;
   try {
-    text = await readFile(path.join(designDir(root, slug, designKey), TWEAKS_FILE), "utf8");
+    text = await readFile(path.join(dir, TWEAKS_FILE), "utf8");
   } catch (error) {
     if (isMissing(error)) return {};
     throw error;
@@ -1378,6 +1390,10 @@ export async function readTweakValues(root: string, slug: string, designKey?: st
   const parsed = tweaksFileSchema.safeParse(JSON.parse(text));
   if (!parsed.success) throw new Error(`${slug}/${TWEAKS_FILE}: ${formatZodError(parsed.error)}`);
   return parsed.data.values;
+}
+
+export async function readTweakValues(root: string, slug: string, designKey?: string): Promise<TweakValues> {
+  return readTweakValuesFromDir(designDir(root, slug, designKey), slug);
 }
 
 async function writeTweakFiles(

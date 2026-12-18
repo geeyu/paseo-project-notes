@@ -1,5 +1,4 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { artboardKind, type Comment, type DesignWorkflowFile } from "../../shared/canvas/design";
@@ -38,7 +37,7 @@ import {
   watchDesign,
   watchHome,
 } from "../../shared/canvas/rpc";
-import { restoreDesignSnapshot, snapshotDesign } from "../design-library";
+import { assertSafeSegment, designLibraryRoot, restoreDesignSnapshot, snapshotDesign } from "../design-library";
 import { designDir, designKeyFor, designRoot } from "./paths";
 import * as store from "./store";
 import * as sync from "./sync";
@@ -82,14 +81,10 @@ function noteIdFromDesignKey(key: string | null): string | null {
   return key?.startsWith("note-") ? key.slice("note-".length) : null;
 }
 
-/** The snapshot-library key for a workspace's design folder. */
-function libraryKeyFor(root: string, workspaceId?: string): string | null {
-  const key = designKeyFor(root);
-  if (key) return key;
-  if (workspaceId?.startsWith("pn:snap:")) return workspaceId.slice("pn:snap:".length);
+/** The library key for a workspace's design folder. */
+function libraryKeyFor(root: string, _workspaceId?: string): string | null {
   try {
-    const base = path.basename(designRoot(root));
-    return base && base !== "design" ? base : null;
+    return designKeyFor(root);
   } catch {
     return null;
   }
@@ -181,9 +176,6 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   /** Workspaces whose guide has been brought up to date during this plugin run. */
   const guided = new Set<string>();
 
-  /** Queues the design repository commit for a workspace; a workspace without a key is untouched. */
-  const touchRepo = (root: string): void => sync.touch(designKeyFor(root));
-
   server.handle(listDesigns, async ({ workspaceId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const [initialized, slugs, version] = await Promise.all([
@@ -208,28 +200,27 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       if (!baseline) throw new Error(`找不到基线 ${baselineVersion}`); // i18n-ignore
       const key = libraryKeyFor(root, workspaceId);
       if (!key) throw new Error(`找不到基线 ${baselineVersion} 的快照库`); // i18n-ignore
-      const scratch = await mkdtemp(path.join(tmpdir(), "pn-baseline-"));
-      try {
-        await restoreDesignSnapshot({ key, slug, commit: baseline.commit, targetDir: designDir(scratch, slug) });
-        const snapshot = await store.viewDesign(scratch, slug);
-        const idx = liveWorkflow.baselines.findIndex((candidate) => candidate.version === baseline.version);
-        const historyBaselines = idx >= 0 ? liveWorkflow.baselines.slice(0, idx + 1) : [baseline];
-        return {
-          ...snapshot,
-          directory: designDir(root, slug),
-          devAgents: [],
-          workflow: {
-            ...snapshot.workflow,
-            state: "approved" as const,
-            activeBaseline: baseline.version,
-            workingVersion: baseline.version,
-            pendingChanges: [],
-            baselines: historyBaselines,
-          },
-        };
-      } finally {
-        await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+      const version = assertSafeSegment(baselineVersion, "基线版本"); // i18n-ignore
+      const baselineDir = path.join(designLibraryRoot(), key, slug, "baselines", version);
+      if (!(await stat(baselineDir).catch(() => null))?.isDirectory()) {
+        throw new Error(`找不到基线 ${baselineVersion} 的文件快照`); // i18n-ignore
       }
+      const snapshot = await store.viewDesignFromDir(baselineDir, slug, designDir(root, slug));
+      const idx = liveWorkflow.baselines.findIndex((candidate) => candidate.version === baseline.version);
+      const historyBaselines = idx >= 0 ? liveWorkflow.baselines.slice(0, idx + 1) : [baseline];
+      return {
+        ...snapshot,
+        directory: designDir(root, slug),
+        devAgents: [],
+        workflow: {
+          ...snapshot.workflow,
+          state: "approved" as const,
+          activeBaseline: baseline.version,
+          workingVersion: baseline.version,
+          pendingChanges: [],
+          baselines: historyBaselines,
+        },
+      };
     }
     const view = await store.viewDesign(root, slug);
     const itemId = noteIdFromDesignKey(libraryKeyFor(root, workspaceId));
@@ -249,15 +240,10 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const dirs = slug ? [designDir(root, slug)] : [designRoot(root)];
     const version = slug ? () => store.designVersion(root, slug) : () => store.workspacesVersion([root]);
     const feed = changeFeed(push);
-    // An agent writes pages without a canvas RPC, so a version change is what queues their commit.
-    const key = designKeyFor(root);
     const stop = watchVersions(
       { dirs, version },
       {
-        onVersion: (changed) => {
-          sync.touch(key);
-          feed.onVersion(changed);
-        },
+        onVersion: feed.onVersion,
         onError: feed.onError,
       },
     );
@@ -270,22 +256,15 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const workspaces = (await listWorkspaces(paseo)).slice(0, HOME_VERSION_WORKSPACES);
     const roots = workspaces.map((workspace) => workspace.directory);
     const live: string[] = [];
-    const keys: string[] = [];
     for (const workspace of workspaces.slice(0, HOME_LIVE_WORKSPACES)) {
       if (!(await store.isInitialized(workspace.directory))) continue;
       live.push(designRoot(workspace.directory));
-      const key = designKeyFor(workspace.directory);
-      if (key) keys.push(key);
     }
     const feed = changeFeed(push);
     const stop = watchVersions(
       { dirs: live, key: `home:${roots.join("\n")}`, version: () => store.workspacesVersion(roots) },
       {
-        // One watch covers several workspaces; only the keys whose folder changed are queued.
-        onVersion: (changed) => {
-          void sync.touchDirty(keys);
-          feed.onVersion(changed);
-        },
+        onVersion: feed.onVersion,
         onError: feed.onError,
       },
     );
@@ -300,56 +279,56 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(addComment, async ({ workspaceId, slug, body, anchor }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const comment = await store.addComment(root, slug, body, anchor, now());
-    touchRepo(root);
+
     return { comment };
   });
 
   server.handle(updateComment, async ({ workspaceId, slug, id, body, status }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const comment = await store.editComment(root, slug, id, { body, status }, now());
-    touchRepo(root);
+
     return { comment };
   });
 
   server.handle(deleteComment, async ({ workspaceId, slug, id }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     await store.deleteComment(root, slug, id);
-    touchRepo(root);
+
     return {};
   });
 
   server.handle(markCommentsSent, async ({ workspaceId, slug, ids }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     await store.markSent(root, slug, ids, now());
-    touchRepo(root);
+
     return {};
   });
 
   server.handle(moveElement, async ({ workspaceId, slug, artboardId, dcId, style, expected }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const result = await store.moveElement(root, slug, artboardId, dcId, style, expected);
-    touchRepo(root);
+
     return result;
   });
 
   server.handle(moveArtboard, async ({ workspaceId, slug, artboardId, position }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     await store.moveArtboard(root, slug, artboardId, position);
-    touchRepo(root);
+
     return {};
   });
 
   server.handle(renameDesign, async ({ workspaceId, slug, title }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const result = await store.renameDesign(root, slug, title);
-    touchRepo(root);
+
     return result;
   });
 
   server.handle(deleteDesign, async ({ workspaceId, slug }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const result = await store.trashDesign(root, slug, now());
-    touchRepo(root);
+
     return result;
   });
 
@@ -364,21 +343,21 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     // A synthetic workspace id is already resolved to its folder; no workspace metadata is involved.
     if (!workspaceId.startsWith("pn:")) await store.initCanvas(root, { paseo, workspaceId });
     const result = await store.importDesign(root, Buffer.from(base64, "base64"));
-    touchRepo(root);
+
     return result;
   });
 
   server.handle(editText, async ({ workspaceId, slug, artboardId, target, before, after, expected }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const result = await store.editText(root, slug, artboardId, target, before, after, expected);
-    touchRepo(root);
+
     return result;
   });
 
   server.handle(saveTweaks, async ({ workspaceId, slug, values }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const result = await store.saveTweaks(root, slug, values);
-    touchRepo(root);
+
     return result;
   });
 
@@ -420,15 +399,12 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(initCanvas, async ({ workspaceId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const design = await store.initCanvas(root, { paseo, workspaceId });
-    touchRepo(root);
+
     return { created: design.created, directory: design.directory };
   });
 
   server.handle(publishDesign, async ({ workspaceId, slug, title }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    // The published snapshot must match what is committed, so the commit is made first.
-    const key = designKeyFor(root);
-    if (key) await sync.flush(key, "publish");
     return publishToHub(root, slug, title, () => paseo.config.get());
   });
 
@@ -439,10 +415,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(designRepoSync, async ({ workspaceId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const key = designKeyFor(root);
-    if (!key) throw new Error("This workspace does not use the design canvas yet");
-    await sync.flush(key, "manual");
-    return sync.status(key);
+    return sync.status(designKeyFor(root) ?? undefined);
   });
 
   server.handle(handoffDesign, async ({ workspaceId, slug, reportUrl }, { paseo }) => {
@@ -467,7 +440,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(submitReview, async ({ workspaceId, slug }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const workflow = await store.submitReview(root, slug, new Date(now()).toISOString());
-    touchRepo(root);
+
     return { workflow };
   });
 
@@ -482,24 +455,25 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       slug,
       { ...(note ? { note } : {}), ...(acceptRecommendedDefaults !== undefined ? { acceptRecommendedDefaults } : {}), requestId },
       new Date(now()).toISOString(),
-      async () => {
+      async (version) => {
         const snapshot = await snapshotDesign({
           key,
           slug,
           sourceDir: designDir(root, slug),
           title: read.manifest!.title,
+          version,
         });
         return { commit: snapshot.commit };
       },
     );
-    touchRepo(root);
+
     return result;
   });
 
   server.handle(startRevision, async ({ workspaceId, slug, reason }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const workflow = await store.startRevision(root, slug, reason, new Date(now()).toISOString());
-    touchRepo(root);
+
     return { workflow };
   });
 
@@ -512,11 +486,11 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       slug,
       { ...(requestId ? { requestId } : {}) },
       new Date(now()).toISOString(),
-      async (commit) => {
-        await restoreDesignSnapshot({ key, slug, commit, targetDir: designDir(root, slug) });
+      async (version) => {
+        await restoreDesignSnapshot({ key, slug, version, targetDir: designDir(root, slug) });
       },
     );
-    touchRepo(root);
+
     return { workflow };
   });
 
@@ -532,7 +506,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       },
       new Date(now()).toISOString(),
     );
-    touchRepo(root);
+
     return result;
   });
 
@@ -571,7 +545,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       { baselineVersion, agentId: target.agent.id, requestId },
       new Date(now()).toISOString(),
     );
-    touchRepo(root);
+
     return { syncedAgentId: target.agent.id, sentMessagePreview: message, workflow: next };
   });
 

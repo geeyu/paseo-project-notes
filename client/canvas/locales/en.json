@@ -354,5 +354,7 @@
   "desktopStartRevision": "Start revision",
   "desktopViewBaseline": "View this baseline",
   "desktopCommit": "Commit {{commit}}",
-  "desktopNoDesign": "No design yet"
+  "desktopNoDesign": "No design yet",
+  "artboardPrev": "Previous block",
+  "artboardNext": "Next block"
 }

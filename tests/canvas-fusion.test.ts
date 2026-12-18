@@ -55,24 +55,22 @@ async function writeDesign(root: string, slug: string, manifest: typeof MANIFEST
 }
 
 let home = "";
-let repo = "";
+let designsRoot = "";
 let saved: Record<string, string | undefined> = {};
 const call = harness();
 
 beforeAll(async () => {
-  saved = { home: process.env.PASEO_HOME, repo: process.env.PASEO_DESIGN_REPO };
+  saved = { home: process.env.PASEO_HOME };
   const base = await mkdtemp(path.join(tmpdir(), "pn-canvas-fusion-"));
   home = path.join(base, "home");
-  repo = path.join(base, "designs-repo");
+  designsRoot = path.join(home, "plugin-data", "project-notes", "designs");
   process.env.PASEO_HOME = home;
-  process.env.PASEO_DESIGN_REPO = repo;
-  await writeDesign(path.join(repo, "designs", LIVE_KEY), "result-page", MANIFEST);
-  await writeDesign(path.join(home, "plugin-data", "project-notes", "designs", SNAPSHOT_KEY), "login", { ...MANIFEST, title: "统一登录失败提示" });
+  await writeDesign(path.join(designsRoot, LIVE_KEY), "result-page", MANIFEST);
+  await writeDesign(path.join(designsRoot, SNAPSHOT_KEY), "login", { ...MANIFEST, title: "统一登录失败提示" });
 });
 
 afterAll(async () => {
   if (saved.home === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = saved.home;
-  if (saved.repo === undefined) delete process.env.PASEO_DESIGN_REPO; else process.env.PASEO_DESIGN_REPO = saved.repo;
   await rm(path.dirname(home), { recursive: true, force: true });
 });
 
@@ -84,7 +82,7 @@ describe("fused canvas server paths", () => {
     expect(listed.version).toBeTruthy();
 
     const design = await call<{ directory: string; manifest: { title: string }; artboards: Array<{ id: string; html: string | null }>; comments: unknown[] }>(getDesign, { workspaceId: `pn:key:${LIVE_KEY}`, slug: "result-page" });
-    expect(design.directory).toBe(path.join(repo, "designs", LIVE_KEY));
+    expect(design.directory).toBe(path.join(designsRoot, LIVE_KEY));
     expect(design.manifest.title).toBe("拍照诊断结果页改版");
     expect(design.artboards[0]).toMatchObject({ id: "default" });
     expect(design.artboards[0]!.html).toContain('data-dc-id="title"');
@@ -96,14 +94,14 @@ describe("fused canvas server paths", () => {
   it("writes comments to disk for both live and snapshot folders", async () => {
     const live = await call<{ comment: { id: string; number: number; body: string; status: string } }>(addComment, { workspaceId: `pn:key:${LIVE_KEY}`, slug: "result-page", body: "按钮点击后应回到结果页", anchor });
     expect(live.comment).toMatchObject({ number: 1, body: "按钮点击后应回到结果页", status: "pending" });
-    const liveFile = JSON.parse(await readFile(path.join(repo, "designs", LIVE_KEY, "result-page", "comments.json"), "utf8")) as { comments: Array<{ body: string }> };
+    const liveFile = JSON.parse(await readFile(path.join(designsRoot, LIVE_KEY, "result-page", "comments.json"), "utf8")) as { comments: Array<{ body: string }> };
     expect(liveFile.comments.map(comment => comment.body)).toEqual(["按钮点击后应回到结果页"]);
 
     const snapList = await call<{ designs: Array<{ slug: string; title: string }> }>(listDesigns, { workspaceId: `pn:snap:${SNAPSHOT_KEY}` });
     expect(snapList.designs).toMatchObject([{ slug: "login", title: "统一登录失败提示" }]);
     const snap = await call<{ comment: { number: number } }>(addComment, { workspaceId: `pn:snap:${SNAPSHOT_KEY}`, slug: "login", body: "归档后仍可评论", anchor });
     expect(snap.comment.number).toBe(1);
-    const snapFile = JSON.parse(await readFile(path.join(home, "plugin-data", "project-notes", "designs", SNAPSHOT_KEY, "login", "comments.json"), "utf8")) as { comments: Array<{ body: string }> };
+    const snapFile = JSON.parse(await readFile(path.join(designsRoot, SNAPSHOT_KEY, "login", "comments.json"), "utf8")) as { comments: Array<{ body: string }> };
     expect(snapFile.comments.map(comment => comment.body)).toEqual(["归档后仍可评论"]);
 
     const reread = await call<{ comments: Array<{ body: string }> }>(getDesign, { workspaceId: `pn:key:${LIVE_KEY}`, slug: "result-page" });

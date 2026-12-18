@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import {
   commentsFileSchema,
   type DesignWorkflowFile,
@@ -14,15 +12,14 @@ import {
 import { paseoHome } from "./store";
 
 /**
- * The design library: each published/confirmed design is copied into an independent git repository under
- * `plugin-data/project-notes/designs/<key>/<slug>/` and committed. Archiving a note or space never touches it;
- * cleanDesign() is the only deletion path and is always explicit.
+ * The design library: every design lives in one flat library under
+ * `plugin-data/project-notes/designs/<key>/<slug>/`. Baselines are plain file snapshots in
+ * `<designDir>/baselines/<version>/`; no git repository or external mount is involved.
+ * Archiving a note or space never touches it; cleanDesign() is the only deletion path.
  */
 
-const execFileAsync = promisify(execFile);
-const GIT_TIMEOUT_MS = 15_000;
-const GIT_MAX_BUFFER = 8 * 1024 * 1024;
 const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const BASELINES_DIR = "baselines";
 
 export function designLibraryRoot(env: Record<string, string | undefined> = process.env): string {
   return path.join(paseoHome(env), "plugin-data", "project-notes", "designs");
@@ -35,6 +32,7 @@ export interface DesignArtboardMeta {
   width?: number;
   height?: number;
   group?: string;
+  stageId?: string;
 }
 
 export interface ActiveDesignSource {
@@ -45,10 +43,6 @@ export interface ActiveDesignSource {
   kind?: "design" | "report";
   description?: string;
   noteId?: string;
-  /** Agent ids recorded against this workspace's designs (for linking a task by its launch agent). */
-  agentIds?: string[];
-  /** Paseo workspace ids recorded against this design folder. */
-  workspaceIds?: string[];
   dir: string;
   artboards: DesignArtboardMeta[];
   updatedAt?: string;
@@ -79,6 +73,7 @@ function parseManifestArtboards(raw: unknown): { title: string; description?: st
       ...(typeof entry.width === "number" ? { width: Math.trunc(entry.width) } : {}),
       ...(typeof entry.height === "number" ? { height: Math.trunc(entry.height) } : {}),
       ...(typeof entry.group === "string" && entry.group.trim() ? { group: entry.group.trim().slice(0, 200) } : {}),
+      ...(typeof entry.stageId === "string" && entry.stageId.trim() ? { stageId: entry.stageId.trim().slice(0, 128) } : {}),
     });
   }
   return { title, ...(description ? { description } : {}), ...(record.kind === "report" ? { kind: "report" as const } : {}), artboards };
@@ -92,117 +87,32 @@ export async function readDesignFolderManifest(dir: string): Promise<{ title: st
   } catch { return null; }
 }
 
-/** This plugin's design canvas registry: the single source for both the live design workspace and status views. */
-export function canvasRegistryFile(env: Record<string, string | undefined> = process.env): string {
-  return path.join(paseoHome(env), "plugin-data", "project-notes", "canvas-registry.json");
-}
-
-/** Reads this plugin's canvas registry; an absent or corrupt file yields null. */
-async function readCanvasRegistry(env: Record<string, string | undefined>): Promise<{ repo?: unknown; entries?: unknown } | null> {
-  let raw: string | null = null;
-  try {
-    raw = await readFile(canvasRegistryFile(env), "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
-  }
-  if (raw === null) return null;
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as { repo?: unknown; entries?: unknown } : null;
-  } catch { return null; }
-}
-
-/**
- * Active design folders from this plugin's canvas registry, used to show live designs beside the snapshot library
- * (the library stays the archive authority once a design has been published).
- */
-/** Path of the live design repository: `$PASEO_DESIGN_REPO`, else this plugin's canvas registry `repo`; null when unset. */
-export async function liveDesignRepoRoot(env: Record<string, string | undefined> = process.env): Promise<string | null> {
-  const configured = env.PASEO_DESIGN_REPO?.trim();
-  if (configured) return configured;
-  const record = await readCanvasRegistry(env);
-  const repo = record?.repo;
-  return typeof repo === "string" && repo.trim() ? repo.trim() : null;
-}
-
-/** Reports live beside the design keys in their own folder: <design repo>/designs/reports/<slug>/. */
+/** Reports keep their reserved key folder inside the same library root: designs/reports/<slug>/ */
 export const REPORT_LIBRARY_KEY = "reports";
-export async function reportLibraryRoot(env: Record<string, string | undefined> = process.env): Promise<string | null> {
-  const repo = await liveDesignRepoRoot(env);
-  return repo ? path.join(repo, "designs", REPORT_LIBRARY_KEY) : null;
-}
-
-export async function listReportDesigns(env: Record<string, string | undefined> = process.env): Promise<ActiveDesignSource[]> {
-  const root = await reportLibraryRoot(env);
-  if (!root) return [];
-  const children = await readdir(root, { withFileTypes: true }).catch(() => []);
-  const sources: ActiveDesignSource[] = [];
-  for (const child of children) {
-    if (!child.isDirectory() || child.name.startsWith(".") || !SEGMENT.test(child.name)) continue;
-    const dir = path.join(root, child.name);
-    const manifest = await readDesignFolderManifest(dir);
-    if (!manifest || manifest.kind !== "report") continue;
-    const info = await stat(path.join(dir, "design.json")).catch(() => null);
-    sources.push({
-      key: REPORT_LIBRARY_KEY,
-      slug: child.name,
-      title: manifest.title || child.name,
-      kind: "report",
-      ...(manifest.description ? { description: manifest.description } : {}),
-      dir,
-      artboards: manifest.artboards,
-      ...(info ? { updatedAt: info.mtime.toISOString() } : {}),
-    });
-  }
-  return sources;
-}
 
 export async function listActiveDesigns(env: Record<string, string | undefined> = process.env): Promise<ActiveDesignSource[]> {
-  const record = await readCanvasRegistry(env);
-  if (!record) return [];
-  const configured = env.PASEO_DESIGN_REPO?.trim();
-  const repo = configured || (typeof record.repo === "string" ? record.repo : "");
-  const entries = record.entries && typeof record.entries === "object" ? Object.values(record.entries as Record<string, unknown>) : [];
+  const root = designLibraryRoot(env);
+  const keyEntries = await readdir(root, { withFileTypes: true }).catch(() => []);
   const sources: ActiveDesignSource[] = [];
-  for (const rawEntry of entries) {
-    if (!rawEntry || typeof rawEntry !== "object") continue;
-    const entry = rawEntry as Record<string, unknown>;
-    const dirRelative = typeof entry.dir === "string" ? entry.dir : "";
-    if (!repo || !dirRelative || dirRelative.startsWith("/") || dirRelative.includes("..")) continue;
-    const rootDir = path.join(repo, dirRelative);
-    const noteId = typeof entry.noteId === "string" && entry.noteId.trim() ? entry.noteId.trim() : undefined;
-    const designKey = typeof entry.designKey === "string" && entry.designKey.trim() ? entry.designKey.trim() : undefined;
-    const entryKey = designKey ?? (typeof entry.key === "string" && entry.key.trim() ? entry.key.trim() : undefined);
-    const key = noteId ? (noteId.startsWith("note-") ? noteId : `note-${noteId}`) : entryKey;
-    if (!key || !SEGMENT.test(key)) continue;
-    // A registry folder can be one design directly (design.json at its root) or a group of slugs.
-    const agents = entry.agents && typeof entry.agents === "object" ? Object.values(entry.agents as Record<string, unknown>).filter((value): value is string => typeof value === "string" && value.trim().length > 0) : [];
-    const workspaceIds = Array.isArray(entry.workspaceIds) ? entry.workspaceIds.filter((value): value is string => typeof value === "string" && value.trim().length > 0) : [];
-    const direct = await readDesignFolderManifest(rootDir);
-    const slugs: Array<{ slug: string; dir: string; manifest: { title: string; description?: string; kind?: "report"; artboards: DesignArtboardMeta[] } | null }> = [];
-    if (direct) slugs.push({ slug: path.basename(rootDir), dir: rootDir, manifest: direct });
-    else {
-      const children = await readdir(rootDir, { withFileTypes: true }).catch(() => []);
-      for (const child of children.filter(item => item.isDirectory() && !item.name.startsWith("."))) {
-        const childDir = path.join(rootDir, child.name);
-        const manifest = await readDesignFolderManifest(childDir);
-        if (manifest) slugs.push({ slug: child.name, dir: childDir, manifest });
-      }
-    }
-    for (const item of slugs) {
-      if (!SEGMENT.test(item.slug)) continue;
-      const info = await stat(path.join(item.dir, "design.json")).catch(() => null);
+  for (const keyEntry of keyEntries) {
+    if (!keyEntry.isDirectory() || keyEntry.name.startsWith(".")) continue;
+    const keyPath = path.join(root, keyEntry.name);
+    const slugEntries = await readdir(keyPath, { withFileTypes: true }).catch(() => []);
+    for (const slugEntry of slugEntries) {
+      if (!slugEntry.isDirectory() || slugEntry.name.startsWith(".")) continue;
+      const dir = path.join(keyPath, slugEntry.name);
+      const manifest = await readDesignFolderManifest(dir);
+      if (!manifest) continue;
+      const info = await stat(path.join(dir, "design.json")).catch(() => null);
       sources.push({
-        key,
-        slug: item.slug,
-        title: item.manifest?.title || item.slug,
-        ...(item.manifest?.description ? { description: item.manifest.description } : {}),
-        ...(item.manifest?.kind === "report" ? { kind: "report" as const } : {}),
-        ...(noteId ? { noteId: noteId.replace(/^note-/, "") } : {}),
-        ...(agents.length ? { agentIds: agents } : {}),
-        ...(workspaceIds.length ? { workspaceIds } : {}),
-        dir: item.dir,
-        artboards: item.manifest?.artboards ?? [],
+        key: keyEntry.name,
+        slug: slugEntry.name,
+        title: manifest.title || slugEntry.name,
+        ...(manifest.kind === "report" ? { kind: "report" as const } : {}),
+        ...(manifest.description ? { description: manifest.description } : {}),
+        ...(keyEntry.name.startsWith("note-") ? { noteId: keyEntry.name.slice("note-".length) } : {}),
+        dir,
+        artboards: manifest.artboards,
         ...(info ? { updatedAt: info.mtime.toISOString() } : {}),
       });
     }
@@ -210,20 +120,14 @@ export async function listActiveDesigns(env: Record<string, string | undefined> 
   return sources;
 }
 
-/** Resolves a design folder by key + slug: the snapshot library first, then active design-canvas folders. */
+/** Resolves a design folder by key + slug inside the single flat library. */
 export async function resolveDesignFolder(key: string, slug: string, env: Record<string, string | undefined> = process.env): Promise<{ dir: string; live: boolean; kind?: "report" } | null> {
   const safeKey = assertSafeSegment(key, "设计库 key"); // i18n-ignore
   const safeSlug = assertSafeSegment(slug, "设计 slug"); // i18n-ignore
-  if (safeKey === REPORT_LIBRARY_KEY) {
-    const reportRoot = await reportLibraryRoot(env);
-    const reportDir = reportRoot ? path.join(reportRoot, safeSlug) : null;
-    if (reportDir && (await stat(reportDir).catch(() => null))?.isDirectory()) return { dir: reportDir, live: true, kind: "report" };
-  }
-  const libraryDir = path.join(designLibraryRoot(env), safeKey, safeSlug);
-  if ((await stat(libraryDir).catch(() => null))?.isDirectory()) return { dir: libraryDir, live: false };
-  const active = await listActiveDesigns(env);
-  const match = active.find(entry => entry.key === safeKey && entry.slug === safeSlug);
-  return match ? { dir: match.dir, live: true } : null;
+  const dir = path.join(designLibraryRoot(env), safeKey, safeSlug);
+  if (!(await stat(dir).catch(() => null))?.isDirectory()) return null;
+  const manifest = await readDesignFolderManifest(dir);
+  return { dir, live: true, ...(safeKey === REPORT_LIBRARY_KEY || manifest?.kind === "report" ? { kind: "report" } : {}) };
 }
 
 /** Reads one artboard from a design folder, inlining linked local stylesheets so it renders in an opaque iframe. */
@@ -268,6 +172,8 @@ export interface CopyDesignOptions {
   maxFileBytes?: number;
   /** Total bytes copied before remaining files are skipped. */
   maxTotalBytes?: number;
+  /** Top-level entry names left out (baselines are never part of working content). */
+  exclude?: readonly string[];
 }
 
 export interface CopyDesignResult {
@@ -278,7 +184,7 @@ export interface CopyDesignResult {
 
 /**
  * Copies a design folder's regular files (design.json, HTML pages, references, CSS) to `target`.
- * Hidden files/folders (including .git) and symlinks are never copied: a design snapshot is data, not a tree escape.
+ * Hidden files/folders, `baselines/` and symlinks are never copied: a design snapshot is data, not a tree escape.
  */
 export async function copyDesignTree(sourceDir: string, targetDir: string, options: CopyDesignOptions = {}): Promise<CopyDesignResult> {
   const source = path.resolve(sourceDir);
@@ -286,12 +192,14 @@ export async function copyDesignTree(sourceDir: string, targetDir: string, optio
   const result: CopyDesignResult = { files: [], skipped: [], bytes: 0 };
   const maxFileBytes = options.maxFileBytes ?? Number.POSITIVE_INFINITY;
   const maxTotalBytes = options.maxTotalBytes ?? Number.POSITIVE_INFINITY;
+  const exclude = new Set(options.exclude ?? []);
   await mkdir(target, { recursive: true });
   const walk = async (currentSource: string, currentTarget: string, prefix: string): Promise<void> => {
     const entries = await readdir(currentSource, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (entry.name.startsWith(".")) continue;
+      if (prefix === "" && (entry.name === BASELINES_DIR || exclude.has(entry.name))) continue;
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const from = path.join(currentSource, entry.name);
       const to = path.join(currentTarget, entry.name);
@@ -309,26 +217,46 @@ export async function copyDesignTree(sourceDir: string, targetDir: string, optio
   return result;
 }
 
-async function runGit(cwd: string, args: readonly string[]): Promise<{ stdout: string; stderr: string }> {
-  try {
-    const { stdout, stderr } = await execFileAsync("git", ["-c", "user.name=Project Notes", "-c", "user.email=project-notes@local", ...args], {
-      cwd,
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: GIT_MAX_BUFFER,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    });
-    return { stdout, stderr };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("找不到 git 命令，无法操作设计库快照"); // i18n-ignore
-    const failure = error as { stderr?: string; stdout?: string; message?: string; killed?: boolean };
-    if (failure.killed) throw new Error("git 操作超时，设计库快照未完成"); // i18n-ignore
-    const detail = (failure.stderr || failure.stdout || failure.message || String(error)).trim();
-    throw new Error(`git ${args[0] ?? ""} 失败：${detail}`); // i18n-ignore
+/** Regular working files of a design folder, relative and sorted; baselines, hidden entries and symlinks skipped. */
+async function workingFiles(dir: string, prefix = "", out: string[] = []): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue;
+    if (prefix === "" && entry.name === BASELINES_DIR) continue;
+    if (entry.isSymbolicLink()) continue;
+    const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) { await workingFiles(full, relative, out); continue; }
+    if (entry.isFile()) out.push(relative);
   }
+  return out;
 }
 
-async function exists(file: string): Promise<boolean> {
-  try { await stat(file); return true; } catch { return false; }
+export interface FingerprintResult {
+  /** Stable 12-hex content fingerprint of the design's working files. */
+  commit: string;
+  files: string[];
+  updatedAt: string | null;
+}
+
+/** Content fingerprint: same files and bytes → same 12-hex commit, independent of paths and mtimes. */
+export async function fingerprintDesignDir(dir: string): Promise<FingerprintResult> {
+  const files = await workingFiles(dir);
+  files.sort();
+  const hash = createHash("sha256");
+  let latest = 0;
+  for (const relative of files) {
+    const full = path.join(dir, ...relative.split("/"));
+    const data = await readFile(full);
+    hash.update(relative).update("\0").update(data).update("\n");
+    const info = await stat(full);
+    if (info.mtimeMs > latest) latest = info.mtimeMs;
+  }
+  return { commit: hash.digest("hex").slice(0, 12), files, updatedAt: latest ? new Date(latest).toISOString() : null };
 }
 
 export interface SnapshotDesignInput {
@@ -339,6 +267,8 @@ export interface SnapshotDesignInput {
   /** Live design folder holding design.json and its pages. */
   sourceDir: string;
   title?: string;
+  /** Baseline version to store under `<designDir>/baselines/<version>/`; omitted when importing an external source. */
+  version?: string;
 }
 
 export interface SnapshotDesignResult {
@@ -377,7 +307,6 @@ interface LibraryOptions {
 export class DesignLibrary {
   readonly root: string;
   private readonly now: () => Date;
-  private ready: Promise<void> | null = null;
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(root: string = designLibraryRoot(), options: LibraryOptions = {}) {
@@ -385,50 +314,83 @@ export class DesignLibrary {
     this.now = options.now ?? (() => new Date());
   }
 
-  /** Serializes library mutations so two snapshots never race on index.lock. */
+  /** Serializes library mutations so two snapshots never race on the same folder. */
   private serialize<T>(work: () => Promise<T>): Promise<T> {
     const run = this.queue.catch(() => undefined).then(work);
     this.queue = run.then(() => undefined, () => undefined);
     return run;
   }
 
-  private async ensureRepo(): Promise<void> {
-    this.ready ??= (async () => {
-      await mkdir(this.root, { recursive: true });
-      if (!(await exists(path.join(this.root, ".git")))) await runGit(this.root, ["init", "-q"]);
-    })().catch(error => { this.ready = null; throw error; });
-    return this.ready;
-  }
-
   private targetDir(key: string, slug: string): { key: string; slug: string; dir: string; absolute: string } {
-    assertSafeSegment(key, "设计库 key"); // i18n-ignore // i18n-ignore
-    assertSafeSegment(slug, "设计 slug"); // i18n-ignore // i18n-ignore
+    assertSafeSegment(key, "设计库 key"); // i18n-ignore
+    assertSafeSegment(slug, "设计 slug"); // i18n-ignore
     const absolute = path.resolve(this.root, key, slug);
     if (!isInside(this.root, absolute)) throw new Error(`路径越界：${key}/${slug}`); // i18n-ignore
     return { key, slug, dir: `${key}/${slug}`, absolute };
   }
 
-  private async head(): Promise<string | null> {
-    try { return (await runGit(this.root, ["rev-parse", "HEAD"])).stdout.trim() || null; } catch { return null; }
+  /** Fingerprint of the newest baseline folder, to report `previous` on a new baseline. */
+  private async previousBaselineCommit(absolute: string): Promise<string | null> {
+    const baselinesRoot = path.join(absolute, BASELINES_DIR);
+    const entries = await readdir(baselinesRoot, { withFileTypes: true }).catch(() => []);
+    const dirs = entries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."));
+    if (!dirs.length) return null;
+    const withTimes = await Promise.all(dirs.map(async entry => ({
+      name: entry.name,
+      at: (await stat(path.join(baselinesRoot, entry.name)).catch(() => null))?.mtimeMs ?? 0,
+    })));
+    withTimes.sort((a, b) => a.at - b.at || a.name.localeCompare(b.name));
+    const latest = withTimes.at(-1)!;
+    return (await fingerprintDesignDir(path.join(baselinesRoot, latest.name))).commit;
   }
 
-  private async commitMessage(prefix: string, dir: string, title: string | undefined, at: string): Promise<string> {
-    const safeTitle = title?.replace(/\s+/g, " ").trim().slice(0, 120);
-    return `${prefix} ${dir}${safeTitle ? ` — ${safeTitle}` : ""} (${at})`;
-  }
-
-  /** Copies a design folder into the library and commits it; every call makes a new commit, even for identical content. */
+  /**
+   * When `sourceDir` is the live library folder, snapshots its working tree into `baselines/<version>/`.
+   * When `sourceDir` is an external source (import/export), copies it into `<root>/<key>/<slug>/`.
+   * Both return a stable 12-hex content fingerprint as `commit`.
+   */
   snapshotDesign(input: SnapshotDesignInput): Promise<SnapshotDesignResult> {
     return this.serialize(async () => {
       const { key, slug, dir, absolute } = this.targetDir(input.key, input.slug);
       const source = path.resolve(input.sourceDir);
       const info = await stat(source).catch(() => null);
       if (!info?.isDirectory()) throw new Error(`设计目录不存在：${input.sourceDir}`); // i18n-ignore
-      await this.ensureRepo();
       const createdAt = this.now().toISOString();
-      const parent = path.dirname(absolute);
-      await mkdir(parent, { recursive: true });
-      const temp = path.join(parent, `.tmp-${slug}-${randomUUID().slice(0, 8)}`);
+
+      if (source === absolute) {
+        const previous = await this.previousBaselineCommit(absolute);
+        let files: string[] = [];
+        let skipped: string[] = [];
+        if (input.version !== undefined) {
+          const version = assertSafeSegment(input.version, "基线版本"); // i18n-ignore
+          const baselinesRoot = path.join(absolute, BASELINES_DIR);
+          const target = path.join(baselinesRoot, version);
+          await mkdir(baselinesRoot, { recursive: true });
+          const staging = path.join(baselinesRoot, `.tmp-${version}-${randomUUID().slice(0, 8)}`);
+          try {
+            const copied = await copyDesignTree(absolute, staging);
+            files = copied.files;
+            skipped = copied.skipped;
+            await rm(target, { recursive: true, force: true });
+            await rename(staging, target);
+          } catch (error) {
+            await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+            throw error;
+          }
+        } else {
+          files = await workingFiles(absolute);
+        }
+        const fingerprint = await fingerprintDesignDir(absolute);
+        return {
+          key, slug, dir, commit: fingerprint.commit, previous,
+          createdAt, snapshotCreated: true, files, skipped,
+        };
+      }
+
+      await mkdir(path.dirname(absolute), { recursive: true });
+      const existed = await stat(absolute).catch(() => null);
+      const previous = existed?.isDirectory() ? (await fingerprintDesignDir(absolute)).commit : null;
+      const temp = path.join(path.dirname(absolute), `.tmp-${slug}-${randomUUID().slice(0, 8)}`);
       let copied: CopyDesignResult;
       try {
         copied = await copyDesignTree(source, temp);
@@ -438,38 +400,15 @@ export class DesignLibrary {
         await rm(temp, { recursive: true, force: true }).catch(() => undefined);
         throw error;
       }
-      const previous = await this.head();
-      await runGit(this.root, ["add", "-A", "--", dir]);
-      const message = await this.commitMessage("snapshot", dir, input.title, createdAt);
-      await runGit(this.root, ["commit", "--allow-empty", "-q", "-m", message, "--", dir]);
-      const commit = (await this.head()) ?? "";
-      return { key, slug, dir, commit, previous, createdAt, snapshotCreated: true, files: copied.files, skipped: copied.skipped };
+      const fingerprint = await fingerprintDesignDir(absolute);
+      return {
+        key, slug, dir, commit: fingerprint.commit, previous,
+        createdAt, snapshotCreated: true, files: copied.files, skipped: copied.skipped,
+      };
     });
   }
 
-  /** Commits already-modified files under this library (e.g. a title rename) without copying a source tree. */
-  ensureCommitFor(paths: string[], message?: string): Promise<string | null> {
-    return this.serialize(async () => {
-      if (!(await exists(path.join(this.root, ".git")))) return null;
-      await runGit(this.root, ["add", "-A", "--", ...paths]);
-      const cached = await runGit(this.root, ["diff", "--cached", "--quiet"]).then(() => "").catch(error => String((error as Error).message));
-      if (!cached) return this.head();
-      await runGit(this.root, ["commit", "-q", "-m", message ?? `update ${paths.join(", ")}`, "--", ...paths]);
-      return this.head();
-    });
-  }
-
-  /** Recent commit for one design folder; null when the library has no repository yet. */
-  private async lastCommitFor(dir: string): Promise<{ commit: string; at: string } | null> {
-    if (!(await exists(path.join(this.root, ".git")))) return null;
-    try {
-      const { stdout } = await runGit(this.root, ["log", "-1", "--format=%H%x00%cI", "--", dir]);
-      const [commit, at] = stdout.trim().split("\0");
-      return commit ? { commit, at: at ?? "" } : null;
-    } catch { return null; }
-  }
-
-  /** Every design folder currently in the library, newest commit first when git knows it. */
+  /** Every design folder currently in the library, newest updated first. */
   async listDesigns(): Promise<DesignLibraryEntry[]> {
     const rootEntries = await readdir(this.root, { withFileTypes: true }).catch(error => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
@@ -488,23 +427,22 @@ export class DesignLibrary {
             title = manifest.title;
           }
         } catch { /* a folder without a readable manifest still lists by its slug */ }
-        const dir = `${keyEntry.name}/${slugEntry.name}`;
-        const last = await this.lastCommitFor(dir);
+        const fingerprint = await fingerprintDesignDir(absolute).catch(() => ({ commit: "", files: [], updatedAt: null }));
         entries.push({
           key: keyEntry.name,
           slug: slugEntry.name,
           title,
-          dir,
-          lastCommit: last?.commit ?? null,
-          lastCommitAt: last?.at || null,
-          updatedAt: last?.at || null,
+          dir: `${keyEntry.name}/${slugEntry.name}`,
+          lastCommit: fingerprint.commit || null,
+          lastCommitAt: fingerprint.updatedAt,
+          updatedAt: fingerprint.updatedAt,
         });
       }
     }
     return entries.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "") || a.dir.localeCompare(b.dir));
   }
 
-  /** Explicit deletion only: removes one design or a whole key group and commits the removal. */
+  /** Explicit deletion only: removes one design or a whole key group from the flat library. */
   cleanDesign(key: string, slug?: string): Promise<CleanDesignResult> {
     return this.serialize(async () => {
       assertSafeSegment(key, "设计库 key"); // i18n-ignore
@@ -527,21 +465,17 @@ export class DesignLibrary {
         await rm(absolute, { recursive: true, force: true }).catch(() => undefined);
         if (removed.length) removed.push(relative);
       }
-      if (!removed.length) return { removed: [], commit: null };
-      if (!(await exists(path.join(this.root, ".git")))) return { removed, commit: null };
-      await runGit(this.root, ["add", "-A", "--", relative]);
-      const cached = await runGit(this.root, ["diff", "--cached", "--quiet"]).then(() => "").catch(error => String((error as Error).message));
-      if (!cached) return { removed, commit: await this.head() };
-      const at = this.now().toISOString();
-      const message = await this.commitMessage("clean", relative, undefined, at);
-      await runGit(this.root, ["commit", "-q", "-m", message, "--", relative]);
-      return { removed, commit: await this.head() };
+      return { removed, commit: null };
     });
   }
 }
 
+async function exists(file: string): Promise<boolean> {
+  try { await stat(file); return true; } catch { return false; }
+}
+
 export interface DesignLibraryFunctionsOptions {
-  /** Designs repository root; defaults to `$PASEO_HOME/plugin-data/project-notes/designs`. */
+  /** Designs root; defaults to `$PASEO_HOME/plugin-data/project-notes/designs`. */
   root?: string;
   env?: Record<string, string | undefined>;
   now?: () => Date;
@@ -551,7 +485,7 @@ function libraryFor(options: DesignLibraryFunctionsOptions = {}): DesignLibrary 
   return new DesignLibrary(options.root ?? designLibraryRoot(options.env), { now: options.now });
 }
 
-/** Module-level convenience wrapper: snapshots one design into the default library. */
+/** Module-level convenience wrapper: snapshots one design (baseline or external import) into the library. */
 export function snapshotDesign(input: SnapshotDesignInput, options: DesignLibraryFunctionsOptions = {}): Promise<SnapshotDesignResult> {
   return libraryFor(options).snapshotDesign(input);
 }
@@ -562,75 +496,8 @@ export function listDesigns(options: DesignLibraryFunctionsOptions = {}): Promis
 }
 
 /** Module-level convenience wrapper: explicitly removes one design or key group from the default library. */
-export async function cleanDesign(key: string, slug?: string, options: DesignLibraryFunctionsOptions = {}): Promise<CleanDesignResult> {
-  const safeKey = assertSafeSegment(key, "设计库 key"); // i18n-ignore
-  const env = options.env ?? process.env;
-  const slugSafe = slug === undefined ? undefined : assertSafeSegment(slug, "设计 slug"); // i18n-ignore
-  const removed: string[] = [];
-  let commit: string | null = null;
-  const repo = await liveDesignRepoRoot(env);
-  if (repo) {
-    const liveRoot = path.join(repo, "designs");
-    const liveFolder = path.join(liveRoot, safeKey);
-    const liveTargets: Array<{ relative: string; absolute: string }> = [];
-    if (slugSafe !== undefined) {
-      const target = path.join(liveFolder, slugSafe);
-      if ((await stat(target).catch(() => null))?.isDirectory()) liveTargets.push({ relative: path.join("designs", safeKey, slugSafe), absolute: target });
-    } else if ((await stat(liveFolder).catch(() => null))?.isDirectory()) {
-      const children = await readdir(liveFolder, { withFileTypes: true }).catch(() => []);
-      for (const child of children) if (child.isDirectory()) liveTargets.push({ relative: path.join("designs", safeKey, child.name), absolute: path.join(liveFolder, child.name) });
-      if (!liveTargets.length) liveTargets.push({ relative: path.join("designs", safeKey), absolute: liveFolder });
-    }
-    if (liveTargets.length) {
-      const trash = path.join(liveRoot, ".trash", new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14));
-      for (const target of liveTargets) {
-        await mkdir(path.join(trash, path.dirname(target.relative).replace(/^designs\/?/, "")), { recursive: true });
-        const into = path.join(trash, path.relative("designs", target.relative));
-        await mkdir(path.dirname(into), { recursive: true });
-        await rename(target.absolute, into).catch(async () => { await rm(target.absolute, { recursive: true, force: true }); });
-        removed.push(target.relative);
-      }
-      if ((await exists(path.join(repo, ".git")))) {
-        const paths = liveTargets.map(target => target.relative);
-        await runGit(repo, ["add", "-A", "--", ...paths]).catch(() => undefined);
-        const cached = await runGit(repo, ["diff", "--cached", "--quiet"]).then(() => "").catch(error => String((error as Error).message));
-        if (!cached) {
-          await runGit(repo, ["commit", "-q", "-m", `design: clean ${safeKey}${slugSafe ? `/${slugSafe}` : ""}`, "--", ...paths]).catch(() => undefined);
-          commit = await gitHead(repo).catch(() => null);
-        } else {
-          commit = await gitHead(repo).catch(() => null);
-        }
-      }
-    }
-  }
-  const snap = await libraryFor(options).cleanDesign(key, slug);
-  removed.push(...snap.removed);
-  if (snap.commit) commit = snap.commit;
-  return { removed, commit };
-}
-
-async function gitHead(root: string): Promise<string | null> {
-  const { stdout } = await execFileAsync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER });
-  return stdout.trim() || null;
-}
-
-// ExecFile's promise wrapper types stdin/stdout as strings; this reads a snapshot file as bytes.
-function runGitBuffer(cwd: string, args: readonly string[]): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      "git",
-      [...args],
-      { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, encoding: "buffer", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
-      (error, stdout, stderr) => {
-        if (error) {
-          const detail = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : String(stderr ?? "");
-          reject(new Error(`git ${args[0] ?? ""} 失败：${detail.trim() || error.message}`)); // i18n-ignore
-          return;
-        }
-        resolve(stdout as unknown as Buffer);
-      },
-    );
-  });
+export function cleanDesign(key: string, slug?: string, options: DesignLibraryFunctionsOptions = {}): Promise<CleanDesignResult> {
+  return libraryFor(options).cleanDesign(key, slug);
 }
 
 export interface DesignStateSnapshot {
@@ -676,25 +543,29 @@ export function needsDevSyncFor(workflow: DesignWorkflowFile, activeImplementati
 export interface RestoreDesignSnapshotInput {
   key: string;
   slug: string;
-  commit: string;
+  /** Baseline version folder name under `<designDir>/baselines/`. */
+  version: string;
   targetDir: string;
 }
 
-/** Replaces a live design folder with the files of one baseline commit from the snapshot library. */
+const PRESERVED_ON_RESTORE = new Set([BASELINES_DIR, "workflow.json", "comments.json", "reports.json", "reports"]);
+
+/**
+ * Replaces a live design folder's working files with `<baselines/<version>/`, keeping the live
+ * `baselines/`, `workflow.json`, `comments.json`, `reports.json` and `reports/` untouched.
+ */
 export async function restoreDesignSnapshot(input: RestoreDesignSnapshotInput, options: { root?: string } = {}): Promise<{ files: string[] }> {
   const key = assertSafeSegment(input.key, "设计库 key"); // i18n-ignore
   const slug = assertSafeSegment(input.slug, "设计 slug"); // i18n-ignore
+  const version = assertSafeSegment(input.version, "基线版本"); // i18n-ignore
   const root = path.resolve(options.root ?? designLibraryRoot());
-  if (!(await exists(path.join(root, ".git")))) throw new Error("设计库尚未初始化，无法还原基线"); // i18n-ignore
-  if (!/^[0-9a-f]{7,64}$/i.test(input.commit)) throw new Error(`非法的基线 commit：${input.commit}`); // i18n-ignore
-  const prefix = `${key}/${slug}/`;
-  const { stdout } = await runGit(root, ["ls-tree", "-r", "--name-only", input.commit, "--", `${key}/${slug}`]);
-  const entries = stdout
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith(prefix))
-    .map((line) => line.slice(prefix.length));
-  if (!entries.length) throw new Error(`基线 ${input.commit} 中没有 ${key}/${slug}`); // i18n-ignore
+  if (!/^v\d+\.\d+$/.test(version)) throw new Error(`非法的基线版本：${input.version}`); // i18n-ignore
+  const source = path.join(root, key, slug, BASELINES_DIR, version);
+  if (!isInside(root, source)) throw new Error(`路径越界：${key}/${slug}/${version}`); // i18n-ignore
+  const info = await stat(source).catch(() => null);
+  if (!info?.isDirectory()) throw new Error(`设计库中没有基线 ${version}：${key}/${slug}`); // i18n-ignore
+  const entries = await workingFiles(source);
+  if (!entries.length) throw new Error(`基线 ${version} 为空：${key}/${slug}`); // i18n-ignore
   for (const entry of entries) {
     if (!isSafeRelative(entry)) throw new Error(`快照文件路径不安全：${entry}`); // i18n-ignore
   }
@@ -703,10 +574,17 @@ export async function restoreDesignSnapshot(input: RestoreDesignSnapshotInput, o
   try {
     await mkdir(staging, { recursive: true });
     for (const entry of entries) {
-      const content = await runGitBuffer(root, ["show", `${input.commit}:${prefix}${entry}`]);
+      if (PRESERVED_ON_RESTORE.has(entry.split("/")[0]!)) continue;
       const target = path.join(staging, ...entry.split("/"));
       await mkdir(path.dirname(target), { recursive: true });
-      await writeFile(target, content);
+      await copyFile(path.join(source, ...entry.split("/")), target);
+    }
+    for (const preserved of PRESERVED_ON_RESTORE) {
+      const current = path.join(targetDir, preserved);
+      if (!(await exists(current))) continue;
+      const into = path.join(staging, preserved);
+      await mkdir(path.dirname(into), { recursive: true });
+      await copyFileOrTree(current, into);
     }
     const backup = `${targetDir}.old-${randomUUID().slice(0, 8)}`;
     const hasTarget = await exists(targetDir);
@@ -723,6 +601,16 @@ export async function restoreDesignSnapshot(input: RestoreDesignSnapshotInput, o
     await rm(staging, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }
+}
+
+async function copyFileOrTree(source: string, target: string): Promise<void> {
+  const info = await stat(source);
+  if (info.isDirectory()) {
+    await copyDesignTree(source, target);
+    return;
+  }
+  await mkdir(path.dirname(target), { recursive: true });
+  await copyFile(source, target);
 }
 
 /** Editable folder metadata (name + note) kept beside the libraries, so folders can be renamed and annotated. */
@@ -771,68 +659,46 @@ export async function updateDesignFolder(folderKey: string, patch: { title?: str
   return next;
 }
 
-/** Renames one design's title (snapshot library first, then the live design folder); the folder name stays technical. */
+/** Renames one design's title in its design.json; the folder name stays technical. */
 export async function renameLibraryDesign(key: string, slug: string, title: string, env: Record<string, string | undefined> = process.env): Promise<{ title: string }> {
   assertSafeSegment(key, "设计库 key"); // i18n-ignore
   assertSafeSegment(slug, "设计 slug"); // i18n-ignore
   const clean = title.trim().slice(0, 200);
   if (!clean) throw new Error("设计稿名称不能为空"); // i18n-ignore
-  const libraryDir = path.join(designLibraryRoot(env), key, slug);
-  const live = (await stat(libraryDir).catch(() => null))?.isDirectory() ? null : (await listActiveDesigns(env)).find(entry => entry.key === key && entry.slug === slug);
-  const dir = live ? live.dir : libraryDir;
+  const dir = path.join(designLibraryRoot(env), key, slug);
   const manifestFile = path.join(dir, "design.json");
   const manifest = await readDesignFolderManifest(dir);
   if (!manifest) throw new Error(`设计不存在：${key}/${slug}`); // i18n-ignore
   const raw: unknown = JSON.parse(await readFile(manifestFile, "utf8"));
   if (!raw || typeof raw !== "object") throw new Error(`design.json 无法解析：${key}/${slug}`); // i18n-ignore
   await writeFile(manifestFile, `${JSON.stringify({ ...(raw as Record<string, unknown>), title: clean }, null, 2)}\n`, "utf8");
-  if (!live) {
-    const library = new DesignLibrary(designLibraryRoot(env));
-    // commit only the manifest change when the library repo exists
-    try {
-      await library.ensureCommitFor([`${key}/${slug}/design.json`], `rename ${key}/${slug} — ${clean}`);
-    } catch { /* the title is already saved; git history catches up on the next snapshot */ }
-  }
   return { title: clean };
 }
 
-/** Creates a new empty design under a folder, committed to the snapshot library when git is available. */
+/** Creates a new empty design directly inside the flat library under its folder key. */
 export async function createLibraryDesign(folderKey: string, title: string, env: Record<string, string | undefined> = process.env): Promise<{ key: string; slug: string; title: string }> {
   assertSafeSegment(folderKey, "文件夹 key"); // i18n-ignore
   const clean = title.trim().slice(0, 200);
   if (!clean) throw new Error("设计稿名称不能为空"); // i18n-ignore
-  const library = new DesignLibrary(designLibraryRoot(env));
   const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 12);
   const slug = `design-${stamp}-${randomUUID().slice(0, 4)}`;
-  const key = folderKey;
   if (!SEGMENT.test(slug)) throw new Error(`无法生成设计 slug：${slug}`); // i18n-ignore
-  const repo = await liveDesignRepoRoot(env);
-  const activeEntries = await listActiveDesigns(env).catch(() => []);
-  const isLiveFolder = activeEntries.some(entry => entry.key === key);
-  const liveDir = repo && isLiveFolder ? path.join(repo, "designs", key, slug) : null;
-  if (liveDir && (await stat(liveDir).catch(() => null))?.isDirectory()) throw new Error(`design exists: ${key}/${slug}`); // i18n-ignore
-  const absolute = liveDir ?? path.join(designLibraryRoot(env), key, slug);
+  const key = folderKey;
+  const absolute = path.join(designLibraryRoot(env), key, slug);
+  if ((await stat(absolute).catch(() => null))?.isDirectory()) throw new Error(`design exists: ${key}/${slug}`); // i18n-ignore
   const source = path.join(path.dirname(designLibraryRoot(env)), `.new-${slug}-${randomUUID().slice(0, 6)}`);
   await mkdir(source, { recursive: true });
   const html = `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>${clean.replace(/[<>&]/g, "")}</title>\n</head>\n<body style="margin:0;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;background:#f6f7f9;color:#1f2328">\n  <div style="text-align:center;max-width:560px;padding:32px">\n    <h1 style="font-size:24px;margin:0 0 12px">${clean.replace(/[<>&]/g, "")}</h1>\n    <p style="color:#6b7280;font-size:14px;line-height:1.6">New design. Ask the agent to draft the first screen, or edit the canvas directly.</p>\n  </div>\n</body>\n</html>\n`;
   const manifest = { version: 1, title: clean, kind: "prototype", artboards: [{ id: "index", title: "Home", file: "index.html", width: 1440, group: "Main" }] };
-  if (liveDir && repo) {
-    // A live folder writes straight into the design repository, so the canvas agent can keep editing it.
-    await mkdir(liveDir, { recursive: true });
-    await writeFile(path.join(liveDir, "index.html"), html, "utf8");
-    await writeFile(path.join(liveDir, "design.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-    await runGit(repo, ["add", "-A", "--", path.join("designs", key, slug)]).catch(() => undefined);
-    await runGit(repo, ["commit", "-q", "-m", `design: add ${key}/${slug}`, "--", path.join("designs", key, slug)]).catch(() => undefined);
-    await rm(source, { recursive: true, force: true }).catch(() => undefined);
-    return { key, slug, title: clean };
-  }
-  await writeFile(path.join(source, "index.html"), html, "utf8");
-  await writeFile(path.join(source, "design.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   try {
-    await library.snapshotDesign({ key, slug, sourceDir: source, title: clean });
-  } finally {
+    await writeFile(path.join(source, "index.html"), html, "utf8");
+    await writeFile(path.join(source, "design.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    await mkdir(path.dirname(absolute), { recursive: true });
+    if (await exists(absolute)) throw new Error(`design exists: ${key}/${slug}`); // i18n-ignore
+    await rename(source, absolute);
+  } catch (error) {
     await rm(source, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
   }
-  void absolute;
   return { key, slug, title: clean };
 }

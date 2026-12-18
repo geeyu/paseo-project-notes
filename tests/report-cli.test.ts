@@ -91,7 +91,7 @@ describe("report CLI", () => {
       { id: "a1", title: "登录首页", file: "a1.html", png: null },
       { id: "a2", title: "注册页", file: "a2.html", png: null },
     ]);
-    expect(parsed.snapshot).toMatch(/^[0-9a-f]{40}$/);
+    expect(parsed.snapshot).toMatch(/^[0-9a-f]{12}$/);
     expect(parsed.snapshotCreated).toBe(true);
     expect(parsed.previous).toBeNull();
     expect(hubCalls()).toBe(1);

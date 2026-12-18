@@ -43,13 +43,12 @@ import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
 import { precheckReportExport, type AttachedReportSummary, type DesignLibraryEntryView } from "./shared/report";
 import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, reportExportRpc, reportListRpc, reportStopRpc } from "./shared/report-rpc";
-import { assertSafeSegment, cleanDesign, createLibraryDesign, designLibraryRoot, isImplementationStage, listActiveDesigns, listDesigns, listReportDesigns, needsDevSyncFor, readArtboardDocument, readDesignFolders, readDesignState, renameLibraryDesign, REPORT_LIBRARY_KEY, resolveDesignFolder, updateDesignFolder, type DesignStateSnapshot } from "./server/design-library";
+import { assertSafeSegment, cleanDesign, createLibraryDesign, designLibraryRoot, isImplementationStage, listDesigns, needsDevSyncFor, readArtboardDocument, readDesignFolders, readDesignState, renameLibraryDesign, REPORT_LIBRARY_KEY, resolveDesignFolder, updateDesignFolder, type DesignStateSnapshot } from "./server/design-library";
 import { buildExport, getExportRecord, listExportRecords, publishReport, readDesignComments, readDesignManifest, reportRoot, stopExport } from "./server/report";
 import type { BoardItem } from "./shared/schema";
 import { registerHandlers as registerCanvasHandlers } from "./server/canvas/handlers";
-import { flushRegistry, isInitializedForWorkspace } from "./server/canvas/registry";
+import { designKeyFor, isInitializedForWorkspace } from "./server/canvas/paths";
 import { designKeyFromLabels } from "./server/canvas/repo";
-import { flushAll as flushCanvasDesigns } from "./server/canvas/sync";
 import { createDesignTools } from "./server/canvas/tools";
 import { ENABLED_LABEL } from "./shared/canvas/prompts";
 
@@ -59,8 +58,8 @@ export default function contribute(server: PluginServerContext) {
   const canvasTools = createDesignTools();
   const stopCanvasHook = typeof server.addHook === "function" ? server.addHook("agent.open.before", async ({ request }) => {
     if (request.purpose !== "interactive") return;
-    const designKey = designKeyFromLabels(request.labels) ?? undefined;
-    if (request.labels[ENABLED_LABEL] !== "true" && !isInitializedForWorkspace(request.cwd, designKey)) return;
+    const designKey = designKeyFromLabels(request.labels) ?? designKeyFor(request.cwd) ?? undefined;
+    if (request.labels[ENABLED_LABEL] !== "true" && !(await isInitializedForWorkspace(request.cwd, designKey))) return;
     return { ...request, tools: [...request.tools, ...canvasTools] };
   }) : () => undefined;
   const locales = createLocaleService(server, { pluginId: "project-notes", builtins: BUILTIN_CATALOGS });
@@ -272,55 +271,30 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const, entry };
   });
   handle(designStatusRpc, ({ itemIds }) => designs.status(itemIds));
-  const designLibraryView = async (paseo: { workspaces: { list(input: { sort?: unknown; page?: unknown }): Promise<{ entries: Array<{ id: string; name?: string | null; projectDisplayName?: string | null }>; pageInfo: { nextCursor?: string | null; hasMore: boolean } }> } }, filter?: "all" | "designs" | "reports"): Promise<{ designs: DesignLibraryEntryView[]; folders: Array<{ key: string; title?: string; note?: string; updatedAt?: string }>; attachedReports: AttachedReportSummary[] }> => {
-    const [entries, boards, activeDesigns, reportDesigns, folderMeta] = await Promise.all([listDesigns(), store.readAll().catch(() => []), listActiveDesigns().catch(() => []), listReportDesigns().catch(() => []), readDesignFolders().catch(() => ({} as Record<string, { title?: string; note?: string; updatedAt?: string }>))]);
-    const active = [...activeDesigns, ...reportDesigns];
+  const designLibraryView = async (_paseo: unknown, filter?: "all" | "designs" | "reports"): Promise<{ designs: DesignLibraryEntryView[]; folders: Array<{ key: string; title?: string; note?: string; updatedAt?: string }>; attachedReports: AttachedReportSummary[] }> => {
+    const [entries, boards, folderMeta] = await Promise.all([
+      listDesigns(),
+      store.readAll().catch(() => []),
+      readDesignFolders().catch(() => ({} as Record<string, { title?: string; note?: string; updatedAt?: string }>)),
+    ]);
     const metaFor = (folderKey: string): { folderTitle?: string; folderNote?: string } => {
       const meta = folderMeta[folderKey];
       return meta ? { ...(meta.title ? { folderTitle: meta.title } : {}), ...(meta.note ? { folderNote: meta.note } : {}) } : {};
     };
-    const workspaceTitles = new Map<string, string>();
-    try {
-      let cursor: string | undefined;
-      for (let page = 0; page < 10; page += 1) {
-        const result = await paseo.workspaces.list({ sort: [{ key: "activity_at", direction: "desc" }], page: { limit: 200, ...(cursor ? { cursor } : {}) } });
-        for (const workspace of result.entries) {
-          const title = workspace.name?.trim() || workspace.projectDisplayName?.trim();
-          if (title) workspaceTitles.set(workspace.id, title);
-        }
-        cursor = result.pageInfo.nextCursor ?? undefined;
-        if (!result.pageInfo.hasMore || !cursor) break;
-      }
-    } catch { /* workspace titles are a nicety; folders fall back to the design title */ }
-    const folderTitleFor = (key: string, workspaceIds: string[] | undefined, fallback: string, noteTitle?: string | null): string => {
-      if (workspaceIds?.length) {
-        for (const id of workspaceIds) { const title = workspaceTitles.get(id); if (title) return title; }
-      }
-      if (key.startsWith("ws-") && workspaceIds?.[0]) return workspaceIds[0];
-      return noteTitle?.trim() || fallback;
-    };
-    const activeBySlug = new Map<string, (typeof active)[number]>();
-    for (const entry of active) {
-      if (active.filter(candidate => candidate.slug === entry.slug).length !== 1) continue;
-      activeBySlug.set(entry.slug, entry);
-    }
     const launchRecords = await launches.records().then(result => result.records).catch(() => []);
     const agentByNote = new Map<string, string>();
     const workspaceByNote = new Map<string, string>();
-    const noteByAgent = new Map<string, string>();
-    const noteByWorkspace = new Map<string, string>();
     const implAgentsByNote = new Map<string, Set<string>>();
     for (const record of [...launchRecords].sort((a, b) => a.at.localeCompare(b.at))) {
       if (record.itemId && record.agentId && !record.archivedAt) {
         agentByNote.set(record.itemId, record.agentId);
-        noteByAgent.set(record.agentId, record.itemId);
         if (isImplementationStage(record.workflowStage)) {
           const set = implAgentsByNote.get(record.itemId) ?? new Set<string>();
           set.add(record.agentId);
           implAgentsByNote.set(record.itemId, set);
         }
       }
-      if (record.itemId && record.workspaceId && !record.archivedAt) { workspaceByNote.set(record.itemId, record.workspaceId); noteByWorkspace.set(record.workspaceId, record.itemId); }
+      if (record.itemId && record.workspaceId && !record.archivedAt) workspaceByNote.set(record.itemId, record.workspaceId);
     }
     const notes = new Map<string, BoardItem>();
     for (const board of boards) {
@@ -330,7 +304,6 @@ export default function contribute(server: PluginServerContext) {
       }
     }
     const root = designLibraryRoot();
-    const snapshotted = new Set(entries.map(entry => `${entry.key}/${entry.slug}`));
     const viewForNote = (noteId: string | undefined, note: BoardItem | undefined) => ({
       archived: note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false,
       ...(noteId ? { noteId, agentId: agentByNote.get(noteId) ?? null, workspaceId: workspaceByNote.get(noteId) ?? null } : {}),
@@ -372,82 +345,47 @@ export default function contribute(server: PluginServerContext) {
         });
       }
     };
-    const fromSnapshots = await Promise.all(entries.map(async entry => {
+    const allDesigns = await Promise.all(entries.map(async entry => {
+      const designDir = path.join(root, entry.key, entry.slug);
       let description: string | undefined;
       let artboards: string[] = [];
       let artboardRefs: DesignLibraryEntryView["artboardRefs"] = [];
-      const designDir = path.join(root, entry.key, entry.slug);
+      let manifestKind: string | undefined;
       try {
         const manifest = await readDesignManifest(designDir);
         if (manifest.description) description = manifest.description;
+        if (manifest.kind) manifestKind = manifest.kind;
         artboards = manifest.artboards.map(artboard => artboard.title);
         artboardRefs = refsOf(manifest.artboards);
-      } catch { /* a folder without a readable manifest still lists by its slug and git metadata */ }
+      } catch { /* a folder without a readable manifest still lists by its slug */ }
       const noteId = /^note-(.+)$/.exec(entry.key)?.[1];
       const state = await stateOf(designDir);
       const note = noteId ? notes.get(noteId) : undefined;
+      const isReport = entry.key === REPORT_LIBRARY_KEY || manifestKind === "report";
       collectReports(state, { key: entry.key, slug: entry.slug, title: entry.title, ...(noteId ? { noteId } : {}), ...(note?.poolId ? { poolId: note.poolId } : {}) });
+      const folderTitle = isReport
+        ? t("designLibrary.reportsFolder")
+        : note?.title?.trim() || folderMeta[entry.key]?.title || entry.title;
       return {
         key: entry.key,
         slug: entry.slug,
         title: entry.title,
         ...(description ? { description } : {}),
+        ...(isReport ? { kind: "report" as const } : {}),
         commit: entry.lastCommit ?? "",
         createdAt: entry.lastCommitAt ?? entry.updatedAt ?? "",
         ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
-        ...(entry.key === REPORT_LIBRARY_KEY ? { kind: "report" as const } : {}),
+        live: true,
         ...viewForNote(noteId, note),
-        folderKey: activeBySlug.get(entry.slug)?.key ?? entry.key,
-        folderTitle: activeBySlug.get(entry.slug)
-          ? folderTitleFor(activeBySlug.get(entry.slug)!.key, activeBySlug.get(entry.slug)!.workspaceIds, entry.title, notes.get(noteId ?? "")?.title)
-          : folderTitleFor(entry.key, undefined, entry.title, noteId ? notes.get(noteId)?.title : undefined),
-        ...metaFor(activeBySlug.get(entry.slug)?.key ?? entry.key),
+        folderKey: entry.key,
+        folderTitle,
+        ...metaFor(entry.key),
         artboards,
         artboardRefs,
         ...stateFields(state, noteId),
         ...(await commentsOf(designDir)),
       };
-    }));
-    // Live designs not yet published to the snapshot library are listed too, so the slideshow works before the first publish.
-    // A workspace-keyed design belongs to the task whose launch ran in one of that folder's Spaces (or agents).
-    const activeNote = (entry: (typeof active)[number]): string | undefined => {
-      if (entry.noteId) return entry.noteId;
-      for (const workspaceId of entry.workspaceIds ?? []) {
-        const noteId = noteByWorkspace.get(workspaceId);
-        if (noteId) return noteId;
-      }
-      for (const agentId of entry.agentIds ?? []) {
-        const noteId = noteByAgent.get(agentId);
-        if (noteId) return noteId;
-      }
-      return undefined;
-    };
-    const fromActive = await Promise.all(active.filter(entry => !snapshotted.has(`${entry.key}/${entry.slug}`)).map(async entry => {
-      const noteId = activeNote(entry);
-      const note = notes.get(noteId ?? "");
-      const state = await stateOf(entry.dir);
-      collectReports(state, { key: entry.key, slug: entry.slug, title: entry.title, ...(noteId ? { noteId } : {}), ...(note?.poolId ? { poolId: note.poolId } : {}) });
-      return {
-        key: entry.key,
-        slug: entry.slug,
-        title: entry.title,
-        ...(entry.description ? { description: entry.description } : {}),
-        ...(entry.kind === "report" ? { kind: "report" as const } : {}),
-        commit: "",
-        createdAt: entry.updatedAt ?? "",
-        ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
-        ...viewForNote(noteId, note),
-        folderKey: entry.kind === "report" ? REPORT_LIBRARY_KEY : entry.key,
-        folderTitle: entry.kind === "report" ? t("designLibrary.reportsFolder") : folderTitleFor(entry.key, entry.workspaceIds, entry.title, note?.title),
-        ...metaFor(entry.key),
-        artboards: entry.artboards.map(artboard => artboard.title),
-        artboardRefs: refsOf(entry.artboards),
-        live: true,
-        ...stateFields(state, noteId),
-        ...(await commentsOf(entry.dir)),
-      };
-    }));
-    const allDesigns = [...fromSnapshots, ...fromActive].sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt));
+    })).then(list => list.sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)));
     const designs = filter === "designs"
       ? allDesigns.filter(design => design.kind !== "report" && design.key !== REPORT_LIBRARY_KEY)
       : filter === "reports"
@@ -596,8 +534,5 @@ export default function contribute(server: PluginServerContext) {
     for (const off of agentWatchers.values()) { try { off(); } catch { /* already released */ } }
     agentWatchers.clear();
     locales.dispose(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop();
-    // Commits still waiting out their debounce would otherwise be lost when the plugin unloads.
-    await flushCanvasDesigns().catch(() => undefined);
-    await flushRegistry().catch(() => undefined);
   };
 }

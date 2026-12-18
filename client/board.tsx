@@ -97,7 +97,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     allItems, visibleItems, scoped, byStatus, boardView, mobileBoard, showPool, projects, repos, projectOf, projectName, poolById,
     poolLabel, asProject, reposFor, defaultRepoFor, knownTags, search, setSearch, needle, clearFilters, filterPanelOpen, setFilterPanelOpen,
     spaceEntries, spaceConfig, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel, designs, designsOpen, setDesignsOpen,
-    designFocusNote, setDesignFocusNote, designFocusReport, setDesignFocusReport, openDesign, openDesignReport, exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen,
+    designFocusNote, setDesignFocusNote, designFocusReport, setDesignFocusReport, designFocusArtboard, setDesignFocusArtboard, openDesign, openDesignArtboard, openDesignReport, exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen,
     manageOpen, setManageOpen, openMenu, closedSections, toggleSection, sheet, setSheet, sheetItem, editor, editorParent, editorRepos,
     editorChangedElsewhere, latestEditorItem, detailTree, detailChildren, detailOnOpenSpace, openCreate, cancelEditor, backFromDetail,
     dismissSheet, updateDraft, save, startWithAgent, launchItem, launchOpen, closeLaunch, chooseAgent, chooseAgentFromDetail, bindItem,
@@ -197,8 +197,9 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       { value: "prompt", label: t("library.prompts") },
       { value: "idea", label: t("library.ideas") },
     ]} onChange={kind => { setFilters({ kind }); setSelection({ kind: "all" }); }} />;
-  const designsButton = <Button theme={theme} label={t("board.designLibrary")} icon="Library" size="sm" variant={designsOpen ? "primary" : "secondary"} onPress={() => { setDesignFocusNote(null); setDesignsOpen(true); }} />;
-  const designsIcon = <IconButton theme={theme} icon="Palette" label={t("board.designLibrary")} onPress={() => { setDesignFocusNote(null); setDesignsOpen(true); }} />;
+  const openLibrary = () => { setDesignFocusNote(null); setDesignFocusReport(null); setDesignFocusArtboard(null); setDesignsOpen(true); };
+  const designsButton = <Button theme={theme} label={t("board.designLibrary")} icon="Library" size="sm" variant={designsOpen ? "primary" : "secondary"} onPress={openLibrary} />;
+  const designsIcon = <IconButton theme={theme} icon="Palette" label={t("board.designLibrary")} onPress={openLibrary} />;
   const create = compact ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={!board.data} onPress={() => openCreate()} />
     : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={!board.data} onPress={() => openCreate()} />;
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
@@ -229,7 +230,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: activeItems.filter(item => item.kind === "task" && item.status === "done").length }), onPress: () => setArchiveTab("done") },
       { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => setArchiveTab("trash") },
     ] : []),
-    ...(width < 900 ? [{ key: "designs", section: t("board.sectionShare"), label: t("board.designLibrary"), icon: "Library", onPress: () => { setDesignFocusNote(null); setDesignsOpen(true); } }] : []),
+    ...(width < 900 ? [{ key: "designs", section: t("board.sectionShare"), label: t("board.designLibrary"), icon: "Library", onPress: openLibrary }] : []),
     { key: "export", section: t("board.sectionShare"), label: t("board.export"), icon: "Share2", onPress: () => setExportOpen(true) },
     { key: "select", section: t("board.sectionOther"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => setSelectedIds(current => current ? null : new Set()) },
   ];
@@ -352,14 +353,14 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         </WideSheet>) : null}
     <WideSheet theme={theme} title={sheetTitle} open={sheet?.mode === "detail" && sheetItem !== null && !compact} onClose={dismissSheet}>
       {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
-      {sheet?.mode === "detail" && sheetItem ? <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setPurgeItem(sheetItem); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={() => openDesign(sheetItem.id)} onOpenDesignReport={reportId => openDesignReport(sheetItem.id, reportId)} {...filing(sheetItem)}
+      {sheet?.mode === "detail" && sheetItem ? <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setPurgeItem(sheetItem); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={() => openDesign(sheetItem.id)} onOpenDesignArtboard={artboardId => openDesignArtboard(sheetItem.id, artboardId)} onOpenDesignReport={reportId => openDesignReport(sheetItem.id, reportId)} {...filing(sheetItem)}
         parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
         onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
         onOpenItem={target => openDetail(target, true)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}
         onOpenSession={openAgent} onOpenSettings={openSettings} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} /> : null}
     </WideSheet>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
-    <DesignsPanel theme={theme} open={designsOpen} direct={designFocusNote !== null} focusNoteId={designFocusNote} initialReportId={designFocusReport} openAgent={openAgent} onClose={() => { setDesignsOpen(false); setDesignFocusNote(null); setDesignFocusReport(null); }} />
+    <DesignsPanel theme={theme} open={designsOpen} direct={designFocusNote !== null} focusNoteId={designFocusNote} initialReportId={designFocusReport} initialArtboardId={designFocusArtboard} openAgent={openAgent} onClose={() => { setDesignsOpen(false); setDesignFocusNote(null); setDesignFocusReport(null); setDesignFocusArtboard(null); }} />
     <ExportPanel theme={theme} open={exportOpen} onClose={() => setExportOpen(false)} />
     <SpacePanel theme={theme} hostId={host.id} open={spaceOpen} onClose={() => setSpaceOpen(false)}
       initialKey={spaceTarget?.key ?? null} initialWorkspaceId={spaceTarget?.workspaceId ?? null}
@@ -384,7 +385,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, paddingBottom: 120 }}>
         {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
         <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); void actionPurge(sheetItem); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact primaryFooter
-          onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={() => openDesign(sheetItem.id)} onOpenDesignReport={reportId => openDesignReport(sheetItem.id, reportId)} hideStart hideEdit {...filing(sheetItem)}
+          onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={() => openDesign(sheetItem.id)} onOpenDesignArtboard={artboardId => openDesignArtboard(sheetItem.id, artboardId)} onOpenDesignReport={reportId => openDesignReport(sheetItem.id, reportId)} hideStart hideEdit {...filing(sheetItem)}
           parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
           onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
           onOpenItem={target => openDetail(target, true)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}

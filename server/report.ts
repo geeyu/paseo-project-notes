@@ -10,7 +10,7 @@ import {
   type ReportExportRequestInput, type ReportLaunch, type ReportNote, type ReportSpacePage,
 } from "../shared/report";
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
-import { assertSafeSegment, copyDesignTree, DesignLibrary, listActiveDesigns } from "./design-library";
+import { assertSafeSegment, copyDesignTree, DesignLibrary } from "./design-library";
 import { ensureHubServer, selectReportHost, stopHubProcess } from "./report-server";
 import { BoardStore, paseoHome } from "./store";
 
@@ -538,16 +538,7 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
       }
     }
     if (request.include.designs) {
-      const journalMap = new Map<string, Set<string>>();
-      for (const launch of await readLaunchJournals(root)) {
-        if (!launch.workspaceId || !launch.itemId) continue;
-        const set = journalMap.get(launch.workspaceId) ?? new Set<string>();
-        set.add(launch.itemId);
-        journalMap.set(launch.workspaceId, set);
-      }
       const snapshots = await library.listDesigns();
-      const active = await listActiveDesigns(env).catch(() => []);
-      const seen = new Set(snapshots.map(entry => `${entry.key}/${entry.slug}`));
       const candidates: Array<{
         key: string; slug: string; title: string; dir: string; lastCommit: string | null;
         noteIds: Set<string>;
@@ -561,25 +552,6 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
           title: entry.title,
           dir: path.join(library.root, entry.key, entry.slug),
           lastCommit: entry.lastCommit,
-          noteIds,
-        });
-      }
-      for (const entry of active) {
-        const id = `${entry.key}/${entry.slug}`;
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const noteIds = new Set<string>();
-        if (entry.noteId) noteIds.add(entry.noteId);
-        if (entry.key.startsWith("note-")) noteIds.add(entry.key.slice("note-".length));
-        for (const workspaceId of entry.workspaceIds ?? []) {
-          for (const itemId of journalMap.get(workspaceId) ?? []) noteIds.add(itemId);
-        }
-        candidates.push({
-          key: entry.key,
-          slug: entry.slug,
-          title: entry.title,
-          dir: entry.dir,
-          lastCommit: null,
           noteIds,
         });
       }

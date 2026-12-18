@@ -97,6 +97,8 @@ export interface DesignCanvasViewProps {
   rpc?: CallRpc;
   /** Opens this design directly on one attached report. */
   initialReportId?: string | null;
+  /** Opens this design directly on one artboard (from a task detail's stage pill). */
+  initialArtboardId?: string | null;
   /** Opens the design switcher (mobile overflow menu) when the host offers other designs. */
   onSwitchDesign?(): void;
 }
@@ -143,7 +145,7 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
   return <DesignCanvasViewBody {...props} callRpc={callRpc} />;
 }
 
-function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEscape, compact = false, onClose, dialog = false, callRpc, initialReportId, onSwitchDesign }: DesignCanvasViewProps & { callRpc: CallRpc }) {
+function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEscape, compact = false, onClose, dialog = false, callRpc, initialReportId, initialArtboardId, onSwitchDesign }: DesignCanvasViewProps & { callRpc: CallRpc }) {
   const workspaceId = canvasWorkspaceId(entry);
   const paseo = usePaseo();
   const agentStatus = useAgent(entry.agentId ?? "", agent => ({ status: agent.status }))?.status ?? null;
@@ -280,11 +282,13 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
       sendDisabledReason={entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
       openAgent={openAgent} onClose={onClose} t={translate} rpc={callRpc} onStartImplementation={api.startImplementation}
       onSwitchDesign={onSwitchDesign}
-      {...(initialReportId ? { initialReportId } : {})} />;
+      {...(initialReportId ? { initialReportId } : {})}
+      {...(initialArtboardId ? { initialArtboardId } : {})} />;
   }
   return <DesktopWorkspace key={`${workspaceId}:${entry.slug}`} theme={theme} workspaceId={workspaceId} entry={entry} callRpc={callRpc} translate={translate} hostRef={hostRef}
     readOnly={readOnly}
     agentId={entry.agentId ?? null} sendDisabledReason={entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
     openAgent={openAgent} onClose={onClose} onStartImplementation={api.startImplementation}
-    {...(initialReportId ? { initialReportId } : {})} />;
+    {...(initialReportId ? { initialReportId } : {})}
+    {...(initialArtboardId ? { initialArtboardId } : {})} />;
 }

@@ -142,11 +142,9 @@ describe("buildExport", () => {
     await expect(stat(path.join(copied, ".secret"))).rejects.toThrow();
     await expect(stat(path.join(copied, ".git"))).rejects.toThrow();
 
-    expect(built.designSnapshot?.commit).toMatch(/^[0-9a-f]{40}$/);
+    expect(built.designSnapshot?.commit).toMatch(/^[0-9a-f]{12}$/);
     expect(built.designSnapshot?.snapshotCreated).toBe(true);
     expect(built.designSnapshot?.previous).toBeNull();
-    const { stdout } = await run("git", ["-C", path.join(root, "designs"), "rev-list", "--count", "HEAD"], { timeout: 10_000 });
-    expect(stdout.trim()).toBe("1");
 
     const records = await listExportRecords({ root });
     expect(records).toHaveLength(1);
@@ -293,24 +291,15 @@ describe("buildExport", () => {
     expect(snapshot.launches.map((item: { launchId: string }) => item.launchId)).toEqual(["launch-1", "launch-2", "launch-3"]);
   });
 
-  it("packs active canvas designs associated with a launch Space", async () => {
+  it("packs the task's library design under designs/note-<itemId>/", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "pn-report-active-"));
     directories.push(root);
-    const home = path.join(root, "home");
-    const liveRepo = path.join(root, "live-repo");
     const source = await designFixture(root);
-    const activeDir = path.join(liveRepo, "designs", "ws-abcdef123456", "result-page");
-    await mkdir(path.dirname(activeDir), { recursive: true });
+    const noteId = "77777777-7777-4777-8777-777777777777";
+    const activeDir = path.join(root, "designs", `note-${noteId}`, "result-page");
     await mkdir(activeDir, { recursive: true });
     await writeFile(path.join(activeDir, "design.json"), await readFile(path.join(source, "design.json"), "utf8"), "utf8");
     await writeFile(path.join(activeDir, "a1.html"), "<!doctype html><h1>活跃设计</h1>", "utf8");
-    await mkdir(path.join(home, "plugin-data", "project-notes"), { recursive: true });
-    await writeFile(path.join(home, "plugin-data", "project-notes", "canvas-registry.json"), JSON.stringify({
-      version: 1, repo: liveRepo, entries: { "ws-abcdef123456": { designKey: "ws-abcdef123456", dir: "designs/ws-abcdef123456", workspaceIds: ["wks_active_1"] } },
-    }), "utf8");
-    await mkdir(path.join(root, "launches"), { recursive: true });
-    const noteId = "77777777-7777-4777-8777-777777777777";
-    await writeFile(path.join(root, "launches", "launch-active.json"), JSON.stringify({ launchId: "launch-active", itemId: noteId, workspaceId: "wks_active_1", stage: "started" }), "utf8");
     const item = {
       id: noteId, projectId: "prj_web", kind: "task", title: "活跃设计任务", body: "", status: "doing", priority: "normal", pinned: false,
       due: null, tags: [], parentId: null, poolId: "prj_web", repoId: null, workType: "requirement", completedAt: null,
@@ -321,15 +310,14 @@ describe("buildExport", () => {
       include: { notes: true, designs: true, comments: false },
     }, {
       root,
-      env: { PASEO_HOME: home },
       library: new DesignLibrary(path.join(root, "designs")),
       loadBoard: () => ({ boards: [{ projectId: "prj_web", revision: 1, items: [item] }] }),
     });
     const snapshot = JSON.parse(await readFile(path.join(built.dir, "snapshot.json"), "utf8"));
     expect(snapshot.designs).toEqual([expect.objectContaining({
-      key: "ws-abcdef123456", slug: "result-page", exportPath: "designs/ws-abcdef123456/result-page",
+      key: `note-${noteId}`, slug: "result-page", exportPath: `designs/note-${noteId}/result-page`,
     })]);
-    expect(await readFile(path.join(built.dir, "designs", "ws-abcdef123456", "result-page", "a1.html"), "utf8")).toContain("活跃设计");
+    expect(await readFile(path.join(built.dir, "designs", `note-${noteId}`, "result-page", "a1.html"), "utf8")).toContain("活跃设计");
   });
 
   it("escapes HTML in notes and rejects traversal-shaped design slugs", async () => {

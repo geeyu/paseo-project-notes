@@ -1,113 +1,134 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { execFile } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
-import { DesignStatusService, designRegistryFile } from "../server/design-status";
-import type { LaunchRecord } from "../shared/launch";
+import { DesignStatusService, designLibraryDir } from "../server/design-status";
 
-const run = promisify(execFile);
 const homes: string[] = [];
 afterEach(async () => { await Promise.all(homes.splice(0).map(home => rm(home, { recursive: true, force: true }))); });
 
 const itemId = "11111111-1111-4111-8111-111111111111";
 const otherId = "22222222-2222-4222-8222-222222222222";
+const key = `note-${itemId}`;
 
-/** A throwaway PASEO_HOME, with a registry written only when the case wants one. */
-async function home(registry?: unknown): Promise<string> {
-  const home = await mkdtemp(join(tmpdir(), "notes-design-"));
-  homes.push(home);
-  if (registry !== undefined) {
-    const file = designRegistryFile(home);
-    await mkdir(join(file, ".."), { recursive: true });
-    await writeFile(file, JSON.stringify(registry));
-  }
-  return home;
+async function home(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), "notes-design-"));
+  homes.push(dir);
+  return dir;
 }
 
-const service = (home: string, repo: string | null = null) => new DesignStatusService({
-  registryFile: () => designRegistryFile(home), defaultRepo: () => repo ?? join(home, "missing-repo"),
-});
+const manifest = {
+  version: 1,
+  title: "结算页改版",
+  kind: "prototype",
+  stages: [
+    { id: "concept", title: "01 概念", kind: "concept", order: 0 },
+    { id: "screens", title: "04 页面", kind: "screens", order: 1 },
+  ],
+  artboards: [
+    { id: "home", title: "首页", file: "home.html", width: 1440, stageId: "concept" },
+    { id: "flow", title: "流程", file: "flow.html", width: 1440, stageId: "screens" },
+  ],
+};
+
+async function seedDesign(root: string): Promise<string> {
+  const dir = join(root, key, "checkout");
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, "design.json"), JSON.stringify(manifest));
+  await writeFile(join(dir, "home.html"), "<main>首页</main>");
+  await writeFile(join(dir, "flow.html"), "<main>流程</main>");
+  await writeFile(join(dir, "workflow.json"), JSON.stringify({
+    version: 1,
+    state: "revising",
+    activeBaseline: "v1.0",
+    workingVersion: "v1.1",
+    pendingChanges: [{ artboardId: "flow", kind: "modified", summary: "补充异常分支" }],
+    baselines: [{ version: "v1.0", commit: "abcdef123456", approvedAt: "2026-12-19T00:00:00.000Z", changes: [], syncedAgentIds: [] }],
+    decisions: [{ id: "d-open002", title: "首屏默认落点", blocking: true, options: [], status: "open", createdAt: "2026-12-19T00:00:00.000Z" }],
+    updatedAt: "2026-12-19T01:00:00.000Z",
+  }));
+  await writeFile(join(dir, "reports.json"), JSON.stringify({
+    version: 1,
+    reports: [{ id: "r-stat01", title: "调研", kind: "research", format: "markdown", file: "reports/r-stat01.md", createdBy: "agent", createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z" }],
+  }));
+  await writeFile(join(dir, "comments.json"), JSON.stringify({
+    version: 1, nextNumber: 2, comments: [
+      { id: "c-aaaa11", number: 1, body: "待处理", anchor: { artboardId: "home", path: "body", tag: "body", text: "", html: "", rect: { x: 0, y: 0, width: 1, height: 1 } }, status: "pending", createdAt: 1 },
+    ],
+  }));
+  return dir;
+}
 
 describe("design status", () => {
-  it("answers null for every note when the design canvas has no registry", async () => {
-    expect(await service(await home()).status([itemId, otherId])).toEqual({ [itemId]: null, [otherId]: null });
-  });
-
-  it("reports the branch and the last commit of the note's design, null for a note without one", async () => {
-    const repo = await mkdtemp(join(tmpdir(), "notes-designs-"));
-    await run("git", ["init", "-q", "--initial-branch=works", repo]);
-    await run("git", ["-C", repo, "-c", "user.name=notes", "-c", "user.email=notes@example.com", "commit", "--allow-empty", "-qm", "init"]);
-    const root = await home({ repo, entries: {
-      [`note-${itemId}`]: { designKey: `note-${itemId}`, noteId: itemId, state: "active", lastCommit: "0123456789abcdef", updatedAt: "2026-12-01T00:00:00.000Z" },
-      [`note-${otherId}`]: { designKey: `note-${otherId}`, noteId: otherId, state: "purged", lastCommit: "fedcba9876543210", updatedAt: "2026-11-01T00:00:00.000Z" },
-    } });
-    expect(await service(root).status([itemId, otherId])).toEqual({
-      [itemId]: { branch: "works", commit: "0123456789abcdef", updatedAt: "2026-12-01T00:00:00.000Z" },
-      [otherId]: null,
-    });
-  });
-
-  it("finds the design bound to a task's Space when the registry key is the workspace", async () => {
-    const repo = await mkdtemp(join(tmpdir(), "notes-designs-"));
-    await run("git", ["init", "-q", "--initial-branch=designs", repo]);
-    await run("git", ["-C", repo, "-c", "user.name=notes", "-c", "user.email=notes@example.com", "commit", "--allow-empty", "-qm", "init"]);
-    const root = await home({ repo, entries: {
-      "ws-622f6d5cd2b0": { designKey: "ws-622f6d5cd2b0", noteId: null, state: "active", lastCommit: "da56a70", updatedAt: "2026-12-18T00:00:00.000Z", workspaceIds: ["wks_ba205f1fa624c15f"] },
-    } });
-    const linked = new DesignStatusService({
-      registryFile: () => designRegistryFile(root), defaultRepo: () => repo,
-      noteWorkspaces: async () => new Map([[itemId, new Set(["wks_ba205f1fa624c15f"])]]),
-    });
-    expect(await linked.status([itemId, otherId])).toEqual({
-      [itemId]: { branch: "designs", commit: "da56a70", updatedAt: "2026-12-18T06:00:00.000Z".slice(0, 10) + "T00:00:00.000Z" },
-      [otherId]: null,
-    });
-  });
-
-  it("reads launch records for the task's Space when no explicit link is given", async () => {
-    const repo = await mkdtemp(join(tmpdir(), "notes-designs-"));
-    const root = await home({ repo, entries: {
-      "ws-aaaaaaaabbbb": { designKey: "ws-aaaaaaaabbbb", noteId: null, state: "active", lastCommit: "abc1234", updatedAt: "2026-12-18T00:00:00.000Z", workspaceIds: ["wks_1"] },
-    } });
-    await mkdir(join(root, "plugin-data", "project-notes", "launches"), { recursive: true });
-    await writeFile(join(root, "plugin-data", "project-notes", "launches", "launch-1.json"), JSON.stringify({ itemId, workspaceId: "wks_1", stage: "started", archivedAt: null }));
-    const previous = process.env.PASEO_HOME;
-    process.env.PASEO_HOME = root;
-    try {
-      const status = await new DesignStatusService({ registryFile: () => designRegistryFile(root), defaultRepo: () => repo }).status([itemId]);
-      expect(status[itemId]).toMatchObject({ commit: "abc1234" });
-    } finally {
-      if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
-    }
-  });
-
-  it("ignores an external design-canvas registry when this plugin's registry is absent", async () => {
-    const repo = await mkdtemp(join(tmpdir(), "notes-designs-"));
+  it("answers null for every note when no design folder exists", async () => {
     const root = await home();
-    const external = join(root, "plugin-data", "design-canvas", "registry.json");
-    await mkdir(join(external, ".."), { recursive: true });
-    await writeFile(external, JSON.stringify({ repo, entries: {
-      [`note-${itemId}`]: { designKey: `note-${itemId}`, noteId: itemId, state: "active", lastCommit: "abc1234", updatedAt: "2026-12-18T00:00:00.000Z" },
-    } }));
+    expect(await new DesignStatusService({ root: () => root }).status([itemId, otherId])).toEqual({ [itemId]: null, [otherId]: null });
+  });
+
+  it("reads business state, stage artboards and reports straight from designs/note-<id>/", async () => {
+    const root = await home();
+    await seedDesign(root);
+    const service = new DesignStatusService({
+      root: () => root,
+      noteLaunchRecords: async () => [{ itemId, agentId: "agent-dev", workflowStage: "implement" }],
+    });
+    const status = await service.status([itemId, "tel-unknown"]);
+    expect(status[itemId]).toMatchObject({
+      branch: null,
+      commit: expect.stringMatching(/^[0-9a-f]{12}$/),
+      updatedAt: expect.any(String),
+      key,
+      slug: "checkout",
+      title: "结算页改版",
+      lifecycleState: "revising",
+      activeBaseline: "v1.0",
+      workingVersion: "v1.1",
+      openDecisions: 1,
+      openComments: 1,
+      reportCount: 1,
+      needsDevSync: true,
+      stageArtboards: [
+        { stageId: "concept", stageTitle: "01 概念", artboards: [{ id: "home", title: "首页" }] },
+        { stageId: "screens", stageTitle: "04 页面", artboards: [{ id: "flow", title: "流程", changed: true }] },
+      ],
+      reports: [{ id: "r-stat01", title: "调研", kind: "research" }],
+    });
+    expect(status["tel-unknown"]).toBeNull();
+  });
+
+  it("clears needsDevSync once the active implementation agent has synced the baseline", async () => {
+    const root = await home();
+    await seedDesign(root);
+    const service = new DesignStatusService({
+      root: () => root,
+      noteLaunchRecords: async () => [{ itemId, agentId: "agent-dev", workflowStage: "implement" }],
+    });
+    const dir = join(root, key, "checkout");
+    await writeFile(join(dir, "workflow.json"), JSON.stringify({
+      version: 1,
+      state: "approved",
+      activeBaseline: "v1.0",
+      workingVersion: "v1.0",
+      pendingChanges: [],
+      baselines: [{ version: "v1.0", commit: "abcdef123456", approvedAt: "2026-12-19T00:00:00.000Z", changes: [], syncedAgentIds: ["agent-dev"] }],
+      decisions: [],
+      updatedAt: "2026-12-19T00:00:00.000Z",
+    }));
+    expect((await service.status([itemId]))[itemId]!.needsDevSync).toBe(false);
+  });
+
+  it("resolves the default library from PASEO_HOME", async () => {
+    const root = await home();
+    const designsRoot = designLibraryDir(root);
+    await mkdir(join(designsRoot, key, "checkout"), { recursive: true });
+    await writeFile(join(designsRoot, key, "checkout", "design.json"), JSON.stringify(manifest));
     const previous = process.env.PASEO_HOME;
     process.env.PASEO_HOME = root;
     try {
-      const status = await new DesignStatusService({ defaultRepo: () => join(root, "missing-repo") }).status([itemId]);
-      expect(status[itemId]).toBeNull();
+      const status = await new DesignStatusService().status([itemId]);
+      expect(status[itemId]).toMatchObject({ key, slug: "checkout", title: "结算页改版" });
     } finally {
       if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
     }
-  });
-
-  it("keeps the commit when the repository cannot be read, and never reports an unknown note", async () => {
-    const root = await home({ repo: join(tmpdir(), "no-such-design-repo"), entries: {
-      [`note-${itemId}`]: { designKey: `note-${itemId}`, noteId: itemId, state: "active", lastCommit: null, updatedAt: "2026-12-01T00:00:00.000Z" },
-    } });
-    expect(await service(root).status([itemId, otherId, itemId])).toEqual({
-      [itemId]: { branch: null, commit: null, updatedAt: "2026-12-01T00:00:00.000Z" },
-      [otherId]: null,
-    });
   });
 });
