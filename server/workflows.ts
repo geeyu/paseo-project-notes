@@ -7,7 +7,7 @@ import { z } from "zod";
 import defaultsJson from "../shared/workflows.defaults.json";
 import { t } from "../shared/text";
 import {
-  expandSkillRoot, mergeWorkflowConfig, validateWorkflowConfig, workflowConfigPatchSchema, workflowsConfigSchema,
+  diffWorkflowConfig, expandSkillRoot, mergeWorkflowConfig, validateWorkflowConfig, workflowConfigPatchSchema, workflowsConfigSchema,
   WorkflowError, type WorkflowConfig, type WorkflowConfigPatch, type WorkflowIssue, type WorkflowStage,
 } from "../shared/workflows";
 import { paseoHome } from "./store";
@@ -63,13 +63,14 @@ export class WorkflowStore {
     const run = this.queue.catch(() => undefined).then(async () => {
       const { revision } = await this.load();
       if (revision !== expectedRevision) throw new Error(t("workflows.revision"));
-      const patch = workflowConfigPatchSchema.parse(config);
+      const merged = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, workflowConfigPatchSchema.parse(config));
+      const patch = diffWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, merged);
       const next = revision + 1;
       await mkdir(this.root, { recursive: true });
       const temp = `${this.file}.${randomUUID()}.tmp`;
       await writeFile(temp, `${JSON.stringify({ revision: next, ...patch }, null, 2)}\n`, "utf8");
       await rename(temp, this.file);
-      return { revision: next, config: mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, patch), defaults: DEFAULT_WORKFLOW_CONFIG };
+      return { revision: next, config: merged, defaults: DEFAULT_WORKFLOW_CONFIG };
     });
     this.queue = run;
     return run;

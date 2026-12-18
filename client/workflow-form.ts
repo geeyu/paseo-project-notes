@@ -5,19 +5,21 @@ import {
 } from "../shared/workflows";
 
 /** The four settings tabs; issues jump to the tab that owns the broken field. */
-export type WorkflowTab = "space" | "workflows" | "templates";
+export type WorkflowTab = "space" | "roles" | "workflows" | "templates";
 export type IssueLevel = "error" | "warning";
 
 export function issueTab(issue: Pick<WorkflowIssue, "code" | "path">): WorkflowTab {
   if (issue.path.startsWith("space.") || issue.path === "space") return "space";
   if (issue.path.startsWith("skills.") || issue.path.startsWith("templates.")) return "templates";
   if (issue.code.startsWith("skill.") || issue.code.startsWith("template.")) return "templates";
+  if (issue.code === "role.unmapped" || (issue.code === "profile.missing" && issue.path.endsWith(".role"))) return "roles";
   if (issue.path.startsWith("workflows.") || issue.path.startsWith("workflows/")) return "workflows";
   return issueTabByCode(issue.code);
 }
 
 function issueTabByCode(code: string): WorkflowTab {
   if (code.startsWith("skill.") || code.startsWith("template.")) return "templates";
+  if (code.startsWith("role.")) return "roles";
   return "workflows";
 }
 
@@ -41,6 +43,7 @@ export function issueLevelLabel(level: IssueLevel): string {
 export function issueTabLabel(tab: WorkflowTab): string {
   switch (tab) {
     case "space": return t("workflowSettings.tabsSpace");
+    case "roles": return t("workflowSettings.tabsRoles");
     case "workflows": return t("workflowSettings.tabsWorkflows");
     case "templates": return t("workflowSettings.tabsTemplates");
   }

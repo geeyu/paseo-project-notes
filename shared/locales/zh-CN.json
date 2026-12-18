@@ -848,6 +848,7 @@
   "workflowSettings": {
     "title": "项目插件 · 设置",
     "tabsSpace": "空间",
+    "tabsRoles": "角色",
     "tabsWorkflows": "工作流",
     "tabsTemplates": "模板与技能",
     "loading": "正在读取工作流配置…",
@@ -894,6 +895,9 @@
     "rolesOrchestrator": "编排（orchestrator）",
     "rolesDesigner": "设计（designer）",
     "rolesReviewer": "审查（reviewer）",
+    "rolesTitle": "角色映射",
+    "rolesHint": "为工作流引用的逻辑角色选择对应的 Paseo Agent 配置；修改后默认工作流立即生效。",
+    "rolesUnmapped": "未配置",
     "workflowsHint": "默认工作流用于一键「开始处理 / 开始设计」；每个工作流由若干阶段组成。",
     "workflowsAdd": "新增工作流",
     "workflowsNewName": "新工作流",
@@ -918,12 +922,13 @@
     "templatesParent": "父任务模板（parent）",
     "templatesSyncNote": "同步手记模板（syncNote）",
     "templatesAnalyze": "需求整理模板（analyze）",
+    "templatesDesignDoc": "设计阶段说明（designDoc）",
     "templatesVariables": "可用变量：{vars}",
     "skillsRoots": "技能根目录（每行一个）",
     "skillsRootsHint": "支持 ~ 与 $PASEO_HOME 占位符。",
     "skillsDefaults": "默认技能（逗号分隔）",
     "skillsDefaultsHint": "阶段未指定技能时注入这些技能。",
-    "headerSub": "配置 Space、工作流和模板；修改后点右上角保存。",
+    "headerSub": "配置 Space、角色、工作流和模板；修改后点右上角保存。",
     "concurrentConfirmTitle": "确认提高并发",
     "concurrentConfirmBody": "把并发调到 {count} 后，同一 Space 内最多同时运行 {count} 个页面，可能同时修改同一工作区并产生冲突。确认继续？",
     "concurrentConfirm": "仍要设为 {count}",
@@ -945,7 +950,8 @@
     "templatesPreviewEmpty": "未填写",
     "skillsTitle": "技能",
     "spaceModePerTaskHint": "每个任务独立创建 Space，不受下面共享设置影响；工作区按仓库类型自动选择。",
-    "workflowsStageAgent": "Agent 配置"
+    "workflowsStageAgent": "Agent 配置",
+    "workflowsStageRole": "逻辑角色（跟随角色设置）"
   },
   "designLibrary": {
     "title": "设计稿",

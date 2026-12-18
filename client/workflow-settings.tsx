@@ -2,7 +2,7 @@ import { currentLanguage } from "../shared/i18n";
 import { t } from "../shared/text";
 import { launchOptionsRpc } from "../shared/launch";
 import {
-  TEMPLATE_VARIABLES, templateVariables, workflowsReadRpc, workflowsWriteRpc,
+  TEMPLATE_VARIABLES, diffWorkflowConfig, templateVariables, workflowsReadRpc, workflowsWriteRpc,
   type WorkflowConfig, type WorkflowIssue, type WorkflowStage, type WorkflowTemplateKey,
 } from "../shared/workflows";
 import { useRpc } from "@getpaseo/plugin/client";
@@ -15,8 +15,8 @@ import { ActionMenu, Badge, Banner, Button, Chip, Divider, IconButton, Segmented
 import { FormField } from "./ui";
 import {
   addStage, addWorkflow, deleteStage, deleteWorkflow, exportConfig, groupIssues, issueLevel, issueLevelLabel, issueTab, issueTabLabel,
-  labelsToText, linesToText, listToText, mergeIssues, parseImportedConfig, renameStage, renameWorkflow, roleLabel,
-  setDefaultWorkflow, stageRoleKey, textToLabels, textToLines, textToList, updateSpace, updateStage, validateDraft,
+  knownRoles, labelsToText, linesToText, listToText, mergeIssues, parseImportedConfig, renameStage, renameWorkflow, roleLabel,
+  setDefaultWorkflow, setRole, stageRoleKey, textToLabels, textToLines, textToList, updateSpace, updateStage, validateDraft,
   type WorkflowTab,
 } from "./workflow-form";
 
@@ -87,8 +87,6 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
   const [modal, setModal] = useState<"import" | "export" | null>(null);
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
-  const [newRoleName, setNewRoleName] = useState("");
-  const [addingRole, setAddingRole] = useState(false);
   const [pendingConcurrent, setPendingConcurrent] = useState<number | null>(null);
   const [selectedWorkflow, setSelectedWorkflow] = useState<string | null>(null);
   const [openStage, setOpenStage] = useState<string | null>(null);
@@ -115,7 +113,7 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
     if (!draft || saving) return;
     setSaving(true); setError(null); setNotice(null);
     try {
-      const result = await write({ expectedRevision: revision, config: draft });
+      const result = await write({ expectedRevision: revision, config: defaults ? diffWorkflowConfig(defaults, draft) : draft });
       setDraft(result.config); setBaseline(result.config); setRevision(result.revision); setDefaults(result.defaults); setServerIssues(result.issues);
       setNotice(t("workflowSettings.saved"));
       toast.show(t("workflowSettings.saved"), { variant: "success" });
@@ -164,6 +162,7 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
 
   const tabs = [
     { value: "space" as const, label: t("workflowSettings.tabsSpace") },
+    { value: "roles" as const, label: t("workflowSettings.tabsRoles") },
     { value: "workflows" as const, label: t("workflowSettings.tabsWorkflows") },
     { value: "templates" as const, label: t("workflowSettings.tabsTemplates") },
   ];
@@ -177,6 +176,7 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
     { key: "parent", label: t("workflowSettings.templatesParent") },
     { key: "syncNote", label: t("workflowSettings.templatesSyncNote") },
     { key: "analyze", label: t("workflowSettings.templatesAnalyze") },
+    { key: "designDoc", label: t("workflowSettings.templatesDesignDoc") },
   ];
   const workflowEntries = Object.entries(draft.workflows.items);
   const groupedIssues = groupIssues(issues);
@@ -227,6 +227,28 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
     </View> : null}
   </View>;
 
+  const rolesTab = <View style={{ gap: space.md }}>
+    <View style={card}>
+      {groupTitle(t("workflowSettings.rolesTitle"))}
+      {hint(t("workflowSettings.rolesHint"))}
+      {knownRoles(draft).map(role => {
+        const mapped = draft.roles[role] ?? "";
+        return <View key={role} style={{ gap: space.xs }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+            {fieldLabel(roleLabel(role))}
+            {!mapped ? <Badge theme={theme} label={t("workflowSettings.rolesUnmapped")} tone="warning" /> : null}
+          </View>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
+            {agents.map(agent => <Chip key={agent.id} theme={theme} label={agent.name || agent.id} selected={mapped === agent.id}
+              onPress={() => change(setRole(draft, role, agent.id))} />)}
+            {mapped && !profileIds.includes(mapped) ? <Chip theme={theme} label={mapped} selected tone="danger" onPress={() => undefined} /> : null}
+          </View>
+        </View>;
+      })}
+      {options.isError ? <Text style={{ color: colors.statusWarning, fontSize: fontSize.meta }}>{t("workflowSettings.rolesAgentsFailed", { error: errorText(options.error) })}</Text> : null}
+    </View>
+  </View>;
+
   const stageAdvancedConfigured = (stage: WorkflowStage) => Boolean(stage.skills?.length || stage.template || (stage.labels && Object.keys(stage.labels).length) || stage.syncNote);
   const workflowsTab = activeWorkflow && activeWorkflowId ? <View style={{ gap: space.md }}>
     <View style={{ gap: space.xs }}>
@@ -268,8 +290,13 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
         const open = openStage === key;
         const advanced = openAdvanced === key;
         const role = stageRoleKey(stage);
+        const explicitAgent = stage.agent && !stage.agent.startsWith("role:") ? stage.agent : undefined;
+        const mappedProfile = role ? draft.roles[role] : undefined;
+        const roleSummary = explicitAgent ? agents.find(agent => agent.id === explicitAgent)?.name ?? explicitAgent
+          : role ? `${roleLabel(role)}${mappedProfile ? ` → ${agents.find(agent => agent.id === mappedProfile)?.name ?? mappedProfile}` : ""}`
+            : t("workflowSettings.workflowsStageRoleUnset");
         const trigger = !stage.after ? t("workflowSettings.stageAfterNone") : stage.after === "user" ? t("workflowSettings.stageAfterUser") : stage.after;
-        const subtitle = [stage.agent ? agents.find(agent => agent.id === stage.agent)?.name ?? stage.agent : role ? roleLabel(role) : t("workflowSettings.workflowsStageRoleUnset"), trigger].join(" · ");
+        const subtitle = [roleSummary, trigger].join(" · ");
         return <View key={key} style={{ borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
           <Pressable accessibilityRole="button" accessibilityLabel={`${index + 1} ${stage.id || t("workflowSettings.workflowsNewStage")}`} accessibilityState={{ expanded: open }}
             onPress={() => setOpenStage(open ? null : key)} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm }}>
@@ -292,11 +319,18 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
               </View>
             </View>
             <View style={{ gap: space.xs }}>
+              {fieldLabel(t("workflowSettings.workflowsStageRole"))}
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
+                {knownRoles(draft).map(entry => <Chip key={entry} theme={theme} label={roleLabel(entry)} selected={role === entry && !explicitAgent}
+                  onPress={() => change(updateStage(draft, activeWorkflowId, index, { role: entry, agent: undefined }))} />)}
+              </View>
+            </View>
+            <View style={{ gap: space.xs }}>
               {fieldLabel(t("workflowSettings.workflowsStageAgent"))}
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-                {agents.map(agent => <Chip key={agent.id} theme={theme} label={agent.name || agent.id} selected={stage.agent === agent.id || (!stage.agent && Boolean(role) && agent.id === draft.roles[role!])}
+                {agents.map(agent => <Chip key={agent.id} theme={theme} label={agent.name || agent.id} selected={explicitAgent === agent.id}
                   onPress={() => change(updateStage(draft, activeWorkflowId, index, { agent: agent.id, role: undefined }))} />)}
-                {stage.agent && !profileIds.includes(stage.agent) ? <Chip theme={theme} label={stage.agent} selected tone="danger" onPress={() => undefined} /> : null}
+                {explicitAgent && !profileIds.includes(explicitAgent) ? <Chip theme={theme} label={explicitAgent} selected tone="danger" onPress={() => undefined} /> : null}
               </View>
               {options.isError ? <Text style={{ color: colors.statusWarning, fontSize: fontSize.meta }}>{t("workflowSettings.rolesAgentsFailed", { error: errorText(options.error) })}</Text> : null}
             </View>
@@ -404,7 +438,7 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
       })}
     </View> : null}
     <Tabs theme={theme} value={tab} options={tabs} onChange={setTab} />
-    {tab === "space" ? spaceTab : tab === "workflows" ? workflowsTab : templatesTab}
+    {tab === "space" ? spaceTab : tab === "roles" ? rolesTab : tab === "workflows" ? workflowsTab : templatesTab}
     <ActionMenu theme={theme} title={t("workflowSettings.more")} open={moreOpen} onClose={() => setMoreOpen(false)} actions={moreActions} />
     <Modal title={t("workflowSettings.restoreTitle")} open={restoreOpen} onOpenChange={open => { if (!open) setRestoreOpen(false); }}>
       <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>

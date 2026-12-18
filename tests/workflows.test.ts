@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { mergeWorkflowConfig, renderTemplate, resolveStage, resolveStageProfileId, WorkflowError, validateWorkflowConfig } from "../shared/workflows";
+import { diffWorkflowConfig, issuesForWorkflow, mergeWorkflowConfig, renderTemplate, resolveStage, resolveStageProfileId, WorkflowError, validateWorkflowConfig } from "../shared/workflows";
 import { DEFAULT_WORKFLOW_CONFIG, WorkflowStore, resolveSkill } from "../server/workflows";
 
 const roots: string[] = [];
@@ -23,6 +23,22 @@ describe("workflow templates", () => {
     expect(merged.templates.task).toBe("任务：{title}");
     expect(merged.templates.analyze).toBe(DEFAULT_WORKFLOW_CONFIG.templates.analyze);
     expect(merged.workflows.items.direct?.name).toBe("通用直接实现");
+  });
+
+  it("diffs only what changed from defaults and round-trips through merge, including deletions", () => {
+    const next = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
+      space: { concurrent: 3 },
+      roles: { reviewer: "implementation" },
+      workflows: { default: "design-first", items: { direct: null } },
+    });
+    const patch = diffWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, next);
+    expect(patch).toEqual({
+      space: { concurrent: 3 },
+      roles: { reviewer: "implementation" },
+      workflows: { default: "design-first", items: { direct: null } },
+    });
+    expect(mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, patch)).toEqual(next);
+    expect(diffWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, DEFAULT_WORKFLOW_CONFIG)).toEqual({});
   });
 
   it("ships only generic defaults: no private skill or prompt text", () => {
@@ -60,6 +76,12 @@ describe("workflow validation and skills", () => {
     const issues = validateWorkflowConfig(broken, ["implementation"]);
     const codes = issues.map(issue => issue.code);
     expect(codes).toEqual(expect.arrayContaining(["workflow.default_missing", "workflow.empty", "role.unmapped", "template.invalid_variable"]));
+    // Filtering by workflow keeps global issues and only that workflow's paths.
+    const scoped = validateWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, ["implementation"], "direct");
+    expect(scoped).toEqual([]);
+    const scopedBroken = validateWorkflowConfig(broken, ["implementation"], "direct");
+    expect(scopedBroken.map(issue => issue.path)).toEqual(["workflows/default"]);
+    expect(issuesForWorkflow([{ code: "workflow.empty", path: "workflows.items.other.stages", message: "x" }, { code: "x", path: "templates.task", message: "y" }], "direct")).toEqual([{ code: "x", path: "templates.task", message: "y" }]);
   });
 
   it("finds a skill in the first matching root and reports a missing skill clearly", async () => {
@@ -91,6 +113,12 @@ describe("workflow store", () => {
     await expect(store.write(0, { space: { concurrent: 4 } })).rejects.toThrow(/另一处修改/);
     const disk = JSON.parse(await readFile(join(dir, "workflows.json"), "utf8"));
     expect(disk).toMatchObject({ revision: 1, space: { concurrent: 2 } });
-    expect((await new WorkflowStore(dir).read()).config.space.concurrent).toBe(2);
+    // Saving the full merged config stores only the difference from the shipped defaults.
+    const full = (await store.read()).config;
+    const saved = await store.write(1, { ...full, space: { ...full.space, concurrent: 5 } });
+    expect(saved.config.space.concurrent).toBe(5);
+    const incremental = JSON.parse(await readFile(join(dir, "workflows.json"), "utf8"));
+    expect(incremental).toEqual({ revision: 2, space: { concurrent: 5 } });
+    expect((await new WorkflowStore(dir).read()).config.space.concurrent).toBe(5);
   });
 });
