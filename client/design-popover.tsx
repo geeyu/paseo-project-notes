@@ -79,7 +79,7 @@ function DesignPopoverWithHostRpc(props: DesignPopoverProps) {
   return <DesignPopoverBody {...props} callRpc={callRpc} />;
 }
 
-function DesignPopoverBody({ theme, layout, itemId, close, openScreen, openAgent, fill = false, onClose, callRpc }: DesignPopoverProps & { callRpc: CallRpc }) {
+function DesignPopoverBody({ theme, layout, itemId, close, openScreen, openAgent, fill = false, onClose, callRpc, rpc }: DesignPopoverProps & { callRpc: CallRpc }) {
   const query = useQuery({ queryKey: ["project-notes", "design-library", "list"], queryFn: () => callRpc(designLibraryListRpc, {}), staleTime: 10_000, refetchOnWindowFocus: false, retry: false });
   const [pickedSlug, setPickedSlug] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
@@ -141,7 +141,7 @@ function DesignPopoverBody({ theme, layout, itemId, close, openScreen, openAgent
       </Pressable> : null}
     </View> : null}
     <View style={{ flex: 1, minHeight: 0 }}>
-      <DesignCanvasView theme={theme} entry={entry} openAgent={openAgent} onEscape={close} compact={layout.compact} onClose={onClose} dialog={fill} rpc={callRpc} />
+      <DesignCanvasView theme={theme} entry={entry} openAgent={openAgent} onEscape={close} compact={layout.compact} onClose={onClose} dialog={fill} rpc={rpc} />
       {nativeFloating && canSwitch ? <Pressable accessibilityRole="button" accessibilityLabel={switchLabel} onPress={() => setPicking(true)} hitSlop={6}
         style={{ position: "absolute", top: 46, right: 8, zIndex: 20, flexDirection: "row", alignItems: "center", gap: 2, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 14, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
         <Text style={{ color: colors.accent, fontSize: fontSize.meta, fontWeight: "600" }}>{switchLabel}</Text>
