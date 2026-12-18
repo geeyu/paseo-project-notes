@@ -258,7 +258,6 @@
     "syncing": "Syncing",
     "more": "More actions",
     "emptyTrash": "Empty trash",
-    "refresh": "Refresh",
     "empty": "Empty",
     "trashEmpty": "Trash is empty",
     "none": "None yet",
@@ -295,8 +294,6 @@
       "one": "The {count} note in the current trash scope, including notes hidden by search, and all revision snapshots will be deleted permanently. This cannot be undone.",
       "other": "All {count} notes in the current trash scope, including notes hidden by search, and all revision snapshots will be deleted permanently. This cannot be undone."
     },
-    "storedAt": "Stored on {host}",
-    "storedAndSynced": "Stored on {host} · Last synced {time}",
     "noKind": "No {kind} yet",
     "edit": "Edit {kind}",
     "detail": "{kind} details",
@@ -317,7 +314,8 @@
     "sectionArchive": "Archive",
     "sectionOther": "Other",
     "completed": "Completed tasks",
-    "sectionView": "View"
+    "sectionView": "View",
+    "sectionShare": "Share"
   },
   "composer": {
     "operationFailed": "The action did not finish. Try again.",
@@ -1020,7 +1018,6 @@
     "skillsDefaults": "Default skills (comma separated)",
     "skillsDefaultsHint": "Injected when a stage lists no skills.",
     "headerSub": "Personal configuration lives in $PASEO_HOME/plugin-data/project-notes/workflows.json; the plugin ships generic defaults.",
-    "footerHint": "Import validates roles, skills and template variables; missing items are flagged without blocking import.",
     "concurrentConfirmTitle": "Confirm higher concurrency",
     "concurrentConfirmBody": "Setting concurrency to {count} allows up to {count} pages running in one Space at once; they may modify the same workspace and conflict. Continue?",
     "concurrentConfirm": "Set to {count}",
@@ -1029,7 +1026,12 @@
     "stageAfter": "Trigger / prerequisite",
     "stageAfterHint": "The first stage starts immediately; later stages wait for manual confirmation or a named prerequisite.",
     "stageAfterUser": "Manual confirmation",
-    "stageAfterNone": "Starts immediately"
+    "stageAfterNone": "Starts immediately",
+    "sectionConfig": "Config",
+    "sectionReset": "Reset",
+    "more": "More",
+    "issuesGroupCount": "{count} places",
+    "restoreTitle": "Restore defaults"
   },
   "designLibrary": {
     "title": "Designs",
@@ -1319,7 +1321,9 @@
     "settingsUnavailable": "This host has no entry to project settings.",
     "kindCount": "{count}",
     "emptyFiltered": "No notes match the current filters",
-    "noMatchesFiltered": "No notes found for \"{query}\""
+    "noMatchesFiltered": "No notes found for \"{query}\"",
+    "kindLabel": "Content type",
+    "spaceCount": "{count} Spaces"
   },
   "detailUi": {
     "openSession": "Open session",

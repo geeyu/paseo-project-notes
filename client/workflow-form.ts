@@ -64,6 +64,20 @@ export function mergeIssues(local: readonly WorkflowIssue[], server: readonly Wo
   return result;
 }
 
+export type WorkflowIssueGroup = { key: string; code: string; path: string; message: string; count: number };
+
+/** Same code + message across several workflows/roles is one problem: show it once with a count. */
+export function groupIssues(issues: readonly WorkflowIssue[]): WorkflowIssueGroup[] {
+  const groups = new Map<string, WorkflowIssueGroup>();
+  for (const issue of issues) {
+    const key = `${issue.code}\0${issue.message}`;
+    const existing = groups.get(key);
+    if (existing) existing.count++;
+    else groups.set(key, { key, code: issue.code, path: issue.path, message: issue.message, count: 1 });
+  }
+  return [...groups.values()];
+}
+
 export function validateDraft(config: WorkflowConfig, availableProfiles?: readonly string[]): WorkflowIssue[] {
   return validateWorkflowConfig(config, availableProfiles);
 }

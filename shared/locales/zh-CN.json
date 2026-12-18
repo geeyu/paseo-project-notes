@@ -252,7 +252,6 @@
     "syncing": "同步中",
     "more": "更多操作",
     "emptyTrash": "清空回收站",
-    "refresh": "刷新",
     "empty": "空",
     "trashEmpty": "回收站是空的",
     "none": "暂无",
@@ -280,8 +279,6 @@
     "statusTabs": "任务状态",
     "purgeWarning": "将彻底删除「{title}」及其全部修改快照，无法恢复。",
     "emptyTrashWarning": "将彻底删除当前范围回收站内全部 {count} 条手记（含搜索未显示的）及其全部修改快照，无法恢复。",
-    "storedAt": "保存在 {host}",
-    "storedAndSynced": "保存在 {host} · 上次同步 {time}",
     "noKind": "还没有{kind}",
     "edit": "编辑{kind}",
     "detail": "{kind}详情",
@@ -302,7 +299,8 @@
     "sectionArchive": "归档",
     "sectionOther": "其他",
     "completed": "已完成任务",
-    "sectionView": "视图"
+    "sectionView": "视图",
+    "sectionShare": "分享"
   },
   "composer": {
     "operationFailed": "操作未完成，请重试。",
@@ -984,7 +982,6 @@
     "skillsDefaults": "默认技能（逗号分隔）",
     "skillsDefaultsHint": "阶段未指定技能时注入这些技能。",
     "headerSub": "个人配置存于 $PASEO_HOME/plugin-data/project-notes/workflows.json；插件目录只带通用默认.",
-    "footerHint": "导入时逐项校验角色 / 技能 / 模板变量，缺的标红但不阻止导入",
     "concurrentConfirmTitle": "确认提高并发",
     "concurrentConfirmBody": "把并发调到 {count} 后，同一 Space 内最多同时运行 {count} 个页面，可能同时修改同一工作区并产生冲突。确认继续？",
     "concurrentConfirm": "仍要设为 {count}",
@@ -993,7 +990,12 @@
     "stageAfter": "触发 / 前置阶段",
     "stageAfterHint": "首阶段立即开始；其他阶段可设为人工确认或指定前置阶段。",
     "stageAfterUser": "人工确认",
-    "stageAfterNone": "首阶段立即开始"
+    "stageAfterNone": "首阶段立即开始",
+    "sectionConfig": "配置",
+    "sectionReset": "重置",
+    "more": "更多操作",
+    "issuesGroupCount": "共 {count} 处",
+    "restoreTitle": "恢复默认配置"
   },
   "designLibrary": {
     "title": "设计稿",
@@ -1283,7 +1285,9 @@
     "settingsUnavailable": "当前宿主没有打开项目设置的入口。",
     "kindCount": "{count} 条",
     "emptyFiltered": "当前筛选下没有结果",
-    "noMatchesFiltered": "没有找到「{query}」相关的手记"
+    "noMatchesFiltered": "没有找到「{query}」相关的手记",
+    "kindLabel": "内容类型",
+    "spaceCount": "{count} 个 Space"
   },
   "detailUi": {
     "openSession": "打开会话",

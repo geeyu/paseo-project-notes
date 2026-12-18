@@ -10,7 +10,7 @@ import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, readDas
 import { NoteDetail, type QuickToggle } from "./detail";
 import { collectTags, tagKey } from "../shared/organize";
 import { EditorForm, editorFor, newFields, type Editor } from "./editor";
-import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type MenuAction } from "./kit";
+import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, space, toneColor, withAlpha, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
 import { orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
 import { inferFields } from "../shared/infer";
@@ -219,7 +219,6 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   // The detail trail: card opens reset it; moving to a parent or child pushes, and the phone back button pops.
   const [detailStack, setDetailStack] = useState<string[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [menuHint, setMenuHint] = useState("");
   const [manageOpen, setManageOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string> | null>(null);
   const [moving, setMoving] = useState<BoardItem[] | null>(null);
@@ -764,11 +763,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     setBulkBusy(false);
     if (done) { setSelectedIds(null); toast.show(t("library.moved", { count: done }), { variant: "success" }); }
   };
-  const openMenu = () => {
-    const syncedAt = queryClient.getQueryState(queryKey)?.dataUpdatedAt;
-    setMenuHint(syncedAt ? t("board.storedAndSynced", { host: host.label, time: relativeTime(syncedAt) }) : t("board.storedAt", { host: host.label }));
-    setMenuOpen(true);
-  };
+  const openMenu = () => setMenuOpen(true);
 
   // A card opens a fresh trail; a parent/child inside the detail pushes onto it.
   const openDetail = (item: BoardItem, push = false) => {
@@ -882,39 +877,44 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     onChange={next => { setSelection(next); if (kind !== "task") setFilters({ kind: "task" }); }} onManage={() => setManageOpen(true)} />;
   const filterButton = <IconButton theme={theme} icon="Filter" label={t("library.filters")} active={filterPanelOpen || hasActiveFilters(filters)} badge={hasActiveFilters(filters)}
     onPress={() => setFilterPanelOpen(value => !value)} />;
-  const spaceButton = <IconButton theme={theme} icon="LayoutGrid" label={t("boardShell.spacePanel")} active={spaceOpen} onPress={() => openSpacePanel(undefined)} />;
   const settingsButton = <IconButton theme={theme} icon="Settings" label={t("boardShell.projectSettings")} onPress={openSettings} />;
+  const kindSegmented = <Segmented theme={theme} size="sm" value={filters.kind} accessibilityLabel={t("boardShell.kindLabel")}
+    options={[
+      { value: "task", label: t("board.taskNoun") },
+      { value: "prompt", label: t("library.prompts") },
+      { value: "idea", label: t("library.ideas") },
+    ]} onChange={kind => { setFilters({ kind }); setSelection({ kind: "all" }); }} />;
   const designsButton = <Button theme={theme} label={t("board.designLibrary")} icon="Library" size="sm" variant={designsOpen ? "primary" : "secondary"} onPress={() => setDesignsOpen(true)} />;
-  const exportButton = <Button theme={theme} label={t("board.export")} icon="Share2" size="sm" variant={exportOpen ? "primary" : "secondary"} onPress={() => setExportOpen(true)} />;
   const create = compact ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={!board.data} onPress={() => openCreate()} />
     : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={!board.data} onPress={() => openCreate()} />;
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
-  const wide = width >= 1120;
   const toolbar = compact ? <Toolbar theme={theme} border={false}>
     <View style={{ flex: 1, minWidth: 0 }}>{searchField}</View>
-    <Spacer />{sync}{spaceButton}{settingsButton}{create}{more}
+    <Spacer />{sync}{settingsButton}{create}{more}
   </Toolbar> : <Toolbar theme={theme}>
     {scopeSelect}
-    <View style={{ flexBasis: 220, flexShrink: 1, minWidth: 140 }}>{searchField}</View>
+    <View style={{ flexBasis: 200, flexShrink: 1, minWidth: 130 }}>{searchField}</View>
     <Spacer />
     {viewSegmented}
+    {kindSegmented}
     {filterButton}
-    {spaceButton}
+    {width >= 900 ? designsButton : null}
     {settingsButton}
-    {wide ? designsButton : null}
-    {wide ? exportButton : null}
     {sync}{create}{more}
   </Toolbar>;
   const doneCount = activeItems.filter(item => item.kind === "task" && item.status === "done").length;
   const menuActions: MenuAction[] = [
-    { key: "kind-task", section: t("board.sectionContent"), label: t("board.taskNoun"), icon: "ListChecks", hint: t("boardShell.kindCount", { count: kindCounts.task }), onPress: () => { setFilters({ kind: "task" }); setSelection({ kind: "all" }); } },
-    { key: "kind-prompt", section: t("board.sectionContent"), label: t("library.prompts"), icon: "Quote", hint: t("boardShell.kindCount", { count: kindCounts.prompt }), onPress: () => { setFilters({ kind: "prompt" }); setSelection({ kind: "all" }); } },
-    { key: "kind-idea", section: t("board.sectionContent"), label: t("library.ideas"), icon: "Lightbulb", hint: t("boardShell.kindCount", { count: kindCounts.idea }), onPress: () => { setFilters({ kind: "idea" }); setSelection({ kind: "all" }); } },
+    ...(compact ? [
+      { key: "kind-task", section: t("board.sectionContent"), label: t("board.taskNoun"), icon: "ListChecks", hint: t("boardShell.kindCount", { count: kindCounts.task }), onPress: () => { setFilters({ kind: "task" }); setSelection({ kind: "all" }); } },
+      { key: "kind-prompt", section: t("board.sectionContent"), label: t("library.prompts"), icon: "Quote", hint: t("boardShell.kindCount", { count: kindCounts.prompt }), onPress: () => { setFilters({ kind: "prompt" }); setSelection({ kind: "all" }); } },
+      { key: "kind-idea", section: t("board.sectionContent"), label: t("library.ideas"), icon: "Lightbulb", hint: t("boardShell.kindCount", { count: kindCounts.idea }), onPress: () => { setFilters({ kind: "idea" }); setSelection({ kind: "all" }); } },
+    ] : []),
     { key: "manage", section: t("board.sectionManage"), label: t("library.manage"), icon: "FolderTree", onPress: () => setManageOpen(true) },
+    ...(spaceEntries.length ? [{ key: "space-panel", section: t("board.sectionManage"), label: t("boardShell.spacePanel"), icon: "LayoutGrid", hint: t("boardShell.spaceCount", { count: spaceEntries.length }), onPress: () => openSpacePanel(undefined) }] : []),
     { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: doneCount }), onPress: () => setArchiveTab("done") },
     { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red", hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => setArchiveTab("trash") },
+    { key: "export", section: t("board.sectionShare"), label: t("board.export"), icon: "Share2", onPress: () => setExportOpen(true) },
     { key: "select", section: t("board.sectionOther"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => setSelectedIds(current => current ? null : new Set()) },
-    { key: "refresh", section: t("board.sectionOther"), label: t("board.refresh"), icon: "RefreshCw", hint: menuHint, onPress: () => void refresh() },
   ];
 
   // ── Content ────────────────────────────────────────────────────────────────────────────────────────────

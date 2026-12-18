@@ -11,10 +11,10 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { Badge, Banner, Button, Chip, Divider, Segmented, Tabs, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { ActionMenu, Badge, Banner, Button, Chip, Divider, IconButton, Segmented, Tabs, fontSize, hairline, radius, space, toneColor, type MenuAction } from "./kit";
 import { FormField } from "./ui";
 import {
-  addRole, addStage, addWorkflow, deleteStage, deleteWorkflow, exportConfig, issueLevel, issueLevelLabel, issueTab, issueTabLabel,
+  addRole, addStage, addWorkflow, deleteStage, deleteWorkflow, exportConfig, groupIssues, issueLevel, issueLevelLabel, issueTab, issueTabLabel,
   knownRoles, labelsToText, linesToText, listToText, mergeIssues, parseImportedConfig, renameStage, renameWorkflow, roleLabel,
   setDefaultWorkflow, setRole, stageRoleKey, textToLabels, textToLines, textToList, updateSpace, updateStage, validateDraft,
   type WorkflowTab,
@@ -75,13 +75,15 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
   });
   const [draft, setDraft] = useState<WorkflowConfig | null>(null);
   const [revision, setRevision] = useState(0);
+  const [baseline, setBaseline] = useState<WorkflowConfig | null>(null);
   const [defaults, setDefaults] = useState<WorkflowConfig | null>(null);
   const [serverIssues, setServerIssues] = useState<WorkflowIssue[]>([]);
   const [tab, setTab] = useState<WorkflowTab>("space");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [restoreArmed, setRestoreArmed] = useState(false);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [modal, setModal] = useState<"import" | "export" | null>(null);
   const [importText, setImportText] = useState("");
   const [importError, setImportError] = useState<string | null>(null);
@@ -92,6 +94,7 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
   useEffect(() => {
     if (!query.data) return;
     setDraft(query.data.config);
+    setBaseline(query.data.config);
     setRevision(query.data.revision);
     setDefaults(query.data.defaults);
     setServerIssues(query.data.issues);
@@ -102,14 +105,14 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
   const localIssues = useMemo(() => draft ? validateDraft(draft, options.data ? profileIds : undefined) : [], [draft, options.data, profileIds]);
   const issues = useMemo(() => mergeIssues(localIssues, serverIssues), [localIssues, serverIssues]);
 
-  const change = (next: WorkflowConfig) => { setDraft(next); setError(null); setNotice(null); setRestoreArmed(false); };
+  const change = (next: WorkflowConfig) => { setDraft(next); setError(null); setNotice(null); };
 
   const save = async () => {
     if (!draft || saving) return;
     setSaving(true); setError(null); setNotice(null);
     try {
       const result = await write({ expectedRevision: revision, config: draft });
-      setDraft(result.config); setRevision(result.revision); setDefaults(result.defaults); setServerIssues(result.issues);
+      setDraft(result.config); setBaseline(result.config); setRevision(result.revision); setDefaults(result.defaults); setServerIssues(result.issues);
       setNotice(t("workflowSettings.saved"));
       toast.show(t("workflowSettings.saved"), { variant: "success" });
     } catch (failure) {
@@ -119,8 +122,7 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
 
   const restoreDefaults = () => {
     if (!defaults) return;
-    if (!restoreArmed) { setRestoreArmed(true); setNotice(t("workflowSettings.restoreConfirm")); return; }
-    setRestoreArmed(false);
+    setRestoreOpen(false);
     setDraft(defaults);
     setError(null);
     setNotice(t("workflowSettings.restoredNotice"));
@@ -169,6 +171,7 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
     { key: "analyze", label: t("workflowSettings.templatesAnalyze") },
   ];
   const workflowEntries = Object.entries(draft.workflows.items);
+  const groupedIssues = groupIssues(issues);
 
   const spaceTab = <View style={{ gap: space.md }}>
     <View style={{ gap: space.xs }}>
@@ -282,15 +285,20 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
       onChange={list => change({ ...draft, skills: { ...draft.skills, default: list } })} />
   </View>;
 
+  const dirty = draft !== null && baseline !== null && JSON.stringify(draft) !== JSON.stringify(baseline);
+  const moreActions: MenuAction[] = [
+    { key: "import", section: t("workflowSettings.sectionConfig"), label: t("workflowSettings.importJson"), icon: "Upload", onPress: openImport, disabled: saving },
+    { key: "export", section: t("workflowSettings.sectionConfig"), label: t("workflowSettings.exportJson"), icon: "Download", onPress: () => setModal("export"), disabled: saving },
+    { key: "restore", section: t("workflowSettings.sectionReset"), label: t("workflowSettings.restoreDefault"), icon: "RotateCcw", tone: "warning", onPress: () => setRestoreOpen(true), disabled: saving || !defaults },
+  ];
   return <View style={{ gap: space.md }}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
       <View style={{ flex: 1, minWidth: 160, gap: 2 }}>
         <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{t("workflowSettings.title")}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("workflowSettings.headerSub")}</Text>
       </View>
-      <Button theme={theme} label={t("workflowSettings.importJson")} icon="Upload" size="sm" onPress={openImport} disabled={saving} />
-      <Button theme={theme} label={t("workflowSettings.exportJson")} icon="Download" size="sm" onPress={() => setModal("export")} disabled={saving} />
-      <Button theme={theme} label={restoreArmed ? t("workflowSettings.restoreConfirm") : t("workflowSettings.restoreDefault")} icon="RotateCcw" size="sm" tone={restoreArmed ? "warning" : undefined} onPress={restoreDefaults} disabled={saving || !defaults} />
+      <IconButton theme={theme} icon="Ellipsis" label={t("workflowSettings.more")} onPress={() => setMoreOpen(true)} disabled={saving} />
+      <Button theme={theme} label={saving ? t("workflowSettings.saving") : t("workflowSettings.save")} icon="Save" variant="primary" size="sm" busy={saving} disabled={saving || !dirty} onPress={() => void save()} />
     </View>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{t("workflowSettings.info")}</Text>
     {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
@@ -304,21 +312,28 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
         <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("workflowSettings.issuesTitle")}</Text>
         {issues.length === 0 ? <Badge theme={theme} label={t("workflowSettings.issuesNone")} tone="success" icon="Check" /> : <Badge theme={theme} label={`${issues.length}`} tone="warning" icon="TriangleAlert" />}
       </View>
-      {issues.map((issue, index) => {
+      {groupedIssues.map(issue => {
         const level = issueLevel(issue);
         const target = issueTab(issue);
-        return <View key={`${issue.code}:${issue.path}:${index}`} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.sm, borderRadius: radius.sm,
+        return <View key={issue.key} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.sm, borderRadius: radius.sm,
           borderWidth: hairline, borderColor: toneColor(theme, level === "error" ? "danger" : "warning", "line"), backgroundColor: toneColor(theme, level === "error" ? "danger" : "warning", "soft") }}>
           <Badge theme={theme} label={issueLevelLabel(level)} tone={level === "error" ? "danger" : "warning"} />
           <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, lineHeight: 18 }}>{issue.message}</Text>
+          {issue.count > 1 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("workflowSettings.issuesGroupCount", { count: issue.count })}</Text> : null}
           <Button theme={theme} label={t("workflowSettings.issuesGoto", { tab: issueTabLabel(target) })} size="sm" variant="ghost" onPress={() => setTab(target)} />
         </View>;
       })}
     </View>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm, paddingTop: space.sm, borderTopWidth: hairline, borderTopColor: colors.border }}>
-      <Text style={{ flex: 1, minWidth: 160, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("workflowSettings.footerHint")}</Text>
-      <Button theme={theme} label={saving ? t("workflowSettings.saving") : t("workflowSettings.save")} icon="Save" variant="primary" size="sm" busy={saving} disabled={saving} onPress={() => void save()} />
-    </View>
+    <ActionMenu theme={theme} title={t("workflowSettings.more")} open={moreOpen} onClose={() => setMoreOpen(false)} actions={moreActions} />
+    <Modal title={t("workflowSettings.restoreTitle")} open={restoreOpen} onOpenChange={open => { if (!open) setRestoreOpen(false); }}>
+      <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+        <Banner theme={theme} tone="warning" message={t("workflowSettings.restoreConfirm")} />
+        <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+          <Button theme={theme} label={t("workflowSettings.close")} onPress={() => setRestoreOpen(false)} />
+          <Button theme={theme} label={t("workflowSettings.restoreDefault")} tone="warning" variant="primary" onPress={restoreDefaults} />
+        </View>
+      </Modal.Content>
+    </Modal>
     <Modal title={t("workflowSettings.concurrentConfirmTitle")} open={pendingConcurrent !== null} onOpenChange={open => { if (!open) setPendingConcurrent(null); }}>
       <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
         <Banner theme={theme} tone="warning" message={pendingConcurrent ? t("workflowSettings.concurrentConfirmBody", { count: pendingConcurrent }) : ""} />
