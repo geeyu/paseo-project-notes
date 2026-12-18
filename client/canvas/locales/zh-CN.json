@@ -242,6 +242,7 @@
   "markDeprecated": "废",
   "markModified": "改",
   "menuDiscardRevision": "放弃本次修订",
+  "menuSwitchDesign": "切换设计",
   "menuHistory": "查看历史基线",
   "menuOpenLibrary": "打开设计库",
   "menuPublish": "外发只读链接",

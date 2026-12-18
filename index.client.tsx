@@ -63,6 +63,11 @@ function NotesSidebar({ currentScreen, openScreen, directory }: PluginSidebarIte
 function openNotes(host: PluginCommandCapabilities) {
   if (typeof host.openScreen === "function") host.openScreen({ screenId: "notes" }); else host.openSurface("notes");
 }
+/** The standalone designs entry sits right under 「项目」: one tap opens the design library without the board. */
+function DesignsSidebar({ currentScreen, openScreen }: PluginSidebarItemProps) {
+  useI18n();
+  return <SidebarRow label={t("boot.designsScreenTitle")} icon="Palette" active={currentScreen?.screenId === "designs"} onPress={() => openScreen({ screenId: "designs" })} />;
+}
 export default function contribute(client: PluginClientContext) {
   // Only views opened later need the full catalog; the resident stub draws boot text.
   const i18n = createClientI18n(client, { pluginId: "project-notes", boot: { "zh-CN": { boot: bootZh }, en: { boot: bootEn } }, load: "lazy" });
@@ -84,18 +89,26 @@ export default function contribute(client: PluginClientContext) {
   // The notes surface carries the one-time first-run guide inside the UI chunk; the boot stub stays dependency-light.
   const NotesSurface = withServices(lazy("notes"));
   const PromptScreen = lazy("prompts"), NotesWorkspacePanel = withServices(lazy("project-notes"));
+  const DesignsScreen = lazy("designs");
   const removers: (() => void)[] = [];
   const own = (remove: () => void) => { removers.push(remove); };
   if (typeof client.addScreen === "function") {
     own(client.addScreen({ id: "notes", title: () => t("boot.screenTitle"), Component: NotesSurface }));
     own(client.addScreen({ id: "prompts", title: () => t("boot.promptsTitle"), Component: PromptScreen }));
+    own(client.addScreen({ id: "designs", title: () => t("boot.designsScreenTitle"), Component: DesignsScreen }));
   } else {
     own(client.addSurface("notes", NotesSurface));
     own(client.addSurface("prompts", props => <PromptScreen {...props} params={{}} />));
+    own(client.addSurface("designs", DesignsScreen));
   }
   const Sidebar = (props: PluginSidebarItemProps) => <NotesSidebar {...props} directory={services.directory} />;
-  if (typeof client.addSidebarHeaderItem === "function") own(client.addSidebarHeaderItem({ id: "notes", title: t("boot.screenTitle"), Component: Sidebar }));
-  else own(client.addSidebarItem({ id: "notes", title: t("boot.screenTitle"), icon: "NotebookPen", surface: "notes" }));
+  if (typeof client.addSidebarHeaderItem === "function") {
+    own(client.addSidebarHeaderItem({ id: "notes", title: t("boot.screenTitle"), Component: Sidebar }));
+    own(client.addSidebarHeaderItem({ id: "designs", title: t("boot.designsScreenTitle"), Component: DesignsSidebar }));
+  } else {
+    own(client.addSidebarItem({ id: "notes", title: t("boot.screenTitle"), icon: "NotebookPen", surface: "notes" }));
+    own(client.addSidebarItem({ id: "designs", title: t("boot.designsScreenTitle"), icon: "Palette", surface: "designs" }));
+  }
   // Paseo 0.21 draws plugin footers under a chat's timeline: the note this conversation started from, one tap away.
   // Declared structurally: 0.20 hosts have no such contribution and simply never call it.
   const footers = client as PluginClientContext & { addChatFooterItem?: (contribution: { id: string; Component: ComponentType<ChatFooterProps> }) => () => void };

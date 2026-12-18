@@ -5,6 +5,7 @@
   "boot": {
     "name": "Project Notes",
     "screenTitle": "Project Notes",
+    "designsScreenTitle": "Designs",
     "promptsTitle": "Prompt library",
     "settingsTitle": "Project settings",
     "openNotes": "Open Project Notes",
@@ -67,6 +68,7 @@
     "chatFooterNewAction": "Create and link",
     "designLabel": "Design",
     "designTitle": "Designs",
+    "latestDesignTitle": "Latest design",
     "designPillDraft": "Design · Draft",
     "designPillInReview": "Design · To confirm",
     "designPillRevising": "Design · Revise {version}",
@@ -1010,6 +1012,10 @@
   },
   "designLibrary": {
     "title": "Designs",
+    "recentDesigns": "Recently updated",
+    "groupByProject": "By project",
+    "emptyFolders": "Empty folders ({count})",
+    "artboardCount": "{count} artboards",
     "subtitle": "{total} designs · {archived} from archived tasks",
     "searchPlaceholder": "Search task title, space or design description…",
     "loadFailed": "Could not load the design library: {message}",

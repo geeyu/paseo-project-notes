@@ -51,7 +51,8 @@ describe("DesignsPanel folders", () => {
     const labels = () => renderer.root.findAll(node => String(node.type) === "Pressable").map(node => String(node.props.accessibilityLabel ?? ""));
     expect(labels()).toContain("打开文件夹 运营工作区");
     expect(labels()).toContain("打开文件夹 另一个工作区");
-    expect(labels().some(label => label.includes("投放系统 · 两块结构"))).toBe(false);
+    // Recent designs are one tap away on the home screen; opening a folder narrows the list to that project.
+    expect(labels()).toContain("打开设计稿白板：投放系统 · 两块结构");
     const folder = renderer.root.findAll(node => String(node.type) === "Pressable" && node.props.accessibilityLabel === "打开文件夹 运营工作区")[0]!;
     await act(async () => { folder.props.onPress(); });
     expect(labels().some(label => label.includes("打开设计稿白板：投放系统 · 两块结构"))).toBe(true);

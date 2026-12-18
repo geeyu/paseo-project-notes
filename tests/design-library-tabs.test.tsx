@@ -33,7 +33,7 @@ vi.mock("@getpaseo/plugin/client/react-native", () => {
   return { Icon: "Icon", Modal, TextInput: "TextInput", ScrollView: "ScrollView", copyText: async (text: string) => { host.copies.push(text); }, useToast: () => ({ show: () => {} }) };
 });
 
-const { DesignsPanel } = await import("../client/designs");
+const { DesignsPanel, DesignsScreen } = await import("../client/designs");
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground"].map(key => [key, "#000000"])) } as never;
 
 const design = (patch: Record<string, unknown>) => ({
@@ -76,7 +76,7 @@ function seed(stopped = new Set<string>()) {
       design({ key: "ws-archived", slug: "old", title: "已归档设计", folderKey: "ws-archived", folderTitle: "历史项目", archived: true, lifecycleState: "approved", activeBaseline: "v1.0", reportCount: 0 }),
       design({ key: "reports", slug: "legacy", title: "旧版报告", kind: "report", folderKey: "reports", folderTitle: "报告", folderNote: "历史报告", artboardRefs: [], artboards: [] }),
     ],
-    folders: [{ key: "reports", title: "报告", note: "历史报告" }],
+    folders: [{ key: "reports", title: "报告", note: "历史报告" }, { key: "ws-empty", title: "空项目", note: "" }],
     attachedReports: [
       report({}),
       report({ id: "r-verify-1", title: "实现还原验收报告", kind: "verify", format: "compare", file: "reports/verify.json" }),
@@ -136,6 +136,37 @@ describe("design library dual tabs", () => {
     await press(renderer, "按相同范围重新导出");
     await waitFor(() => host.calls.some(call => call.name === "project-notes.report.export"));
     expect(host.calls.find(call => call.name === "project-notes.report.export")!.input).toMatchObject({ scope: { kind: "board" }, title: "运营看板导出", mode: "lan" });
+    await act(async () => renderer.unmount());
+  });
+
+  it("shows recently updated designs on the home screen and folds empty folders by default", async () => {
+    host.calls.length = 0;
+    seed();
+    const renderer = await mount();
+    expect(textOf(renderer)).toContain("最近更新");
+    expect(textOf(renderer)).toContain("按项目分组");
+    expect(textOf(renderer)).toContain("空文件夹（1）");
+    expect(labels(renderer)).not.toContain("打开文件夹 空项目");
+    // One tap on a recent row opens the canvas without first opening its folder.
+    await press(renderer, "打开设计稿白板：投放系统 · 两块结构");
+    await waitFor(() => renderer.root.findAll(node => String(node.type) === "CanvasView").length > 0);
+    expect(renderer.root.findAll(node => String(node.type) === "CanvasView")[0]!.props.slug).toBe("delivery");
+    await act(async () => renderer.unmount());
+    const second = await mount();
+    await press(second, "空文件夹（1）");
+    expect(labels(second)).toContain("打开文件夹 空项目");
+    await act(async () => second.unmount());
+  });
+
+  it("mounts the standalone designs screen without an outer query provider", async () => {
+    host.calls.length = 0;
+    seed();
+    const openScreen = vi.fn();
+    const renderer: ReactTestRenderer = await act(async () => create(createElement(DesignsScreen, {
+      theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" }, params: {}, openScreen,
+    } as never)));
+    await waitFor(() => labels(renderer).includes("打开文件夹 运营工作区"));
+    expect(textOf(renderer)).toContain("最近更新");
     await act(async () => renderer.unmount());
   });
 

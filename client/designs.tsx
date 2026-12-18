@@ -1,15 +1,15 @@
 import { t } from "../shared/text";
 import { currentLanguage } from "../shared/i18n";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
+import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/react-native";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, reportExportRpc, reportListRpc, reportStopRpc } from "../shared/report-rpc";
 import type { AttachedReportSummary, DesignArtboardRef, DesignLibraryEntryView, ExportRecord, ReportExportScopeInput } from "../shared/report";
 import { readTaxonomyRpc } from "../shared/taxonomy";
-import { Banner, Button, EmptyState, SearchField, Skeleton, TextField, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
+import { Banner, Button, EmptyState, IconButton, SearchField, Skeleton, TextField, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
 import { DesignCanvasView } from "./design-canvas-view";
 
 const REPOSITORY_PATH = "plugin-data/project-notes/designs";
@@ -64,14 +64,28 @@ function DesignThumb({ theme, design }: { theme: PluginTheme; design: DesignLibr
   </View>;
 }
 
+/** Standalone screen for the sidebar 「设计稿」 entry: full-screen library with its own query cache. */
+export function DesignsScreen(props: PluginScreenProps) {
+  const [client] = useState(() => new QueryClient());
+  useEffect(() => () => { client.clear(); }, [client]);
+  const { theme, navigation, host, openScreen } = props;
+  if (!theme) return null;
+  const openAgent = navigation?.openAgent ? (agentId: string) => navigation.openAgent({ agentId, serverId: host.id }) : undefined;
+  return <QueryClientProvider client={client}>
+    <DesignsPanel theme={theme} open screen openAgent={openAgent} onClose={() => openScreen({ screenId: "notes" })} />
+  </QueryClientProvider>;
+}
+
 /**
  * 设计稿 home: browse design snapshots (including archived tasks) like the design-canvas home feed.
  * Clicking a card opens the design whiteboard; export, clean, comments and storage notes stay available.
  */
-export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initialReportId = null, direct = false, openAgent }: {
+export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initialReportId = null, direct = false, screen = false, openAgent }: {
   theme: PluginTheme;
   open: boolean;
   onClose(): void;
+  /** Standalone screen layout: fills its host instead of overlaying the board panel. */
+  screen?: boolean;
   /** Opens the design itself in a large overlay straight from a task card, without stopping at folders or lists. */
   direct?: boolean;
   /** A task whose design should open straight away (e.g. 「打开设计稿」 from a task card or detail). */
@@ -103,6 +117,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
   const [storageOpen, setStorageOpen] = useState(false);
   const [selected, setSelected] = useState<DesignLibraryEntryView | null>(null);
   const [folder, setFolder] = useState<string | null>(null);
+  const [emptyFoldersOpen, setEmptyFoldersOpen] = useState(false);
   const [tab, setTab] = useState<"designs" | "reports">("designs");
   const [reportFilter, setReportFilter] = useState<"all" | "research" | "review" | "verify">("all");
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
@@ -176,13 +191,14 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
     if (folder !== null && (design.folderKey ?? design.key) !== folder) return false;
     if (!needle) return true;
     return [design.title, design.noteTitle ?? "", design.noteId ?? "", design.slug, design.key, design.description ?? ""].join(" ").toLowerCase().includes(needle);
-  }).sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)), [designs, folder, needle]);
+  }).sort((a, b) => (b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? "")), [designs, folder, needle]);
   const currentFolder = folder === null ? null : folders.find(item => item.key === folder) ?? null;
+  const recent = useMemo(() => [...designs].sort((a, b) => (b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? "")).slice(0, 5), [designs]);
 
   // Leaving the panel resets the view to the home.
   useEffect(() => {
     if (open) return;
-    setSelected(null); setSelectedReportId(null); setFolder(null); setSearch(""); setTab("designs");
+    setSelected(null); setSelectedReportId(null); setFolder(null); setEmptyFoldersOpen(false); setSearch(""); setTab("designs");
   }, [open]);
   // A task's 「打开设计稿」 jumps straight into its design when the library has one, optionally on one report.
   useEffect(() => {
@@ -378,43 +394,106 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
     { title: t("designLibrary.noteCanvasTitle"), body: t("designLibrary.noteCanvasBody") },
   ];
 
+  const folderStats = (item: (typeof folders)[number]) => ({
+    artboards: item.designs.reduce((sum, design) => sum + (design.artboardRefs ?? []).length, 0),
+    groups: new Set(item.designs.flatMap(design => (design.artboardRefs ?? []).map(artboard => artboard.group).filter((value): value is string => Boolean(value)))).size,
+    note: item.note || item.designs.find(design => design.folderNote)?.folderNote || "",
+    pendingCount: item.designs.filter(design => design.lifecycleState === "in_review" || design.lifecycleState === "revising").length,
+    archivedFolders: item.designs.filter(design => design.archived).length,
+  });
+  const folderRow = (item: (typeof folders)[number]) => {
+    const stats = folderStats(item);
+    return <View key={item.key} style={{ flexDirection: "row", alignItems: "center", gap: space.xs, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, paddingLeft: space.sm, paddingRight: space.xs, paddingVertical: space.xs }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={t("designLibrary.openFolder", { title: item.title })} onPress={() => setFolder(item.key)}
+        style={({ pressed }) => ({ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: 4, opacity: pressed ? 0.8 : 1 })}>
+        <Icon name="Folder" size={18} color={colors.accent} />
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{item.title}</Text>
+          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+            {[t("designLibrary.folderCount", { designs: item.designs.length, artboards: stats.artboards, groups: stats.groups }), relativeTime(item.updatedAt)].join(" · ")}
+          </Text>
+        </View>
+        <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />
+      </Pressable>
+      <IconButton theme={theme} icon="Pencil" label={t("designLibrary.editFolder")} size="sm" onPress={() => { setError(null); setFolderEdit({ key: item.key, title: item.title, note: stats.note }); }} />
+      <IconButton theme={theme} icon="Plus" label={t("designLibrary.newDesign")} size="sm" onPress={() => { setError(null); setCreateTarget({ folderKey: item.key, title: "" }); }} />
+    </View>;
+  };
+  const folderCard = (item: (typeof folders)[number]) => {
+    const stats = folderStats(item);
+    return <View key={item.key} style={{ flexGrow: 1, flexBasis: narrow ? "100%" : 280, minWidth: narrow ? "100%" : 240, maxWidth: narrow ? "100%" : 360,
+        borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surface1, borderWidth: hairline, borderColor: colors.border }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={t("designLibrary.openFolder", { title: item.title })}
+        onPress={() => setFolder(item.key)}
+        style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => ({ opacity: pressed ? 0.85 : 1, ...(hovered ? { borderColor: colors.accent } : {}) })}>
+        <View style={{ aspectRatio: 16 / 10, backgroundColor: toneColor(theme, "accent", "soft"), alignItems: "center", justifyContent: "center", gap: 8 }}>
+          <Icon name="Folder" size={40} color={colors.accent} />
+          <Text numberOfLines={1} style={{ maxWidth: "80%", color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{item.title}</Text>
+        </View>
+        <View style={{ paddingHorizontal: space.md, paddingTop: space.sm, gap: 4 }}>
+          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+            {t("designLibrary.folderSummary", { designs: item.designs.length, pending: stats.pendingCount, archived: stats.archivedFolders })}
+          </Text>
+          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+            {t("designLibrary.folderCount", { designs: item.designs.length, artboards: stats.artboards, groups: stats.groups })}
+          </Text>
+          {stats.note ? <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{stats.note}</Text> : null}
+          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{relativeTime(item.updatedAt)}</Text>
+        </View>
+      </Pressable>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingVertical: space.xs }}>
+        <Button theme={theme} label={t("designLibrary.editFolder")} icon="Pencil" size="sm" variant="ghost" onPress={() => { setError(null); setFolderEdit({ key: item.key, title: item.title, note: stats.note }); }} />
+        <Button theme={theme} label={t("designLibrary.newDesign")} icon="Plus" size="sm" variant="ghost" onPress={() => { setError(null); setCreateTarget({ folderKey: item.key, title: "" }); }} />
+      </View>
+    </View>;
+  };
+  const recentBlock = recent.length === 0 ? null : <View style={{ gap: space.sm }}>
+    <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "700" }}>{t("designLibrary.recentDesigns")}</Text>
+    <View style={{ gap: space.xs }}>
+      {recent.map(design => {
+        const artboards = (design.artboardRefs ?? []).length;
+        return <Pressable key={designId(design)} accessibilityRole="button" accessibilityLabel={t("designLibrary.openWhiteboard", { title: design.title })}
+          onPress={() => openDesign(design)}
+          style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 52, paddingHorizontal: space.md, paddingVertical: space.sm,
+            borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
+          <View style={{ width: 34, height: 34, borderRadius: radius.md, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, "accent", "soft") }}>
+            <Icon name="Palette" size={17} color={colors.accent} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{design.title}</Text>
+              {designChip(design)}
+            </View>
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+              {[design.folderTitle ?? design.key, t("designLibrary.artboardCount", { count: artboards }), relativeTime(design.updatedAt ?? design.createdAt ?? "")].join(" · ")}
+            </Text>
+          </View>
+          <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />
+        </Pressable>;
+      })}
+    </View>
+  </View>;
   const folderCards = query.isPending ? <Skeleton theme={theme} rows={4} /> : visibleFolders.length === 0 ? <EmptyState theme={theme} icon="Folder" tone="neutral"
     title={designs.length ? t("designLibrary.emptyFilteredTitle") : t("designLibrary.emptyTitle")}
     message={designs.length ? t("designLibrary.emptyFilteredMessage") : t("designLibrary.emptyMessage")} />
-    : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 22 }}>
-      {visibleFolders.map(item => {
-        const artboards = item.designs.reduce((sum, design) => sum + (design.artboardRefs ?? []).length, 0);
-        const groups = new Set(item.designs.flatMap(design => (design.artboardRefs ?? []).map(artboard => artboard.group).filter((value): value is string => Boolean(value)))).size;
-        const note = item.note || item.designs.find(design => design.folderNote)?.folderNote || "";
-        const pendingCount = item.designs.filter(design => design.lifecycleState === "in_review" || design.lifecycleState === "revising").length;
-        const archivedFolders = item.designs.filter(design => design.archived).length;
-        return <View key={item.key} style={{ flexGrow: 1, flexBasis: narrow ? "100%" : 280, minWidth: narrow ? "100%" : 240, maxWidth: narrow ? "100%" : 360,
-            borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surface1, borderWidth: hairline, borderColor: colors.border }}>
-          <Pressable accessibilityRole="button" accessibilityLabel={t("designLibrary.openFolder", { title: item.title })}
-            onPress={() => setFolder(item.key)}
-            style={({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => ({ opacity: pressed ? 0.85 : 1, ...(hovered ? { borderColor: colors.accent } : {}) })}>
-            <View style={{ aspectRatio: 16 / 10, backgroundColor: toneColor(theme, "accent", "soft"), alignItems: "center", justifyContent: "center", gap: 8 }}>
-              <Icon name="Folder" size={40} color={colors.accent} />
-              <Text numberOfLines={1} style={{ maxWidth: "80%", color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{item.title}</Text>
-            </View>
-            <View style={{ paddingHorizontal: space.md, paddingTop: space.sm, gap: 4 }}>
-              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-                {t("designLibrary.folderSummary", { designs: item.designs.length, pending: pendingCount, archived: archivedFolders })}
-              </Text>
-              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-                {t("designLibrary.folderCount", { designs: item.designs.length, artboards, groups })}
-              </Text>
-              {note ? <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{note}</Text> : null}
-              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{relativeTime(item.updatedAt)}</Text>
-            </View>
+    : (() => {
+      const nonEmpty = visibleFolders.filter(item => item.designs.length > 0);
+      const empty = visibleFolders.filter(item => item.designs.length === 0);
+      return <View style={{ gap: space.lg }}>
+        {nonEmpty.length > 0 ? <View style={{ gap: space.sm }}>
+          <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "700" }}>{t("designLibrary.groupByProject")}</Text>
+          {narrow ? <View style={{ gap: space.xs }}>{nonEmpty.map(folderRow)}</View> : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 22 }}>{nonEmpty.map(folderCard)}</View>}
+        </View> : null}
+        {empty.length > 0 ? <View style={{ gap: space.sm }}>
+          <Pressable accessibilityRole="button" accessibilityLabel={t("designLibrary.emptyFolders", { count: empty.length })} onPress={() => setEmptyFoldersOpen(value => !value)}
+            style={{ flexDirection: "row", alignItems: "center", gap: space.xs, alignSelf: "flex-start", minHeight: 32 }}>
+            <Icon name={emptyFoldersOpen ? "ChevronDown" : "ChevronRight"} size={14} color={colors.foregroundMuted} />
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "600" }}>{t("designLibrary.emptyFolders", { count: empty.length })}</Text>
           </Pressable>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingVertical: space.xs }}>
-            <Button theme={theme} label={t("designLibrary.editFolder")} icon="Pencil" size="sm" variant="ghost" onPress={() => { setError(null); setFolderEdit({ key: item.key, title: item.title, note }); }} />
-            <Button theme={theme} label={t("designLibrary.newDesign")} icon="Plus" size="sm" variant="ghost" onPress={() => { setError(null); setCreateTarget({ folderKey: item.key, title: "" }); }} />
-          </View>
-        </View>;
-      })}
-    </View>;
+          {emptyFoldersOpen ? <View style={{ gap: space.xs }}>{empty.map(item => narrow ? folderRow(item) : folderCard(item))}</View> : null}
+        </View> : null}
+      </View>;
+    })();
   const cards = query.isPending ? <Skeleton theme={theme} rows={4} /> : visible.length === 0 ? <EmptyState theme={theme} icon="PenTool" tone="neutral"
     title={designs.length ? t("designLibrary.emptyFilteredTitle") : t("designLibrary.emptyTitle")}
     message={designs.length ? t("designLibrary.emptyFilteredMessage") : t("designLibrary.emptyMessage")} />
@@ -541,7 +620,10 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
 
   if (selected !== null) {
     const selectedComments = commentCountOf(selected);
-    return <View style={{ position: fullScreen && Platform?.OS === "web" ? "fixed" as never : "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: fullScreen ? 100 : 60, backgroundColor: colors.surface0, ...(fullScreen ? { boxShadow: "0 0 0 100vmax rgba(0,0,0,0.45)" } : {}) }}>
+    const selectedRoot = screen && !fullScreen
+      ? { flex: 1, minHeight: 0 }
+      : { position: (fullScreen && Platform?.OS === "web" ? "fixed" : "absolute") as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: fullScreen ? 100 : 60 };
+    return <View style={{ ...selectedRoot, backgroundColor: colors.surface0, ...(fullScreen ? { boxShadow: "0 0 0 100vmax rgba(0,0,0,0.45)" } : {}) }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: narrow ? space.md : space.xl, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
         <Button theme={theme} label={direct ? t("designLibrary.backToBoard") : t("designLibrary.designsHome")} icon="ArrowLeft" size="sm" variant="ghost"
           onPress={() => { if (direct) onClose(); else { setSelected(null); setSelectedReportId(null); } }} accessibilityLabel={direct ? t("designLibrary.backToBoard") : t("designLibrary.backToDesigns")} />
@@ -562,46 +644,66 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
     </View>;
   }
 
+  const title = tab === "reports" ? t("designLibrary.reportsTitle") : currentFolder ? currentFolder.title : t("designLibrary.title");
+  const subtitle = tab === "reports"
+    ? t("designLibrary.reportsSubtitle", { reports: attachedReports.length + legacyReports.length })
+    : currentFolder
+      ? t("designLibrary.folderSubtitle", { total: currentFolder.designs.length, artboards: currentFolder.designs.reduce((sum, design) => sum + (design.artboardRefs ?? []).length, 0) })
+      : t("designLibrary.subtitle", { total: designs.length, archived: archivedCount });
+  const tabs = <View accessibilityRole="tablist" style={{ flexDirection: "row", gap: 4, padding: 3, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0, ...(narrow ? { flex: 1, minWidth: 0 } : {}) }}>
+    {(["designs", "reports"] as const).map(value => {
+      const active = tab === value;
+      const label = value === "designs" ? t("designLibrary.tabDesigns") : t("designLibrary.tabReports");
+      const text = value === "designs"
+        ? t("designLibrary.tabDesignsCount", { count: designs.length })
+        : t("designLibrary.tabReportsCount", { count: attachedReports.length + legacyReports.length });
+      return <Pressable key={value} accessibilityRole="tab" accessibilityLabel={label} onPress={() => { setTab(value); if (value === "reports") setFolder(null); }}
+        style={{ minHeight: 30, paddingHorizontal: 10, justifyContent: "center", alignItems: "center", ...(narrow ? { flex: 1, minWidth: 0 } : {}), borderRadius: radius.sm, backgroundColor: active ? colors.surface1 : "transparent", borderWidth: hairline, borderColor: active ? colors.border : "transparent" }}>
+        <Text numberOfLines={1} style={{ color: active ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: active ? "600" : "400" }}>{text}</Text>
+      </Pressable>;
+    })}
+  </View>;
+  const folderActions = tab === "designs" && currentFolder && currentFolder.key !== "reports" ? <>
+    <Button theme={theme} label={t("designLibrary.editFolder")} icon="Pencil" size="sm" onPress={() => { setError(null); setFolderEdit({ key: currentFolder.key, title: currentFolder.title, note: currentFolder.note || currentFolder.designs.find(design => design.folderNote)?.folderNote || "" }); }} />
+    <Button theme={theme} label={t("designLibrary.newDesign")} icon="Plus" size="sm" onPress={() => { setError(null); setCreateTarget({ folderKey: currentFolder.key, title: "" }); }} />
+  </> : tab === "designs" && !currentFolder ? <Button theme={theme} label={t("designLibrary.newFolder")} icon="FolderPlus" size="sm" onPress={() => { setError(null); setNewFolder({ title: "", note: "" }); }} /> : null;
+  const searchField = <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("designLibrary.searchPlaceholder")} accessibilityLabel={t("designLibrary.searchPlaceholder")} />;
+  const rootStyle = screen ? { flex: 1, minHeight: 0 } : { position: "absolute" as const, top: 0, right: 0, bottom: 0, left: 0, zIndex: 60 };
   return <>
-    <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 60, backgroundColor: colors.surface0 }}>
+    <View style={{ ...rootStyle, backgroundColor: colors.surface0 }}>
       <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: narrow ? space.md : space.xl, paddingVertical: space.md, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+        {narrow ? <>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+            {currentFolder ? <IconButton theme={theme} icon="ArrowLeft" label={t("designLibrary.backToFolders")} onPress={() => setFolder(null)} /> : <Icon name={tab === "reports" ? "FileText" : "PenTool"} size={18} color={colors.accent} />}
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "700" }}>{title}</Text>
+              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{subtitle}</Text>
+            </View>
+            <IconButton theme={theme} icon="RefreshCw" label={t("designLibrary.syncSnapshots")} onPress={() => void syncSnapshots()} disabled={query.isFetching} />
+            <IconButton theme={theme} icon="X" label={t("designLibrary.close")} onPress={onClose} />
+          </View>
+          <View style={{ paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.sm, gap: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+            <View style={{ flexDirection: "row", minWidth: 0 }}>{tabs}</View>
+            {tab === "designs" ? <View style={{ minWidth: 0 }}>{searchField}</View> : null}
+            {folderActions ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>{folderActions}</View> : null}
+          </View>
+        </> : <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.xl, paddingVertical: space.md, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
           {currentFolder ? <Button theme={theme} label={t("designLibrary.backToFolders")} icon="ArrowLeft" size="sm" variant="ghost" onPress={() => setFolder(null)} accessibilityLabel={t("designLibrary.backToFolders")} /> : null}
           <Icon name={currentFolder ? "Folder" : "PenTool"} size={18} color={colors.accent} />
           <View style={{ flexGrow: 1, minWidth: 120, gap: 2 }}>
-            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.heading, fontWeight: "700" }}>{tab === "reports" ? t("designLibrary.reportsTitle") : currentFolder ? currentFolder.title : t("designLibrary.title")}</Text>
-            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{tab === "reports"
-              ? t("designLibrary.reportsSubtitle", { reports: attachedReports.length + legacyReports.length })
-              : currentFolder
-                ? t("designLibrary.folderSubtitle", { total: currentFolder.designs.length, artboards: currentFolder.designs.reduce((sum, design) => sum + (design.artboardRefs ?? []).length, 0) })
-                : t("designLibrary.subtitle", { total: designs.length, archived: archivedCount })}</Text>
+            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.heading, fontWeight: "700" }}>{title}</Text>
+            <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{subtitle}</Text>
           </View>
-          <View accessibilityRole="tablist" style={{ flexDirection: "row", gap: 4, padding: 3, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-            {(["designs", "reports"] as const).map(value => {
-              const active = tab === value;
-              const label = value === "designs" ? t("designLibrary.tabDesigns") : t("designLibrary.tabReports");
-              const text = value === "designs"
-                ? t("designLibrary.tabDesignsCount", { count: designs.length })
-                : t("designLibrary.tabReportsCount", { count: attachedReports.length + legacyReports.length });
-              return <Pressable key={value} accessibilityRole="tab" accessibilityLabel={label} onPress={() => { setTab(value); if (value === "reports") setFolder(null); }}
-                style={{ minHeight: 28, paddingHorizontal: 10, justifyContent: "center", borderRadius: radius.sm, backgroundColor: active ? colors.surface1 : "transparent", borderWidth: hairline, borderColor: active ? colors.border : "transparent" }}>
-                <Text style={{ color: active ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: active ? "600" : "400" }}>{text}</Text>
-              </Pressable>;
-            })}
-          </View>
+          {tabs}
           {tab === "designs" ? <View style={{ flexGrow: 1, flexBasis: 220, maxWidth: 380, minWidth: 140 }}>
-            <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("designLibrary.searchPlaceholder")} accessibilityLabel={t("designLibrary.searchPlaceholder")} />
+            {searchField}
           </View> : null}
-          {tab === "designs" && currentFolder && currentFolder.key !== "reports" ? <>
-            <Button theme={theme} label={t("designLibrary.editFolder")} icon="Pencil" size="sm" onPress={() => { setError(null); setFolderEdit({ key: currentFolder.key, title: currentFolder.title, note: currentFolder.note || currentFolder.designs.find(design => design.folderNote)?.folderNote || "" }); }} />
-            <Button theme={theme} label={t("designLibrary.newDesign")} icon="Plus" size="sm" onPress={() => { setError(null); setCreateTarget({ folderKey: currentFolder.key, title: "" }); }} />
-          </> : null}
-          {tab === "designs" && !currentFolder ? <Button theme={theme} label={t("designLibrary.newFolder")} icon="FolderPlus" size="sm" onPress={() => { setError(null); setNewFolder({ title: "", note: "" }); }} /> : null}
+          {folderActions}
           <Button theme={theme} label={t("designLibrary.storageTitle")} icon="HardDrive" size="sm" onPress={() => setStorageOpen(true)} />
           <Button theme={theme} label={t("designLibrary.openRepo")} icon="GitBranch" size="sm" onPress={openRepository} />
           <Button theme={theme} label={t("designLibrary.syncSnapshots")} icon="RefreshCw" size="sm" busy={query.isFetching} onPress={() => void syncSnapshots()} />
           <Button theme={theme} label={t("designLibrary.close")} icon="X" size="sm" variant="ghost" onPress={onClose} />
-        </View>
+        </View>}
         <View style={{ flex: 1, minHeight: 0, padding: narrow ? space.md : space.xl, gap: space.md }}>
           {query.isError ? <Banner theme={theme} tone="danger" message={t("designLibrary.loadFailed", { message: errorMessage(query.error, "") })}
             action={{ label: t("designLibrary.retry"), onPress: refresh }} /> : null}
@@ -618,7 +720,12 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
             {tab === "reports" ? reportsExportTab
               : direct && selected === null ? (query.isPending ? <Skeleton theme={theme} rows={4} /> : <EmptyState theme={theme} icon="PenTool" tone="neutral"
                 title={t("designs.noLaunch")} message={t("designLibrary.emptyMessage")} />)
-                : currentFolder ? cards : folderCards}
+                : currentFolder ? cards
+                  : query.isPending || designs.length === 0 ? folderCards
+                    : <View style={{ gap: space.lg }}>
+                      {needle ? null : recentBlock}
+                      {folderCards}
+                    </View>}
           </View>
         </View>
       </View>

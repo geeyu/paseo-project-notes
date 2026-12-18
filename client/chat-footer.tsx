@@ -48,7 +48,7 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const itemId = agent?.itemId ?? null;
   const [note, setNote] = useState<ChatNote | null>(null), [picker, setPicker] = useState(false);
   const [designStatus, setDesignStatus] = useState<DesignStatus | null>(null);
-  const dialog = useSpaceDialog(agentId);
+  const dialog = useSpaceDialog(agentId, workspaceId);
   const callRpc = useCallback<CallRpc>((contract, input) => client.rpc(contract, input), [client]);
   const [queryClient] = useState(() => new QueryClient());
   useEffect(() => () => { queryClient.clear(); }, [queryClient]);
@@ -90,6 +90,12 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   if (!workspaceId) return null;
   const row = { flexDirection: "row" as const, alignItems: "center" as const, gap: 7, minHeight: 30, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 };
   const shell = { paddingHorizontal: 12, paddingBottom: 6 };
+  // The dialog renders for both bound and unbound Spaces: the header design button works before a task is linked.
+  const dialogView = dialog ? <QueryClientProvider client={queryClient}>
+    {dialog.kind === "design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc} /> : null}
+    {dialog.kind === "latest-design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} mode="latest" workspaceId={dialog.workspaceId} openScreen={openScreen} rpc={callRpc} /> : null}
+    {dialog.kind === "task" ? <TaskDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc} /> : null}
+  </QueryClientProvider> : null;
   if (!note) return <>
     <View style={shell}>
       <View style={row}>
@@ -102,6 +108,7 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
       </View>
     </View>
     <BindPicker theme={theme} client={client} agentId={agentId} workspaceId={workspaceId} open={picker} onOpenChange={setPicker} onBound={setNote} />
+    {dialogView}
   </>;
   const type = note.workType ?? "requirement";
   const typeColor = type === "bug" ? colors.statusWarning : type === "chore" ? colors.foregroundMuted : colors.accent;
@@ -135,10 +142,7 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
       <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: status }} />
       <Text style={{ fontSize: fontSize?.sm ?? 11, color: colors.foregroundMuted }}>{t(STATUS_LABEL[note.status])}</Text>
     </Pressable>
-    {dialog ? <QueryClientProvider client={queryClient}>
-      {dialog.kind === "design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc} /> : null}
-      {dialog.kind === "task" ? <TaskDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc} /> : null}
-    </QueryClientProvider> : null}
+    {dialogView}
   </View>;
 }
 

@@ -198,12 +198,13 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       { value: "idea", label: t("library.ideas") },
     ]} onChange={kind => { setFilters({ kind }); setSelection({ kind: "all" }); }} />;
   const designsButton = <Button theme={theme} label={t("board.designLibrary")} icon="Library" size="sm" variant={designsOpen ? "primary" : "secondary"} onPress={() => { setDesignFocusNote(null); setDesignsOpen(true); }} />;
+  const designsIcon = <IconButton theme={theme} icon="Palette" label={t("board.designLibrary")} onPress={() => { setDesignFocusNote(null); setDesignsOpen(true); }} />;
   const create = compact ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={!board.data} onPress={() => openCreate()} />
     : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={!board.data} onPress={() => openCreate()} />;
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
   const toolbar = compact ? <Toolbar theme={theme} border={false}>
     <View style={{ flex: 1, minWidth: 0 }}>{searchField}</View>
-    <Spacer />{sync}{filterButton}{more}
+    <Spacer />{sync}{designsIcon}{filterButton}{more}
   </Toolbar> : <Toolbar theme={theme}>
     {width >= 900 ? designsButton : null}
     {scopeSelect}
@@ -211,6 +212,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     <Spacer />
     {viewSegmented}
     {kindSegmented}
+    {width < 900 ? designsIcon : null}
     {filterButton}
     <IconButton theme={theme} icon="Archive" label={t("board.completed")} onPress={() => setArchiveTab("done")} />
     {settingsButton}

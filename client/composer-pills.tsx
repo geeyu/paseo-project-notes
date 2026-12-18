@@ -12,7 +12,7 @@ import { createQuickPills } from "./quick-pills";
 import { composerCapabilitiesRpc } from "../shared/composer-boot";
 import { quickRef, type QuickEntry } from "../shared/quick";
 import type { QuickActions } from "./quick-send";
-import { openDesignDialog } from "./design-popover";
+import { openDesignDialog, openLatestDesignDialog } from "./design-popover";
 
 /** Pick the light or the dark shade of a mark for the composer's ground, by the same contrast rule as the kit. */
 function markColor(surface: string, light: string, dark: string): string {
@@ -81,6 +81,29 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   // Agents started from a task carry its id: a second pill returns to that task's note, so the workspace never traps you.
   const back = new Map<string, { workspaceId: string; itemId: string; registration: PluginButtonRegistration }>();
   const designs = new Map<string, { workspaceId: string; itemId: string; registration: PluginButtonRegistration }>();
+  // One header palette per Space: the latest design is one tap away, even before the note is linked.
+  const headers = new Map<string, { agentId?: string; itemId?: string; registration: PluginButtonRegistration }>();
+  const ensureHeader = (workspaceId: string, agentId: string, itemId?: string) => {
+    if (typeof client.addHeaderButton !== "function") return;
+    const existing = headers.get(workspaceId);
+    if (existing) { existing.agentId = agentId; if (itemId) existing.itemId = itemId; return; }
+    const entry: { agentId?: string; itemId?: string; registration: PluginButtonRegistration } = { agentId, ...(itemId ? { itemId } : {}) } as { agentId?: string; itemId?: string; registration: PluginButtonRegistration };
+    entry.registration = client.addHeaderButton({ id: "note-latest-design", workspaceId,
+      button: { title: t("boot.latestDesignTitle"), icon: DesignIcon, behavior: { kind: "action", onPress: () => openLatestDesignDialog(workspaceId, entry.agentId, entry.itemId) } } });
+    headers.set(workspaceId, entry);
+  };
+  const pruneHeaders = () => {
+    if (typeof client.addHeaderButton !== "function") return;
+    for (const [workspaceId, entry] of [...headers]) {
+      const agents = [...library.entries()].filter(([, value]) => value.workspaceId === workspaceId).map(([id]) => id);
+      if (agents.length === 0) { entry.registration.remove(); headers.delete(workspaceId); continue; }
+      if (!entry.agentId || !agents.includes(entry.agentId)) {
+        const next = agents[0]!;
+        entry.agentId = next;
+        entry.itemId = back.get(next)?.itemId ?? designs.get(next)?.itemId;
+      }
+    }
+  };
   const openNotes = (itemId: string) => {
     if (typeof client.openScreen === "function") client.openScreen({ screenId: "notes", params: { itemId } });
     else if (typeof client.openSurface === "function") client.openSurface("notes");
@@ -96,7 +119,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     capabilities = "loading";
     client.rpc(composerCapabilitiesRpc, {}).then(result => { if (stopped) return; capabilities = "loaded"; quick.setSteerable(result.steerableProviders); }, () => { capabilities = "none"; });
   };
-  function remove(id: string) { library.get(id)?.registration.remove(); library.delete(id); back.get(id)?.registration.remove(); back.delete(id); designs.get(id)?.registration.remove(); designs.delete(id); quick.removeAgent(id); }
+  function remove(id: string) { library.get(id)?.registration.remove(); library.delete(id); back.get(id)?.registration.remove(); back.delete(id); designs.get(id)?.registration.remove(); designs.delete(id); quick.removeAgent(id); pruneHeaders(); }
   function put(agent: AgentLite) {
     if (stopped) return;
     if (!agent.workspaceId) { remove(agent.id); return; }
@@ -104,6 +127,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
       remove(agent.id);
       library.set(agent.id, { workspaceId: agent.workspaceId, registration: client.addComposerPill({ id: "note-prompts", workspaceId: agent.workspaceId, agentId: agent.id, button: { title: t("boot.pillTitle"), label: t("boot.pillLabel"), icon: PromptIcon, behavior: { kind: "popover", Content: PromptPopover } } }) });
     }
+    ensureHeader(agent.workspaceId, agent.id, agent.itemId ?? undefined);
     const known = back.get(agent.id);
     if (agent.itemId) {
       if (known?.workspaceId !== agent.workspaceId || known?.itemId !== agent.itemId) {
@@ -140,6 +164,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     for (const pill of library.values()) pill.registration.update({ title: t("boot.pillTitle"), label: t("boot.pillLabel") });
     for (const pill of back.values()) pill.registration.update({ title: t("boot.backToNotes"), label: t("boot.backToNotesLabel") });
     for (const pill of designs.values()) pill.registration.update({ title: t("boot.designTitle"), label: t("boot.designLabel") });
+    for (const header of headers.values()) header.registration.update({ title: t("boot.latestDesignTitle") });
     quick.refreshText();
   });
   return () => {
@@ -149,5 +174,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     for (const id of [...library.keys()]) remove(id);
     for (const id of [...back.keys()]) remove(id);
     for (const id of [...designs.keys()]) remove(id);
+    for (const entry of headers.values()) entry.registration.remove();
+    headers.clear();
   };
 }

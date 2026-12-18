@@ -38,7 +38,7 @@ function host() {
   const unsubscribe = vi.fn(), release = vi.fn(async () => {});
   const subscription = { subscribe: vi.fn(value => { observer = value; return unsubscribe; }), release };
   const list = vi.fn(async () => ({ entries: [{ agent: { id: "agent-1", workspaceId: "workspace-1", status: "closed" } }], subscription }));
-  const pills: any[] = [], slashes: any[] = [], screens: any[] = [];
+  const pills: any[] = [], slashes: any[] = [], screens: any[] = [], headerButtons: any[] = [];
   const removers: ReturnType<typeof vi.fn>[] = [];
   const removal = () => { const remove = vi.fn(); removers.push(remove); return remove; };
   const client = {
@@ -47,27 +47,28 @@ function host() {
     addWorkspacePanel: vi.fn(removal), addCommandCenterItem: vi.fn(removal), addAttachmentSource: vi.fn(removal), addChatFooterItem: vi.fn(removal),
     addSlashCommand: vi.fn(command => { slashes.push(command); return removal(); }),
     addComposerPill: vi.fn(pill => { const registration = { update: vi.fn(), remove: vi.fn() }; pills.push({ ...pill, registration }); return registration; }),
+    addHeaderButton: vi.fn(button => { const registration = { update: vi.fn(), remove: vi.fn() }; headerButtons.push({ ...button, registration }); return registration; }),
   };
-  return { client, pills, slashes, screens, removers, observer: () => observer, unsubscribe, release, subscription };
+  return { client, pills, slashes, screens, headerButtons, removers, observer: () => observer, unsubscribe, release, subscription };
 }
 describe("composer contributions", () => {
   it("registers named screens and preserves the legacy registration path", async () => {
     const modern = host(); const stop = contribute(modern.client as unknown as PluginClientContext);
     await Promise.resolve();
-    expect(modern.screens.map(screen => [screen.id, screen.title])).toEqual([["notes", "项目"], ["prompts", "提示词库"]]);
+    expect(modern.screens.map(screen => [screen.id, screen.title])).toEqual([["notes", "项目"], ["prompts", "提示词库"], ["designs", "设计稿"]]);
     expect(modern.client.addSurface).not.toHaveBeenCalled();
-    expect(modern.client.addSidebarHeaderItem).toHaveBeenCalledTimes(1);
+    expect(modern.client.addSidebarHeaderItem).toHaveBeenCalledTimes(2);
     expect(modern.client.addAttachmentSource).toHaveBeenCalledTimes(1);
     expect(modern.client.addChatFooterItem).toHaveBeenCalledTimes(1);
     stop(); stop();
-    expect(modern.removers).toHaveLength(10);
+    expect(modern.removers).toHaveLength(12);
     for (const remove of modern.removers) expect(remove).toHaveBeenCalledTimes(1);
     const legacy = host();
-    Object.assign(legacy.client, { addScreen: undefined, addSidebarHeaderItem: undefined, addAttachmentSource: undefined, addComposerPill: undefined });
+    Object.assign(legacy.client, { addScreen: undefined, addSidebarHeaderItem: undefined, addAttachmentSource: undefined, addComposerPill: undefined, addHeaderButton: undefined });
     contribute(legacy.client as unknown as PluginClientContext)();
-    expect(legacy.client.addSurface).toHaveBeenCalledTimes(2);
-    expect(legacy.client.addSidebarItem).toHaveBeenCalledTimes(1);
-    expect(legacy.removers).toHaveLength(9);
+    expect(legacy.client.addSurface).toHaveBeenCalledTimes(3);
+    expect(legacy.client.addSidebarItem).toHaveBeenCalledTimes(2);
+    expect(legacy.removers).toHaveLength(11);
     for (const remove of legacy.removers) expect(remove).toHaveBeenCalledTimes(1);
   });
   it("releases the remaining registrations even if one remover throws", async () => {
@@ -119,6 +120,23 @@ describe("composer contributions", () => {
     stop(); shared.directory.dispose(); shared.quick.dispose();
     expect(h.unsubscribe).toHaveBeenCalledTimes(1);
     expect(h.release).toHaveBeenCalledTimes(1);
+  });
+  it("registers one latest-design header button per Space and removes it with the last agent", async () => {
+    const h = host(), shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
+    await Promise.resolve();
+    h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-1", workspaceId: "workspace-1", labels: { "project-notes.item-id": "task-1" } } } });
+    expect(h.headerButtons).toHaveLength(1);
+    expect(h.headerButtons[0]).toMatchObject({ id: "note-latest-design", workspaceId: "workspace-1", button: { title: "最新设计" } });
+    expect(h.headerButtons[0].button.behavior.kind).toBe("action");
+    // A second agent in the same Space shares the one header button.
+    h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-2", workspaceId: "workspace-1" } } });
+    expect(h.headerButtons).toHaveLength(1);
+    // The button survives while one agent remains, then disappears with the last one.
+    h.observer().update({ type: "agent_update", payload: { kind: "remove", agentId: "agent-1" } });
+    expect(h.headerButtons[0].registration.remove).not.toHaveBeenCalled();
+    h.observer().update({ type: "agent_update", payload: { kind: "remove", agentId: "agent-2" } });
+    expect(h.headerButtons[0].registration.remove).toHaveBeenCalledTimes(1);
+    stop(); shared.directory.dispose(); shared.quick.dispose();
   });
   it("adds a back-to-task pill for agents started from a note", async () => {
     const h = host(), shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);

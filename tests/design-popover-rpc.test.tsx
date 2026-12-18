@@ -7,7 +7,7 @@ import { listDesigns } from "../shared/canvas/rpc";
 import { setTextSource, translator } from "../shared/i18n";
 import type { CallRpc } from "../client/design-canvas-view";
 
-type ProbeDesign = { key: string; slug: string; title: string; kind: string; live: boolean; archived: boolean; artboards: string[]; artboardRefs: string[]; workspaceId?: string; folderKey?: string };
+type ProbeDesign = { key: string; slug: string; title: string; kind: string; live: boolean; archived: boolean; artboards: string[]; artboardRefs: string[]; workspaceId?: string; folderKey?: string; noteId?: string; updatedAt?: string; createdAt?: string };
 const defaultDesigns: ProbeDesign[] = [{ key: "note-task-1", slug: "home", title: "首页", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [] }];
 const probe = vi.hoisted(() => ({
   views: [] as Array<{ rpc?: CallRpc; entry?: { key: string; slug: string }; compact?: boolean; onClose?: () => void }>,
@@ -17,7 +17,7 @@ const probe = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
-  View: "View", Text: "Text", Pressable: "Pressable", ActivityIndicator: "ActivityIndicator", ScrollView: "ScrollView", SafeAreaView: "SafeAreaView",
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", ScrollView: "ScrollView", SafeAreaView: "SafeAreaView",
   Platform: { get OS() { return probe.platform; } },
   StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 390, height: 844 }),
   Modal: ({ visible, children }: { visible: boolean; children: ReactNode }) => visible ? createElement("RNModal", null, children) : null,
@@ -27,7 +27,7 @@ vi.mock("react-native", () => ({
 vi.mock("@getpaseo/plugin/client/react-native", () => {
   const Modal = Object.assign(({ open, children }: { open: boolean; children: ReactNode }) => open ? children as never : null,
     { Content: ({ children }: { children: ReactNode }) => children as never });
-  return { Icon: "Icon", Modal };
+  return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput" };
 });
 vi.mock("@getpaseo/plugin/client", () => ({
   useRpc: (contract: PluginRpcContract) => {
@@ -48,13 +48,15 @@ vi.mock("../client/design-canvas-view", () => ({
   },
 }));
 
-const { DesignDialog, DesignPopover, TaskDialog } = await import("../client/design-popover");
+const { ChatNoteFooter } = await import("../client/chat-footer");
+const { DesignDialog, DesignPopover, TaskDialog, closeDesignDialog, openLatestDesignDialog } = await import("../client/design-popover");
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground"].map(key => [key, "#000000"])) } as never;
 const props = { theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" as const }, itemId: "task-1", close: () => undefined };
 
 environmentManager.setIsServer(() => false);
 notifyManager.setScheduler(queueMicrotask);
 beforeEach(() => {
+  closeDesignDialog();
   probe.views.length = 0;
   probe.hostRpcContracts.length = 0;
   probe.designs = [...defaultDesigns];
@@ -143,6 +145,45 @@ describe("DesignPopover RPC routing", () => {
       expect(texts).not.toContain("任务详情");
     });
     expect(tree.root.findAll(node => node.props.accessibilityLabel === "关闭").length).toBeGreaterThan(0);
+  });
+
+  it("picks the latest design for the Space, then the newest library design, and skips reports", async () => {
+    probe.designs = [
+      { key: "note-task-1", slug: "old-task", title: "当前任务设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [], noteId: "task-1", updatedAt: "2026-12-15T00:00:00.000Z", createdAt: "2026-12-15T00:00:00.000Z" },
+      { key: "note-task-1", slug: "report-home", title: "任务日报", kind: "report", live: true, archived: false, artboards: [], artboardRefs: [], noteId: "task-1", updatedAt: "2026-12-19T00:00:00.000Z", createdAt: "2026-12-19T00:00:00.000Z" },
+      { key: "ws-other", slug: "newer", title: "其他空间新设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [], workspaceId: "ws-2", updatedAt: "2026-12-18T00:00:00.000Z", createdAt: "2026-12-18T00:00:00.000Z" },
+      { key: "ws-1", slug: "space-newest", title: "本空间最新设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [], workspaceId: "ws-1", updatedAt: "2026-12-17T00:00:00.000Z", createdAt: "2026-12-17T00:00:00.000Z" },
+    ];
+    probe.views.length = 0;
+    const byTask = await mount(createElement(DesignPopover, { ...props, mode: "latest", workspaceId: "ws-1", itemId: "task-1" }));
+    expect(probe.views.at(-1)?.entry?.slug).toBe("old-task");
+    await act(async () => byTask.unmount());
+    probe.views.length = 0;
+    const bySpace = await mount(createElement(DesignPopover, { ...props, mode: "latest", workspaceId: "ws-1", itemId: undefined }));
+    expect(probe.views.at(-1)?.entry?.slug).toBe("space-newest");
+    await act(async () => bySpace.unmount());
+    probe.views.length = 0;
+    const global = await mount(createElement(DesignPopover, { ...props, mode: "latest", workspaceId: "ws-empty", itemId: undefined }));
+    expect(probe.views.at(-1)?.entry?.slug).toBe("newer");
+  });
+
+  it("mounts the latest-design dialog in an unbound chat footer", async () => {
+    probe.platform = "ios";
+    probe.designs = [
+      { key: "note-other", slug: "latest", title: "最新设计稿", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [], updatedAt: "2026-12-19T00:00:00.000Z", createdAt: "2026-12-19T00:00:00.000Z" },
+      { key: "note-other", slug: "report", title: "报告", kind: "report", live: true, archived: false, artboards: [], artboardRefs: [], updatedAt: "2026-12-20T00:00:00.000Z", createdAt: "2026-12-20T00:00:00.000Z" },
+    ];
+    openLatestDesignDialog("wks_1", "agent-1");
+    const client = { rpc: vi.fn(async (contract: { name: string }) => contract.name === "project-notes.design-library.list" ? { designs: probe.designs } : { note: null }) };
+    const directory = { ready: () => true, get: () => ({ workspaceId: "wks_1" }), list: () => [], subscribe: () => () => undefined, version: () => 1, dispose: () => undefined };
+    const tree = await act(async () => create(createElement(ChatNoteFooter, {
+      agentId: "agent-1", openScreen: () => undefined, theme, host: { id: "host", label: "Paseo" }, layout: { compact: true, platform: "ios" }, client, directory,
+    } as never)));
+    for (let i = 0; i < 20 && probe.views.length === 0; i += 1) await act(async () => { await Promise.resolve(); });
+    expect(JSON.stringify(tree.toJSON())).toContain("这个 Space 还没有绑定任务");
+    expect(probe.views.at(-1)?.entry?.slug).toBe("latest");
+    expect(tree.root.findAllByType("RNModal" as never)).toHaveLength(1);
+    await act(async () => tree.unmount());
   });
 
   it("forwards an externally supplied RPC caller to DesignCanvasView for canvas calls", async () => {

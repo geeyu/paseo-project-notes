@@ -97,6 +97,8 @@ export interface MobileCanvasPanelProps {
   onStartImplementation?(input: { slug: string; title: string; prompt: string }): Promise<"agent" | "chat">;
   /** Opens the design library from the overflow menu when the host supports it. */
   onOpenLibrary?(): void;
+  /** Opens the nearby-designs switcher from the overflow menu when other designs exist. */
+  onSwitchDesign?(): void;
   t(key: string, values?: Record<string, string | number>): string;
 }
 
@@ -170,6 +172,7 @@ function MobileCanvasPanelBody({
   onClose,
   onStartImplementation,
   onOpenLibrary,
+  onSwitchDesign,
   t,
   callRpc,
 }: MobileCanvasPanelProps & { callRpc: CallRpc }) {
@@ -1404,6 +1407,7 @@ function MobileCanvasPanelBody({
         onPress: () => switchViewMode("desktop"),
       });
     }
+    if (onSwitchDesign) actions.push({ key: "switch-design", label: t("menuSwitchDesign"), icon: "Layers", onPress: onSwitchDesign });
     actions.push({ key: "history", label: t("menuHistory"), icon: "History", onPress: () => setHistoryOpen(true) });
     if (!isReadOnly && workflow?.state === "approved") {
       actions.push({ key: "start-revision", label: t("menuStartRevision"), icon: "PenLine", disabled: actionBusy !== null, onPress: () => void runStartRevision() });

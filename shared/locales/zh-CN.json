@@ -5,6 +5,7 @@
   "boot": {
     "name": "项目",
     "screenTitle": "项目",
+    "designsScreenTitle": "设计稿",
     "promptsTitle": "提示词库",
     "settingsTitle": "项目设置",
     "openNotes": "打开项目",
@@ -67,6 +68,7 @@
     "chatFooterNewAction": "创建并绑定",
     "designLabel": "设计",
     "designTitle": "设计稿",
+    "latestDesignTitle": "最新设计",
     "designPillDraft": "设计 · 草稿",
     "designPillInReview": "设计 · 待确认",
     "designPillRevising": "设计 · 修订 {version}",
@@ -974,6 +976,10 @@
   },
   "designLibrary": {
     "title": "设计稿",
+    "recentDesigns": "最近更新",
+    "groupByProject": "按项目分组",
+    "emptyFolders": "空文件夹（{count}）",
+    "artboardCount": "{count} 张画板",
     "subtitle": "共 {total} 份设计 · 其中 {archived} 份属于已归档任务",
     "searchPlaceholder": "搜索任务标题、Space、设计稿描述…",
     "loadFailed": "加载设计库失败：{message}",

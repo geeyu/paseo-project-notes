@@ -242,6 +242,7 @@
   "markDeprecated": "Gone",
   "markModified": "Changed",
   "menuDiscardRevision": "Discard revision",
+  "menuSwitchDesign": "Switch design",
   "menuHistory": "Baseline history",
   "menuOpenLibrary": "Open design library",
   "menuPublish": "Share read-only link",
