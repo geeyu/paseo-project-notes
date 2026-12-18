@@ -88,15 +88,17 @@ export function collectTags(items: readonly { tags?: readonly string[] }[]): { t
 
 /** Groups hierarchical tags (`ddd/xxxx`) under their parent; a parent tag itself stays selectable. */
 export function groupTags(tags: readonly string[]): { parent: string; children: string[] }[] {
-  const index = new Map<string, { parent: string; children: string[] }>();
+  const flat: string[] = [];
+  const grouped = new Map<string, { parent: string; children: string[] }>();
   for (const tag of tags) {
     const slash = tag.indexOf("/");
-    const parent = slash < 0 ? tag : tag.slice(0, slash);
-    let entry = index.get(parent);
-    if (!entry) { entry = { parent, children: [] }; index.set(parent, entry); }
-    if (slash >= 0) entry.children.push(tag);
+    if (slash < 0) { flat.push(tag); continue; }
+    const parent = tag.slice(0, slash);
+    let entry = grouped.get(parent);
+    if (!entry) { entry = { parent, children: [] }; grouped.set(parent, entry); }
+    entry.children.push(tag);
   }
-  return [...index.values()];
+  return [...(flat.length ? [{ parent: "", children: flat }] : []), ...grouped.values()];
 }
 
 /** A selected tag matches itself and every child under it (`ddd` matches `ddd/xxxx`). */

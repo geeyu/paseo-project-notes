@@ -173,7 +173,10 @@ describe("workflow selection", () => {
     host.handlers.set("project-notes.space-panel", async () => ({ spaces: [] }));
     host.handlers.set("project-notes.launch", async (input: LaunchInput) => receipt(input.launchId));
     await mount();
-    expect(texts().join("\n")).toContain("流程");
+    expect(texts().join("\n")).toContain("工作流");
+    expect(texts().join("\n")).not.toContain("implement · implementation");
+    await press("工作流");
+    await press("通用直接实现");
     expect(texts().join("\n")).toContain("implement · implementation");
     await press("工作流");
     await press("先设计再实现");

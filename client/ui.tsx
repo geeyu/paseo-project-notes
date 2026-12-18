@@ -631,10 +631,14 @@ export function FilterPanel({ theme, spaces = [], tags = [] }: { theme: PluginTh
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
         <Chip theme={theme} label={t("filters.all")} selected={filters.tag === null} onPress={() => setFilters({ tag: null })} testID="filter-tag-all" />
       </View>
-      {groupTags(tags).map(group => <View key={group.parent} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
-        <Chip theme={theme} label={group.parent} selected={filters.tag === group.parent} onPress={() => setFilters({ tag: group.parent === filters.tag ? null : group.parent })} testID={`filter-tag-parent-${group.parent}`} />
-        {group.children.map(tag => <Chip key={tag} theme={theme} label={tag.slice(group.parent.length + 1)} selected={filters.tag === tag} onPress={() => setFilters({ tag: tag === filters.tag ? null : tag })} testID={`filter-tag-${tag}`} />)}
-      </View>)}
+      {groupTags(tags).map(group => group.parent === ""
+        ? <View key="flat-tags" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
+          {group.children.map(tag => <Chip key={tag} theme={theme} label={tag} selected={filters.tag === tag} onPress={() => setFilters({ tag: tag === filters.tag ? null : tag })} testID={`filter-tag-${tag}`} />)}
+        </View>
+        : <View key={group.parent} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
+          <Chip theme={theme} label={group.parent} selected={filters.tag === group.parent} onPress={() => setFilters({ tag: group.parent === filters.tag ? null : group.parent })} testID={`filter-tag-parent-${group.parent}`} />
+          {group.children.map(tag => <Chip key={tag} theme={theme} label={tag.slice(group.parent.length + 1)} selected={filters.tag === tag} onPress={() => setFilters({ tag: tag === filters.tag ? null : tag })} testID={`filter-tag-${tag}`} />)}
+        </View>)}
     </View> : null}
     {group(t("filters.groupDue"),
       <><Chip theme={theme} label={t("filters.all")} selected={filters.due === "all"} onPress={() => setFilters({ due: "all" })} testID="filter-due-all" />
