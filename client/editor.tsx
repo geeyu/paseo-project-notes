@@ -50,7 +50,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
   knownTags?: readonly string[];
   onFiling?: (poolId: string, moduleId: string | null) => void; onManage?: () => void;
   /** The repository a pool starts in when the person files the note under it. */
-  defaultRepo?: (poolId: string) => string | null;
+  defaultRepo?: (poolId: string, moduleId?: string | null) => string | null;
   onCancel: () => void; onSave: (fields: NoteFields) => void; onStart?: (fields: NoteFields, workflowId?: string) => void; onCreateNew?: (fields: NoteFields) => void; onChooseAgent?: (fields: NoteFields) => void; onCopyDraft: (fields: NoteFields) => void; onLoadLatest: () => void;
 }) {
   const [filingOpen, setFilingOpen] = useState(false);
@@ -336,7 +336,7 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
               style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: value.id === fields.poolId && !fields.moduleId ? toneColor(theme, "info", "soft") : "transparent" }}>
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("checklist.ungrouped")}</Text>
             </Pressable>
-            {modules.filter(entry => entry.poolId === value.id).map(entry => <Pressable key={entry.id} accessibilityRole="button" onPress={() => { onFiling?.(value.id, entry.id); update({ poolId: value.id, moduleId: entry.id, repoId: defaultRepo?.(value.id) ?? null }); setFilingOpen(false); }}
+            {modules.filter(entry => entry.poolId === value.id).map(entry => <Pressable key={entry.id} accessibilityRole="button" onPress={() => { onFiling?.(value.id, entry.id); update({ poolId: value.id, moduleId: entry.id, repoId: defaultRepo?.(value.id, entry.id) ?? null }); setFilingOpen(false); }}
               style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: entry.id === fields.moduleId ? toneColor(theme, "info", "soft") : "transparent" }}>
               <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{entry.name}</Text>
             </Pressable>)}

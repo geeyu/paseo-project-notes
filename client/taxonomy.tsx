@@ -90,9 +90,12 @@ function BoundRepoRow({ theme, repo, isDefault, onSetDefault, onRemove, disabled
   const { colors } = theme;
   return <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
     <IconButton theme={theme} icon="Star" size="sm" active={isDefault} tone={isDefault ? "warning" : undefined} label={isDefault ? t("library.repoDefault") : t("taxonomyUi.setDefaultRepo", { name: repo.name })}
-      disabled={disabled || isDefault} onPress={onSetDefault} />
+      disabled={disabled} onPress={isDefault ? () => undefined : onSetDefault} />
     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-      <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{repo.name}</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minWidth: 0 }}>
+        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{repo.name}</Text>
+        {isDefault ? <Text style={{ color: toneColor(theme, "warning"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("library.repoDefault")}</Text> : null}
+      </View>
       {repo.path ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{repo.path}</Text> : null}
     </View>
     <IconButton theme={theme} icon="X" size="sm" label={t("taxonomyUi.repoRemove", { name: repo.name })} disabled={disabled} onPress={onRemove} />
@@ -342,10 +345,7 @@ export function TaxonomyManager({ theme, hostId, open, onClose, pools, modules, 
         </View>
 
         <View style={card}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
-            {sectionTitle(t("taxonomyUi.spaceBindTitle"))}
-            <Chip theme={theme} label={t("taxonomyUi.spaceBindBadge")} tone="success" selected onPress={() => undefined} />
-          </View>
+          {sectionTitle(t("taxonomyUi.spaceBindTitle"))}
           {boundSpace ? <>
             <View style={{ gap: space.xs, padding: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: boundSpace.entry.state === "active" ? toneColor(theme, "success", "line") : colors.border, backgroundColor: boundSpace.entry.state === "active" ? toneColor(theme, "success", "soft") : colors.surface0 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
@@ -357,7 +357,6 @@ export function TaxonomyManager({ theme, hostId, open, onClose, pools, modules, 
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>
                 {[t("taxonomyUi.spaceCounts", { tasks: boundSpace.tasks.length, pages: boundSpace.pages.length, running: boundSpace.running, queued: boundSpace.queued }), boundSpace.entry.isolation].join(t("ui.metaSeparator"))}
               </Text>
-              <Text selectable numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{boundSpace.entry.key}{t("ui.metaSeparator")}{boundSpace.entry.workspaceId}</Text>
               {confirmUnbind === boundSpace.entry.key ? <View style={{ gap: space.sm, paddingTop: space.xs }}>
                 <Text style={{ color: colors.foreground, fontSize: fontSize.small, lineHeight: 18 }}>{t("taxonomyUi.unbindConfirm", { running: boundSpace.running, tasks: boundSpace.tasks.length })}</Text>
                 <View style={{ flexDirection: "row", gap: space.sm }}>
@@ -369,7 +368,6 @@ export function TaxonomyManager({ theme, hostId, open, onClose, pools, modules, 
                 {boundSpace.entry.state === "active" ? <Button theme={theme} label={t("taxonomyUi.unbindSpace")} size="sm" variant="ghost" onPress={() => setConfirmUnbind(boundSpace.entry.key)} /> : null}
               </View>}
             </View>
-            {hint(t("taxonomyUi.spaceBindHint"))}
           </> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{t("taxonomyUi.noSpaceHint")}</Text>}
         </View>
       </> : null}
@@ -381,10 +379,6 @@ export function TaxonomyManager({ theme, hostId, open, onClose, pools, modules, 
             {[modeLabel, isolationLabel, t("taxonomyUi.concurrent", { count: spaceConfig?.concurrent ?? 1 })].join(t("ui.metaSeparator"))}
           </Text>
         </View>
-        {selectedPool ? <Text selectable numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-          {t("taxonomyUi.bindingKey")}{t("ui.metaSeparator")}pool:{selectedPool.id}{boundSpace ? `${t("ui.metaSeparator")}${boundSpace.entry.workspaceId}` : ""}
-        </Text> : null}
-        {hint(t("taxonomyUi.dataOwnerHint"))}
       </View>
       <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
         <Button theme={theme} label={t("spacePanelUi.close")} onPress={onClose} />

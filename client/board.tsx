@@ -379,6 +379,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   /** A task's pool: set when filed, else the board it was written to (every legacy board became a pool). */
   const poolOf = useCallback((item: BoardItem) => item.poolId ?? item.projectId, []);
   const poolById = useMemo(() => new Map(pools.map(pool => [pool.id, pool])), [pools]);
+  const moduleById = useMemo(() => new Map(modules.map(module => [module.id, module])), [modules]);
   // A pool's bound repositories are the only choices; the first is the default. An unbound pool still gets one
   // fallback so "create and start" never opens a picker, matching the configured default.
   const repoIdsFor = useCallback((poolId: string | null | undefined) => {
@@ -391,10 +392,14 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     const ids = repoIdsFor(poolId), found = ids.flatMap(id => repos.filter(repo => repo.id === id));
     return found.length ? found : repos.slice(0, 1);
   }, [repoIdsFor, repos]);
-  const defaultRepoFor = useCallback((poolId: string | null | undefined) => reposFor(poolId)[0]?.id ?? null, [reposFor]);
+  const defaultRepoFor = useCallback((poolId: string | null | undefined, moduleId?: string | null) => {
+    const list = reposFor(poolId);
+    const moduleRepo = moduleId ? moduleById.get(moduleId)?.repoId ?? null : null;
+    if (moduleRepo && list.some(repo => repo.id === moduleRepo)) return moduleRepo;
+    return list[0]?.id ?? null;
+  }, [reposFor, moduleById]);
   const filterById = useMemo(() => new Map(filters$.map(filter => [filter.id, filter])), [filters$]);
   const activeFilter = selection.kind === "filter" ? filterById.get(selection.filterId) ?? null : null;
-  const moduleById = useMemo(() => new Map(modules.map(module => [module.id, module])), [modules]);
   const poolLabel = useCallback((item: BoardItem) => poolById.get(poolOf(item))?.name ?? (poolOf(item) === INBOX_PROJECT_ID ? t("board.inbox") : t("board.unnamedProject")), [poolById, poolOf]);
   const moduleLabel = useCallback((item: BoardItem) => item.moduleId ? moduleById.get(item.moduleId)?.name ?? null : null, [moduleById]);
   const asProject = useCallback((item: BoardItem): BoardProject => ({ id: poolOf(item), name: moduleLabel(item) ? `${poolLabel(item)} · ${moduleLabel(item)}` : poolLabel(item), path: "" }), [poolOf, poolLabel, moduleLabel]);
@@ -616,7 +621,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     // A subtask lives in the parent's board, pool, module and work type; its status starts at 待办.
     if (parent) {
       const poolId = parent.poolId ?? parent.projectId;
-      const fields: NoteFields = { ...newFields("task", "todo", { poolId, moduleId: parent.moduleId ?? null, workType: parent.workType }), parentId: parent.id, repoId: parent.repoId ?? defaultRepoFor(poolId) };
+      const fields: NoteFields = { ...newFields("task", "todo", { poolId, moduleId: parent.moduleId ?? null, workType: parent.workType }), parentId: parent.id, repoId: parent.repoId ?? defaultRepoFor(poolId, parent.moduleId) };
       setDetailStack(current => current.includes(itemKey(parent)) ? current : [...current, itemKey(parent)]);
       setSheet({ mode: "editor", returnTo: itemKey(parent), editor: { original: null, projectId: parent.projectId, fields } });
       return;
@@ -626,7 +631,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     const poolId = filedPool ?? (projects.some(project => project.id === suggested) ? suggested : INBOX_PROJECT_ID);
     const selectedModule = kind === "task" && selection.kind === "module" ? selection.moduleId : activeFilter?.moduleId ?? null;
     const moduleId = selectedModule && selectedModule !== "__ungrouped__" ? selectedModule : null;
-    setSheet({ mode: "editor", returnTo, editor: { original: null, projectId: suggested, fields: { ...newFields(kind, status, { poolId, moduleId }), repoId: defaultRepoFor(poolId) } } });
+    setSheet({ mode: "editor", returnTo, editor: { original: null, projectId: suggested, fields: { ...newFields(kind, status, { poolId, moduleId }), repoId: defaultRepoFor(poolId, moduleId) } } });
   };
   const closeSheet = () => { if (sheet?.mode === "editor" && inFlight.current) return; setSheet(null); setDetailStack([]); setOperationError(null); };
   const cancelEditor = () => {
@@ -1028,7 +1033,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       {/* The editor bounds its own scrolling so 保存 stays pinned. */}
       <Modal.Content scrollable={!editor} contentContainerStyle={editor ? { padding: 0, gap: 0 } : { padding: space.xl, gap: space.lg }}>
         {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
-          pools={pools} modules={modules} repos={editorRepos} knownTags={knownTags} onFiling={(poolId, moduleId) => updateDraft({ poolId, moduleId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
+          pools={pools} modules={modules} repos={editorRepos} knownTags={knownTags} onFiling={(poolId, moduleId) => updateDraft({ poolId, moduleId, repoId: defaultRepoFor(poolId, moduleId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
           onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={fields => void save(true, fields)} onChooseAgent={fields => void startWithAgent(fields)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} /> : null}
       </Modal.Content>
@@ -1065,7 +1070,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     {services ? <QuickManager theme={theme} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} find={quickNote} busy={quickBusy} error={quickError}
       onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))} /> : null}
     {launchItem ? <LaunchDialog key={`${host.id}:${itemKey(launchItem)}`} theme={theme} host={host} layout={{ ...layout, compact }} navigation={navigation}
-      repoIds={reposFor(launchItem.poolId ?? launchItem.projectId).map(repo => repo.id)} defaultRepoId={launchItem.repoId ?? defaultRepoFor(launchItem.poolId ?? launchItem.projectId)}
+      repoIds={reposFor(launchItem.poolId ?? launchItem.projectId).map(repo => repo.id)} defaultRepoId={launchItem.repoId ?? defaultRepoFor(launchItem.poolId ?? launchItem.projectId, launchItem.moduleId)}
       item={allItems.find(item => itemKey(item) === itemKey(launchItem)) ?? launchItem} open={launchOpen} onOpenChange={closeLaunch} /> : null}
     {compact && sheet?.mode === "detail" && sheetItem ? <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 30, backgroundColor: colors.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
