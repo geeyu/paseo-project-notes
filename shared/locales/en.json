@@ -847,7 +847,10 @@
     "selectedCount": "{count} selected",
     "moveToShort": "Move to…",
     "archiveDone": "Done & archive",
-    "openTask": "Open task"
+    "openTask": "Open task",
+    "repoDefault": "Default",
+    "repoNone": "No repository bound; launches use the first Paseo project.",
+    "repoBindHint": "Add one repository per line; click the star to mark the default."
   },
   "tree": {
     "poolMissing": "The pool is gone. Refresh the library.",
@@ -1427,6 +1430,10 @@
     "noSpace": "Not bound",
     "pathSeparator": " / ",
     "actionFailed": "The action did not complete. Try again.",
-    "createPool": "Create pool"
+    "createPool": "Create pool",
+    "reposTitle": "Bound repositories",
+    "addRepo": "Add repository",
+    "repoRemove": "Remove repository {name}",
+    "setDefaultRepo": "Set as default repository"
   }
 }

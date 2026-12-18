@@ -811,7 +811,10 @@
     "selectedCount": "已选 {count}",
     "moveToShort": "移动到…",
     "archiveDone": "完成并归档",
-    "openTask": "打开任务"
+    "openTask": "打开任务",
+    "repoDefault": "默认",
+    "repoNone": "未绑定仓库，启动时默认第一个 Paseo 项目。",
+    "repoBindHint": "逐个添加仓库，一个仓库一行；点星标设为默认仓库。"
   },
   "tree": {
     "poolMissing": "需求池已不存在，请刷新。",
@@ -1391,6 +1394,10 @@
     "noSpace": "未绑定",
     "pathSeparator": " / ",
     "actionFailed": "操作没有完成，请重试。",
-    "createPool": "创建需求池"
+    "createPool": "创建需求池",
+    "reposTitle": "绑定仓库",
+    "addRepo": "添加仓库",
+    "repoRemove": "移除仓库 {name}",
+    "setDefaultRepo": "设为默认仓库"
   }
 }
