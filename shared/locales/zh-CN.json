@@ -175,8 +175,7 @@
     "repoPickerLabel": "选择代码仓库",
     "mobileBodyHintTask": "直接说要做的事，标题会自动生成",
     "moreOptions": "更多选项",
-    "lessOptions": "收起选项",
-    "repoPoolDefault": "默认 · 需求池绑定"
+    "lessOptions": "收起选项"
   },
   "detail": {
     "start": "开始处理",

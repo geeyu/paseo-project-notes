@@ -175,8 +175,7 @@
     "repoPickerLabel": "Choose repository",
     "mobileBodyHintTask": "Say what to do; the title is generated for you",
     "moreOptions": "More options",
-    "lessOptions": "Fewer options",
-    "repoPoolDefault": "Default · pool binding"
+    "lessOptions": "Fewer options"
   },
   "detail": {
     "start": "Start work",
