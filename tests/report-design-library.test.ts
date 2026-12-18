@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { DesignLibrary, createLibraryDesign, readDesignFolders, renameLibraryDesign, updateDesignFolder } from "../server/design-library";
+import { DesignLibrary, cleanDesign, createLibraryDesign, listActiveDesigns, readDesignFolders, renameLibraryDesign, updateDesignFolder } from "../server/design-library";
 
 const run = promisify(execFile);
 const directories: string[] = [];
@@ -153,5 +153,26 @@ describe("DesignLibrary", () => {
     await renameLibraryDesign(created.key, created.slug, "改名后的设计稿", env);
     expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).title).toBe("改名后的设计稿");
     expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).artboards).toHaveLength(1);
+  });
+  it("creates a new design in the live design repo when the folder is a live workspace, and cleans it from there", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-live-create-"));
+    directories.push(root);
+    const repo = path.join(root, "design-repo");
+    const home = path.join(root, "home");
+    await mkdir(path.join(repo, "designs", "ws-live1", "existing"), { recursive: true });
+    await writeFile(path.join(repo, "designs", "ws-live1", "existing", "design.json"), JSON.stringify({ version: 1, title: "已有", artboards: [] }), "utf8");
+    await mkdir(path.join(home, "plugin-data", "design-canvas"), { recursive: true });
+    await writeFile(path.join(home, "plugin-data", "design-canvas", "registry.json"), JSON.stringify({ version: 1, repo, entries: { "ws-live1": { dir: "designs/ws-live1", designKey: "ws-live1" } } }), "utf8");
+    const env = { PASEO_HOME: home, PASEO_DESIGN_REPO: repo, HOME: root };
+    const created = await createLibraryDesign("ws-live1", "新建设计", env);
+    const liveFile = path.join(repo, "designs", "ws-live1", created.slug, "design.json");
+    expect(JSON.parse(await readFile(liveFile, "utf8")).title).toBe("新建设计");
+    expect((await listActiveDesigns(env)).map(item => item.slug)).toContain(created.slug);
+    // Snapshot library has no copy: the design lives in the live repo, so the agent can edit it.
+    expect(await stat(path.join(home, "plugin-data", "project-notes", "designs", "ws-live1", created.slug)).catch(() => null)).toBeNull();
+    const cleaned = await cleanDesign("ws-live1", created.slug, { env });
+    expect(cleaned.removed).toContain(path.join("designs", "ws-live1", created.slug));
+    expect(await stat(path.join(repo, "designs", "ws-live1", created.slug)).catch(() => null)).toBeNull();
+    expect(await stat(liveFile).catch(() => null)).toBeNull();
   });
 });

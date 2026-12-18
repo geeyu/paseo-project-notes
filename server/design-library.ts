@@ -86,6 +86,19 @@ export async function readDesignFolderManifest(dir: string): Promise<{ title: st
  * Active design folders from design-canvas' registry, used to show live designs beside the snapshot library
  * (the library stays the archive authority once a design has been published).
  */
+/** Path of the live design repository: `$PASEO_DESIGN_REPO`, else the registry's `repo`, else the default checkout. */
+export async function liveDesignRepoRoot(env: Record<string, string | undefined> = process.env): Promise<string | null> {
+  const configured = env.PASEO_DESIGN_REPO?.trim();
+  if (configured) return configured;
+  try {
+    const registry: unknown = JSON.parse(await readFile(path.join(paseoHome(env), "plugin-data", "design-canvas", "registry.json"), "utf8"));
+    const repo = (registry as { repo?: unknown } | null)?.repo;
+    if (typeof repo === "string" && repo.trim()) return repo.trim();
+  } catch { /* no registry */ }
+  const fallback = path.join(env.HOME ?? "", "space/code/geeyu/paseo-designs");
+  return (await stat(fallback).catch(() => null))?.isDirectory() ? fallback : null;
+}
+
 export async function listActiveDesigns(env: Record<string, string | undefined> = process.env): Promise<ActiveDesignSource[]> {
   const registryPath = path.join(paseoHome(env), "plugin-data", "design-canvas", "registry.json");
   let registry: unknown;
@@ -487,8 +500,56 @@ export function listDesigns(options: DesignLibraryFunctionsOptions = {}): Promis
 }
 
 /** Module-level convenience wrapper: explicitly removes one design or key group from the default library. */
-export function cleanDesign(key: string, slug?: string, options: DesignLibraryFunctionsOptions = {}): Promise<CleanDesignResult> {
-  return libraryFor(options).cleanDesign(key, slug);
+export async function cleanDesign(key: string, slug?: string, options: DesignLibraryFunctionsOptions = {}): Promise<CleanDesignResult> {
+  const safeKey = assertSafeSegment(key, "设计库 key"); // i18n-ignore
+  const env = options.env ?? process.env;
+  const slugSafe = slug === undefined ? undefined : assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+  const removed: string[] = [];
+  let commit: string | null = null;
+  const repo = await liveDesignRepoRoot(env);
+  if (repo) {
+    const liveRoot = path.join(repo, "designs");
+    const liveFolder = path.join(liveRoot, safeKey);
+    const liveTargets: Array<{ relative: string; absolute: string }> = [];
+    if (slugSafe !== undefined) {
+      const target = path.join(liveFolder, slugSafe);
+      if ((await stat(target).catch(() => null))?.isDirectory()) liveTargets.push({ relative: path.join("designs", safeKey, slugSafe), absolute: target });
+    } else if ((await stat(liveFolder).catch(() => null))?.isDirectory()) {
+      const children = await readdir(liveFolder, { withFileTypes: true }).catch(() => []);
+      for (const child of children) if (child.isDirectory()) liveTargets.push({ relative: path.join("designs", safeKey, child.name), absolute: path.join(liveFolder, child.name) });
+      if (!liveTargets.length) liveTargets.push({ relative: path.join("designs", safeKey), absolute: liveFolder });
+    }
+    if (liveTargets.length) {
+      const trash = path.join(liveRoot, ".trash", new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14));
+      for (const target of liveTargets) {
+        await mkdir(path.join(trash, path.dirname(target.relative).replace(/^designs\/?/, "")), { recursive: true });
+        const into = path.join(trash, path.relative("designs", target.relative));
+        await mkdir(path.dirname(into), { recursive: true });
+        await rename(target.absolute, into).catch(async () => { await rm(target.absolute, { recursive: true, force: true }); });
+        removed.push(target.relative);
+      }
+      if ((await exists(path.join(repo, ".git")))) {
+        const paths = liveTargets.map(target => target.relative);
+        await runGit(repo, ["add", "-A", "--", ...paths]).catch(() => undefined);
+        const cached = await runGit(repo, ["diff", "--cached", "--quiet"]).then(() => "").catch(error => String((error as Error).message));
+        if (!cached) {
+          await runGit(repo, ["commit", "-q", "-m", `design: clean ${safeKey}${slugSafe ? `/${slugSafe}` : ""}`, "--", ...paths]).catch(() => undefined);
+          commit = await gitHead(repo).catch(() => null);
+        } else {
+          commit = await gitHead(repo).catch(() => null);
+        }
+      }
+    }
+  }
+  const snap = await libraryFor(options).cleanDesign(key, slug);
+  removed.push(...snap.removed);
+  if (snap.commit) commit = snap.commit;
+  return { removed, commit };
+}
+
+async function gitHead(root: string): Promise<string | null> {
+  const { stdout } = await execFileAsync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER });
+  return stdout.trim() || null;
 }
 
 /** Editable folder metadata (name + note) kept beside the libraries, so folders can be renamed and annotated. */
@@ -572,12 +633,26 @@ export async function createLibraryDesign(folderKey: string, title: string, env:
   const slug = `design-${stamp}-${randomUUID().slice(0, 4)}`;
   const key = folderKey;
   if (!SEGMENT.test(slug)) throw new Error(`无法生成设计 slug：${slug}`); // i18n-ignore
-  const absolute = path.join(designLibraryRoot(env), key, slug);
+  const repo = await liveDesignRepoRoot(env);
+  const liveDir = repo ? path.join(repo, "designs", key, slug) : null;
+  if (liveDir && (await stat(liveDir).catch(() => null))?.isDirectory()) throw new Error(`design exists: ${key}/${slug}`); // i18n-ignore
+  const absolute = liveDir ?? path.join(designLibraryRoot(env), key, slug);
   const source = path.join(path.dirname(designLibraryRoot(env)), `.new-${slug}-${randomUUID().slice(0, 6)}`);
   await mkdir(source, { recursive: true });
   const html = `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>${clean.replace(/[<>&]/g, "")}</title>\n</head>\n<body style="margin:0;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;background:#f6f7f9;color:#1f2328">\n  <div style="text-align:center;max-width:560px;padding:32px">\n    <h1 style="font-size:24px;margin:0 0 12px">${clean.replace(/[<>&]/g, "")}</h1>\n    <p style="color:#6b7280;font-size:14px;line-height:1.6">New design. Ask the agent to draft the first screen, or edit the canvas directly.</p>\n  </div>\n</body>\n</html>\n`;
+  const manifest = { version: 1, title: clean, kind: "prototype", artboards: [{ id: "index", title: "Home", file: "index.html", width: 1440, group: "Main" }] };
+  if (liveDir && repo) {
+    // A live folder writes straight into the design repository, so the canvas agent can keep editing it.
+    await mkdir(liveDir, { recursive: true });
+    await writeFile(path.join(liveDir, "index.html"), html, "utf8");
+    await writeFile(path.join(liveDir, "design.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    await runGit(repo, ["add", "-A", "--", path.join("designs", key, slug)]).catch(() => undefined);
+    await runGit(repo, ["commit", "-q", "-m", `design: add ${key}/${slug}`, "--", path.join("designs", key, slug)]).catch(() => undefined);
+    await rm(source, { recursive: true, force: true }).catch(() => undefined);
+    return { key, slug, title: clean };
+  }
   await writeFile(path.join(source, "index.html"), html, "utf8");
-  await writeFile(path.join(source, "design.json"), `${JSON.stringify({ version: 1, title: clean, kind: "prototype", artboards: [{ id: "index", title: "Home", file: "index.html", width: 1440, group: "Main" }] }, null, 2)}\n`, "utf8");
+  await writeFile(path.join(source, "design.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
   try {
     await library.snapshotDesign({ key, slug, sourceDir: source, title: clean });
   } finally {
