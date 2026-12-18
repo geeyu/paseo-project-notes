@@ -69,6 +69,15 @@ const MAX_JOURNAL_BYTES = 64 * 1024;
 /** The board-wide list carries at most this many records, newest first. */
 const MAX_LISTED_RECORDS = 500;
 const JOURNAL_FILE = /^[a-zA-Z0-9_-]{8,100}\.json$/;
+/** Appended to every design-stage prompt so the agent produces a staged design document, not unrelated pages. */
+const DESIGN_DOC_PROMPT = [
+  "—— 设计阶段要求 ——",
+  "本次是设计阶段：用 design_create 在同一 slug 下产出一份递进式设计文档，不要拆成多个无关设计。",
+  "按版本推进并在每版画板写清单：V0 概念设计（目标/用户场景/范围/术语/概念图/备选/风险/待决策）→ V1 方案与契约（实体字段/数据归属/状态机/接口 JSON/时序/切片/迁移）→ V2 完整流程（主线/分支/异常/流程总图）→ V3 页面与状态（每屏一画板，空/加载/错/禁用/无权限/极端态齐全）→ V4 交付与验收（画板索引/验收清单/未决项/实现注意/Run 主链路）。",
+  "画板分组固定为 00 总览 / 01 概念 / 02 方案 / 03 流程 / 04 页面 / 05 交付；第一张 00-overview.html 写当前版本、日期、本轮目标、变更条目、带 ☑/☐ 编号的版本清单、待决策项与进入下一版的条件。",
+  "先读设计目录 README.md 的「Design document stages」一节；不要跳过 V1/V2 直接画 V3 页面；用户只要求某一版时停在那一版并把后续版本标为待办。交付前运行 design_check，确保 0 error 且 Run 模式主链路可走通。",
+].join("\n");
+
 const PENDING_STAGES = new Set<LaunchReceipt["stage"]>(["prepared", "creating_workspace", "workspace_ready", "creating_agent", "agent_ready", "sending"]);
 /** The labels `start()` puts on the agent it creates. */
 export const LAUNCH_LABEL = "project-notes.launch-id", ITEM_LABEL = "project-notes.item-id";
@@ -449,7 +458,7 @@ export class LaunchService {
         // daemon's idempotency key keeps a retried launch from starting the same task twice. The source note and the
         // files go into the prompt text: a creation request reaches every provider with its text, while structured
         // attachments are dropped by the daemon's creation lifecycle.
-        prompt: [input.prompt, ...prepared.attachments.map(attachmentText)].join("\n\n"),
+        prompt: [input.prompt, ...(input.labels?.["design-canvas/enabled"] === "true" ? [DESIGN_DOC_PROMPT] : []), ...prepared.attachments.map(attachmentText)].join("\n\n"),
         clientMessageId: `project-notes-${input.launchId}`,
       });
       record.agentId = agent.id; record.pageId = agent.id; record.stage = "started"; record.error = null; await this.save(record);
