@@ -1,0 +1,167 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, createElement, type ReactNode } from "react";
+import { create } from "react-test-renderer";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { PluginRpcContract } from "@getpaseo/plugin";
+import type { BoardItem } from "../shared/board";
+import type { DesignLibraryEntryView } from "../shared/report";
+
+const host = vi.hoisted(() => ({
+  calls: [] as Array<{ name: string; input: unknown }>,
+  handlers: new Map<string, (input: unknown) => Promise<unknown>>(),
+  api: null as null | { startImplementation: (input: { slug: string; title: string; prompt: string }) => Promise<"agent" | "chat"> },
+  openAgent: null as null | ((agentId: string) => void),
+  send: null as null | ((text: string) => Promise<void>),
+  createAgent: null as null | ((input: unknown) => Promise<{ id: string }>),
+}));
+
+vi.mock("react-native", () => ({
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator",
+  Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1200, height: 800 }),
+}));
+vi.mock("../client/canvas/canvas", () => ({
+  mountCanvas: (options: { api: typeof host.api }) => {
+    host.api = options.api;
+    return { destroy: () => undefined, setTheme: () => undefined, setAgentStatus: () => undefined };
+  },
+}));
+vi.mock("../client/canvas/files", () => ({ pickZip: async () => null }));
+vi.mock("../client/canvas/mobile", () => ({ MobileCanvasPanel: () => null }));
+vi.mock("@getpaseo/plugin/client", () => ({
+  useRpc: (contract: PluginRpcContract) => async (input: unknown) => {
+    host.calls.push({ name: contract.name, input });
+    const parsed = await contract.input.parseAsync(input);
+    const handler = host.handlers.get(contract.name);
+    if (!handler) throw new Error(`unexpected ${contract.name}`);
+    return contract.output.parseAsync(await handler(parsed));
+  },
+  usePaseo: () => ({
+    agents: { list: async () => ({ entries: [] }), ref: () => ({ send: (text: string) => host.send?.(text) ?? Promise.resolve() }) },
+    workspaces: { ref: () => ({ agents: { create: (input: unknown) => host.createAgent?.(input) ?? Promise.resolve({ id: "direct-agent" }) } }) },
+  }),
+  useAgent: () => ({ status: "idle" }),
+}));
+
+const { DesignCanvasView } = await import("../client/design-canvas-view");
+
+const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground"].map(key => [key, "#000000"])) } as never;
+const task: BoardItem = {
+  id: "00000000-0000-4000-8000-000000000001", projectId: "prj_x", kind: "task", title: "登录页改版", body: "按设计稿实现", status: "doing",
+  priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: null, repoId: "repo-1", workType: "requirement",
+  completedAt: null, revision: 2, createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z", deletedAt: null,
+};
+const entry: DesignLibraryEntryView = {
+  key: `note-${task.id}`, slug: "home", title: "首页", commit: "abc", createdAt: "2026-12-19T00:00:00.000Z", archived: false,
+  noteId: task.id, artboards: ["首页"], artboardRefs: [], live: true, agentId: "agent-1", workspaceId: "wks_1",
+};
+const config = {
+  version: 1 as const,
+  space: { mode: "per-pool" as const, isolation: "local" as const, concurrent: 1, title: "{{pool.name}}" },
+  roles: { orchestrator: "implementation", designer: "implementation" },
+  skills: { roots: [], default: [] },
+  workflows: {
+    default: "direct",
+    items: {
+      direct: { name: "通用直接实现", stages: [{ id: "implement", role: "orchestrator" }] },
+      "design-first": { name: "先设计再实现", stages: [{ id: "design", role: "designer" }, { id: "implement", role: "orchestrator", after: "design" }] },
+    },
+  },
+  templates: { task: "{title}", parent: "{title}", syncNote: "", analyze: "{}", designDoc: "" },
+};
+const workflows = { revision: 1, config, defaults: config, issues: [] };
+
+beforeEach(() => {
+  host.calls.length = 0;
+  host.handlers.clear();
+  host.api = null;
+  host.openAgent = vi.fn();
+  host.send = vi.fn(async () => undefined);
+  host.createAgent = vi.fn(async () => ({ id: "direct-agent" }));
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+async function mount(props: { rpc?: unknown } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const element = createElement(QueryClientProvider, { client },
+    createElement(DesignCanvasView, { theme, entry, openAgent: host.openAgent!, ...(props.rpc ? { rpc: props.rpc } : {}) } as never)) as ReactNode;
+  const renderer = await act(async () => create(element as never, { createNodeMock: () => ({}) }));
+  if (!host.api) throw new Error("canvas did not mount");
+  return renderer;
+}
+
+describe("DesignCanvasView implementation handoff", () => {
+  it("starts a note-owned design through orchestrateRpc instead of creating an agent directly", async () => {
+    host.handlers.set("project-notes.dashboard", async () => ({ unchanged: false, boards: [{ projectId: "prj_x", revision: 1, items: [task] }] }));
+    host.handlers.set("project-notes.workflows.read", async () => workflows);
+    host.handlers.set("project-notes.orchestrate", async input => {
+      const request = input as { launchId: string };
+      return { launchId: request.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-new", error: null, replayed: false };
+    });
+    await mount();
+    let via: "agent" | "chat" = "chat";
+    await act(async () => { via = await host.api!.startImplementation({ slug: "home", title: "首页", prompt: "实现首页" }); });
+    expect(via).toBe("agent");
+    const orchestrated = host.calls.filter(call => call.name === "project-notes.orchestrate");
+    expect(orchestrated).toHaveLength(1);
+    expect(orchestrated[0]!.input).toMatchObject({
+      sourceProjectId: "prj_x", itemId: task.id, projectId: "prj_x", repoId: "repo-1", workflow: "design-first", stage: "implement",
+    });
+    expect(host.openAgent).toHaveBeenCalledWith("agent-new");
+    expect(host.createAgent).not.toHaveBeenCalled();
+  });
+
+  it("treats a queued note launch as started and never falls back to direct creation", async () => {
+    host.handlers.set("project-notes.dashboard", async () => ({ unchanged: false, boards: [{ projectId: "prj_x", revision: 1, items: [task] }] }));
+    host.handlers.set("project-notes.workflows.read", async () => workflows);
+    host.handlers.set("project-notes.orchestrate", async input => {
+      const request = input as { launchId: string };
+      return { launchId: request.launchId, stage: "queued", workspaceId: "wks_1", agentId: null, error: null, replayed: false };
+    });
+    await mount();
+    let via: "agent" | "chat" = "chat";
+    await act(async () => { via = await host.api!.startImplementation({ slug: "home", title: "首页", prompt: "实现首页" }); });
+    expect(via).toBe("agent");
+    expect(host.openAgent).not.toHaveBeenCalled();
+    expect(host.createAgent).not.toHaveBeenCalled();
+  });
+
+  it("routes the note lookup and launch through an externally supplied RPC caller", async () => {
+    host.handlers.set("project-notes.dashboard", async () => ({ unchanged: false, boards: [{ projectId: "prj_x", revision: 1, items: [task] }] }));
+    host.handlers.set("project-notes.workflows.read", async () => workflows);
+    host.handlers.set("project-notes.orchestrate", async input => {
+      const request = input as { launchId: string };
+      return { launchId: request.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-external", error: null, replayed: false };
+    });
+    const external = vi.fn(async (contract: PluginRpcContract, input: unknown) => {
+      const parsed = await contract.input.parseAsync(input);
+      const handler = host.handlers.get(contract.name);
+      if (!handler) throw new Error(`unexpected ${contract.name}`);
+      return contract.output.parseAsync(await handler(parsed));
+    });
+    await mount({ rpc: external });
+    let via: "agent" | "chat" = "chat";
+    await act(async () => { via = await host.api!.startImplementation({ slug: "home", title: "首页", prompt: "实现首页" }); });
+    expect(via).toBe("agent");
+    expect(external.mock.calls.map(call => call[0])).toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "project-notes.dashboard" }),
+      expect.objectContaining({ name: "project-notes.orchestrate" }),
+    ]));
+    expect(host.openAgent).toHaveBeenCalledWith("agent-external");
+    expect(host.createAgent).not.toHaveBeenCalled();
+  });
+
+  it("keeps the direct agent fallback for a design without a note", async () => {
+    const unowned: DesignLibraryEntryView = { ...entry, noteId: undefined };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderer = await act(async () => create(createElement(QueryClientProvider, { client },
+      createElement(DesignCanvasView, { theme, entry: unowned, openAgent: host.openAgent! } as never)) as never, { createNodeMock: () => ({}) }));
+    expect(renderer).toBeTruthy();
+    const api = host.api;
+    if (!api) throw new Error("canvas did not mount");
+    let via: "agent" | "chat" = "chat";
+    await act(async () => { via = await api.startImplementation({ slug: "home", title: "首页", prompt: "实现首页" }); });
+    expect(via).toBe("agent");
+    expect(host.createAgent).toHaveBeenCalledTimes(1);
+    expect(host.calls.some(call => call.name === "project-notes.orchestrate")).toBe(false);
+  });
+});

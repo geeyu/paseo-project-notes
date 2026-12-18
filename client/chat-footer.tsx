@@ -31,6 +31,11 @@ const TYPE_LABEL = { requirement: "boot.chatFooterRequirement", bug: "boot.chatF
 const STATUS_LABEL = { todo: "boot.chatFooterTodo", doing: "boot.chatFooterDoing", done: "boot.chatFooterDone" } as const;
 const CANDIDATES = 200;
 
+/** A board item narrowed to what the footer shows; the active item is always kept, not just the latest launch. */
+function chatNote(item: BoardItem): ChatNote {
+  return { projectId: item.projectId, itemId: item.id, title: item.title, status: item.status, workType: item.workType ?? null };
+}
+
 /**
  * Paseo 0.21's chat footer, under every conversation: the note this Space belongs to. A Space the note started shows
  * the note and opens it on tap; any other Space offers to bind one, so a Space created first can be attached later.
@@ -38,7 +43,9 @@ const CANDIDATES = 200;
 export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, client, directory }: ChatFooterProps & { client: PluginClientContext; directory: AgentDirectory }) {
   useI18n();
   useSyncExternalStore(listener => directory.subscribe(listener), () => directory.version(), () => directory.version());
-  const workspaceId = directory.ready() ? directory.get(agentId)?.workspaceId ?? null : null;
+  const agent = directory.ready() ? directory.get(agentId) : undefined;
+  const workspaceId = agent?.workspaceId ?? null;
+  const itemId = agent?.itemId ?? null;
   const [note, setNote] = useState<ChatNote | null>(null), [picker, setPicker] = useState(false);
   const dialog = useSpaceDialog(agentId);
   const callRpc = useCallback<CallRpc>((contract, input) => client.rpc(contract, input), [client]);
@@ -48,9 +55,20 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   useEffect(() => {
     if (!workspaceId) { setNote(null); return; }
     let live = true;
-    client.rpc(workspaceNoteRpc, { workspaceId }).then(result => { if (live) setNote(result.note); }, () => { if (live) setNote(null); });
+    // A reused Space holds several agents, each labelled with its own note: anchor on that label first, so a
+    // conversation never adopts the note of the newest launch in the same Space. workspace-note only serves
+    // unlabelled Spaces.
+    if (itemId) {
+      client.rpc(readDashboardRpc, {}).then(result => {
+        if (!live) return;
+        const item = result.unchanged ? undefined : result.boards.flatMap(board => board.items).find(candidate => candidate.id === itemId && candidate.deletedAt === null);
+        setNote(item ? chatNote(item) : null);
+      }, () => { if (live) setNote(null); });
+    } else {
+      client.rpc(workspaceNoteRpc, { workspaceId }).then(result => { if (live) setNote(result.note); }, () => { if (live) setNote(null); });
+    }
     return () => { live = false; };
-  }, [client, workspaceId]);
+  }, [client, workspaceId, itemId]);
 
   const { colors } = theme;
   const fontSize = (theme as SizedTheme).fontSize;

@@ -4,6 +4,7 @@ import { create } from "react-test-renderer";
 import { bindTranslator, createTranslator } from "../shared/i18n";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import type { ChatNote } from "../shared/launch";
+import type { BoardItem } from "../shared/board";
 import type { AgentDirectory } from "../client/agent-directory";
 
 vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput",
@@ -21,19 +22,19 @@ const theme = {
     accentForeground: "#fff", statusSuccess: "#2c5", statusWarning: "#fa3", statusDanger: "#f33" },
 };
 const note: ChatNote = { projectId: "prj_x", itemId: "00000000-0000-4000-8000-000000000001", title: "登录页崩溃", status: "doing", workType: "bug" };
-const task = { id: note.itemId, projectId: "prj_x", kind: "task", title: "登录页崩溃", body: "", status: "doing", priority: "normal", pinned: false,
+const task: BoardItem = { id: note.itemId, projectId: "prj_x", kind: "task", title: "登录页崩溃", body: "", status: "doing", priority: "normal", pinned: false,
   tags: [], due: null, source: null, parentId: null, poolId: null, repoId: null, workType: "bug", completedAt: null,
   revision: 3, createdAt: "2026-12-12T00:00:00.000Z", updatedAt: "2026-12-12T00:00:00.000Z", deletedAt: null };
 
-function directoryFor(workspaceId: string | null): AgentDirectory {
-  return { ready: () => true, get: () => workspaceId ? { workspaceId } as never : { workspaceId: null } as never, list: () => [], subscribe: () => () => undefined, version: () => 1, dispose: () => undefined };
+function directoryFor(workspaceId: string | null, itemId: string | null = null): AgentDirectory {
+  return { ready: () => true, get: () => workspaceId ? { workspaceId, itemId } as never : { workspaceId: null } as never, list: () => [], subscribe: () => () => undefined, version: () => 1, dispose: () => undefined };
 }
 
-function mount(options: { workspaceId?: string | null; note?: ChatNote | null } = {}) {
+function mount(options: { workspaceId?: string | null; note?: ChatNote | null; itemId?: string | null; items?: BoardItem[] } = {}) {
   const openScreen = vi.fn(), bind = vi.fn(async () => ({ launchId: "bind-1", stage: "started", workspaceId: "wks_1", agentId: "agent-1", error: null, replayed: false }));
   const rpc = vi.fn(async (contract: { name: string }) => {
     if (contract.name === "project-notes.workspace-note") return { note: "note" in options ? options.note : note };
-    if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: [task] }] };
+    if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: options.items ?? [task] }] };
     if (contract.name === "project-notes.bind-workspace") return bind();
     if (contract.name === "project-notes.bind-new-note") return { launchId: "bind-new-1", stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: "00000000-0000-4000-8000-000000000002", error: null, replayed: false };
     if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: [{ id: "__inbox__", name: "AI伴学", color: "blue", repoIds: [], createdAt: "2026-01-01T00:00:00.000Z" }] };
@@ -43,7 +44,7 @@ function mount(options: { workspaceId?: string | null; note?: ChatNote | null } 
   const client = { rpc };
   const tree = create(createElement(ChatNoteFooter, {
     agentId: "agent-1", openScreen, theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" },
-    client, directory: directoryFor("workspaceId" in options ? options.workspaceId ?? null : "wks_1"),
+    client, directory: directoryFor("workspaceId" in options ? options.workspaceId ?? null : "wks_1", options.itemId ?? null),
   } as never));
   return { tree, openScreen, client, rpc, bind };
 }
@@ -105,6 +106,23 @@ describe("chat footer", () => {
     });
     expect(text(tree)).toContain("Safari 下登录页一直转圈");
     expect(text(tree)).toContain("待办");
+  });
+
+  it("anchors the footer to the agent's own task when agents share a workspace", async () => {
+    const own: BoardItem = { ...task, id: "00000000-0000-4000-8000-000000000001", title: "登录页崩溃", status: "doing", workType: "bug" };
+    const newer: BoardItem = { ...task, id: "00000000-0000-4000-8000-000000000009", title: "同一 Space 的另一条任务", status: "todo", workType: "chore" };
+    const latestNote: ChatNote = { projectId: "prj_x", itemId: newer.id, title: newer.title, status: "todo", workType: "chore" };
+    const { tree, client } = mount({ workspaceId: "wks_shared", itemId: own.id, items: [own, newer], note: latestNote });
+    await act(async () => { await Promise.resolve(); });
+    expect(client.rpc).not.toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.workspace-note" }), expect.anything());
+    expect(client.rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.dashboard" }), {});
+    const shown = text(tree);
+    expect(shown).toContain("登录页崩溃");
+    expect(shown).not.toContain("同一 Space 的另一条任务");
+    await press(tree, "打开手记：登录页崩溃");
+    await act(async () => { await vi.waitFor(() => expect(text(tree)).toContain("任务详情")); });
+    expect(text(tree)).toContain("登录页崩溃");
+    expect(text(tree)).not.toContain("同一 Space 的另一条任务");
   });
 
   it("renders nothing for an agent whose workspace is unknown", async () => {
