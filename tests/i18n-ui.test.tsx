@@ -143,7 +143,7 @@ describe("English views", () => {
     host.handlers.set("project-notes.launch-status", async input => ({ ...receipt, launchId: input.launchId }));
     await mount(createElement(LaunchDialog, { ...props, item: note, open: true, onOpenChange: vi.fn() }));
     expect(renderer!.root.find(node => is(node, "Modal")).props.title).toBe("Start task · 用户原始标题");
-    expect(texts()).toEqual(expect.arrayContaining(["Workspace title", "Initial task"]));
+    expect(texts()).toEqual(expect.arrayContaining(["Task instructions"]));
     await press("Create workspace and start");
     await advance();
     expect(texts()).toContain("Launch request confirmed");

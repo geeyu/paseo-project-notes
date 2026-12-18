@@ -69,7 +69,7 @@ describe("launch request recovery", () => {
   it.each(["请求发送前断线", "写入启动记录前失败"])("replays the sealed input after %s, including after remount", async failure => {
     host.handlers.set("project-notes.launch", async () => { throw new Error(failure); });
     await mount();
-    await change("工作区标题", "我的标题草稿"); await change("初始任务", "请先跑检查，再开始修改");
+    await change("任务说明", "请先跑检查，再开始修改");
     await press("创建工作区并开始"); await advance(0);
     const original = launches()[0]!.input;
     expect(texts()).toContain("尚未查到启动记录");
@@ -110,7 +110,7 @@ describe("launch request recovery", () => {
     const original = launches()[0]!.input;
     await remount();
     await press("修改选项重试"); await advance(0);
-    await change("初始任务", "修改后的任务");
+    await change("任务说明", "修改后的任务");
     await press("创建工作区并开始");
     expect(launches()[1]!.input.launchId).not.toBe(original.launchId);
     expect(launches()[1]!.input.prompt).toBe("修改后的任务");
@@ -141,28 +141,28 @@ describe("launch request recovery", () => {
 
   it("explains which metadata accompanies the edited initial task", async () => {
     await mount();
-    expect(texts()).toContain("确认后在 测试主机 新建工作区，发送下方任务，并附手记的项目、状态、重点、标识和标题。原手记不变。");
+    expect(texts()).toContain("选择工作流与智能体，确认后新建会话开始处理；原手记保持不变。");
   });
 });
 
 describe("launch source draft protection", () => {
   it("preserves title and prompt drafts when another device changes only metadata", async () => {
-    await mount(); await change("工作区标题", "本地标题"); await change("初始任务", "本地补充要求");
+    await mount(); await change("任务说明", "本地补充要求");
     item = { ...item, revision: 2, pinned: true, status: "doing", priority: "high" }; await update();
     // The native field keeps the typed text; the launch uses the session draft, not the remote note.
     await press("创建工作区并开始"); await advance(0);
-    expect(launches()[0]!.input).toMatchObject({ title: "本地标题", prompt: "本地补充要求" });
+    expect(launches()[0]!.input).toMatchObject({ title: "原始标题", prompt: "本地补充要求" });
     expect(buttons("载入最新手记")).toHaveLength(0);
   });
 
   it("keeps local drafts across remote body changes and close/reopen until explicitly loaded", async () => {
-    await mount(); await change("工作区标题", "保留这个标题"); await change("初始任务", "保留这个任务");
+    await mount(); await change("任务说明", "保留这个任务");
     item = { ...item, revision: 2, title: "远端标题", body: "远端任务" }; await update();
-    expect(texts()).toContain("手记已更新，当前标题和任务草稿已保留。载入最新会替换这两项。");
+    expect(texts()).toContain("手记已更新，当前任务说明草稿已保留。载入最新会替换为手记正文。");
     await update(false); await update(true);
     await remount();
     await press("创建工作区并开始"); await advance(0);
-    expect(launches()[0]!.input).toMatchObject({ title: "保留这个标题", prompt: "保留这个任务" });
+    expect(launches()[0]!.input).toMatchObject({ title: "原始标题", prompt: "保留这个任务" });
     expect(buttons("载入最新手记")).toHaveLength(0);
   });
 });
@@ -173,11 +173,11 @@ describe("workflow selection", () => {
     host.handlers.set("project-notes.space-panel", async () => ({ spaces: [] }));
     host.handlers.set("project-notes.launch", async (input: LaunchInput) => receipt(input.launchId));
     await mount();
-    expect(texts().join("\n")).toContain("阶段预览");
+    expect(texts().join("\n")).toContain("流程");
     expect(texts().join("\n")).toContain("implement · implementation");
     await press("工作流");
     await press("先设计再实现");
-    expect(texts().join("\n")).toContain("该工作流包含设计阶段");
+    expect(texts().join("\n")).toContain("先产出设计稿，再按设计实现");
     expect(texts().join("\n")).toContain("design · design");
     await press("创建工作区并开始");
     await advance(0);

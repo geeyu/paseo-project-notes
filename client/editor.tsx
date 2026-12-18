@@ -352,8 +352,11 @@ export function EditorForm({ theme, hostId, editor, projectName, parentTitle = n
             <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.body }}>{repos[0]!.name}</Text>
             <Text style={{ color: toneColor(theme, "info"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("library.repoDefault")}</Text>
           </View>
-          : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>{repos.map((repo, index) => <Chip key={repo.id} theme={theme} label={index === 0 ? `${repo.name} · ${t("library.repoDefault")}` : repo.name}
-            selected={fields.repoId === repo.id} onPress={() => { if (!busy) update({ repoId: repo.id }); }} />)}</View>}
+          : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>{(() => {
+            const defaultId = defaultRepo?.(fields.poolId ?? editor.projectId, fields.moduleId) ?? repos[0]?.id;
+            return repos.map(repo => <Chip key={repo.id} theme={theme} label={repo.id === defaultId ? `${repo.name} · ${t("library.repoDefault")}` : repo.name}
+              selected={fields.repoId === repo.id} onPress={() => { if (!busy) update({ repoId: repo.id }); }} />);
+          })()}</View>}
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{repos.length ? t("editor.repoDefaultHint") : t("editor.repoUnbound")}</Text>
       </View> : null}
       {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
