@@ -107,6 +107,7 @@ const launchRowSchema = z.looseObject({
   projectId: z.string().optional(),
   itemId: z.string().nullable().optional(),
   workspaceId: z.string().nullable().optional(),
+  spaceId: z.string().nullable().optional(),
   agentId: z.string().nullable().optional(),
   pageId: z.string().nullable().optional(),
   defId: z.string().nullable().optional(),
@@ -124,6 +125,7 @@ interface LaunchJournalRow {
   projectId?: string;
   itemId?: string;
   workspaceId?: string;
+  spaceId?: string;
   agentId?: string;
   pageId?: string;
   defId?: string;
@@ -152,6 +154,7 @@ async function readLaunchJournals(root: string): Promise<LaunchJournalRow[]> {
       ...(row.data.projectId ? { projectId: row.data.projectId } : {}),
       ...(row.data.itemId ? { itemId: row.data.itemId } : {}),
       ...(row.data.workspaceId ? { workspaceId: row.data.workspaceId } : {}),
+      ...(row.data.spaceId ? { spaceId: row.data.spaceId } : {}),
       ...(row.data.agentId ? { agentId: row.data.agentId } : {}),
       ...(row.data.pageId ? { pageId: row.data.pageId } : {}),
       ...(row.data.defId ? { defId: row.data.defId } : {}),
@@ -182,7 +185,7 @@ async function defaultLoadSpacePages(root: string): Promise<ReportSpacePage[]> {
     const spaceId = space.workspaceId ?? space.key;
     if (!spaceId) continue;
     const spacePages = launches
-      .filter(launch => launch.workspaceId === spaceId)
+      .filter(launch => launch.workspaceId === spaceId || launch.spaceId === spaceId)
       .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.launchId.localeCompare(b.launchId));
     for (const launch of spacePages) {
       const pageId = launch.pageId ?? launch.agentId ?? launch.launchId;

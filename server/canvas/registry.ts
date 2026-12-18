@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileS
 import { homedir } from "node:os";
 import path from "node:path";
 import { CANVAS_FILE, DESIGN_DIR } from "../../shared/canvas/design";
+import { canvasRegistryFile, legacyCanvasRegistryFile } from "../design-library";
 
 /**
  * The index from a workspace to its folder in the design repository.
@@ -77,8 +78,8 @@ export function designDirFor(designKey: string): string {
   return `designs/${designKey}`;
 }
 
-export function paseoHome(): string {
-  const configured = process.env.PASEO_HOME?.trim();
+export function paseoHome(env: Record<string, string | undefined> = process.env): string {
+  const configured = env.PASEO_HOME?.trim();
   return configured || path.join(homedir(), ".paseo");
 }
 
@@ -89,12 +90,13 @@ function repoRoot(): string {
 }
 
 /** This plugin owns the registry; the old design-canvas file is only read as a compatibility fallback. */
-export function registryFile(): string {
-  return path.join(paseoHome(), "plugin-data", "project-notes", "canvas-registry.json");
+export function registryFile(env: Record<string, string | undefined> = process.env): string {
+  return canvasRegistryFile(env);
 }
 
-function legacyRegistryFile(): string {
-  return path.join(paseoHome(), "plugin-data", "design-canvas", "registry.json");
+/** The legacy design-canvas index, read only when the primary file does not exist. */
+export function legacyRegistryFile(env: Record<string, string | undefined> = process.env): string {
+  return legacyCanvasRegistryFile(env);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

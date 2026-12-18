@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_WORKFLOW_CONFIG } from "../server/workflows";
 import {
-  addRole, addStage, addWorkflow, defaultWorkflowStartsDesign, deleteStage, deleteWorkflow, exportConfig, issueLevel, issueTab,
+  addStage, addWorkflow, defaultWorkflowStartsDesign, deleteStage, deleteWorkflow, exportConfig, issueLevel, issueTab,
   knownRoles, labelsToText, linesToText, listToText, mergeIssues, parseImportedConfig, renameStage, renameWorkflow, setDefaultWorkflow,
   setRole, textToLabels, textToLines, textToList, updateSpace, updateStage, validateDraft, workflowHasDesignStage, workflowStages,
 } from "../client/workflow-form";
@@ -16,22 +16,18 @@ describe("workflow settings form helpers", () => {
     expect(next.workflows.default).toBe("direct");
   });
 
-  it("maps roles, adds unknown roles and keeps known roles selectable", () => {
+  it("maps roles and keeps known roles selectable", () => {
     expect(knownRoles(config())).toEqual(["orchestrator", "designer", "reviewer"]);
     const mapped = setRole(config(), "designer", "design");
     expect(mapped.roles.designer).toBe("design");
-    const added = addRole(mapped, "tester");
-    expect(added.roles.tester).toBe("");
-    expect(addRole(added, "tester")).toBe(added);
-    expect(addRole(added, "  ")).toBe(added);
   });
 
   it("adds, renames and deletes workflows without losing the default", () => {
     const first = config();
     const added = addWorkflow(first);
     expect(added.config.workflows.items[added.id]?.stages).toHaveLength(1);
-    expect(added.config.workflows.items[added.id]?.stages[0]?.agent).toBe("implementation");
-    expect(added.config.workflows.items[added.id]?.stages[0]?.role).toBeUndefined();
+    expect(added.config.workflows.items[added.id]?.stages[0]).toMatchObject({ role: "orchestrator" });
+    expect(added.config.workflows.items[added.id]?.stages[0]?.agent).toBeUndefined();
     const renamed = renameWorkflow(added.config, added.id, "发布流程");
     expect(renamed.workflows.items[added.id]?.name).toBe("发布流程");
     expect(setDefaultWorkflow(renamed, added.id).workflows.default).toBe(added.id);
@@ -53,6 +49,8 @@ describe("workflow settings form helpers", () => {
     expect(deleted.workflows.items["design-first"]?.stages[0]?.after).toBeUndefined();
     const added = addStage(base, "direct");
     expect(added.workflows.items.direct?.stages.map(stage => stage.id)).toEqual(["implement", "stage-2"]);
+    expect(added.workflows.items.direct?.stages[1]).toMatchObject({ role: "orchestrator" });
+    expect(added.workflows.items.direct?.stages[1]?.agent).toBeUndefined();
     const second = addStage(added, "direct");
     expect(second.workflows.items.direct?.stages.map(stage => stage.id)).toEqual(["implement", "stage-2", "stage-3"]);
   });

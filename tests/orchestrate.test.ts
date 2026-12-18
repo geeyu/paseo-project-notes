@@ -67,6 +67,17 @@ describe("design stage brief", () => {
     const designStage = orchestrationInput({ ...input, workflow: "design-first" }, item(childId, "先设计", "正文"), options, null, null, DEFAULT_WORKFLOW_CONFIG).prompt;
     expect(designStage).toContain("—— 设计阶段要求 ——");
   });
+
+  it("budgets every body copy when the design brief also includes {body}", () => {
+    const config = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
+      templates: { task: "{title}\n{body}", designDoc: "—— 设计阶段要求 ——\n正文：{body}\n设计说明结尾" },
+      workflows: { default: "custom", items: { custom: { name: "自定义", stages: [{ id: "run", role: "orchestrator", labels: { "design-canvas/enabled": "true" } }] } } },
+    });
+    const prompt = orchestrationInput({ ...input, workflow: "custom" }, item(childId, "长正文", "长".repeat(40_000)), options, null, null, config).prompt;
+    expect(prompt.length).toBeLessThanOrEqual(32_000);
+    expect(prompt).toContain("—— 设计阶段要求 ——\n正文：");
+    expect(prompt.endsWith("\n设计说明结尾")).toBe(true);
+  });
 });
 
 describe("prompt and idea launches", () => {

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { diffWorkflowConfig, issuesForWorkflow, mergeWorkflowConfig, renderTemplate, resolveStage, resolveStageProfileId, WorkflowError, validateWorkflowConfig } from "../shared/workflows";
+import { designDocTemplate, diffWorkflowConfig, issuesForWorkflow, mergeWorkflowConfig, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, WorkflowError, validateWorkflowConfig } from "../shared/workflows";
 import { DEFAULT_WORKFLOW_CONFIG, WorkflowStore, resolveSkill } from "../server/workflows";
 
 const roots: string[] = [];
@@ -49,6 +49,17 @@ describe("workflow templates", () => {
     expect(raw).toContain("{itemId}");
   });
 
+  it("renders the design-stage brief only for design stages with a non-blank template", () => {
+    const stage = { id: "design", role: "designer", labels: { "design-canvas/enabled": "true" } };
+    const vars = { id: "00000000", itemId: "00000000-0000-4000-8000-000000000001", title: "登录流程", body: "正文", pool: "AI 伴学", cli: "/bin/notes.mjs" };
+    const config = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { templates: { designDoc: "设计：{title}/{id}/{pool}/{cli}\n{body}" } });
+    expect(designDocTemplate(config, stage)).toBe("设计：{title}/{id}/{pool}/{cli}\n{body}");
+    expect(renderStageDesignDoc(config, stage, vars)).toBe("设计：登录流程/00000000/AI 伴学//bin/notes.mjs\n正文");
+    expect(renderStageDesignDoc(config, { id: "run", role: "orchestrator" }, vars)).toBe("");
+    expect(renderStageDesignDoc(mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { templates: { designDoc: "  " } }), stage, vars)).toBe("");
+    expect(templatePlaceholderCount("{body} {title} {{body}} {parent.body}", "body")).toBe(2);
+  });
+
   it("resolves stage roles and rejects an unmapped role instead of falling back silently", () => {
     const stage = { id: "run", role: "orchestrator" };
     expect(resolveStageProfileId(stage, { orchestrator: "implementation" })).toBe("implementation");
@@ -82,6 +93,22 @@ describe("workflow validation and skills", () => {
     const scopedBroken = validateWorkflowConfig(broken, ["implementation"], "direct");
     expect(scopedBroken.map(issue => issue.path)).toEqual(["workflows/default"]);
     expect(issuesForWorkflow([{ code: "workflow.empty", path: "workflows.items.other.stages", message: "x" }, { code: "x", path: "templates.task", message: "y" }], "direct")).toEqual([{ code: "x", path: "templates.task", message: "y" }]);
+    // An `agent: "role:x"` stage points its issues at `.agent`; a `role` stage points at `.role`.
+    const agentRole = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
+      roles: { orchestrator: null },
+      workflows: { default: "custom", items: { custom: { name: "自定义", stages: [{ id: "run", agent: "role:orchestrator" }] } } },
+    });
+    expect(validateWorkflowConfig(agentRole).find(issue => issue.code === "role.unmapped" && issue.path.startsWith("workflows.items.custom."))?.path).toBe("workflows.items.custom.stages.0.agent");
+    const agentMapped = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
+      roles: { orchestrator: "missing" },
+      workflows: { default: "custom", items: { custom: { name: "自定义", stages: [{ id: "run", agent: "role:orchestrator" }] } } },
+    });
+    expect(validateWorkflowConfig(agentMapped, ["implementation"]).find(issue => issue.code === "profile.missing" && issue.path.startsWith("workflows.items.custom."))?.path).toBe("workflows.items.custom.stages.0.agent");
+    const roleStage = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
+      roles: { orchestrator: null },
+      workflows: { default: "custom", items: { custom: { name: "自定义", stages: [{ id: "run", role: "orchestrator" }] } } },
+    });
+    expect(validateWorkflowConfig(roleStage).find(issue => issue.code === "role.unmapped" && issue.path.startsWith("workflows.items.custom."))?.path).toBe("workflows.items.custom.stages.0.role");
   });
 
   it("finds a skill in the first matching root and reports a missing skill clearly", async () => {

@@ -186,4 +186,40 @@ describe("workflow selection", () => {
     await advance(0);
     expect(launches()[0]!.input).toMatchObject({ defId: "design-first", workflowStage: "design", workflowVersion: 1, labels: { "design-canvas/enabled": "true" } });
   });
+
+  it("appends the rendered design brief once when submitting a design stage", async () => {
+    const config = structuredClone(DEFAULT_WORKFLOW_CONFIG);
+    config.templates.designDoc = "设计说明：{title}|{id}|{itemId}|{pool}|{cli}|{body}";
+    host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config, defaults: config, issues: [] }));
+    host.handlers.set("project-notes.space-panel", async () => ({ spaces: [] }));
+    host.handlers.set("project-notes.launch", async (input: LaunchInput) => receipt(input.launchId));
+    await mount();
+    await press("工作流");
+    await press("先设计再实现");
+    await press("创建工作区并开始");
+    await advance(0);
+    const prompt = launches()[0]!.input.prompt;
+    const rendered = `设计说明：原始标题|${item.id.slice(0, 8)}|${item.id}|||原始任务`;
+    expect(prompt).toBe(`原始标题\n\n原始任务\n\n${rendered}`);
+    expect(prompt.split(rendered)).toHaveLength(2);
+    expect(prompt.split("设计说明：")).toHaveLength(2);
+  });
+
+  it("includes global workflow issues in the launch validation list", async () => {
+    const config = structuredClone(DEFAULT_WORKFLOW_CONFIG);
+    host.handlers.set("project-notes.workflows.read", async () => ({
+      revision: 1, config, defaults: config,
+      issues: [
+        { code: "template.invalid_variable", path: "templates.task", message: "模板变量 x 不可用" },
+        { code: "template.invalid_variable", path: "workflows.items.other.stages.0.template", message: "其他工作流的问题" },
+      ],
+    }));
+    host.handlers.set("project-notes.space-panel", async () => ({ spaces: [] }));
+    await mount();
+    await press("工作流");
+    await press("通用直接实现");
+    expect(texts()).toContain("模板变量 x 不可用");
+    expect(texts()).not.toContain("其他工作流的问题");
+    expect(buttons("创建工作区并开始")[0]!.props.disabled).toBe(true);
+  });
 });
