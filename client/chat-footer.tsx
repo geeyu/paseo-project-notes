@@ -1,7 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginHostProps, PluginOpenScreenInput } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/react-native";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readDashboardRpc, type BoardItem } from "../shared/board";
 import { bindNewNoteRpc, bindWorkspaceRpc, spaceDraftRpc, workspaceNoteRpc, type ChatNote } from "../shared/launch";
@@ -11,6 +12,7 @@ import { t } from "../shared/text";
 import type { AgentDirectory } from "./agent-directory";
 import { useI18n } from "./i18n-client";
 import { InlineInput } from "./kit";
+import type { CallRpc } from "./design-canvas-view";
 import { DesignDialog, TaskDialog, closeOwnerDialog, openDesignDialog, openTaskDialog, useSpaceDialog } from "./design-popover";
 
 /**
@@ -39,6 +41,9 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const workspaceId = directory.ready() ? directory.get(agentId)?.workspaceId ?? null : null;
   const [note, setNote] = useState<ChatNote | null>(null), [picker, setPicker] = useState(false);
   const dialog = useSpaceDialog(agentId);
+  const callRpc = useCallback<CallRpc>((contract, input) => client.rpc(contract, input), [client]);
+  const [queryClient] = useState(() => new QueryClient());
+  useEffect(() => () => { queryClient.clear(); }, [queryClient]);
   useEffect(() => () => closeOwnerDialog(agentId), [agentId]);
   useEffect(() => {
     if (!workspaceId) { setNote(null); return; }
@@ -84,8 +89,10 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
       <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: status }} />
       <Text style={{ fontSize: fontSize?.sm ?? 11, color: colors.foregroundMuted }}>{t(STATUS_LABEL[note.status])}</Text>
     </Pressable>
-    {dialog?.kind === "design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} /> : null}
-    {dialog?.kind === "task" ? <TaskDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} /> : null}
+    {dialog ? <QueryClientProvider client={queryClient}>
+      {dialog.kind === "design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} rpc={callRpc} /> : null}
+      {dialog.kind === "task" ? <TaskDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc} /> : null}
+    </QueryClientProvider> : null}
   </View>;
 }
 

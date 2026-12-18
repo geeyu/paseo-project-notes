@@ -43,6 +43,7 @@ const KIND_NAMES: Record<DesignKind, string> = {
   "one-pager": "one-pager",
   slides: "slide deck, one artboard per slide",
   other: "design",
+  report: "report",
 };
 
 /** The message that starts a new design; `directory` is the workspace's absolute design folder. */

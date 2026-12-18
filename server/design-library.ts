@@ -97,6 +97,7 @@ export async function liveDesignRepoRoot(env: Record<string, string | undefined>
     const repo = (registry as { repo?: unknown } | null)?.repo;
     if (typeof repo === "string" && repo.trim()) return repo.trim();
   } catch { /* no registry */ }
+  if (env.PASEO_HOME?.trim()) return null;
   const fallback = path.join(env.HOME ?? "", "space/code/geeyu/paseo-designs");
   return (await stat(fallback).catch(() => null))?.isDirectory() ? fallback : null;
 }

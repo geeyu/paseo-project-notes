@@ -1,13 +1,13 @@
 import type { PluginHostProps, PluginOpenScreenInput } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActivityIndicator, Animated, Modal as RNModal, PanResponder, Platform, Pressable, SafeAreaView, ScrollView, Text, View, useWindowDimensions } from "react-native";
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { t } from "../shared/text";
 import { designLibraryListRpc } from "../shared/report-rpc";
 import { readDashboardRpc, writeBoardRpc, type BoardItem } from "../shared/board";
-import { DesignCanvasView } from "./design-canvas-view";
+import { DesignCanvasView, type CallRpc } from "./design-canvas-view";
 import { Banner, Button, fontSize, hairline, radius, space } from "./kit";
 
 /** One big dialog for the current Space: composer pill and chat footer ask this dialog to open a design or a task. */
@@ -52,8 +52,7 @@ function useEscape(close: () => void) {
   }, [close]);
 }
 
-/** Shows a task's design in place, large and without leaving the Space. */
-export function DesignPopover({ theme, layout, itemId, close, openScreen, openAgent, fill = false, onClose }: PluginHostProps & {
+type DesignPopoverProps = PluginHostProps & {
   itemId: string;
   close(): void;
   /** Close handler for the mobile viewer toolbar X when the dialog has no header of its own. */
@@ -61,9 +60,27 @@ export function DesignPopover({ theme, layout, itemId, close, openScreen, openAg
   openScreen?(input: PluginOpenScreenInput): void;
   openAgent?(agentId: string): void;
   fill?: boolean;
-}) {
+  /** RPC caller supplied by surfaces outside a contributed plugin surface (e.g. the chat footer). */
+  rpc?: CallRpc;
+};
+
+/** Shows a task's design in place, large and without leaving the Space. */
+export function DesignPopover(props: DesignPopoverProps) {
+  if (props.rpc) return <DesignPopoverBody {...props} callRpc={props.rpc} />;
+  return <DesignPopoverWithHostRpc {...props} />;
+}
+
+function DesignPopoverWithHostRpc(props: DesignPopoverProps) {
   const load = useRpc(designLibraryListRpc);
-  const query = useQuery({ queryKey: ["project-notes", "design-library", "list"], queryFn: () => load({}), staleTime: 10_000, refetchOnWindowFocus: false, retry: false });
+  const callRpc = useMemo<CallRpc>(() => ((contract, input) => {
+    if (contract.name !== designLibraryListRpc.name) return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
+    return load(input as never) as Promise<never>;
+  }) as CallRpc, [load]);
+  return <DesignPopoverBody {...props} callRpc={callRpc} />;
+}
+
+function DesignPopoverBody({ theme, layout, itemId, close, openScreen, openAgent, fill = false, onClose, callRpc }: DesignPopoverProps & { callRpc: CallRpc }) {
+  const query = useQuery({ queryKey: ["project-notes", "design-library", "list"], queryFn: () => callRpc(designLibraryListRpc, {}), staleTime: 10_000, refetchOnWindowFocus: false, retry: false });
   const [pickedSlug, setPickedSlug] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const all = query.data?.designs ?? [];
@@ -124,7 +141,7 @@ export function DesignPopover({ theme, layout, itemId, close, openScreen, openAg
       </Pressable> : null}
     </View> : null}
     <View style={{ flex: 1, minHeight: 0 }}>
-      <DesignCanvasView theme={theme} entry={entry} openAgent={openAgent} onEscape={close} compact={layout.compact} onClose={onClose} dialog={fill} />
+      <DesignCanvasView theme={theme} entry={entry} openAgent={openAgent} onEscape={close} compact={layout.compact} onClose={onClose} dialog={fill} rpc={callRpc} />
       {nativeFloating && canSwitch ? <Pressable accessibilityRole="button" accessibilityLabel={switchLabel} onPress={() => setPicking(true)} hitSlop={6}
         style={{ position: "absolute", top: 46, right: 8, zIndex: 20, flexDirection: "row", alignItems: "center", gap: 2, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 14, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
         <Text style={{ color: colors.accent, fontSize: fontSize.meta, fontWeight: "600" }}>{switchLabel}</Text>
@@ -135,9 +152,10 @@ export function DesignPopover({ theme, layout, itemId, close, openScreen, openAg
 }
 
 /** Large centered dialog over the current Space (88vw × 86vh on web, full-height host modal on native). */
-export function DesignDialog({ theme, host, layout, itemId, openAgent }: PluginHostProps & {
+export function DesignDialog({ theme, host, layout, itemId, openAgent, rpc }: PluginHostProps & {
   itemId: string;
   openAgent?(agentId: string): void;
+  rpc?: CallRpc;
 }) {
   const colors = theme.colors;
   const compact = layout.compact === true;
@@ -149,7 +167,7 @@ export function DesignDialog({ theme, host, layout, itemId, openAgent }: PluginH
     </Pressable>
   </View>;
   useEscape(closeDesignDialog);
-  const body = <DesignPopover theme={theme} host={host} layout={layout} itemId={itemId} close={closeDesignDialog} openAgent={openAgent} fill onClose={compact || Platform.OS !== "web" ? closeDesignDialog : undefined} />;
+  const body = <DesignPopover theme={theme} host={host} layout={layout} itemId={itemId} close={closeDesignDialog} openAgent={openAgent} fill onClose={compact || Platform.OS !== "web" ? closeDesignDialog : undefined} rpc={rpc} />;
   if (Platform.OS === "web") return portal(<View style={{ position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 2147483000, alignItems: "center", justifyContent: "center", padding: 8 }}>
     <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={closeDesignDialog} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.55)" }} />
     <View style={{ width: "98vw" as never, height: "96vh" as never, minHeight: 520, overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
@@ -217,7 +235,7 @@ function NativeDesignSheet({ colors, onClose, children, showClose = true, fitCon
       <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={onClose} style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }} />
       <Animated.View style={{ height, backgroundColor: colors.surface0, borderTopLeftRadius: expanded ? 0 : 18, borderTopRightRadius: expanded ? 0 : 18, overflow: "hidden" }}>
         <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>
-          <View {...pan.panHandlers} accessibilityRole="adjustable" accessibilityLabel="展开或收起" style={{ height: 36, alignItems: "center", justifyContent: "center" }}>
+          <View {...pan.panHandlers} accessibilityRole="adjustable" accessibilityLabel={t("spacePanelUi.sheetExpandCollapse")} style={{ height: 36, alignItems: "center", justifyContent: "center" }}>
             <View style={{ width: 48, height: 5, borderRadius: 3, backgroundColor: colors.border }} />
             {showClose ? <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={onClose} hitSlop={12} style={{ position: "absolute", right: 10, top: 0, bottom: 0, width: 36, alignItems: "center", justifyContent: "center" }}>
               <Icon name="X" size={18} color={colors.foregroundMuted} />
@@ -230,20 +248,38 @@ function NativeDesignSheet({ colors, onClose, children, showClose = true, fitCon
   </RNModal>;
 }
 
-/** In-place task detail for the current Space: clicking the task row or its status never leaves the conversation. */
-export function TaskDialog({ theme, host, layout, itemId, openScreen }: PluginHostProps & {
+type TaskDialogProps = PluginHostProps & {
   itemId: string;
   openScreen?(input: PluginOpenScreenInput): void;
-}) {
-  const colors = theme.colors;
+  /** RPC caller supplied by surfaces outside a contributed plugin surface (e.g. the chat footer). */
+  rpc?: CallRpc;
+};
+
+/** In-place task detail for the current Space: clicking the task row or its status never leaves the conversation. */
+export function TaskDialog(props: TaskDialogProps) {
+  if (props.rpc) return <TaskDialogBody {...props} callRpc={props.rpc} />;
+  return <TaskDialogWithHostRpc {...props} />;
+}
+
+function TaskDialogWithHostRpc(props: TaskDialogProps) {
   const read = useRpc(readDashboardRpc), write = useRpc(writeBoardRpc);
-  const query = useQuery({ queryKey: ["project-notes", "task-dialog", host.id, itemId], queryFn: () => read({}), staleTime: 5_000, refetchOnWindowFocus: false, retry: false });
+  const callRpc = useMemo<CallRpc>(() => ((contract, input) => {
+    if (contract.name === readDashboardRpc.name) return read(input as never) as Promise<never>;
+    if (contract.name === writeBoardRpc.name) return write(input as never) as Promise<never>;
+    return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
+  }) as CallRpc, [read, write]);
+  return <TaskDialogBody {...props} callRpc={callRpc} />;
+}
+
+function TaskDialogBody({ theme, host, layout, itemId, openScreen, callRpc }: TaskDialogProps & { callRpc: CallRpc }) {
+  const colors = theme.colors;
+  const query = useQuery({ queryKey: ["project-notes", "task-dialog", host.id, itemId], queryFn: () => callRpc(readDashboardRpc, {}), staleTime: 5_000, refetchOnWindowFocus: false, retry: false });
   const item = query.data && !query.data.unchanged ? query.data.boards.flatMap(board => board.items).find(entry => entry.id === itemId) ?? null : null;
   const [busy, setBusy] = useState(false);
   const change = async (patch: { status?: BoardItem["status"]; priority?: BoardItem["priority"] }) => {
     if (!item || busy) return;
     setBusy(true);
-    try { await write({ projectId: item.projectId, requestId: `dialog-${item.id}-${Date.now()}`, operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: patch } }); await query.refetch(); }
+    try { await callRpc(writeBoardRpc, { projectId: item.projectId, requestId: `dialog-${item.id}-${Date.now()}`, operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: patch } }); await query.refetch(); }
     catch { /* refresh shows the latest state */ }
     finally { setBusy(false); }
   };

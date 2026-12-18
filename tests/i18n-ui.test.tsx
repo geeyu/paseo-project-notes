@@ -50,6 +50,7 @@ vi.mock("../client/motion", () => ({ Breathe: ({ children }: { children: unknown
 
 // These imports deliberately happen before beforeEach binds English, catching frozen translated constants.
 const { NotesSurface } = await import("../client/board");
+const { WideSheet } = await import("../client/wide-sheet");
 const { PromptPicker } = await import("../client/composer");
 const { LaunchDialog } = await import("../client/launch");
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger"].map(key => [key, "#222222"])) } as never;
@@ -102,7 +103,7 @@ describe("English views", () => {
     expect(buttons()).toContain("Create");
     expect(buttons()).toContain("Create and start");
     expect(texts()).toEqual(expect.arrayContaining(["Body"]));
-    expect(renderer!.root.find(node => is(node, "Modal")).props.title).toBe("New task");
+    expect(renderer!.root.findAllByType(WideSheet).some(node => node.props.open && node.props.title === "New task")).toBe(true);
   });
 
   it("selects an English prompt action and copies user-written variables verbatim", async () => {

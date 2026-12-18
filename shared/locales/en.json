@@ -1361,6 +1361,7 @@
     "closeConfirm": "Confirm closing Space",
     "cancel": "Cancel",
     "close": "Close",
+    "sheetExpandCollapse": "Expand or collapse",
     "logTitle": "Recent archive log",
     "archivedPages": "{count} archived pages",
     "reasonTasksFinished": "All tasks finished (automatic)",

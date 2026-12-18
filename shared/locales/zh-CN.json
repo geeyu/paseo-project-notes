@@ -1325,6 +1325,7 @@
     "closeConfirm": "确认关闭 Space",
     "cancel": "取消",
     "close": "关闭",
+    "sheetExpandCollapse": "展开或收起",
     "logTitle": "最近归档记录",
     "archivedPages": "归档页面 {count}",
     "reasonTasksFinished": "任务全部结束（自动）",

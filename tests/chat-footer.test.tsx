@@ -57,7 +57,7 @@ const press = async (tree: ReturnType<typeof create>, label: string) => {
 describe("chat footer", () => {
   beforeEach(() => { bindTranslator(createTranslator("zh-CN", BUILTIN_CATALOGS["zh-CN"])); });
 
-  it("shows the note its workspace is linked to and opens it on tap", async () => {
+  it("shows the note its workspace is linked to and opens it in place, with a way back to the notes screen", async () => {
     const { tree, openScreen, client } = mount();
     await act(async () => { await Promise.resolve(); });
     expect(client.rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.workspace-note" }), { workspaceId: "wks_1" });
@@ -66,6 +66,10 @@ describe("chat footer", () => {
     expect(shown).toContain("登录页崩溃");
     expect(shown).toContain("进行中");
     await press(tree, "打开手记：登录页崩溃");
+    await act(async () => { await vi.waitFor(() => expect(text(tree)).toContain("待办")); });
+    expect(client.rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.dashboard" }), {});
+    expect(text(tree)).toContain("任务详情");
+    await press(tree, "项目");
     expect(openScreen).toHaveBeenCalledWith({ screenId: "notes", params: { itemId: note.itemId } });
   });
 
