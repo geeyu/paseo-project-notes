@@ -3,6 +3,7 @@
 // below 720 px), toasts, clipboard and RPCs against the in-memory fixture server. Nothing leaves the page.
 import * as Lucide from "lucide-react";
 import { Children, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { createPortal } from "react-dom";
 import { FlatList, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { call } from "./fixtures.js";
 
@@ -89,23 +90,24 @@ export function Modal({ title, icon, open, onOpenChange, children }) {
     <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: 14, fontWeight: "500" }}>{title}</Text>
     <Pressable accessibilityRole="button" accessibilityLabel="关闭" onPress={() => onOpenChange(false)} style={{ padding: 8, margin: -8, borderRadius: 8 }}><Icon name="X" size={16} color={colors.foregroundMuted} /></Pressable>
   </View>;
+  // A portal to <body> keeps the sheet above whichever nested toolbar opened it, like the host's native modal.
   if (compact) {
-    return <View style={{ position: "fixed", inset: 0, zIndex: 50 }}>
+    return createPortal(<View style={{ position: "fixed", inset: 0, zIndex: 50 }}>
       <Pressable accessibilityLabel="收起" onPress={() => onOpenChange(false)} style={{ position: "absolute", inset: 0, backgroundColor: "rgba(0,0,0,0.45)" }} />
       <View role="dialog" aria-label={title} style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: "65%", backgroundColor: colors.surface0, borderTopLeftRadius: 16, borderTopRightRadius: 16, overflow: "hidden" }}>
         <View style={{ alignItems: "center", paddingTop: 8, paddingBottom: 2 }}><View style={{ width: 32, height: 4, borderRadius: 2, backgroundColor: "#52525b" }} /></View>
         {header}
         {children}
       </View>
-    </View>;
+    </View>, document.body);
   }
-  return <View style={{ position: "fixed", inset: 0, zIndex: 50, backgroundColor: "rgba(0,0,0,0.55)", alignItems: "center", justifyContent: "center", padding: 24 }}>
+  return createPortal(<View style={{ position: "fixed", inset: 0, zIndex: 50, backgroundColor: "rgba(0,0,0,0.55)", alignItems: "center", justifyContent: "center", padding: 24 }}>
     <Pressable accessibilityLabel="收起" onPress={() => onOpenChange(false)} style={{ position: "absolute", inset: 0 }} />
     <View role="dialog" aria-label={title} style={{ width: "100%", maxWidth: 520, maxHeight: "85%", ...(bounded ? { height: "85%" } : {}), flexShrink: 1, minHeight: 0, overflow: "hidden", backgroundColor: colors.surface1, borderRadius: 12, borderWidth: 1, borderColor: colors.surface2 }}>
       {header}
       {children}
     </View>
-  </View>;
+  </View>, document.body);
 }
 Modal.Content = function Content({ children, style, contentContainerStyle, scrollable = true }) {
   const inset = [{ padding: 24, gap: 16, flexGrow: 1 }, contentContainerStyle];

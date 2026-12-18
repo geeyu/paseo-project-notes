@@ -13,9 +13,10 @@ import { readPref, writePref } from "./prefs";
 
 const ONBOARDED_KEY = "project-notes.onboarded";
 
-function readOnboarded(): boolean {
-  // Without Web Storage (tests, first render before hydration) the guide is skipped.
-  return readPref(ONBOARDED_KEY, typeof window === "undefined" ? "1" : null) === "1";
+export function readOnboarded(): boolean {
+  const pref = readPref(ONBOARDED_KEY);
+  // Without readable Web Storage there is nowhere to remember the choice, so the guide is skipped.
+  return !pref.available || pref.value === "1";
 }
 
 function markOnboarded(): void {

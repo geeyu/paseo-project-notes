@@ -125,6 +125,19 @@ describe("chat footer", () => {
     expect(text(tree)).not.toContain("同一 Space 的另一条任务");
   });
 
+  it("falls back to the Space binding when the agent's old task was deleted", async () => {
+    const deleted: BoardItem = { ...task, id: "00000000-0000-4000-8000-000000000003", title: "已删除的旧任务", deletedAt: "2026-12-13T00:00:00.000Z" };
+    const rebound: ChatNote = { projectId: "prj_x", itemId: "00000000-0000-4000-8000-000000000009", title: "重绑后的任务", status: "todo", workType: "chore" };
+    const { tree, client } = mount({ workspaceId: "wks_1", itemId: deleted.id, items: [deleted], note: rebound });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    expect(client.rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.dashboard" }), {});
+    expect(client.rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.workspace-note" }), { workspaceId: "wks_1" });
+    const shown = text(tree);
+    expect(shown).toContain("重绑后的任务");
+    expect(shown).toContain("待办");
+    expect(shown).not.toContain("已删除的旧任务");
+  });
+
   it("renders nothing for an agent whose workspace is unknown", async () => {
     const { tree, client } = mount({ workspaceId: null });
     await act(async () => { await Promise.resolve(); });

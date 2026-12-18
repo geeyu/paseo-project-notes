@@ -150,6 +150,58 @@ describe("DesignCanvasView implementation handoff", () => {
     expect(host.createAgent).not.toHaveBeenCalled();
   });
 
+  it("surfaces an orchestrate error and never falls back to direct creation", async () => {
+    host.handlers.set("project-notes.dashboard", async () => ({ unchanged: false, boards: [{ projectId: "prj_x", revision: 1, items: [task] }] }));
+    host.handlers.set("project-notes.workflows.read", async () => workflows);
+    host.handlers.set("project-notes.orchestrate", async input => ({ launchId: (input as { launchId: string }).launchId, stage: "rejected", workspaceId: null, agentId: null, error: "配额不足", replayed: false }));
+    await mount();
+    let error: unknown;
+    await act(async () => { try { await host.api!.startImplementation({ slug: "home", title: "首页", prompt: "实现首页" }); } catch (caught) { error = caught; } });
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("配额不足");
+    expect(host.openAgent).not.toHaveBeenCalled();
+    expect(host.createAgent).not.toHaveBeenCalled();
+    expect(host.send).not.toHaveBeenCalled();
+  });
+
+  it("rejects a rejected launch without an agent instead of silently succeeding", async () => {
+    host.handlers.set("project-notes.dashboard", async () => ({ unchanged: false, boards: [{ projectId: "prj_x", revision: 1, items: [task] }] }));
+    host.handlers.set("project-notes.workflows.read", async () => workflows);
+    host.handlers.set("project-notes.orchestrate", async input => ({ launchId: (input as { launchId: string }).launchId, stage: "rejected", workspaceId: "wks_1", agentId: null, error: null, replayed: false }));
+    await mount();
+    let error: unknown;
+    await act(async () => { try { await host.api!.startImplementation({ slug: "home", title: "首页", prompt: "实现首页" }); } catch (caught) { error = caught; } });
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("交接失败：rejected");
+    expect(host.openAgent).not.toHaveBeenCalled();
+    expect(host.createAgent).not.toHaveBeenCalled();
+  });
+
+  it("rejects an uncertain launch without an agent", async () => {
+    host.handlers.set("project-notes.dashboard", async () => ({ unchanged: false, boards: [{ projectId: "prj_x", revision: 1, items: [task] }] }));
+    host.handlers.set("project-notes.workflows.read", async () => workflows);
+    host.handlers.set("project-notes.orchestrate", async input => ({ launchId: (input as { launchId: string }).launchId, stage: "uncertain", workspaceId: "wks_1", agentId: null, error: null, replayed: false }));
+    await mount();
+    let error: unknown;
+    await act(async () => { try { await host.api!.startImplementation({ slug: "home", title: "首页", prompt: "实现首页" }); } catch (caught) { error = caught; } });
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("交接失败：uncertain");
+    expect(host.openAgent).not.toHaveBeenCalled();
+    expect(host.createAgent).not.toHaveBeenCalled();
+  });
+
+  it("opens the agent of an uncertain launch that still returned an agentId", async () => {
+    host.handlers.set("project-notes.dashboard", async () => ({ unchanged: false, boards: [{ projectId: "prj_x", revision: 1, items: [task] }] }));
+    host.handlers.set("project-notes.workflows.read", async () => workflows);
+    host.handlers.set("project-notes.orchestrate", async input => ({ launchId: (input as { launchId: string }).launchId, stage: "uncertain", workspaceId: "wks_1", agentId: "agent-uncertain", error: null, replayed: false }));
+    await mount();
+    let via: "agent" | "chat" = "chat";
+    await act(async () => { via = await host.api!.startImplementation({ slug: "home", title: "首页", prompt: "实现首页" }); });
+    expect(via).toBe("agent");
+    expect(host.openAgent).toHaveBeenCalledWith("agent-uncertain");
+    expect(host.createAgent).not.toHaveBeenCalled();
+  });
+
   it("keeps the direct agent fallback for a design without a note", async () => {
     const unowned: DesignLibraryEntryView = { ...entry, noteId: undefined };
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

@@ -23,7 +23,7 @@ export function WideSheet({ theme, title, open, onClose, maxWidth = 860, scroll 
   return <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 40, alignItems: "center", justifyContent: "center", padding: space.lg }}>
     <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={onClose}
       style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.55)" }} />
-    <View style={{ width: "100%", maxWidth, ...(scroll ? { maxHeight: "90%" } : { height: "86%" }), overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline,
+    <View role="dialog" aria-label={title} style={{ width: "100%", maxWidth, ...(scroll ? { maxHeight: "90%" } : { height: "86%" }), overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline,
       borderColor: colors.border, backgroundColor: colors.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 48, paddingHorizontal: space.lg,
         borderBottomWidth: hairline, borderBottomColor: colors.border }}>

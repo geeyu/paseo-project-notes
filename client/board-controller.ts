@@ -85,7 +85,7 @@ type ViewState = { selection: ScopeSelection; boardLayout: boolean };
 /** The last place this host was left in: reopening the plugin returns there instead of to 全部任务. */
 function readViewState(hostId: string): Partial<ViewState> | null {
   try {
-    const raw = readPref(`project-notes.view.${hostId}`);
+    const raw = readPref(`project-notes.view.${hostId}`).value;
     if (!raw) return null;
     const value = JSON.parse(raw) as Partial<ViewState>;
     const okSelection = value.selection && typeof value.selection === "object" && ["all", "needs", "doing", "bugs", "pool", "filter"].includes(value.selection.kind);
@@ -598,9 +598,9 @@ export function useBoardController({ host, navigation, services, params, default
     }
     if (!fields.title.trim()) { setOperationError(t(creating ? "schema.bodyRequired" : "schema.titleRequired")); return; }
     if (creating) {
-      setFilters({ kind: fields.kind, includeTrash: false });
-      setSearch("");
       // A new card must be visible where it lands: clear any narrowing that would hide it.
+      setFilters({ kind: fields.kind, includeTrash: false, status: "all", workType: "all", priority: "all", tag: null, due: "all", hasDesign: false, waiting: false, spaceKey: null });
+      setSearch("");
       if (selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs" || selection.kind === "filter") setSelection({ kind: "all" });
       if (fields.kind === "task") openSection(`status:${fields.status}`);
       setSheet(returnTo ? { mode: "detail", key: returnTo } : null);

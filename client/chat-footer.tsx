@@ -58,14 +58,17 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
     // A reused Space holds several agents, each labelled with its own note: anchor on that label first, so a
     // conversation never adopts the note of the newest launch in the same Space. workspace-note only serves
     // unlabelled Spaces.
+    const readWorkspaceNote = () => client.rpc(workspaceNoteRpc, { workspaceId }).then(result => { if (live) setNote(result.note); }, () => { if (live) setNote(null); });
     if (itemId) {
       client.rpc(readDashboardRpc, {}).then(result => {
         if (!live) return;
         const item = result.unchanged ? undefined : result.boards.flatMap(board => board.items).find(candidate => candidate.id === itemId && candidate.deletedAt === null);
-        setNote(item ? chatNote(item) : null);
+        // The label pointed at a task that was since deleted: fall back to the Space's current binding.
+        if (item) setNote(chatNote(item));
+        else void readWorkspaceNote();
       }, () => { if (live) setNote(null); });
     } else {
-      client.rpc(workspaceNoteRpc, { workspaceId }).then(result => { if (live) setNote(result.note); }, () => { if (live) setNote(null); });
+      void readWorkspaceNote();
     }
     return () => { live = false; };
   }, [client, workspaceId, itemId]);
