@@ -33,6 +33,8 @@ export interface ActiveDesignSource {
   key: string;
   slug: string;
   title: string;
+  /** "report" when the design.json says kind: "report". */
+  kind?: "design" | "report";
   description?: string;
   noteId?: string;
   /** Agent ids recorded against this workspace's designs (for linking a task by its launch agent). */
@@ -50,7 +52,7 @@ function isSafeRelative(file: string): boolean {
   return parts.every(part => part && part !== "." && part !== "..");
 }
 
-function parseManifestArtboards(raw: unknown): { title: string; description?: string; artboards: DesignArtboardMeta[] } | null {
+function parseManifestArtboards(raw: unknown): { title: string; description?: string; kind?: "report"; artboards: DesignArtboardMeta[] } | null {
   if (!raw || typeof raw !== "object") return null;
   const record = raw as Record<string, unknown>;
   const title = typeof record.title === "string" && record.title.trim() ? record.title : "";
@@ -71,11 +73,11 @@ function parseManifestArtboards(raw: unknown): { title: string; description?: st
       ...(typeof entry.group === "string" && entry.group.trim() ? { group: entry.group.trim().slice(0, 200) } : {}),
     });
   }
-  return { title, ...(description ? { description } : {}), artboards };
+  return { title, ...(description ? { description } : {}), ...(record.kind === "report" ? { kind: "report" as const } : {}), artboards };
 }
 
 /** Reads design.json without throwing; missing or malformed manifests return null. */
-export async function readDesignFolderManifest(dir: string): Promise<{ title: string; description?: string; artboards: DesignArtboardMeta[] } | null> {
+export async function readDesignFolderManifest(dir: string): Promise<{ title: string; description?: string; kind?: "report"; artboards: DesignArtboardMeta[] } | null> {
   try {
     const raw: unknown = JSON.parse(await readFile(path.join(dir, "design.json"), "utf8"));
     return parseManifestArtboards(raw);
@@ -97,6 +99,38 @@ export async function liveDesignRepoRoot(env: Record<string, string | undefined>
   } catch { /* no registry */ }
   const fallback = path.join(env.HOME ?? "", "space/code/geeyu/paseo-designs");
   return (await stat(fallback).catch(() => null))?.isDirectory() ? fallback : null;
+}
+
+/** Reports live beside the design keys in their own folder: <design repo>/designs/reports/<slug>/. */
+export const REPORT_LIBRARY_KEY = "reports";
+export async function reportLibraryRoot(env: Record<string, string | undefined> = process.env): Promise<string | null> {
+  const repo = await liveDesignRepoRoot(env);
+  return repo ? path.join(repo, "designs", REPORT_LIBRARY_KEY) : null;
+}
+
+export async function listReportDesigns(env: Record<string, string | undefined> = process.env): Promise<ActiveDesignSource[]> {
+  const root = await reportLibraryRoot(env);
+  if (!root) return [];
+  const children = await readdir(root, { withFileTypes: true }).catch(() => []);
+  const sources: ActiveDesignSource[] = [];
+  for (const child of children) {
+    if (!child.isDirectory() || child.name.startsWith(".") || !SEGMENT.test(child.name)) continue;
+    const dir = path.join(root, child.name);
+    const manifest = await readDesignFolderManifest(dir);
+    if (!manifest || manifest.kind !== "report") continue;
+    const info = await stat(path.join(dir, "design.json")).catch(() => null);
+    sources.push({
+      key: REPORT_LIBRARY_KEY,
+      slug: child.name,
+      title: manifest.title || child.name,
+      kind: "report",
+      ...(manifest.description ? { description: manifest.description } : {}),
+      dir,
+      artboards: manifest.artboards,
+      ...(info ? { updatedAt: info.mtime.toISOString() } : {}),
+    });
+  }
+  return sources;
 }
 
 export async function listActiveDesigns(env: Record<string, string | undefined> = process.env): Promise<ActiveDesignSource[]> {
@@ -123,7 +157,7 @@ export async function listActiveDesigns(env: Record<string, string | undefined> 
     const agents = entry.agents && typeof entry.agents === "object" ? Object.values(entry.agents as Record<string, unknown>).filter((value): value is string => typeof value === "string" && value.trim().length > 0) : [];
     const workspaceIds = Array.isArray(entry.workspaceIds) ? entry.workspaceIds.filter((value): value is string => typeof value === "string" && value.trim().length > 0) : [];
     const direct = await readDesignFolderManifest(rootDir);
-    const slugs: Array<{ slug: string; dir: string; manifest: { title: string; description?: string; artboards: DesignArtboardMeta[] } | null }> = [];
+    const slugs: Array<{ slug: string; dir: string; manifest: { title: string; description?: string; kind?: "report"; artboards: DesignArtboardMeta[] } | null }> = [];
     if (direct) slugs.push({ slug: path.basename(rootDir), dir: rootDir, manifest: direct });
     else {
       const children = await readdir(rootDir, { withFileTypes: true }).catch(() => []);
@@ -141,6 +175,7 @@ export async function listActiveDesigns(env: Record<string, string | undefined> 
         slug: item.slug,
         title: item.manifest?.title || item.slug,
         ...(item.manifest?.description ? { description: item.manifest.description } : {}),
+        ...(item.manifest?.kind === "report" ? { kind: "report" as const } : {}),
         ...(noteId ? { noteId: noteId.replace(/^note-/, "") } : {}),
         ...(agents.length ? { agentIds: agents } : {}),
         ...(workspaceIds.length ? { workspaceIds } : {}),
@@ -154,9 +189,14 @@ export async function listActiveDesigns(env: Record<string, string | undefined> 
 }
 
 /** Resolves a design folder by key + slug: the snapshot library first, then active design-canvas folders. */
-export async function resolveDesignFolder(key: string, slug: string, env: Record<string, string | undefined> = process.env): Promise<{ dir: string; live: boolean } | null> {
+export async function resolveDesignFolder(key: string, slug: string, env: Record<string, string | undefined> = process.env): Promise<{ dir: string; live: boolean; kind?: "report" } | null> {
   const safeKey = assertSafeSegment(key, "设计库 key"); // i18n-ignore
   const safeSlug = assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+  if (safeKey === REPORT_LIBRARY_KEY) {
+    const reportRoot = await reportLibraryRoot(env);
+    const reportDir = reportRoot ? path.join(reportRoot, safeSlug) : null;
+    if (reportDir && (await stat(reportDir).catch(() => null))?.isDirectory()) return { dir: reportDir, live: true, kind: "report" };
+  }
   const libraryDir = path.join(designLibraryRoot(env), safeKey, safeSlug);
   if ((await stat(libraryDir).catch(() => null))?.isDirectory()) return { dir: libraryDir, live: false };
   const active = await listActiveDesigns(env);

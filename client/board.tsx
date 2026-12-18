@@ -26,7 +26,7 @@ import { useLaunchLinks, WorkspaceBinder } from "./launch-ui";
 import { DESIGN_BATCH, useDesignStatus } from "./design";
 import { QuickManager, QuickStrip, isTemplate, quickChanges, quickCorrections, useQuickList, useQuickSave } from "./quick-ui";
 import { quickRef, type QuickEntry } from "../shared/quick";
-import { readTaxonomyRpc, writeTaxonomyRpc, type Module, type Pool, type SavedFilter, type TaxonomyOperation } from "../shared/taxonomy";
+import { readTaxonomyRpc, writeTaxonomyRpc, type Pool, type SavedFilter, type TaxonomyOperation } from "../shared/taxonomy";
 import { DesignsPanel } from "./designs";
 import { OnboardingGuide } from "./onboarding";
 import { ExportPanel } from "./export";
@@ -66,13 +66,12 @@ function readViewState(hostId: string): Partial<ViewState> | null {
     const raw = globalThis.localStorage?.getItem(`project-notes.view.${hostId}`);
     if (!raw) return null;
     const value = JSON.parse(raw) as Partial<ViewState>;
-    const okSelection = value.selection && typeof value.selection === "object" && ["all", "needs", "doing", "bugs", "pool", "module", "filter"].includes(value.selection.kind);
+    const okSelection = value.selection && typeof value.selection === "object" && ["all", "needs", "doing", "bugs", "pool", "filter"].includes(value.selection.kind);
     return { ...(okSelection ? { selection: value.selection } : {}), ...(typeof value.boardLayout === "boolean" ? { boardLayout: value.boardLayout } : {}) };
   } catch { return null; }
 }
 const NO_POOLS: Pool[] = [];
 const NO_FILTERS: SavedFilter[] = [];
-const NO_MODULES: Module[] = [];
 const STATUS_RANK: Record<TaskStatus, number> = { doing: 0, todo: 1, done: 2 };
 let localRequestSequence = 0;
 function requestId() { return `notes-${Date.now().toString(36)}-${(++localRequestSequence).toString(36)}-${Math.random().toString(36).slice(2, 10)}`; }
@@ -114,29 +113,19 @@ export function NotesWorkspacePanel(props: PluginWorkspacePanelProps & { service
   return <NotesApp key={props.host.id} {...props} defaultProjectId={workspace?.projectId} />;
 }
 
-/** Moves one or several tasks to a pool or module; pressing a module commits at once. */
-function MoveDialog({ theme, open, count, pools, modules, onClose, onMove }: {
-  theme: PluginTheme; open: boolean; count: number; pools: readonly Pool[]; modules: readonly Module[]; onClose(): void;
-  onMove(poolId: string, moduleId: string | null): void;
+/** Moves one or several tasks to a pool; pressing a pool commits at once. */
+function MoveDialog({ theme, open, count, pools, onClose, onMove }: {
+  theme: PluginTheme; open: boolean; count: number; pools: readonly Pool[]; onClose(): void;
+  onMove(poolId: string): void;
 }) {
   const { colors } = theme;
-  const [poolId, setPoolId] = useState<string | null>(null);
-  useEffect(() => { if (open) setPoolId(pools[0]?.id ?? null); }, [open, pools]);
   return <Modal title={t("library.moveTo", { count })} open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.sm }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.moveHint")}</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, flexShrink: 0 }} contentContainerStyle={{ flexDirection: "row", gap: space.xs + 2 }}>
-        {pools.map(pool => <Chip key={pool.id} theme={theme} label={pool.name} selected={poolId === pool.id} onPress={() => setPoolId(pool.id)} />)}
-      </ScrollView>
-      {poolId ? <View style={{ gap: 2 }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={t("checklist.ungrouped")} onPress={() => onMove(poolId, null)} style={{ minHeight: 40, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: colors.surface1 }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body }}>{t("checklist.ungrouped")}</Text>
-        </Pressable>
-        {modules.filter(module => module.poolId === poolId).map(module => <Pressable key={module.id} accessibilityRole="button" accessibilityLabel={module.name} onPress={() => onMove(poolId, module.id)}
-          style={{ minHeight: 40, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: colors.surface1 }}>
-          <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{module.name}</Text>
-        </Pressable>)}
-      </View> : null}
+      {pools.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} onPress={() => onMove(pool.id)}
+        style={{ minHeight: 40, justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: colors.surface1 }}>
+        <Text style={{ color: colors.foreground, fontSize: fontSize.body }}>{pool.name}</Text>
+      </Pressable>)}
       <Button theme={theme} label={t("board.cancel")} onPress={onClose} />
     </Modal.Content>
   </Modal>;
@@ -244,13 +233,12 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     return navigation?.openWorkspace ? (workspaceId: string) => navigation.openWorkspace({ workspaceId, serverId: host.id }) : undefined;
   }, [navigation, host.id, services]);
   const launches = useLaunchLinks({ directory: services?.directory, hostId: host.id, enabled: visible, open: openAgent });
-  // The library tree: pools and their modules. Separate from the dashboard (it changes rarely) but invalidated with it.
+  // The library: pools and their repository bindings. Separate from the dashboard (it changes rarely) but invalidated with it.
   const taxKey = useMemo(() => ["project-notes", "taxonomy", host.id], [host.id]);
   const loadTaxonomy = useRpc(readTaxonomyRpc);
   const saveTaxonomy = useRpc(writeTaxonomyRpc);
   const taxonomy = useQuery({ queryKey: taxKey, retry: false, staleTime: Infinity, refetchOnWindowFocus: false, queryFn: () => loadTaxonomy({}) });
   const pools = taxonomy.data?.pools ?? NO_POOLS;
-  const modules = taxonomy.data?.modules ?? NO_MODULES;
   const filters$ = taxonomy.data?.filters ?? NO_FILTERS;
   const applyTaxonomy = async (operation: TaxonomyOperation) => {
     const current = taxonomy.data;
@@ -378,20 +366,23 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   /** A task's pool: set when filed, else the board it was written to (every legacy board became a pool). */
   const poolOf = useCallback((item: BoardItem) => item.poolId ?? item.projectId, []);
   const poolById = useMemo(() => new Map(pools.map(pool => [pool.id, pool])), [pools]);
-  const moduleById = useMemo(() => new Map(modules.map(module => [module.id, module])), [modules]);
   // A pool's bound repositories are the only choices; the first is the default. An unbound pool still gets one
   // fallback so "create and start" never opens a picker, matching the configured default.
-  const reposFor = useCallback(() => repos, [repos]);
-  const defaultRepoFor = useCallback((_poolId: string | null | undefined, moduleId?: string | null) => {
-    const moduleRepo = moduleId ? moduleById.get(moduleId)?.repoId ?? null : null;
-    if (moduleRepo && repos.some(repo => repo.id === moduleRepo)) return moduleRepo;
-    return repos[0]?.id ?? null;
-  }, [repos, moduleById]);
+  const repoIdsFor = useCallback((poolId: string | null | undefined) => {
+    const pool = poolId ? poolById.get(poolId) : null;
+    const bound = (pool?.repoIds ?? []).filter(id => repos.some(repo => repo.id === id));
+    if (bound.length) return bound;
+    return repos.some(repo => repo.id === poolId) ? [poolId!] : [];
+  }, [poolById, repos]);
+  const reposFor = useCallback((poolId: string | null | undefined) => {
+    const ids = repoIdsFor(poolId), found = ids.flatMap(id => repos.filter(repo => repo.id === id));
+    return found.length ? found : repos.slice(0, 1);
+  }, [repoIdsFor, repos]);
+  const defaultRepoFor = useCallback((poolId: string | null | undefined) => reposFor(poolId)[0]?.id ?? null, [reposFor]);
   const filterById = useMemo(() => new Map(filters$.map(filter => [filter.id, filter])), [filters$]);
   const activeFilter = selection.kind === "filter" ? filterById.get(selection.filterId) ?? null : null;
   const poolLabel = useCallback((item: BoardItem) => poolById.get(poolOf(item))?.name ?? (poolOf(item) === INBOX_PROJECT_ID ? t("board.inbox") : t("board.unnamedProject")), [poolById, poolOf]);
-  const moduleLabel = useCallback((item: BoardItem) => item.moduleId ? moduleById.get(item.moduleId)?.name ?? null : null, [moduleById]);
-  const asProject = useCallback((item: BoardItem): BoardProject => ({ id: poolOf(item), name: moduleLabel(item) ? `${poolLabel(item)} · ${moduleLabel(item)}` : poolLabel(item), path: "" }), [poolOf, poolLabel, moduleLabel]);
+  const asProject = useCallback((item: BoardItem): BoardProject => ({ id: poolOf(item), name: poolLabel(item), path: "" }), [poolOf, poolLabel]);
   const allItems = useMemo(() => boards.flatMap(snapshot => snapshot.items), [boards]);
   // Reused tag names, so a body mention like "#线上问题" matches the tag the project already uses.
   const knownTags = useMemo(() => collectTags(allItems).map(entry => entry.tag), [allItems]);
@@ -405,22 +396,20 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   /** Counts for the rail and the mobile pool screens, over live tasks only. */
   useEffect(() => {
     if (!taxonomy.data) return;
-    if ((selection.kind === "pool" || selection.kind === "module") && !pools.some(pool => pool.id === selection.poolId)) setSelection({ kind: "all" });
-    else if (selection.kind === "module" && selection.moduleId !== "__ungrouped__" && !modules.some(module => module.id === selection.moduleId)) setSelection({ kind: "pool", poolId: selection.poolId });
+    if (selection.kind === "pool" && !pools.some(pool => pool.id === selection.poolId)) setSelection({ kind: "all" });
     else if (selection.kind === "filter" && !filters$.some(filter => filter.id === selection.filterId)) setSelection({ kind: "all" });
-  }, [taxonomy.data, pools, modules, filters$, selection]);
+  }, [taxonomy.data, pools, filters$, selection]);
   const stats = useMemo(() => {
-    const pool = new Map<string, number>(), module = new Map<string, number>();
+    const pool = new Map<string, number>();
     let doing = 0, bugs = 0;
     for (const item of activeItems) {
       if (item.kind !== "task") continue;
       const poolId = poolOf(item);
       pool.set(poolId, (pool.get(poolId) ?? 0) + 1);
-      if (item.moduleId) module.set(item.moduleId, (module.get(item.moduleId) ?? 0) + 1);
       if (item.status === "doing") doing++;
       if (workTypeOf(item) === "bug") bugs++;
     }
-    return { pool, module, doing, bugs, all: [...pool.values()].reduce((sum, value) => sum + value, 0) };
+    return { pool, doing, bugs, all: [...pool.values()].reduce((sum, value) => sum + value, 0) };
   }, [activeItems, poolOf]);
   // Tasks whose agents wait for a person (approval, question) or failed: the 需要我 view and the waiting filter.
   const appliedTask = useRef<string | null>(null);
@@ -432,7 +421,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     appliedTask.current = itemId;
     setFilters({ kind: "task", includeTrash: false });
     setOperationError(null);
-    setSelection(item.moduleId ? { kind: "module", poolId: poolOf(item), moduleId: item.moduleId } : { kind: "pool", poolId: poolOf(item) });
+    setSelection({ kind: "pool", poolId: poolOf(item) });
     setDetailStack([itemKey(item)]);
     setSheet({ mode: "detail", key: itemKey(item) });
   }, [params, allItems, poolOf, setFilters]);
@@ -472,13 +461,11 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const kind: NoteKind = filters.kind === "prompt" ? "prompt" : filters.kind === "idea" ? "idea" : "task";
   const matchesSaved = (item: BoardItem, filter: SavedFilter) =>
     (!filter.poolId || poolOf(item) === filter.poolId) &&
-    (!filter.moduleId || (filter.moduleId === "__ungrouped__" ? !item.moduleId : item.moduleId === filter.moduleId)) &&
     (!filter.workType || workTypeOf(item) === filter.workType) &&
     (!filter.status || item.status === filter.status);
   const inSelection = (item: BoardItem) => {
     if (kind !== "task") return true;
     if (selection.kind === "pool") return poolOf(item) === selection.poolId;
-    if (selection.kind === "module") return poolOf(item) === selection.poolId && (selection.moduleId === "__ungrouped__" ? !item.moduleId : item.moduleId === selection.moduleId);
     if (selection.kind === "needs") return needsIds.has(item.id);
     if (selection.kind === "doing") return item.status === "doing";
     if (selection.kind === "bugs") return workTypeOf(item) === "bug";
@@ -496,16 +483,18 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const designIds = useMemo(() => {
     const ids = scoped.slice(0, DESIGN_BATCH).map(item => item.id);
     if (sheetItem && !ids.includes(sheetItem.id)) ids.push(sheetItem.id);
+    const paramItem = typeof params?.design === "string" && params.design && typeof params?.itemId === "string" ? params.itemId : null;
+    if (paramItem && !ids.includes(paramItem)) ids.push(paramItem);
     return ids;
-  }, [scoped, sheetItem]);
+  }, [scoped, sheetItem, params]);
   const designs = useDesignStatus(host.id, designIds);
   const indexed = useMemo(() => scoped.map(item => {
     const space = spaceOf(item);
     const pages = spaceEntries.flatMap(entry => entry.pages).filter(page => page.itemId === item.id)
       .map(page => ({ title: null, stage: page.workflowStage ?? page.defId, status: page.stage, error: page.error }));
-    const text = searchText(item, { poolName: poolLabel(item), moduleName: moduleLabel(item), spaces: space ? [space.entry.title, space.entry.key] : null, pages });
+    const text = searchText(item, { poolName: poolLabel(item), spaces: space ? [space.entry.title, space.entry.key] : null, pages });
     return { item, text };
-  }), [scoped, spaceOf, spaceEntries, poolLabel, moduleLabel]);
+  }), [scoped, spaceOf, spaceEntries, poolLabel]);
   const searched = useMemo(() => indexed.filter(entry => !needle || entry.text.includes(needle)).map(entry => entry.item), [indexed, needle]);
   const visibleItems = useMemo(() => searched.filter(item => matchesFilters(item, { ...filters, kind: "all" }, {
     hasDesign: Boolean(designs[item.id]), waiting: waitingIds.has(item.id), spaceKey: spaceKeyForNote(spaceMode, item) ?? spaceKeyOfItem(item),
@@ -514,7 +503,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const boardView = kind === "task" && !filters.includeTrash && !compact && boardLayout && width >= BOARD_MIN_WIDTH;
   // The phone keeps the same three statuses: tabs, swipeable pages, a tinted page per status.
   const mobileBoard = kind === "task" && !filters.includeTrash && compact && boardLayout;
-  // Cross-cutting views say which pool a task came from; a pool or module view already says it.
+  // Cross-cutting views say which pool a task came from; a pool view already says it.
   const showPool = kind === "task" && (selection.kind === "all" || selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs" || (selection.kind === "filter" && !activeFilter?.poolId));
   const byStatus = useMemo(() => {
     const columns: Record<TaskStatus, BoardItem[]> = { todo: [], doing: [], done: [] };
@@ -577,6 +566,21 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     setDesignFocusNote(itemId);
     setDesignsOpen(true);
   }, [designs, toast]);
+  // A 「设计」 entry from the chat footer or composer pill opens this task's design, or the design library when it has none yet.
+  const designParam = typeof params?.design === "string" && params.design ? params.design : null;
+  const designItem = typeof params?.itemId === "string" ? params.itemId : "";
+  const appliedDesign = useRef<string | null>(null);
+  useEffect(() => {
+    if (!designParam) { appliedDesign.current = null; return; }
+    // Each openScreen call carries a fresh design token; a later design-status refresh must not reopen a panel the person closed.
+    const token = `${designItem}:${designParam}`;
+    if (appliedDesign.current === token) return;
+    if (designItem && !Object.prototype.hasOwnProperty.call(designs, designItem)) return;
+    appliedDesign.current = token;
+    if (designItem && designs[designItem]) { setDesignFocusNote(designItem); setDesignsOpen(true); return; }
+    setDesignFocusNote(null);
+    setDesignsOpen(true);
+  }, [designParam, designItem, designs]);
   const editor = sheet?.mode === "editor" ? sheet.editor : null;
   const latestEditorItem = editor?.original ? allItems.find(item => item.id === editor.original?.id && item.projectId === editor.projectId) ?? null : null;
   const editorChangedElsewhere = Boolean(editor?.original && latestEditorItem && latestEditorItem.revision !== editor.original.revision);
@@ -602,26 +606,24 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const detailChildren = sheetItem ? allItems.filter(entry => entry.parentId === sheetItem.id && entry.deletedAt === null)
     .sort((a, b) => Number(a.status === "done") - Number(b.status === "done") || b.updatedAt.localeCompare(a.updatedAt)) : [];
   const editorParent = editor?.fields.parentId ? allItems.find(item => item.id === editor.fields.parentId) ?? null : null;
-  const editorRepos = repos;
+  const editorRepos = reposFor(editor?.fields.poolId);
 
   const openSection = (key: string) => setClosedSections(current => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
   const toggleSection = (key: string) => setClosedSections(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
   const openCreate = (status: TaskStatus = "todo", returnTo: string | null = null, parent: BoardItem | null = null) => {
     setOperationError(null);
-    // A subtask lives in the parent's board, pool, module and work type; its status starts at 待办.
+    // A subtask lives in the parent's board, pool and work type; its status starts at 待办.
     if (parent) {
       const poolId = parent.poolId ?? parent.projectId;
-      const fields: NoteFields = { ...newFields("task", "todo", { poolId, moduleId: parent.moduleId ?? null, workType: parent.workType }), parentId: parent.id, repoId: parent.repoId ?? defaultRepoFor(poolId, parent.moduleId) };
+      const fields: NoteFields = { ...newFields("task", "todo", { poolId, workType: parent.workType }), parentId: parent.id, repoId: parent.repoId ?? defaultRepoFor(poolId) };
       setDetailStack(current => current.includes(itemKey(parent)) ? current : [...current, itemKey(parent)]);
       setSheet({ mode: "editor", returnTo: itemKey(parent), editor: { original: null, projectId: parent.projectId, fields } });
       return;
     }
-    const filedPool = kind === "task" && (selection.kind === "pool" || selection.kind === "module") ? selection.poolId : activeFilter?.poolId ?? null;
+    const filedPool = kind === "task" && selection.kind === "pool" ? selection.poolId : activeFilter?.poolId ?? null;
     const suggested = defaultProjectId && projects.some(project => project.id === defaultProjectId) ? defaultProjectId : INBOX_PROJECT_ID;
     const poolId = filedPool ?? (projects.some(project => project.id === suggested) ? suggested : INBOX_PROJECT_ID);
-    const selectedModule = kind === "task" && selection.kind === "module" ? selection.moduleId : activeFilter?.moduleId ?? null;
-    const moduleId = selectedModule && selectedModule !== "__ungrouped__" ? selectedModule : null;
-    setSheet({ mode: "editor", returnTo, editor: { original: null, projectId: suggested, fields: { ...newFields(kind, status, { poolId, moduleId }), repoId: defaultRepoFor(poolId, moduleId) } } });
+    setSheet({ mode: "editor", returnTo, editor: { original: null, projectId: suggested, fields: { ...newFields(kind, status, { poolId }), repoId: defaultRepoFor(poolId) } } });
   };
   const closeSheet = () => { if (sheet?.mode === "editor" && inFlight.current) return; setSheet(null); setDetailStack([]); setOperationError(null); };
   const cancelEditor = () => {
@@ -657,7 +659,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     } catch (error) { if (mounted.current) setOperationError(errorText(error)); }
   };
   const updateDraft = (fields: Partial<Editor["fields"]>) => setSheet(current => current?.mode === "editor" ? { ...current, editor: { ...current.editor, fields: { ...current.editor.fields, ...fields } } } : current);
-  const save = async (start = false, override?: NoteFields, askAgent = false) => {
+  const save = async (start = false, override?: NoteFields, askAgent = false, workflowId?: string) => {
     if (sheet?.mode !== "editor") return;
     const { editor: draft, returnTo } = sheet;
     if (!projects.some(project => project.id === draft.projectId)) { setOperationError(t("board.invalidProject")); return; }
@@ -667,9 +669,9 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     // A new card is organized locally at once: the title is derived when blank and attributes fill gaps. The agent
     // refines exactly those fields afterwards, so creating never waits for it.
     const inferred = creating && draftFields.body.trim()
-      ? inferFields({ body: draftFields.body, kind: draftFields.kind, pools, modules, knownTags })
+      ? inferFields({ body: draftFields.body, kind: draftFields.kind, pools, knownTags })
       : null;
-    const fill = { title: false, workType: false, priority: false, tags: false, pool: false, module: false };
+    const fill = { title: false, workType: false, priority: false, tags: false, pool: false };
     if (inferred) {
       const task = fields.kind === "task";
       if (!fields.title && inferred.title) { fill.title = true; fields = { ...fields, title: inferred.title }; }
@@ -684,7 +686,6 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       if (fields.priority !== "high" && inferred.priority === "high") { fill.priority = true; fields = { ...fields, priority: "high" }; }
       if (!fields.tags?.length && inferred.tags.length) { fill.tags = true; fields = { ...fields, tags: inferred.tags }; }
       if (task && !fields.poolId && inferred.poolId) { fill.pool = true; fields = { ...fields, poolId: inferred.poolId }; }
-      if (task && !fields.moduleId && inferred.moduleId) { fill.module = true; fields = { ...fields, moduleId: inferred.moduleId }; }
     }
     if (!fields.title.trim()) { setOperationError(t(creating ? "schema.bodyRequired" : "schema.titleRequired")); return; }
     if (creating) {
@@ -702,7 +703,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
         if (start) {
           const created = result.board.items.find(item => item.id === result.itemId);
           if (created && askAgent) chooseAgent(created);
-          else if (created) void startNote(created);
+          else if (created) void startNote(created, workflowId);
         } else toast.show(t("library.saved"), { variant: "success" });
       }).catch(error => {
         if (!mounted.current) return;
@@ -746,14 +747,14 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     setBulkBusy(false);
     if (done) { setSelectedIds(null); toast.show(t("library.updated", { count: done }), { variant: "success" }); }
   };
-  const moveSelected = async (poolId: string, moduleId: string | null) => {
+  const moveSelected = async (poolId: string) => {
     const items = moving;
     setMoving(null);
     if (!items?.length || bulkBusy) return;
     setBulkBusy(true);
     let done = 0;
     for (const item of items) {
-      const result = await perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields: { poolId, moduleId } });
+      const result = await perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields: { poolId } });
       if (!result) break;
       done++;
     }
@@ -771,14 +772,14 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   };
 
   /** One click starts a note in its configured repository with the remembered Agent 配置; 启动设置 can change it. */
-  const startNote = async (item: BoardItem) => {
+  const startNote = async (item: BoardItem, workflow?: string) => {
     if (starting.current.has(item.id)) return;
     starting.current.add(item.id);
     setPendingKey(itemKey(item));
     try {
       setSheet(null);
       const result = await orchestrate({ launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
-        sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId, ...(item.repoId ? { repoId: item.repoId } : {}) });
+        sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId, ...(item.repoId ? { repoId: item.repoId } : {}), ...(workflow ? { workflow } : {}) });
       void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", host.id] });
       void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] });
       if (!mounted.current) return;
@@ -840,8 +841,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     remove: item => latest.current.remove(item), restore: item => latest.current.restore(item), status: (item, next) => latest.current.status(item, next), update: (item, fields) => latest.current.update(item, fields),
   }), []);
   const filing = (item: BoardItem) => ({
-    poolName: poolLabel(item), moduleName: moduleLabel(item), pools, modules,
-    onFiling: (poolId: string, moduleId: string | null) => actions.update(item, { poolId, moduleId }),
+    poolName: poolLabel(item), pools,
+    onFiling: (poolId: string) => actions.update(item, { poolId }),
   });
 
   // ── Toolbar ────────────────────────────────────────────────────────────────────────────────────────────
@@ -851,13 +852,11 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const searchPlaceholder = filters.includeTrash ? t("board.searchTrash") : t("board.search", { kind: kindNoun(kind) });
   const searchField = <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={searchPlaceholder} />;
   const sync = syncState ? <SyncStatus theme={theme} state={syncState} label={syncState === "syncing" && !compact ? t("board.syncing") : undefined} /> : null;
-  const activePoolId = selection.kind === "pool" || selection.kind === "module" ? selection.poolId : activeFilter?.poolId ?? null;
+  const activePoolId = selection.kind === "pool" ? selection.poolId : activeFilter?.poolId ?? null;
   const selectionPool = activePoolId ? poolById.get(activePoolId) ?? null : null;
-  const selectionModule = selection.kind === "module" ? moduleById.get(selection.moduleId) ?? null : null;
   const title = activeFilter ? activeFilter.name
     : selection.kind === "needs" ? t("library.needs") : selection.kind === "bugs" ? t("library.bugs")
-      : selection.kind === "module" && selection.moduleId === "__ungrouped__" ? t("checklist.ungrouped")
-        : selectionModule ? selectionModule.name : selectionPool ? selectionPool.name : t("library.all");
+      : selectionPool ? selectionPool.name : t("library.all");
   const openSpacePanel = (target?: SpacePanelTarget) => { setSpaceTarget(target); setSpaceOpen(true); };
   const openSettings = () => {
     if (services?.openSettings) services.openSettings();
@@ -869,8 +868,8 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       { value: "board", label: t("boardShell.viewBoard") },
       { value: "list", label: t("boardShell.viewList") },
     ]} />;
-  const scopeSelect = <ScopeSelect theme={theme} compact={compact} disabled={!taxonomy.data} pools={pools} modules={modules} filters={filters$}
-    stats={{ ...stats, pool: stats.pool, module: stats.module }} needsCount={needsIds.size} value={kind === "task" ? selection : { kind: "all" }}
+  const scopeSelect = <ScopeSelect theme={theme} compact={compact} disabled={!taxonomy.data} pools={pools} filters={filters$}
+    stats={stats} needsCount={needsIds.size} value={kind === "task" ? selection : { kind: "all" }}
     onChange={next => { setSelection(next); if (kind !== "task") setFilters({ kind: "task" }); }} onManage={() => setManageOpen(true)} />;
   const filterButton = <IconButton theme={theme} icon="Filter" label={t("library.filters")} active={filterPanelOpen || hasActiveFilters(filters)} badge={hasActiveFilters(filters)}
     onPress={() => setFilterPanelOpen(value => !value)} />;
@@ -987,7 +986,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   else if (boardView) content = <View style={{ flex: 1, minHeight: 0, flexDirection: "row", gap: space.md, paddingHorizontal: space.md }}>{STATUSES.map(column)}</View>;
   else content = list;
 
-  const createHere = selection.kind === "module" ? selectionModule?.name : selection.kind === "pool" ? selectionPool?.name : activeFilter?.poolId ? poolById.get(activeFilter.poolId)?.name ?? null : null;
+  const createHere = selection.kind === "pool" ? selectionPool?.name : activeFilter?.poolId ? poolById.get(activeFilter.poolId)?.name ?? null : null;
   const sheetTitle = sheet?.mode === "editor" ? (sheet.editor.original ? t("board.edit", { kind: kindNoun(sheet.editor.fields.kind) })
     : sheet.editor.fields.kind === "task" && createHere ? t("editor.newIn", { name: createHere }) : t("board.create", { kind: kindNoun(sheet.editor.fields.kind) }))
     : sheetItem ? (sheetItem.deletedAt ? t("board.trashDetail", { kind: KIND_LABELS[sheetItem.kind] }) : t("board.detail", { kind: KIND_LABELS[sheetItem.kind] })) : "";
@@ -1027,21 +1026,29 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       <Button theme={theme} label={createLabel} icon="Plus" variant="primary" grow disabled={!board.data} onPress={() => openCreate()} />
     </View> : null}
 
-    <Modal title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onOpenChange={open => { if (!open) dismissSheet(); }}>
-      {/* The editor bounds its own scrolling so 保存 stays pinned. */}
-      <Modal.Content scrollable={!editor} contentContainerStyle={editor ? { padding: 0, gap: 0 } : { padding: space.xl, gap: space.lg }}>
-        {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
-          pools={pools} modules={modules} repos={editorRepos} knownTags={knownTags} onFiling={(poolId, moduleId) => updateDraft({ poolId, moduleId, repoId: defaultRepoFor(poolId, moduleId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
-          onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={fields => void save(true, fields)} onChooseAgent={fields => void startWithAgent(fields)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
-          onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} /> : null}
-      </Modal.Content>
-    </Modal>
+    {editor ? (compact
+      ? <Modal title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onOpenChange={open => { if (!open) dismissSheet(); }}>
+          <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+            <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
+          pools={pools} repos={editorRepos} knownTags={knownTags} onFiling={poolId => updateDraft({ poolId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
+          onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId) => void save(true, fields, false, workflowId)} onChooseAgent={fields => void startWithAgent(fields)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
+          onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
+    
+          </Modal.Content>
+        </Modal>
+      : <WideSheet theme={theme} title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onClose={dismissSheet} maxWidth={760} scroll={false}>
+          <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
+          pools={pools} repos={editorRepos} knownTags={knownTags} onFiling={poolId => updateDraft({ poolId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
+          onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId) => void save(true, fields, false, workflowId)} onChooseAgent={fields => void startWithAgent(fields)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
+          onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
+    
+        </WideSheet>) : null}
     <WideSheet theme={theme} title={sheetTitle} open={sheet?.mode === "detail" && sheetItem !== null && !compact} onClose={dismissSheet}>
       {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
       {sheet?.mode === "detail" && sheetItem ? <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setPurgeItem(sheetItem); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={() => openDesign(sheetItem.id)} {...filing(sheetItem)}
         parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
         onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
-        onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}
+        onOpenItem={target => openDetail(target, true)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}
         onOpenSession={openAgent} onOpenSettings={openSettings} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} /> : null}
     </WideSheet>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
@@ -1052,14 +1059,14 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       onOpenTask={itemId => { const item = allItems.find(entry => entry.id === itemId); if (item) openDetail(item); }}
       onOpenSpace={openWorkspace} onOpenSession={openAgent} onOpenDesign={openDesign} />
     <ArchivePanel theme={theme} hostId={host.id} open={archiveTab !== null} onClose={() => setArchiveTab(null)} initialTab={archiveTab ?? "done"}
-      items={allItems} poolLabel={poolLabel} moduleLabel={moduleLabel} actions={actions} busyKey={pendingKey} launches={launches}
+      items={allItems} poolLabel={poolLabel} actions={actions} busyKey={pendingKey} launches={launches}
       onOpenDesign={openDesign} onPurge={item => void actionPurge(item)} onOpenItem={item => openDetail(item)} onEmptyTrash={() => void actionEmptyTrash()} />
-    <TaxonomyManager theme={theme} hostId={host.id} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} modules={modules} repos={repos} stats={stats} apply={applyTaxonomy}
+    <TaxonomyManager theme={theme} hostId={host.id} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} repos={repos} stats={stats} apply={applyTaxonomy}
       error={operationError} onDismiss={() => setOperationError(null)} onOpenSpace={openWorkspace} />
     {services ? <QuickManager theme={theme} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} find={quickNote} busy={quickBusy} error={quickError}
       onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))} /> : null}
     {launchItem ? <LaunchDialog key={`${host.id}:${itemKey(launchItem)}`} theme={theme} host={host} layout={{ ...layout, compact }} navigation={navigation}
-      repoIds={repos.map(repo => repo.id)} defaultRepoId={launchItem.repoId ?? defaultRepoFor(launchItem.poolId ?? launchItem.projectId, launchItem.moduleId)}
+      repoIds={reposFor(launchItem.poolId ?? launchItem.projectId).map(repo => repo.id)} defaultRepoId={launchItem.repoId ?? defaultRepoFor(launchItem.poolId ?? launchItem.projectId)}
       item={allItems.find(item => itemKey(item) === itemKey(launchItem)) ?? launchItem} open={launchOpen} onOpenChange={closeLaunch} /> : null}
     {compact && sheet?.mode === "detail" && sheetItem ? <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 30, backgroundColor: colors.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
@@ -1073,7 +1080,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
           onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={() => openDesign(sheetItem.id)} hideStart hideEdit {...filing(sheetItem)}
           parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
           onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
-          onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}
+          onOpenItem={target => openDetail(target, true)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}
           onOpenSession={openAgent} onOpenSettings={openSettings} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} />
       </ScrollView>
       <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
@@ -1094,11 +1101,10 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       </Modal.Content>
     </Modal>
     <WorkspaceBinder theme={theme} hostId={host.id} item={bindItem} open={bindItem !== null} onOpenChange={open => { if (!open) setBindItem(null); }} />
-    <MoveDialog theme={theme} open={moving !== null} count={moving?.length ?? 0} pools={pools} modules={modules} onClose={() => setMoving(null)} onMove={(poolId, moduleId) => void moveSelected(poolId, moduleId)} />
+    <MoveDialog theme={theme} open={moving !== null} count={moving?.length ?? 0} pools={pools} onClose={() => setMoving(null)} onMove={poolId => void moveSelected(poolId)} />
     <ActionMenu theme={theme} title={cardMenu?.title ?? ""} open={cardMenu !== null} onClose={() => setCardMenu(null)} actions={cardMenu ? [
       { key: "open", label: t("library.openTask"), icon: "Maximize2", onPress: () => actions.open(cardMenu) },
-      ...(cardMenu.kind === "task" && cardMenu.deletedAt === null ? [{ key: "child", section: t("board.sectionContent"), label: t("detail.newChild"), icon: "Layers", onPress: () => openCreate("todo", itemKey(cardMenu), cardMenu) }] : []),
-      { key: "edit", section: t("board.sectionContent"), label: t("detail.edit"), icon: "Pencil", onPress: () => setSheet({ mode: "editor", editor: editorFor(cardMenu), returnTo: null }) },
+        { key: "edit", section: t("board.sectionContent"), label: t("detail.edit"), icon: "Pencil", onPress: () => setSheet({ mode: "editor", editor: editorFor(cardMenu), returnTo: null }) },
       { key: "move", section: t("board.sectionView"), label: t("detail.move"), icon: "FolderInput", onPress: () => setMoving([cardMenu]) },
       { key: "pin", section: t("board.sectionManage"), label: cardMenu.pinned ? t("detail.pinned") : t("detail.pin"), icon: "Pin", onPress: () => actions.update(cardMenu, { pinned: !cardMenu.pinned }) },
       { key: "priority", section: t("board.sectionManage"), label: cardMenu.priority === "high" ? t("detail.priority") : t("detail.markPriority"), icon: "Flag", onPress: () => actions.update(cardMenu, { priority: cardMenu.priority === "high" ? "normal" : "high" }) },

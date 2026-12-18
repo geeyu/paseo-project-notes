@@ -73,13 +73,12 @@ describe("choosing a repository", () => {
     expect(chooseRepoId(["missing"], valid)).toBeNull();
   });
 
-  it("resolves the module binding between the note and the pool order", () => {
-    const valid = new Set(["explicit", "note", "module", "pool-a", "first"]);
-    expect(resolveNoteRepoId({ explicit: "explicit", noteRepoId: "note", moduleRepoId: "module", poolRepoIds: ["pool-a"], firstProjectId: "first" }, valid)).toBe("explicit");
-    expect(resolveNoteRepoId({ noteRepoId: "note", moduleRepoId: "module", poolRepoIds: ["pool-a"], firstProjectId: "first" }, valid)).toBe("note");
-    expect(resolveNoteRepoId({ noteRepoId: null, moduleRepoId: "module", poolRepoIds: ["pool-a"], firstProjectId: "first" }, valid)).toBe("module");
-    expect(resolveNoteRepoId({ moduleRepoId: "missing", poolRepoIds: ["pool-a"], firstProjectId: "first" }, valid)).toBe("pool-a");
-    expect(resolveNoteRepoId({ moduleRepoId: null, poolRepoIds: [], firstProjectId: "first" }, valid)).toBe("first");
+  it("resolves the pool's ordered repositories between the note and the fallbacks", () => {
+    const valid = new Set(["explicit", "note", "pool-a", "pool-b", "first"]);
+    expect(resolveNoteRepoId({ explicit: "explicit", noteRepoId: "note", poolRepoIds: ["pool-a", "pool-b"], firstProjectId: "first" }, valid)).toBe("explicit");
+    expect(resolveNoteRepoId({ noteRepoId: "note", poolRepoIds: ["pool-a", "pool-b"], firstProjectId: "first" }, valid)).toBe("note");
+    expect(resolveNoteRepoId({ noteRepoId: null, poolRepoIds: ["missing", "pool-b", "pool-a"], firstProjectId: "first" }, valid)).toBe("pool-b");
+    expect(resolveNoteRepoId({ noteRepoId: null, poolRepoIds: [], firstProjectId: "first" }, valid)).toBe("first");
   });
 });
 
@@ -98,7 +97,7 @@ describe("configured workflow stages", () => {
             name: "定制流程",
             stages: [{
               id: "run", role: "orchestrator", skills: ["demo"], syncNote: true,
-              template: "{syncNote}【自定义】{pool}/{module} · {title}\n{body}", labels: { "design-canvas/enabled": "true" },
+              template: "{syncNote}【自定义】{pool} · {title}\n{body}", labels: { "design-canvas/enabled": "true" },
             }],
           },
         },
@@ -106,10 +105,10 @@ describe("configured workflow stages", () => {
     });
     const task = item(childId, "实现登录", "详细正文");
     const withReview = { ...options, agents: [...options.agents, { id: "review", name: "审查", provider: "omp", model: "m", modeId: null, thinkingOptionId: null }] };
-    const launch = orchestrationInput({ ...input, workflow: "custom" }, task, withReview, "/plugin/bin/notes.mjs", null, config, { pool: "AI 伴学", poolId: "pool-ai", module: "训练营" });
+    const launch = orchestrationInput({ ...input, workflow: "custom" }, task, withReview, "/plugin/bin/notes.mjs", null, config, { pool: "AI 伴学", poolId: "pool-ai" });
     expect(launch).toMatchObject({ profileId: "review", defId: "custom", workflowStage: "run", workflowVersion: 1, poolId: "pool-ai", poolName: "AI 伴学", labels: { "design-canvas/enabled": "true" } });
     expect(launch.prompt).toContain(`node "/plugin/bin/notes.mjs" update ${childId} --status doing`);
-    expect(launch.prompt).toContain("【自定义】AI 伴学/训练营 · 实现登录\n详细正文");
+    expect(launch.prompt).toContain("【自定义】AI 伴学 · 实现登录\n详细正文");
     expect(launch.prompt).toContain("[skill: demo]\nSKILL_BODY_MARKER");
   });
 

@@ -9,8 +9,8 @@ import { Platform, Pressable, Text, View } from "react-native";
  * Wide centered dialog for long-form surfaces (task detail) that need more room than the host's 520px Modal.
  * Renders inside the plugin surface with a backdrop, header close button and Esc handling.
  */
-export function WideSheet({ theme, title, open, onClose, maxWidth = 860, children }: {
-  theme: PluginTheme; title: string; open: boolean; onClose(): void; maxWidth?: number; children: ReactNode;
+export function WideSheet({ theme, title, open, onClose, maxWidth = 860, scroll = true, children }: {
+  theme: PluginTheme; title: string; open: boolean; onClose(): void; maxWidth?: number; scroll?: boolean; children: ReactNode;
 }) {
   const { colors } = theme;
   useEffect(() => {
@@ -23,7 +23,7 @@ export function WideSheet({ theme, title, open, onClose, maxWidth = 860, childre
   return <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 40, alignItems: "center", justifyContent: "center", padding: space.lg }}>
     <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={onClose}
       style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.55)" }} />
-    <View style={{ width: "100%", maxWidth, maxHeight: "90%", overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline,
+    <View style={{ width: "100%", maxWidth, ...(scroll ? { maxHeight: "90%" } : { height: "86%" }), overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline,
       borderColor: colors.border, backgroundColor: colors.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 48, paddingHorizontal: space.lg,
         borderBottomWidth: hairline, borderBottomColor: colors.border }}>
@@ -31,9 +31,9 @@ export function WideSheet({ theme, title, open, onClose, maxWidth = 860, childre
         <Spacer />
         <IconButton theme={theme} icon="X" label={t("spacePanelUi.close")} onPress={onClose} />
       </View>
-      <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
+      {scroll ? <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
         {children}
-      </ScrollView>
+      </ScrollView> : <View style={{ flex: 1, minHeight: 0 }}>{children}</View>}
     </View>
   </View>;
 }

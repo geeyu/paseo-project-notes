@@ -196,5 +196,7 @@
   "noAgent": "No agent session is available for this design's task yet.",
   "startDesignNeedsTask": "Start a new design from a task's design workflow.",
   "snapshotNoAgent": "This is an archived snapshot with no linked agent session; open its task or start the design again from that task.",
-  "openAgentChat": "Open agent chat"
+  "openAgentChat": "Open agent chat",
+  "readable": "Readable",
+  "overview": "Overview"
 }

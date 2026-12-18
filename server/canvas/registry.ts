@@ -57,11 +57,13 @@ const ZERO_STAMP = "\u0000";
 /** A note's directory is its id; a workspace without a note is named by a path digest. */
 const NOTE_KEY_RE = /^note-[0-9a-f-]{36}$/;
 const WORKSPACE_KEY_RE = /^ws-[0-9a-f]{12}$/;
-const DESIGN_DIR_RE = /^designs\/(?:note-[0-9a-f-]{36}|ws-[0-9a-f]{12})$/;
+const DESIGN_DIR_RE = /^designs\/(?:note-[0-9a-f-]{36}|ws-[0-9a-f]{12}|reports)$/;
+/** The reserved design key of the report library; reports live in designs/reports/<slug>. */
+export const REPORT_LIBRARY_KEY = "reports";
 
 /** The one place that decides whether a registry key may be used in a path. */
 export function isValidDesignKey(designKey: string): boolean {
-  return NOTE_KEY_RE.test(designKey) || WORKSPACE_KEY_RE.test(designKey);
+  return NOTE_KEY_RE.test(designKey) || WORKSPACE_KEY_RE.test(designKey) || designKey === REPORT_LIBRARY_KEY;
 }
 
 /** The one place that decides whether a registry folder may be used in a path. */

@@ -56,10 +56,14 @@ export interface MobileCanvasPanelProps {
   sendDisabledReason: string | null;
   /** Opens the chat of an agent (for a new design started from the empty state). */
   openAgent?(agentId: string): void;
+  /** Shows a close button in the toolbar (dialog without its own header). */
+  onClose?(): void;
+  /** Native dialog already has the host Modal header: hide the toolbar and move its actions into the bottom bar. */
+  hideTopBar?: boolean;
   t(key: string, values?: Record<string, string | number>): string;
 }
 
-export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, sendDisabledReason, openAgent, t }: MobileCanvasPanelProps) {
+export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, sendDisabledReason, openAgent, t, onClose, hideTopBar = false }: MobileCanvasPanelProps) {
   const colors = theme.colors;
   const size = { sm: 13, base: 16, lg: 20 };
   const paseo = usePaseo();
@@ -631,10 +635,10 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
         style={{
           flexDirection: "row",
           alignItems: "center",
-          gap: 6,
-          height: 44,
-          paddingHorizontal: 12,
-          borderRadius: 22,
+          gap: 5,
+          height: 38,
+          paddingHorizontal: 10,
+          borderRadius: 19,
           borderWidth: 1,
           borderColor: on ? colors.accent : colors.border,
           backgroundColor: on ? colors.surface2 : colors.surface1,
@@ -670,21 +674,21 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     const hasPending = openTotal > 0;
     const canSend = hasPending && agentId !== null && !sendDisabledReason;
     return (
-      <View pointerEvents="box-none" style={{ position: "absolute", left: 8, right: 8, bottom: 10 }}>
+      <View pointerEvents="box-none" style={{ position: "absolute", left: 8, right: 8, bottom: 6 }}>
         <View
           style={{
             flexDirection: "row",
             alignItems: "center",
             gap: 6,
-            height: 48,
-            paddingHorizontal: 6,
-            borderRadius: 24,
+            height: 40,
+            paddingHorizontal: 4,
+            borderRadius: 20,
             borderWidth: 1,
             borderColor: colors.border,
             backgroundColor: colors.surface1,
           }}
         >
-          <Pressable
+          {hasPending ? <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("comments")}
             onPress={() => {
@@ -695,9 +699,9 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
               flexDirection: "row",
               alignItems: "center",
               gap: 6,
-              height: 44,
-              paddingHorizontal: 12,
-              borderRadius: 22,
+              height: 36,
+              paddingHorizontal: 10,
+              borderRadius: 18,
               flexShrink: 1,
               minWidth: 0,
               backgroundColor: hasPending ? colors.surface2 : "transparent",
@@ -717,7 +721,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
             >
               {t("draftCount", { count: openTotal })}
             </Text>
-          </Pressable>
+          </Pressable> : null}
           <View style={{ flex: 1 }} />
           {activeBoard && activeBoard.kind !== "image" && activeBoard.height == null ? (
             <View
@@ -763,9 +767,9 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
             disabled={!activeBoard}
             onPress={() => canvasControl.current?.toggleFit()}
             style={{
-              height: 44,
-              paddingHorizontal: 12,
-              borderRadius: 22,
+              height: 36,
+              paddingHorizontal: 10,
+              borderRadius: 18,
               alignItems: "center",
               justifyContent: "center",
               backgroundColor: colors.surface2,
@@ -775,7 +779,37 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
               {activeFitted ? t("zoomFit") : `${activePercent}%`}
             </Text>
           </Pressable>
-          <Pressable
+          {hideTopBar && activeBoard && activeBoard.kind !== "image" ? <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("annotate")}
+            accessibilityState={{ selected: annotate }}
+            onPress={toggleAnnotate}
+            style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center", borderRadius: 18, borderWidth: 1, borderColor: annotate ? colors.accent : colors.border, backgroundColor: annotate ? colors.accent : colors.surface2 }}
+          >
+            <Icon name="PenLine" size={16} color={annotate ? colors.accentForeground : colors.foregroundMuted} />
+          </Pressable> : null}
+          {hideTopBar ? <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("deliver")}
+            disabled={!canDeliver}
+            onPress={() => void deliver()}
+            style={{ height: 36, paddingHorizontal: 10, borderRadius: 18, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: canDeliver ? colors.accent : colors.border, backgroundColor: canDeliver ? colors.accent : colors.surface2 }}
+          >
+            {publishing ? <ActivityIndicator size="small" color={colors.foregroundMuted} /> : <Text style={{ color: canDeliver ? colors.accentForeground : colors.foregroundMuted, fontSize: size.sm }}>{t("deliver")}</Text>}
+          </Pressable> : null}
+          {hideTopBar ? <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("refresh")}
+            disabled={refreshing}
+            onPress={() => void refresh()}
+            style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}
+          >
+            <Icon name={refreshing ? "Loader" : "RefreshCw"} size={17} color={colors.foregroundMuted} />
+          </Pressable> : null}
+          {hideTopBar && onClose ? <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={onClose} style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}>
+            <Icon name="X" size={17} color={colors.foregroundMuted} />
+          </Pressable> : null}
+          {hasPending ? <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("sendComments", { count: openTotal })}
             disabled={!canSend}
@@ -784,9 +818,9 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
               setCommentsOpen(true);
             }}
             style={{
-              height: 44,
-              paddingHorizontal: 14,
-              borderRadius: 22,
+              height: 36,
+              paddingHorizontal: 12,
+              borderRadius: 18,
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "center",
@@ -803,7 +837,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
                 </Text>
               </>
             )}
-          </Pressable>
+          </Pressable> : null}
         </View>
       </View>
     );
@@ -814,14 +848,14 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
     const artboard = artboards[index];
     return (
       <View style={{ flex: 1 }}>
-        <ScrollView
+        {artboards.length > 1 ? <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           style={{ flexGrow: 0 }}
-          contentContainerStyle={{ paddingHorizontal: 12, gap: 8, paddingVertical: 8 }}
+          contentContainerStyle={{ paddingHorizontal: 10, gap: 6, paddingVertical: 4 }}
         >
           {artboards.map((item, at) => chip(item, at))}
-        </ScrollView>
+        </ScrollView> : null}
         {/* Everything under the chips is the picture: the page gets it whole and moves inside it. */}
         <View
           style={{ flex: 1 }}
@@ -954,13 +988,14 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
-      <View
+      {hideTopBar ? null : <View
         style={{
           flexDirection: "row",
           alignItems: "center",
-          gap: 8,
-          paddingHorizontal: 16,
-          paddingVertical: 10,
+          gap: 6,
+          paddingHorizontal: 12,
+          paddingVertical: 4,
+          minHeight: 44,
           borderBottomWidth: 1,
           borderColor: colors.border,
         }}
@@ -972,7 +1007,7 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
           onPress={() => setPickerOpen(true)}
           style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0 }}
         >
-          <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: size.base, fontWeight: "600" }}>
+          <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: size.sm, fontWeight: "600" }}>
             {title ?? t("panelTitle")}
           </Text>
           {canSwitch ? <Icon name="ChevronDown" size={15} color={colors.foregroundMuted} /> : null}
@@ -988,8 +1023,8 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
               flexDirection: "row",
               alignItems: "center",
               gap: 4,
-              height: 44,
-              paddingHorizontal: 10,
+              height: 36,
+              paddingHorizontal: 8,
               borderRadius: 8,
               borderWidth: 1,
               borderColor: annotate ? colors.accent : colors.border,
@@ -1054,11 +1089,16 @@ export function MobileCanvasPanel({ theme, workspaceId, initialSlug, agentId, se
           accessibilityLabel={t("refresh")}
           disabled={refreshing}
           onPress={() => void refresh()}
-          style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center" }}
+          style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}
         >
           <Icon name={refreshing ? "Loader" : "RefreshCw"} size={18} color={colors.foregroundMuted} />
         </Pressable>
-      </View>
+        {onClose ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={onClose} style={{ width: 36, height: 36, alignItems: "center", justifyContent: "center" }}>
+            <Icon name="X" size={18} color={colors.foregroundMuted} />
+          </Pressable>
+        ) : null}
+      </View>}
       {published && published.slug === activeSlug ? (
         <View
           style={{
@@ -1420,9 +1460,9 @@ function PageCanvas({
   // and the viewer's width in phone view, so the user can read the layout that was actually designed.
   const frameWidth = Math.max(1, fixed || viewMode === "desktop" ? artboard.width : viewport.width);
   const frameHeight = Math.max(1, fixed ? (artboard.height ?? 1) : (measuredHeight ?? viewport.height));
-  // A frame smaller than the viewer is centered in it; a larger one starts at its top-left corner.
+  // Center horizontally when narrower; always start at the top so a short page never floats mid-screen.
   const offsetX = frameWidth < viewport.width ? (viewport.width - frameWidth) / 2 : 0;
-  const offsetY = frameHeight < viewport.height ? (viewport.height - frameHeight) / 2 : 0;
+  const offsetY = 0;
   const scale = zoom ?? 1;
   // Fitting only ever shrinks, so a page at 100% toggles to it and a page showing it reads as fitted.
   const fitted = fit < 1 && Math.abs(scale - fit) < 0.005;

@@ -24,10 +24,10 @@ describe("board at the size limit", () => {
     const file = join(root, store.boardFile(projectId));
     expect((await stat(file)).size).toBeLessThanOrEqual(limit);
     let board = await store.read(projectId), first = board.items[0]!;
-    const status = await store.write({ projectId, requestId: requestId(), operation: { type: "update", id: first.id, expectedRevision: first.revision, fields: { status: "done" } } });
-    expect(status.board.items.find(item => item.id === first.id)?.status).toBe("done");
+    const priority = await store.write({ projectId, requestId: requestId(), operation: { type: "update", id: first.id, expectedRevision: first.revision, fields: { priority: "high" } } });
+    expect(priority.board.items.find(item => item.id === first.id)?.priority).toBe("high");
     // Shortening content must also work without reserving more space for the new history reference.
-    first = status.board.items.find(item => item.id === first.id)!;
+    first = priority.board.items.find(item => item.id === first.id)!;
     const shortened = await store.write({ projectId, requestId: requestId(), operation: { type: "update", id: first.id, expectedRevision: first.revision, fields: { body: "短正文" } } });
     expect(shortened.board.items.find(item => item.id === first.id)?.body).toBe("短正文");
     board = await store.read(projectId);

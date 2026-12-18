@@ -22,7 +22,7 @@ const theme = {
 };
 const note: ChatNote = { projectId: "prj_x", itemId: "00000000-0000-4000-8000-000000000001", title: "登录页崩溃", status: "doing", workType: "bug" };
 const task = { id: note.itemId, projectId: "prj_x", kind: "task", title: "登录页崩溃", body: "", status: "doing", priority: "normal", pinned: false,
-  tags: [], due: null, source: null, parentId: null, poolId: null, moduleId: null, repoId: null, workType: "bug", completedAt: null,
+  tags: [], due: null, source: null, parentId: null, poolId: null, repoId: null, workType: "bug", completedAt: null,
   revision: 3, createdAt: "2026-12-12T00:00:00.000Z", updatedAt: "2026-12-12T00:00:00.000Z", deletedAt: null };
 
 function directoryFor(workspaceId: string | null): AgentDirectory {
@@ -36,7 +36,7 @@ function mount(options: { workspaceId?: string | null; note?: ChatNote | null } 
     if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: [task] }] };
     if (contract.name === "project-notes.bind-workspace") return bind();
     if (contract.name === "project-notes.bind-new-note") return { launchId: "bind-new-1", stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: "00000000-0000-4000-8000-000000000002", error: null, replayed: false };
-    if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: [{ id: "__inbox__", name: "AI伴学", color: "blue", createdAt: "2026-01-01T00:00:00.000Z" }], modules: [{ id: "mod-1", poolId: "__inbox__", name: "登录", createdAt: "2026-01-01T00:00:00.000Z" }] };
+    if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: [{ id: "__inbox__", name: "AI伴学", color: "blue", repoIds: [], createdAt: "2026-01-01T00:00:00.000Z" }] };
     if (contract.name === "project-notes.space-draft") return { title: "登录页点不动了", body: "登录页点不动了，一直转圈", workType: "bug" };
     throw new Error(`unexpected ${contract.name}`);
   });
@@ -95,10 +95,9 @@ describe("chat footer", () => {
     expect(body.props.defaultValue).toBe("登录页点不动了，一直转圈");
     await act(async () => { title.props.onChangeText("Safari 下登录页一直转圈"); });
     await press(tree, "AI伴学");
-    await press(tree, "登录");
     await press(tree, "创建并绑定");
     expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.bind-new-note" }), {
-      workspaceId: "wks_1", title: "Safari 下登录页一直转圈", body: "登录页点不动了，一直转圈", workType: "bug", poolId: "__inbox__", moduleId: "mod-1",
+      workspaceId: "wks_1", title: "Safari 下登录页一直转圈", body: "登录页点不动了，一直转圈", workType: "bug", poolId: "__inbox__",
     });
     expect(text(tree)).toContain("Safari 下登录页一直转圈");
     expect(text(tree)).toContain("待办");

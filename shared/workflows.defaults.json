@@ -53,6 +53,6 @@
     "task": "【任务】手记 #{id} · {title}\n{body}",
     "parent": "【父任务】{title}\n{body}\n\n",
     "syncNote": "- 开始时执行 `node \"{cli}\" update {itemId} --status doing`，让手记进入「进行中」。\n",
-    "analyze": "你是需求整理助手。只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。字段：title（字符串）、workType（requirement、bug、chore 之一）、priority（normal 或 high）、tags（字符串数组）、poolName（字符串或 null）、moduleName（字符串或 null）。规则：title 用 6–24 个字概括“对象 + 具体问题或目标”，能直接当任务名；不要照抄正文第一句，不要只写“测试/需求/问题/优化”，去掉“帮我、需要、请、看看”等口头词。workType：bug = 已有功能报错、异常、崩溃、闪退、卡顿、白屏、失效、数据错乱、行为不符合预期或线上问题；只要正文描述了已有功能的问题，即使同时提出优化、改进或希望改成什么，也一律 bug。requirement = 全新能力或主动调整，且正文没有任何异常描述；chore = 重构、依赖、文档、清理、发布流程。priority 仅在线上、崩溃、阻塞、紧急时 high。tags 从正文提取 0–5 个短标签，不要造词。poolName、moduleName 只能从下面列表里选，无法确定填 null。\n需求池：{pools}\n模块：{modules}\n{current}\n{heading}\n{body}"
+    "analyze": "你是需求整理助手。只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。字段：title（字符串）、workType（requirement、bug、chore 之一）、priority（normal 或 high）、tags（字符串数组）、poolName（字符串或 null）。规则：title 用 6–24 个字概括“对象 + 具体问题或目标”，能直接当任务名；不要照抄正文第一句，不要只写“测试/需求/问题/优化”，去掉“帮我、需要、请、看看”等口头词。workType：bug = 已有功能报错、异常、崩溃、闪退、卡顿、白屏、失效、数据错乱、行为不符合预期或线上问题；只要正文描述了已有功能的问题，即使同时提出优化、改进或希望改成什么，也一律 bug。requirement = 全新能力或主动调整，且正文没有任何异常描述；chore = 重构、依赖、文档、清理、发布流程。priority 仅在线上、崩溃、阻塞、紧急时 high。tags 从正文提取 0–5 个短标签，不要造词。poolName 只能从下面列表里选，无法确定填 null。\n需求池：{pools}\n{current}\n{heading}\n{body}"
   }
 }

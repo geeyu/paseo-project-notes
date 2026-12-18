@@ -64,7 +64,6 @@ function makeBoard(): { board: BoardSnapshot; comments: Record<string, Array<{ i
     tags: ["前端", "登录"],
     parentId: null,
     poolId: "pool:login",
-    moduleId: "mod:web",
     repoId: null,
     workType: "requirement",
     completedAt: null,
@@ -186,7 +185,6 @@ describe("buildExport", () => {
       priority: "high",
       tags: ["前端", "登录"],
       poolId: "pool:login",
-      moduleId: "mod:web",
       workType: "requirement",
     });
     expect(note.comments).toHaveLength(1);
@@ -252,7 +250,6 @@ describe("buildExport", () => {
       tags: [],
       parentId: null,
       poolId: null,
-      moduleId: null,
       repoId: null,
       workType: "requirement",
       completedAt: null,

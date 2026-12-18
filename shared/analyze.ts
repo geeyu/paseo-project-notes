@@ -4,7 +4,6 @@ import type { InferResult } from "./infer";
 import { kindSchema, workTypeSchema } from "./schema";
 
 const poolRefSchema = z.object({ id: z.string().min(1).max(512), name: z.string().min(1).max(60) });
-const moduleRefSchema = z.object({ id: z.string().min(1).max(128), poolId: z.string().min(1).max(512), name: z.string().min(1).max(60) });
 
 /** The Agent preset the editor sends; absent means local inference only. */
 export const analyzeAgentSchema = z.object({
@@ -20,7 +19,6 @@ export const inferResultSchema: z.ZodType<InferResult> = z.object({
   priority: z.enum(["normal", "high"]),
   tags: z.array(z.string()),
   poolId: z.string().nullable(),
-  moduleId: z.string().nullable(),
 });
 
 export const analyzeInputSchema = z.object({
@@ -30,7 +28,6 @@ export const analyzeInputSchema = z.object({
   title: z.string().optional(),
   kind: kindSchema,
   pools: z.array(poolRefSchema),
-  modules: z.array(moduleRefSchema),
   knownTags: z.array(z.string()),
   agent: analyzeAgentSchema.optional(),
 });

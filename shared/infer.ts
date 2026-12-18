@@ -6,7 +6,6 @@ export interface InferInput {
   title?: string;
   kind: "task" | "prompt" | "idea";
   pools: readonly { id: string; name: string }[];
-  modules: readonly { id: string; poolId: string; name: string }[];
   knownTags: readonly string[];
 }
 
@@ -18,7 +17,6 @@ export interface InferResult {
   priority: "normal" | "high";
   tags: string[];
   poolId: string | null;
-  moduleId: string | null;
 }
 
 const IMAGE = /!\[[^\]]*]\([^)]*\)/g;
@@ -78,7 +76,7 @@ function bodyTags(body: string): string[] {
   return tags;
 }
 
-/** One unique name hit is a placement; two notes called the same module tell us nothing. */
+/** One unique name hit is a placement; two notes called the same pool tell us nothing. */
 function uniqueName<T extends { name: string }>(entries: readonly T[], text: string): T | null {
   const hits = entries.filter(entry => {
     const name = entry.name.trim();
@@ -107,15 +105,7 @@ export function inferFields(input: InferInput): InferResult {
     knownAdded++;
   }
 
-  const moduleMatch = uniqueName(input.modules, text);
-  let moduleId: string | null = null;
-  let poolId: string | null = null;
-  if (moduleMatch) {
-    moduleId = moduleMatch.id;
-    if (input.pools.some(pool => pool.id === moduleMatch.poolId)) poolId = moduleMatch.poolId;
-  } else {
-    poolId = uniqueName(input.pools, text)?.id ?? null;
-  }
+  const poolId = uniqueName(input.pools, text)?.id ?? null;
 
-  return { title: inferTitle(body), workType, priority, tags: normalizeTags(tags), poolId, moduleId };
+  return { title: inferTitle(body), workType, priority, tags: normalizeTags(tags), poolId };
 }

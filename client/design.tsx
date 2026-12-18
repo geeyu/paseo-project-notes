@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { Pressable, Text, View } from "react-native";
 import { designStatusRpc, type DesignStatus } from "../shared/launch";
-import { fontSize, space } from "./kit";
+import { fontSize, hairline, radius, space, toneColor } from "./kit";
 import { useForeground } from "./visibility";
 
 /** The list never asks for more than this at once; a note outside it keeps its line until the next list shows it. */
@@ -40,8 +40,15 @@ export function DesignLine({ theme, status, archived = false, onOpen }: { theme:
     {archived ? <Text testID="design-archived" numberOfLines={1} style={{ flexShrink: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16, opacity: 0.85 }}>{t("designs.archived")}</Text> : null}
     {onOpen ? <Icon name="ArrowUpRight" size={11} color={colors.foregroundMuted} /> : null}
   </>;
-  const frame = { flexDirection: "row" as const, alignItems: "center" as const, gap: space.xs, alignSelf: "flex-start" as const, maxWidth: "100%" as const, minHeight: 20 };
-  if (!onOpen) return <View style={frame}>{body}</View>;
+  const frame = { flexDirection: "row" as const, alignItems: "center" as const, gap: 5, alignSelf: "flex-start" as const, maxWidth: "100%" as const, minHeight: 24,
+    paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, borderColor: toneColor(theme, "info", "line"), backgroundColor: toneColor(theme, "info", "soft") };
+  const content = <>
+    <Icon name="Palette" size={12} color={toneColor(theme, "info", "mark")} />
+    <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: toneColor(theme, "info", "text"), fontSize: fontSize.meta, fontWeight: "500", lineHeight: 16 }}>{label}</Text>
+    {archived ? <Text testID="design-archived" numberOfLines={1} style={{ flexShrink: 0, color: theme.colors.foregroundMuted, fontSize: fontSize.meta, opacity: 0.85 }}>{t("designs.archived")}</Text> : null}
+    {onOpen ? <Icon name="ArrowUpRight" size={11} color={toneColor(theme, "info", "mark")} /> : null}
+  </>;
+  if (!onOpen) return <View style={frame}>{content}</View>;
   return <Pressable accessibilityRole="button" accessibilityLabel={t("designs.open", { detail: label })} hitSlop={{ top: 6, bottom: 6 }}
-    onPress={onOpen} style={({ pressed }) => [frame, pressed ? { opacity: 0.7 } : null]}>{body}</Pressable>;
+    onPress={event => { event?.stopPropagation?.(); onOpen(); }} style={({ pressed }) => [frame, pressed ? { opacity: 0.7 } : null]}>{content}</Pressable>;
 }

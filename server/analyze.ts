@@ -31,9 +31,8 @@ const OUTPUT_SCHEMA: Record<string, unknown> = {
     priority: { type: "string", enum: [...priorities] },
     tags: { type: "array", items: { type: "string" } },
     poolName: { type: ["string", "null"] },
-    moduleName: { type: ["string", "null"] },
   },
-  required: ["title", "workType", "priority", "tags", "poolName", "moduleName"],
+  required: ["title", "workType", "priority", "tags", "poolName"],
   additionalProperties: false,
 };
 
@@ -44,7 +43,6 @@ const aiSuggestionSchema = z.object({
   priority: z.enum(priorities),
   tags: z.array(z.string()).optional(),
   poolName: z.string().nullable().optional(),
-  moduleName: z.string().nullable().optional(),
 });
 
 export interface AnalyzeAgentRequest {
@@ -73,10 +71,9 @@ export interface AnalyzeDeps {
 function promptFor(input: AnalyzeInput, template: string): string {
   const body = input.body.trim() || input.title?.trim() || "-";
   const pools = input.pools.map(pool => pool.name).join("、") || "-";
-  const modules = input.modules.map(module => module.name).join("、") || "-";
   const current = input.title?.trim() ? t("analyze.current", { title: input.title.trim() }) : t("analyze.none");
   try {
-    return renderTemplate(template, { pools, modules, current, heading: t("analyze.heading"), body, title: input.title ?? "" });
+    return renderTemplate(template, { pools, current, heading: t("analyze.heading"), body, title: input.title ?? "" });
   } catch (error) {
     if (error instanceof WorkflowError) throw new Error(error.message);
     throw error;
@@ -140,16 +137,12 @@ export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): P
     // A defect the text states outright stays a defect: the model may refine fields, but it never downgrades one.
     const workType = local.workType === "bug" ? "bug" : parsed.workType;
     const pool = uniqueName(input.pools, parsed.poolName);
-    const module = uniqueName(input.modules, parsed.moduleName);
-    // A module implies its own pool; a mismatched AI poolName never wins over the module's real pool.
-    const modulePool = module ? input.pools.find(entry => entry.id === module.poolId) ?? null : null;
     const suggestion: InferResult = {
       title: Array.from((parsed.title ?? "").trim()).slice(0, MAX_TITLE).join("").trim() || local.title,
       workType,
       priority: parsed.priority,
       tags: normalizeTags(parsed.tags ?? []),
-      poolId: module ? modulePool?.id ?? null : pool?.id ?? null,
-      moduleId: module && modulePool ? module.id : null,
+      poolId: pool?.id ?? null,
     };
     return { suggestion, source: "ai" };
   } catch (error) {

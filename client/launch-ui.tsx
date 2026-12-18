@@ -236,7 +236,7 @@ export function LaunchChip({ theme, links, itemId }: { theme: PluginTheme; links
  * records and its agents (archived ones too) when the detail opens; again every few seconds only while a launch is
  * still being created and the app is in front.
  */
-export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBind, onUnbind, onRetry, onAbandon }: { theme: PluginTheme; links: LaunchLinks; itemId: string; hostId: string; onNewSession?: () => void; onBind?: () => void; onUnbind?: (launchId: string) => void; onRetry?: (launchId: string) => void; onAbandon?: (launchId: string) => void }) {
+export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBind, onUnbind, onRetry, onAbandon, onOpenSpace }: { theme: PluginTheme; links: LaunchLinks; itemId: string; hostId: string; onNewSession?: () => void; onBind?: () => void; onUnbind?: (launchId: string) => void; onRetry?: (launchId: string) => void; onAbandon?: (launchId: string) => void; onOpenSpace?: () => void }) {
   const load = useRpc(launchesRpc), cancelQueued = useRpc(cancelQueuedRpc), queryClient = useQueryClient(), foreground = useForeground();
   const readWorkflows = useRpc(workflowsReadRpc), readSpaces = useRpc(spacePanelRpc);
   const [cancelling, setCancelling] = useState<string | null>(null), [cancelError, setCancelError] = useState<string | null>(null);
@@ -310,6 +310,7 @@ export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBi
   return <View testID="launch-history" style={{ gap: space.sm }}>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
       <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{entries.length ? t("launchStatus.historyTitle", { count: entries.length }) : t("launchStatus.workspacesTitle")}</Text>
+      {onOpenSpace ? <Button theme={theme} label={t("launchStatus.openSpace")} icon="ArrowUpRight" size="sm" variant="ghost" onPress={onOpenSpace} /> : null}
       {onBind ? <Button theme={theme} label={t("launchStatus.bind")} icon="Link" size="sm" variant="ghost" onPress={onBind} /> : null}
       {onNewSession ? <Button theme={theme} label={t("launchStatus.newSession")} icon="Plus" size="sm" onPress={onNewSession} /> : null}
     </View>

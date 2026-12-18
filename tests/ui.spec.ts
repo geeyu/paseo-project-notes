@@ -167,14 +167,15 @@ test("orchestrate: one click hands the task to an omp session", async ({ page })
 });
 
 
-test("library: a module filters its tasks and a new task is filed there", async ({ page }) => {
+test("library: a pool filters its tasks and a new task is filed there", async ({ page }) => {
   await open(page);
-  await page.getByRole("tab", { name: /^AI 伴学/ }).click();
-  await page.getByRole("tab", { name: /^训练营模块/ }).click();
+  await page.getByRole("button", { name: /需求池：/ }).click();
+  await page.getByRole("menuitem", { name: "AI 伴学" }).click();
   await expect(button(page, "弱网时给购物车加上重试提示")).toBeVisible();
   await expect(button(page, "复核 checkout-service 压测报告")).toHaveCount(0);
   await button(page, "新建任务").click();
-  await expect(page.getByText("AI 伴学 / 训练营模块").first()).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: /AI 伴学/ });
+  await expect(dialog.getByText("AI 伴学", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("检查项")).toHaveCount(0);
 });
 
@@ -183,7 +184,7 @@ test("phone: a pool name follows the input and creates the pool from the typed C
   await open(page);
   await button(page, "更多操作").click();
   // 作用域标签行里也有同一个按钮，菜单里那一条才是这里要点的。
-  await page.getByRole("dialog", { name: "更多操作" }).getByRole("button", { name: "管理需求池与模块" }).click();
+  await page.getByRole("dialog", { name: "更多操作" }).getByRole("button", { name: "管理需求池" }).click();
   const field = page.getByRole("textbox", { name: "需求池名称" });
   await field.pressSequentially("中文需求池");
   await expect(field).toHaveValue("中文需求池");

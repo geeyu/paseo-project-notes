@@ -61,8 +61,7 @@ export function ConfigChecklist({ theme, onOpenSettings }: { theme: PluginTheme;
   const lines = useMemo<CheckLine[]>(() => {
     if (!taxonomyQuery.data || !workflowsQuery.data) return [];
     const { config, issues } = workflowsQuery.data;
-    const pools = taxonomyQuery.data;
-    const boundModules = pools.modules.filter(module => Boolean(module.repoId)).length;
+    const boundPools = taxonomyQuery.data.pools.filter(pool => pool.repoIds.length > 0).length;
     const roleIssues = issues.filter(issue => issue.code === "role.unmapped" || issue.code === "profile.missing");
     const missingRoles = [...new Set(roleIssues.map(issue => /role[^A-Za-z0-9]*([A-Za-z0-9_-]+)/.exec(issue.message)?.[1] ?? issue.message))];
     const skillIssues = issues.filter(issue => issue.code.startsWith("skill."));
@@ -70,8 +69,8 @@ export function ConfigChecklist({ theme, onOpenSettings }: { theme: PluginTheme;
     const templateIssues = issues.filter(issue => issue.code.startsWith("template."));
     return [
       { ok: true, text: t("onboarding.checkSpace", { mode: config.space.mode, isolation: config.space.isolation, concurrent: config.space.concurrent }) },
-      boundModules > 0
-        ? { ok: true, text: t("onboarding.checkPoolsOk", { count: boundModules }) }
+      boundPools > 0
+        ? { ok: true, text: t("onboarding.checkPoolsOk", { count: boundPools }) }
         : { ok: false, text: t("onboarding.checkPoolsMissing"), ...(onOpenSettings ? { action: { label: t("onboarding.checkPoolsAction"), onPress: onOpenSettings } } : {}) },
       roleIssues.length === 0
         ? { ok: true, text: t("onboarding.checkRolesOk") }
@@ -138,7 +137,7 @@ export function OnboardingGuide({ theme, onOpenSettings, onNewTask }: {
   });
   const dashboard = dashboardQuery.data;
   const hasTasks = Boolean(dashboard && "boards" in dashboard && dashboard.boards?.some(board => board.items.some(item => item.kind === "task" && item.deletedAt === null)));
-  const hasBoundModule = Boolean(taxonomyQuery.data?.modules.some(module => Boolean(module.repoId)));
+  const hasBoundPool = Boolean(taxonomyQuery.data?.pools.some(pool => pool.repoIds.length > 0));
   const steps: Array<{ title: string; body: string; actions: Array<{ label: string; primary?: boolean; onPress(): void }> }> = [
     {
       title: t("onboarding.step1Title"),
@@ -184,7 +183,7 @@ export function OnboardingGuide({ theme, onOpenSettings, onNewTask }: {
           <Button theme={theme} size="sm" variant="primary" label={t("onboarding.step3Action")} onPress={() => { dismiss(); onNewTask?.(); }} />
         </View>
       </View> : null}
-      {taxonomyQuery.data && !hasBoundModule ? <View style={{ borderWidth: hairline, borderStyle: "dashed", borderColor: colors.border, borderRadius: radius.md, padding: space.md, gap: space.xs }}>
+      {taxonomyQuery.data && !hasBoundPool ? <View style={{ borderWidth: hairline, borderStyle: "dashed", borderColor: colors.border, borderRadius: radius.md, padding: space.md, gap: space.xs }}>
         <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("onboarding.emptyPoolTitle")}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("onboarding.emptyPoolBody")}</Text>
         {onOpenSettings ? <View style={{ flexDirection: "row", gap: space.xs, marginTop: space.xs }}>

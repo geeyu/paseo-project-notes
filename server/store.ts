@@ -19,7 +19,6 @@ function normalizeFields<T extends object>(fields: T): T {
   if (target.source === undefined) target.source = null;
   if (target.parentId === undefined) target.parentId = null;
   if (target.poolId === undefined) target.poolId = null;
-  if (target.moduleId === undefined) target.moduleId = null;
   if (target.completedAt === undefined) target.completedAt = null;
   if (target.workType === undefined && target.kind === "task") {
     // Notes written before types existed carry the same distinction as tags; keep it on the first edit.

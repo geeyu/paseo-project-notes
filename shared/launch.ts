@@ -152,7 +152,6 @@ export const bindNewNoteRpc = defineRpc({
     body: z.string().max(32000).default(""),
     workType: workTypeSchema.optional(),
     poolId: z.string().max(512).nullable().optional(),
-    moduleId: z.string().max(128).nullable().optional(),
   }),
   output: launchRecordSchema,
 });

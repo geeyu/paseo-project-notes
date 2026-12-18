@@ -58,12 +58,20 @@ async function defaultAgentConfig(paseo: ReturnType<typeof usePaseo>): Promise<{
   return { provider: agent.model ? `${agent.provider}/${agent.model}` : agent.provider, ...(agent.currentModeId ? { modeId: agent.currentModeId } : {}) };
 }
 
-export function DesignCanvasView({ theme, entry, openAgent, onConnectionError }: {
+export function DesignCanvasView({ theme, entry, openAgent, onConnectionError, onEscape, compact = false, onClose, dialog = false }: {
   theme: PluginTheme;
   entry: DesignLibraryEntryView;
+  /** Narrow phone layout: use the mobile viewer (artboard tabs and controls sized for touch). */
+  compact?: boolean;
+  /** Close button shown in the mobile viewer toolbar when embedding as a dialog. */
+  onClose?(): void;
+  /** Rendered inside a dialog (native Modal already provides a header). */
+  dialog?: boolean;
   /** Opens the chat of a newly started implementation agent. */
   openAgent?(agentId: string): void;
   onConnectionError?(message: string | null): void;
+  /** Escape with nothing left for the canvas itself to cancel (e.g. closes the design dialog). */
+  onEscape?(): void;
 }) {
   const workspaceId = canvasWorkspaceId(entry);
   const paseo = usePaseo();
@@ -77,8 +85,8 @@ export function DesignCanvasView({ theme, entry, openAgent, onConnectionError }:
   const callSaveTweaks = useRpc(saveTweaks), callMoveArtboard = useRpc(moveArtboard), callRename = useRpc(renameDesign);
   const callDelete = useRpc(deleteDesign), callExport = useRpc(exportDesign), callImport = useRpc(importDesign);
   const callPublish = useRpc(publishDesign), callHandoff = useRpc(handoffDesign);
-  const latest = useRef({ callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, openAgent, onConnectionError });
-  latest.current = { callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, openAgent, onConnectionError };
+  const latest = useRef({ onEscape, callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, openAgent, onConnectionError });
+  latest.current = { onEscape, callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, openAgent, onConnectionError };
 
   const api = useMemo<CanvasApi>(() => ({
     listDesigns: () => latest.current.callList({ workspaceId }),
@@ -156,6 +164,7 @@ export function DesignCanvasView({ theme, entry, openAgent, onConnectionError }:
       initialSlug: entry.slug,
       onSlugChange: () => undefined,
       sendDisabledReason: entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent"),
+      ...(onEscape ? { onEscape: () => latest.current.onEscape?.() } : {}),
     });
     handleRef.current = handle;
     return () => {
@@ -170,11 +179,11 @@ export function DesignCanvasView({ theme, entry, openAgent, onConnectionError }:
   // The review stream queues a send while the agent is working.
   useEffect(() => { handleRef.current?.setAgentStatus(agentStatus as never); }, [agentStatus, api]);
 
-  if (Platform.OS !== "web") {
+  if (Platform.OS !== "web" || compact) {
     return <MobileCanvasPanel theme={theme} workspaceId={workspaceId} initialSlug={entry.slug}
       agentId={entry.agentId ?? null}
       sendDisabledReason={entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
-      openAgent={openAgent} t={translate} />;
+      openAgent={openAgent} onClose={onClose} hideTopBar={dialog && Platform.OS !== "web"} t={translate} />;
   }
   return <View ref={hostRef} style={{ flex: 1, minHeight: 0, position: "relative", overflow: "hidden" }} />;
 }

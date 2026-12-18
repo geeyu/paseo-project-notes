@@ -329,6 +329,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
       {visible.map(design => {
         const id = designId(design);
         const exporting = busy === `export:${id}`, cleaning = busy === `clean:${id}`;
+        const isReport = design.kind === "report";
         const comments = commentCountOf(design);
         const pool = design.poolId ? poolName.get(design.poolId) ?? design.poolId : null;
         const groups = new Set((design.artboardRefs ?? []).map(item => item.group).filter((value): value is string => Boolean(value)));
@@ -352,10 +353,10 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
             </View>
           </Pressable>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingBottom: space.sm }}>
-            <Button theme={theme} label={t("designLibrary.renameDesign")} icon="Pencil" size="sm" variant="ghost" disabled={busy !== null} onPress={() => { setError(null); setRenameTarget({ design, title: design.title }); }} />
+            {!isReport ? <Button theme={theme} label={t("designLibrary.renameDesign")} icon="Pencil" size="sm" variant="ghost" disabled={busy !== null} onPress={() => { setError(null); setRenameTarget({ design, title: design.title }); }} /> : null}
             <Button theme={theme} label={exporting ? t("designLibrary.exporting") : t("designLibrary.exportHtml")} icon="FileDown" size="sm" variant="ghost" busy={exporting} disabled={busy !== null} onPress={() => void runExport(design)} />
             {comments > 0 ? <Button theme={theme} label={t("designLibrary.commentsButton", { count: comments })} icon="MessageSquareText" size="sm" variant="ghost" onPress={() => setCommentsDesign(design)} /> : null}
-            <Button theme={theme} label={cleaning ? t("designLibrary.cleaning") : t("designLibrary.clean")} icon="Trash2" size="sm" variant="ghost" tone="danger" disabled={busy !== null} onPress={() => setPendingClean(design)} />
+            {!isReport ? <Button theme={theme} label={cleaning ? t("designLibrary.cleaning") : t("designLibrary.clean")} icon="Trash2" size="sm" variant="ghost" tone="danger" disabled={busy !== null} onPress={() => setPendingClean(design)} /> : null}
           </View>
         </View>;
       })}
@@ -377,12 +378,11 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
             {selectedComments > 0 ? ` · ${t("designLibrary.commentsCount", { count: selectedComments })}` : ""}
           </Text>
         </View>
-        <Button theme={theme} label={t("designLibrary.renameDesign")} icon="Pencil" size="sm" onPress={() => { setError(null); setRenameTarget({ design: selected, title: selected.title }); }} />
+        {selected.kind === "report" ? null : <Button theme={theme} label={t("designLibrary.renameDesign")} icon="Pencil" size="sm" onPress={() => { setError(null); setRenameTarget({ design: selected, title: selected.title }); }} />}
         <Button theme={theme} label={t("designLibrary.storageTitle")} icon="HardDrive" size="sm" onPress={() => setStorageOpen(true)} />
-        <Button theme={theme} label={t("designLibrary.close")} icon="X" size="sm" variant="ghost" onPress={onClose} />
       </View>
       <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-        <DesignCanvasView theme={theme} entry={selected} openAgent={openAgent} />
+        <DesignCanvasView theme={theme} entry={selected} openAgent={openAgent} compact={narrow} />
       </View>
     </View>;
   }
@@ -402,7 +402,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
           <View style={{ flexGrow: 1, flexBasis: 220, maxWidth: 380, minWidth: 140 }}>
             <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("designLibrary.searchPlaceholder")} accessibilityLabel={t("designLibrary.searchPlaceholder")} />
           </View>
-          {currentFolder ? <>
+          {currentFolder && currentFolder.key !== "reports" ? <>
             <Button theme={theme} label={t("designLibrary.editFolder")} icon="Pencil" size="sm" onPress={() => { setError(null); setFolderEdit({ key: currentFolder.key, title: currentFolder.title, note: currentFolder.note || currentFolder.designs.find(design => design.folderNote)?.folderNote || "" }); }} />
             <Button theme={theme} label={t("designLibrary.newDesign")} icon="Plus" size="sm" onPress={() => { setError(null); setCreateTarget({ folderKey: currentFolder.key, title: "" }); }} />
           </> : null}

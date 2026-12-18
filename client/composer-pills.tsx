@@ -12,6 +12,7 @@ import { createQuickPills } from "./quick-pills";
 import { composerCapabilitiesRpc } from "../shared/composer-boot";
 import { quickRef, type QuickEntry } from "../shared/quick";
 import type { QuickActions } from "./quick-send";
+import { openDesignDialog } from "./design-popover";
 
 /** Pick the light or the dark shade of a mark for the composer's ground, by the same contrast rule as the kit. */
 function markColor(surface: string, light: string, dark: string): string {
@@ -23,7 +24,7 @@ function markColor(surface: string, light: string, dark: string): string {
   return 1.05 / (luminance + 0.05) > (luminance + 0.05) / 0.05 ? dark : light;
 }
 /** The kit's violet (prompts), amber (waits for something) and blue (the notes screen) marks. */
-const VIOLET: [string, string] = ["#8B5CF6", "#A78BFA"], AMBER: [string, string] = ["#D97706", "#FBBF24"], BLUE: [string, string] = ["#2563EB", "#60A5FA"];
+const VIOLET: [string, string] = ["#8B5CF6", "#A78BFA"], AMBER: [string, string] = ["#D97706", "#FBBF24"], BLUE: [string, string] = ["#2563EB", "#60A5FA"], GREEN: [string, string] = ["#059669", "#34D399"];
 const mark = (name: string, colors: [string, string]) => function PillMark({ theme, size }: PluginButtonIconProps) {
   return <Icon name={name} color={markColor(theme.colors.surface0, colors[0], colors[1])} size={size} />;
 };
@@ -38,6 +39,9 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   const { directory, quick: store } = services;
   function NotesIcon({ theme, size }: PluginButtonIconProps) {
     return <Icon name="NotebookPen" color={markColor(theme.colors.surface0, BLUE[0], BLUE[1])} size={size} />;
+  }
+  function DesignIcon({ theme, size }: PluginButtonIconProps) {
+    return <Icon name="Palette" color={markColor(theme.colors.surface0, GREEN[0], GREEN[1])} size={size} />;
   }
   function PromptIcon({ theme, size }: PluginButtonIconProps) {
     useI18n();
@@ -76,8 +80,13 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   const library = new Map<string, { workspaceId: string; registration: PluginButtonRegistration }>();
   // Agents started from a task carry its id: a second pill returns to that task's note, so the workspace never traps you.
   const back = new Map<string, { workspaceId: string; itemId: string; registration: PluginButtonRegistration }>();
+  const designs = new Map<string, { workspaceId: string; itemId: string; registration: PluginButtonRegistration }>();
   const openNotes = (itemId: string) => {
     if (typeof client.openScreen === "function") client.openScreen({ screenId: "notes", params: { itemId } });
+    else if (typeof client.openSurface === "function") client.openSurface("notes");
+  };
+  const openDesign = (itemId: string) => {
+    if (typeof client.openScreen === "function") client.openScreen({ screenId: "notes", params: { itemId, design: "1" } });
     else if (typeof client.openSurface === "function") client.openSurface("notes");
   };
   let stopped = false, capabilities: "none" | "loading" | "loaded" = "none";
@@ -87,7 +96,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     capabilities = "loading";
     client.rpc(composerCapabilitiesRpc, {}).then(result => { if (stopped) return; capabilities = "loaded"; quick.setSteerable(result.steerableProviders); }, () => { capabilities = "none"; });
   };
-  function remove(id: string) { library.get(id)?.registration.remove(); library.delete(id); back.get(id)?.registration.remove(); back.delete(id); quick.removeAgent(id); }
+  function remove(id: string) { library.get(id)?.registration.remove(); library.delete(id); back.get(id)?.registration.remove(); back.delete(id); designs.get(id)?.registration.remove(); designs.delete(id); quick.removeAgent(id); }
   function put(agent: AgentLite) {
     if (stopped) return;
     if (!agent.workspaceId) { remove(agent.id); return; }
@@ -102,7 +111,13 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
         back.set(agent.id, { workspaceId: agent.workspaceId, itemId: agent.itemId, registration: client.addComposerPill({ id: "note-task", workspaceId: agent.workspaceId, agentId: agent.id,
           button: { title: t("boot.backToNotes"), label: t("boot.backToNotesLabel"), icon: NotesIcon, behavior: { kind: "action", onPress: () => openNotes(agent.itemId!) } } }) });
       }
-    } else if (known) { known.registration.remove(); back.delete(agent.id); }
+      const design = designs.get(agent.id);
+      if (design?.workspaceId !== agent.workspaceId || design?.itemId !== agent.itemId) {
+        design?.registration.remove();
+        designs.set(agent.id, { workspaceId: agent.workspaceId, itemId: agent.itemId, registration: client.addComposerPill({ id: "note-design", workspaceId: agent.workspaceId, agentId: agent.id,
+          button: { title: t("boot.designTitle"), label: t("boot.designLabel"), icon: DesignIcon, behavior: { kind: "action", onPress: () => openDesignDialog(agent.itemId!, agent.id) } } }) });
+      }
+    } else { if (known) { known.registration.remove(); back.delete(agent.id); } const design = designs.get(agent.id); if (design) { design.registration.remove(); designs.delete(agent.id); } }
     // After the library and task pills: registration order is display order.
     quick.setAgent(agent);
   }
@@ -124,6 +139,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     // Presentation only (no behavior): an open library popover stays open.
     for (const pill of library.values()) pill.registration.update({ title: t("boot.pillTitle"), label: t("boot.pillLabel") });
     for (const pill of back.values()) pill.registration.update({ title: t("boot.backToNotes"), label: t("boot.backToNotesLabel") });
+    for (const pill of designs.values()) pill.registration.update({ title: t("boot.designTitle"), label: t("boot.designLabel") });
     quick.refreshText();
   });
   return () => {
@@ -132,5 +148,6 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     quick.removeAll();
     for (const id of [...library.keys()]) remove(id);
     for (const id of [...back.keys()]) remove(id);
+    for (const id of [...designs.keys()]) remove(id);
   };
 }

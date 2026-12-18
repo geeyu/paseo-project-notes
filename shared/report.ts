@@ -87,7 +87,6 @@ export const reportNoteSchema = z.object({
   tags: z.array(z.string().max(60)),
   parentId: z.string().nullable().optional(),
   poolId: z.string().nullable().optional(),
-  moduleId: z.string().nullable().optional(),
   repoId: z.string().nullable().optional(),
   workType: z.string().max(40).optional(),
   completedAt: z.string().nullable().optional(),
@@ -239,7 +238,6 @@ const L = {
   design: "设计稿", // i18n-ignore
   highPriority: "高优先级", // i18n-ignore
   poolPrefix: "池：", // i18n-ignore
-  modulePrefix: "模块：", // i18n-ignore
   duePrefix: "截止：", // i18n-ignore
   openDirect: "直接打开", // i18n-ignore
   snapshot: "快照 ", // i18n-ignore
@@ -324,7 +322,6 @@ function renderNoteCard(note: ReportNote): string {
     note.kind,
     note.priority === "high" ? L.highPriority : "",
     note.poolId ? `${L.poolPrefix}${note.poolId}` : "",
-    note.moduleId ? `${L.modulePrefix}${note.moduleId}` : "",
     note.workType ?? "",
     note.due ? `${L.duePrefix}${note.due}` : "",
     formatDate(note.updatedAt),
@@ -535,6 +532,8 @@ export type DesignArtboardRef = z.infer<typeof designArtboardRefSchema>;
 
 export const designLibraryEntrySchema = z.object({
   key: z.string().min(1).max(128),
+  /** "report" for a report in the separate report library; absent for a design. */
+  kind: z.enum(["design", "report"]).optional(),
   slug: z.string().min(1).max(128),
   title: z.string().min(1).max(200),
   description: z.string().max(8000).optional(),

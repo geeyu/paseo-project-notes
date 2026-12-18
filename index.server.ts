@@ -42,7 +42,7 @@ import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
 import { precheckReportExport, type DesignLibraryEntryView } from "./shared/report";
 import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, reportExportRpc, reportListRpc, reportStopRpc } from "./shared/report-rpc";
-import { assertSafeSegment, cleanDesign, createLibraryDesign, designLibraryRoot, listActiveDesigns, listDesigns, readArtboardDocument, readDesignFolders, renameLibraryDesign, resolveDesignFolder, updateDesignFolder } from "./server/design-library";
+import { assertSafeSegment, cleanDesign, createLibraryDesign, designLibraryRoot, listActiveDesigns, listDesigns, listReportDesigns, readArtboardDocument, readDesignFolders, renameLibraryDesign, REPORT_LIBRARY_KEY, resolveDesignFolder, updateDesignFolder } from "./server/design-library";
 import { buildExport, getExportRecord, listExportRecords, publishReport, readDesignComments, readDesignManifest, reportRoot, stopExport } from "./server/report";
 import type { BoardItem } from "./shared/schema";
 import { registerHandlers as registerCanvasHandlers } from "./server/canvas/handlers";
@@ -110,9 +110,10 @@ export default function contribute(server: PluginServerContext) {
       const used = boards.some(board => board.items.some(item => item.deletedAt === null && (item.poolId ?? item.projectId) === operation.id));
       if (used) throw new Error(t("tree.poolInUse"));
     }
-    if ((operation.type === "module.create" || operation.type === "module.update") && operation.repoId) {
+    if (operation.type === "pool.update" && operation.repoIds) {
       const listed = await projects.list(paseo).catch(() => []);
-      if (listed.length && !listed.some(project => project.projectId === operation.repoId)) throw new Error(t("tree.repoMissing"));
+      const valid = new Set(listed.map(project => project.projectId));
+      if (listed.length && operation.repoIds.some(repoId => !valid.has(repoId))) throw new Error(t("tree.repoMissing"));
     }
     return taxonomy.write(current.revision, value => applyTaxonomyOperation(value, operation));
   });
@@ -183,18 +184,17 @@ export default function contribute(server: PluginServerContext) {
     // The taxonomy file already exists once the board is open; reading it directly avoids scanning every board on a start.
     const library = await taxonomy.read();
     const pool = library.pools.find(value => value.id === (note.poolId ?? note.projectId));
-    const module = note.moduleId ? library.modules.find(value => value.id === note.moduleId) : undefined;
-    // Explicit choice, then the note's own repository, then the module's binding, then the pool's bound order, then the
-    // old board id, then the first Paseo project: starting a note never opens a picker for a missing setting.
+    // Explicit choice, then the note's own repository, then the pool's bound order, then the old board id, then the
+    // first Paseo project: starting a note never opens a picker for a missing setting.
     const repoId = resolveNoteRepoId({
-      explicit: input.repoId, noteRepoId: note.repoId, moduleRepoId: module?.repoId,
+      explicit: input.repoId, noteRepoId: note.repoId, poolRepoIds: pool?.repoIds ?? [],
       boardProjectId: input.projectId, firstProjectId: listed[0]?.projectId,
     }, valid);
     if (!repoId) throw new Error(t("serverLaunch.projectMissing"));
     const options = await loadLaunchOptions(paseo, repoId, async () => listed);
     const config = (await workflows.read()).config;
     return launches.start(note.kind === "task"
-      ? orchestrationInput(input, note, options, await notesCliPath(paseo), parent, config, { pool: pool?.name, poolId: pool?.id, module: module?.name })
+      ? orchestrationInput(input, note, options, await notesCliPath(paseo), parent, config, { pool: pool?.name, poolId: pool?.id })
       : noteLaunchInput(input, note, options), paseo);
   });
   handle(launchStatusRpc, async (input, { paseo }) => {
@@ -217,7 +217,8 @@ export default function contribute(server: PluginServerContext) {
   });
   handle(designStatusRpc, ({ itemIds }) => designs.status(itemIds));
   const designLibraryView = async (paseo: { workspaces: { list(input: { sort?: unknown; page?: unknown }): Promise<{ entries: Array<{ id: string; name?: string | null; projectDisplayName?: string | null }>; pageInfo: { nextCursor?: string | null; hasMore: boolean } }> } }): Promise<{ designs: DesignLibraryEntryView[]; folders: Array<{ key: string; title?: string; note?: string; updatedAt?: string }> }> => {
-    const [entries, boards, active, folderMeta] = await Promise.all([listDesigns(), store.readAll().catch(() => []), listActiveDesigns().catch(() => []), readDesignFolders().catch(() => ({} as Record<string, { title?: string; note?: string; updatedAt?: string }>))]);
+    const [entries, boards, activeDesigns, reportDesigns, folderMeta] = await Promise.all([listDesigns(), store.readAll().catch(() => []), listActiveDesigns().catch(() => []), listReportDesigns().catch(() => []), readDesignFolders().catch(() => ({} as Record<string, { title?: string; note?: string; updatedAt?: string }>))]);
+    const active = [...activeDesigns, ...reportDesigns];
     const metaFor = (folderKey: string): { folderTitle?: string; folderNote?: string } => {
       const meta = folderMeta[folderKey];
       return meta ? { ...(meta.title ? { folderTitle: meta.title } : {}), ...(meta.note ? { folderNote: meta.note } : {}) } : {};
@@ -300,6 +301,7 @@ export default function contribute(server: PluginServerContext) {
         commit: entry.lastCommit ?? "",
         createdAt: entry.lastCommitAt ?? entry.updatedAt ?? "",
         ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
+        ...(entry.key === REPORT_LIBRARY_KEY ? { kind: "report" as const } : {}),
         ...viewForNote(noteId, noteId ? notes.get(noteId) : undefined),
         folderKey: activeBySlug.get(entry.slug)?.key ?? entry.key,
         folderTitle: activeBySlug.get(entry.slug)
@@ -330,12 +332,13 @@ export default function contribute(server: PluginServerContext) {
       slug: entry.slug,
       title: entry.title,
       ...(entry.description ? { description: entry.description } : {}),
+      ...(entry.kind === "report" ? { kind: "report" as const } : {}),
       commit: "",
       createdAt: entry.updatedAt ?? "",
       ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
       ...viewForNote(activeNote(entry), notes.get(activeNote(entry) ?? "")),
-      folderKey: entry.key,
-      folderTitle: folderTitleFor(entry.key, entry.workspaceIds, entry.title, activeNote(entry) ? notes.get(activeNote(entry)!)?.title : undefined),
+      folderKey: entry.kind === "report" ? REPORT_LIBRARY_KEY : entry.key,
+      folderTitle: entry.kind === "report" ? t("designLibrary.reportsFolder") : folderTitleFor(entry.key, entry.workspaceIds, entry.title, activeNote(entry) ? notes.get(activeNote(entry)!)?.title : undefined),
       ...metaFor(entry.key),
       artboards: entry.artboards.map(artboard => artboard.title),
       artboardRefs: refsOf(entry.artboards),
@@ -467,12 +470,12 @@ export default function contribute(server: PluginServerContext) {
     }
     // A new card was already saved from local inference; the agent refines it afterwards, off this request.
     if (current && input.operation.type === "create" && input.operation.organize) {
-      const scope: OrganizeScope = { title: false, workType: false, priority: false, tags: false, pool: false, module: false, ...input.operation.organize };
+      const scope: OrganizeScope = { title: false, workType: false, priority: false, tags: false, pool: false, ...input.operation.organize };
       organizer.schedule({ projectId: input.projectId, itemId: current.id, scope, analyze: async () => {
         const library = await taxonomy.read(await legacyPools(paseo));
         return new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId), analysisPrompt).analyze({
           projectId: input.projectId, itemId: current.id, body: current.body, title: current.title, kind: current.kind,
-          pools: library.pools.map(({ id, name }) => ({ id, name })), modules: library.modules.map(({ id, poolId, name }) => ({ id, poolId, name })),
+          pools: library.pools.map(({ id, name }) => ({ id, name })),
           knownTags: [...new Set(before.items.flatMap(item => item.tags ?? []))],
         });
       } });

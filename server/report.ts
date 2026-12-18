@@ -325,7 +325,6 @@ function trimNote(item: BoardItem, projectName: string | null, comments: ReportC
     tags: item.tags ?? [],
     parentId: item.parentId ?? null,
     poolId: item.poolId ?? null,
-    moduleId: item.moduleId ?? null,
     ...(item.repoId ? { repoId: item.repoId } : {}),
     ...(item.workType ? { workType: item.workType } : {}),
     completedAt: item.completedAt ?? null,

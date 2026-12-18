@@ -63,7 +63,7 @@ describe("completedAt", () => {
       { id: "00000000-0000-4000-8000-000000000001", title: "旧完成", status: "done", completedAt: undefined, updatedAt: "2026-09-01T00:00:00.000Z", parentId: null },
       { id: "00000000-0000-4000-8000-000000000002", title: "旧未完成带时间", status: "todo", completedAt: "2026-08-01T00:00:00.000Z", updatedAt: "2026-08-02T00:00:00.000Z", parentId: "00000000-0000-4000-8000-000000000099" },
     ].map(entry => ({
-      kind: "task", body: "", priority: "normal", pinned: false, due: null, tags: [], source: null, poolId: null, moduleId: null,
+      kind: "task", body: "", priority: "normal", pinned: false, due: null, tags: [], source: null, poolId: null,
       workType: "requirement", checklist: [{ id: "00000000-0000-4000-8000-000000000010", text: "旧清单项", done: false }],
       revision: 1, projectId, createdAt: now, deletedAt: null, historyCount: 0, historyKeys: [], ...entry,
     }));

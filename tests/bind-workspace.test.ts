@@ -7,7 +7,7 @@ import { LaunchService } from "../server/launch";
 import type { NoteFields } from "../shared/schema";
 
 let root = "", store: BoardStore, launches: LaunchService;
-const fields: NoteFields = { kind: "task", title: "绑定测试", body: "临时", status: "todo", priority: "normal", pinned: false, parentId: null, poolId: "__inbox__", moduleId: null, workType: "requirement" };
+const fields: NoteFields = { kind: "task", title: "绑定测试", body: "临时", status: "todo", priority: "normal", pinned: false, parentId: null, poolId: "__inbox__", workType: "requirement" };
 const workspace = { id: "wks_external", name: "外部工作区", title: "外部工作区", projectId: "prj_web", projectDisplayName: "web-app", workspaceDirectory: "/tmp/external", status: "running", activityAt: "2026-10-12T01:00:00.000Z", statusEnteredAt: "2026-10-12T00:00:00.000Z", internal: false };
 const agent = { id: "agent_1", workspaceId: workspace.id, provider: "claude", status: "idle", title: "外部会话", createdAt: "2026-10-12T00:00:00.000Z", updatedAt: "2026-10-12T01:00:00.000Z", lastUserMessageAt: null, archivedAt: null, background: false, labels: {} };
 const paseo = { workspaces: { list: async () => ({ entries: [workspace] }) }, agents: { list: async () => ({ entries: [{ agent }] }) } } as never;

@@ -2,10 +2,9 @@ import { describe, expect, it } from "vitest";
 import { inferFields, type InferInput } from "../shared/infer";
 
 const pools = [{ id: "pool-ai", name: "AI 伴学" }, { id: "pool-ops", name: "运维" }];
-const modules = [{ id: "module-camp", poolId: "pool-ai", name: "训练营" }];
 
 function input(overrides: Partial<InferInput> = {}): InferInput {
-  return { body: "", kind: "task", pools, modules, knownTags: [], ...overrides };
+  return { body: "", kind: "task", pools, knownTags: [], ...overrides };
 }
 
 describe("inferFields", () => {
@@ -52,21 +51,16 @@ describe("inferFields", () => {
     expect(inferFields(input({ body: "接入新的数据源" })).workType).toBe("requirement");
   });
 
-  it("fills pool and module on one unique module hit", () => {
-    const result = inferFields(input({ body: "训练营里的任务需要排期" }));
-    expect(result.moduleId).toBe("module-camp");
+  it("fills the pool on one unique pool hit", () => {
+    const result = inferFields(input({ body: "AI 伴学里的任务需要排期" }));
     expect(result.poolId).toBe("pool-ai");
   });
 
-  it("does not fill a module whose name is ambiguous", () => {
+  it("does not fill a pool whose name is ambiguous", () => {
     const result = inferFields(input({
-      body: "训练营里的任务需要排期",
-      modules: [
-        { id: "module-a", poolId: "pool-ai", name: "训练营" },
-        { id: "module-b", poolId: "pool-ops", name: "训练营" },
-      ],
+      body: "运维里的任务需要排期",
+      pools: [{ id: "pool-a", name: "维护" }, { id: "pool-b", name: "运维" }, { id: "pool-c", name: "运维" }],
     }));
-    expect(result.moduleId).toBeNull();
     expect(result.poolId).toBeNull();
   });
 
@@ -82,7 +76,6 @@ describe("inferFields", () => {
     expect(result.title).toBe("");
     expect(result.tags).toEqual([]);
     expect(result.poolId).toBeNull();
-    expect(result.moduleId).toBeNull();
   });
 
   it("truncates a long title to 60 characters", () => {

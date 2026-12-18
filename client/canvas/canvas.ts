@@ -116,6 +116,8 @@ export interface CanvasOptions {
   pollMs?: number;
   /** Why comments cannot be sent to an agent (a snapshot without a live session); null when they can. */
   sendDisabledReason?: string | null;
+  /** Escape pressed inside an artboard iframe, after the canvas itself had nothing left to cancel. */
+  onEscape?(): void;
 }
 
 export interface CanvasHandle {
@@ -240,6 +242,8 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const zoomLabel = el("span", "dc-zoom", "100%");
   const zoomIn = button(t("zoomIn"), "plus", () => zoomStep(1), "dc-btn dc-icon");
   const fitButton = button(t("fit"), "fit", () => fit(), "dc-btn dc-icon");
+  const readableButton = button(t("readable"), null, () => readableView(), "dc-btn");
+  const overviewButton = button(t("overview"), null, () => restoreOverview(), "dc-btn");
   const guidesButton = button(t("guides"), "grid", () => setGuides(!guides), "dc-btn dc-icon");
   const shortcutsButton = button(`${t("shortcutsTitle")} (?)`, "help", () => openShortcuts(), "dc-btn dc-icon");
   const deliverButton = button(t("deliver"), "send", () => toggleDeliverPanel(), "dc-btn dc-icon");
@@ -256,7 +260,8 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     zoomOut,
     zoomLabel,
     zoomIn,
-    fitButton,
+    readableButton,
+    overviewButton,
     guidesButton,
     deliverButton,
     el("span", "dc-spacer"),
@@ -443,7 +448,12 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     }
     world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`;
     zoomLabel.textContent = `${Math.round(view.zoom * 100)}%`;
-    for (const board of boards.values()) board.label.style.transform = `scale(${1 / view.zoom})`;
+    // Counter-scaled titles overlap into unreadable rows when zoomed far out (e.g. a 40-artboard design at 5%).
+    const showLabels = view.zoom >= 0.22;
+    for (const board of boards.values()) {
+      board.label.style.transform = `scale(${showLabels ? 1 / view.zoom : 1})`;
+      board.label.style.opacity = showLabels ? "1" : "0";
+    }
     positionPopover();
   }
 
@@ -457,10 +467,47 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     return bounds([...boards.values()].flatMap((board) => (board.placed ? [board.placed] : [])));
   }
 
+  // Readable view: one artboard at a human-readable size (down to 1x for phone frames), top-aligned and
+  // centered horizontally. The previous view is kept so "overview" restores exactly how it looked before.
+  let readableReturn: View | null = null;
+  function centeredBoard(): Board | null {
+    const selected = selection ? boards.get(selection.boardId) : undefined;
+    if (selected?.placed) return selected;
+    const { width, height } = viewportSize();
+    const cx = (width / 2 - view.x) / view.zoom, cy = (height / 2 - view.y) / view.zoom;
+    let best: Board | null = null, bestDistance = Infinity;
+    for (const board of boards.values()) {
+      const placed = board.placed;
+      if (!placed) continue;
+      const distance = Math.hypot(placed.x + placed.width / 2 - cx, placed.y + placed.height / 2 - cy);
+      if (distance < bestDistance) { bestDistance = distance; best = board; }
+    }
+    return best;
+  }
+  function readableView(): void {
+    const board = centeredBoard();
+    if (!board?.placed) { fit(); return; }
+    const { width } = viewportSize();
+    const placed = board.placed;
+    if (!readableReturn) readableReturn = view;
+    const zoom = Math.max(0.35, Math.min(1.25, (width - 48) / placed.width));
+    setView({ x: (width - placed.width * zoom) / 2 - placed.x * zoom, y: 24 - placed.y * zoom, zoom }, true);
+    readableButton.classList.add("dc-on");
+    overviewButton.classList.add("dc-on");
+  }
+  function restoreOverview(): void {
+    if (readableReturn) { setView(readableReturn, false); readableReturn = null; }
+    else fit();
+    readableButton.classList.remove("dc-on");
+    overviewButton.classList.remove("dc-on");
+  }
   function fit(): void {
     const { width, height } = viewportSize();
     setView(fitView(contentBounds(), width, height), false);
     userMoved = false;
+    readableReturn = null;
+    readableButton.classList.remove("dc-on");
+    overviewButton.classList.remove("dc-on");
   }
 
   function zoomStep(direction: 1 | -1): void {
@@ -2840,7 +2887,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         else if (drag?.pointer === null) stopDrag();
         break;
       case "key":
-        handleKey(message.key, message.meta, message.shift);
+        if (!handleKey(message.key, message.meta, message.shift) && message.key === "Escape") options.onEscape?.();
         break;
       case "moved":
         if (mode === "comment" || mode === "move") queueMove(board, message.dcId, message.before, message.after);
@@ -2992,6 +3039,14 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       viewport.classList.add("dc-grab");
       world.classList.add("dc-panning");
       event.preventDefault();
+      return;
+    }
+    if (event.key === "Escape") {
+      // Never let Escape bubble to Paseo's global shortcut, which would interrupt the running task.
+      if (handleKey(event.key, event.metaKey || event.ctrlKey, event.shiftKey)) event.preventDefault();
+      else options.onEscape?.();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
       return;
     }
     if (handleKey(event.key, event.metaKey || event.ctrlKey, event.shiftKey)) event.preventDefault();

@@ -103,12 +103,12 @@ export const PREVIEW_SOURCE = String.raw`(function () {
     return Math.max(ZOOM_MIN, Math.min(1, viewport.width / content.width, viewport.height / content.height));
   }
 
-  /** Puts the content in the middle of what the viewer shows at the current zoom. */
+  /** Centers the content horizontally and pins it to the top of what the viewer shows. */
   function centerPan() {
     var content = contentSize();
     var viewport = visibleViewport();
     panX = (viewport.width - content.width * zoom) / 2;
-    panY = (viewport.height - content.height * zoom) / 2;
+    panY = 0;
   }
 
   function applyZoom() {

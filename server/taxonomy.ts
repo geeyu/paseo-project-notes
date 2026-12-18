@@ -8,10 +8,10 @@ import type { z } from "zod";
 import type { taxonomyOperationSchema } from "../shared/taxonomy";
 
 const COLORS = poolColorSchema.options;
-const EMPTY: Taxonomy = { revision: 0, pools: [], modules: [], filters: [] };
+const EMPTY: Taxonomy = { revision: 0, pools: [], filters: [] };
 
 /**
- * Pools and modules are one small JSON file for the whole plugin. Writes are serialized in-process and land with a
+ * Pools are one small JSON file for the whole plugin. Writes are serialized in-process and land with a
  * temp-file rename, so a reload mid-write never leaves half a tree.
  */
 export class TaxonomyStore {
@@ -25,7 +25,7 @@ export class TaxonomyStore {
     if (exists || !legacy.length) return stored;
     const now = new Date().toISOString();
     const pools = legacy.map((entry, index): Pool => ({
-      id: entry.id, name: entry.name.slice(0, 60), color: COLORS[index % COLORS.length]!, order: index, createdAt: now,
+      id: entry.id, name: entry.name.slice(0, 60), color: COLORS[index % COLORS.length]!, order: index, createdAt: now, repoIds: [],
     }));
     return this.commit({ ...stored, pools }, stored.revision);
   }
@@ -66,38 +66,20 @@ type Operation = z.infer<typeof taxonomyOperationSchema>;
 /** One operation on the tree, validated by the shared schema before it reaches here. */
 export function applyTaxonomyOperation(taxonomy: Taxonomy, operation: Operation): Taxonomy {
   const now = new Date().toISOString();
-  const pools = [...taxonomy.pools], modules = [...taxonomy.modules], filters = [...taxonomy.filters];
+  const pools = [...taxonomy.pools], filters = [...taxonomy.filters];
   if (operation.type === "pool.create") {
     if (pools.length >= 60) throw new Error(t("tree.poolLimit"));
-    pools.push({ id: `pool:${randomUUID()}`, name: operation.name, color: operation.color ?? COLORS[pools.length % COLORS.length]!, order: pools.length, createdAt: now });
+    pools.push({ id: `pool:${randomUUID()}`, name: operation.name, color: operation.color ?? COLORS[pools.length % COLORS.length]!, order: pools.length, createdAt: now, repoIds: [] });
   } else if (operation.type === "pool.update") {
     const pool = pools.find(value => value.id === operation.id);
     if (!pool) throw new Error(t("tree.poolMissing"));
     if (operation.name) pool.name = operation.name;
     if (operation.color) pool.color = operation.color;
+    if (operation.repoIds !== undefined) pool.repoIds = [...new Set(operation.repoIds)];
   } else if (operation.type === "pool.delete") {
     const index = pools.findIndex(value => value.id === operation.id);
     if (index < 0) throw new Error(t("tree.poolMissing"));
     pools.splice(index, 1);
-    for (let cursor = modules.length - 1; cursor >= 0; cursor--) if (modules[cursor]!.poolId === operation.id) modules.splice(cursor, 1);
-  } else if (operation.type === "module.create") {
-    if (!pools.some(pool => pool.id === operation.poolId)) throw new Error(t("tree.poolMissing"));
-    if (modules.length >= 300) throw new Error(t("tree.moduleLimit"));
-    modules.push({ id: randomUUID(), poolId: operation.poolId, name: operation.name, order: modules.filter(value => value.poolId === operation.poolId).length, createdAt: now, ...(operation.repoId !== undefined ? { repoId: operation.repoId } : {}) });
-  } else if (operation.type === "module.update") {
-    const module = modules.find(value => value.id === operation.id);
-    if (!module) throw new Error(t("tree.moduleMissing"));
-    if (operation.name !== undefined) module.name = operation.name;
-    if (operation.repoId !== undefined) module.repoId = operation.repoId;
-  } else if (operation.type === "module.move") {
-    const module = modules.find(value => value.id === operation.id);
-    if (!module) throw new Error(t("tree.moduleMissing"));
-    if (!pools.some(pool => pool.id === operation.poolId)) throw new Error(t("tree.poolMissing"));
-    module.poolId = operation.poolId;
-  } else if (operation.type === "module.delete") {
-    const index = modules.findIndex(value => value.id === operation.id);
-    if (index < 0) throw new Error(t("tree.moduleMissing"));
-    modules.splice(index, 1);
   } else if (operation.type === "filter.create") {
     if (filters.length >= 40) throw new Error(t("tree.filterLimit"));
     filters.push({ ...operation.filter, id: `filter:${randomUUID()}` });
@@ -114,5 +96,5 @@ export function applyTaxonomyOperation(taxonomy: Taxonomy, operation: Operation)
   } else {
     filters.splice(filters.findIndex(value => value.id === operation.id), 1);
   }
-  return { ...taxonomy, pools, modules, filters };
+  return { ...taxonomy, pools, filters };
 }

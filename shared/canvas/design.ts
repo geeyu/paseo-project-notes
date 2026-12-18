@@ -24,7 +24,7 @@ export const slugSchema = z
   .string()
   .regex(SLUG, "Use lowercase letters, digits and dashes, starting with a letter or digit (at most 63)");
 
-export const designKindSchema = z.enum(["prototype", "wireframe", "one-pager", "slides", "other"]);
+export const designKindSchema = z.enum(["prototype", "wireframe", "one-pager", "slides", "other", "report"]);
 export type DesignKind = z.infer<typeof designKindSchema>;
 
 export const artboardKindSchema = z.enum(["html", "image"]);

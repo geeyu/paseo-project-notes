@@ -120,10 +120,9 @@ beforeEach(() => {
   host.appState.currentState = "active"; host.calls.length = 0; host.handlers.clear(); host.toasts.length = 0; host.copies.length = 0; commits = 0;
   serverBoard = board(1); serverRevision = "rev-1";
   host.handlers.set("project-notes.dashboard", async input => dashboardHandler(input));
-  host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [{ id: "prj_git", name: "Git 项目", color: "blue", order: 0, createdAt: now }],
-    modules: [{ id: "mod_one", poolId: "prj_git", name: "模块一", order: 0, createdAt: now }], filters: [] }));
-  host.handlers.set("project-notes.taxonomy.write", async () => ({ revision: 2, pools: [], modules: [] }));
-  host.handlers.set("project-notes.analyze", async (input: { body: string; title?: string; kind: "task" | "prompt" | "idea"; pools: { id: string; name: string }[]; modules: { id: string; poolId: string; name: string }[]; knownTags: string[] }) => ({
+  host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [{ id: "prj_git", name: "Git 项目", color: "blue", order: 0, createdAt: now, repoIds: ["prj_git"] }], filters: [] }));
+  host.handlers.set("project-notes.taxonomy.write", async () => ({ revision: 2, pools: [], filters: [] }));
+  host.handlers.set("project-notes.analyze", async (input: { body: string; title?: string; kind: "task" | "prompt" | "idea"; pools: { id: string; name: string }[]; knownTags: string[] }) => ({
     suggestion: inferFields(input), source: "local",
   }));
 });
@@ -310,25 +309,10 @@ describe("NotesSurface actions", () => {
     await act(async () => { save().props.onPress(); });
     await advance(0);
     expect(writes()[0]!.input.operation).toMatchObject({ type: "create", fields: {
-      title: "修复登录页崩溃", body: "修复登录页崩溃", workType: "bug", priority: "high", poolId: "__inbox__", moduleId: null,
+      title: "修复登录页崩溃", body: "修复登录页崩溃", workType: "bug", priority: "high", poolId: "__inbox__",
     } });
     expect(texts(root)).toContain("修复登录页崩溃");
     expect(pressables(root, "创建")).toHaveLength(0);
-  });
-
-  it("creates a subtask with the parent's board, pool, module, work type and id", async () => {
-    serverBoard = { ...board(1), items: [{ ...board(1).items[0]!, poolId: "prj_git", moduleId: "mod_one", workType: "bug" }] };
-    applyWrites();
-    const root = await mount();
-    await press(root, "上线检查");
-    await press(root, "新建子任务");
-    expect(texts(root)).toContain("子任务：上线检查");
-    await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("补一条重试提示"); });
-    await press(root, "创建");
-    await advance(0);
-    expect(writes().map(call => call.input)).toEqual([expect.objectContaining({ projectId: "prj_git", operation: expect.objectContaining({ type: "create", fields: expect.objectContaining({
-      kind: "task", title: "补一条重试提示", status: "todo", parentId: itemId, poolId: "prj_git", moduleId: "mod_one", workType: "bug",
-    }) }) })]);
   });
 
   it("deletes from the detail sheet without a confirmation round-trip and restores from 回收站", async () => {
@@ -348,14 +332,14 @@ describe("NotesSurface actions", () => {
     expect(host.toasts.at(-1)).toBe("已恢复到「任务」");
   });
 
-  it("selects tasks and moves them to a module in one pass", async () => {
+  it("selects tasks and moves them to a pool in one pass", async () => {
     applyWrites(); const root = await mount();
     await press(root, "更多操作"); await press(root, "多选");
     await press(root, "选择：上线检查");
     expect(texts(root)).toContain("已选 1");
     await press(root, "移动到…");
-    await press(root, "模块一");
-    expect(writes().at(-1)!.input.operation).toMatchObject({ type: "update", id: itemId, fields: { poolId: "prj_git", moduleId: "mod_one" } });
+    await press(root, "Git 项目");
+    expect(writes().at(-1)!.input.operation).toMatchObject({ type: "update", id: itemId, fields: { poolId: "prj_git" } });
     expect(host.toasts.at(-1)).toBe("已移动 1 项");
     expect(texts(root)).not.toContain("已选 1");
   });
@@ -571,7 +555,7 @@ describe("pool name input", () => {
     const root = await mount();
     const scope = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("需求池："))[0]!;
     await act(async () => scope.props.onPress());
-    await press(root, "管理需求池与模块");
+    await pressPrefix(root, "管理需求池");
     await press(root, "新建需求池");
     const field = () => root.find(node => is(node, "TextInput") && node.props.placeholder === "需求池名称");
     // 文本框自持文本：没有受控 value 往返，中文输入法的组合过程不会被父组件重渲染打断。

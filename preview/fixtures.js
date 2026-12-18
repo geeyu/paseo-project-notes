@@ -68,20 +68,11 @@ const taxonomy = {
     { id: "__inbox__", repoIds: ["prj_web"], name: "收集箱", color: "gray", order: 5, createdAt: new Date(NOW).toISOString() },
   ],
   filters: [],
-  modules: [
-    { id: "mod_camp", poolId: "prj_web", name: "训练营模块", order: 0, createdAt: new Date(NOW).toISOString() },
-    { id: "mod_bank", poolId: "prj_web", name: "题库模块", order: 1, createdAt: new Date(NOW).toISOString() },
-    { id: "mod_paper", poolId: "prj_checkout", name: "试卷模块", order: 0, createdAt: new Date(NOW).toISOString() },
-    { id: "mod_alert", poolId: "prj_monitor", name: "告警", order: 0, createdAt: new Date(NOW).toISOString() },
-  ],
 };
 for (const item of seed) {
   if (item.kind !== "task") continue;
   item.poolId = item.projectId;
   item.workType = /失败|修复|超时|告警|偶发|错误/.test(item.title) ? "bug" : /清单|文档|整理/.test(item.title) ? "chore" : "requirement";
-  if (item.projectId === "prj_web") item.moduleId = /CLI|发布清单/.test(item.title) ? "mod_bank" : "mod_camp";
-  if (item.projectId === "prj_checkout") item.moduleId = "mod_paper";
-  if (item.projectId === "prj_monitor") item.moduleId = "mod_alert";
 }
 const boards = new Map();
 function board(projectId) {
@@ -159,19 +150,16 @@ export async function call(method, input) {
     case "project-notes.file.read": return { kind: "text", name: input.path.split("/").at(-1), path: input.path, size: 412, mime: "text/markdown",
       text: "# 弱网重试验收清单\n\n- [x] 断网后提交，购物车内容仍在\n- [x] 顶部提示可关闭\n- [ ] 重试成功后不再提示\n- [ ] 连续快速点按只提交一次\n", truncated: false };
     case "project-notes.analyze": {
-      if (scenario === "ai") return { suggestion: { title: "AI 整理的标题", workType: "bug", priority: "high", tags: ["AI"], poolId: null, moduleId: null }, source: "ai" };
-      return { suggestion: inferFields({ body: input.body, title: input.title, kind: input.kind, pools: input.pools, modules: input.modules, knownTags: input.knownTags }), source: "local" };
+      if (scenario === "ai") return { suggestion: { title: "AI 整理的标题", workType: "bug", priority: "high", tags: ["AI"], poolId: null }, source: "ai" };
+      return { suggestion: inferFields({ body: input.body, title: input.title, kind: input.kind, pools: input.pools, knownTags: input.knownTags }), source: "local" };
     }
     case "project-notes.taxonomy.read": return structuredClone(taxonomy);
     case "project-notes.taxonomy.write": {
       const next = structuredClone(taxonomy);
       const op = input.operation;
-      if (op.type === "pool.create") next.pools.push({ id: `pool:${uuid(++sequence + 500)}`, name: op.name, color: op.color ?? "blue", order: next.pools.length, createdAt: new Date(NOW).toISOString() });
+      if (op.type === "pool.create") next.pools.push({ id: `pool:${uuid(++sequence + 500)}`, name: op.name, color: op.color ?? "blue", order: next.pools.length, createdAt: new Date(NOW).toISOString(), repoIds: [] });
       if (op.type === "pool.update") { const pool = next.pools.find(value => value.id === op.id); if (pool && op.name) pool.name = op.name; if (pool && op.repoIds) pool.repoIds = op.repoIds; }
-      if (op.type === "pool.delete") { next.pools = next.pools.filter(value => value.id !== op.id); next.modules = next.modules.filter(value => value.poolId !== op.id); }
-      if (op.type === "module.create") next.modules.push({ id: uuid(++sequence + 700), poolId: op.poolId, name: op.name, order: next.modules.length, createdAt: new Date(NOW).toISOString() });
-      if (op.type === "module.update") { const module = next.modules.find(value => value.id === op.id); if (module) module.name = op.name; }
-      if (op.type === "module.delete") next.modules = next.modules.filter(value => value.id !== op.id);
+      if (op.type === "pool.delete") next.pools = next.pools.filter(value => value.id !== op.id);
       if (op.type === "filter.create") next.filters.push({ ...op.filter, id: `filter:${uuid(++sequence + 900)}` });
       if (op.type === "filter.update") next.filters = next.filters.map(value => value.id === op.id ? { ...op.filter, id: op.id } : value);
       if (op.type === "filter.move") {
@@ -338,7 +326,7 @@ export async function call(method, input) {
         ...artboard, kind: "html", html: pages[artboard.file], image: null, error: null, version: "preview-v1", source: "preview-source",
       }));
       const comments = live ? [{
-        id: "c-prev0001", number: 1, body: "仓库下拉这里要显示默认来自模块，不要让用户以为只能选一个。", status: "pending", createdAt: NOW,
+        id: "c-prev0001", number: 1, body: "仓库下拉这里要显示默认来自需求池，不要让用户以为只能选一个。", status: "pending", createdAt: NOW,
         anchor: { artboardId: "default", dcId: "kicker", path: "body > main:nth-of-type(1) > div:nth-of-type(1)", tag: "div", text: "拍照诊断 · 结果页", html: '<div class="kicker" data-dc-id="kicker">拍照诊断 · 结果页</div>', rect: { x: 56, y: 48, width: 180, height: 20 } },
       }] : [];
       return { slug: input.slug, directory: live ? "~/paseo-designs/designs/note-preview-1" : "~/plugin-data/project-notes/designs/note-preview-2", manifest, error: null, commentsError: null, artboards, comments, tweakValues: {}, version: "preview-v1" };

@@ -32,7 +32,7 @@
 - **任务归属需求池**：不变。
 - **Page 归属任务**：`agent.labels["project-notes.item-id"]`；一个任务可有多页（设计页、实现页、中控页）。
 - **Space 生命周期与任务联动**：Space 状态由 Space 内活跃任务聚合推导——有活跃任务 → active；无活跃任务（全部完成或删除）→ Space 自动归档并记「任务全部结束」。任务重新打开 / 从回收站恢复 / 同 Space 起新任务 → 自动解档复用同一个 Space（找不到才新建并绑定）。仓库解绑 / 需求池删除 / 用户显式「关闭 Space」也归档 Space 并记入同一份归档日志，需二次确认。任务完成时同步归档该任务的页面（agent）。
-- **模块绑定单个仓库**：每个模块可绑一个代码仓库（taxonomy.json 里 `module.repoId`，单选）；默认仓库解析顺序：显式指定 → 手记 repoId → 模块绑定仓库 → 需求池绑定顺序 → 第一个项目。
+- **需求池绑定有序仓库列表**：taxonomy.json 里 `pool.repoIds`，第一个为默认；默认仓库解析顺序：显式指定 → 手记 repoId → 需求池绑定顺序 → 第一个项目。已移除二级分组（模块）概念。
 - **设计产物**：仍归 design-canvas，但绑定从「Space 级单值 metadata」改成「按任务的 key」，见 2.1.1；快照存 `plugin-data/project-notes/designs`（独立 git 仓库，`note-<itemId>/`），任务/Space 归档不影响回看（设计稿列表 + 复用 design-canvas 白板）。
 - **导出分享**：内置 report-hub 快照导出（可交互 HTML），局域网只读服务给出分享 URL；不依赖外部 report-hub 命令。
 
@@ -128,7 +128,7 @@
 
 - **角色映射**：工作流里写 `role:orchestrator`，设置页下拉选 Paseo 的 Agent 配置；代码里不再出现 `"implementation"`、`"omp"` 字样。找不到角色/配置时在启动前报明确错误。
 - **技能注入**：`skills` 列表按 `roots` 解析为 `<root>/<name>/SKILL.md`；启动时把技能正文拼进提示词（`{{skill:name}}` 或 `skills` 字段），并校验存在性。插件默认带通用空白技能，私有技能放用户目录，转发插件不泄露。
-- **模板变量**：`{id}` `{title}` `{body}` `{pool}` `{module}` `{parent.title}` `{parent.body}` `{cli}` `{itemId}`。渲染器纯函数、有单测。
+- **模板变量**：`{id}` `{title}` `{body}` `{pool}` `{parent.title}` `{parent.body}` `{cli}` `{itemId}`。渲染器纯函数、有单测。
 - **同步手记**：`syncNote: true` 时模板 `syncNote` 注入；`{cli}` 由服务端填 `notes.mjs` 路径。是否同步手记也变成配置。
 - **整理提示**：`templates.analyze` 同样可覆盖，不再写死 locale。
 - **校验**：设置页「检查配置」列出：未选角色、角色指向不存在的 Agent 配置、技能缺失、provider 未就绪、工作流阶段为空。

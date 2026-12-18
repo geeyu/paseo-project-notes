@@ -8,7 +8,7 @@ import { Modal, Icon } from "@getpaseo/plugin/client/react-native";
 import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
-import { DueBadge, MARK_HUES, NoteMeta, SpaceSection, StatusGlyph, StatusSegmented, TagChips, TaskPages, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, WorkTypeBadge, workTypeOf, shortDay, type NoteActions, type SpaceSectionInfo } from "./ui";
+import { DueBadge, MARK_HUES, NoteMeta, StatusGlyph, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, WorkTypeBadge, workTypeOf, shortDay, type NoteActions, type SpaceSectionInfo } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignLine } from "./design";
 import { defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
@@ -30,12 +30,12 @@ const FAILED_PHASES = new Set(["failed", "rejected", "check"]);
  * Order follows the board design: title/meta → state-driven actions → this task's pages → its Space → body → the rest
  * (filing, children, deadline, tags, pin/priority/delete, snapshots) → launch records last.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, poolName, moduleName, pools, modules, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onOpenSettings, spaceInfo = null, spacePages, concurrent, onOpenSpace, primaryFooter = false }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onOpenSettings, spaceInfo = null, spacePages, concurrent, onOpenSpace, primaryFooter = false }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: () => void;
   /** Where the task is filed, and the tree to move it in. */
-  poolName?: string; moduleName?: string | null; pools?: readonly { id: string; name: string }[]; modules?: readonly { id: string; poolId: string; name: string }[]; onFiling?: (poolId: string, moduleId: string | null) => void;
+  poolName?: string; pools?: readonly { id: string; name: string }[]; onFiling?: (poolId: string) => void;
   /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
   hideStart?: boolean; hideEdit?: boolean;
   /** Ancestors nearest-first (a trashed parent ends the walk); a parentId that resolves to nothing reads as missing. */
@@ -148,17 +148,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       <View style={{ gap: space.xs }}>
         <Text selectable style={{ color: colors.foreground, fontSize: fontSize.heading, lineHeight: 25, fontWeight: "600" }}>{item.title}</Text>
         <NoteMeta theme={theme} item={item} project={project} />
-        {parentChain.length || parentMissing ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
-          {parentMore ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>…</Text> : null}
-          {[...parentChain].reverse().map((parent, index) => <View key={parent.id} style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-            {index > 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>›</Text> : null}
-            {parent.deletedAt !== null ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.parentTrash")}</Text>
-              : <Pressable accessibilityRole="button" accessibilityLabel={t("detail.parentTask", { title: parent.title })} onPress={() => onOpenItem?.(parent)}>
-                <Text numberOfLines={1} style={{ color: colors.accent, fontSize: fontSize.small }}>{parent.title}</Text>
-              </Pressable>}
-          </View>)}
-          {parentMissing ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.parentTrash")}</Text> : null}
-        </View> : null}
         {!trashed ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign} /> : null}
       </View>
       {item.kind === "task" && !trashed ? <StatusSegmented theme={theme} value={item.status} onChange={status => { if (status !== item.status && !busy) actions.status(item, status); }} /> : null}
@@ -173,7 +162,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       {inlineActions && !primaryFooter ? <View style={{ gap: space.sm }}>
         {primaryButton ? <View style={{ flexDirection: "row" }}>{cloneElement(primaryButton as ReactElement<{ grow?: boolean; variant?: string }>, { grow: true })}</View> : null}
         {secondaryButtons.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-          {secondaryButtons.map(button => cloneElement(button as ReactElement<{ size?: "sm"; grow?: boolean; variant?: string }>, { size: "sm", grow: false, variant: "secondary" }))}
+          {secondaryButtons.map(button => cloneElement(button as ReactElement<{ grow?: boolean; variant?: string }>, { grow: false, variant: "secondary" }))}
         </View> : null}
       </View> : null}
     </View>
@@ -182,41 +171,21 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.noBody")}</Text>}
       <NoteFiles theme={theme} body={item.body} hostId={hostId} />
     </View>
-    {item.kind === "task" && !trashed ? <View style={card}>
-      <TaskPages theme={theme} hostId={hostId} item={item} launches={launches} design={design} onOpenDesign={onOpenDesign ? () => onOpenDesign() : undefined}
-        onOpenSession={onOpenSession ?? launches?.open} pages={spacePages} config={workflows.data?.config} />
-      <Divider theme={theme} />
-      <SpaceSection theme={theme} space={spaceInfo} concurrent={concurrent} onOpenSpace={onOpenSpace} />
-    </View> : null}
     {!trashed ? <View testID="detail-properties" style={card}>
       {item.kind === "task" ? <>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
           <Icon name="FolderTree" size={14} color={colors.foregroundMuted} />
           <Text numberOfLines={1} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>
-            {poolName ?? t("board.unnamedProject")}{" / "}{moduleName ?? t("checklist.ungrouped")}
+            {poolName ?? t("board.unnamedProject")}
           </Text>
           {onFiling ? <Button theme={theme} label={t("detail.move")} icon="FolderInput" size="sm" variant="ghost" disabled={busy} onPress={() => setFilingOpen(value => !value)} /> : null}
         </View>
         {filingOpen && onFiling ? <View style={{ gap: 2, padding: space.xs, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-          {pools?.map(pool => <View key={pool.id} style={{ gap: 1 }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", paddingHorizontal: space.sm, paddingTop: space.xs }}>{pool.name}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel={`${pool.name} · ${t("checklist.ungrouped")}`} onPress={() => { onFiling(pool.id, null); setFilingOpen(false); }}
-              style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: !moduleName && item.poolId === pool.id ? toneColor(theme, "info", "soft") : "transparent" }}>
-              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("checklist.ungrouped")}</Text>
-            </Pressable>
-            {modules?.filter(module => module.poolId === pool.id).map(module => <Pressable key={module.id} accessibilityRole="button" accessibilityLabel={`${pool.name} · ${module.name}`} onPress={() => { onFiling(pool.id, module.id); setFilingOpen(false); }}
-              style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: module.id === item.moduleId ? toneColor(theme, "info", "soft") : "transparent" }}>
-              <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{module.name}</Text>
-            </Pressable>)}
-          </View>)}
+          {pools?.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} onPress={() => { onFiling(pool.id); setFilingOpen(false); }}
+            style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: item.poolId === pool.id ? toneColor(theme, "info", "soft") : "transparent" }}>
+            <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{pool.name}</Text>
+          </Pressable>)}
         </View> : null}
-        <View style={{ gap: space.xs }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("detailUi.workType")}</Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-            {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} selected={workTypeOf(item) === type}
-              tone={WORK_TYPE_TONES[type]} onPress={() => { if (!busy && workTypeOf(item) !== type) actions.update(item, { workType: type }); }} />)}
-          </View>
-        </View>
       </> : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.sm }}>
         <View style={{ gap: space.xs }}>
@@ -231,22 +200,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
           {item.tags?.length ? <TagChips theme={theme} tags={item.tags} max={12} /> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.tagsNone")}</Text>}
         </View>
       </View>
-      {item.kind === "task" && onCreateChild ? <View style={{ gap: space.sm }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <Icon name="Layers" size={14} color={colors.foregroundMuted} />
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("detail.children")}{children.length ? ` ${children.length}` : ""}</Text>
-          <Spacer />
-          <Button theme={theme} label={t("detail.newChild")} icon="Plus" size="sm" variant="ghost" disabled={busy} onPress={onCreateChild} />
-        </View>
-        {children.some(child => child.status !== "done") ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>
-          {t("detail.childPending", { count: children.filter(child => child.status !== "done").length })}
-        </Text> : null}
-        {children.map(child => <Pressable key={child.id} accessibilityRole="button" accessibilityLabel={t("editor.childOf", { title: child.title })} onPress={() => onOpenItem?.(child)}
-          style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: colors.surface2 }}>
-          <StatusGlyph theme={theme} status={child.status} size={12} />
-          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: child.status === "done" ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.small }}>{child.title}</Text>
-        </Pressable>)}
-      </View> : null}
       <Divider theme={theme} />
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
         {compact && hideStart && hideEdit ? <Chip theme={theme} icon="Copy" label={t("detail.copy")} onPress={() => actions.copy(item)} /> : null}
@@ -286,8 +239,8 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         </View> : null}
       </> : null}
     </View> : null}
-    {/* 启动记录: kept for older bound workspaces and retries; the primary surface is 本任务的页面 above. */}
-    {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} onNewSession={() => actions.start(item)} onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace} /> : null}
+    {/* 启动记录: the single list of this task's launches, sessions and retries. */}
+    {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} onNewSession={() => actions.start(item)} onOpenSpace={spaceInfo && onOpenSpace ? () => onOpenSpace(spaceInfo.workspaceId) : undefined} onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace} /> : null}
     <Modal title={imagePreview ? t("detail.imageOpen") : ""} open={imagePreview !== null} onOpenChange={open => { if (!open) setImagePreview(null); }}>
       <Modal.Content contentContainerStyle={{ padding: space.md, gap: space.md }}>
         {imagePreview ? <MediaPicture image={imagePreview} /> : null}

@@ -10,7 +10,6 @@ export type OrganizeScope = {
   priority: boolean;
   tags: boolean;
   pool: boolean;
-  module: boolean;
 };
 
 /** Wait for the create's write and the editor's close before paying for an agent. */
@@ -54,7 +53,6 @@ export class AutoOrganizer {
     if (job.scope.priority && suggestion.priority !== current.priority) changes.priority = suggestion.priority;
     if (job.scope.tags && suggestion.tags.length && suggestion.tags.join("\u0000") !== (current.tags ?? []).join("\u0000")) changes.tags = suggestion.tags;
     if (task && job.scope.pool && suggestion.poolId && suggestion.poolId !== current.poolId) changes.poolId = suggestion.poolId;
-    if (task && job.scope.module && suggestion.moduleId && suggestion.moduleId !== current.moduleId) changes.moduleId = suggestion.moduleId;
     if (!Object.keys(changes).length) return;
     await this.store.write({
       projectId: job.projectId,

@@ -3,7 +3,6 @@ import type { BoardItem } from "../shared/schema";
 /** Everything a note can be found by beyond its own fields. */
 export interface SearchContext {
   poolName?: string | null;
-  moduleName?: string | null;
   /** Space keys/titles the note's pages belong to. */
   spaces?: readonly string[] | null;
   /** The note's pages: titles, stages, states and failure reasons. */
@@ -23,7 +22,6 @@ export function searchText(item: BoardItem, context?: SearchContext | null): str
   if (!context) return text;
   const extra: string[] = [];
   if (context.poolName) extra.push(context.poolName);
-  if (context.moduleName) extra.push(context.moduleName);
   for (const space of context.spaces ?? []) if (space) extra.push(space);
   for (const page of context.pages ?? []) {
     if (page.title) extra.push(page.title);

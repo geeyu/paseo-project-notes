@@ -17,10 +17,10 @@ import { pageRole, spaceLogReason, spaceOfNote, useSpaceConfig, useSpacePanelQue
  * 归档与回收站: completed tasks with their Space linkage, the recycle bin (restore / purge), and the shared Space
  * archive log from `spaces.json.log`. Read-only derivation: status is never written here except by task actions.
  */
-export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done", items, poolLabel, moduleLabel, actions, busyKey, launches, onOpenDesign, onPurge, onOpenItem, onEmptyTrash }: {
+export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done", items, poolLabel, actions, busyKey, launches, onOpenDesign, onPurge, onOpenItem, onEmptyTrash }: {
   theme: PluginTheme; hostId?: string; open: boolean; onClose(): void; initialTab?: ArchiveTab;
   items: readonly BoardItem[];
-  poolLabel(item: BoardItem): string; moduleLabel(item: BoardItem): string | null;
+  poolLabel(item: BoardItem): string;
   actions: NoteActions; busyKey?: string | null;
   launches?: LaunchLinks;
   onOpenDesign?: (itemId: string) => void;
@@ -76,7 +76,7 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
         <Chip theme={theme} label={t("ui.done")} tone="success" selected onPress={() => undefined} />
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{[poolLabel(item), moduleLabel(item)].filter(Boolean).join(t("taxonomyUi.pathSeparator"))}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{poolLabel(item)}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("ui.metaSeparator")}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{item.completedAt ? new Date(item.completedAt).toLocaleString(currentLanguage()) : relativeTime(item.updatedAt)}</Text>
         {bound ? <>

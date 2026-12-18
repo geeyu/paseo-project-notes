@@ -176,14 +176,14 @@ describe("configuration RPCs", () => {
     await expect(call(workflowsWriteRpc, { expectedRevision: 0, config: { space: { concurrent: 3 } } })).rejects.toThrow(/另一处修改/);
   });
 
-  it("validates a module's repository binding against the current projects", async () => {
+  it("validates a pool's repository bindings against the current projects", async () => {
     const { call } = host(fakePaseo());
     const base = await call(readTaxonomyRpc, {});
     const withPool = await call(writeTaxonomyRpc, { expectedRevision: base.revision, operation: { type: "pool.create", name: "AI 伴学" } });
     const poolId = withPool.pools[0]!.id;
-    await expect(call(writeTaxonomyRpc, { expectedRevision: withPool.revision, operation: { type: "module.create", poolId, name: "模块", repoId: "prj_missing" } })).rejects.toThrow(/仓库/);
-    const withModule = await call(writeTaxonomyRpc, { expectedRevision: withPool.revision, operation: { type: "module.create", poolId, name: "模块", repoId: "prj_git" } });
-    expect(withModule.modules[0]!.repoId).toBe("prj_git");
+    await expect(call(writeTaxonomyRpc, { expectedRevision: withPool.revision, operation: { type: "pool.update", id: poolId, repoIds: ["prj_missing"] } })).rejects.toThrow(/仓库/);
+    const bound = await call(writeTaxonomyRpc, { expectedRevision: withPool.revision, operation: { type: "pool.update", id: poolId, repoIds: ["prj_git"] } });
+    expect(bound.pools[0]!.repoIds).toEqual(["prj_git"]);
   });
 });
 

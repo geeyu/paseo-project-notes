@@ -116,7 +116,7 @@ beforeEach(() => {
   host.appState.currentState = "active"; host.calls.length = 0; host.handlers.clear(); host.toasts.length = 0; navigation.openAgent.mockReset();
   serverBoard = { projectId: "prj_git", revision: 1, items: [note({})] };
   host.handlers.set("project-notes.dashboard", async input => dashboard(input));
-  host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [], modules: [] }));
+  host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [], filters: [] }));
   host.handlers.set("project-notes.design-status", async (input: { itemIds: string[] }) => Object.fromEntries(input.itemIds.map(id => [id, id === taskId ? { branch: "main", commit: "0123456789abcdef", updatedAt: now } : null])));
   host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config: { version: 1, space: { mode: "per-pool", isolation: "local", concurrent: 1, title: "{{pool.name}}" }, roles: {}, skills: { roots: [], default: [] }, workflows: { default: "direct", items: { direct: { name: "direct", stages: [{ id: "implement", role: "orchestrator", skills: [], syncNote: true }] } } }, templates: { task: "{title}", syncNote: "", analyze: "" } } }));
   host.handlers.set("project-notes.space-panel", async () => ({ spaces: [], log: [] }));

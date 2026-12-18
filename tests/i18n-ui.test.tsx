@@ -80,7 +80,7 @@ beforeEach(() => {
   host.handlers.clear(); host.calls.length = 0; host.copies.length = 0; host.toasts.length = 0;
   host.refresh.mockResolvedValue({ agent: { id: "agent-i18n", provider: "example-provider", status: "running", activeTurn: { turnId: "turn-i18n" }, pendingPermissions: [], archivedAt: null } });
   host.handlers.set("project-notes.dashboard", async () => ({ projects: [project], boards: [{ projectId: project.id, revision: 1, items: [note] }] }));
-  host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [{ id: project.id, name: project.name, color: "blue", order: 0, createdAt: "2026-09-22T00:00:00.000Z" }], modules: [] }));
+  host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [{ id: project.id, name: project.name, color: "blue", order: 0, createdAt: "2026-09-22T00:00:00.000Z", repoIds: [] }], filters: [] }));
   host.handlers.set("project-notes.composer.search", async () => ({ items: [prompt], unavailable: 0, truncated: false }));
   host.handlers.set("project-notes.composer.capabilities", async () => ({ steerableProviders: [], slashSteerableProviders: [] }));
   host.handlers.set("project-notes.deferred.list", async () => []);

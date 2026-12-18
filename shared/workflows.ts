@@ -163,10 +163,10 @@ export function renderTemplate(template: string, vars: TemplateVars, options: { 
 
 /** Variables each built-in template may use. */
 export const TEMPLATE_VARIABLES: Record<WorkflowTemplateKey | "spaceTitle", readonly string[]> = {
-  task: ["id", "itemId", "title", "body", "pool", "module", "cli", "parent.title", "parent.body", "syncNote"],
+  task: ["id", "itemId", "title", "body", "pool", "cli", "parent.title", "parent.body", "syncNote"],
   parent: ["title", "body"],
   syncNote: ["cli", "itemId", "title"],
-  analyze: ["pools", "modules", "current", "heading", "body", "title"],
+  analyze: ["pools", "current", "heading", "body", "title"],
   spaceTitle: ["pool", "pool.name", "poolId", "repo", "repo.name", "repoId", "title", "projectId"],
 };
 

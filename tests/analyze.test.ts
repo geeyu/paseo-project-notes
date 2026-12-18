@@ -3,7 +3,6 @@ import { analyzeWithDeps, type AnalyzeAgentRequest, type AnalyzeDeps } from "../
 import type { AnalyzeInput } from "../shared/analyze";
 
 const pools = [{ id: "pool-ai", name: "AI 伴学" }];
-const modules = [{ id: "module-camp", poolId: "pool-ai", name: "训练营" }];
 
 function input(overrides: Partial<AnalyzeInput> = {}): AnalyzeInput {
   return {
@@ -11,7 +10,6 @@ function input(overrides: Partial<AnalyzeInput> = {}): AnalyzeInput {
     body: "线上崩溃：导入配置时全部失败，需要尽快修复这个问题",
     kind: "task",
     pools,
-    modules,
     knownTags: [],
     agent: { provider: "anthropic", model: "claude-sonnet-4" },
     ...overrides,
@@ -35,7 +33,6 @@ function aiJson(overrides: Record<string, unknown> = {}) {
     priority: "normal",
     tags: ["整理"],
     poolName: "AI 伴学",
-    moduleName: "训练营",
     ...overrides,
   });
 }
@@ -65,7 +62,7 @@ describe("analyzeWithDeps", () => {
     expect(createAgent).not.toHaveBeenCalled();
   });
 
-  it("uses a valid JSON answer and maps pool and module names back to ids", async () => {
+  it("uses a valid JSON answer and maps the pool name back to its id", async () => {
     const { deps, requests } = harness(aiJson());
     const result = await analyzeWithDeps(input(), deps);
     expect(result.source).toBe("ai");
@@ -76,7 +73,6 @@ describe("analyzeWithDeps", () => {
       priority: "normal",
       tags: ["整理"],
       poolId: "pool-ai",
-      moduleId: "module-camp",
     });
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({
@@ -87,24 +83,15 @@ describe("analyzeWithDeps", () => {
     });
     expect(requests[0]!.prompt).toContain("只输出");
     expect(Object.keys(requests[0]!.outputSchema.properties as Record<string, unknown>)).toEqual(
-      ["title", "workType", "priority", "tags", "poolName", "moduleName"],
+      ["title", "workType", "priority", "tags", "poolName"],
     );
   });
 
-  it("lets the matched module's pool win over a mismatched poolName", async () => {
-    const { deps } = harness(aiJson({ poolName: "另一个池", moduleName: "训练营" }));
-    const result = await analyzeWithDeps(input({
-      pools: [{ id: "pool-other", name: "另一个池" }, { id: "pool-ai", name: "AI 伴学" }],
-      modules: [{ id: "module-camp", poolId: "pool-ai", name: "训练营" }],
-    }), deps);
-    expect(result.suggestion).toMatchObject({ poolId: "pool-ai", moduleId: "module-camp" });
-  });
-
   it("accepts a ```json fenced answer", async () => {
-    const { deps } = harness("```json\n" + aiJson({ moduleName: null }) + "\n```");
+    const { deps } = harness("```json\n" + aiJson({ poolName: null }) + "\n```");
     const result = await analyzeWithDeps(input(), deps);
     expect(result.source).toBe("ai");
-    expect(result.suggestion?.moduleId).toBeNull();
+    expect(result.suggestion?.poolId).toBeNull();
     expect(result.suggestion?.title).toBe("AI 整理后的标题");
   });
 
@@ -124,13 +111,12 @@ describe("analyzeWithDeps", () => {
   });
 
   it("does not map a pool name that matches more than one pool", async () => {
-    const { deps } = harness(aiJson({ poolName: "重名", moduleName: null }));
+    const { deps } = harness(aiJson({ poolName: "重名" }));
     const result = await analyzeWithDeps(input({
       pools: [{ id: "pool-a", name: "重名" }, { id: "pool-b", name: "重名" }],
     }), deps);
     expect(result.source).toBe("ai");
     expect(result.suggestion?.poolId).toBeNull();
-    expect(result.suggestion?.moduleId).toBeNull();
   });
 
   it("keeps a defect the text states outright even when the model answers requirement", async () => {
@@ -147,7 +133,7 @@ describe("analyzeWithDeps", () => {
   });
 
   it("falls back to local with an error when the agent answer misses required fields", async () => {
-    const { deps } = harness(JSON.stringify({ title: "缺字段", poolName: null, moduleName: null }));
+    const { deps } = harness(JSON.stringify({ title: "缺字段", poolName: null }));
     const result = await analyzeWithDeps(input(), deps);
     expect(result.source).toBe("local");
     expect(result.error).toBeTruthy();

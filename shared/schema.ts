@@ -38,7 +38,7 @@ export const dueSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, { error: () => 
 
 export const kindSchema = z.enum(["task", "prompt", "idea"]);
 export const statusSchema = z.enum(["todo", "doing", "done"]);
-/** What kind of work a task is: the axis people sort by inside a module. */
+/** What kind of work a task is: the axis people sort by inside a pool. */
 export const workTypeSchema = z.enum(["requirement", "bug", "chore"]);
 export const fieldsSchema = z.object({
   kind: kindSchema,
@@ -53,9 +53,8 @@ export const fieldsSchema = z.object({
   source: sourceSchema.nullable().optional(),
   /** The card this one is a subtask of. Validated against the same board: it must exist, not be trashed and not form a cycle. */
   parentId: z.string().uuid().nullable().optional(),
-  /** The pool (需求池) and module a task is filed under. Absent on tasks written before the library. */
+  /** The pool (需求池) a task is filed under. Absent on tasks written before the library. */
   poolId: z.string().max(512).nullable().optional(),
-  moduleId: z.string().max(128).nullable().optional(),
   /** The Paseo project (code repository) this note starts in; a pool's first bound repository fills it. */
   repoId: z.string().max(512).nullable().optional(),
   workType: workTypeSchema.optional(),
@@ -126,7 +125,7 @@ export const writeBoardInputSchema = z.object({
       /** The metadata the client filled locally on a new card; a background agent may refine exactly these. */
       organize: z.object({
         title: z.boolean().optional(), workType: z.boolean().optional(), priority: z.boolean().optional(),
-        tags: z.boolean().optional(), pool: z.boolean().optional(), module: z.boolean().optional(),
+        tags: z.boolean().optional(), pool: z.boolean().optional(),
       }).optional(),
     }),
     z.object({

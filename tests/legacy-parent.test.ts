@@ -18,7 +18,7 @@ const ids = {
 };
 const item = (id: string, parentId: string | null, extra: { status?: string; deletedAt?: string | null } = {}) => ({
   kind: "task", title: `旧卡片 ${id.slice(-1)}`, body: "", status: extra.status ?? "todo", priority: "normal", pinned: false,
-  due: null, tags: [], source: null, parentId, poolId: null, moduleId: null, workType: "requirement", checklist: [],
+  due: null, tags: [], source: null, parentId, poolId: null, workType: "requirement", checklist: [],
   id, projectId, revision: 1, createdAt: now, updatedAt: now, deletedAt: extra.deletedAt ?? null, historyCount: 0, historyKeys: [],
 });
 async function legacy() {

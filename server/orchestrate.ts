@@ -25,19 +25,18 @@ export function chooseRepoId(candidates: readonly (string | null | undefined)[],
   return null;
 }
 
-/** The documented default repository order: explicit → note → module binding → pool order → fallback → first project. */
+/** The documented default repository order: explicit → note → pool order → fallback → first project. */
 export function resolveNoteRepoId(args: {
   explicit?: string | null;
   noteRepoId?: string | null;
-  moduleRepoId?: string | null;
   poolRepoIds?: readonly string[];
   boardProjectId?: string | null;
   firstProjectId?: string | null;
 }, valid: ReadonlySet<string>): string | null {
-  return chooseRepoId([args.explicit, args.noteRepoId, args.moduleRepoId, ...(args.poolRepoIds ?? []), args.boardProjectId, args.firstProjectId], valid);
+  return chooseRepoId([args.explicit, args.noteRepoId, ...(args.poolRepoIds ?? []), args.boardProjectId, args.firstProjectId], valid);
 }
 
-export interface OrchestrationNames { pool?: string | null; poolId?: string | null; module?: string | null }
+export interface OrchestrationNames { pool?: string | null; poolId?: string | null }
 
 /**
  * One session runs the configured workflow stage: the role maps to a Paseo Agent 配置, the stage's skills are resolved
@@ -72,7 +71,7 @@ export function orchestrationInput(
   const syncNote = stage.syncNote && cli ? renderTemplate(config.templates.syncNote, { cli, itemId: note.id, title: note.title }) : "";
   const taskTemplate = stage.template ?? config.templates.task;
   const taskVars = {
-    id: note.id.slice(0, 8), itemId: note.id, title: note.title, pool: names.pool ?? "", module: names.module ?? "",
+    id: note.id.slice(0, 8), itemId: note.id, title: note.title, pool: names.pool ?? "",
     cli: cli ?? "", "parent.title": parent?.title ?? "", "parent.body": parent?.body ?? "", syncNote,
   };
   const taskScaffold = renderTemplate(taskTemplate, { ...taskVars, body: "" }, { lenient: true });

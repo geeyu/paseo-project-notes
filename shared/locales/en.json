@@ -64,7 +64,9 @@
     "chatFooterNewHint": "Drafted from this conversation: edit the title, body and filing, then create and link.",
     "chatFooterNewPlaceholder": "Note title",
     "chatFooterNewBody": "Body",
-    "chatFooterNewAction": "Create and link"
+    "chatFooterNewAction": "Create and link",
+    "designLabel": "Design",
+    "designTitle": "Designs"
   },
   "settings": {
     "description": "Tasks, prompts and ideas organized by project.",
@@ -145,8 +147,6 @@
     "newIn": "New task in {name}",
     "projectLocked": "Project: {name} (fixed)",
     "childOf": "Subtask of: {title}",
-    "aiOrganize": "AI organize",
-    "aiOrganizing": "Organizing…",
     "aiDone": "Organized with AI",
     "aiLocal": "AI unavailable; organized by keywords",
     "aiFailed": "AI organize failed. Your draft has been kept.",
@@ -158,25 +158,14 @@
     "repoEmpty": "No code repository available.",
     "create": "Create",
     "chooseAgent": "Choose agent…",
-    "aiOriginal": "Original",
-    "aiSuggestionTitle": "Analysis",
-    "aiFieldTitle": "Title: {value}",
-    "aiFieldType": "Type: {value}",
-    "aiFieldTags": "Suggested tags: {value}",
-    "aiAcceptNew": "Accept and create task",
-    "aiApplyCurrent": "Apply to this note",
-    "aiDiscard": "Discard",
-    "aiDiscarded": "Discarded the analysis; the draft is unchanged.",
     "aiApplied": "Applied the suggestion to this note; save to keep it.",
     "aiNewUnavailable": "Cannot create a new task while editing an existing note; apply to this note or create one from the board.",
-    "aiNone": "none",
-    "aiAnalyzeTitle": "Requirement analysis",
     "repoOptionAvailable": "Can be used for this task",
     "repoPickerLabel": "Choose repository",
     "mobileBodyHintTask": "Say what to do; the title is generated for you",
     "moreOptions": "More options",
     "lessOptions": "Fewer options",
-    "repoModuleDefault": "Default · module binding"
+    "repoPoolDefault": "Default · pool binding"
   },
   "detail": {
     "start": "Start work",
@@ -219,11 +208,6 @@
     "imageOpen": "Open the image",
     "imageClose": "Close",
     "move": "Move to module",
-    "newChild": "New subtask",
-    "children": "Subtasks",
-    "childPending": "{count} subtasks are still open",
-    "parentTask": "Parent task: {title}",
-    "parentTrash": "Parent task is in the trash",
     "orchestrate": "Orchestrate with omp",
     "chooseAgent": "Choose agent",
     "startDesign": "Start design"
@@ -461,7 +445,8 @@
     "waitingIdle": "Waiting for a free page; resumes automatically with the same launchId",
     "uncertainRetry": "Retry",
     "uncertainAbandon": "Abandon",
-    "uncertainHint": "Retrying reuses the same launchId and any created page; abandoning closes the record."
+    "uncertainHint": "Retrying reuses the same launchId and any created page; abandoning closes the record.",
+    "openSpace": "Open Space"
   },
   "launchUi": {
     "prepared": "Launch request confirmed",
@@ -541,7 +526,6 @@
     "spaceReuse": "Reuse {name} · open page “{title}”",
     "spaceNew": "New Space ({isolation}) · page “{title}”",
     "spacePerTask": "Per-task Space ({isolation}) · page “{title}”",
-    "listSeparator": ", ",
     "spaceTargetExistingHint": "No new Space this time; a new page opens in {name} without touching other tasks’ pages.",
     "spaceTargetNewHint": "The Space is created and bound on submit; later tasks in the same pool reuse it.",
     "limitLabel": "concurrency limit {limit}",
@@ -854,9 +838,7 @@
     "poolInUse": "This pool still has tasks. Move or delete them first.",
     "filterLimit": "Saved views are limited to 40.",
     "filterMissing": "That saved view is gone. Refresh the library.",
-    "repoMissing": "The chosen repository is not in the current project list. Refresh and select it again.",
-    "moduleLimit": "Modules are limited to 300.",
-    "moduleMissing": "The module is gone. Refresh the library."
+    "repoMissing": "The chosen repository is not in the current project list. Refresh and select it again."
   },
   "bind": {
     "title": "Link a workspace",
@@ -1091,7 +1073,9 @@
     "createFailed": "Could not create design",
     "save": "Save",
     "newFolder": "New folder",
-    "folderCreated": "Folder created"
+    "folderCreated": "Folder created",
+    "reportsFolder": "Reports",
+    "switchDesign": "Switch design"
   },
   "reportExport": {
     "title": "Export & share",
@@ -1321,8 +1305,7 @@
     "cancelQueued": "Cancel queue",
     "waitingConfirm": "Waiting for confirmation",
     "waitingHint": "The page is idle; wake it again after checking. The task status changes only by hand.",
-    "goSettings": "Open settings",
-    "workType": "Type"
+    "goSettings": "Open settings"
   },
   "spacePanelUi": {
     "title": "Space panel",
@@ -1430,7 +1413,6 @@
     "reposTitle": "Bound repositories",
     "addRepo": "Add repository",
     "repoRemove": "Remove repository {name}",
-    "setDefaultRepo": "Set as default repository",
-    "pathSeparator": " / "
+    "setDefaultRepo": "Set as default repository"
   }
 }
