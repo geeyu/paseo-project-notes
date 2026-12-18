@@ -52,6 +52,23 @@ describe("orchestration prompt", () => {
   });
 });
 
+describe("design stage brief", () => {
+  it("appends the rendered designDoc template to design stages and leaves other stages alone", () => {
+    const config = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
+      templates: { designDoc: "设计说明：{title}（{pool}）" },
+      workflows: { default: "custom", items: { custom: { name: "自定义", stages: [{ id: "run", role: "orchestrator", labels: { "design-canvas/enabled": "true" } }] } } },
+    });
+    const prompt = orchestrationInput({ ...input, workflow: "custom" }, item(childId, "画流程", "正文"), options, null, null, config, { pool: "AI 伴学" }).prompt;
+    expect(prompt.endsWith("\n\n设计说明：画流程（AI 伴学）")).toBe(true);
+    const plain = orchestrationInput({ ...input, workflow: "custom" }, item(childId, "画流程", "正文"), options, null, null, { ...config, templates: { ...config.templates, designDoc: "  " } }).prompt;
+    expect(plain).not.toContain("设计说明");
+    const direct = orchestrationInput({ ...input, workflow: "direct" }, item(childId, "直接做", "正文"), options, null, null, DEFAULT_WORKFLOW_CONFIG).prompt;
+    expect(direct).not.toContain("—— 设计阶段要求 ——");
+    const designStage = orchestrationInput({ ...input, workflow: "design-first" }, item(childId, "先设计", "正文"), options, null, null, DEFAULT_WORKFLOW_CONFIG).prompt;
+    expect(designStage).toContain("—— 设计阶段要求 ——");
+  });
+});
+
 describe("prompt and idea launches", () => {
   it("uses the note text as the task and the first ready Agent", () => {
     const prompt = { ...item(childId, "写一条 CHANGELOG", "把 0.20.0 的变化写成 CHANGELOG"), kind: "prompt" as const };

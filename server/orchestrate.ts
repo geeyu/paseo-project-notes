@@ -77,7 +77,10 @@ export function orchestrationInput(
   const taskScaffold = renderTemplate(taskTemplate, { ...taskVars, body: "" }, { lenient: true });
   const parentTemplate = config.templates.parent;
   const parentScaffold = parent ? renderTemplate(parentTemplate, { title: parent.title, body: "" }, { lenient: true }) : "";
-  const fixed = parentScaffold.length + taskScaffold.length + skillText.length + 16;
+  const designTemplate = stage.labels?.["design-canvas/enabled"] === "true" && config.templates.designDoc.trim() ? config.templates.designDoc : "";
+  const designVars = { id: note.id.slice(0, 8), itemId: note.id, title: note.title, pool: names.pool ?? "", cli: cli ?? "" };
+  const designScaffold = designTemplate ? renderTemplate(designTemplate, { ...designVars, body: "" }, { lenient: true }) : "";
+  const fixed = parentScaffold.length + taskScaffold.length + skillText.length + designScaffold.length + 20;
   let available = Math.max(0, PROMPT_LIMIT - fixed);
   let parentBody = "";
   if (parent) {
@@ -89,7 +92,8 @@ export function orchestrationInput(
   const parentContext = parent ? renderTemplate(parentTemplate, { title: parent.title, body: parentBody }) : "";
   let taskPrompt = renderTemplate(taskTemplate, { ...taskVars, body, "parent.body": parentBody });
   if (syncNote && !templatePlaceholders(taskTemplate).includes("syncNote")) taskPrompt = `${syncNote}${taskPrompt}`;
-  const prompt = `${parentContext}${taskPrompt}${skillText}`;
+  const designDoc = designTemplate ? `\n\n${renderTemplate(designTemplate, { ...designVars, body })}` : "";
+  const prompt = `${parentContext}${taskPrompt}${skillText}${designDoc}`;
   return {
     launchId: input.launchId,
     sourceProjectId: input.sourceProjectId,

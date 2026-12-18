@@ -84,7 +84,8 @@ describe("workflow settings form helpers", () => {
 
   it("locates issues to the tab that owns them and classifies blockers vs warnings", () => {
     expect(issueTab({ code: "template.invalid_variable", path: "space.title" })).toBe("space");
-    expect(issueTab({ code: "role.unmapped", path: "workflows.items.direct.stages.0.role" })).toBe("workflows");
+    expect(issueTab({ code: "role.unmapped", path: "workflows.items.direct.stages.0.role" })).toBe("roles");
+    expect(issueTab({ code: "profile.missing", path: "workflows.items.direct.stages.0.role" })).toBe("roles");
     expect(issueTab({ code: "profile.missing", path: "workflows.items.direct.stages.0.agent" })).toBe("workflows");
     expect(issueTab({ code: "skill.missing", path: "workflows.items.direct.stages.0.skills" })).toBe("templates");
     expect(issueTab({ code: "workflow.default_missing", path: "workflows/default" })).toBe("workflows");
@@ -94,7 +95,7 @@ describe("workflow settings form helpers", () => {
   });
 
   it("validates a draft and merges server-only issues without duplicates", () => {
-    const broken = updateStage(config(), "direct", 0, { agent: "missing" });
+    const broken = updateStage(config(), "direct", 0, { agent: "missing", role: undefined });
     const local = validateDraft(broken, ["implementation"]);
     expect(local.some(issue => issue.code === "profile.missing")).toBe(true);
     const server = [{ code: "skill.missing", path: "workflows.items.direct.stages.0.skills", message: "技能 demo 缺失" }];
@@ -102,6 +103,16 @@ describe("workflow settings form helpers", () => {
     expect(merged.some(issue => issue.code === "skill.missing")).toBe(true);
     expect(mergeIssues(merged, server).length).toBe(merged.length);
     expect(validateDraft(config(), ["implementation", "design", "review"])).toEqual([]);
+  });
+
+  it("ships role-based defaults that follow remapped roles and a design brief template", () => {
+    const base = config();
+    expect(base.roles).toEqual({ orchestrator: "implementation", designer: "implementation", reviewer: "review" });
+    expect(base.workflows.items.direct?.stages[0]).toMatchObject({ role: "orchestrator" });
+    expect(base.workflows.items.direct?.stages[0]?.agent).toBeUndefined();
+    expect(base.workflows.items["design-first"]?.stages[0]).toMatchObject({ role: "designer", labels: { "design-canvas/enabled": "true" } });
+    expect(base.workflows.items["design-first"]?.stages[1]).toMatchObject({ role: "orchestrator", after: "design" });
+    expect(base.templates.designDoc).toContain("design_create");
   });
 
   it("detects design-first workflows and default workflow resolution", () => {

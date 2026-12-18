@@ -884,6 +884,7 @@
   "workflowSettings": {
     "title": "Project plugin · Settings",
     "tabsSpace": "Space",
+    "tabsRoles": "Roles",
     "tabsWorkflows": "Workflows",
     "tabsTemplates": "Templates & skills",
     "loading": "Reading workflow configuration…",
@@ -930,6 +931,9 @@
     "rolesOrchestrator": "Orchestrator",
     "rolesDesigner": "Designer",
     "rolesReviewer": "Reviewer",
+    "rolesTitle": "Role mapping",
+    "rolesHint": "Pick the Paseo Agent profile for each logical role. Workflows reference roles, so remapping takes effect immediately.",
+    "rolesUnmapped": "Not set",
     "workflowsHint": "The default workflow powers one-click Start. Each workflow is a list of stages.",
     "workflowsAdd": "Add workflow",
     "workflowsNewName": "New workflow",
@@ -954,12 +958,13 @@
     "templatesParent": "Parent template (parent)",
     "templatesSyncNote": "Sync-note template (syncNote)",
     "templatesAnalyze": "Analysis template (analyze)",
+    "templatesDesignDoc": "Design-stage brief (designDoc)",
     "templatesVariables": "Available variables: {vars}",
     "skillsRoots": "Skill roots (one per line)",
     "skillsRootsHint": "Supports ~ and $PASEO_HOME placeholders.",
     "skillsDefaults": "Default skills (comma separated)",
     "skillsDefaultsHint": "Injected when a stage lists no skills.",
-    "headerSub": "Configure Space, workflows and templates; save from the top right.",
+    "headerSub": "Configure space, roles, workflows and templates; save from the top right.",
     "concurrentConfirmTitle": "Confirm higher concurrency",
     "concurrentConfirmBody": "Setting concurrency to {count} allows up to {count} pages running in one Space at once; they may modify the same workspace and conflict. Continue?",
     "concurrentConfirm": "Set to {count}",
@@ -981,7 +986,8 @@
     "templatesPreviewEmpty": "Not set",
     "skillsTitle": "Skills",
     "spaceModePerTaskHint": "Each task gets its own Space; shared settings below do not apply and the workspace follows the repository kind.",
-    "workflowsStageAgent": "Agent profile"
+    "workflowsStageAgent": "Agent profile",
+    "workflowsStageRole": "Logical role (follows role settings)"
   },
   "designLibrary": {
     "title": "Designs",

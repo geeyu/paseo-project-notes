@@ -45,6 +45,8 @@ export const templatesSchema = z.object({
   parent: z.string(),
   syncNote: z.string(),
   analyze: z.string(),
+  /** Appended to a design stage's prompt so the agent writes a staged design document. */
+  designDoc: z.string(),
 });
 export type WorkflowTemplates = z.infer<typeof templatesSchema>;
 export type WorkflowTemplateKey = keyof WorkflowTemplates;
@@ -60,15 +62,15 @@ export const workflowsConfigSchema = z.object({
 });
 export type WorkflowConfig = z.infer<typeof workflowsConfigSchema>;
 
-/** The user's own file may carry only the keys it overrides. */
+/** The user's own file may carry only the keys it overrides; `null` removes a key inherited from the defaults. */
 export const workflowConfigPatchSchema = z.object({
   version: z.literal(1).optional(),
   space: spaceConfigSchema.partial().optional(),
-  roles: z.record(z.string(), z.string()).optional(),
+  roles: z.record(z.string(), z.string().nullable()).optional(),
   skills: z.object({ roots: z.array(z.string()).optional(), default: z.array(z.string()).optional() }).optional(),
   workflows: z.object({
     default: z.string().optional(),
-    items: z.record(z.string(), workflowSchema).optional(),
+    items: z.record(z.string(), workflowSchema.nullable()).optional(),
   }).optional(),
   templates: templatesSchema.partial().optional(),
 });
@@ -114,13 +116,14 @@ export class WorkflowError extends Error {
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Objects merge recursively; arrays and primitives from the overlay replace what came before. */
+/** Objects merge recursively; arrays and primitives from the overlay replace what came before; `null` drops a key. */
 export function deepMerge<T>(base: T, overlay: unknown): T {
   if (overlay === undefined) return base;
   if (!isPlainObject(base) || !isPlainObject(overlay)) return overlay as T;
   const result: Record<string, unknown> = { ...base };
   for (const [key, value] of Object.entries(overlay)) {
     if (value === undefined) continue;
+    if (value === null) { delete result[key]; continue; }
     result[key] = key in result ? deepMerge(result[key], value) : deepMerge(undefined, value);
   }
   return result as T;
@@ -129,6 +132,27 @@ export function deepMerge<T>(base: T, overlay: unknown): T {
 export function mergeWorkflowConfig(defaults: WorkflowConfig, patch: WorkflowConfigPatch | undefined): WorkflowConfig {
   const parsed = workflowConfigPatchSchema.parse(patch ?? {});
   return workflowsConfigSchema.parse(deepMerge(defaults, parsed));
+}
+
+/**
+ * The smallest patch that turns `defaults` into `next` under `mergeWorkflowConfig`. Unchanged keys are omitted and
+ * keys dropped from defaults become `null`, so the user's file only stores what actually differs.
+ */
+export function diffWorkflowConfig(defaults: WorkflowConfig, next: WorkflowConfig): WorkflowConfigPatch {
+  const diff = (base: unknown, value: unknown): unknown => {
+    if (value === undefined) return undefined;
+    if (isPlainObject(base) && isPlainObject(value)) {
+      const result: Record<string, unknown> = {};
+      for (const key of Object.keys(base)) if (!(key in value)) result[key] = null;
+      for (const [key, entry] of Object.entries(value)) {
+        const change = key in base ? diff(base[key], entry) : entry;
+        if (change !== undefined) result[key] = change;
+      }
+      return Object.keys(result).length ? result : undefined;
+    }
+    return JSON.stringify(base) === JSON.stringify(value) ? undefined : value;
+  };
+  return workflowConfigPatchSchema.parse(diff(defaults, next) ?? {});
 }
 
 const TOKEN = /\{\{\s*([a-zA-Z][\w.]*)\s*\}\}|\{([a-zA-Z][\w.]*)\}/g;
@@ -167,6 +191,7 @@ export const TEMPLATE_VARIABLES: Record<WorkflowTemplateKey | "spaceTitle", read
   parent: ["title", "body"],
   syncNote: ["cli", "itemId", "title"],
   analyze: ["pools", "current", "heading", "body", "title"],
+  designDoc: ["id", "itemId", "title", "body", "pool", "cli"],
   spaceTitle: ["pool", "pool.name", "poolId", "repo", "repo.name", "repoId", "title", "projectId"],
 };
 
@@ -208,11 +233,21 @@ export function resolveStage(config: WorkflowConfig, workflowId: string, stageId
   return { workflowId, workflow, stage };
 }
 
+/** Issues that belong to one workflow or to the shared settings; problems in other workflows are left out. */
+export function issuesForWorkflow(issues: readonly WorkflowIssue[], workflowId: string): WorkflowIssue[] {
+  const prefix = `workflows.items.${workflowId}`;
+  return issues.filter(issue => {
+    if (!issue.path.startsWith("workflows.items.")) return true;
+    return issue.path === prefix || issue.path.startsWith(`${prefix}.`);
+  });
+}
+
 /**
  * Static checks of the merged configuration. Profile and skill existence are checked by the server store, which can
- * read the daemon's agent profiles and the skill roots.
+ * read the daemon's agent profiles and the skill roots. Passing `workflowId` keeps only issues for that workflow
+ * plus global settings; every issue keeps its full `path` either way.
  */
-export function validateWorkflowConfig(config: WorkflowConfig, availableProfiles?: readonly string[]): WorkflowIssue[] {
+export function validateWorkflowConfig(config: WorkflowConfig, availableProfiles?: readonly string[], filterWorkflowId?: string): WorkflowIssue[] {
   const issues: WorkflowIssue[] = [];
   const push = (code: string, path: string, message: string) => issues.push({ code, path, message });
   if (!config.workflows.items[config.workflows.default]) {
@@ -248,17 +283,17 @@ export function validateWorkflowConfig(config: WorkflowConfig, availableProfiles
     }
   }
   for (const key of Object.keys(config.templates) as WorkflowTemplateKey[]) {
-    checkTemplate(config.templates[key], `templates.${key}`, key, push);
+    checkTemplate(config.templates[key], `templates.${key}`, key, push, key === "designDoc");
   }
   checkTemplate(config.space.title, "space.title", "spaceTitle", push);
   for (const [index, skill] of config.skills.default.entries()) {
     if (!skill.trim()) push("skill.invalid", `skills.default.${index}`, t("workflows.skillInvalid", { skill }));
   }
-  return issues;
+  return filterWorkflowId ? issuesForWorkflow(issues, filterWorkflowId) : issues;
 }
 
-function checkTemplate(template: string, path: string, key: WorkflowTemplateKey | "spaceTitle", push: (code: string, path: string, message: string) => void) {
-  if (!template.trim()) { push("template.empty", path, t("workflows.templateEmpty", { path })); return; }
+function checkTemplate(template: string, path: string, key: WorkflowTemplateKey | "spaceTitle", push: (code: string, path: string, message: string) => void, allowEmpty = false) {
+  if (!template.trim()) { if (!allowEmpty) push("template.empty", path, t("workflows.templateEmpty", { path })); return; }
   const allowed = TEMPLATE_VARIABLES[key];
   for (const name of templatePlaceholders(template)) {
     if (!allowed.includes(name)) push("template.invalid_variable", path, t("workflows.templateInvalid", { name }));

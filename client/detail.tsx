@@ -12,7 +12,7 @@ import { DueBadge, MARK_HUES, NoteMeta, StatusGlyph, StatusSegmented, TagChips, 
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignLine } from "./design";
 import { defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
-import { workflowsReadRpc } from "../shared/workflows";
+import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
 import { cancelQueuedRpc, type DesignStatus } from "../shared/launch";
 import type { SpacePage } from "../shared/spaces";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
@@ -70,7 +70,10 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     queryFn: () => readWorkflows({}), enabled: item.kind === "task" && !trashed,
     retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
   const startDesign = workflows.data ? defaultWorkflowStartsDesign(workflows.data.config) : false;
-  const blockers = (workflows.data?.issues ?? []).filter(issue => issueLevel(issue) === "error");
+  const activeWorkflowId = workflows.data?.config.workflows.default;
+  const blockers = activeWorkflowId
+    ? issuesForWorkflow(workflows.data!.issues, activeWorkflowId).filter(issue => issueLevel(issue) === "error")
+    : [];
   const history = useQuery({ queryKey: ["project-notes", "history", hostId, item.projectId, item.id, item.revision],
     queryFn: () => loadHistory({ projectId: item.projectId, itemId: item.id }), enabled: historyOpen,
     retry: false, staleTime: 30_000, refetchOnWindowFocus: false });

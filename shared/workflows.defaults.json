@@ -6,7 +6,11 @@
     "concurrent": 1,
     "title": "{{pool.name}}"
   },
-  "roles": {},
+  "roles": {
+    "orchestrator": "implementation",
+    "designer": "implementation",
+    "reviewer": "review"
+  },
   "skills": {
     "roots": [
       "~/.agents/skills",
@@ -24,7 +28,7 @@
             "id": "implement",
             "skills": [],
             "syncNote": true,
-            "agent": "implementation"
+            "role": "orchestrator"
           }
         ]
       },
@@ -37,13 +41,13 @@
             "labels": {
               "design-canvas/enabled": "true"
             },
-            "agent": "implementation"
+            "role": "designer"
           },
           {
             "id": "implement",
             "skills": [],
             "after": "design",
-            "agent": "implementation"
+            "role": "orchestrator"
           }
         ]
       }
@@ -53,6 +57,7 @@
     "task": "【任务】手记 #{id} · {title}\n{body}",
     "parent": "【父任务】{title}\n{body}\n\n",
     "syncNote": "- 开始时执行 `node \"{cli}\" update {itemId} --status doing`，让手记进入「进行中」。\n",
+    "designDoc": "—— 设计阶段要求 ——\n本次是设计阶段：用 design_create 在同一 slug 下产出一份递进式设计文档，不要拆成多个无关设计。\n按版本推进并在每版画板写清单：V0 概念设计（目标/用户场景/范围/术语/概念图/备选/风险/待决策）→ V1 方案与契约（实体字段/数据归属/状态机/接口 JSON/时序/切片/迁移）→ V2 完整流程（主线/分支/异常/流程总图）→ V3 页面与状态（每屏一画板，空/加载/错/禁用/无权限/极端态齐全）→ V4 交付与验收（画板索引/验收清单/未决项/实现注意/Run 主链路）。\n画板分组固定为 00 总览 / 01 概念 / 02 方案 / 03 流程 / 04 页面 / 05 交付；第一张 00-overview.html 写当前版本、日期、本轮目标、变更条目、带 ☑/☐ 编号的版本清单、待决策项与进入下一版的条件。\n先读设计目录 README.md 的「Design document stages」一节；不要跳过 V1/V2 直接画 V3 页面；用户只要求某一版时停在那一版并把后续版本标为待办。交付前运行 design_check，确保 0 error 且 Run 模式主链路可走通。",
     "analyze": "你是需求整理助手。只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。字段：title（字符串）、workType（requirement、bug、chore 之一）、priority（normal 或 high）、tags（字符串数组）、poolName（字符串或 null）。规则：title 用 6–24 个字概括“对象 + 具体问题或目标”，能直接当任务名；不要照抄正文第一句，不要只写“测试/需求/问题/优化”，去掉“帮我、需要、请、看看”等口头词。workType：bug = 已有功能报错、异常、崩溃、闪退、卡顿、白屏、失效、数据错乱、行为不符合预期或线上问题；只要正文描述了已有功能的问题，即使同时提出优化、改进或希望改成什么，也一律 bug。requirement = 全新能力或主动调整，且正文没有任何异常描述；chore = 重构、依赖、文档、清理、发布流程。priority 仅在线上、崩溃、阻塞、紧急时 high。tags 从正文提取 0–5 个短标签，不要造词。poolName 只能从下面列表里选，无法确定填 null。\n需求池：{pools}\n{current}\n{heading}\n{body}"
   }
 }
