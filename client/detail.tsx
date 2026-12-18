@@ -3,17 +3,18 @@ import { currentLanguage } from "../shared/i18n";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { cloneElement, useEffect, useState, type ReactElement } from "react";
+import { cloneElement, useEffect, useMemo, useState, type ReactElement } from "react";
 import { Modal, Icon } from "@getpaseo/plugin/client/react-native";
 import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { DueBadge, MARK_HUES, NoteMeta, StatusGlyph, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, WorkTypeBadge, workTypeOf, shortDay, type NoteActions, type SpaceSectionInfo } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
-import { DesignLine } from "./design";
+import { DesignStatusCard } from "./design";
 import { defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
 import { cancelQueuedRpc, type DesignStatus } from "../shared/launch";
+import { designLibraryListRpc } from "../shared/report-rpc";
 import type { SpacePage } from "../shared/spaces";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
 import { NoteFiles } from "./files";
@@ -30,10 +31,12 @@ const FAILED_PHASES = new Set(["failed", "rejected", "check"]);
  * Order follows the board design: title/meta → state-driven actions → this task's pages → its Space → body → the rest
  * (filing, children, deadline, tags, pin/priority/delete, snapshots) → launch records last.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onOpenSettings, spaceInfo = null, spacePages, concurrent, onOpenSpace, primaryFooter = false }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onOpenSettings, spaceInfo = null, spacePages, concurrent, onOpenSpace, primaryFooter = false }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: () => void;
+  /** Opens this task's design directly on one attached report. */
+  onOpenDesignReport?: (reportId: string) => void;
   /** Where the task is filed, and the tree to move it in. */
   poolName?: string; pools?: readonly { id: string; name: string }[]; onFiling?: (poolId: string) => void;
   /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
@@ -65,6 +68,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const [cancelling, setCancelling] = useState(false);
   useEffect(() => { setRepairRevision(null); setActionError(null); }, [item.id, item.revision]);
   const loadHistory = useRpc(readHistoryRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), queryClient = useQueryClient();
+  const loadLibrary = useRpc(designLibraryListRpc);
   const readWorkflows = useRpc(workflowsReadRpc);
   const workflows = useQuery({ queryKey: ["project-notes", "workflows", currentLanguage()],
     queryFn: () => readWorkflows({}), enabled: item.kind === "task" && !trashed,
@@ -79,6 +83,19 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
   const versions = history.data?.versions ?? [];
   const preview = versions.find(version => version.revision === previewRevision);
+  const reportsQuery = useQuery({
+    queryKey: ["project-notes", "design-library", "list"],
+    enabled: !trashed && Boolean(design) && (design?.reportCount ?? 0) > 0,
+    retry: false,
+    staleTime: 15_000,
+    refetchOnWindowFocus: false,
+    queryFn: () => loadLibrary({}),
+  });
+  const taskReports = useMemo(() => (reportsQuery.data?.attachedReports ?? []).filter(report => {
+    if (design?.key && report.designKey === design.key) return true;
+    if (report.noteId && report.noteId === item.id) return true;
+    return Boolean(design?.slug && report.designSlug === design.slug && !design.key);
+  }), [reportsQuery.data, design?.key, design?.slug, item.id]);
 
   const pages = spacePages ?? [];
   const entries = launches ? launchEntries(launches.directory, item.id, launches.records(item.id)) : [];
@@ -112,15 +129,23 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     finally { setCancelling(false); }
   };
 
+  const designApproved = design?.lifecycleState === "approved";
+  const designNeedsAttention = design?.lifecycleState === "in_review" || design?.lifecycleState === "revising" || (designApproved && Boolean(design?.needsDevSync));
+  const designOpens = designApproved && !design?.needsDevSync && !hasImplementPage;
+  const legacyImplement = needImplement && !design?.lifecycleState;
   const startLabel = item.kind === "task" && item.projectId !== INBOX_PROJECT_ID
-    ? (needImplement ? t("detailUi.implementDesign") : startDesign ? t("detail.startDesign") : t("detail.orchestrate"))
-    : (needImplement ? t("detailUi.implementDesign") : t("detail.start"));
+    ? (designOpens ? t("detailUi.developFromDesign") : legacyImplement ? t("detailUi.implementDesign") : startDesign ? t("detail.startDesign") : t("detail.orchestrate"))
+    : (legacyImplement ? t("detailUi.implementDesign") : t("detail.start"));
   const startBlocked = busy || blockers.length > 0;
   const start = <Button key="start" theme={theme} label={startLabel} icon="Play" variant={item.kind === "prompt" ? "secondary" : "primary"} tone={item.kind === "prompt" ? "info" : undefined} grow={grow} busy={busy} disabled={startBlocked} onPress={() => actions.start(item)} />;
   const copy = <Button key="copy" theme={theme} label={t("detail.copy")} icon="Copy" variant={item.kind === "prompt" && !trashed ? "primary" : "secondary"} grow={grow} onPress={() => actions.copy(item)} />;
   const edit = <Button key="edit" theme={theme} label={t("detail.edit")} icon="Pencil" grow={grow} disabled={busy} onPress={() => actions.edit(item)} />;
   const choose = onChooseAgent ? <Button key="choose" theme={theme} label={t("detail.chooseAgent")} icon="Settings2" grow={grow} disabled={busy} onPress={onChooseAgent} /> : null;
   const session = openSession ? <Button key="session" theme={theme} label={t("detailUi.openSession")} icon="ArrowUpRight" variant="primary" grow={grow} onPress={openSession} /> : null;
+  const designMainLabel = design?.lifecycleState === "in_review" ? t("detailUi.reviewDesign")
+    : design?.lifecycleState === "revising" ? t("detailUi.viewRevision")
+      : t("detailUi.syncDev");
+  const designMain = onOpenDesign ? <Button key="design-main" theme={theme} label={designMainLabel} icon="Palette" variant="primary" grow={grow} onPress={onOpenDesign} /> : null;
   const wake = <Button key="wake" theme={theme} label={t("detailUi.wake")} icon="RotateCcw" variant={session ? "secondary" : "primary"} grow={grow} busy={busy} disabled={startBlocked} onPress={() => actions.start(item)} />;
   const reopen = <Button key="reopen" theme={theme} label={t("detailUi.reopen")} icon="RotateCcw" variant="primary" grow={grow} busy={busy} onPress={() => actions.status(item, "todo")} />;
   const remove = <Button key="remove" theme={theme} label={t("detail.delete")} icon="Trash2" tone="danger" grow={grow} disabled={busy} onPress={() => actions.remove(item)} />;
@@ -132,6 +157,8 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   else if (item.kind !== "task") primaryRow = [copy, choose, start, edit];
   else if (item.status === "done") primaryRow = [reopen, session, copy, edit];
   else if (isQueued) primaryRow = [queuedButton, cancelButton, edit];
+  else if (designNeedsAttention && designMain) primaryRow = [designMain, session, edit, copy];
+  else if (designOpens) primaryRow = [start, session, edit, copy];
   else if (isRunning) primaryRow = [session ?? wake, edit, copy];
   else if (needImplement) primaryRow = [start, session, edit, copy];
   else if (waiting) primaryRow = [session ?? wake, edit, copy];
@@ -151,7 +178,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       <View style={{ gap: space.xs }}>
         <Text selectable style={{ color: colors.foreground, fontSize: fontSize.heading, lineHeight: 25, fontWeight: "600" }}>{item.title}</Text>
         <NoteMeta theme={theme} item={item} project={project} />
-        {!trashed ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign} /> : null}
+        {!trashed ? <DesignStatusCard theme={theme} status={design} onOpen={onOpenDesign} /> : null}
       </View>
       {item.kind === "task" && !trashed ? <StatusSegmented theme={theme} value={item.status} onChange={status => { if (status !== item.status && !busy) actions.status(item, status); }} /> : null}
       {!trashed && item.kind === "task" && waiting ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
@@ -169,6 +196,25 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         </View> : null}
       </View> : null}
     </View>
+    {!trashed && taskReports.length > 0 ? <View testID="detail-reports" style={{ gap: space.xs + 2 }}>
+      <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("detailUi.reportsTitle", { count: taskReports.length })}</Text>
+      {taskReports.map(report => {
+        const kindLabel = report.kind === "research" ? t("detailUi.reportKindResearch")
+          : report.kind === "review" ? t("detailUi.reportKindReview")
+            : report.kind === "verify" ? t("detailUi.reportKindVerify")
+              : t("detailUi.reportKindNote");
+        const open = onOpenDesignReport ?? onOpenDesign;
+        return <Pressable key={report.id} accessibilityRole="button" accessibilityLabel={t("detailUi.openReport", { title: report.title })}
+          onPress={() => open?.(report.id)}
+          style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, paddingVertical: space.xs + 2, borderRadius: radius.md,
+            borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
+          <Icon name="FileText" size={14} color={colors.accent} />
+          <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{report.title}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{kindLabel}</Text>
+          <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />
+        </Pressable>;
+      })}
+    </View> : null}
     <View style={{ gap: space.sm }}>
       {item.body ? <NoteBody theme={theme} body={item.body} hostId={hostId} onOpenImage={setImagePreview} />
         : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.noBody")}</Text>}

@@ -39,6 +39,7 @@ import { readDashboardRpc } from "../shared/board";
 import { orchestrateRpc } from "../shared/launch";
 import { stageRole, workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
 import { MobileCanvasPanel } from "./canvas/mobile";
+import { DesktopWorkspace } from "./canvas/desktop-workspace";
 
 const MESSAGES: Record<string, string> = zhCN as Record<string, string>;
 const MESSAGES_EN: Record<string, string> = en as Record<string, string>;
@@ -94,6 +95,8 @@ export interface DesignCanvasViewProps {
   onEscape?(): void;
   /** RPC caller supplied by surfaces outside a contributed plugin surface (e.g. the chat footer). */
   rpc?: CallRpc;
+  /** Opens this design directly on one attached report. */
+  initialReportId?: string | null;
 }
 
 /**
@@ -138,7 +141,7 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
   return <DesignCanvasViewBody {...props} callRpc={callRpc} />;
 }
 
-function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEscape, compact = false, onClose, dialog = false, callRpc }: DesignCanvasViewProps & { callRpc: CallRpc }) {
+function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEscape, compact = false, onClose, dialog = false, callRpc, initialReportId }: DesignCanvasViewProps & { callRpc: CallRpc }) {
   const workspaceId = canvasWorkspaceId(entry);
   const paseo = usePaseo();
   const agentStatus = useAgent(entry.agentId ?? "", agent => ({ status: agent.status }))?.status ?? null;
@@ -271,7 +274,11 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
     return <MobileCanvasPanel theme={theme} workspaceId={workspaceId} initialSlug={entry.slug}
       agentId={entry.agentId ?? null}
       sendDisabledReason={entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
-      openAgent={openAgent} onClose={onClose} t={translate} rpc={callRpc} onStartImplementation={api.startImplementation} />;
+      openAgent={openAgent} onClose={onClose} t={translate} rpc={callRpc} onStartImplementation={api.startImplementation}
+      {...(initialReportId ? { initialReportId } : {})} />;
   }
-  return <View ref={hostRef} style={{ flex: 1, minHeight: 0, position: "relative", overflow: "hidden" }} />;
+  return <DesktopWorkspace theme={theme} workspaceId={workspaceId} entry={entry} callRpc={callRpc} translate={translate} hostRef={hostRef}
+    agentId={entry.agentId ?? null} sendDisabledReason={entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
+    openAgent={openAgent} onClose={onClose} onStartImplementation={api.startImplementation}
+    {...(initialReportId ? { initialReportId } : {})} />;
 }

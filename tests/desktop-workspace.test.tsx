@@ -1,0 +1,211 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, createElement, type ReactNode } from "react";
+import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { PluginRpcContract } from "@getpaseo/plugin";
+import type { DesignLibraryEntryView } from "../shared/report";
+
+const host = vi.hoisted(() => ({
+  calls: [] as Array<{ name: string; input: unknown }>,
+  handlers: new Map<string, (input: unknown) => Promise<unknown>>(),
+  mount: null as null | { api: unknown },
+}));
+
+vi.mock("react-native", () => ({
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator",
+  Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1440, height: 900 }),
+}));
+vi.mock("../client/canvas/canvas", () => ({
+  mountCanvas: (options: { api: unknown }) => {
+    host.mount = options;
+    return { destroy: () => undefined, setTheme: () => undefined, setAgentStatus: () => undefined };
+  },
+}));
+vi.mock("../client/canvas/files", () => ({ pickZip: async () => null }));
+vi.mock("../client/canvas/mobile", () => ({ MobileCanvasPanel: () => null }));
+vi.mock("@getpaseo/plugin/client", () => ({
+  useRpc: (contract: PluginRpcContract) => async (input: unknown) => {
+    host.calls.push({ name: contract.name, input });
+    const parsed = await contract.input.parseAsync(input);
+    const handler = host.handlers.get(contract.name);
+    if (!handler) throw new Error(`unexpected ${contract.name}`);
+    return contract.output.parseAsync(await handler(parsed));
+  },
+  usePaseo: () => ({ agents: { list: async () => ({ entries: [] }), ref: () => ({ send: async () => undefined }) } }),
+  useAgent: () => ({ status: "idle" }),
+}));
+
+const { DesignCanvasView } = await import("../client/design-canvas-view");
+
+const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger"].map(key => [key, "#111111"])) } as never;
+const entry: DesignLibraryEntryView = {
+  key: "note-00000000-0000-4000-8000-000000000001", slug: "project-ui", title: "项目插件设计稿", commit: "abc1234",
+  createdAt: "2026-12-19T00:00:00.000Z", archived: false, artboards: ["概念关系图", "端到端主线"], artboardRefs: [], live: true,
+  agentId: "agent-design", workspaceId: "wks_1",
+};
+const stages = [
+  { id: "concept", title: "01 概念与边界", kind: "concept", order: 0 },
+  { id: "flow", title: "03 完整流程", kind: "flow", order: 1 },
+];
+const artboardsMeta = [
+  { id: "concept-map", title: "概念关系图", file: "concept-map.html", width: 1440, stageId: "concept", group: "01 概念与边界" },
+  { id: "main-flow", title: "端到端主线", file: "main-flow.html", width: 1440, stageId: "flow", group: "03 完整流程" },
+];
+const reportMeta = {
+  id: "r-verify-1", title: "实现还原验收报告", kind: "verify", format: "markdown", file: "reports/verify.md",
+  createdBy: "agent", createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z",
+};
+const workflowBase = {
+  version: 1, state: "approved", activeBaseline: "v1.1", workingVersion: "v1.1", pendingChanges: [],
+  baselines: [
+    { version: "v1.0", commit: "aaaaaaa1111111111111111111111111111111111", approvedAt: "2026-12-18T00:00:00.000Z", changes: [], syncedAgentIds: [] },
+    { version: "v1.1", commit: "bbbbbbb2222222222222222222222222222222222", approvedAt: "2026-12-19T00:00:00.000Z", note: "补充异常分支", changes: [{ artboardId: "main-flow", kind: "modified", summary: "补充异常分支" }], syncedAgentIds: [] },
+  ],
+  decisions: [
+    { id: "d-aaaa", title: "首屏默认落点", blocking: true, options: [{ id: "overview", label: "总览优先", recommended: true }, { id: "first", label: "第一张画板" }], status: "open", createdAt: "2026-12-19T00:00:00.000Z" },
+  ],
+  updatedAt: "2026-12-19T00:00:00.000Z",
+};
+const artboardView = (meta: typeof artboardsMeta[number]) => ({ ...meta, html: "<main></main>", image: null, error: null, version: "v1", source: "s1" });
+const makeView = (overrides: Record<string, unknown> = {}) => ({
+  slug: entry.slug, directory: "/tmp/design/project-ui", version: "v1", error: null, commentsError: null, tweakValues: {},
+  manifest: { version: 1, title: "项目插件设计稿", kind: "prototype", overview: { goal: "把设计稿流转打通", inScope: ["桌面三栏工作台"] }, stages, artboards: artboardsMeta },
+  stages, workflow: workflowBase, reports: [reportMeta],
+  artboards: artboardsMeta.map(artboardView),
+  comments: [{ id: "c-aaaa", number: 1, body: "按钮太小", status: "pending", createdAt: 1, anchor: { artboardId: "main-flow", dcId: "btn", path: "body > button", tag: "button", text: "按钮", html: "<button>", rect: { x: 0, y: 0, width: 10, height: 10 } } }],
+  devAgents: [{ agentId: "agent-dev", title: "开发页", status: "idle", syncedVersion: "v1.0" }],
+  ...overrides,
+});
+
+const is = (node: ReactTestInstance, type: string) => (node.type as unknown) === type;
+const labels = (renderer: ReactTestRenderer) => renderer.root.findAll(node => is(node, "Pressable")).map(node => String(node.props.accessibilityLabel ?? ""));
+const allText = (renderer: ReactTestRenderer) => JSON.stringify(renderer.toJSON());
+const press = async (renderer: ReactTestRenderer, label: string) => {
+  const target = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === label)[0];
+  if (!target) throw new Error(`No Pressable labelled ${label}`);
+  await act(async () => { target.props.onPress(); });
+};
+async function waitFor(check: () => boolean) {
+  for (let i = 0; i < 60 && !check(); i += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+}
+async function mount() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const element = createElement(QueryClientProvider, { client },
+    createElement(DesignCanvasView, { theme, entry, openAgent: () => undefined } as never)) as ReactNode;
+  const renderer = await act(async () => create(element as never, { createNodeMock: () => ({}) }));
+  await waitFor(() => renderer.root.findAll(node => is(node, "Text") && String(node.props.children ?? "").includes("设计目标与范围")).length > 0);
+  return renderer;
+}
+
+beforeEach(() => {
+  host.calls.length = 0;
+  host.handlers.clear();
+  host.mount = null;
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+describe("desktop three-column design workspace", () => {
+  it("switches overview, whiteboard and report, reads a historical baseline read-only and resolves decisions in the drawer", async () => {
+    const live = makeView();
+    host.handlers.set("project-notes.canvas.get_design", async input => {
+      const request = input as { baselineVersion?: string };
+      if (request.baselineVersion === "v1.0") {
+        return makeView({ workflow: { ...workflowBase, state: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", baselines: workflowBase.baselines.slice(0, 1), decisions: [] }, reports: [] });
+      }
+      return live;
+    });
+    host.handlers.set("project-notes.canvas.get_report", async () => ({
+      meta: reportMeta, markdown: "# 验收结论\n\n- 首屏已对齐",
+    }));
+    host.handlers.set("project-notes.canvas.resolve_decision", async input => {
+      const request = input as { decisionId: string; chosenOptionId: string | null };
+      const resolved = { ...workflowBase.decisions[0]!, status: "resolved", chosenOptionId: request.chosenOptionId };
+      return { decision: resolved, workflow: { ...workflowBase, decisions: [resolved] } };
+    });
+    const renderer = await mount();
+    expect(host.mount).not.toBeNull();
+    // Approved + needsDevSync lands on the overview.
+    expect(allText(renderer)).toContain("设计目标与范围");
+    expect(allText(renderer)).toContain("目标说明".slice(0, 2));
+    expect(allText(renderer)).toContain("把设计稿流转打通");
+
+    // Left catalogue switches to the whiteboard (canvas host stays mounted).
+    await press(renderer, "全部画板（白板鸟瞰）");
+    expect(allText(renderer)).not.toContain("设计目标与范围");
+    expect(labels(renderer)).toContain("概念关系图");
+    expect(labels(renderer)).toContain("实现还原验收报告");
+
+    // Attached report opens in the centred reader.
+    await press(renderer, "实现还原验收报告");
+    await waitFor(() => allText(renderer).includes("首屏已对齐"));
+    expect(allText(renderer)).toContain("验收结论");
+
+    // Back to overview; baseline selector reads the historical snapshot read-only.
+    await press(renderer, "00 总览与决策");
+    expect(allText(renderer)).toContain("设计目标与范围");
+    await press(renderer, "基线版本");
+    await press(renderer, "查看历史基线 v1.0");
+    await waitFor(() => allText(renderer).includes("正在查看历史基线 v1.0 · 只读"));
+    expect(host.calls.some(call => call.name === "project-notes.canvas.get_design" && (call.input as { baselineVersion?: string }).baselineVersion === "v1.0")).toBe(true);
+    await press(renderer, "返回工作版");
+    expect(allText(renderer)).not.toContain("正在查看历史基线 v1.0 · 只读");
+
+    // Right drawer: decision tab resolves one decision.
+    await press(renderer, "批注与决策抽屉");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["批注", "决策", "基线历史"]));
+    await press(renderer, "决策");
+    expect(allText(renderer)).toContain("首屏默认落点");
+    const option = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "第一张画板")[0]!;
+    await act(async () => { option.props.onPress(); });
+    await press(renderer, "拍板此决定");
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.resolve_decision"));
+    const decisionCall = host.calls.find(call => call.name === "project-notes.canvas.resolve_decision")!;
+    expect(decisionCall.input).toMatchObject({ decisionId: "d-aaaa", chosenOptionId: "first" });
+
+    // Baseline history tab starts a revision.
+    host.handlers.set("project-notes.canvas.start_revision", async () => ({ workflow: { ...workflowBase, state: "revising", workingVersion: "v1.2" } }));
+    await press(renderer, "基线历史");
+    expect(allText(renderer)).toContain("v1.0");
+    await press(renderer, "发起修订");
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.start_revision"));
+    await act(async () => renderer.unmount());
+  });
+
+  it("drives the primary sync action and confirms syncing the new baseline to development", async () => {
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView());
+    host.handlers.set("project-notes.canvas.sync_revision_to_dev", async input => {
+      const request = input as { baselineVersion: string };
+      const workflow = { ...workflowBase, baselines: [workflowBase.baselines[0]!, { ...workflowBase.baselines[1]!, syncedAgentIds: ["agent-dev"] }] };
+      expect(request.baselineVersion).toBe("v1.1");
+      return { syncedAgentId: "agent-dev", sentMessagePreview: "补充异常分支", workflow };
+    });
+    const renderer = await mount();
+    expect(labels(renderer)).toContain("同步给开发");
+    await press(renderer, "同步给开发");
+    expect(allText(renderer)).toContain("将 v1.1 变更同步给开发");
+    await press(renderer, "发送给开发");
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.sync_revision_to_dev"));
+    await waitFor(() => allText(renderer).includes("已同步给开发"));
+    await act(async () => renderer.unmount());
+  });
+
+  it("shows 确认设计 for an in-review design and locks the baseline through approve", async () => {
+    const reviewView = makeView({ workflow: { ...workflowBase, state: "in_review", activeBaseline: null, workingVersion: "v1.0", baselines: [], decisions: [] }, devAgents: [] });
+    host.handlers.set("project-notes.canvas.get_design", async () => reviewView);
+    host.handlers.set("project-notes.canvas.approve_design", async input => {
+      expect(input).toMatchObject({ slug: entry.slug });
+      return {
+        workflow: { ...workflowBase, state: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", baselines: [workflowBase.baselines[0]!], decisions: [] },
+        baseline: workflowBase.baselines[0]!, snapshotCommit: workflowBase.baselines[0]!.commit,
+      };
+    });
+    const renderer = await mount();
+    expect(allText(renderer)).toContain("待确认");
+    await press(renderer, "确认设计");
+    expect(allText(renderer)).toContain("确认并锁定基线 v1.0");
+    await press(renderer, "确认");
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.approve_design"));
+    await waitFor(() => allText(renderer).includes("已锁定基线 v1.0"));
+    await act(async () => renderer.unmount());
+  });
+});

@@ -1,4 +1,5 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { artboardKind, type Comment, type DesignWorkflowFile } from "../../shared/canvas/design";
@@ -194,12 +195,27 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     return { initialized, designs, version };
   });
 
-  server.handle(getDesign, async ({ workspaceId, slug }, { paseo }) => {
+  server.handle(getDesign, async ({ workspaceId, slug, baselineVersion }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     // Agents read the guide; keep it current when the plugin is updated, once per workspace that has one.
     if (!guided.has(root) && (await store.isInitialized(root))) {
       guided.add(root);
       await store.refreshGuide(root).catch(() => {});
+    }
+    if (baselineVersion) {
+      const workflow = await store.readWorkflow(root, slug);
+      const baseline = workflow.baselines.find((candidate) => candidate.version === baselineVersion);
+      if (!baseline) throw new Error(`找不到基线 ${baselineVersion}`); // i18n-ignore
+      const key = libraryKeyFor(root, workspaceId);
+      if (!key) throw new Error(`找不到基线 ${baselineVersion} 的快照库`); // i18n-ignore
+      const scratch = await mkdtemp(path.join(tmpdir(), "pn-baseline-"));
+      try {
+        await restoreDesignSnapshot({ key, slug, commit: baseline.commit, targetDir: designDir(scratch, slug) });
+        const snapshot = await store.viewDesign(scratch, slug);
+        return { ...snapshot, directory: designDir(root, slug), devAgents: [] };
+      } finally {
+        await rm(scratch, { recursive: true, force: true }).catch(() => undefined);
+      }
     }
     const view = await store.viewDesign(root, slug);
     const itemId = noteIdFromDesignKey(libraryKeyFor(root, workspaceId));

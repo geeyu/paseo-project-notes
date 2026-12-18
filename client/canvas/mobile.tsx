@@ -79,6 +79,8 @@ export interface MobileCanvasPanelProps {
   workspaceId: string;
   /** The design the page opened on. */
   initialSlug: string | null;
+  /** An attached report to open straight away (from a task detail's report row). */
+  initialReportId?: string | null;
   /** The agent of the design's newest launch; null for snapshots or archived tasks. */
   agentId: string | null;
   /** Why comments cannot be sent (a snapshot with no live agent); null when they can. */
@@ -158,6 +160,7 @@ function MobileCanvasPanelBody({
   theme,
   workspaceId,
   initialSlug,
+  initialReportId,
   agentId,
   sendDisabledReason,
   openAgent,
@@ -392,10 +395,16 @@ function MobileCanvasPanelBody({
   const needsSync = workflow ? needsDevSyncOf(workflow, devAgents) : false;
   const openDecisionCount = workflow ? openDecisionsOf(workflow).length : 0;
 
-  // First load of a design lands on the overview when review, revisions, decisions or dev sync need attention.
+  // First load of a design lands on the requested report, else the overview when review, revisions, decisions or dev sync need attention.
   useEffect(() => {
-    if (!current || !activeSlug || landedSlug.current === activeSlug) return;
-    landedSlug.current = activeSlug;
+    if (!current || !activeSlug) return;
+    const landing = `${activeSlug}:${initialReportId ?? ""}`;
+    if (landedSlug.current === landing) return;
+    landedSlug.current = landing;
+    if (initialReportId && current.reports.some((report) => report.id === initialReportId)) {
+      setMode({ kind: "report", id: initialReportId });
+      return;
+    }
     const w = current.workflow;
     const attention =
       w.state === "in_review" ||
@@ -405,7 +414,7 @@ function MobileCanvasPanelBody({
     const first = current.artboards[0];
     if (attention || !first) setMode({ kind: "overview" });
     else setMode({ kind: "artboard", id: first.id });
-  }, [current, activeSlug]);
+  }, [current, activeSlug, initialReportId]);
 
   // Keep the mode valid as designs refresh.
   useEffect(() => {

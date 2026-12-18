@@ -95,7 +95,7 @@ export type DesignView = z.infer<typeof designViewSchema>;
 
 export const getDesign = defineRpc({
   name: "project-notes.canvas.get_design",
-  input: designInput,
+  input: designInput.extend({ baselineVersion: z.string().min(1).max(32).optional() }),
   output: designViewSchema,
 });
 
