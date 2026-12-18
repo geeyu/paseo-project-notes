@@ -8,20 +8,42 @@ import {
   COMMENTS_FILE,
   type Anchor,
   type Artboard,
+  type AttachedReportFormat,
+  type AttachedReportKind,
+  type AttachedReportMeta,
+  attachedReportMetaSchema,
   type Comment,
   type CommentsFile,
   type CommentStatus,
   commentsFileSchema,
+  compareReportBodySchema,
+  type CompareReportBody,
+  type DesignBaseline,
+  designBaselineSchema,
+  type DesignDecision,
+  designDecisionSchema,
+  defaultWorkflow,
+  designWorkflowFileSchema,
   EMPTY_COMMENTS,
   isOpen,
   MANIFEST_FILE,
   type Manifest,
   manifestSchema,
   type MoveStyle,
+  nextMinorVersion,
+  normalizeStages,
   README_FILE,
+  type RevisionChangeItem,
+  revisionChangeItemSchema,
+  REPORTS_DIR,
+  REPORTS_FILE,
+  reportsFileSchema,
+  type ReportsFile,
   slugSchema,
   type TextTarget,
   TRASH_DIR,
+  type DesignWorkflowFile,
+  WORKFLOW_FILE,
 } from "../../shared/canvas/design";
 import {
   prune,
@@ -144,6 +166,553 @@ export async function writeManifest(root: string, slug: string, manifest: Manife
   await writeFileAtomic(path.join(designDir(root, slug, designKey), MANIFEST_FILE), `${JSON.stringify(checked, null, 2)}\n`);
 }
 
+// ---- Workflow and attached reports ------------------------------------------------------
+
+/** A workflow rule or transition was refused; `code` names the reason (NO_ARTBOARDS, BLOCKING_DECISIONS_OPEN…). */
+export class DesignWorkflowError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(`${code}: ${message}`);
+    this.name = "DesignWorkflowError";
+  }
+}
+
+async function ensureDesignExists(dir: string, slug: string): Promise<void> {
+  try {
+    await stat(path.join(dir, MANIFEST_FILE));
+  } catch (error) {
+    throw isMissing(error) ? new Error(`No design ${slug}`) : error;
+  }
+}
+
+export async function readWorkflowFromDir(dir: string): Promise<DesignWorkflowFile> {
+  const file = path.join(dir, WORKFLOW_FILE);
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    if (isMissing(error)) return defaultWorkflow();
+    throw error;
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${path.basename(dir)}/${WORKFLOW_FILE} is not valid JSON: ${describe(error)}`);
+  }
+  const parsed = designWorkflowFileSchema.safeParse(json);
+  if (!parsed.success) throw new Error(`${path.basename(dir)}/${WORKFLOW_FILE}: ${formatZodError(parsed.error)}`);
+  return parsed.data;
+}
+
+export function readWorkflow(root: string, slug: string, designKey?: string): Promise<DesignWorkflowFile> {
+  return readWorkflowFromDir(designDir(root, slug, designKey));
+}
+
+async function writeWorkflowFile(dir: string, workflow: DesignWorkflowFile): Promise<void> {
+  await writeFileAtomic(path.join(dir, WORKFLOW_FILE), `${JSON.stringify(designWorkflowFileSchema.parse(workflow), null, 2)}\n`);
+}
+
+export async function writeWorkflow(root: string, slug: string, workflow: DesignWorkflowFile, designKey?: string): Promise<void> {
+  const dir = designDir(root, slug, designKey);
+  await ensureDesignExists(dir, slug);
+  await writeWorkflowFile(dir, workflow);
+}
+
+/** Reads, changes and writes workflow.json under the same per-design lock as comments. */
+export function updateWorkflow<T>(
+  root: string,
+  slug: string,
+  change: (current: { file: DesignWorkflowFile }) => { file: DesignWorkflowFile; result: T },
+  designKey?: string,
+): Promise<T> {
+  const dir = designDir(root, slug, designKey);
+  return serialize(path.join(dir, WORKFLOW_FILE), async () => {
+    await ensureDesignExists(dir, slug);
+    const current = await readWorkflowFromDir(dir);
+    const { file, result } = change({ file: current });
+    const parsed = designWorkflowFileSchema.parse(file);
+    if (JSON.stringify(parsed) !== JSON.stringify(current)) await writeWorkflowFile(dir, parsed);
+    return result;
+  });
+}
+
+function appendRequestId(workflow: DesignWorkflowFile, requestId: string | undefined): string[] | undefined {
+  if (!requestId) return workflow.processedRequestIds;
+  const ids = [...(workflow.processedRequestIds ?? []).filter((id) => id !== requestId), requestId];
+  return ids.slice(-200);
+}
+
+/** approved → revising when an artboard is edited after confirmation. */
+async function enterRevisingIfApproved(root: string, slug: string, designKey?: string): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await updateWorkflow(root, slug, ({ file }) => {
+    if (file.state !== "approved" || !file.activeBaseline) return { file, result: undefined };
+    return {
+      file: { ...file, state: "revising", workingVersion: nextMinorVersion(file.activeBaseline), updatedAt: nowIso },
+      result: undefined,
+    };
+  }, designKey).catch(() => undefined);
+}
+
+/** Sending comments returns an in-review design to drafting; on an approved design it starts a revision. */
+async function transitionAfterCommentsSent(root: string, slug: string, designKey?: string): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await updateWorkflow(root, slug, ({ file }) => {
+    if (file.state === "approved" && file.activeBaseline) {
+      return {
+        file: { ...file, state: "revising", workingVersion: nextMinorVersion(file.activeBaseline), updatedAt: nowIso },
+        result: undefined,
+      };
+    }
+    if (file.state === "in_review") {
+      return { file: { ...file, state: "drafting", updatedAt: nowIso }, result: undefined };
+    }
+    return { file, result: undefined };
+  }, designKey).catch(() => undefined);
+}
+
+export async function submitReview(root: string, slug: string, nowIso: string = new Date().toISOString(), designKey?: string): Promise<DesignWorkflowFile> {
+  const read = await readManifest(root, slug, designKey);
+  if (!read.manifest || read.manifest.artboards.length === 0) {
+    throw new DesignWorkflowError("NO_ARTBOARDS", "设计稿至少需要一张画板才能提交待确认"); // i18n-ignore
+  }
+  return updateWorkflow(root, slug, ({ file }) => {
+    if (file.state === "in_review") return { file, result: file };
+    if (file.state !== "drafting") {
+      throw new DesignWorkflowError("INVALID_STATE", `只能从 drafting 提交待审，当前为 ${file.state}`); // i18n-ignore
+    }
+    const next: DesignWorkflowFile = { ...file, state: "in_review", updatedAt: nowIso };
+    return { file: next, result: next };
+  }, designKey);
+}
+
+export interface ApproveDesignInput {
+  note?: string;
+  acceptRecommendedDefaults?: boolean;
+  requestId: string;
+}
+
+export interface ApproveDesignResult {
+  workflow: DesignWorkflowFile;
+  baseline: DesignBaseline;
+  snapshotCommit: string;
+}
+
+/**
+ * Confirms a design (or a revision) and locks a baseline. The snapshot is taken before anything is written:
+ * if it fails, workflow.json stays exactly as it was.
+ */
+export function approveDesign(
+  root: string,
+  slug: string,
+  input: ApproveDesignInput,
+  nowIso: string,
+  snapshot: () => Promise<{ commit: string }>,
+  designKey?: string,
+): Promise<ApproveDesignResult> {
+  const dir = designDir(root, slug, designKey);
+  return serialize(path.join(dir, WORKFLOW_FILE), async () => {
+    await ensureDesignExists(dir, slug);
+    const read = await readManifest(root, slug, designKey);
+    if (!read.manifest || read.manifest.artboards.length === 0) {
+      throw new DesignWorkflowError("NO_ARTBOARDS", "设计稿至少需要一张画板才能确认"); // i18n-ignore
+    }
+    const current = await readWorkflowFromDir(dir);
+    if ((current.processedRequestIds ?? []).includes(input.requestId)) {
+      const baseline =
+        current.baselines.find((candidate) => candidate.version === current.activeBaseline) ?? current.baselines.at(-1);
+      if (!baseline) throw new DesignWorkflowError("INVALID_STATE", `requestId ${input.requestId} 已处理但没有基线`); // i18n-ignore
+      return { workflow: current, baseline, snapshotCommit: baseline.commit };
+    }
+    if (current.state === "approved") {
+      throw new DesignWorkflowError("INVALID_STATE", "设计稿已确认为 approved，不能重复确认"); // i18n-ignore
+    }
+    const openBlocking = current.decisions.filter((decision) => decision.status === "open" && decision.blocking);
+    let decisions = current.decisions;
+    if (openBlocking.length > 0) {
+      if (!input.acceptRecommendedDefaults) {
+        throw new DesignWorkflowError(
+          "BLOCKING_DECISIONS_OPEN", // i18n-ignore
+          `存在未拍板的阻塞决策：${openBlocking.map((decision) => `${decision.id}（${decision.title}）`).join("、")}`, // i18n-ignore
+        );
+      }
+      const blockingIds = new Set(openBlocking.map((decision) => decision.id));
+      decisions = current.decisions.map((decision) => {
+        if (!blockingIds.has(decision.id)) return decision;
+        const chosen =
+          decision.options.find((option) => option.recommended) ?? decision.options[0];
+        return {
+          ...decision,
+          status: "resolved" as const,
+          chosenOptionId: chosen?.id ?? null,
+          ...(decision.resolutionNote ? {} : { resolutionNote: "采纳推荐选项" }), // i18n-ignore
+          resolvedAt: nowIso,
+        };
+      });
+    }
+    const isRevision = current.state === "revising" || current.activeBaseline !== null;
+    const version = isRevision
+      ? current.workingVersion && current.workingVersion !== current.activeBaseline
+        ? current.workingVersion
+        : nextMinorVersion(current.activeBaseline)
+      : current.workingVersion || "v1.0";
+    const snap = await snapshot();
+    if (!snap?.commit) throw new Error("设计库快照未返回 commit"); // i18n-ignore
+    const baseline = {
+      version,
+      commit: snap.commit,
+      approvedAt: nowIso,
+      ...(input.note ? { note: input.note } : {}),
+      changes: current.pendingChanges,
+      syncedAgentIds: [],
+    };
+    const baselineChecked = designBaselineSchema.parse(baseline);
+    const next: DesignWorkflowFile = {
+      ...current,
+      state: "approved",
+      activeBaseline: version,
+      workingVersion: version,
+      pendingChanges: [],
+      baselines: [...current.baselines, baselineChecked],
+      decisions,
+      updatedAt: nowIso,
+      processedRequestIds: appendRequestId(current, input.requestId),
+    };
+    await writeWorkflowFile(dir, next);
+    return { workflow: next, baseline: baselineChecked, snapshotCommit: baselineChecked.commit };
+  });
+}
+
+export function startRevision(
+  root: string,
+  slug: string,
+  _reason?: string,
+  nowIso: string = new Date().toISOString(),
+  designKey?: string,
+): Promise<DesignWorkflowFile> {
+  return updateWorkflow(root, slug, ({ file }) => {
+    if (file.state === "revising") return { file, result: file };
+    if (!file.activeBaseline) throw new DesignWorkflowError("NO_BASELINE", "尚未确认过基线，不能发起修订"); // i18n-ignore
+    if (file.state !== "approved") {
+      throw new DesignWorkflowError("INVALID_STATE", `只能从 approved 发起修订，当前为 ${file.state}`); // i18n-ignore
+    }
+    const next: DesignWorkflowFile = {
+      ...file,
+      state: "revising",
+      workingVersion: nextMinorVersion(file.activeBaseline),
+      updatedAt: nowIso,
+    };
+    return { file: next, result: next };
+  }, designKey);
+}
+
+export interface DiscardRevisionInput {
+  requestId?: string;
+}
+
+export function discardRevision(
+  root: string,
+  slug: string,
+  input: DiscardRevisionInput,
+  nowIso: string,
+  restore: (commit: string) => Promise<void>,
+  designKey?: string,
+): Promise<DesignWorkflowFile> {
+  const dir = designDir(root, slug, designKey);
+  return serialize(path.join(dir, WORKFLOW_FILE), async () => {
+    await ensureDesignExists(dir, slug);
+    const current = await readWorkflowFromDir(dir);
+    if (input.requestId && (current.processedRequestIds ?? []).includes(input.requestId)) return current;
+    if (current.state !== "revising") {
+      throw new DesignWorkflowError("INVALID_STATE", `当前状态 ${current.state} 没有可放弃的修订`); // i18n-ignore
+    }
+    if (!current.activeBaseline) throw new DesignWorkflowError("NO_BASELINE", "没有可还原的基线"); // i18n-ignore
+    const baseline = current.baselines.find((candidate) => candidate.version === current.activeBaseline);
+    if (!baseline) throw new DesignWorkflowError("NO_BASELINE", `找不到基线 ${current.activeBaseline}`); // i18n-ignore
+    await restore(baseline.commit);
+    const next: DesignWorkflowFile = {
+      ...current,
+      state: "approved",
+      workingVersion: current.activeBaseline,
+      pendingChanges: [],
+      updatedAt: nowIso,
+      processedRequestIds: appendRequestId(current, input.requestId),
+    };
+    await writeWorkflowFile(dir, next);
+    return next;
+  });
+}
+
+export interface ResolveDecisionInput {
+  decisionId: string;
+  chosenOptionId?: string | null;
+  resolutionNote?: string;
+}
+
+export function resolveDecision(
+  root: string,
+  slug: string,
+  input: ResolveDecisionInput,
+  nowIso: string,
+  designKey?: string,
+): Promise<{ decision: DesignDecision; workflow: DesignWorkflowFile }> {
+  return updateWorkflow(root, slug, ({ file }) => {
+    const index = file.decisions.findIndex((decision) => decision.id === input.decisionId);
+    const current = file.decisions[index];
+    if (!current) throw new DesignWorkflowError("DECISION_NOT_FOUND", `没有决策 ${input.decisionId}`); // i18n-ignore
+    const decision: DesignDecision = {
+      ...current,
+      status: "resolved",
+      ...(input.chosenOptionId !== undefined ? { chosenOptionId: input.chosenOptionId } : {}),
+      ...(input.resolutionNote !== undefined ? { resolutionNote: input.resolutionNote } : {}),
+      resolvedAt: nowIso,
+    };
+    const decisions = [...file.decisions];
+    decisions[index] = decision;
+    const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
+    return { file: next, result: { decision, workflow: next } };
+  }, designKey);
+}
+
+/** Agents register or update open decisions; a decision the person already resolved is never overwritten. */
+export function addDecision(
+  root: string,
+  slug: string,
+  decision: DesignDecision,
+  nowIso: string,
+  designKey?: string,
+): Promise<{ decision: DesignDecision; workflow: DesignWorkflowFile }> {
+  const incoming = designDecisionSchema.parse(decision);
+  return updateWorkflow(root, slug, ({ file }) => {
+    const index = file.decisions.findIndex((candidate) => candidate.id === incoming.id);
+    if (index >= 0) {
+      const existing = file.decisions[index]!;
+      if (existing.status === "resolved") {
+        throw new DesignWorkflowError("DECISION_RESOLVED", `决策 ${incoming.id} 已由用户拍板，Agent 不能覆盖`); // i18n-ignore
+      }
+      const updated: DesignDecision = {
+        ...incoming,
+        status: "open",
+        createdAt: existing.createdAt,
+        resolvedAt: existing.resolvedAt,
+        chosenOptionId: existing.chosenOptionId,
+        resolutionNote: existing.resolutionNote,
+      };
+      const decisions = [...file.decisions];
+      decisions[index] = updated;
+      const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
+      return { file: next, result: { decision: updated, workflow: next } };
+    }
+    if (incoming.status === "resolved") {
+      throw new DesignWorkflowError("INVALID_DECISION_STATE", "Agent 只能登记未拍板的决策"); // i18n-ignore
+    }
+    const decisions = [...file.decisions, incoming];
+    const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
+    return { file: next, result: { decision: incoming, workflow: next } };
+  }, designKey);
+}
+
+/** Records (or replaces) one pending revision change; editing an approved design enters revising first. */
+export function recordRevisionChange(
+  root: string,
+  slug: string,
+  item: RevisionChangeItem,
+  nowIso: string,
+  designKey?: string,
+): Promise<{ change: RevisionChangeItem; workflow: DesignWorkflowFile }> {
+  const parsed = revisionChangeItemSchema.parse(item);
+  return updateWorkflow(root, slug, ({ file }) => {
+    let base = file;
+    if (base.state === "approved" && base.activeBaseline) {
+      base = { ...base, state: "revising", workingVersion: nextMinorVersion(base.activeBaseline) };
+    }
+    if (base.state !== "revising") {
+      throw new DesignWorkflowError("INVALID_STATE", `只能在 revising 阶段记录变更，当前为 ${base.state}`); // i18n-ignore
+    }
+    const pending = [...base.pendingChanges];
+    const index = parsed.artboardId === undefined ? -1 : pending.findIndex((candidate) => candidate.artboardId === parsed.artboardId);
+    if (index >= 0) pending[index] = parsed;
+    else pending.push(parsed);
+    const next: DesignWorkflowFile = { ...base, pendingChanges: pending.slice(-60), updatedAt: nowIso };
+    return { file: next, result: { change: parsed, workflow: next } };
+  }, designKey);
+}
+
+export interface MarkSyncedInput {
+  baselineVersion: string;
+  agentId: string;
+  requestId: string;
+}
+
+export function markRevisionSynced(
+  root: string,
+  slug: string,
+  input: MarkSyncedInput,
+  nowIso: string,
+  designKey?: string,
+): Promise<DesignWorkflowFile> {
+  return updateWorkflow(root, slug, ({ file }) => {
+    if ((file.processedRequestIds ?? []).includes(input.requestId)) return { file, result: file };
+    const index = file.baselines.findIndex((baseline) => baseline.version === input.baselineVersion);
+    const baseline = file.baselines[index];
+    if (!baseline) throw new DesignWorkflowError("BASELINE_NOT_FOUND", `找不到基线 ${input.baselineVersion}`); // i18n-ignore
+    const syncedAgentIds = baseline.syncedAgentIds.includes(input.agentId)
+      ? baseline.syncedAgentIds
+      : [...baseline.syncedAgentIds, input.agentId];
+    const baselines = [...file.baselines];
+    baselines[index] = { ...baseline, syncedAgentIds };
+    const next: DesignWorkflowFile = {
+      ...file,
+      baselines,
+      updatedAt: nowIso,
+      processedRequestIds: appendRequestId(file, input.requestId),
+    };
+    return { file: next, result: next };
+  }, designKey);
+}
+
+export async function readReportsFromDir(dir: string): Promise<ReportsFile> {
+  const file = path.join(dir, REPORTS_FILE);
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    if (isMissing(error)) return { version: 1, reports: [] };
+    throw error;
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${path.basename(dir)}/${REPORTS_FILE} is not valid JSON: ${describe(error)}`);
+  }
+  const parsed = reportsFileSchema.safeParse(json);
+  if (!parsed.success) throw new Error(`${path.basename(dir)}/${REPORTS_FILE}: ${formatZodError(parsed.error)}`);
+  return parsed.data;
+}
+
+export function readReports(root: string, slug: string, designKey?: string): Promise<ReportsFile> {
+  return readReportsFromDir(designDir(root, slug, designKey));
+}
+
+export async function writeReports(root: string, slug: string, file: ReportsFile, designKey?: string): Promise<void> {
+  const dir = designDir(root, slug, designKey);
+  await ensureDesignExists(dir, slug);
+  await writeFileAtomic(path.join(dir, REPORTS_FILE), `${JSON.stringify(reportsFileSchema.parse(file), null, 2)}\n`);
+}
+
+export interface AddReportInput {
+  id: string;
+  title: string;
+  kind: AttachedReportKind;
+  format: AttachedReportFormat;
+  summary?: string;
+  baselineVersion?: string | null;
+  stageId?: string;
+  createdBy?: "agent" | "user";
+  /** Base file name inside reports/; defaults to <id>.<extension>. Slashes are refused. */
+  fileName?: string;
+  content: string;
+}
+
+function reportExtension(format: AttachedReportFormat): string {
+  return format === "markdown" ? "md" : format === "html" ? "html" : "json";
+}
+
+export function addReport(
+  root: string,
+  slug: string,
+  input: AddReportInput,
+  nowIso: string,
+  designKey?: string,
+): Promise<AttachedReportMeta> {
+  const dir = designDir(root, slug, designKey);
+  return serialize(path.join(dir, REPORTS_FILE), async () => {
+    await ensureDesignExists(dir, slug);
+    const extension = reportExtension(input.format);
+    const name = input.fileName ?? `${input.id}.${extension}`;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:md|html|json)$/.test(name) || name.includes("..")) {
+      throw new DesignWorkflowError("INVALID_REPORT_FILE", `报告文件名不合法：${name}`); // i18n-ignore
+    }
+    if (!name.endsWith(`.${extension}`)) {
+      throw new DesignWorkflowError("INVALID_REPORT_FILE", `format ${input.format} 需要 .${extension} 文件`); // i18n-ignore
+    }
+    const meta = attachedReportMetaSchema.parse({
+      id: input.id,
+      title: input.title,
+      kind: input.kind,
+      format: input.format,
+      file: `${REPORTS_DIR}/${name}`,
+      ...(input.summary ? { summary: input.summary } : {}),
+      ...(input.baselineVersion !== undefined ? { baselineVersion: input.baselineVersion } : {}),
+      ...(input.stageId ? { stageId: input.stageId } : {}),
+      createdBy: input.createdBy ?? "agent",
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    const reportsDir = path.join(dir, REPORTS_DIR);
+    const target = path.resolve(dir, meta.file);
+    const relative = path.relative(reportsDir, target);
+    if (relative.startsWith("..") || path.isAbsolute(relative)) {
+      throw new DesignWorkflowError("INVALID_REPORT_FILE", `报告路径越界：${meta.file}`); // i18n-ignore
+    }
+    await mkdir(reportsDir, { recursive: true });
+    await writeFileAtomic(target, input.content);
+    const current = await readReportsFromDir(dir);
+    const reports = [...current.reports];
+    const index = reports.findIndex((candidate) => candidate.id === meta.id);
+    if (index >= 0) reports[index] = { ...meta, createdAt: reports[index]!.createdAt };
+    else reports.push(meta);
+    await writeFileAtomic(path.join(dir, REPORTS_FILE), `${JSON.stringify(reportsFileSchema.parse({ version: 1, reports }), null, 2)}\n`);
+    return reports.find((candidate) => candidate.id === meta.id) ?? meta;
+  });
+}
+
+export interface ReportContent {
+  meta: AttachedReportMeta;
+  markdown?: string;
+  html?: string;
+  compare?: CompareReportBody;
+}
+
+export async function readReportContent(
+  root: string,
+  slug: string,
+  reportId: string,
+  designKey?: string,
+): Promise<ReportContent> {
+  const dir = designDir(root, slug, designKey);
+  const file = await readReportsFromDir(dir);
+  const meta = file.reports.find((candidate) => candidate.id === reportId);
+  if (!meta) throw new DesignWorkflowError("REPORT_NOT_FOUND", `没有报告 ${reportId}`); // i18n-ignore
+  if (!meta.file.startsWith(`${REPORTS_DIR}/`) || meta.file.includes("..") || meta.file.includes("\\")) {
+    throw new DesignWorkflowError("INVALID_REPORT_FILE", `报告路径不合法：${meta.file}`); // i18n-ignore
+  }
+  const reportsDir = path.join(dir, REPORTS_DIR);
+  const target = path.resolve(dir, meta.file);
+  const relative = path.relative(reportsDir, target);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) {
+    throw new DesignWorkflowError("INVALID_REPORT_FILE", `报告路径越界：${meta.file}`); // i18n-ignore
+  }
+  let text: string;
+  try {
+    text = await readFile(target, "utf8");
+  } catch (error) {
+    throw isMissing(error) ? new DesignWorkflowError("REPORT_FILE_MISSING", `报告文件缺失：${meta.file}`) : error; // i18n-ignore
+  }
+  if (meta.format === "markdown") return { meta, markdown: text };
+  if (meta.format === "html") return { meta, html: text };
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new DesignWorkflowError("INVALID_REPORT_CONTENT", `报告 ${meta.id} 不是有效 JSON`); // i18n-ignore
+  }
+  const parsed = compareReportBodySchema.safeParse(json);
+  if (!parsed.success) throw new DesignWorkflowError("INVALID_REPORT_CONTENT", `报告 ${meta.id}: ${formatZodError(parsed.error)}`); // i18n-ignore
+  return { meta, compare: parsed.data };
+}
+
 /**
  * Adds one artboard to a design. When it pairs with another artboard that has no group yet, both
  * join that artboard's new group, so the image sits beside the screen it belongs to.
@@ -168,6 +737,8 @@ export function addArtboard(
     );
     artboards.push(artboard);
     await writeManifest(root, slug, { ...read.manifest, artboards }, designKey);
+  }).then(async () => {
+    await enterRevisingIfApproved(root, slug, designKey);
   });
 }
 
@@ -287,9 +858,9 @@ export function deleteComment(root: string, slug: string, id: string, designKey?
   }, designKey);
 }
 
-export function markSent(root: string, slug: string, ids: readonly string[], now: number, designKey?: string): Promise<void> {
+export async function markSent(root: string, slug: string, ids: readonly string[], now: number, designKey?: string): Promise<void> {
   const wanted = new Set(ids);
-  return updateComments(root, slug, (file) => ({
+  await updateComments(root, slug, (file) => ({
     file: {
       ...file,
       comments: file.comments.map((comment) =>
@@ -298,6 +869,7 @@ export function markSent(root: string, slug: string, ids: readonly string[], now
     },
     result: undefined,
   }), designKey);
+  await transitionAfterCommentsSent(root, slug, designKey);
 }
 
 export interface Resolution {
@@ -633,9 +1205,12 @@ export async function summarize(root: string, slug: string, designKey?: string):
 }
 
 export async function viewDesign(root: string, slug: string, designKey?: string): Promise<DesignView> {
-  const [read, version] = await Promise.all([
+  const dir = designDir(root, slug, designKey);
+  const [read, version, workflow, reports] = await Promise.all([
     readManifest(root, slug, designKey),
     designVersion(root, slug, designKey),
+    readWorkflowFromDir(dir).catch(() => defaultWorkflow()),
+    readReportsFromDir(dir).catch(() => ({ version: 1 as const, reports: [] })),
   ]);
   let comments: Comment[] = [];
   let commentsError: string | null = null;
@@ -644,8 +1219,12 @@ export async function viewDesign(root: string, slug: string, designKey?: string)
   } catch (error) {
     commentsError = describe(error);
   }
+  const stages = normalizeStages(read.manifest);
   if (!read.manifest) {
-    return { slug, directory: designRoot(root, designKey), manifest: null, error: read.error, commentsError, artboards: [], comments, tweakValues: {}, version };
+    return {
+      slug, directory: designRoot(root, designKey), manifest: null, error: read.error, commentsError,
+      artboards: [], comments, tweakValues: {}, version, stages, workflow, reports: reports.reports, devAgents: [],
+    };
   }
   const artboards = await Promise.all(
     read.manifest.artboards.map((artboard) => renderArtboard(root, slug, artboard, designKey)),
@@ -654,7 +1233,10 @@ export async function viewDesign(root: string, slug: string, designKey?: string)
     read.manifest.tweaks ?? [],
     await readTweakValues(root, slug, designKey).catch(() => ({})),
   );
-  return { slug, directory: designRoot(root, designKey), manifest: read.manifest, error: null, commentsError, artboards, comments, tweakValues, version };
+  return {
+    slug, directory: designRoot(root, designKey), manifest: read.manifest, error: null, commentsError,
+    artboards, comments, tweakValues, version, stages, workflow, reports: reports.reports, devAgents: [],
+  };
 }
 
 function contentHash(text: string): string {
@@ -721,6 +1303,7 @@ function patchPage(
     const text = await readFile(file, "utf8");
     if (contentHash(text) !== expected) throw new ConflictError(`${artboard.file} changed on disk`);
     await writeFileAtomic(file, patch(text, artboard));
+    await enterRevisingIfApproved(root, slug, designKey);
     const view = await renderArtboard(root, slug, artboard, designKey);
     return { source: view.source, version: view.version };
   });
@@ -824,6 +1407,7 @@ export function saveTweaks(
     const manifest = read.manifest;
     const saved = prune(manifest.tweaks ?? [], values);
     await writeTweakFiles(root, slug, manifest.tweaks ?? [], saved, designKey);
+    await enterRevisingIfApproved(root, slug, designKey);
     const views = await Promise.all(
       manifest.artboards.map((artboard) => renderArtboard(root, slug, artboard, designKey)),
     );

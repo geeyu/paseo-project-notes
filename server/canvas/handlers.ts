@@ -1,20 +1,27 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { artboardKind, type Comment } from "../../shared/canvas/design";
+import { artboardKind, type Comment, type DesignWorkflowFile } from "../../shared/canvas/design";
 import { handoffPrompt } from "../../shared/canvas/prompts";
 import {
   addComment,
+  approveDesign,
   deleteComment,
   deleteDesign,
   designRepoStatus,
   designRepoSync,
+  discardRevision,
   editText,
   exportDesign,
+  getReport,
   handoffDesign,
   importDesign,
   publishDesign,
   renameDesign,
+  resolveDecision,
+  startRevision,
+  submitReview,
+  syncRevisionToDev,
   getDesign,
   getCover,
   getDesignVersion,
@@ -30,12 +37,102 @@ import {
   watchDesign,
   watchHome,
 } from "../../shared/canvas/rpc";
+import { restoreDesignSnapshot, snapshotDesign } from "../design-library";
 import { designDir, designKeyFor, designRoot } from "./paths";
 import * as store from "./store";
 import * as sync from "./sync";
 import { watchVersions } from "./watcher";
 import { listWorkspaces, workspaceRoot } from "./workspace";
 import { publishToHub } from "./publish";
+
+const ITEM_LABEL = "project-notes.item-id";
+const DESIGN_AGENT_LABEL = "design-canvas/enabled";
+
+interface TaskAgentEntry {
+  agent: {
+    id: string;
+    title?: string | null;
+    status?: string;
+    archivedAt?: string | null;
+    labels?: Record<string, unknown> | null;
+  };
+}
+
+/** Agents labelled with a task, read from the daemon directory; an unavailable directory yields none. */
+async function taskAgents(paseo: unknown, itemId: string): Promise<TaskAgentEntry[]> {
+  const agents = (paseo as { agents?: { list?: (options: unknown) => Promise<{ entries?: TaskAgentEntry[] }> } } | null)?.agents;
+  if (!agents || typeof agents.list !== "function") return [];
+  try {
+    const result = await agents.list({
+      filter: { labels: { [ITEM_LABEL]: itemId }, includeArchived: false },
+      page: { limit: 50 },
+    });
+    return (result.entries ?? []).filter((entry) => entry.agent.labels?.[ITEM_LABEL] === itemId && !entry.agent.archivedAt);
+  } catch {
+    return [];
+  }
+}
+
+function implementationAgents(entries: readonly TaskAgentEntry[]): TaskAgentEntry[] {
+  return entries.filter((entry) => entry.agent.labels?.[DESIGN_AGENT_LABEL] !== "true");
+}
+
+function noteIdFromDesignKey(key: string | null): string | null {
+  return key?.startsWith("note-") ? key.slice("note-".length) : null;
+}
+
+/** The snapshot-library key for a workspace's design folder. */
+function libraryKeyFor(root: string, workspaceId?: string): string | null {
+  const key = designKeyFor(root);
+  if (key) return key;
+  if (workspaceId?.startsWith("pn:snap:")) return workspaceId.slice("pn:snap:".length);
+  try {
+    const base = path.basename(designRoot(root));
+    return base && base !== "design" ? base : null;
+  } catch {
+    return null;
+  }
+}
+
+function syncedVersionOf(workflow: DesignWorkflowFile, agentId: string): string | null {
+  for (let index = workflow.baselines.length - 1; index >= 0; index -= 1) {
+    const baseline = workflow.baselines[index]!;
+    if (baseline.syncedAgentIds.includes(agentId)) return baseline.version;
+  }
+  return null;
+}
+
+function buildSyncMessage(
+  slug: string,
+  title: string,
+  baselineVersion: string,
+  workflow: DesignWorkflowFile,
+  manifest: { artboards: Array<{ id: string; title: string; file: string }> } | null,
+): string {
+  const baseline = workflow.baselines.find((candidate) => candidate.version === baselineVersion);
+  const changes = baseline?.changes ?? [];
+  const lines = [`设计稿「${title}」已更新到基线 ${baselineVersion}（${slug}），请按新基线更新实现。`]; // i18n-ignore
+  if (changes.length > 0) {
+    lines.push("", "变更条目："); // i18n-ignore
+    for (const change of changes) {
+      const artboard = change.artboardId ? manifest?.artboards.find((candidate) => candidate.id === change.artboardId) : undefined;
+      const target = change.artboardId ?? change.stageId ?? "整体"; // i18n-ignore
+      lines.push(`- [${change.kind}] ${target}${artboard ? `（${artboard.title}）` : ""}：${change.summary}`); // i18n-ignore
+    }
+    const files = [
+      ...new Set(
+        changes
+          .map((change) => (change.artboardId ? manifest?.artboards.find((candidate) => candidate.id === change.artboardId)?.file : undefined))
+          .filter((file): file is string => Boolean(file)),
+      ),
+    ];
+    if (files.length > 0) {
+      lines.push("", "受影响画板路径："); // i18n-ignore
+      for (const file of files) lines.push(`- ${file}`);
+    }
+  }
+  return lines.join("\n");
+}
 
 /** The home screen shows this many visible workspaces; the recheck still catches the rest. */
 const HOME_VERSION_WORKSPACES = 20;
@@ -104,7 +201,17 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       guided.add(root);
       await store.refreshGuide(root).catch(() => {});
     }
-    return store.viewDesign(root, slug);
+    const view = await store.viewDesign(root, slug);
+    const itemId = noteIdFromDesignKey(libraryKeyFor(root, workspaceId));
+    const devAgents = itemId
+      ? implementationAgents(await taskAgents(paseo, itemId)).map((entry) => ({
+          agentId: entry.agent.id,
+          title: entry.agent.title?.trim() || entry.agent.id,
+          status: entry.agent.status ?? "unknown",
+          syncedVersion: syncedVersionOf(view.workflow, entry.agent.id),
+        }))
+      : [];
+    return { ...view, devAgents };
   });
 
   server.handle(watchDesign, async ({ workspaceId, slug }, { paseo, push, signal }) => {
@@ -325,5 +432,121 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     return {
       prompt: handoffPrompt({ slug, directory: designRoot(root), manifest: read.manifest, manifestError: read.error, links, comments, reportUrl }),
     };
+  });
+
+  server.handle(submitReview, async ({ workspaceId, slug }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    const workflow = await store.submitReview(root, slug, new Date(now()).toISOString());
+    touchRepo(root);
+    return { workflow };
+  });
+
+  server.handle(approveDesign, async ({ workspaceId, slug, note, acceptRecommendedDefaults, requestId }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    const read = await store.readManifest(root, slug);
+    if (!read.manifest) throw new Error(read.error);
+    const key = libraryKeyFor(root, workspaceId);
+    if (!key) throw new Error("无法确定设计库 key，不能锁定基线"); // i18n-ignore
+    const result = await store.approveDesign(
+      root,
+      slug,
+      { ...(note ? { note } : {}), ...(acceptRecommendedDefaults !== undefined ? { acceptRecommendedDefaults } : {}), requestId },
+      new Date(now()).toISOString(),
+      async () => {
+        const snapshot = await snapshotDesign({
+          key,
+          slug,
+          sourceDir: designDir(root, slug),
+          title: read.manifest!.title,
+        });
+        return { commit: snapshot.commit };
+      },
+    );
+    touchRepo(root);
+    return result;
+  });
+
+  server.handle(startRevision, async ({ workspaceId, slug, reason }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    const workflow = await store.startRevision(root, slug, reason, new Date(now()).toISOString());
+    touchRepo(root);
+    return { workflow };
+  });
+
+  server.handle(discardRevision, async ({ workspaceId, slug, requestId }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    const key = libraryKeyFor(root, workspaceId);
+    if (!key) throw new Error("无法确定设计库 key，不能还原基线"); // i18n-ignore
+    const workflow = await store.discardRevision(
+      root,
+      slug,
+      { ...(requestId ? { requestId } : {}) },
+      new Date(now()).toISOString(),
+      async (commit) => {
+        await restoreDesignSnapshot({ key, slug, commit, targetDir: designDir(root, slug) });
+      },
+    );
+    touchRepo(root);
+    return { workflow };
+  });
+
+  server.handle(resolveDecision, async ({ workspaceId, slug, decisionId, chosenOptionId, resolutionNote }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    const result = await store.resolveDecision(
+      root,
+      slug,
+      {
+        decisionId,
+        ...(chosenOptionId !== undefined ? { chosenOptionId } : {}),
+        ...(resolutionNote !== undefined ? { resolutionNote } : {}),
+      },
+      new Date(now()).toISOString(),
+    );
+    touchRepo(root);
+    return result;
+  });
+
+  server.handle(syncRevisionToDev, async ({ workspaceId, slug, baselineVersion, targetAgentId, requestId }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    const [workflow, read] = await Promise.all([store.readWorkflow(root, slug), store.readManifest(root, slug)]);
+    if (!workflow.baselines.some((baseline) => baseline.version === baselineVersion)) {
+      throw new store.DesignWorkflowError("BASELINE_NOT_FOUND", `找不到基线 ${baselineVersion}`); // i18n-ignore
+    }
+    const key = libraryKeyFor(root, workspaceId);
+    const itemId = noteIdFromDesignKey(key);
+    const message = buildSyncMessage(slug, read.manifest?.title ?? slug, baselineVersion, workflow, read.manifest);
+    if ((workflow.processedRequestIds ?? []).includes(requestId)) {
+      const baseline = workflow.baselines.find((candidate) => candidate.version === baselineVersion);
+      return {
+        syncedAgentId: targetAgentId ?? baseline?.syncedAgentIds[0] ?? "",
+        sentMessagePreview: message,
+        workflow,
+      };
+    }
+    const agents = itemId ? implementationAgents(await taskAgents(paseo, itemId)) : [];
+    const target = targetAgentId
+      ? agents.find((entry) => entry.agent.id === targetAgentId)
+      : agents[0];
+    if (!target) {
+      throw new store.DesignWorkflowError(
+        targetAgentId ? "TARGET_AGENT_NOT_FOUND" : "NO_DEV_AGENT",
+        targetAgentId ? `找不到活跃实现 Agent ${targetAgentId}` : "当前任务没有活跃的实现 Agent", // i18n-ignore
+      );
+    }
+    const agentRef = (paseo as { agents: { ref: (id: string) => { send: (text: string) => Promise<void> } } }).agents.ref(target.agent.id);
+    await agentRef.send(message);
+    const next = await store.markRevisionSynced(
+      root,
+      slug,
+      { baselineVersion, agentId: target.agent.id, requestId },
+      new Date(now()).toISOString(),
+    );
+    touchRepo(root);
+    return { syncedAgentId: target.agent.id, sentMessagePreview: message, workflow: next };
+  });
+
+  server.handle(getReport, async ({ workspaceId, slug, reportId }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    return store.readReportContent(root, slug, reportId);
   });
 }

@@ -1,18 +1,28 @@
+import { randomBytes } from "node:crypto";
 import { readFile, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import {
   type Artboard,
+  artboardChangeKindSchema,
   artboardKind,
   artboardSchema,
+  attachedReportFormatSchema,
+  attachedReportKindSchema,
+  compareReportBodySchema,
+  type DesignDecision,
+  designDecisionSchema,
   designKindSchema,
+  designOverviewSchema,
   isOpen,
   type Manifest,
   manifestSchema,
   MANIFEST_FILE,
   README_FILE,
+  REPORTS_DIR,
   slugSchema,
+  stageSchema,
 } from "../../shared/canvas/design";
 import { formatComment, formatTweaks } from "../../shared/canvas/prompts";
 import { checkPages } from "./check";
@@ -99,6 +109,8 @@ const createInput = z.object({
   title: z.string().min(1).max(200).describe("Shown on the canvas"),
   kind: designKindSchema.describe("prototype, wireframe, one-pager, slides or other"),
   description: z.string().max(4000).optional().describe("What the design is for"),
+  overview: designOverviewSchema.optional().describe("Structured summary for the overview page (goal, audience, scope)"),
+  stages: z.array(stageSchema).min(1).max(20).optional().describe("Chapters in reading order; omitted derives one per artboard group"),
   artboards: z
     .array(
       artboardSchema.extend({
@@ -107,7 +119,7 @@ const createInput = z.object({
     )
     .min(1)
     .max(48)
-    .describe("Screens to draw; variants of one screen share a group"),
+    .describe("Screens to draw; variants of one screen share a group; stageId, layout and viewport are optional"),
 });
 
 export function createDesignTools(now: () => number = Date.now): AgentToolDefinition[] {
@@ -129,6 +141,8 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
         title: input.title,
         kind: input.kind,
         ...(input.description ? { description: input.description } : {}),
+        ...(input.overview ? { overview: input.overview } : {}),
+        ...(input.stages ? { stages: input.stages } : {}),
         artboards: input.artboards.map((artboard) => ({ ...artboard, file: artboard.file ?? `${artboard.id}.html` })),
       };
       const checked = manifestSchema.safeParse(manifest);
@@ -396,5 +410,195 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
     },
   });
 
-  return [designCreate, designAddReference, designList, designRead, designResolve, designSetTweaks, designCheck];
+  const designAddDecision = defineAgentTool({
+    name: "design_add_decision",
+    title: "Add a design decision",
+    description:
+      "Register or update an open decision on a design (title, context, 1-4 options with at most one recommended, and whether it blocks confirmation). You may update an open decision, but never overwrite one the person already resolved.",
+    input: z.object({
+      slug: slugSchema,
+      id: z.string().regex(/^d-[a-z0-9]{4,32}$/).optional().describe("Existing decision id to update; omitted creates a new one"),
+      title: z.string().min(1).max(200),
+      context: z.string().max(2000).optional().describe("Why this needs a decision"),
+      stageId: slugSchema.optional(),
+      artboardId: slugSchema.optional(),
+      blocking: z.boolean().optional().describe("Defaults to true: an open blocking decision prevents approval"),
+      options: z
+        .array(
+          z.object({
+            id: slugSchema.optional().describe("Defaults to option-1, option-2…"),
+            label: z.string().min(1).max(120),
+            description: z.string().max(600).optional(),
+            recommended: z.boolean().optional(),
+          }),
+        )
+        .min(1)
+        .max(4),
+    }),
+    async execute(input, { agent, paseo }) {
+      const designKey = await currentKey(paseo, agent);
+      const nowIso = new Date(now()).toISOString();
+      const id = input.id ?? `d-${randomBytes(4).toString("hex")}`;
+      const decision: DesignDecision = designDecisionSchema.parse({
+        id,
+        title: input.title,
+        ...(input.context ? { context: input.context } : {}),
+        ...(input.stageId ? { stageId: input.stageId } : {}),
+        ...(input.artboardId ? { artboardId: input.artboardId } : {}),
+        blocking: input.blocking ?? true,
+        options: input.options.map((option, index) => ({
+          id: option.id ?? `option-${index + 1}`,
+          label: option.label,
+          ...(option.description ? { description: option.description } : {}),
+          ...(option.recommended !== undefined ? { recommended: option.recommended } : {}),
+        })),
+        status: "open",
+        createdAt: nowIso,
+      });
+      try {
+        const result = await store.addDecision(agent.cwd, input.slug, decision, nowIso, designKey);
+        sync.touch(designKey ?? designKeyFor(agent.cwd));
+        return text(`Registered open decision ${result.decision.id}: ${result.decision.title}.`, {
+          decision: result.decision,
+          workflow: result.workflow,
+        });
+      } catch (error) {
+        return failure(error instanceof Error ? error.message : String(error));
+      }
+    },
+  });
+
+  const designRecordChange = defineAgentTool({
+    name: "design_record_change",
+    title: "Record a revision change",
+    description:
+      "During a revision, record (or replace) one pending change to an artboard or stage: kind added/modified/deprecated and a short summary. A confirmed design that is still approved enters revising automatically.",
+    input: z.object({
+      slug: slugSchema,
+      artboardId: slugSchema.optional(),
+      stageId: slugSchema.optional(),
+      kind: artboardChangeKindSchema,
+      summary: z.string().min(1).max(400),
+    }),
+    async execute(input, { agent, paseo }) {
+      const designKey = await currentKey(paseo, agent);
+      const nowIso = new Date(now()).toISOString();
+      try {
+        const result = await store.recordRevisionChange(
+          agent.cwd,
+          input.slug,
+          {
+            ...(input.artboardId ? { artboardId: input.artboardId } : {}),
+            ...(input.stageId ? { stageId: input.stageId } : {}),
+            kind: input.kind,
+            summary: input.summary,
+          },
+          nowIso,
+          designKey,
+        );
+        sync.touch(designKey ?? designKeyFor(agent.cwd));
+        return text(`Recorded ${input.kind} change on "${input.slug}": ${input.summary}`, {
+          change: result.change,
+          workflow: result.workflow,
+        });
+      } catch (error) {
+        return failure(error instanceof Error ? error.message : String(error));
+      }
+    },
+  });
+
+  const designSubmitReview = defineAgentTool({
+    name: "design_submit_review",
+    title: "Submit a design for review",
+    description:
+      "Mark a finished round of drafting as ready for the person to review (drafting -> in_review). You cannot approve a design or lock a baseline; only the person can.",
+    input: z.object({ slug: slugSchema }),
+    async execute({ slug }, { agent, paseo }) {
+      const designKey = await currentKey(paseo, agent);
+      try {
+        const workflow = await store.submitReview(agent.cwd, slug, new Date(now()).toISOString(), designKey);
+        sync.touch(designKey ?? designKeyFor(agent.cwd));
+        return text(`"${slug}" is now ${workflow.state}.`, { workflow });
+      } catch (error) {
+        return failure(error instanceof Error ? error.message : String(error));
+      }
+    },
+  });
+
+  const designAddReport = defineAgentTool({
+    name: "design_add_report",
+    title: "Attach a read-only report",
+    description: `Write a read-only report under ${REPORTS_DIR}/ and register it on a design: research, review, verify or note; format markdown, html or compare (structured verification JSON with pairs and checklist). The report is linked to the current active baseline automatically.`,
+    input: z.object({
+      slug: slugSchema,
+      id: z.string().regex(/^r-[a-z0-9-]{4,48}$/).optional().describe("Omitted generates one"),
+      title: z.string().min(1).max(200),
+      kind: attachedReportKindSchema,
+      format: attachedReportFormatSchema,
+      summary: z.string().max(500).optional(),
+      stageId: slugSchema.optional(),
+      fileName: z.string().max(120).optional().describe("Base file name inside reports/, e.g. research-auth.md; extension must match format"),
+      content: z.string().optional().describe("Report text for markdown/html, or JSON text for compare"),
+      compare: compareReportBodySchema.optional().describe("Structured body for format compare (alternative to content)"),
+    }),
+    async execute(input, { agent, paseo }) {
+      const designKey = await currentKey(paseo, agent);
+      const nowIso = new Date(now()).toISOString();
+      let content: string | undefined;
+      if (input.format === "compare") {
+        let compare = input.compare;
+        if (!compare && input.content) {
+          try {
+            compare = compareReportBodySchema.parse(JSON.parse(input.content));
+          } catch (error) {
+            return failure(`Invalid compare report: ${error instanceof Error ? error.message : String(error)}`);
+          }
+        }
+        if (!compare) return failure("format compare requires `compare` or JSON in `content`");
+        content = `${JSON.stringify(compare, null, 2)}\n`;
+      } else {
+        if (!input.content?.trim()) return failure(`format ${input.format} requires non-empty content`);
+        content = input.content;
+      }
+      try {
+        const workflow = await store.readWorkflow(agent.cwd, input.slug, designKey);
+        const report = await store.addReport(
+          agent.cwd,
+          input.slug,
+          {
+            id: input.id ?? `r-${randomBytes(4).toString("hex")}`,
+            title: input.title,
+            kind: input.kind,
+            format: input.format,
+            ...(input.summary ? { summary: input.summary } : {}),
+            ...(input.stageId ? { stageId: input.stageId } : {}),
+            baselineVersion: workflow.activeBaseline,
+            createdBy: "agent",
+            ...(input.fileName ? { fileName: input.fileName } : {}),
+            content,
+          },
+          nowIso,
+          designKey,
+        );
+        sync.touch(designKey ?? designKeyFor(agent.cwd));
+        return text(`Attached report "${report.title}" (${report.kind} · ${report.format}) at ${report.file}.`, { report });
+      } catch (error) {
+        return failure(error instanceof Error ? error.message : String(error));
+      }
+    },
+  });
+
+  return [
+    designCreate,
+    designAddReference,
+    designList,
+    designRead,
+    designResolve,
+    designSetTweaks,
+    designCheck,
+    designAddDecision,
+    designRecordChange,
+    designSubmitReview,
+    designAddReport,
+  ];
 }

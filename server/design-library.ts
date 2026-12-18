@@ -3,6 +3,14 @@ import { randomUUID } from "node:crypto";
 import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import {
+  commentsFileSchema,
+  type DesignWorkflowFile,
+  defaultWorkflow,
+  designWorkflowFileSchema,
+  reportsFileSchema,
+  type AttachedReportMeta,
+} from "../shared/canvas/design";
 import { paseoHome } from "./store";
 
 /**
@@ -604,6 +612,117 @@ export async function cleanDesign(key: string, slug?: string, options: DesignLib
 async function gitHead(root: string): Promise<string | null> {
   const { stdout } = await execFileAsync("git", ["rev-parse", "--short", "HEAD"], { cwd: root, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER });
   return stdout.trim() || null;
+}
+
+// ExecFile's promise wrapper types stdin/stdout as strings; this reads a snapshot file as bytes.
+function runGitBuffer(cwd: string, args: readonly string[]): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "git",
+      [...args],
+      { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, encoding: "buffer", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } },
+      (error, stdout, stderr) => {
+        if (error) {
+          const detail = Buffer.isBuffer(stderr) ? stderr.toString("utf8") : String(stderr ?? "");
+          reject(new Error(`git ${args[0] ?? ""} 失败：${detail.trim() || error.message}`)); // i18n-ignore
+          return;
+        }
+        resolve(stdout as unknown as Buffer);
+      },
+    );
+  });
+}
+
+export interface DesignStateSnapshot {
+  workflow: DesignWorkflowFile;
+  reports: AttachedReportMeta[];
+  openComments: number;
+}
+
+/** Reads workflow.json, reports.json and open comment count from a design folder; missing files fall back. */
+export async function readDesignState(dir: string): Promise<DesignStateSnapshot> {
+  let workflow = defaultWorkflow();
+  let reports: AttachedReportMeta[] = [];
+  let openComments = 0;
+  try {
+    const parsed = designWorkflowFileSchema.safeParse(JSON.parse(await readFile(path.join(dir, "workflow.json"), "utf8")));
+    if (parsed.success) workflow = parsed.data;
+  } catch { /* no workflow.json yet */ }
+  try {
+    const parsed = reportsFileSchema.safeParse(JSON.parse(await readFile(path.join(dir, "reports.json"), "utf8")));
+    if (parsed.success) reports = parsed.data.reports;
+  } catch { /* no attached reports yet */ }
+  try {
+    const parsed = commentsFileSchema.safeParse(JSON.parse(await readFile(path.join(dir, "comments.json"), "utf8")));
+    if (parsed.success) openComments = parsed.data.comments.filter((comment) => comment.status !== "resolved").length;
+  } catch { /* no comments yet */ }
+  return { workflow, reports, openComments };
+}
+
+/** A workflow stage is an implementation stage unless its id says design. */
+export function isImplementationStage(workflowStage: string | null | undefined): boolean {
+  if (!workflowStage) return true;
+  return !/(?:^|[-_])(?:design|designer)(?:$|[-_])/i.test(workflowStage);
+}
+
+/** True when a confirmed baseline exists and an active implementation agent has not synced it. */
+export function needsDevSyncFor(workflow: DesignWorkflowFile, activeImplementationAgentIds: readonly string[]): boolean {
+  if (!workflow.activeBaseline || activeImplementationAgentIds.length === 0) return false;
+  const baseline = workflow.baselines.find((candidate) => candidate.version === workflow.activeBaseline);
+  if (!baseline) return false;
+  return activeImplementationAgentIds.some((agentId) => !baseline.syncedAgentIds.includes(agentId));
+}
+
+export interface RestoreDesignSnapshotInput {
+  key: string;
+  slug: string;
+  commit: string;
+  targetDir: string;
+}
+
+/** Replaces a live design folder with the files of one baseline commit from the snapshot library. */
+export async function restoreDesignSnapshot(input: RestoreDesignSnapshotInput, options: { root?: string } = {}): Promise<{ files: string[] }> {
+  const key = assertSafeSegment(input.key, "设计库 key"); // i18n-ignore
+  const slug = assertSafeSegment(input.slug, "设计 slug"); // i18n-ignore
+  const root = path.resolve(options.root ?? designLibraryRoot());
+  if (!(await exists(path.join(root, ".git")))) throw new Error("设计库尚未初始化，无法还原基线"); // i18n-ignore
+  if (!/^[0-9a-f]{7,64}$/i.test(input.commit)) throw new Error(`非法的基线 commit：${input.commit}`); // i18n-ignore
+  const prefix = `${key}/${slug}/`;
+  const { stdout } = await runGit(root, ["ls-tree", "-r", "--name-only", input.commit, "--", `${key}/${slug}`]);
+  const entries = stdout
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith(prefix))
+    .map((line) => line.slice(prefix.length));
+  if (!entries.length) throw new Error(`基线 ${input.commit} 中没有 ${key}/${slug}`); // i18n-ignore
+  for (const entry of entries) {
+    if (!isSafeRelative(entry)) throw new Error(`快照文件路径不安全：${entry}`); // i18n-ignore
+  }
+  const targetDir = path.resolve(input.targetDir);
+  const staging = `${targetDir}.restore-${randomUUID().slice(0, 8)}`;
+  try {
+    await mkdir(staging, { recursive: true });
+    for (const entry of entries) {
+      const content = await runGitBuffer(root, ["show", `${input.commit}:${prefix}${entry}`]);
+      const target = path.join(staging, ...entry.split("/"));
+      await mkdir(path.dirname(target), { recursive: true });
+      await writeFile(target, content);
+    }
+    const backup = `${targetDir}.old-${randomUUID().slice(0, 8)}`;
+    const hasTarget = await exists(targetDir);
+    if (hasTarget) await rename(targetDir, backup);
+    try {
+      await rename(staging, targetDir);
+    } catch (error) {
+      if (hasTarget) await rename(backup, targetDir).catch(() => undefined);
+      throw error;
+    }
+    if (hasTarget) await rm(backup, { recursive: true, force: true }).catch(() => undefined);
+    return { files: entries };
+  } catch (error) {
+    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** Editable folder metadata (name + note) kept beside the libraries, so folders can be renamed and annotated. */

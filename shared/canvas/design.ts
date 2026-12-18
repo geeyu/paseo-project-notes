@@ -7,6 +7,9 @@ export const DESIGN_DIR = "design";
 export const CANVAS_FILE = "canvas.json";
 export const MANIFEST_FILE = "design.json";
 export const COMMENTS_FILE = "comments.json";
+export const WORKFLOW_FILE = "workflow.json";
+export const REPORTS_FILE = "reports.json";
+export const REPORTS_DIR = "reports";
 export const README_FILE = "README.md";
 /** Deleted designs are moved here, so a deletion can be undone by moving the folder back. */
 export const TRASH_DIR = ".trash";
@@ -29,6 +32,36 @@ export type DesignKind = z.infer<typeof designKindSchema>;
 
 export const artboardKindSchema = z.enum(["html", "image"]);
 export type ArtboardKind = z.infer<typeof artboardKindSchema>;
+
+/** How the phone viewer lays an artboard out: flowing document, zoomable diagram, or fixed-size screen. */
+export const artboardLayoutSchema = z.enum(["flow", "diagram", "fixed"]);
+export type ArtboardLayout = z.infer<typeof artboardLayoutSchema>;
+
+/** Which device an artboard is designed for. */
+export const artboardViewportSchema = z.enum(["desktop", "mobile", "both"]);
+export type ArtboardViewport = z.infer<typeof artboardViewportSchema>;
+
+export const stageKindSchema = z.enum(["concept", "structure", "flow", "screens", "delivery", "custom"]);
+export type StageKind = z.infer<typeof stageKindSchema>;
+
+/** One chapter of a design doc, e.g. "01 概念与边界". */
+export const stageSchema = z.object({
+  id: slugSchema,
+  title: z.string().min(1).max(80),
+  kind: stageKindSchema.default("custom"),
+  summary: z.string().max(500).optional(),
+  order: z.number().int().min(0),
+});
+export type Stage = z.infer<typeof stageSchema>;
+
+/** Structured summary for the "00 总览与决策" page. */
+export const designOverviewSchema = z.object({
+  goal: z.string().max(1000).optional(),
+  audience: z.string().max(400).optional(),
+  inScope: z.array(z.string().max(240)).max(20).optional(),
+  outOfScope: z.array(z.string().max(240)).max(20).optional(),
+});
+export type DesignOverview = z.infer<typeof designOverviewSchema>;
 
 /** An HTML page next to design.json, or an image under references/. */
 const ARTBOARD_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*\.(?:html|webp)$/;
@@ -53,6 +86,12 @@ export const artboardSchema = z.object({
   height: z.number().int().min(120).max(8192).optional(),
   /** Variants of one screen share a group and sit side by side in one row. */
   group: z.string().min(1).max(120).optional(),
+  /** The chapter this artboard belongs to; takes precedence over `group`. */
+  stageId: slugSchema.optional(),
+  /** How the phone viewer lays this artboard out; absent derives from kind and height. */
+  layout: artboardLayoutSchema.optional(),
+  /** Which device this artboard targets. */
+  viewport: artboardViewportSchema.optional(),
   /** Where the user dragged the artboard on the canvas; without these it is laid out automatically. */
   x: z.number().int().min(-1_000_000).max(1_000_000).optional(),
   y: z.number().int().min(-1_000_000).max(1_000_000).optional(),
@@ -69,6 +108,10 @@ export const manifestSchema = z
     title: z.string().min(1).max(200),
     kind: designKindSchema,
     description: z.string().max(4000).optional(),
+    /** Chapters in reading order; absent derives one chapter per artboard group. */
+    stages: z.array(stageSchema).max(20).optional(),
+    /** Structured summary for the overview page; description is the fallback. */
+    overview: designOverviewSchema.optional(),
     artboards: z.array(artboardSchema).min(1).max(48),
     /** Controls the canvas shows beside the design, each driving a CSS custom property. */
     tweaks: tweaksListSchema.optional(),
@@ -76,6 +119,13 @@ export const manifestSchema = z
   .superRefine((manifest, ctx) => {
     const ids = new Set<string>();
     const files = new Set<string>();
+    const stageIds = new Set<string>();
+    manifest.stages?.forEach((stage, index) => {
+      if (stageIds.has(stage.id)) {
+        ctx.addIssue({ code: "custom", path: ["stages", index, "id"], message: `Duplicate stage id ${stage.id}` });
+      }
+      stageIds.add(stage.id);
+    });
     manifest.artboards.forEach((artboard, index) => {
       if (ids.has(artboard.id)) {
         ctx.addIssue({ code: "custom", path: ["artboards", index, "id"], message: `Duplicate artboard id ${artboard.id}` });
@@ -92,6 +142,9 @@ export const manifestSchema = z
           ctx.addIssue({ code: "custom", path: ["artboards", index, "file"], message: `Two artboards use ${artboard.file}` });
         }
         files.add(artboard.file);
+      }
+      if (manifest.stages && artboard.stageId !== undefined && !stageIds.has(artboard.stageId)) {
+        ctx.addIssue({ code: "custom", path: ["artboards", index, "stageId"], message: `stageId must name a stage in stages, not ${artboard.stageId}` });
       }
       ids.add(artboard.id);
     });
@@ -195,4 +248,178 @@ export const canvasFileSchema = z.looseObject({
 /** Open comments are the ones the agent still has to act on. */
 export function isOpen(comment: Comment): boolean {
   return comment.status !== "resolved";
+}
+
+// ---- Workflow (business state, baselines, decisions, revisions) --------------------------
+
+export const designLifecycleStateSchema = z.enum(["drafting", "in_review", "approved", "revising"]);
+export type DesignLifecycleState = z.infer<typeof designLifecycleStateSchema>;
+
+export const decisionStatusSchema = z.enum(["open", "resolved"]);
+export type DecisionStatus = z.infer<typeof decisionStatusSchema>;
+
+export const decisionOptionSchema = z.object({
+  id: slugSchema,
+  label: z.string().min(1).max(120),
+  description: z.string().max(600).optional(),
+  recommended: z.boolean().optional(),
+});
+export type DecisionOption = z.infer<typeof decisionOptionSchema>;
+
+export const designDecisionSchema = z.object({
+  id: z.string().regex(/^d-[a-z0-9]{4,32}$/),
+  title: z.string().min(1).max(200),
+  context: z.string().max(2000).optional(),
+  stageId: slugSchema.optional(),
+  artboardId: slugSchema.optional(),
+  blocking: z.boolean().default(true),
+  options: z.array(decisionOptionSchema).max(6).default([]),
+  status: decisionStatusSchema,
+  chosenOptionId: slugSchema.nullable().optional(),
+  resolutionNote: z.string().max(2000).optional(),
+  createdAt: z.string(),
+  resolvedAt: z.string().nullable().optional(),
+});
+export type DesignDecision = z.infer<typeof designDecisionSchema>;
+
+export const artboardChangeKindSchema = z.enum(["added", "modified", "deprecated"]);
+export type ArtboardChangeKind = z.infer<typeof artboardChangeKindSchema>;
+
+export const revisionChangeItemSchema = z.object({
+  artboardId: slugSchema.optional(),
+  stageId: slugSchema.optional(),
+  kind: artboardChangeKindSchema,
+  summary: z.string().min(1).max(400),
+});
+export type RevisionChangeItem = z.infer<typeof revisionChangeItemSchema>;
+
+export const designBaselineSchema = z.object({
+  version: z.string().regex(/^v\d+\.\d+$/),
+  commit: z.string().min(7).max(64),
+  approvedAt: z.string(),
+  note: z.string().max(1000).optional(),
+  changes: z.array(revisionChangeItemSchema).max(60).default([]),
+  /** Development agent ids whose session has received this baseline's changes. */
+  syncedAgentIds: z.array(z.string().max(160)).max(20).default([]),
+});
+export type DesignBaseline = z.infer<typeof designBaselineSchema>;
+
+export const designWorkflowFileSchema = z.object({
+  version: z.literal(1),
+  state: designLifecycleStateSchema,
+  activeBaseline: z.string().nullable(),
+  workingVersion: z.string().default("v1.0"),
+  pendingChanges: z.array(revisionChangeItemSchema).max(60).default([]),
+  baselines: z.array(designBaselineSchema).max(100).default([]),
+  decisions: z.array(designDecisionSchema).max(100).default([]),
+  updatedAt: z.string(),
+  /** Request ids already applied, so approve/discard/sync replays answer with the same result. */
+  processedRequestIds: z.array(z.string().min(1).max(160)).max(200).optional(),
+});
+export type DesignWorkflowFile = z.infer<typeof designWorkflowFileSchema>;
+
+// ---- Attached reports (read-only documents living beside the design) ---------------------
+
+export const attachedReportKindSchema = z.enum(["research", "review", "verify", "note"]);
+export type AttachedReportKind = z.infer<typeof attachedReportKindSchema>;
+
+export const attachedReportFormatSchema = z.enum(["markdown", "html", "compare"]);
+export type AttachedReportFormat = z.infer<typeof attachedReportFormatSchema>;
+
+export const attachedReportMetaSchema = z.object({
+  id: z.string().regex(/^r-[a-z0-9-]{4,48}$/),
+  title: z.string().min(1).max(200),
+  kind: attachedReportKindSchema,
+  format: attachedReportFormatSchema,
+  file: z.string().regex(/^reports\/[A-Za-z0-9][A-Za-z0-9._-]*\.(?:md|html|json)$/),
+  summary: z.string().max(500).optional(),
+  baselineVersion: z.string().nullable().optional(),
+  stageId: slugSchema.optional(),
+  createdBy: z.enum(["agent", "user"]).default("agent"),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type AttachedReportMeta = z.infer<typeof attachedReportMetaSchema>;
+
+export const reportsFileSchema = z.object({
+  version: z.literal(1),
+  reports: z.array(attachedReportMetaSchema).max(100),
+});
+export type ReportsFile = z.infer<typeof reportsFileSchema>;
+
+export const compareReportBodySchema = z.object({
+  baselineVersion: z.string().optional(),
+  verdict: z.enum(["pass", "pass_with_notes", "blocked"]),
+  summary: z.string().max(2000),
+  pairs: z.array(z.object({
+    title: z.string().max(120),
+    artboardId: slugSchema,
+    referenceFile: z.string(),
+    note: z.string().max(500).optional(),
+    matched: z.boolean(),
+  })).max(40),
+  checklist: z.array(z.object({
+    id: z.string().max(40),
+    label: z.string().max(300),
+    checked: z.boolean(),
+    evidence: z.string().max(500).optional(),
+  })).max(100),
+});
+export type CompareReportBody = z.infer<typeof compareReportBodySchema>;
+
+/** A workflow for a design that has never been written to workflow.json yet. */
+export function defaultWorkflow(nowIso: string = new Date().toISOString()): DesignWorkflowFile {
+  return {
+    version: 1,
+    state: "drafting",
+    activeBaseline: null,
+    workingVersion: "v1.0",
+    pendingChanges: [],
+    baselines: [],
+    decisions: [],
+    updatedAt: nowIso,
+  };
+}
+
+function stageIdFromTitle(title: string, used: Set<string>): string {
+  const base = title.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48);
+  const stem = base || "stage";
+  let id = stem;
+  for (let n = 2; used.has(id); n++) id = `${stem}-${n}`;
+  used.add(id);
+  return id;
+}
+
+/** The manifest's chapters, or synthetic chapters derived from artboard groups in order. */
+export function normalizeStages(manifest: Pick<Manifest, "stages" | "artboards"> | null | undefined): Stage[] {
+  if (!manifest) return [];
+  if (manifest.stages?.length) {
+    return [...manifest.stages].sort((a, b) => a.order - b.order);
+  }
+  const titles: string[] = [];
+  for (const artboard of manifest.artboards) {
+    const title = artboard.group?.trim() || "画板"; // i18n-ignore
+    if (!titles.includes(title)) titles.push(title);
+  }
+  const used = new Set<string>();
+  return titles.map((title, index) => ({
+    id: title === "画板" ? stageIdFromTitle("artboards", used) : stageIdFromTitle(title, used), // i18n-ignore
+    title,
+    kind: "custom" as const,
+    order: index,
+  }));
+}
+
+/** How the phone viewer lays out an artboard; image and fixed-height artboards stay fixed-size. */
+export function effectiveArtboardLayout(artboard: Pick<Artboard, "layout" | "kind" | "height">): ArtboardLayout {
+  if (artboard.layout) return artboard.layout;
+  return artboard.kind === "image" || artboard.height !== undefined ? "fixed" : "flow";
+}
+
+/** The next minor version after a baseline: v1.0 → v1.1, v2.3 → v2.4; no baseline starts at v1.0. */
+export function nextMinorVersion(activeBaseline: string | null | undefined): string {
+  if (!activeBaseline) return "v1.0";
+  const match = /^v(\d+)\.(\d+)$/.exec(activeBaseline);
+  if (!match) return "v1.0";
+  return `v${match[1]}.${Number(match[2]) + 1}`;
 }

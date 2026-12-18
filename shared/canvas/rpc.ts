@@ -3,12 +3,18 @@ import { z } from "zod";
 import {
   anchorSchema,
   artboardSchema,
+  attachedReportMetaSchema,
   commentSchema,
   commentStatusSchema,
+  compareReportBodySchema,
+  designBaselineSchema,
+  designDecisionSchema,
   designKindSchema,
+  designWorkflowFileSchema,
   editTextSchema,
   moveStyleSchema,
   manifestSchema,
+  stageSchema,
   slugSchema,
   textTargetSchema,
 } from "./design";
@@ -53,6 +59,15 @@ export const artboardViewSchema = artboardSchema.extend({
 });
 export type ArtboardView = z.infer<typeof artboardViewSchema>;
 
+export const devAgentSchema = z.object({
+  agentId: z.string(),
+  title: z.string(),
+  status: z.string(),
+  /** The latest baseline version synced to this agent; null when none has been synced. */
+  syncedVersion: z.string().nullable(),
+});
+export type DevAgent = z.infer<typeof devAgentSchema>;
+
 export const designViewSchema = z.object({
   slug: slugSchema,
   /** The absolute folder holding this workspace's designs; canvas.json and the guide live there. */
@@ -67,6 +82,14 @@ export const designViewSchema = z.object({
   /** The tweaks the user moved away from their defaults. */
   tweakValues: z.record(z.string(), tweakValueSchema),
   version: z.string(),
+  /** Normalized chapters, derived from artboard groups for older designs. */
+  stages: z.array(stageSchema),
+  /** Business state, baselines, decisions and pending revision changes. */
+  workflow: designWorkflowFileSchema,
+  /** Index of attached read-only reports; content is fetched on demand. */
+  reports: z.array(attachedReportMetaSchema),
+  /** Active implementation agents of the linked task, with the latest baseline each synced. */
+  devAgents: z.array(devAgentSchema),
 });
 export type DesignView = z.infer<typeof designViewSchema>;
 
@@ -355,4 +378,80 @@ export const handoffDesign = defineRpc({
   name: "project-notes.canvas.handoff_design",
   input: designInput.extend({ reportUrl: z.string().max(2000).optional() }),
   output: z.object({ prompt: z.string() }),
+});
+
+// ---- Design workflow actions ------------------------------------------------------------
+
+/** Agent/user marks a finished draft ready for the person to review. */
+export const submitReview = defineRpc({
+  name: "project-notes.canvas.submit_review",
+  input: designInput,
+  output: z.object({ workflow: designWorkflowFileSchema }),
+});
+
+/** User confirms the design, snapshots it into the design library and locks a baseline. */
+export const approveDesign = defineRpc({
+  name: "project-notes.canvas.approve_design",
+  input: designInput.extend({
+    note: z.string().max(1000).optional(),
+    acceptRecommendedDefaults: z.boolean().optional(),
+    requestId: z.string().min(1).max(160),
+  }),
+  output: z.object({
+    workflow: designWorkflowFileSchema,
+    baseline: designBaselineSchema,
+    snapshotCommit: z.string(),
+  }),
+});
+
+/** User starts a revision on a confirmed design; the existing baseline stays intact. */
+export const startRevision = defineRpc({
+  name: "project-notes.canvas.start_revision",
+  input: designInput.extend({ reason: z.string().max(1000).optional() }),
+  output: z.object({ workflow: designWorkflowFileSchema }),
+});
+
+/** User discards an unconfirmed revision, restoring the active baseline snapshot. */
+export const discardRevision = defineRpc({
+  name: "project-notes.canvas.discard_revision",
+  input: designInput.extend({ confirm: z.literal(true), requestId: z.string().min(1).max(160).optional() }),
+  output: z.object({ workflow: designWorkflowFileSchema }),
+});
+
+/** User resolves (or re-resolves) a design decision. */
+export const resolveDecision = defineRpc({
+  name: "project-notes.canvas.resolve_decision",
+  input: designInput.extend({
+    decisionId: z.string().min(1).max(64),
+    chosenOptionId: slugSchema.nullable().optional(),
+    resolutionNote: z.string().max(2000).optional(),
+  }),
+  output: z.object({ decision: designDecisionSchema, workflow: designWorkflowFileSchema }),
+});
+
+/** User sends a baseline's change summary to an active implementation agent. */
+export const syncRevisionToDev = defineRpc({
+  name: "project-notes.canvas.sync_revision_to_dev",
+  input: designInput.extend({
+    baselineVersion: z.string().min(1).max(32),
+    targetAgentId: z.string().min(1).max(160).optional(),
+    requestId: z.string().min(1).max(160),
+  }),
+  output: z.object({
+    syncedAgentId: z.string(),
+    sentMessagePreview: z.string(),
+    workflow: designWorkflowFileSchema,
+  }),
+});
+
+/** Reads one attached report's content on demand. */
+export const getReport = defineRpc({
+  name: "project-notes.canvas.get_report",
+  input: designInput.extend({ reportId: z.string().min(1).max(64) }),
+  output: z.object({
+    meta: attachedReportMetaSchema,
+    markdown: z.string().optional(),
+    html: z.string().optional(),
+    compare: compareReportBodySchema.optional(),
+  }),
 });

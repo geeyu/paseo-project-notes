@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { attachedReportMetaSchema, designLifecycleStateSchema } from "./canvas/design";
 import { statusSchema } from "./schema";
 
 /**
@@ -566,8 +567,25 @@ export const designLibraryEntrySchema = z.object({
   /** Comments saved beside the design, so the library can show them without another round trip. */
   comments: z.array(reportCommentSchema).optional(),
   commentCount: z.number().int().nonnegative().optional(),
+  lifecycleState: designLifecycleStateSchema.optional(),
+  activeBaseline: z.string().nullable().optional(),
+  workingVersion: z.string().optional(),
+  openDecisions: z.number().int().nonnegative().optional(),
+  reportCount: z.number().int().nonnegative().optional(),
+  /** A confirmed baseline an active implementation page of the task has not synced yet. */
+  needsDevSync: z.boolean().optional(),
 });
 export type DesignLibraryEntryView = z.infer<typeof designLibraryEntrySchema>;
+
+/** One attached report from any design, for the library's "报告与导出" tab. */
+export const attachedReportSummarySchema = attachedReportMetaSchema.extend({
+  designKey: z.string().min(1).max(128),
+  designSlug: z.string().min(1).max(128),
+  designTitle: z.string().min(1).max(200),
+  noteId: z.string().max(160).optional(),
+  poolId: z.string().max(512).nullable().optional(),
+});
+export type AttachedReportSummary = z.infer<typeof attachedReportSummarySchema>;
 
 export const designLibraryFolderEntrySchema = z.object({
   key: z.string().min(1).max(200),

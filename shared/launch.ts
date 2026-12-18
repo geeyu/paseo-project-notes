@@ -1,5 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
+import { designLifecycleStateSchema } from "./canvas/design";
 import { statusSchema, workTypeSchema } from "./schema";
 
 const optionSchema = z.object({ id: z.string(), label: z.string() });
@@ -187,6 +188,17 @@ export type LaunchReceipt = z.infer<typeof launchReceiptSchema>;
 /** One note's design, as the design canvas's index knows it: unknown parts are null, never an error. */
 export const designStatusSchema = z.object({
   branch: z.string().nullable(), commit: z.string().nullable(), updatedAt: z.string().nullable(),
+  key: z.string().nullable().optional(),
+  slug: z.string().nullable().optional(),
+  title: z.string().nullable().optional(),
+  lifecycleState: designLifecycleStateSchema.optional(),
+  activeBaseline: z.string().nullable().optional(),
+  workingVersion: z.string().nullable().optional(),
+  openDecisions: z.number().int().nonnegative().optional(),
+  openComments: z.number().int().nonnegative().optional(),
+  reportCount: z.number().int().nonnegative().optional(),
+  /** A new baseline is confirmed but an active implementation page of the task has not received it yet. */
+  needsDevSync: z.boolean().optional(),
 });
 /**
  * Where each note's design stands, for cards and the detail: which branch the design repository is on and the commit
