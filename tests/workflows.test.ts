@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { designDocTemplate, diffWorkflowConfig, issuesForWorkflow, mergeWorkflowConfig, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, WorkflowError, validateWorkflowConfig } from "../shared/workflows";
+import { designDocTemplate, diffWorkflowConfig, issuesForWorkflow, mergeWorkflowConfig, PROMPT_LIMIT, promptWithDesignDoc, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, WorkflowError, validateWorkflowConfig } from "../shared/workflows";
 import { DEFAULT_WORKFLOW_CONFIG, WorkflowStore, resolveSkill } from "../server/workflows";
 
 const roots: string[] = [];
@@ -47,6 +47,16 @@ describe("workflow templates", () => {
     expect(raw).not.toContain("notes.mjs");
     expect(raw).toContain("{cli}");
     expect(raw).toContain("{itemId}");
+  });
+
+  it("keeps an already-included design brief whole when clipping an oversized task", () => {
+    const doc = "——设计说明结尾文字——";
+    expect(doc.length).toBe(12);
+    const taskText = "长".repeat(31_990) + "\n\n" + doc;
+    const prompt = promptWithDesignDoc(taskText, doc);
+    expect(prompt.length).toBeLessThanOrEqual(PROMPT_LIMIT);
+    expect(prompt.endsWith(doc)).toBe(true);
+    expect(promptWithDesignDoc("短任务", doc)).toBe(`短任务\n\n${doc}`);
   });
 
   it("renders the design-stage brief only for design stages with a non-blank template", () => {

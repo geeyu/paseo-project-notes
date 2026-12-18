@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
@@ -190,6 +190,59 @@ describe("reusable Spaces", () => {
     expect(await internal.runningInSpace(h.paseo, "ws-1")).toBe(1);
     h.agents[0]!.status = "idle";
     expect(await internal.runningInSpace(h.paseo, "ws-1")).toBe(0);
+  });
+
+  it("does not double count when a later agent page fails and falls back to launch records", async () => {
+    const h = fakePaseo(notes);
+    const internal = service as unknown as { runningInSpace: (paseo: Paseo, workspaceId: string) => Promise<number> };
+    let calls = 0;
+    h.api.agents.list = vi.fn(async () => {
+      calls++;
+      if (calls === 1) return {
+        requestId: "r", entries: [{ agent: { id: "agent-dir-1", workspaceId: "ws-1", status: "running", archivedAt: null, labels: {} } }],
+        pageInfo: { nextCursor: "200", prevCursor: null, hasMore: true },
+      };
+      throw new Error("page 2 failed");
+    }) as never;
+    await mkdir(join(dir, "launches"), { recursive: true });
+    await writeFile(join(dir, "launches", "launch-rec-0001.json"), JSON.stringify({
+      launchId: "launch-rec-0001", stage: "started", workspaceId: "ws-1", agentId: "agent-rec-1", error: null, replayed: false,
+      inputHash: "hash", projectId: "prj", isolation: "local", createdAt: now,
+    }));
+    expect(await internal.runningInSpace(h.paseo, "ws-1")).toBe(1);
+  });
+
+  it("falls back to launch records when the agent directory cursor is missing or repeats", async () => {
+    const internal = service as unknown as { runningInSpace: (paseo: Paseo, workspaceId: string) => Promise<number> };
+    const page = (nextCursor: string | null) => ({
+      requestId: "r", entries: [{ agent: { id: "agent-dir-1", workspaceId: "ws-1", status: "running", archivedAt: null, labels: {} } }],
+      pageInfo: { nextCursor, prevCursor: null, hasMore: true },
+    });
+    const broken = fakePaseo(notes);
+    broken.api.agents.list = vi.fn(async () => page(null)) as never;
+    expect(await internal.runningInSpace(broken.paseo, "ws-1")).toBe(0);
+    const repeated = fakePaseo(notes);
+    repeated.api.agents.list = vi.fn(async () => page("200")) as never;
+    expect(await internal.runningInSpace(repeated.paseo, "ws-1")).toBe(0);
+    expect(repeated.api.agents.list).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps archive state and a migrated Space when a stale save writes a journal", async () => {
+    const h = fakePaseo(notes);
+    await service.start(inputFor("launch-stale-0001", ITEM_A), h.paseo);
+    expect(await settle("launch-stale-0001", h.paseo)).toMatchObject({ stage: "started", workspaceId: "ws-1" });
+    const internal = service as unknown as {
+      save: (record: Record<string, unknown>) => Promise<void>;
+      read: (id: string) => Promise<Record<string, unknown> | null>;
+    };
+    const stale = await internal.read("launch-stale-0001");
+    await service.markArchived("launch-stale-0001", true);
+    expect(await service.migrateWorkspace("ws-1", "ws-2")).toBe(1);
+    await internal.save({ ...stale!, stage: "agent_ready" });
+    expect(await internal.read("launch-stale-0001")).toMatchObject({
+      archivedAt: expect.any(String), workspaceId: "ws-2", spaceId: "ws-2", stage: "agent_ready",
+    });
+    expect(JSON.parse(await readFile(join(dir, "launches", "launch-stale-0001.json"), "utf8"))).toMatchObject({ workspaceId: "ws-2" });
   });
 
   it("pages past the first agent directory page when enforcing concurrent", async () => {

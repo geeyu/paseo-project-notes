@@ -2,7 +2,7 @@ import path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { BoardItem } from "../shared/board";
 import type { LaunchInput, LaunchOptions, OrchestrateInput } from "../shared/launch";
-import { clipPrompt, designDocTemplate, PROMPT_LIMIT, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, templatePlaceholders, WorkflowError, type WorkflowConfig } from "../shared/workflows";
+import { clipPrompt, designDocTemplate, PROMPT_LIMIT, promptWithDesignDoc, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, templatePlaceholders, WorkflowError, type WorkflowConfig } from "../shared/workflows";
 import { t } from "../shared/text";
 import { DEFAULT_WORKFLOW_CONFIG, resolveSkills } from "./workflows";
 
@@ -98,14 +98,15 @@ export function orchestrationInput(
   if (prependsSyncNote) taskPrompt = `${syncNote}${taskPrompt}`;
   const designDocText = designTemplate ? renderStageDesignDoc(config, stage, { ...designVars, body }) : "";
   const designDoc = designDocText ? `\n\n${designDocText}` : "";
-  const prompt = `${parentContext}${taskPrompt}${skillText}${designDoc}`;
+  const fullPrompt = `${parentContext}${taskPrompt}${skillText}${designDoc}`;
+  const prompt = designDoc ? promptWithDesignDoc(fullPrompt, designDoc, PROMPT_LIMIT) : clipPrompt(fullPrompt, PROMPT_LIMIT);
   return {
     launchId: input.launchId,
     sourceProjectId: input.sourceProjectId,
     itemId: input.itemId,
     projectId: project.id,
     title: note.title,
-    prompt: prompt.slice(0, PROMPT_LIMIT),
+    prompt,
     isolation: config.space.mode === "per-task" ? (project.kind === "git" ? "worktree" : "local") : config.space.isolation,
     profileId: preset.id,
     provider: provider.id,

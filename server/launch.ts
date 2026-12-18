@@ -239,7 +239,19 @@ export class LaunchService {
   /** Every journal write (plain save and read-modify-write) holds the same per-record lock. */
   private async save(record: Journal) {
     this.file(record.launchId);
-    await withFileLock(this.journalLock(record.launchId), owned => this.writeRecord(record, owned));
+    await withFileLock(this.journalLock(record.launchId), async owned => {
+      // Fields advanced through updateJournal (archive state, a rebuilt Space) win over a stale in-memory snapshot,
+      // so an async save callback cannot overwrite markArchived or migrateWorkspace. Stage and error stay authoritative
+      // from the caller so queued/rejected transitions still land.
+      const current = await this.read(record.launchId).catch(() => null);
+      const next: Journal = current ? {
+        ...record,
+        ...(current.archivedAt !== record.archivedAt ? { archivedAt: current.archivedAt } : {}),
+        ...(current.spaceId && current.spaceId !== record.spaceId ? { spaceId: current.spaceId } : {}),
+        ...(current.workspaceId && current.workspaceId !== record.workspaceId ? { workspaceId: current.workspaceId } : {}),
+      } : record;
+      await this.writeRecord(next, owned);
+    });
   }
   /** Read-modify-write of one journal under a per-record lock, so concurrent edits (move Space, archive) never drop each other. */
   private async updateJournal(id: string, change: (record: Journal) => Journal | null): Promise<Journal | null> {
@@ -573,9 +585,9 @@ export class LaunchService {
     try {
       // Read every non-archived agent, not only running ones: a just-created agent's absence from the directory can
       // then be told apart from one that is already idle.
-      let cursor: string | undefined;
+      let cursor: string | undefined, complete = false;
       const visited = new Set<string>();
-      for (let page = 0; page < 20; page++) {
+      for (let page = 0; page < 50; page++) {
         const result = await withTimeout(paseo.agents.list({
           filter: { includeArchived: false }, page: { limit: 200, ...(cursor ? { cursor } : {}) },
         }), 5_000, t("serverLaunch.agentLookupTimeout"));
@@ -587,14 +599,16 @@ export class LaunchService {
           if (agent.archivedAt || (agent.status !== "running" && agent.status !== "initializing")) continue;
           count++;
         }
-        listed = true;
-        if (!result.pageInfo?.hasMore) break;
+        if (!result.pageInfo?.hasMore) { complete = true; break; }
         const next = result.pageInfo.nextCursor;
         if (!next || visited.has(next)) break;
         visited.add(next); cursor = next;
       }
+      listed = complete;
     } catch { listed = false; /* Fall back to launch records below. */ }
     if (!listed) {
+      // A partial or failed directory read is never authoritative: reset and count from launch records instead.
+      count = 0; seenAgents.clear(); seenLaunches.clear();
       for (const record of await this.scanRecords()) {
         if (record.workspaceId !== workspaceId || record.stage !== "started" || !record.agentId || record.archivedAt) continue;
         count++;

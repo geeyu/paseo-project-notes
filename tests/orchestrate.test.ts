@@ -79,6 +79,16 @@ describe("design stage brief", () => {
     expect(prompt.endsWith("\n设计说明结尾")).toBe(true);
   });
 
+  it("keeps the design brief whole when the fixed structure alone exceeds the prompt limit", () => {
+    const config = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
+      templates: { task: "长".repeat(33_000) + "\n{title}\n{body}", designDoc: "—— 设计说明结尾 ——" },
+      workflows: { default: "custom", items: { custom: { name: "自定义", stages: [{ id: "run", role: "orchestrator", labels: { "design-canvas/enabled": "true" } }] } } },
+    });
+    const prompt = orchestrationInput({ ...input, workflow: "custom" }, item(childId, "标题", "正文"), options, null, null, config).prompt;
+    expect(prompt.length).toBeLessThanOrEqual(32_000);
+    expect(prompt.endsWith("\n\n—— 设计说明结尾 ——")).toBe(true);
+  });
+
   it("budgets a prepended sync note so the design brief survives a huge body", () => {
     const syncNote = "先同步手记：{itemId}｜{title}\n";
     const config = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {

@@ -358,7 +358,16 @@ export function clipPrompt(text: string, limit: number): string {
  * kept whole and only the task text is clipped first; a brief larger than the limit is clipped on its own.
  */
 export function promptWithDesignDoc(taskText: string, designDoc: string, limit: number = PROMPT_LIMIT): string {
-  if (!designDoc || taskText.includes(designDoc)) return clipPrompt(taskText, limit);
+  if (!designDoc) return clipPrompt(taskText, limit);
+  if (taskText.includes(designDoc)) {
+    if (taskText.length <= limit) return taskText;
+    if (designDoc.length >= limit) return clipPrompt(designDoc, limit);
+    const index = taskText.indexOf(designDoc);
+    const prefix = taskText.slice(0, index), suffix = taskText.slice(index + designDoc.length);
+    const room = limit - designDoc.length - suffix.length;
+    if (room > 0) return `${clipPrompt(prefix, room)}${designDoc}${suffix}`;
+    return `${designDoc}${clipPrompt(suffix, limit - designDoc.length)}`;
+  }
   const separator = "\n\n";
   const room = limit - designDoc.length - separator.length;
   if (room <= 0) return clipPrompt(designDoc, limit);
