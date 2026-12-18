@@ -4,7 +4,10 @@ import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { createReportHubServer, createReportServer, selectReportHost } from "../server/report-server";
+import {
+  clearReportServerState, createReportHubServer, createReportServer, readReportServerState,
+  reportServerStateFile, selectReportHost, stopHubProcess, writeReportServerState,
+} from "../server/report-server";
 
 const directories: string[] = [];
 
@@ -164,5 +167,25 @@ describe("createReportHubServer", () => {
     } finally {
       await hub.close();
     }
+  });
+});
+
+describe("report server state safety", () => {
+  it("rejects unsafe host bindings and pids when writing or reading state", async () => {
+    const { root } = await exportFixture();
+    const startedAt = "2026-01-01T00:00:00.000Z";
+    await expect(writeReportServerState(root, { pid: process.pid, host: "0.0.0.0", port: 8788, startedAt })).rejects.toThrow();
+    await expect(writeReportServerState(root, { pid: 1, host: "127.0.0.1", port: 8788, startedAt })).rejects.toThrow();
+    await writeFile(reportServerStateFile(root), JSON.stringify({ pid: 999999, host: "::", port: 8788, startedAt }), "utf8");
+    expect(await readReportServerState(root)).toBeNull();
+  });
+
+  it("clears state for our own pid without signalling this process", async () => {
+    const { root } = await exportFixture();
+    await writeReportServerState(root, { pid: process.pid, host: "127.0.0.1", port: 8788, startedAt: "2026-01-01T00:00:00.000Z" });
+    expect((await readReportServerState(root))?.pid).toBe(process.pid);
+    await stopHubProcess(root);
+    expect(await readReportServerState(root)).toBeNull();
+    await clearReportServerState(root);
   });
 });

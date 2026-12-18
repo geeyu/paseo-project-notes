@@ -10,7 +10,7 @@ import {
   type ReportExportRequestInput, type ReportLaunch, type ReportNote, type ReportSpacePage,
 } from "../shared/report";
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
-import { assertSafeSegment, copyDesignTree, DesignLibrary } from "./design-library";
+import { assertSafeSegment, copyDesignTree, DesignLibrary, listActiveDesigns } from "./design-library";
 import { ensureHubServer, selectReportHost, stopHubProcess } from "./report-server";
 import { BoardStore, paseoHome } from "./store";
 
@@ -90,71 +90,55 @@ async function defaultLoadBoard(root: string): Promise<ExportBoardData> {
   };
 }
 
-const spacePageRowSchema = z.looseObject({
-  id: z.string().optional(),
-  pageId: z.string().optional(),
-  title: z.string().optional(),
-  name: z.string().optional(),
-  stage: z.string().optional(),
-  status: z.string().optional(),
+const spacesFileSchema = z.looseObject({
+  version: z.literal(1).optional(),
+  entries: z.record(z.string(), z.looseObject({
+    key: z.string().optional(),
+    workspaceId: z.string().optional(),
+    title: z.string().optional(),
+    projectId: z.string().optional(),
+    state: z.string().optional(),
+    updatedAt: z.string().optional(),
+  })),
 });
-
-const spaceRowSchema = z.looseObject({
-  id: z.string().optional(),
-  name: z.string().optional(),
-  title: z.string().optional(),
-  projectId: z.string().optional(),
-  state: z.string().optional(),
-  status: z.string().optional(),
-  pages: z.array(spacePageRowSchema).optional(),
-});
-
-const spacesFileSchema = z.union([
-  z.array(spaceRowSchema),
-  z.looseObject({ spaces: z.array(spaceRowSchema) }),
-]);
-
-async function defaultLoadSpacePages(root: string): Promise<ReportSpacePage[]> {
-  const raw = await readFile(path.join(root, "spaces" + ".json"), "utf8").catch(() => null);
-  if (!raw) return [];
-  let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { return []; }
-  const known = spacesFileSchema.safeParse(parsed);
-  if (!known.success) return [];
-  const spaces = Array.isArray(known.data) ? known.data : known.data.spaces;
-  const pages: ReportSpacePage[] = [];
-  for (const space of spaces) {
-    const spaceId = space.id ?? space.projectId;
-    if (!spaceId) continue;
-    for (const page of space.pages ?? []) {
-      const pageId = page.pageId ?? page.id;
-      if (!pageId) continue;
-      pages.push({
-        spaceId,
-        ...(space.name ?? space.title ? { spaceTitle: space.name ?? space.title } : {}),
-        pageId,
-        title: page.title ?? page.name ?? pageId,
-        ...(page.stage ? { stage: page.stage } : {}),
-        ...(page.status ?? space.state ?? space.status ? { status: page.status ?? space.state ?? space.status } : {}),
-      });
-    }
-  }
-  return pages;
-}
 
 const launchRowSchema = z.looseObject({
   launchId: z.string().optional(),
   projectId: z.string().optional(),
-  itemId: z.string().optional(),
+  itemId: z.string().nullable().optional(),
+  workspaceId: z.string().nullable().optional(),
+  agentId: z.string().nullable().optional(),
+  pageId: z.string().nullable().optional(),
+  defId: z.string().nullable().optional(),
+  workflowStage: z.string().nullable().optional(),
   stage: z.string().optional(),
   status: z.string().optional(),
+  archivedAt: z.string().nullable().optional(),
+  title: z.string().optional(),
   createdAt: z.string().optional(),
+  at: z.string().optional(),
 });
 
-async function defaultLoadLaunches(root: string): Promise<ReportLaunch[]> {
+interface LaunchJournalRow {
+  launchId: string;
+  projectId?: string;
+  itemId?: string;
+  workspaceId?: string;
+  agentId?: string;
+  pageId?: string;
+  defId?: string;
+  workflowStage?: string;
+  stage?: string;
+  status?: string;
+  archivedAt?: string;
+  title?: string;
+  createdAt?: string;
+}
+
+async function readLaunchJournals(root: string): Promise<LaunchJournalRow[]> {
   const folder = path.join(root, "launches");
   const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
-  const launches: ReportLaunch[] = [];
+  const launches: LaunchJournalRow[] = [];
   for (const entry of entries.filter(item => item.isFile() && item.name.endsWith(".json")).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 200)) {
     const raw = await readFile(path.join(folder, entry.name), "utf8").catch(() => null);
     if (!raw) continue;
@@ -167,12 +151,67 @@ async function defaultLoadLaunches(root: string): Promise<ReportLaunch[]> {
       launchId,
       ...(row.data.projectId ? { projectId: row.data.projectId } : {}),
       ...(row.data.itemId ? { itemId: row.data.itemId } : {}),
+      ...(row.data.workspaceId ? { workspaceId: row.data.workspaceId } : {}),
+      ...(row.data.agentId ? { agentId: row.data.agentId } : {}),
+      ...(row.data.pageId ? { pageId: row.data.pageId } : {}),
+      ...(row.data.defId ? { defId: row.data.defId } : {}),
+      ...(row.data.workflowStage ? { workflowStage: row.data.workflowStage } : {}),
       ...(row.data.stage ? { stage: row.data.stage } : {}),
       ...(row.data.status ? { status: row.data.status } : {}),
-      ...(row.data.createdAt ? { createdAt: row.data.createdAt } : {}),
+      ...(row.data.archivedAt ? { archivedAt: row.data.archivedAt } : {}),
+      ...(row.data.title ? { title: row.data.title } : {}),
+      ...(row.data.createdAt ?? row.data.at ? { createdAt: row.data.createdAt ?? row.data.at } : {}),
     });
   }
   return launches;
+}
+
+async function defaultLoadSpacePages(root: string): Promise<ReportSpacePage[]> {
+  const raw = await readFile(path.join(root, "spaces" + ".json"), "utf8").catch(() => null);
+  if (!raw) return [];
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return []; }
+  const known = spacesFileSchema.safeParse(parsed);
+  if (!known.success) return [];
+  const [launches, board] = await Promise.all([readLaunchJournals(root), defaultLoadBoard(root).catch(() => ({ boards: [] }))]);
+  const itemTitles = new Map<string, string>();
+  for (const snapshot of board.boards) for (const item of snapshot.items) itemTitles.set(item.id, item.title);
+  const pages: ReportSpacePage[] = [];
+  const spaces = Object.values(known.data.entries).sort((a, b) => (a.updatedAt ?? "").localeCompare(b.updatedAt ?? "") || (a.key ?? "").localeCompare(b.key ?? ""));
+  for (const space of spaces) {
+    const spaceId = space.workspaceId ?? space.key;
+    if (!spaceId) continue;
+    const spacePages = launches
+      .filter(launch => launch.workspaceId === spaceId)
+      .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.launchId.localeCompare(b.launchId));
+    for (const launch of spacePages) {
+      const pageId = launch.pageId ?? launch.agentId ?? launch.launchId;
+      const title = (launch.itemId ? itemTitles.get(launch.itemId) : undefined) ?? launch.title ?? launch.workflowStage ?? launch.defId ?? launch.launchId;
+      const stage = launch.workflowStage ?? launch.stage;
+      const status = launch.archivedAt ? "archived" : launch.stage;
+      pages.push({
+        spaceId,
+        ...(space.title ? { spaceTitle: space.title } : {}),
+        pageId,
+        title,
+        ...(stage ? { stage } : {}),
+        ...(status ? { status } : {}),
+      });
+    }
+  }
+  return pages;
+}
+
+async function defaultLoadLaunches(root: string): Promise<ReportLaunch[]> {
+  const journals = await readLaunchJournals(root);
+  return journals.map(journal => ({
+    launchId: journal.launchId,
+    ...(journal.projectId ? { projectId: journal.projectId } : {}),
+    ...(journal.itemId ? { itemId: journal.itemId } : {}),
+    ...(journal.stage ? { stage: journal.stage } : {}),
+    ...(journal.status ?? journal.stage ? { status: journal.status ?? journal.stage } : {}),
+    ...(journal.createdAt ? { createdAt: journal.createdAt } : {}),
+  }));
 }
 
 const artboardManifestSchema = z.looseObject({
@@ -431,7 +470,7 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
   let notes: ReportNote[] = [];
   let designs: ReportDesign[] = [];
   let designSnapshot: BuildExportResult["designSnapshot"];
-  let designsToCopy: { sourceDir: string; slug: string } | null = null;
+  const designsToCopy: Array<{ sourceDir: string; target: string }> = [];
   let title = request.title?.trim() || "项目笔记导出"; // i18n-ignore
   let spacePages: ReportSpacePage[] | undefined;
   let launches: ReportLaunch[] | undefined;
@@ -460,37 +499,17 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
       lastCommit: result.commit,
       ...(comments?.length ? { comments } : {}),
     }];
-    designsToCopy = { sourceDir, slug };
+    designsToCopy.push({ sourceDir, target: slug });
   } else {
-    if (request.include.designs) {
-      const selectedTasks = request.scope === "tasks" ? new Set((request.itemIds ?? []).map(id => `note-${id}`)) : null;
-      const entries = (await library.listDesigns()).filter(entry => !selectedTasks || selectedTasks.has(entry.key));
-      for (const entry of entries) {
-        const designDir = path.join(library.root, entry.key, entry.slug);
-        let manifest: DesignManifestData;
-        try { manifest = await readDesignManifest(designDir); }
-        catch { manifest = { title: entry.title, artboards: [] }; }
-        const comments = request.include.comments ? await readDesignComments(designDir) : undefined;
-        designs.push({
-          key: entry.key,
-          slug: entry.slug,
-          title: manifest.title || entry.title,
-          ...(manifest.description ? { description: manifest.description } : {}),
-          ...(manifest.kind ? { kind: manifest.kind } : {}),
-          artboards: manifest.artboards,
-          snapshotPath: `designs/${entry.key}/${entry.slug}`,
-          exportPath: null,
-          lastCommit: entry.lastCommit,
-          ...(comments?.length ? { comments } : {}),
-        });
-      }
-    }
-    if (request.include.notes) {
-      const data = deps.loadBoard ? await deps.loadBoard(request) : await defaultLoadBoard(root);
-      if (data.title?.trim()) title = request.title?.trim() || data.title.trim();
+    const poolId = request.poolId?.trim();
+    const wanted = request.boardPath?.trim();
+    let scopedNoteIds: Set<string> | null = null;
+    const data = request.include.notes || request.include.designs
+      ? (deps.loadBoard ? await deps.loadBoard(request) : await defaultLoadBoard(root))
+      : null;
+    if (data) {
       const names = new Map<string, string>();
       for (const project of data.projects ?? []) if (project.name) names.set(project.id, project.name);
-      const wanted = request.boardPath?.trim();
       const rows = data.boards.flatMap(board => board.items.map(item => ({ item, boardProjectId: board.projectId })));
       const byBoard = wanted
         ? rows.filter(({ item, boardProjectId }) => {
@@ -499,21 +518,111 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
         })
         : rows;
       const selectedIds = request.scope === "tasks" ? new Set(request.itemIds ?? []) : null;
+      const byPool = poolId
+        ? byBoard.filter(({ item, boardProjectId }) => (item.poolId ?? (item.projectId || boardProjectId)) === poolId)
+        : byBoard;
       const scoped = request.scope === "board" ? byBoard.filter(({ item }) => !item.deletedAt)
-        : selectedIds ? byBoard.filter(({ item }) => selectedIds.has(item.id)) : byBoard;
-      notes = scoped.map(({ item }) => trimNote(
-        item,
-        names.get(item.projectId) ?? null,
-        request.include.comments ? trimComments(data.comments?.[item.id]) : undefined,
-      ));
+        : request.scope === "tasks" ? (selectedIds ? byBoard.filter(({ item }) => selectedIds.has(item.id)) : [])
+          : request.scope === "pool" ? byPool : byBoard;
+      scopedNoteIds = new Set(scoped.map(({ item }) => item.id));
+      if (request.include.notes) {
+        if (data.title?.trim()) title = request.title?.trim() || data.title.trim();
+        notes = scoped.map(({ item }) => trimNote(
+          item,
+          names.get(item.projectId) ?? null,
+          request.include.comments ? trimComments(data.comments?.[item.id]) : undefined,
+        ));
+      }
+    }
+    if (request.include.designs) {
+      const journalMap = new Map<string, Set<string>>();
+      for (const launch of await readLaunchJournals(root)) {
+        if (!launch.workspaceId || !launch.itemId) continue;
+        const set = journalMap.get(launch.workspaceId) ?? new Set<string>();
+        set.add(launch.itemId);
+        journalMap.set(launch.workspaceId, set);
+      }
+      const snapshots = await library.listDesigns();
+      const active = await listActiveDesigns(env).catch(() => []);
+      const seen = new Set(snapshots.map(entry => `${entry.key}/${entry.slug}`));
+      const candidates: Array<{
+        key: string; slug: string; title: string; dir: string; lastCommit: string | null;
+        noteIds: Set<string>;
+      }> = [];
+      for (const entry of snapshots) {
+        const noteIds = new Set<string>();
+        if (entry.key.startsWith("note-")) noteIds.add(entry.key.slice("note-".length));
+        candidates.push({
+          key: entry.key,
+          slug: entry.slug,
+          title: entry.title,
+          dir: path.join(library.root, entry.key, entry.slug),
+          lastCommit: entry.lastCommit,
+          noteIds,
+        });
+      }
+      for (const entry of active) {
+        const id = `${entry.key}/${entry.slug}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const noteIds = new Set<string>();
+        if (entry.noteId) noteIds.add(entry.noteId);
+        if (entry.key.startsWith("note-")) noteIds.add(entry.key.slice("note-".length));
+        for (const workspaceId of entry.workspaceIds ?? []) {
+          for (const itemId of journalMap.get(workspaceId) ?? []) noteIds.add(itemId);
+        }
+        candidates.push({
+          key: entry.key,
+          slug: entry.slug,
+          title: entry.title,
+          dir: entry.dir,
+          lastCommit: null,
+          noteIds,
+        });
+      }
+      const includeAllDesigns = request.scope === "pool" && !poolId;
+      const inScope = (noteIds: Set<string>): boolean => {
+        if (includeAllDesigns) return true;
+        if (!scopedNoteIds) return true;
+        for (const noteId of noteIds) if (scopedNoteIds.has(noteId)) return true;
+        return false;
+      };
+      const selected = candidates.filter(candidate => inScope(candidate.noteIds)).sort((a, b) => `${a.key}/${a.slug}`.localeCompare(`${b.key}/${b.slug}`));
+      for (const candidate of selected) {
+        let key: string, slug: string;
+        try {
+          key = assertSafeSegment(candidate.key, "设计库 key"); // i18n-ignore
+          slug = assertSafeSegment(candidate.slug, "设计 slug"); // i18n-ignore
+        } catch { continue; }
+        const info = await stat(candidate.dir).catch(() => null);
+        if (!info?.isDirectory()) continue;
+        let manifest: DesignManifestData;
+        try { manifest = await readDesignManifest(candidate.dir); }
+        catch { manifest = { title: candidate.title, artboards: [] }; }
+        const comments = request.include.comments ? await readDesignComments(candidate.dir) : undefined;
+        const exportPath = `designs/${key}/${slug}`;
+        designs.push({
+          key,
+          slug,
+          title: manifest.title || candidate.title,
+          ...(manifest.description ? { description: manifest.description } : {}),
+          ...(manifest.kind ? { kind: manifest.kind } : {}),
+          artboards: manifest.artboards,
+          snapshotPath: `designs/${key}/${slug}`,
+          exportPath,
+          lastCommit: candidate.lastCommit,
+          ...(comments?.length ? { comments } : {}),
+        });
+        designsToCopy.push({ sourceDir: candidate.dir, target: `${key}/${slug}` });
+      }
     }
     if (request.include.spacePages) spacePages = await (deps.loadSpacePages ?? defaultLoadSpacePages)(root);
     if (request.include.launches) launches = await (deps.loadLaunches ?? defaultLoadLaunches)(root);
   }
 
   await mkdir(exportDir, { recursive: true });
-  if (designsToCopy) {
-    await copyDesignTree(designsToCopy.sourceDir, path.join(exportDir, "designs", designsToCopy.slug), {
+  for (const design of designsToCopy) {
+    await copyDesignTree(design.sourceDir, path.join(exportDir, "designs", design.target), {
       maxFileBytes: EXPORT_DESIGN_MAX_FILE_BYTES,
       maxTotalBytes: EXPORT_DESIGN_MAX_TOTAL_BYTES,
     });
@@ -547,6 +656,7 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     status: "exported",
     ...(request.scope === "design" && request.key ? { designKey: request.key } : {}),
     ...(request.scope === "design" && request.slug ? { designSlug: request.slug } : {}),
+    ...(request.scope === "pool" && request.poolId ? { poolId: request.poolId } : {}),
     ...(request.scope === "tasks" && request.itemIds?.length ? { itemIds: request.itemIds } : {}),
     include: request.include,
   });

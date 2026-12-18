@@ -1,118 +1,89 @@
-import { execFile } from "node:child_process";
 import { access, stat } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { type PublishedReport, publishedReportSchema } from "../../shared/canvas/rpc";
+import {
+  publishReport, reportRoot, type PublishedDesignReport, type PublishReportOptions,
+} from "../report";
 import { designDir } from "./paths";
 
-const run = promisify(execFile);
-
-const PUBLISH_TIMEOUT_MS = 120_000;
-const PUBLISH_MAX_BUFFER = 8 * 1024 * 1024;
-
-/** Overrides where the project-notes report CLI is found, for tests and debugging. */
+/** Overrides where the project-notes CLI is found when the LAN hub needs to be spawned. */
 export const PROJECT_NOTES_CLI_ENV = "PROJECT_NOTES_CLI";
 export const PROJECT_NOTES_PLUGIN = "project-notes";
 
 export type DaemonPluginConfig = { plugins?: Record<string, { path?: string } | undefined> };
 export type ReadDaemonConfig = () => Promise<{ config: DaemonPluginConfig }>;
 
-/** The CLI's own words for a failure, short enough to show in a toast. */
-export function oneLine(text: string, max = 300): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+export interface PublishToHubOptions {
+  env?: Record<string, string | undefined>;
+  /** Report data root; defaults to `$PASEO_HOME/plugin-data/project-notes`. */
+  root?: string;
+  now?: () => Date;
+  library?: PublishReportOptions["library"];
+  loadBoard?: PublishReportOptions["loadBoard"];
+  loadSpacePages?: PublishReportOptions["loadSpacePages"];
+  loadLaunches?: PublishReportOptions["loadLaunches"];
+  host?: string;
+  local?: boolean;
+  port?: number;
+  cliPath?: string;
+  ensureHub?: PublishReportOptions["ensureHub"];
+  /** Test seam: replaces the in-process publish call. */
+  publish?: (options: PublishReportOptions) => Promise<PublishedDesignReport>;
 }
 
-/** execFile rejects with the child's stderr and code on the error, which Error does not declare. */
-export function failureOf(error: unknown): { code: unknown; killed: boolean; stderr: string; message: string } {
-  const message = error instanceof Error ? error.message : String(error);
-  if (!(error instanceof Error)) return { code: undefined, killed: false, stderr: "", message };
-  const code = "code" in error ? error.code : undefined;
-  const killed = "killed" in error && error.killed === true;
-  let stderr = "";
-  if ("stderr" in error) {
-    if (typeof error.stderr === "string") stderr = error.stderr;
-    else if (error.stderr instanceof Uint8Array) stderr = Buffer.from(error.stderr).toString("utf8");
-  }
-  return { code, killed, stderr, message };
-}
-
-/**
- * Resolves the project-notes report CLI: the explicit env override first, then the
- * project-notes plugin directory from paseo config (`<plugin>/bin/notes.mjs`).
- */
-export async function resolveProjectNotesCli(readConfig: ReadDaemonConfig): Promise<string> {
+async function resolveCliPath(readConfig: ReadDaemonConfig | undefined, options: PublishToHubOptions): Promise<string | undefined> {
+  if (options.cliPath) return options.cliPath;
   const fromEnv = process.env[PROJECT_NOTES_CLI_ENV]?.trim();
   if (fromEnv) return fromEnv;
-
-  let config: DaemonPluginConfig;
+  if (!readConfig) return undefined;
   try {
-    ({ config } = await readConfig());
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Could not read paseo config to find the ${PROJECT_NOTES_PLUGIN} plugin: ${oneLine(message)}`);
+    const { config } = await readConfig();
+    const pluginDir = config.plugins?.[PROJECT_NOTES_PLUGIN]?.path?.trim();
+    if (!pluginDir) return undefined;
+    const candidate = path.join(pluginDir, "bin", "notes.mjs");
+    await access(candidate);
+    return candidate;
+  } catch {
+    return undefined;
   }
-
-  const pluginDir = config.plugins?.[PROJECT_NOTES_PLUGIN]?.path?.trim();
-  if (!pluginDir) {
-    throw new Error(
-      `No project-notes report CLI is configured: set ${PROJECT_NOTES_CLI_ENV} or add "plugins.${PROJECT_NOTES_PLUGIN}.path" in paseo config`,
-    );
-  }
-  return path.join(pluginDir, "bin", "notes.mjs");
 }
 
-/** Publishes a design through project-notes' report CLI, which screenshots it and returns the report. */
+/** Publishes a design through the in-process project-notes report builder. */
 export async function publishToHub(
   root: string,
   slug: string,
   title: string | undefined,
-  readConfig: ReadDaemonConfig,
+  readConfigOrOptions?: ReadDaemonConfig | PublishToHubOptions,
+  extraOptions: PublishToHubOptions = {},
 ): Promise<PublishedReport> {
+  const readConfig = typeof readConfigOrOptions === "function" ? readConfigOrOptions : undefined;
+  const options = typeof readConfigOrOptions === "function" ? extraOptions : (readConfigOrOptions ?? extraOptions);
   const directory = designDir(root, slug);
   try {
     await stat(directory);
   } catch {
     throw new Error(`There is no design "${slug}" in this workspace`);
   }
-
-  const cli = await resolveProjectNotesCli(readConfig);
-  try {
-    await access(cli);
-  } catch {
-    throw new Error(`project-notes report CLI was not found at ${cli}`);
-  }
-
-  let stdout: string;
-  try {
-    ({ stdout } = await run(
-      process.execPath,
-      [cli, "report", "publish", "--dir", directory, "--slug", slug, "--title", title ?? slug, "--json"],
-      { timeout: PUBLISH_TIMEOUT_MS, maxBuffer: PUBLISH_MAX_BUFFER },
-    ));
-  } catch (error) {
-    const failure = failureOf(error);
-    if (failure.killed) throw new Error("project-notes report publish did not finish within 120s and was stopped");
-    if (failure.code === "ENOENT") throw new Error(`project-notes report CLI was not found at ${cli}`);
-    throw new Error(`project-notes report publish failed: ${oneLine(failure.stderr || failure.message)}`);
-  }
-
-  // The CLI may log while it works; its result is the last non-empty line of stdout.
-  const lines = stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  const resultLine = lines.at(-1) ?? "";
-  if (!resultLine) throw new Error(`project-notes report publish printed no JSON: ${oneLine(stdout || "(nothing)")}`);
-  let json: unknown;
-  try {
-    json = JSON.parse(resultLine);
-  } catch {
-    throw new Error(`project-notes report publish printed no JSON: ${oneLine(resultLine)}`);
-  }
-
-  const parsed = publishedReportSchema.safeParse(json);
+  const env = options.env ?? process.env;
+  const cliPath = await resolveCliPath(readConfig, options);
+  const published = await (options.publish ?? publishReport)({
+    root: options.root ?? reportRoot(env),
+    request: { scope: "design", designDir: directory, slug, title: title?.trim() || slug },
+    env,
+    ...(options.now ? { now: options.now } : {}),
+    ...(options.library ? { library: options.library } : {}),
+    ...(options.loadBoard ? { loadBoard: options.loadBoard } : {}),
+    ...(options.loadSpacePages ? { loadSpacePages: options.loadSpacePages } : {}),
+    ...(options.loadLaunches ? { loadLaunches: options.loadLaunches } : {}),
+    ...(options.host ? { host: options.host } : {}),
+    ...(options.local !== undefined ? { local: options.local } : {}),
+    ...(options.port !== undefined ? { port: options.port } : {}),
+    ...(cliPath ? { cliPath } : {}),
+    ...(options.ensureHub ? { ensureHub: options.ensureHub } : {}),
+  });
+  const parsed = publishedReportSchema.safeParse(published);
   if (!parsed.success) {
-    throw new Error(
-      `project-notes report publish printed an unexpected report: ${oneLine(parsed.error.issues[0]?.message ?? resultLine)}`,
-    );
+    throw new Error(`project-notes publish returned an unexpected report: ${parsed.error.issues[0]?.message ?? "invalid"}`);
   }
   return parsed.data;
 }

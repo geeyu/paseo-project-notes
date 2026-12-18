@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { DesignStatus } from "../shared/launch";
@@ -11,9 +10,8 @@ const run = promisify(execFile);
 const GIT_TIMEOUT_MS = 5_000;
 const BRANCH_TTL_MS = 60_000;
 const MAX_ITEMS = 100;
-const DEFAULT_REPO = () => join(homedir(), "space/code/geeyu/paseo-designs");
 
-/** The board shows which branch and commit a note's design is on; the design canvas owns the index. */
+/** The board shows which branch and commit a note's design is on; this plugin's canvas registry owns the index. */
 interface RegistryEntry { noteId?: unknown; lastCommit?: unknown; updatedAt?: unknown; state?: unknown }
 interface RegistryFile { repo?: unknown; entries?: unknown }
 
@@ -44,8 +42,12 @@ async function defaultNoteWorkspaces(): Promise<Map<string, Set<string>>> {
   return map;
 }
 
-/** `$PASEO_HOME/plugin-data/design-canvas/registry.json`, where the design canvas records its designs. */
+/** `$PASEO_HOME/plugin-data/project-notes/canvas-registry.json`, where this plugin records its designs. */
 export function designRegistryFile(home = daemonHome()): string {
+  return join(home, "plugin-data", "project-notes", "canvas-registry.json");
+}
+
+function legacyDesignRegistryFile(home = daemonHome()): string {
   return join(home, "plugin-data", "design-canvas", "registry.json");
 }
 
@@ -63,7 +65,7 @@ export class DesignStatusService {
 
   constructor(options: { registryFile?: () => string; defaultRepo?: () => string; now?: () => number; noteWorkspaces?: () => Promise<Map<string, Set<string>>> } = {}) {
     this.registryFile = options.registryFile ?? (() => designRegistryFile());
-    this.defaultRepo = options.defaultRepo ?? DEFAULT_REPO;
+    this.defaultRepo = options.defaultRepo ?? (() => join(daemonHome(), "plugin-data", "project-notes", "designs-workspace"));
     this.now = options.now ?? Date.now;
     this.noteWorkspaces = options.noteWorkspaces ?? defaultNoteWorkspaces;
   }
@@ -73,11 +75,22 @@ export class DesignStatusService {
     const result: Record<string, DesignStatus | null> = {};
     for (const id of ids) result[id] = null;
     if (!ids.length) return result;
+    const primary = this.registryFile();
+    const files = primary === designRegistryFile() ? [primary, legacyDesignRegistryFile()] : [primary];
     let registry: RegistryFile | null = null;
-    try {
-      const parsed: unknown = JSON.parse(await readFile(this.registryFile(), "utf8"));
-      registry = isObject(parsed) ? parsed : null;
-    } catch { return result; }
+    for (let index = 0; index < files.length && !registry; index += 1) {
+      const file = files[index]!;
+      let raw: string;
+      try { raw = await readFile(file, "utf8"); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT" && index < files.length - 1) continue;
+        return result;
+      }
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        registry = isObject(parsed) ? parsed : null;
+      } catch { return result; }
+    }
     if (!registry) return result;
     const entries = isObject(registry.entries) ? registry.entries : {};
     const byNote = new Map<string, RegistryEntry>();
@@ -116,10 +129,10 @@ export class DesignStatusService {
   }
 
   private repoOf(registry: RegistryFile): string | null {
-    const recorded = text(registry.repo);
-    if (recorded) return recorded;
     const configured = process.env.PASEO_DESIGN_REPO?.trim();
     if (configured) return configured;
+    const recorded = text(registry.repo);
+    if (recorded) return recorded;
     try { return this.defaultRepo(); } catch { return null; }
   }
 
