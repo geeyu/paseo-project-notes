@@ -20,18 +20,15 @@ export const BOARD_FILE_LIMIT_BYTES = 32 * 1024 * 1024;
  * queue would pass 64 MiB. 32 MiB of boards is about 43 MiB there, which leaves room for the rest of the traffic.
  */
 export const OVERVIEW_LIMIT_BYTES = 32 * 1024 * 1024;
-/** A note that mirrors a work item in another system, so a later sync merges instead of duplicating. */
+/** Legacy field from the removed Projex sync; kept so existing boards keep one stable shape on disk. */
 export const sourceSchema = z.object({
   system: z.literal("projex"),
   organizationId: z.string().max(64).optional(),
   projectId: z.string().max(128).optional(),
   workitemId: z.string().min(1).max(128),
-  /** The human-facing number, e.g. `NSCM-579`. */
   identifier: z.string().max(64).optional(),
   url: z.string().max(512).optional(),
-  /** When the plugin last read the work item; older than `localEditedAt` means the note wins. */
   syncedAt: z.string().max(40).optional(),
-  /** Set when the note is edited locally after a sync, so the next sync keeps those edits. */
   localEditedAt: z.string().max(40).optional(),
 });
 /** Free-form labels, shared across a project so filtering stays meaningful. */

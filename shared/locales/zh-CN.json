@@ -295,7 +295,6 @@
     "sectionContent": "内容",
     "sectionView": "视图",
     "sectionManage": "管理",
-    "sectionSync": "同步",
     "sectionMaintain": "维护",
     "emptyFilter": "「{name}」里还没有任务",
     "orchestrated": "已交给 omp 中控，进度看这条会话",
@@ -771,23 +770,6 @@
     "held": "「{title}」没有收到发送结果，请在「提示词」胶囊里确认",
     "template": "「{title}」现在含有变量，请再点一次胶囊填写",
     "askNext": "Agent 刚开始忙，「{title}」没有发出。再点一次胶囊，选择等这一轮结束或中断发送"
-  },
-  "projex": {
-    "setup": "还没配置云效 Projex。在 daemon 的环境里设置 PROJEX_ORGANIZATION_ID、PROJEX_PROJECT_ID 和 AccessKey（PROJEX_ACCESS_KEY_ID / PROJEX_ACCESS_KEY_SECRET，未设置时用 ALIYUN_ACCESS_KEY_ID / ALIYUN_ACCESS_KEY_SECRET），重启 daemon 后再试。",
-    "credentials": "AccessKey 无效或已过期，请检查 PROJEX_ACCESS_KEY_ID / PROJEX_ACCESS_KEY_SECRET。",
-    "forbidden": "这个 AccessKey 没有该云效项目的权限。请把对应的 RAM 用户加进项目成员，或换一个有权限的 AccessKey。",
-    "network": "连不上云效：{error}",
-    "http": "云效返回错误（HTTP {status}）：{detail}",
-    "title": "从云效同步",
-    "description": "只读取云效：新建缺少的工作项手记，并刷新没被本地改过的标题与正文。状态、优先级、标签和截止日期都以你在这里的修改为准。",
-    "preview": "检查可用工作项",
-    "previewing": "正在读取云效…",
-    "available": "可同步 {count} 条",
-    "empty": "云效上没有可同步的工作项",
-    "sync": "开始同步",
-    "syncing": "正在同步…",
-    "result": "新增 {created} 条，更新 {updated} 条，保留本地修改 {kept} 条，跳过 {skipped} 条",
-    "tag": "云效"
   },
   "serverFiles": {
     "missing": "文件不存在，或不是普通文件。",

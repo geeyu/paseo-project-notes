@@ -8,7 +8,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, typ
 import { Platform, Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, readDashboardRpc, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { NoteDetail, type QuickToggle } from "./detail";
-import { ProjexDialog } from "./projex-ui";
 import { collectTags, tagKey } from "../shared/organize";
 import { EditorForm, editorFor, newFields, type Editor } from "./editor";
 import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type MenuAction } from "./kit";
@@ -204,7 +203,6 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const { filters, setFilters, clearFilters, search, setSearch } = useNotesFilters();
   const initialView = useMemo(() => readViewState(host.id), [host.id]);
   const [selection, setSelection] = useState<ScopeSelection>(initialView?.selection ?? { kind: "all" });
-  const [projexOpen, setProjexOpen] = useState(false);
   const [designsOpen, setDesignsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [boardLayout, setBoardLayout] = useState(initialView?.boardLayout ?? true);
@@ -726,7 +724,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   };
   // Web shortcuts, ignored while typing: n creates, f toggles the filter panel, Escape clears filters.
   useEffect(() => {
-    if (Platform?.OS !== "web" || typeof window === "undefined" || sheet !== null || projexOpen || designsOpen || exportOpen || spaceOpen || archiveTab !== null || manageOpen) return;
+    if (Platform?.OS !== "web" || typeof window === "undefined" || sheet !== null || designsOpen || exportOpen || spaceOpen || archiveTab !== null || manageOpen) return;
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
@@ -737,7 +735,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sheet, projexOpen, designsOpen, exportOpen, spaceOpen, archiveTab, manageOpen, clearFilters]);
+  }, [sheet, designsOpen, exportOpen, spaceOpen, archiveTab, manageOpen, clearFilters]);
   const selectedItems = useMemo(() => selectedIds ? activeItems.filter(item => selectedIds.has(item.id)) : [], [activeItems, selectedIds]);
   const toggleSelect = (id: string) => setSelectedIds(current => { const next = new Set(current ?? []); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const bulkChange = async (fields: (item: BoardItem) => Partial<NoteFields>) => {
@@ -918,7 +916,6 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     { key: "archive", section: t("board.sectionMaintain"), label: t("archivePage.title"), icon: "Archive", hint: t("boardShell.archiveHint", { done: activeItems.filter(item => item.kind === "task" && item.status === "done").length, trash: trashedItems.length }), onPress: () => setArchiveTab("done") },
     { key: "trash", section: t("board.sectionMaintain"), label: t("board.trash"), icon: "Trash2", tone: "red", hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => setArchiveTab("trash") },
     { key: "manage", section: t("board.sectionManage"), label: t("library.manage"), icon: "FolderTree", onPress: () => setManageOpen(true) },
-    { key: "projex", section: t("board.sectionSync"), label: t("projex.title"), icon: "CloudDownload", hint: t("projex.description"), onPress: () => setProjexOpen(true) },
     { key: "refresh", section: t("board.sectionMaintain"), label: t("board.refresh"), icon: "RefreshCw", hint: menuHint, onPress: () => void refresh() },
   ];
 
@@ -1056,7 +1053,6 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
         return true;
       }} />
     <ExportPanel theme={theme} open={exportOpen} onClose={() => setExportOpen(false)} />
-    <ProjexDialog theme={theme} projectId={defaultProjectId ?? INBOX_PROJECT_ID} open={projexOpen} onOpenChange={setProjexOpen} onSynced={() => void refresh()} />
     <SpacePanel theme={theme} hostId={host.id} open={spaceOpen} onClose={() => setSpaceOpen(false)}
       initialKey={spaceTarget?.key ?? null} initialWorkspaceId={spaceTarget?.workspaceId ?? null}
       onOpenTask={itemId => { const item = allItems.find(entry => entry.id === itemId); if (item) openDetail(item); }}

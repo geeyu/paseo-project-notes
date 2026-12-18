@@ -589,10 +589,7 @@ export class BoardStore {
           existing.historyCount = existing.historyKeys.length;
           doc.pendingHistory = [{ itemId, keys: [...existing.historyKeys] }];
         }
-        // An edit to a mirrored note is remembered, so the next sync keeps it instead of overwriting the body.
-        const provided = "source" in changes ? (changes as Partial<NoteFields>).source : undefined;
-        const source = provided !== undefined ? provided : existing.source ? { ...existing.source, localEditedAt: now } : existing.source;
-        doc.items[index] = storedItemSchema.parse({ ...existing, ...changes, source, revision: existing.revision + 1, updatedAt: now });
+        doc.items[index] = storedItemSchema.parse({ ...existing, ...changes, revision: existing.revision + 1, updatedAt: now });
         normalizeFields(doc.items[index]!);
       }
     }

@@ -16,9 +16,6 @@ import { readFileRpc } from "./shared/files";
 import { readTaxonomyRpc, writeTaxonomyRpc } from "./shared/taxonomy";
 import { TaxonomyStore, applyTaxonomyOperation } from "./server/taxonomy";
 import { t } from "./shared/text";
-import { fieldsFor, listWorkitems, mappedItem, readConfig, statusOf, syncedFields } from "./server/projex";
-import { projexPreviewRpc, projexStatusRpc, projexSyncRpc } from "./shared/projex";
-import type { ProjexWorkItem } from "./shared/projex";
 import { DashboardService, ProjectDirectory, boardProjects } from "./server/dashboard";
 import { INBOX_PROJECT_ID, projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaPathRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
 import { LaunchService, agentPresets, loadLaunchOptions } from "./server/launch";
@@ -377,48 +374,6 @@ export default function contribute(server: PluginServerContext) {
   handle(readFileRpc, ({ path }) => readFilePreview(path));
   handle(readDashboardRpc, (input, { paseo }) => dashboard.read(paseo, input.revision, input.refreshProjectIds));
   handle(readHistoryRpc, input => store.readHistory(input.projectId, input.itemId));
-  // 云效 Projex: read-only against the source system. Credentials come from the daemon environment, never from disk.
-  handle(projexStatusRpc, async () => statusOf());
-  handle(projexPreviewRpc, async () => {
-    const config = readConfig();
-    if (!config) return { configured: false, items: [], message: statusOf().message };
-    try {
-      return { configured: true, items: await listWorkitems(config) };
-    } catch (error) {
-      return { configured: true, items: [], message: error instanceof Error ? error.message : String(error) };
-    }
-  });
-  handle(projexSyncRpc, async ({ projectId, workitemIds }) => {
-    const config = readConfig();
-    const empty = { created: 0, updated: 0, kept: 0, skipped: 0 };
-    if (!config) return { configured: false, ...empty, message: statusOf().message };
-    let items: ProjexWorkItem[];
-    try {
-      items = await listWorkitems(config, 200);
-    } catch (error) {
-      return { configured: true, ...empty, message: error instanceof Error ? error.message : String(error) };
-    }
-    const wanted = workitemIds ? new Set(workitemIds) : null;
-    const counts = { ...empty };
-    let board = await store.read(projectId);
-    for (const item of items) {
-      if (wanted && !wanted.has(item.workitemId)) continue;
-      const existing = mappedItem(board.items, item.workitemId);
-      const requestId = `projex-${item.workitemId}-${item.source.syncedAt ?? ""}`.slice(0, 160);
-      if (!existing) {
-        const result = await store.write({ projectId, requestId, operation: { type: "create", fields: fieldsFor(item) } });
-        board = result.board; counts.created++;
-        continue;
-      }
-      if (existing.deletedAt) { counts.skipped++; continue; }
-      const fields = syncedFields(existing, item);
-      if (!fields) { counts.kept++; continue; }
-      if (Object.keys(fields).length === 1) { counts.updated++; continue; }
-      const result = await store.write({ projectId, requestId, operation: { type: "update", id: existing.id, expectedRevision: existing.revision, fields } });
-      board = result.board; counts.updated++;
-    }
-    return { configured: true, ...counts };
-  });
   handle(writeBoardRpc, async (input, { paseo }) => {
     const before = await store.read(input.projectId);
     const result = await store.write(input);

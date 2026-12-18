@@ -310,7 +310,6 @@
     "sectionContent": "Content",
     "sectionView": "View",
     "sectionManage": "Manage",
-    "sectionSync": "Sync",
     "sectionMaintain": "Maintain",
     "emptyFilter": "No tasks in {name} yet",
     "orchestrated": "Handed to omp orchestration; follow this session for progress",
@@ -807,23 +806,6 @@
     "held": "No result came back for “{title}”. Check it in the Prompts pill",
     "template": "“{title}” now has variables. Tap the pill again to fill them in",
     "askNext": "The agent just became busy, so “{title}” was not sent. Tap the pill again to wait for the turn or interrupt it"
-  },
-  "projex": {
-    "setup": "Projex is not configured. Set PROJEX_ORGANIZATION_ID, PROJEX_PROJECT_ID and an AccessKey (PROJEX_ACCESS_KEY_ID / PROJEX_ACCESS_KEY_SECRET, falling back to ALIYUN_ACCESS_KEY_ID / ALIYUN_ACCESS_KEY_SECRET) in the daemon environment, then restart the daemon.",
-    "credentials": "The AccessKey is invalid or expired. Check PROJEX_ACCESS_KEY_ID / PROJEX_ACCESS_KEY_SECRET.",
-    "forbidden": "This AccessKey has no access to that Projex project. Add its RAM user as a project member, or use an AccessKey that has access.",
-    "network": "Cannot reach Projex: {error}",
-    "http": "Projex returned HTTP {status}: {detail}",
-    "title": "Sync from Projex",
-    "description": "Read-only against Projex: creates notes for work items it does not have yet, and refreshes titles and bodies that were not edited locally. Status, priority, tags and the deadline stay as you set them here.",
-    "preview": "Check available work items",
-    "previewing": "Reading Projex…",
-    "available": "{count} can be synced",
-    "empty": "No work items to sync",
-    "sync": "Start sync",
-    "syncing": "Syncing…",
-    "result": "{created} created, {updated} updated, {kept} kept local edits, {skipped} skipped",
-    "tag": "Projex"
   },
   "serverFiles": {
     "missing": "The file is missing, or it is not a regular file.",
