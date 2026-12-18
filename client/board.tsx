@@ -886,12 +886,10 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const settingsButton = <IconButton theme={theme} icon="Settings" label={t("boardShell.projectSettings")} onPress={openSettings} />;
   const designsButton = <Button theme={theme} label={t("board.designLibrary")} icon="Library" size="sm" variant={designsOpen ? "primary" : "secondary"} onPress={() => setDesignsOpen(true)} />;
   const exportButton = <Button theme={theme} label={t("board.export")} icon="Share2" size="sm" variant={exportOpen ? "primary" : "secondary"} onPress={() => setExportOpen(true)} />;
-  const selectButton = <IconButton theme={theme} icon={selectedIds ? "SquareX" : "CheckSquare"} label={selectedIds ? t("library.cancelSelect") : t("library.select")} active={selectedIds !== null}
-    onPress={() => setSelectedIds(current => current ? null : new Set())} />;
   const create = compact ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={!board.data} onPress={() => openCreate()} />
     : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={!board.data} onPress={() => openCreate()} />;
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
-  const medium = width >= 900, wide = width >= 1120;
+  const wide = width >= 1120;
   const toolbar = compact ? <Toolbar theme={theme} border={false}>
     <View style={{ flex: 1, minWidth: 0 }}>{searchField}</View>
     <Spacer />{sync}{spaceButton}{settingsButton}{create}{more}
@@ -901,22 +899,22 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     <Spacer />
     {viewSegmented}
     {filterButton}
-    {medium ? selectButton : null}
     {spaceButton}
     {settingsButton}
     {wide ? designsButton : null}
     {wide ? exportButton : null}
     {sync}{create}{more}
   </Toolbar>;
+  const doneCount = activeItems.filter(item => item.kind === "task" && item.status === "done").length;
   const menuActions: MenuAction[] = [
     { key: "kind-task", section: t("board.sectionContent"), label: t("board.taskNoun"), icon: "ListChecks", hint: t("boardShell.kindCount", { count: kindCounts.task }), onPress: () => { setFilters({ kind: "task" }); setSelection({ kind: "all" }); } },
     { key: "kind-prompt", section: t("board.sectionContent"), label: t("library.prompts"), icon: "Quote", hint: t("boardShell.kindCount", { count: kindCounts.prompt }), onPress: () => { setFilters({ kind: "prompt" }); setSelection({ kind: "all" }); } },
     { key: "kind-idea", section: t("board.sectionContent"), label: t("library.ideas"), icon: "Lightbulb", hint: t("boardShell.kindCount", { count: kindCounts.idea }), onPress: () => { setFilters({ kind: "idea" }); setSelection({ kind: "all" }); } },
-    { key: "select", section: t("board.sectionView"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => setSelectedIds(current => current ? null : new Set()) },
-    { key: "archive", section: t("board.sectionMaintain"), label: t("archivePage.title"), icon: "Archive", hint: t("boardShell.archiveHint", { done: activeItems.filter(item => item.kind === "task" && item.status === "done").length, trash: trashedItems.length }), onPress: () => setArchiveTab("done") },
-    { key: "trash", section: t("board.sectionMaintain"), label: t("board.trash"), icon: "Trash2", tone: "red", hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => setArchiveTab("trash") },
     { key: "manage", section: t("board.sectionManage"), label: t("library.manage"), icon: "FolderTree", onPress: () => setManageOpen(true) },
-    { key: "refresh", section: t("board.sectionMaintain"), label: t("board.refresh"), icon: "RefreshCw", hint: menuHint, onPress: () => void refresh() },
+    { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: doneCount }), onPress: () => setArchiveTab("done") },
+    { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red", hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => setArchiveTab("trash") },
+    { key: "select", section: t("board.sectionOther"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => setSelectedIds(current => current ? null : new Set()) },
+    { key: "refresh", section: t("board.sectionOther"), label: t("board.refresh"), icon: "RefreshCw", hint: menuHint, onPress: () => void refresh() },
   ];
 
   // ── Content ────────────────────────────────────────────────────────────────────────────────────────────

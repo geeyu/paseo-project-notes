@@ -308,14 +308,16 @@
     "quickAddedTemplate": "Added to one-tap prompts. It has variables, so a tap opens the fill form",
     "quickRemoved": "Removed from one-tap prompts",
     "sectionContent": "Content",
-    "sectionView": "View",
     "sectionManage": "Manage",
-    "sectionMaintain": "Maintain",
     "emptyFilter": "No tasks in {name} yet",
     "orchestrated": "Handed to omp orchestration; follow this session for progress",
     "started": "Started in the background; follow the card's status",
     "designLibrary": "Designs",
-    "export": "Export"
+    "export": "Export",
+    "sectionArchive": "Archive",
+    "sectionOther": "Other",
+    "completed": "Completed tasks",
+    "sectionView": "View"
   },
   "composer": {
     "operationFailed": "The action did not finish. Try again.",
@@ -1316,7 +1318,6 @@
     "projectSettings": "Project settings",
     "settingsUnavailable": "This host has no entry to project settings.",
     "kindCount": "{count}",
-    "archiveHint": "Done {done} · Trash {trash}",
     "emptyFiltered": "No notes match the current filters",
     "noMatchesFiltered": "No notes found for \"{query}\""
   },

@@ -293,14 +293,16 @@
     "quickAddedTemplate": "已加入一键发送；含变量，点按时先填写",
     "quickRemoved": "已取消一键发送",
     "sectionContent": "内容",
-    "sectionView": "视图",
     "sectionManage": "管理",
-    "sectionMaintain": "维护",
     "emptyFilter": "「{name}」里还没有任务",
     "orchestrated": "已交给 omp 中控，进度看这条会话",
     "started": "已在后台开始，进度看卡片状态",
     "designLibrary": "设计稿",
-    "export": "导出"
+    "export": "导出",
+    "sectionArchive": "归档",
+    "sectionOther": "其他",
+    "completed": "已完成任务",
+    "sectionView": "视图"
   },
   "composer": {
     "operationFailed": "操作未完成，请重试。",
@@ -1280,7 +1282,6 @@
     "projectSettings": "项目设置",
     "settingsUnavailable": "当前宿主没有打开项目设置的入口。",
     "kindCount": "{count} 条",
-    "archiveHint": "已完成 {done} · 回收站 {trash}",
     "emptyFiltered": "当前筛选下没有结果",
     "noMatchesFiltered": "没有找到「{query}」相关的手记"
   },

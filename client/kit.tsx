@@ -439,7 +439,9 @@ export function ActionMenu({ theme, title, open, onClose, actions }: { theme: Pl
     <Modal.Content contentContainerStyle={{ paddingHorizontal: space.sm, paddingVertical: space.sm, gap: 0 }}>
       {actions.map((action, index) => {
         const color = action.tone === "danger" ? toneColor(theme, "danger") : colors.foreground;
-        const heading = action.section && action.section !== actions[index - 1]?.section ? <View style={{ paddingHorizontal: space.md, paddingTop: index === 0 ? 0 : space.sm, paddingBottom: 2 }}>
+        const firstInSection = action.section !== actions[index - 1]?.section;
+        const heading = action.section && firstInSection ? <View style={{ paddingHorizontal: space.md, paddingTop: index === 0 ? 0 : space.sm, paddingBottom: 2,
+          marginTop: index === 0 ? 0 : space.xs, borderTopWidth: index === 0 ? 0 : hairline, borderTopColor: colors.border }}>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{action.section}</Text>
         </View> : null;
         return <View key={action.key}>{heading}<Pressable accessibilityRole="button" accessibilityLabel={action.label} accessibilityState={{ disabled: !!action.disabled }} disabled={action.disabled} onPress={() => { onClose(); action.onPress(); }}
