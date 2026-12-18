@@ -822,9 +822,7 @@
     "moveToShort": "移动到…",
     "archiveDone": "完成并归档",
     "openTask": "打开任务",
-    "repoBindHint": "逐个添加仓库，一个仓库一行；点星标设为默认仓库。",
-    "repoDefault": "默认",
-    "repoNone": "未绑定仓库，启动时默认第一个 Paseo 项目。"
+    "repoDefault": "默认"
   },
   "tree": {
     "poolMissing": "需求池已不存在，请刷新。",
@@ -924,11 +922,6 @@
     "spaceConcurrentRisk": "并发大于 1 时多个任务会同时修改同一个工作区，可能产生冲突。",
     "spaceTitleLabel": "Space 标题模板",
     "spaceTitleHint": "可用变量：{vars}",
-    "rolesUnmapped": "未配置",
-    "rolesAdd": "新增角色",
-    "rolesAddPlaceholder": "角色名，例如 tester",
-    "rolesAddConfirm": "添加",
-    "rolesHint": "阶段引用的角色在这里映射到 Paseo Agent 配置；未配置的角色不会被静默替换。",
     "rolesAgentsFailed": "读取 Agent 配置失败：{error}",
     "rolesOrchestrator": "编排（orchestrator）",
     "rolesDesigner": "设计（designer）",
@@ -941,7 +934,6 @@
     "workflowsMakeDefault": "设为默认",
     "workflowsDefaultBadge": "默认",
     "workflowsStageId": "阶段 ID",
-    "workflowsStageRole": "角色",
     "workflowsStageRoleUnset": "未指定角色",
     "workflowsStageSkills": "技能（逗号分隔）",
     "workflowsStageSkillsPlaceholder": "留空使用默认技能",
@@ -963,12 +955,11 @@
     "skillsRootsHint": "支持 ~ 与 $PASEO_HOME 占位符。",
     "skillsDefaults": "默认技能（逗号分隔）",
     "skillsDefaultsHint": "阶段未指定技能时注入这些技能。",
-    "headerSub": "个人配置存于 $PASEO_HOME/plugin-data/project-notes/workflows.json；插件目录只带通用默认.",
+    "headerSub": "配置 Space、工作流和模板；修改后点右上角保存。",
     "concurrentConfirmTitle": "确认提高并发",
     "concurrentConfirmBody": "把并发调到 {count} 后，同一 Space 内最多同时运行 {count} 个页面，可能同时修改同一工作区并产生冲突。确认继续？",
     "concurrentConfirm": "仍要设为 {count}",
     "concurrentCancel": "取消",
-    "rolesAvailable": "可用",
     "stageAfter": "触发 / 前置阶段",
     "stageAfterHint": "首阶段立即开始；其他阶段可设为人工确认或指定前置阶段。",
     "stageAfterUser": "人工确认",
@@ -984,7 +975,9 @@
     "stageAdvancedConfigured": "已配置模板 / 技能 / 标签 / 同步",
     "stageAdvancedHint": "模板、技能、标签、同步",
     "templatesPreviewEmpty": "未填写",
-    "skillsTitle": "技能"
+    "skillsTitle": "技能",
+    "spaceModePerTaskHint": "每个任务独立创建 Space，不受下面共享设置影响；工作区按仓库类型自动选择。",
+    "workflowsStageAgent": "Agent 配置"
   },
   "designLibrary": {
     "title": "设计稿",
@@ -1158,7 +1151,7 @@
     "title": "首次使用引导",
     "subtitle": "三步完成准备，之后所有配置都在「项目设置」里修改；不配任何东西也能先看板和建任务。",
     "step1Title": "确认需求池与仓库",
-    "step1Body": "需求池决定任务怎么归类与默认仓库；至少一个需求池绑一个仓库才能启动。",
+    "step1Body": "在需求池里建好模块，并给模块绑定代码仓库；新建任务时默认用模块绑定的仓库。",
     "step1Action": "打开需求池管理",
     "step2Title": "选一次角色对应的 Agent 配置",
     "step2Body": "工作流用 role:orchestrator 等引用 Paseo Agent 配置；未选时启动前会提示，也可以在设置页留空，启动时再选。",
@@ -1172,8 +1165,8 @@
     "checklistTitle": "配置检查",
     "checklistSubtitle": "每项失败都带原因与直接入口；不阻止保存，只阻止引用它的启动。",
     "checkSpace": "空间策略：{mode} · {isolation} · 并发 {concurrent}",
-    "checkPoolsOk": "需求池与仓库：{count} 个需求池已绑定仓库",
-    "checkPoolsMissing": "需求池与仓库：还没有需求池绑定仓库",
+    "checkPoolsOk": "需求池与模块：{count} 个模块已绑定仓库",
+    "checkPoolsMissing": "需求池与模块：还没有模块绑定仓库",
     "checkPoolsAction": "去需求池管理",
     "checkRolesOk": "角色：被引用的角色都已配置 Agent",
     "checkRolesMissing": "角色 {roles} 未配置 Agent 配置",
@@ -1255,7 +1248,7 @@
     "title": "欢迎使用项目手记",
     "subtitle": "三步把工作流跑起来，也可以稍后在项目设置里配置。",
     "step1Title": "确认需求池与仓库",
-    "step1Body": "需求池决定任务怎么归类与默认仓库；至少绑定一个仓库才能启动。",
+    "step1Body": "在需求池里建好模块，并给模块绑定代码仓库；新建任务默认使用模块的仓库。",
     "step1Action": "打开需求池管理",
     "step2Title": "选一次角色对应的 Agent 配置",
     "step2Body": "工作流通过 role:orchestrator 等引用 Agent 配置；也可以留空，启动时再选。",
@@ -1391,8 +1384,6 @@
     "poolDeleteConfirm": "确认删除需求池",
     "poolDeleteImpact": "将影响 {tasks} 个任务；Space：{space}。删除后任务仍保留，模块一并移除。",
     "poolDeleted": "需求池已删除",
-    "reposTitle": "绑定仓库",
-    "repoRemove": "移除 {name}",
     "spaceBindTitle": "Space 绑定",
     "noSpace": "未绑定",
     "noSpaceHint": "尚未创建 Space，启动新任务时会自动创建并绑定。",
@@ -1416,8 +1407,6 @@
     "moduleCount": "{count} 个模块",
     "noModules": "还没有模块。",
     "createPool": "创建需求池",
-    "createModule": "创建模块",
-    "setDefaultRepo": "设为默认：{name}",
-    "addRepo": "添加仓库"
+    "createModule": "创建模块"
   }
 }

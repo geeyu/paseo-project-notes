@@ -92,9 +92,9 @@ describe("workflow settings form helpers", () => {
   });
 
   it("validates a draft and merges server-only issues without duplicates", () => {
-    const broken = setRole(config(), "orchestrator", "");
-    const local = validateDraft(broken);
-    expect(local.some(issue => issue.code === "role.unmapped")).toBe(true);
+    const broken = updateStage(config(), "direct", 0, { agent: "missing" });
+    const local = validateDraft(broken, ["implementation"]);
+    expect(local.some(issue => issue.code === "profile.missing")).toBe(true);
     const server = [{ code: "skill.missing", path: "workflows.items.direct.stages.0.skills", message: "技能 demo 缺失" }];
     const merged = mergeIssues(local, server);
     expect(merged.some(issue => issue.code === "skill.missing")).toBe(true);

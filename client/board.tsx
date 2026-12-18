@@ -382,22 +382,12 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const moduleById = useMemo(() => new Map(modules.map(module => [module.id, module])), [modules]);
   // A pool's bound repositories are the only choices; the first is the default. An unbound pool still gets one
   // fallback so "create and start" never opens a picker, matching the configured default.
-  const repoIdsFor = useCallback((poolId: string | null | undefined) => {
-    const pool = poolId ? poolById.get(poolId) : null;
-    const bound = (pool?.repoIds ?? []).filter(id => repos.some(repo => repo.id === id));
-    if (bound.length) return bound;
-    return repos.some(repo => repo.id === poolId) ? [poolId!] : [];
-  }, [poolById, repos]);
-  const reposFor = useCallback((poolId: string | null | undefined) => {
-    const ids = repoIdsFor(poolId), found = ids.flatMap(id => repos.filter(repo => repo.id === id));
-    return found.length ? found : repos.slice(0, 1);
-  }, [repoIdsFor, repos]);
-  const defaultRepoFor = useCallback((poolId: string | null | undefined, moduleId?: string | null) => {
-    const list = reposFor(poolId);
+  const reposFor = useCallback(() => repos, [repos]);
+  const defaultRepoFor = useCallback((_poolId: string | null | undefined, moduleId?: string | null) => {
     const moduleRepo = moduleId ? moduleById.get(moduleId)?.repoId ?? null : null;
-    if (moduleRepo && list.some(repo => repo.id === moduleRepo)) return moduleRepo;
-    return list[0]?.id ?? null;
-  }, [reposFor, moduleById]);
+    if (moduleRepo && repos.some(repo => repo.id === moduleRepo)) return moduleRepo;
+    return repos[0]?.id ?? null;
+  }, [repos, moduleById]);
   const filterById = useMemo(() => new Map(filters$.map(filter => [filter.id, filter])), [filters$]);
   const activeFilter = selection.kind === "filter" ? filterById.get(selection.filterId) ?? null : null;
   const poolLabel = useCallback((item: BoardItem) => poolById.get(poolOf(item))?.name ?? (poolOf(item) === INBOX_PROJECT_ID ? t("board.inbox") : t("board.unnamedProject")), [poolById, poolOf]);
@@ -612,7 +602,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
   const detailChildren = sheetItem ? allItems.filter(entry => entry.parentId === sheetItem.id && entry.deletedAt === null)
     .sort((a, b) => Number(a.status === "done") - Number(b.status === "done") || b.updatedAt.localeCompare(a.updatedAt)) : [];
   const editorParent = editor?.fields.parentId ? allItems.find(item => item.id === editor.fields.parentId) ?? null : null;
-  const editorRepos = useMemo(() => reposFor(editor?.fields.poolId), [reposFor, editor?.fields.poolId]);
+  const editorRepos = repos;
 
   const openSection = (key: string) => setClosedSections(current => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
   const toggleSection = (key: string) => setClosedSections(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
@@ -1070,7 +1060,7 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
     {services ? <QuickManager theme={theme} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} find={quickNote} busy={quickBusy} error={quickError}
       onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))} /> : null}
     {launchItem ? <LaunchDialog key={`${host.id}:${itemKey(launchItem)}`} theme={theme} host={host} layout={{ ...layout, compact }} navigation={navigation}
-      repoIds={reposFor(launchItem.poolId ?? launchItem.projectId).map(repo => repo.id)} defaultRepoId={launchItem.repoId ?? defaultRepoFor(launchItem.poolId ?? launchItem.projectId, launchItem.moduleId)}
+      repoIds={repos.map(repo => repo.id)} defaultRepoId={launchItem.repoId ?? defaultRepoFor(launchItem.poolId ?? launchItem.projectId, launchItem.moduleId)}
       item={allItems.find(item => itemKey(item) === itemKey(launchItem)) ?? launchItem} open={launchOpen} onOpenChange={closeLaunch} /> : null}
     {compact && sheet?.mode === "detail" && sheetItem ? <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 30, backgroundColor: colors.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>

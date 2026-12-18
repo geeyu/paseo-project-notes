@@ -172,7 +172,7 @@ export default function contribute(server: PluginServerContext) {
     // Explicit choice, then the note's own repository, then the module's binding, then the pool's bound order, then the
     // old board id, then the first Paseo project: starting a note never opens a picker for a missing setting.
     const repoId = resolveNoteRepoId({
-      explicit: input.repoId, noteRepoId: note.repoId, moduleRepoId: module?.repoId, poolRepoIds: pool?.repoIds,
+      explicit: input.repoId, noteRepoId: note.repoId, moduleRepoId: module?.repoId,
       boardProjectId: input.projectId, firstProjectId: listed[0]?.projectId,
     }, valid);
     if (!repoId) throw new Error(t("serverLaunch.projectMissing"));

@@ -14,9 +14,9 @@ import { Pressable, Text, View } from "react-native";
 import { ActionMenu, Badge, Banner, Button, Chip, Divider, IconButton, Segmented, Tabs, fontSize, hairline, radius, space, toneColor, type MenuAction } from "./kit";
 import { FormField } from "./ui";
 import {
-  addRole, addStage, addWorkflow, deleteStage, deleteWorkflow, exportConfig, groupIssues, issueLevel, issueLevelLabel, issueTab, issueTabLabel,
-  knownRoles, labelsToText, linesToText, listToText, mergeIssues, parseImportedConfig, renameStage, renameWorkflow, roleLabel,
-  setDefaultWorkflow, setRole, stageRoleKey, textToLabels, textToLines, textToList, updateSpace, updateStage, validateDraft,
+  addStage, addWorkflow, deleteStage, deleteWorkflow, exportConfig, groupIssues, issueLevel, issueLevelLabel, issueTab, issueTabLabel,
+  labelsToText, linesToText, listToText, mergeIssues, parseImportedConfig, renameStage, renameWorkflow, roleLabel,
+  setDefaultWorkflow, stageRoleKey, textToLabels, textToLines, textToList, updateSpace, updateStage, validateDraft,
   type WorkflowTab,
 } from "./workflow-form";
 
@@ -164,7 +164,6 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
 
   const tabs = [
     { value: "space" as const, label: t("workflowSettings.tabsSpace") },
-    { value: "roles" as const, label: t("workflowSettings.tabsRoles") },
     { value: "workflows" as const, label: t("workflowSettings.tabsWorkflows") },
     { value: "templates" as const, label: t("workflowSettings.tabsTemplates") },
   ];
@@ -185,6 +184,7 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
     : draft.workflows.default && draft.workflows.items[draft.workflows.default] ? draft.workflows.default : workflowEntries[0]?.[0] ?? null;
   const activeWorkflow = activeWorkflowId ? draft.workflows.items[activeWorkflowId] : null;
 
+  const sharedSpace = draft.space.mode !== "per-task";
   const spaceTab = <View style={{ gap: space.md }}>
     <View style={card}>
       {groupTitle(t("workflowSettings.spaceModeLabel"))}
@@ -195,20 +195,22 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
             { value: "per-repo", label: t("workflowSettings.spaceModePerRepo") },
             { value: "per-task", label: t("workflowSettings.spaceModePerTask") },
           ]} onChange={mode => change(updateSpace(draft, { mode }))} />
-        {hint(t("workflowSettings.spaceModeHint"))}
+        {hint(sharedSpace ? t("workflowSettings.spaceModeHint") : t("workflowSettings.spaceModePerTaskHint"))}
       </View>
-      <Divider theme={theme} />
-      <View style={{ gap: space.xs }}>
-        {fieldLabel(t("workflowSettings.spaceIsolationLabel"))}
-        <Segmented theme={theme} value={draft.space.isolation} accessibilityLabel={t("workflowSettings.spaceIsolationLabel")}
-          options={[
-            { value: "local", label: t("workflowSettings.spaceIsolationLocal") },
-            { value: "worktree", label: t("workflowSettings.spaceIsolationWorktree") },
-          ]} onChange={isolation => change(updateSpace(draft, { isolation }))} />
-        {hint(t("workflowSettings.spaceIsolationHint"))}
-      </View>
+      {sharedSpace ? <>
+        <Divider theme={theme} />
+        <View style={{ gap: space.xs }}>
+          {fieldLabel(t("workflowSettings.spaceIsolationLabel"))}
+          <Segmented theme={theme} value={draft.space.isolation} accessibilityLabel={t("workflowSettings.spaceIsolationLabel")}
+            options={[
+              { value: "local", label: t("workflowSettings.spaceIsolationLocal") },
+              { value: "worktree", label: t("workflowSettings.spaceIsolationWorktree") },
+            ]} onChange={isolation => change(updateSpace(draft, { isolation }))} />
+          {hint(t("workflowSettings.spaceIsolationHint"))}
+        </View>
+      </> : null}
     </View>
-    <View style={card}>
+    {sharedSpace ? <View style={card}>
       <View style={{ gap: space.xs }}>
         {fieldLabel(t("workflowSettings.spaceConcurrentLabel"))}
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
@@ -222,37 +224,7 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
       <FormField theme={theme} label={t("workflowSettings.spaceTitleLabel")} value={draft.space.title}
         footer={{ text: t("workflowSettings.spaceTitleHint", { vars: TEMPLATE_VARIABLES.spaceTitle.join(", ") }) }}
         onChangeText={title => change(updateSpace(draft, { title }))} />
-    </View>
-  </View>;
-
-  const rolesTab = <View style={{ gap: space.sm }}>
-    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{t("workflowSettings.rolesHint")}</Text>
-    {options.isError ? <Banner theme={theme} tone="warning" message={t("workflowSettings.rolesAgentsFailed", { error: errorText(options.error) })} /> : null}
-    {knownRoles(draft).map(role => {
-      const current = draft.roles[role] ?? "";
-      return <View key={role} style={{ gap: space.xs, padding: space.md, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{roleLabel(role)}</Text>
-          {!current ? <Badge theme={theme} label={t("workflowSettings.rolesUnmapped")} tone="warning" />
-            : profileIds.includes(current) ? <Badge theme={theme} label={t("workflowSettings.rolesAvailable")} tone="success" icon="Check" />
-              : <Badge theme={theme} label={current} tone="danger" />}
-        </View>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-          <Chip theme={theme} label={t("workflowSettings.rolesUnmapped")} selected={!current} onPress={() => change(setRole(draft, role, ""))} />
-          {agents.map(agent => <Chip key={agent.id} theme={theme} label={agent.name || agent.id} selected={current === agent.id}
-            onPress={() => change(setRole(draft, role, agent.id))} />)}
-          {current && !profileIds.includes(current) ? <Chip theme={theme} label={current} selected tone="danger" onPress={() => undefined} /> : null}
-        </View>
-      </View>;
-    })}
-    {addingRole ? <View style={{ flexDirection: "row", alignItems: "flex-end", gap: space.sm }}>
-      <View style={{ flex: 1, minWidth: 0 }}>
-        <FormField theme={theme} label={t("workflowSettings.rolesAdd")} value={newRoleName} placeholder={t("workflowSettings.rolesAddPlaceholder")} onChangeText={setNewRoleName} />
-      </View>
-      <Button theme={theme} label={t("workflowSettings.rolesAddConfirm")} disabled={!newRoleName.trim()} onPress={() => { change(addRole(draft, newRoleName)); setNewRoleName(""); setAddingRole(false); }} />
-    </View> : <View style={{ flexDirection: "row" }}>
-      <Button theme={theme} label={t("workflowSettings.rolesAdd")} icon="Plus" size="sm" variant="ghost" onPress={() => setAddingRole(true)} />
-    </View>}
+    </View> : null}
   </View>;
 
   const stageAdvancedConfigured = (stage: WorkflowStage) => Boolean(stage.skills?.length || stage.template || (stage.labels && Object.keys(stage.labels).length) || stage.syncNote);
@@ -297,7 +269,7 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
         const advanced = openAdvanced === key;
         const role = stageRoleKey(stage);
         const trigger = !stage.after ? t("workflowSettings.stageAfterNone") : stage.after === "user" ? t("workflowSettings.stageAfterUser") : stage.after;
-        const subtitle = [role ? roleLabel(role) : stage.agent ? stage.agent : t("workflowSettings.workflowsStageRoleUnset"), trigger].join(" · ");
+        const subtitle = [stage.agent ? agents.find(agent => agent.id === stage.agent)?.name ?? stage.agent : role ? roleLabel(role) : t("workflowSettings.workflowsStageRoleUnset"), trigger].join(" · ");
         return <View key={key} style={{ borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
           <Pressable accessibilityRole="button" accessibilityLabel={`${index + 1} ${stage.id || t("workflowSettings.workflowsNewStage")}`} accessibilityState={{ expanded: open }}
             onPress={() => setOpenStage(open ? null : key)} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm }}>
@@ -320,15 +292,13 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
               </View>
             </View>
             <View style={{ gap: space.xs }}>
-              {fieldLabel(t("workflowSettings.workflowsStageRole"))}
+              {fieldLabel(t("workflowSettings.workflowsStageAgent"))}
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-                <Chip theme={theme} label={t("workflowSettings.workflowsStageRoleUnset")} selected={!role && !stage.agent}
-                  onPress={() => change(updateStage(draft, activeWorkflowId, index, { role: undefined, agent: undefined }))} />
-                {[...new Set([...knownRoles(draft), ...(role ? [role] : [])])].map(name => <Chip key={name} theme={theme} label={roleLabel(name)} selected={role === name}
-                  onPress={() => change(updateStage(draft, activeWorkflowId, index, { role: name, agent: undefined }))} />)}
-                {stage.agent && !role ? <Chip theme={theme} label={stage.agent} selected onPress={() => undefined} /> : null}
+                {agents.map(agent => <Chip key={agent.id} theme={theme} label={agent.name || agent.id} selected={stage.agent === agent.id || (!stage.agent && Boolean(role) && agent.id === draft.roles[role!])}
+                  onPress={() => change(updateStage(draft, activeWorkflowId, index, { agent: agent.id, role: undefined }))} />)}
+                {stage.agent && !profileIds.includes(stage.agent) ? <Chip theme={theme} label={stage.agent} selected tone="danger" onPress={() => undefined} /> : null}
               </View>
-              {role && draftRoleMissing(draft, role, agents) ? <Text style={{ color: colors.statusWarning, fontSize: fontSize.meta }}>{t("workflowSettings.rolesUnmapped")}</Text> : null}
+              {options.isError ? <Text style={{ color: colors.statusWarning, fontSize: fontSize.meta }}>{t("workflowSettings.rolesAgentsFailed", { error: errorText(options.error) })}</Text> : null}
             </View>
             <View style={{ gap: space.xs }}>
               <Pressable accessibilityRole="button" accessibilityLabel={t("workflowSettings.stageAdvanced")} accessibilityState={{ expanded: advanced }}
@@ -434,7 +404,7 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
       })}
     </View> : null}
     <Tabs theme={theme} value={tab} options={tabs} onChange={setTab} />
-    {tab === "space" ? spaceTab : tab === "roles" ? rolesTab : tab === "workflows" ? workflowsTab : templatesTab}
+    {tab === "space" ? spaceTab : tab === "workflows" ? workflowsTab : templatesTab}
     <ActionMenu theme={theme} title={t("workflowSettings.more")} open={moreOpen} onClose={() => setMoreOpen(false)} actions={moreActions} />
     <Modal title={t("workflowSettings.restoreTitle")} open={restoreOpen} onOpenChange={open => { if (!open) setRestoreOpen(false); }}>
       <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
@@ -475,8 +445,4 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
   </View>;
 }
 
-function draftRoleMissing(config: WorkflowConfig, role: string, agents: readonly { id: string }[]): boolean {
-  const mapped = config.roles[role];
-  if (!mapped) return true;
-  return agents.length > 0 && !agents.some(agent => agent.id === mapped);
-}
+

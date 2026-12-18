@@ -6,11 +6,7 @@
     "concurrent": 1,
     "title": "{{pool.name}}"
   },
-  "roles": {
-    "orchestrator": "implementation",
-    "designer": "design",
-    "reviewer": "review"
-  },
+  "roles": {},
   "skills": {
     "roots": [
       "~/.agents/skills",
@@ -26,9 +22,9 @@
         "stages": [
           {
             "id": "implement",
-            "role": "orchestrator",
             "skills": [],
-            "syncNote": true
+            "syncNote": true,
+            "agent": "implementation"
           }
         ]
       },
@@ -37,17 +33,17 @@
         "stages": [
           {
             "id": "design",
-            "role": "designer",
             "skills": [],
             "labels": {
               "design-canvas/enabled": "true"
-            }
+            },
+            "agent": "implementation"
           },
           {
             "id": "implement",
-            "role": "orchestrator",
             "skills": [],
-            "after": "design"
+            "after": "design",
+            "agent": "implementation"
           }
         ]
       }
