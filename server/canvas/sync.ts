@@ -357,7 +357,7 @@ interface PushMode {
 }
 
 async function pushMode(): Promise<PushMode> {
-  const file = path.join(registry.paseoHome(), "plugin-data", "design-canvas", "config.json");
+  const file = path.join(registry.paseoHome(), "plugin-data", "project-notes", "canvas-config.json");
   try {
     const parsed: unknown = JSON.parse(await readFile(file, "utf8"));
     if (parsed && typeof parsed === "object" && "push" in parsed) {

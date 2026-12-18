@@ -89,15 +89,7 @@ export function canvasRegistryFile(env: Record<string, string | undefined> = pro
   return path.join(paseoHome(env), "plugin-data", "project-notes", "canvas-registry.json");
 }
 
-/** The legacy design-canvas index, read only when the primary file does not exist. */
-export function legacyCanvasRegistryFile(env: Record<string, string | undefined> = process.env): string {
-  return path.join(paseoHome(env), "plugin-data", "design-canvas", "registry.json");
-}
-
-/**
- * Reads this plugin's canvas registry. The legacy design-canvas file is read only when the primary file does not
- * exist; a primary file that exists but is corrupt yields null instead of silently showing old data.
- */
+/** Reads this plugin's canvas registry; an absent or corrupt file yields null. */
 async function readCanvasRegistry(env: Record<string, string | undefined>): Promise<{ repo?: unknown; entries?: unknown } | null> {
   let raw: string | null = null;
   try {
@@ -105,7 +97,6 @@ async function readCanvasRegistry(env: Record<string, string | undefined>): Prom
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null;
   }
-  if (raw === null) raw = await readFile(legacyCanvasRegistryFile(env), "utf8").catch(() => null);
   if (raw === null) return null;
   try {
     const parsed: unknown = JSON.parse(raw);

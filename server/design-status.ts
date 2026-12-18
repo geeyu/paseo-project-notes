@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { DesignStatus } from "../shared/launch";
 import { daemonHome } from "./steerable-providers";
-import { legacyRegistryFile, registryFile } from "./canvas/registry";
+import { registryFile } from "./canvas/registry";
 
 const run = promisify(execFile);
 /** A design read must never delay the board: git answers within this, or the branch is simply unknown. */
@@ -49,9 +49,9 @@ export function designRegistryFile(home = daemonHome()): string {
 }
 
 /**
- * Design status per note, from the design canvas's registry (read-only: that plugin owns the file) and the design
- * repository's current branch. Anything unavailable — no registry, no entry, no repository — is null, never an error:
- * the board must render with or without a design.
+ * Design status per note, from this plugin's canvas registry and the design repository's current branch.
+ * Anything unavailable — no registry, no entry, no repository — is null, never an error: the board must render
+ * with or without a design.
  */
 export class DesignStatusService {
   private readonly branches = new Map<string, { value: string | null; at: number }>();
@@ -72,22 +72,14 @@ export class DesignStatusService {
     const result: Record<string, DesignStatus | null> = {};
     for (const id of ids) result[id] = null;
     if (!ids.length) return result;
-    const primary = this.registryFile();
-    const files = primary === designRegistryFile() ? [primary, legacyRegistryFile({ PASEO_HOME: daemonHome() })] : [primary];
+    let raw: string;
+    try { raw = await readFile(this.registryFile(), "utf8"); }
+    catch { return result; }
     let registry: RegistryFile | null = null;
-    for (let index = 0; index < files.length && !registry; index += 1) {
-      const file = files[index]!;
-      let raw: string;
-      try { raw = await readFile(file, "utf8"); }
-      catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT" && index < files.length - 1) continue;
-        return result;
-      }
-      try {
-        const parsed: unknown = JSON.parse(raw);
-        registry = isObject(parsed) ? parsed : null;
-      } catch { return result; }
-    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      registry = isObject(parsed) ? parsed : null;
+    } catch { return result; }
     if (!registry) return result;
     const entries = isObject(registry.entries) ? registry.entries : {};
     const byNote = new Map<string, RegistryEntry>();

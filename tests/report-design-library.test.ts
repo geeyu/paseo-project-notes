@@ -161,8 +161,8 @@ describe("DesignLibrary", () => {
     const home = path.join(root, "home");
     await mkdir(path.join(repo, "designs", "ws-live1", "existing"), { recursive: true });
     await writeFile(path.join(repo, "designs", "ws-live1", "existing", "design.json"), JSON.stringify({ version: 1, title: "已有", artboards: [] }), "utf8");
-    await mkdir(path.join(home, "plugin-data", "design-canvas"), { recursive: true });
-    await writeFile(path.join(home, "plugin-data", "design-canvas", "registry.json"), JSON.stringify({ version: 1, repo, entries: { "ws-live1": { dir: "designs/ws-live1", designKey: "ws-live1" } } }), "utf8");
+    await mkdir(path.join(home, "plugin-data", "project-notes"), { recursive: true });
+    await writeFile(path.join(home, "plugin-data", "project-notes", "canvas-registry.json"), JSON.stringify({ version: 1, repo, entries: { "ws-live1": { dir: "designs/ws-live1", designKey: "ws-live1" } } }), "utf8");
     const env = { PASEO_HOME: home, PASEO_DESIGN_REPO: repo, HOME: root };
     const created = await createLibraryDesign("ws-live1", "新建设计", env);
     const liveFile = path.join(repo, "designs", "ws-live1", created.slug, "design.json");
@@ -181,8 +181,8 @@ describe("DesignLibrary", () => {
     const repo = path.join(root, "design-repo");
     const home = path.join(root, "home");
     await mkdir(path.join(repo, "designs"), { recursive: true });
-    await mkdir(path.join(home, "plugin-data", "design-canvas"), { recursive: true });
-    await writeFile(path.join(home, "plugin-data", "design-canvas", "registry.json"), JSON.stringify({ version: 1, repo, entries: {} }), "utf8");
+    await mkdir(path.join(home, "plugin-data", "project-notes"), { recursive: true });
+    await writeFile(path.join(home, "plugin-data", "project-notes", "canvas-registry.json"), JSON.stringify({ version: 1, repo, entries: {} }), "utf8");
     const env = { PASEO_HOME: home, PASEO_DESIGN_REPO: repo, HOME: root };
     const created = await createLibraryDesign("folder-new", "快照库里的新设计", env);
     const snap = path.join(home, "plugin-data", "project-notes", "designs", created.key, created.slug, "design.json");

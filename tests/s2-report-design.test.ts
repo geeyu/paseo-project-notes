@@ -31,7 +31,7 @@ describe("self-contained design data paths", () => {
     }
   });
 
-  it("reads a legacy design-canvas registry when the new file is absent", async () => {
+  it("ignores an external design-canvas registry when this plugin's registry is absent", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "pn-s2-legacy-"));
     directories.push(home);
     const saved = { home: process.env.PASEO_HOME, repo: process.env.PASEO_DESIGN_REPO };
@@ -39,13 +39,13 @@ describe("self-contained design data paths", () => {
     process.env.PASEO_HOME = home;
     try {
       const designKey = "note-00000000-0000-4000-8000-000000000001";
-      const legacy = path.join(home, "plugin-data", "design-canvas", "registry.json");
-      await mkdir(path.dirname(legacy), { recursive: true });
-      await writeFile(legacy, JSON.stringify({
+      const external = path.join(home, "plugin-data", "design-canvas", "registry.json");
+      await mkdir(path.dirname(external), { recursive: true });
+      await writeFile(external, JSON.stringify({
         version: 1,
         entries: { [designKey]: { designKey, kind: "note", noteId: "00000000-0000-4000-8000-000000000001", state: "active" } },
       }), "utf8");
-      expect(listEntries().map(entry => entry.designKey)).toEqual([designKey]);
+      expect(listEntries().map(entry => entry.designKey)).toEqual([]);
     } finally {
       if (saved.home === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = saved.home;
       if (saved.repo === undefined) delete process.env.PASEO_DESIGN_REPO; else process.env.PASEO_DESIGN_REPO = saved.repo;
@@ -62,7 +62,7 @@ describe("self-contained design data paths", () => {
     expect(await liveDesignRepoRoot({ PASEO_HOME: home })).toBe(repo);
   });
 
-  it("reads entries and repo from the legacy registry only when the primary registry is absent", async () => {
+  it("ignores entries and repo from an external design-canvas registry", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "pn-s2-legacy-only-"));
     directories.push(root);
     const home = path.join(root, "home");
@@ -71,18 +71,18 @@ describe("self-contained design data paths", () => {
     const designDir = path.join(repo, "designs", designKey, "demo");
     await mkdir(designDir, { recursive: true });
     await writeFile(path.join(designDir, "design.json"), JSON.stringify({ version: 1, title: "旧设计", artboards: [] }), "utf8");
-    const legacy = path.join(home, "plugin-data", "design-canvas", "registry.json");
-    await mkdir(path.dirname(legacy), { recursive: true });
-    await writeFile(legacy, JSON.stringify({
+    const external = path.join(home, "plugin-data", "design-canvas", "registry.json");
+    await mkdir(path.dirname(external), { recursive: true });
+    await writeFile(external, JSON.stringify({
       version: 1, repo,
       entries: { [designKey]: { designKey, dir: `designs/${designKey}`, workspaceIds: ["wks_1"] } },
     }), "utf8");
     const env = { PASEO_HOME: home };
-    expect(await liveDesignRepoRoot(env)).toBe(repo);
-    expect((await listActiveDesigns(env)).map(entry => `${entry.key}/${entry.slug}`)).toEqual([`${designKey}/demo`]);
+    expect(await liveDesignRepoRoot(env)).toBeNull();
+    expect(await listActiveDesigns(env)).toEqual([]);
   });
 
-  it("does not fall back to the legacy registry when the primary registry is corrupt", async () => {
+  it("does not read the external registry when this plugin's registry is corrupt", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "pn-s2-corrupt-"));
     directories.push(root);
     const home = path.join(root, "home");
@@ -118,15 +118,15 @@ describe("self-contained design data paths", () => {
       await mkdir(dir, { recursive: true });
       await writeFile(path.join(dir, "design.json"), JSON.stringify({ version: 1, title, artboards: [] }), "utf8");
     };
-    // The external host home carries a live design, a snapshot-library design, a legacy registry and an export record.
+    // The external host home carries a live design, a snapshot-library design, an external design-canvas registry and an export record.
     await writeDesign(path.join(hostRepo, "designs", hostKey, "host-demo"), "宿主机设计");
     await writeFile(path.join(hostHome, "plugin-data", "project-notes", "canvas-registry.json"), JSON.stringify({
       version: 1, repo: hostRepo, entries: { [hostKey]: { designKey: hostKey, dir: `designs/${hostKey}`, workspaceIds: [] } },
     }), "utf8");
     await writeDesign(path.join(hostHome, "plugin-data", "project-notes", "designs", hostKey, "snap-demo"), "宿主机快照设计");
-    const legacy = path.join(hostHome, "plugin-data", "design-canvas", "registry.json");
-    await mkdir(path.dirname(legacy), { recursive: true });
-    await writeFile(legacy, JSON.stringify({
+    const external = path.join(hostHome, "plugin-data", "design-canvas", "registry.json");
+    await mkdir(path.dirname(external), { recursive: true });
+    await writeFile(external, JSON.stringify({
       version: 1, repo: hostRepo, entries: { [hostKey]: { designKey: hostKey, dir: `designs/${hostKey}`, workspaceIds: [] } },
     }), "utf8");
     const stamp = "2026-03-04T05:06:07.000Z";

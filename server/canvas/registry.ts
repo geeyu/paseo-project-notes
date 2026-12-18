@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileS
 import { homedir } from "node:os";
 import path from "node:path";
 import { CANVAS_FILE, DESIGN_DIR } from "../../shared/canvas/design";
-import { canvasRegistryFile, legacyCanvasRegistryFile } from "../design-library";
+import { canvasRegistryFile } from "../design-library";
 
 /**
  * The index from a workspace to its folder in the design repository.
@@ -89,14 +89,9 @@ function repoRoot(): string {
   return configured || path.join(paseoHome(), "plugin-data", "project-notes", "designs-workspace");
 }
 
-/** This plugin owns the registry; the old design-canvas file is only read as a compatibility fallback. */
+/** This plugin's canvas registry; the single file it reads and writes. */
 export function registryFile(env: Record<string, string | undefined> = process.env): string {
   return canvasRegistryFile(env);
-}
-
-/** The legacy design-canvas index, read only when the primary file does not exist. */
-export function legacyRegistryFile(env: Record<string, string | undefined> = process.env): string {
-  return legacyCanvasRegistryFile(env);
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -205,11 +200,7 @@ let loadedData: RegistryFile | null = null;
 let loadedError: string | null = null;
 
 function load(): void {
-  const primary = registryFile();
-  let file = primary;
-  try { statSync(primary); } catch {
-    try { statSync(legacyRegistryFile()); file = legacyRegistryFile(); } catch { /* neither exists */ }
-  }
+  const file = registryFile();
   const stamp = stampOf(file);
   if (stamp === stamped) return;
   stamped = stamp;
@@ -453,14 +444,6 @@ async function writePending(): Promise<void> {
           renameSync(file, `${file}.bad-${Date.now()}`);
         } catch {
           // No file to keep.
-        }
-      }
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        // First write: carry over entries from the legacy registry without modifying it.
-        try {
-          current = coerceRegistry(JSON.parse(readFileSync(legacyRegistryFile(), "utf8")));
-        } catch {
-          current = null;
         }
       }
     }

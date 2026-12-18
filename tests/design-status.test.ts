@@ -83,19 +83,19 @@ describe("design status", () => {
     }
   });
 
-  it("falls back to the legacy design-canvas registry when the new registry file is absent", async () => {
+  it("ignores an external design-canvas registry when this plugin's registry is absent", async () => {
     const repo = await mkdtemp(join(tmpdir(), "notes-designs-"));
     const root = await home();
-    const legacyFile = join(root, "plugin-data", "design-canvas", "registry.json");
-    await mkdir(join(legacyFile, ".."), { recursive: true });
-    await writeFile(legacyFile, JSON.stringify({ repo, entries: {
+    const external = join(root, "plugin-data", "design-canvas", "registry.json");
+    await mkdir(join(external, ".."), { recursive: true });
+    await writeFile(external, JSON.stringify({ repo, entries: {
       [`note-${itemId}`]: { designKey: `note-${itemId}`, noteId: itemId, state: "active", lastCommit: "abc1234", updatedAt: "2026-12-18T00:00:00.000Z" },
     } }));
     const previous = process.env.PASEO_HOME;
     process.env.PASEO_HOME = root;
     try {
       const status = await new DesignStatusService({ defaultRepo: () => join(root, "missing-repo") }).status([itemId]);
-      expect(status[itemId]).toMatchObject({ commit: "abc1234", updatedAt: "2026-12-18T00:00:00.000Z" });
+      expect(status[itemId]).toBeNull();
     } finally {
       if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
     }
