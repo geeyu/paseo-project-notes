@@ -528,6 +528,8 @@ export const designArtboardRefSchema = z.object({
   file: z.string().min(1).max(512),
   width: z.number().int().positive().optional(),
   height: z.number().int().positive().optional(),
+  /** Variants of one screen share a group and sit side by side in one row. */
+  group: z.string().max(200).optional(),
 });
 export type DesignArtboardRef = z.infer<typeof designArtboardRefSchema>;
 

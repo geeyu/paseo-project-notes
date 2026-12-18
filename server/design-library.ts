@@ -26,6 +26,7 @@ export interface DesignArtboardMeta {
   file: string;
   width?: number;
   height?: number;
+  group?: string;
 }
 
 export interface ActiveDesignSource {
@@ -67,6 +68,7 @@ function parseManifestArtboards(raw: unknown): { title: string; description?: st
       file: entry.file,
       ...(typeof entry.width === "number" ? { width: Math.trunc(entry.width) } : {}),
       ...(typeof entry.height === "number" ? { height: Math.trunc(entry.height) } : {}),
+      ...(typeof entry.group === "string" && entry.group.trim() ? { group: entry.group.trim().slice(0, 200) } : {}),
     });
   }
   return { title, ...(description ? { description } : {}), artboards };

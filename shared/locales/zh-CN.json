@@ -1034,17 +1034,13 @@
     "commentsEmpty": "这份设计还没有评论。",
     "poolOther": "其他",
     "openWhiteboard": "打开设计稿白板：{title}",
-    "openFolder": "打开文件夹 {name}（{count} 份设计稿）",
-    "designCount": "{count} 份设计稿",
-    "folderSubtitle": "项目文件夹 · {total} 份设计稿",
-    "folderSubtitleArchived": "项目文件夹 · {total} 份 · {archived} 份已归档",
-    "backToFolders": "全部文件夹",
     "backToDesigns": "返回设计稿",
     "designsHome": "设计稿",
     "liveShort": "实时设计",
     "snapshotShort": "快照",
     "archivedSnapshotShort": "任务已完成 · 页面已归档 · 快照回看",
-    "commentsCount": "{count} 条评论"
+    "commentsCount": "{count} 条评论",
+    "artboardCount": "{count} 张画板 · {groups} 组"
   },
   "reportExport": {
     "title": "导出与分享",

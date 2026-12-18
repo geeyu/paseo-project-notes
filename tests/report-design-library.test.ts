@@ -23,7 +23,7 @@ async function designFixture() {
     version: 1,
     title: "登录改造",
     kind: "wireframe",
-    artboards: [{ id: "a1", title: "首页", file: "a1.html", width: 1440 }],
+    artboards: [{ id: "a1", title: "首页", file: "a1.html", width: 1440, group: "入口" }],
   }), "utf8");
   await writeFile(path.join(source, "a1.html"), "<!doctype html><h1>首页</h1><script>window.ready = true;</script>", "utf8");
   await writeFile(path.join(source, "design.css"), "body { margin: 0; }", "utf8");
@@ -38,6 +38,24 @@ async function designFixture() {
 }
 
 describe("DesignLibrary", () => {
+  it("keeps one folder per design with its grouped artboards and reads them by design slug", async () => {
+    const { root, source, library } = await designFixture();
+    await writeFile(path.join(source, "design.json"), JSON.stringify({
+      version: 1, title: "投放系统 · 两块结构", kind: "prototype",
+      artboards: [
+        { id: "overview", title: "0 · 总览", file: "a1.html", width: 1440, group: "00 总览" },
+        { id: "rule-list", title: "1 · 投放规则", file: "b2.html", width: 1440, group: "01 规则" },
+      ],
+    }), "utf8");
+    await writeFile(path.join(source, "b2.html"), "<!doctype html><h1>规则</h1>", "utf8");
+    await library.snapshotDesign({ key: "note-item-1", slug: "delivery-system", sourceDir: source, title: "投放系统 · 两块结构" });
+    const entries = await library.listDesigns();
+    expect(entries.map(entry => `${entry.key}/${entry.slug}`)).toEqual(["note-item-1/delivery-system"]);
+    const manifest = JSON.parse(await readFile(path.join(root, "designs", "note-item-1", "delivery-system", "design.json"), "utf8"));
+    expect(manifest.artboards).toHaveLength(2);
+    expect(manifest.artboards[1]).toMatchObject({ file: "b2.html", group: "01 规则" });
+  });
+
   it("copies a design into the git library and commits it with slug, title and time", async () => {
     const { source, library } = await designFixture();
     const result = await library.snapshotDesign({ key: "note-item-1", slug: "login", sourceDir: source, title: "登录改造" });

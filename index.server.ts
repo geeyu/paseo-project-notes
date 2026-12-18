@@ -243,9 +243,10 @@ export default function contribute(server: PluginServerContext) {
       ...(note && note.poolId ? { poolId: note.poolId } : {}),
       ...(note && note.kind === "task" ? { taskStatus: note.status } : {}),
     });
-    const refsOf = (artboards: Array<{ id: string; title: string; file: string; width?: number; height?: number }>) =>
+    const refsOf = (artboards: Array<{ id: string; title: string; file: string; width?: number; height?: number; group?: string }>) =>
       artboards.map(artboard => ({ id: artboard.id, title: artboard.title, file: artboard.file,
-        ...(artboard.width ? { width: artboard.width } : {}), ...(artboard.height ? { height: artboard.height } : {}) }));
+        ...(artboard.width ? { width: artboard.width } : {}), ...(artboard.height ? { height: artboard.height } : {}),
+        ...(artboard.group ? { group: artboard.group } : {}) }));
     const commentsOf = async (dir: string) => {
       const comments = await readDesignComments(dir).catch(() => []);
       return { ...(comments.length ? { comments } : {}), commentCount: comments.length };

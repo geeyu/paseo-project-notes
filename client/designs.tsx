@@ -86,7 +86,6 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
   const { width } = useWindowDimensions();
   const [search, setSearch] = useState("");
   const [chip, setChip] = useState("all");
-  const [folder, setFolder] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [exported, setExported] = useState<{ key: string; slug: string; url: string } | null>(null);
@@ -128,34 +127,17 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
   const needle = search.trim().toLowerCase();
   // The design opens in place: the canvas renderer is part of this plugin, no other plugin is involved.
   const openDesign = (design: DesignLibraryEntryView) => setSelected(design);
-  const folders = useMemo(() => {
-    const map = new Map<string, DesignLibraryEntryView[]>();
-    for (const design of designs) {
-      const id = design.poolId ?? "__other__";
-      const list = map.get(id) ?? [];
-      list.push(design);
-      map.set(id, list);
-    }
-    return [...map.entries()].map(([id, items]) => ({
-      id,
-      label: id === "__other__" ? t("designLibrary.poolOther") : poolName.get(id) ?? id,
-      designs: items.sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)),
-      archived: items.filter(item => item.archived).length,
-    })).sort((a, b) => b.designs.length - a.designs.length || a.label.localeCompare(b.label));
-  }, [designs, poolName]);
-  const inFolder = folder !== null && !needle && chip === "all";
   const visible = useMemo(() => designs.filter(design => {
-    if (inFolder && (design.poolId ?? "__other__") !== folder) return false;
     if (chip === "archived" && !design.archived) return false;
     if (chip !== "all" && chip !== "archived" && (design.poolId ?? "__other__") !== chip) return false;
     if (!needle) return true;
     return [design.title, design.noteTitle ?? "", design.noteId ?? "", design.slug, design.key, design.description ?? "", design.poolId ?? ""].join(" ").toLowerCase().includes(needle);
-  }).sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)), [designs, chip, needle, inFolder, folder]);
+  }).sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)), [designs, chip, needle]);
 
-  // Leaving the panel resets the view to the folder home.
+  // Leaving the panel resets the view to the home.
   useEffect(() => {
     if (open) return;
-    setSelected(null); setFolder(null); setSearch(""); setChip("all");
+    setSelected(null); setSearch(""); setChip("all");
   }, [open]);
   // A task's 「打开设计稿」 jumps straight into its design when the library has one.
   useEffect(() => {
@@ -227,25 +209,6 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
     { title: t("designLibrary.noteCanvasTitle"), body: t("designLibrary.noteCanvasBody") },
   ];
 
-  // Project folders (one per pool) stay on top of the home; the design cards below follow the chosen folder.
-  const folderCards = query.isPending ? null : <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-    {folders.map(item => {
-      const active = folder === item.id;
-      return <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={t("designLibrary.openFolder", { name: item.label, count: item.designs.length })}
-        onPress={() => setFolder(active ? null : item.id)}
-        style={({ hovered }: { pressed: boolean; hovered?: boolean }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm,
-          minWidth: narrow ? "100%" : 200, borderRadius: radius.md, backgroundColor: active ? toneColor(theme, "accent", "soft") : colors.surface1,
-          borderWidth: hairline, borderColor: active ? colors.accent : hovered ? colors.accent : colors.border })}>
-        <Icon name="Folder" size={16} color={colors.accent} />
-        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{item.label}</Text>
-          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{item.archived > 0
-            ? t("designLibrary.folderSubtitleArchived", { total: item.designs.length, archived: item.archived })
-            : t("designLibrary.folderSubtitle", { total: item.designs.length })}</Text>
-        </View>
-      </Pressable>;
-    })}
-  </View>;
   const cards = query.isPending ? <Skeleton theme={theme} rows={4} /> : visible.length === 0 ? <EmptyState theme={theme} icon="PenTool" tone="neutral"
     title={designs.length ? t("designLibrary.emptyFilteredTitle") : t("designLibrary.emptyTitle")}
     message={designs.length ? t("designLibrary.emptyFilteredMessage") : t("designLibrary.emptyMessage")} />
@@ -255,7 +218,9 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
         const exporting = busy === `export:${id}`, cleaning = busy === `clean:${id}`;
         const comments = commentCountOf(design);
         const pool = design.poolId ? poolName.get(design.poolId) ?? design.poolId : null;
-        const subtitle = [pool, design.noteTitle ?? t("designLibrary.noNote")].filter(Boolean).join(" · ");
+        const groups = new Set((design.artboardRefs ?? []).map(item => item.group).filter((value): value is string => Boolean(value)));
+        const artboards = (design.artboardRefs ?? []).length;
+        const subtitle = [pool, artboards > 0 ? t("designLibrary.artboardCount", { count: artboards, groups: groups.size }) : null, design.noteTitle ?? t("designLibrary.noNote")].filter(Boolean).join(" · ");
         return <View key={id} style={{ flexGrow: 1, flexBasis: narrow ? "100%" : 280, minWidth: narrow ? "100%" : 240, maxWidth: narrow ? "100%" : 360,
             borderRadius: radius.lg, overflow: "hidden", backgroundColor: colors.surface1, borderWidth: hairline, borderColor: colors.border, opacity: design.archived ? 0.9 : 1 }}>
           <Pressable accessibilityRole="button" accessibilityLabel={t("designLibrary.openWhiteboard", { title: design.title })}
@@ -326,16 +291,10 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs, paddingHorizontal: narrow ? space.md : space.xl, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
           {chips.map(item => {
             const selected = chip === item.id;
-            return <Button key={item.id} theme={theme} size="sm" label={`${item.label} ${item.count}`} variant={selected ? "primary" : "ghost"} onPress={() => { setChip(item.id); setFolder(null); }} accessibilityLabel={item.label} />;
+            return <Button key={item.id} theme={theme} size="sm" label={`${item.label} ${item.count}`} variant={selected ? "primary" : "ghost"} onPress={() => setChip(item.id)} accessibilityLabel={item.label} />;
           })}
         </View>
         <View style={{ flex: 1, minHeight: 0, padding: narrow ? space.md : space.xl, gap: space.md }}>
-          {folder !== null ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-            <Button theme={theme} label={t("designLibrary.backToFolders")} icon="ArrowLeft" size="sm" variant="ghost" onPress={() => setFolder(null)} />
-            <Icon name="Folder" size={15} color={colors.accent} />
-            <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{folders.find(item => item.id === folder)?.label ?? folder}</Text>
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designLibrary.designCount", { count: visible.length })}</Text>
-          </View> : null}
           {query.isError ? <Banner theme={theme} tone="danger" message={t("designLibrary.loadFailed", { message: errorMessage(query.error, "") })}
             action={{ label: t("designLibrary.retry"), onPress: refresh }} /> : null}
           {error ? <Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /> : null}
@@ -348,9 +307,6 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, openAge
             </View>
           </View> : null}
           <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, gap: space.md }}>
-            {!needle && chip === "all" && folders.length > 0 ? <View style={{ gap: space.sm }}>
-              {folderCards}
-            </View> : null}
             {cards}
           </View>
         </View>
