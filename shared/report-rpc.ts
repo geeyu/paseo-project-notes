@@ -6,6 +6,7 @@ import {
   designLibraryCreateInputSchema,
   designLibraryCreateOutputSchema,
   designLibraryEntrySchema,
+  designLibraryFolderEntrySchema,
   designLibraryFolderInputSchema,
   designLibraryFolderOutputSchema,
   designLibraryRenameInputSchema,
@@ -18,7 +19,7 @@ import {
 export const designLibraryListRpc = defineRpc({
   name: "project-notes.design-library.list",
   input: z.object({}),
-  output: z.object({ designs: z.array(designLibraryEntrySchema) }),
+  output: z.object({ designs: z.array(designLibraryEntrySchema), folders: z.array(designLibraryFolderEntrySchema).optional() }),
 });
 
 export const designLibraryArtboardRpc = defineRpc({

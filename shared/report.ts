@@ -567,6 +567,14 @@ export const designLibraryEntrySchema = z.object({
 });
 export type DesignLibraryEntryView = z.infer<typeof designLibraryEntrySchema>;
 
+export const designLibraryFolderEntrySchema = z.object({
+  key: z.string().min(1).max(200),
+  title: z.string().max(120).optional(),
+  note: z.string().max(2000).optional(),
+  updatedAt: z.string().optional(),
+});
+export type DesignLibraryFolderEntry = z.infer<typeof designLibraryFolderEntrySchema>;
+
 export const designLibraryArtboardInputSchema = z.object({
   key: z.string().min(1).max(128),
   slug: z.string().min(1).max(128),

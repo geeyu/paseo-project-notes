@@ -101,6 +101,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
   const [folderEdit, setFolderEdit] = useState<{ key: string; title: string; note: string } | null>(null);
   const [renameTarget, setRenameTarget] = useState<{ design: DesignLibraryEntryView; title: string } | null>(null);
   const [createTarget, setCreateTarget] = useState<{ folderKey: string; title: string } | null>(null);
+  const [newFolder, setNewFolder] = useState<{ title: string; note: string } | null>(null);
   const query = useQuery({
     queryKey: ["project-notes", "design-library", "list"],
     enabled: open,
@@ -118,6 +119,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
     queryFn: () => loadTaxonomy({}),
   });
   const designs = query.data?.designs ?? [];
+  const folderEntries = query.data?.folders ?? [];
   const poolName = useMemo(() => new Map((taxonomy.data?.pools ?? []).map(pool => [pool.id, pool.name])), [taxonomy.data]);
   const archivedCount = useMemo(() => designs.filter(design => design.archived).length, [designs]);
   const needle = search.trim().toLowerCase();
@@ -125,6 +127,9 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
   const openDesign = (design: DesignLibraryEntryView) => setSelected(design);
   const folders = useMemo(() => {
     const grouped = new Map<string, { key: string; title: string; designs: DesignLibraryEntryView[]; updatedAt: string }>();
+    for (const entry of folderEntries) {
+      grouped.set(entry.key, { key: entry.key, title: entry.title ?? entry.key, designs: [], updatedAt: entry.updatedAt ?? "" });
+    }
     for (const design of designs) {
       const key = design.folderKey ?? design.key;
       const current = grouped.get(key);
@@ -138,7 +143,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
     }
     return [...grouped.values()].map(item => ({ ...item, designs: item.designs.sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)) }))
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  }, [designs]);
+  }, [designs, folderEntries]);
   const visibleFolders = useMemo(() => folders.filter(item => {
     if (!needle) return true;
     return [item.title, ...item.designs.flatMap(design => [design.title, design.noteTitle ?? "", design.slug, design.key])].join(" ").toLowerCase().includes(needle);
@@ -212,6 +217,22 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
       await queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
       toast.show(t("designLibrary.renamed"), { variant: "success" });
     } catch (failure) { setError(errorMessage(failure, t("designLibrary.renameFailed"))); } finally { setBusy(null); }
+  };
+  const saveNewFolder = async () => {
+    if (!newFolder || busy) return;
+    const title = newFolder.title.trim();
+    if (!title) { setError(t("designLibrary.nameRequired")); return; }
+    setBusy("folder-create");
+    setError(null);
+    try {
+      const key = `folder-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      await updateFolder({ folderKey: key, title, note: newFolder.note.trim() });
+      setNewFolder(null);
+      await queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
+      await query.refetch();
+      setFolder(key);
+      toast.show(t("designLibrary.folderCreated"), { variant: "success" });
+    } catch (failure) { setError(errorMessage(failure, t("designLibrary.createFailed"))); } finally { setBusy(null); }
   };
   const saveCreate = async () => {
     if (!createTarget || busy) return;
@@ -384,6 +405,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
             <Button theme={theme} label={t("designLibrary.editFolder")} icon="Pencil" size="sm" onPress={() => { setError(null); setFolderEdit({ key: currentFolder.key, title: currentFolder.title, note: currentFolder.designs.find(design => design.folderNote)?.folderNote ?? "" }); }} />
             <Button theme={theme} label={t("designLibrary.newDesign")} icon="Plus" size="sm" onPress={() => { setError(null); setCreateTarget({ folderKey: currentFolder.key, title: "" }); }} />
           </> : null}
+          {!currentFolder ? <Button theme={theme} label={t("designLibrary.newFolder")} icon="FolderPlus" size="sm" onPress={() => { setError(null); setNewFolder({ title: "", note: "" }); }} /> : null}
           <Button theme={theme} label={t("designLibrary.storageTitle")} icon="HardDrive" size="sm" onPress={() => setStorageOpen(true)} />
           <Button theme={theme} label={t("designLibrary.openRepo")} icon="GitBranch" size="sm" onPress={openRepository} />
           <Button theme={theme} label={t("designLibrary.syncSnapshots")} icon="RefreshCw" size="sm" busy={query.isFetching} onPress={() => void syncSnapshots()} />
@@ -469,6 +491,19 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, direct 
           <View style={{ flexDirection: "row", gap: space.sm }}>
             <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy !== null} onPress={() => setFolderEdit(null)} />
             <Button theme={theme} label={t("designLibrary.save")} grow variant="primary" busy={busy === "folder"} disabled={busy !== null} onPress={() => void saveFolder()} />
+          </View>
+        </> : null}
+      </Modal.Content>
+    </Modal>
+    <Modal title={t("designLibrary.newFolder")} open={newFolder !== null} onOpenChange={value => { if (!value && !busy) setNewFolder(null); }}>
+      <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+        {newFolder ? <>
+          {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
+          <TextField theme={theme} label={t("designLibrary.folderTitle")} value={newFolder.title} onChangeText={title => setNewFolder({ ...newFolder, title })} placeholder={t("designLibrary.nameRequired")} />
+          <TextField theme={theme} label={t("designLibrary.folderNote")} value={newFolder.note} onChangeText={note => setNewFolder({ ...newFolder, note })} placeholder={t("designLibrary.folderNote")} multiline minHeight={80} />
+          <View style={{ flexDirection: "row", gap: space.sm }}>
+            <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy !== null} onPress={() => setNewFolder(null)} />
+            <Button theme={theme} label={t("designLibrary.newFolder")} icon="FolderPlus" grow variant="primary" busy={busy === "folder-create"} disabled={busy !== null} onPress={() => void saveNewFolder()} />
           </View>
         </> : null}
       </Modal.Content>

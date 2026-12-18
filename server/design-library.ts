@@ -634,7 +634,9 @@ export async function createLibraryDesign(folderKey: string, title: string, env:
   const key = folderKey;
   if (!SEGMENT.test(slug)) throw new Error(`无法生成设计 slug：${slug}`); // i18n-ignore
   const repo = await liveDesignRepoRoot(env);
-  const liveDir = repo ? path.join(repo, "designs", key, slug) : null;
+  const activeEntries = await listActiveDesigns(env).catch(() => []);
+  const isLiveFolder = activeEntries.some(entry => entry.key === key);
+  const liveDir = repo && isLiveFolder ? path.join(repo, "designs", key, slug) : null;
   if (liveDir && (await stat(liveDir).catch(() => null))?.isDirectory()) throw new Error(`design exists: ${key}/${slug}`); // i18n-ignore
   const absolute = liveDir ?? path.join(designLibraryRoot(env), key, slug);
   const source = path.join(path.dirname(designLibraryRoot(env)), `.new-${slug}-${randomUUID().slice(0, 6)}`);

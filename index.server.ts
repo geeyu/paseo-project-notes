@@ -216,7 +216,7 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const, entry };
   });
   handle(designStatusRpc, ({ itemIds }) => designs.status(itemIds));
-  const designLibraryView = async (paseo: { workspaces: { list(input: { sort?: unknown; page?: unknown }): Promise<{ entries: Array<{ id: string; name?: string | null; projectDisplayName?: string | null }>; pageInfo: { nextCursor?: string | null; hasMore: boolean } }> } }): Promise<DesignLibraryEntryView[]> => {
+  const designLibraryView = async (paseo: { workspaces: { list(input: { sort?: unknown; page?: unknown }): Promise<{ entries: Array<{ id: string; name?: string | null; projectDisplayName?: string | null }>; pageInfo: { nextCursor?: string | null; hasMore: boolean } }> } }): Promise<{ designs: DesignLibraryEntryView[]; folders: Array<{ key: string; title?: string; note?: string; updatedAt?: string }> }> => {
     const [entries, boards, active, folderMeta] = await Promise.all([listDesigns(), store.readAll().catch(() => []), listActiveDesigns().catch(() => []), readDesignFolders().catch(() => ({} as Record<string, { title?: string; note?: string; updatedAt?: string }>))]);
     const metaFor = (folderKey: string): { folderTitle?: string; folderNote?: string } => {
       const meta = folderMeta[folderKey];
@@ -342,7 +342,9 @@ export default function contribute(server: PluginServerContext) {
       live: true,
       ...(await commentsOf(entry.dir)),
     })));
-    return [...fromSnapshots, ...fromActive].sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt));
+    const designs = [...fromSnapshots, ...fromActive].sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt));
+    const folders = Object.entries(folderMeta).map(([key, meta]) => ({ key, ...(meta.title ? { title: meta.title } : {}), ...(meta.note ? { note: meta.note } : {}), ...(meta.updatedAt ? { updatedAt: meta.updatedAt } : {}) }));
+    return { designs, folders };
   };
   const resolveDesignDir = async (key: string | undefined, slug: string): Promise<string> => {
     const root = designLibraryRoot();
@@ -358,7 +360,7 @@ export default function contribute(server: PluginServerContext) {
     if (matches.length > 1) throw new Error(t("reportExport.errorDesignAmbiguous", { design: slug }));
     return inside(matches[0]!.key, matches[0]!.slug);
   };
-  handle(designLibraryListRpc, async (_input, { paseo }) => ({ designs: await designLibraryView(paseo as never) }));
+  handle(designLibraryListRpc, async (_input, { paseo }) => designLibraryView(paseo as never));
   handle(designLibraryArtboardRpc, async ({ key, slug, file }) => {
     const folder = await resolveDesignFolder(key, slug);
     if (!folder) throw new Error(t("reportExport.errorDesignNotFound", { design: `${key}/${slug}` }));

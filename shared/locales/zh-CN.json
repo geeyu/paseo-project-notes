@@ -1058,7 +1058,9 @@
     "renameFailed": "重命名失败",
     "created": "设计稿已创建",
     "createFailed": "创建失败",
-    "save": "保存"
+    "save": "保存",
+    "newFolder": "新建文件夹",
+    "folderCreated": "已新建文件夹"
   },
   "reportExport": {
     "title": "导出与分享",

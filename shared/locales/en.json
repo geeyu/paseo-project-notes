@@ -1094,7 +1094,9 @@
     "renameFailed": "Could not rename",
     "created": "Design created",
     "createFailed": "Could not create design",
-    "save": "Save"
+    "save": "Save",
+    "newFolder": "New folder",
+    "folderCreated": "Folder created"
   },
   "reportExport": {
     "title": "Export & share",

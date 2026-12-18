@@ -175,4 +175,20 @@ describe("DesignLibrary", () => {
     expect(await stat(path.join(repo, "designs", "ws-live1", created.slug)).catch(() => null)).toBeNull();
     expect(await stat(liveFile).catch(() => null)).toBeNull();
   });
+  it("creates inside the snapshot library when the folder is not a live registry workspace", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-snapshot-folder-"));
+    directories.push(root);
+    const repo = path.join(root, "design-repo");
+    const home = path.join(root, "home");
+    await mkdir(path.join(repo, "designs"), { recursive: true });
+    await mkdir(path.join(home, "plugin-data", "design-canvas"), { recursive: true });
+    await writeFile(path.join(home, "plugin-data", "design-canvas", "registry.json"), JSON.stringify({ version: 1, repo, entries: {} }), "utf8");
+    const env = { PASEO_HOME: home, PASEO_DESIGN_REPO: repo, HOME: root };
+    const created = await createLibraryDesign("folder-new", "快照库里的新设计", env);
+    const snap = path.join(home, "plugin-data", "project-notes", "designs", created.key, created.slug, "design.json");
+    expect(JSON.parse(await readFile(snap, "utf8")).title).toBe("快照库里的新设计");
+    expect(await stat(path.join(repo, "designs", created.key)).catch(() => null)).toBeNull();
+    const library = new DesignLibrary(path.join(home, "plugin-data", "project-notes", "designs"));
+    expect((await library.listDesigns()).map(item => `${item.key}/${item.slug}`)).toContain(`${created.key}/${created.slug}`);
+  });
 });
