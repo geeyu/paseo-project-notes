@@ -75,6 +75,11 @@ const press = (root: ReactTestInstance, label: string) => act(async () => {
   targets[0]!.props.onPress();
 });
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const pressPrefix = (root: ReactTestInstance, prefix: string) => act(async () => {
+  const targets = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith(prefix));
+  if (!targets.length) throw new Error(`No Pressable labelled ${prefix}`);
+  targets[0]!.props.onPress();
+});
 const pressables = (root: ReactTestInstance, label: string) => root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === label);
 const writes = () => host.calls.filter(call => call.method === "project-notes.write");
 /** A write handler that applies the operation to `serverBoard` like the store does. */
@@ -337,8 +342,8 @@ describe("NotesSurface actions", () => {
     expect(host.toasts).toEqual(["已移到回收站"]);
     expect(pressables(root, "删除")).toHaveLength(0);
     expect(pressables(root, "上线检查")).toHaveLength(0);
-    await press(root, "更多操作");
-    await press(root, "回收站");
+    await press(root, "已完成任务");
+    await pressPrefix(root, "回收站");
     await press(root, "恢复：上线检查");
     expect(writes().at(-1)!.input.operation).toEqual({ type: "restore", id: itemId, expectedRevision: 2 });
     expect(writes()).toHaveLength(2);
@@ -380,7 +385,7 @@ describe("NotesSurface actions", () => {
     applyWrites();
     const root = await mount();
     await press(root, "上线检查"); await press(root, "删除");
-    await press(root, "更多操作"); await press(root, "回收站");
+    await press(root, "已完成任务"); await pressPrefix(root, "回收站");
     await press(root, "彻底删除");
     expect(writes()).toHaveLength(1);
     await press(root, "确认彻底删除"); await advance(0);
@@ -389,7 +394,7 @@ describe("NotesSurface actions", () => {
     await press(root, "关闭");
     serverBoard = { ...board(4), items: [{ ...board(4).items[0]!, deletedAt: now }] }; serverRevision = "rev-4";
     await advance(8_000);
-    await press(root, "更多操作"); await press(root, "回收站");
+    await press(root, "已完成任务"); await pressPrefix(root, "回收站");
     await press(root, "清空回收站");
     expect(writes()).toHaveLength(2);
     await press(root, "确认彻底删除"); await advance(0);
@@ -401,7 +406,7 @@ describe("NotesSurface actions", () => {
     const visible = { ...board(3).items[0]!, title: "匹配条目", deletedAt: now };
     serverBoard = { ...board(3), items: [visible, { ...visible, id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "隐藏条目" }] };
     applyWrites(); const root = await mount();
-    await press(root, "更多操作"); await press(root, "回收站");
+    await press(root, "已完成任务"); await pressPrefix(root, "回收站");
     await press(root, "清空回收站");
     expect(texts(root).some(text => text.includes("全部 2 条手记（含搜索未显示的）"))).toBe(true);
     expect(writes()).toHaveLength(0);
@@ -566,7 +571,7 @@ describe("large-board search", () => {
 describe("pool name input", () => {
   it("keeps the text in the field itself and creates the pool from the final name", async () => {
     const root = await mount();
-    const scope = root.findAll(node => is(node, "Pressable") && node.props.accessibilityState?.expanded === false)[0]!;
+    const scope = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("需求池："))[0]!;
     await act(async () => scope.props.onPress());
     await press(root, "管理需求池与模块");
     await press(root, "新建需求池");

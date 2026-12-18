@@ -132,8 +132,9 @@ test("delete moves the note to 回收站 in one write; 恢复 brings it back", a
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(button(page, "复核 checkout-service 压测报告")).toHaveCount(0);
   expect(await toasts(page)).toContain("已移到回收站");
-  await button(page, "更多操作").click();
-  await button(page, "回收站").click();
+  if ((page.viewportSize()?.width ?? 0) < 720) await button(page, "更多操作").click();
+  await button(page, "已完成任务").click();
+  await page.getByRole("tab", { name: /^回收站/ }).click();
   await button(page, "恢复：复核 checkout-service 压测报告").click();
   await expect(button(page, "恢复：复核 checkout-service 压测报告")).toHaveCount(0);
   await button(page, "返回手记").click();
