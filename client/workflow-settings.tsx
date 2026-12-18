@@ -331,7 +331,7 @@ export function WorkflowSettings({ theme }: { theme: PluginTheme }) {
       })}
       <View style={{ flexDirection: "row" }}>
         <Button theme={theme} label={t("workflowSettings.workflowsAddStage")} icon="Plus" size="sm" onPress={() => {
-          change(addStage(draft, activeWorkflowId));
+          change(addStage(draft, activeWorkflowId, agents[0]?.id));
           setOpenStage(`${activeWorkflowId}:${activeWorkflow.stages.length}`);
         }} />
       </View>

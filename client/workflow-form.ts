@@ -5,22 +5,18 @@ import {
 } from "../shared/workflows";
 
 /** The four settings tabs; issues jump to the tab that owns the broken field. */
-export type WorkflowTab = "space" | "roles" | "workflows" | "templates";
+export type WorkflowTab = "space" | "workflows" | "templates";
 export type IssueLevel = "error" | "warning";
 
 export function issueTab(issue: Pick<WorkflowIssue, "code" | "path">): WorkflowTab {
   if (issue.path.startsWith("space.") || issue.path === "space") return "space";
-  if (issue.path.startsWith("roles.")) return "roles";
   if (issue.path.startsWith("skills.") || issue.path.startsWith("templates.")) return "templates";
-  if (issue.code === "role.unmapped") return "roles";
   if (issue.code.startsWith("skill.") || issue.code.startsWith("template.")) return "templates";
-  if (issue.code === "profile.missing" && issue.path.endsWith(".role")) return "roles";
   if (issue.path.startsWith("workflows.") || issue.path.startsWith("workflows/")) return "workflows";
   return issueTabByCode(issue.code);
 }
 
 function issueTabByCode(code: string): WorkflowTab {
-  if (code === "role.unmapped") return "roles";
   if (code.startsWith("skill.") || code.startsWith("template.")) return "templates";
   return "workflows";
 }
@@ -45,7 +41,6 @@ export function issueLevelLabel(level: IssueLevel): string {
 export function issueTabLabel(tab: WorkflowTab): string {
   switch (tab) {
     case "space": return t("workflowSettings.tabsSpace");
-    case "roles": return t("workflowSettings.tabsRoles");
     case "workflows": return t("workflowSettings.tabsWorkflows");
     case "templates": return t("workflowSettings.tabsTemplates");
   }
@@ -137,12 +132,11 @@ export function renameWorkflow(config: WorkflowConfig, workflowId: string, name:
   return { ...config, workflows: { ...config.workflows, items: { ...config.workflows.items, [workflowId]: { ...workflow, name } } } };
 }
 
-export function addWorkflow(config: WorkflowConfig): { config: WorkflowConfig; id: string } {
+export function addWorkflow(config: WorkflowConfig, defaultAgent = "implementation"): { config: WorkflowConfig; id: string } {
   let sequence = Object.keys(config.workflows.items).length + 1;
   let id = `workflow-${sequence}`;
   while (config.workflows.items[id]) id = `workflow-${++sequence}`;
-  const role = Object.keys(config.roles)[0] ?? "orchestrator";
-  const workflow: Workflow = { name: t("workflowSettings.workflowsNewName"), stages: [{ id: t("workflowSettings.workflowsNewStage"), role }] };
+  const workflow: Workflow = { name: t("workflowSettings.workflowsNewName"), stages: [{ id: t("workflowSettings.workflowsNewStage"), agent: defaultAgent }] };
   return {
     id,
     config: { ...config, workflows: { ...config.workflows, items: { ...config.workflows.items, [id]: workflow } } },
@@ -185,13 +179,12 @@ export function renameStage(config: WorkflowConfig, workflowId: string, index: n
   });
 }
 
-export function addStage(config: WorkflowConfig, workflowId: string): WorkflowConfig {
+export function addStage(config: WorkflowConfig, workflowId: string, defaultAgent = "implementation"): WorkflowConfig {
   return updateWorkflow(config, workflowId, workflow => {
     let sequence = workflow.stages.length + 1;
     let id = `stage-${sequence}`;
     while (workflow.stages.some(stage => stage.id === id)) id = `stage-${++sequence}`;
-    const role = Object.keys(config.roles)[0] ?? "orchestrator";
-    return { ...workflow, stages: [...workflow.stages, { id, role }] };
+    return { ...workflow, stages: [...workflow.stages, { id, agent: defaultAgent }] };
   });
 }
 

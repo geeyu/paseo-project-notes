@@ -915,7 +915,6 @@
   "workflowSettings": {
     "title": "Project plugin · Settings",
     "tabsSpace": "Space",
-    "tabsRoles": "Roles",
     "tabsWorkflows": "Workflows",
     "tabsTemplates": "Templates & skills",
     "loading": "Reading workflow configuration…",

@@ -879,7 +879,6 @@
   "workflowSettings": {
     "title": "项目插件 · 设置",
     "tabsSpace": "空间",
-    "tabsRoles": "角色",
     "tabsWorkflows": "工作流",
     "tabsTemplates": "模板与技能",
     "loading": "正在读取工作流配置…",

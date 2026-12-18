@@ -30,6 +30,8 @@ describe("workflow settings form helpers", () => {
     const first = config();
     const added = addWorkflow(first);
     expect(added.config.workflows.items[added.id]?.stages).toHaveLength(1);
+    expect(added.config.workflows.items[added.id]?.stages[0]?.agent).toBe("implementation");
+    expect(added.config.workflows.items[added.id]?.stages[0]?.role).toBeUndefined();
     const renamed = renameWorkflow(added.config, added.id, "发布流程");
     expect(renamed.workflows.items[added.id]?.name).toBe("发布流程");
     expect(setDefaultWorkflow(renamed, added.id).workflows.default).toBe(added.id);
@@ -82,8 +84,8 @@ describe("workflow settings form helpers", () => {
 
   it("locates issues to the tab that owns them and classifies blockers vs warnings", () => {
     expect(issueTab({ code: "template.invalid_variable", path: "space.title" })).toBe("space");
-    expect(issueTab({ code: "role.unmapped", path: "workflows.items.direct.stages.0.role" })).toBe("roles");
-    expect(issueTab({ code: "profile.missing", path: "workflows.items.direct.stages.0.role" })).toBe("roles");
+    expect(issueTab({ code: "role.unmapped", path: "workflows.items.direct.stages.0.role" })).toBe("workflows");
+    expect(issueTab({ code: "profile.missing", path: "workflows.items.direct.stages.0.agent" })).toBe("workflows");
     expect(issueTab({ code: "skill.missing", path: "workflows.items.direct.stages.0.skills" })).toBe("templates");
     expect(issueTab({ code: "workflow.default_missing", path: "workflows/default" })).toBe("workflows");
     expect(issueLevel({ code: "role.unmapped" })).toBe("error");
