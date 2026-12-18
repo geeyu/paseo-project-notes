@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, typ
 import { Platform, Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, readDashboardRpc, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { NoteDetail, type QuickToggle } from "./detail";
+import { WideSheet } from "./wide-sheet";
 import { collectTags, tagKey } from "../shared/organize";
 import { EditorForm, editorFor, newFields, type Editor } from "./editor";
 import { ActionMenu, Banner, Button, Chip, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, space, toneColor, withAlpha, type MenuAction } from "./kit";
@@ -1023,23 +1024,23 @@ function Board({ theme, host, layout, navigation, dashboard: board, queryKey, pa
       <Button theme={theme} label={createLabel} icon="Plus" variant="primary" grow disabled={!board.data} onPress={() => openCreate()} />
     </View> : null}
 
-    <Modal title={sheetTitle} open={sheet !== null && (sheet.mode === "editor" || (sheetItem !== null && !compact))} onOpenChange={open => { if (!open) dismissSheet(); }}>
-      {/* The editor bounds its own scrolling so 保存 stays pinned; the detail is content-sized. */}
-      <Modal.Content scrollable={!editor} contentContainerStyle={editor ? { padding: 0, gap: 0 } : { padding: space.xl, paddingBottom: 96, gap: space.lg }}>
-        {sheet?.mode === "detail" && sheetItem ? <>
-          {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
-          <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setPurgeItem(sheetItem); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={() => openDesign(sheetItem.id)} {...filing(sheetItem)}
-            parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
-            onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
-            onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgent(sheetItem)}
-            onOpenSession={openAgent} onOpenSettings={openSettings} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} />
-        </> : null}
+    <Modal title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onOpenChange={open => { if (!open) dismissSheet(); }}>
+      {/* The editor bounds its own scrolling so 保存 stays pinned. */}
+      <Modal.Content scrollable={!editor} contentContainerStyle={editor ? { padding: 0, gap: 0 } : { padding: space.xl, gap: space.lg }}>
         {editor ? <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
           pools={pools} modules={modules} repos={editorRepos} knownTags={knownTags} onFiling={(poolId, moduleId) => updateDraft({ poolId, moduleId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
           onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={fields => void save(true, fields)} onChooseAgent={fields => void startWithAgent(fields)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} /> : null}
       </Modal.Content>
     </Modal>
+    <WideSheet theme={theme} title={sheetTitle} open={sheet?.mode === "detail" && sheetItem !== null && !compact} onClose={dismissSheet}>
+      {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
+      {sheet?.mode === "detail" && sheetItem ? <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setPurgeItem(sheetItem); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={() => openDesign(sheetItem.id)} {...filing(sheetItem)}
+        parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
+        onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
+        onOpenItem={target => openDetail(target, true)} onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgent(sheetItem)}
+        onOpenSession={openAgent} onOpenSettings={openSettings} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} /> : null}
+    </WideSheet>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
     <DesignsPanel theme={theme} hostId={host.id} open={designsOpen} onClose={() => setDesignsOpen(false)}
       onOpenDesign={design => {

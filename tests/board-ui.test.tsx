@@ -466,6 +466,13 @@ describe("NotesSurface actions", () => {
     expect(host.copies).toEqual(["只看正确性"]);
     expect(host.toasts).toEqual(["已复制"]);
     await press(root, "评审提示词");
+    // Non-task details keep the same property controls as tasks (pin, priority, delete, due, tags).
+    const properties = root.find(node => node.props.testID === "detail-properties");
+    const labels = properties.findAll(node => node.props.accessibilityLabel).map(node => node.props.accessibilityLabel);
+    expect(labels).toEqual(expect.arrayContaining(["置顶", "标为重点", "删除"]));
+    const cardText = properties.findAll(node => is(node, "Text")).map(node => node.props.children).flat().join(" ");
+    expect(cardText).toContain("截止");
+    expect(cardText).toContain("标签");
     // The design line reads on its own while the board shows; the presses here must add no read or write.
     expect(host.calls.slice(before).map(call => call.method).filter(method => method !== "project-notes.design-status")).toEqual([]);
   });

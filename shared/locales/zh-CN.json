@@ -220,7 +220,7 @@
     "quickHint": "已显示在每个 Agent 的输入框上方，点按即发；会打断回合或取消审批时先问你。",
     "quickTemplateHint": "含变量：点按胶囊会先打开填写。",
     "due": "截止",
-    "dueNone": "无截止日期",
+    "dueNone": "未设置",
     "tags": "标签",
     "tagsNone": "没有标签",
     "imageOpen": "查看大图",

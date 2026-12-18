@@ -1,0 +1,39 @@
+import { t } from "../shared/text";
+import type { PluginTheme } from "@getpaseo/plugin";
+import { IconButton, Spacer, fontSize, hairline, radius, space } from "./kit";
+import { ScrollView } from "@getpaseo/plugin/client/react-native";
+import { useEffect, type ReactNode } from "react";
+import { Platform, Pressable, Text, View } from "react-native";
+
+/**
+ * Wide centered dialog for long-form surfaces (task detail) that need more room than the host's 520px Modal.
+ * Renders inside the plugin surface with a backdrop, header close button and Esc handling.
+ */
+export function WideSheet({ theme, title, open, onClose, maxWidth = 860, children }: {
+  theme: PluginTheme; title: string; open: boolean; onClose(): void; maxWidth?: number; children: ReactNode;
+}) {
+  const { colors } = theme;
+  useEffect(() => {
+    if (!open || Platform.OS !== "web" || typeof window === "undefined") return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+  if (!open) return null;
+  return <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 40, alignItems: "center", justifyContent: "center", padding: space.lg }}>
+    <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={onClose}
+      style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.55)" }} />
+    <View style={{ width: "100%", maxWidth, maxHeight: "90%", overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline,
+      borderColor: colors.border, backgroundColor: colors.surface0 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 48, paddingHorizontal: space.lg,
+        borderBottomWidth: hairline, borderBottomColor: colors.border }}>
+        <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title}</Text>
+        <Spacer />
+        <IconButton theme={theme} icon="X" label={t("spacePanelUi.close")} onPress={onClose} />
+      </View>
+      <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ padding: space.xl, gap: space.lg }}>
+        {children}
+      </ScrollView>
+    </View>
+  </View>;
+}
