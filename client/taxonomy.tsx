@@ -39,8 +39,8 @@ export function ScopeSelect({ theme, pools, filters, stats, needsCount, value, o
   const item = (key: string, title: string, count: number | undefined, selected: boolean, onPress: () => void, leading?: string, indent = false) =>
     <Pressable key={key} accessibilityRole="menuitem" accessibilityLabel={title} accessibilityState={{ selected }} onPress={onPress}
       style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingVertical: space.xs + 2, paddingHorizontal: space.sm, paddingLeft: indent ? space.xl : space.sm,
-        borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "info", "soft") : pressed ? colors.surface1 : "transparent" })}>
-      {leading ? <Icon name={leading} size={14} color={selected ? toneColor(theme, "info", "mark") : colors.foregroundMuted} /> : null}
+        borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "accent", "soft") : pressed ? colors.surface1 : "transparent" })}>
+      {leading ? <Icon name={leading} size={14} color={selected ? colors.accent : colors.foregroundMuted} /> : null}
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{title}</Text>
       {count !== undefined ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{count}</Text> : null}
     </Pressable>;
@@ -75,12 +75,13 @@ export function ScopeSelect({ theme, pools, filters, stats, needsCount, value, o
 }
 
 /** One bound repository in a pool's ordered list: star makes it the default, X unbinds it. */
-function BoundRepoRow({ theme, repo, isDefault, onSetDefault, onRemove, disabled }: {
-  theme: PluginTheme; repo: { id: string; name: string; path?: string }; isDefault: boolean;
+function BoundRepoRow({ theme, repo, isDefault, last = false, onSetDefault, onRemove, disabled }: {
+  theme: PluginTheme; repo: { id: string; name: string; path?: string }; isDefault: boolean; last?: boolean;
   onSetDefault(): void; onRemove(): void; disabled: boolean;
 }) {
   const { colors } = theme;
-  return <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.sm, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+  return <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.sm, paddingHorizontal: space.xs,
+    borderBottomWidth: last ? 0 : hairline, borderBottomColor: colors.border }}>
     <IconButton theme={theme} icon="Star" size="sm" active={isDefault} tone={isDefault ? "warning" : undefined} label={isDefault ? t("library.repoDefault") : t("taxonomyUi.setDefaultRepo", { name: repo.name })}
       disabled={disabled} onPress={isDefault ? () => undefined : onSetDefault} />
     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
@@ -168,8 +169,8 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, app
             return <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} accessibilityState={{ selected }}
               onPress={() => { setSelectedPoolId(pool.id); setConfirmPoolDelete(null); }}
               style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.md,
-                borderWidth: hairline, borderColor: selected ? toneColor(theme, "info", "line") : colors.border, backgroundColor: selected ? toneColor(theme, "info", "soft") : pressed ? colors.surface2 : colors.surface0 })}>
-              <Icon name="Folder" size={14} color={selected ? toneColor(theme, "info", "mark") : colors.foregroundMuted} />
+                borderWidth: hairline, borderColor: selected ? colors.accent : colors.border, backgroundColor: selected ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface0 })}>
+              <Icon name="Folder" size={14} color={selected ? colors.accent : colors.foregroundMuted} />
               <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{pool.name}</Text>
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{stats.pool.get(pool.id) ?? 0}</Text>
             </Pressable>;
@@ -208,11 +209,11 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, app
             <Spacer />
             {addableRepos.length ? <Button theme={theme} label={t("taxonomyUi.addRepo")} icon="Plus" size="sm" variant="secondary" disabled={busy} onPress={() => setAddRepoOpen(true)} /> : null}
           </View>
-          <View style={{ gap: space.xs }}>
-            {(selectedPool.repoIds ?? []).map((repoId, index) => {
+          <View style={{ gap: 0 }}>
+            {(selectedPool.repoIds ?? []).map((repoId, index, all) => {
               const repo = repos.find(entry => entry.id === repoId);
               if (!repo) return null;
-              return <BoundRepoRow key={repo.id} theme={theme} repo={repo} isDefault={index === 0}
+              return <BoundRepoRow key={repo.id} theme={theme} repo={repo} isDefault={index === 0} last={index === all.length - 1}
                 disabled={busy} onSetDefault={() => setDefaultRepo(selectedPool, index)} onRemove={() => toggleRepo(selectedPool, repo.id)} />;
             })}
             {!(selectedPool.repoIds ?? []).length ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.repoNone")}</Text> : null}

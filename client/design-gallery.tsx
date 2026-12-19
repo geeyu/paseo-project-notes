@@ -49,7 +49,7 @@ function DesignStatusBadge({ theme, design }: { theme: PluginTheme; design: Desi
 
 function MiniPreview({ theme, design }: { theme: PluginTheme; design: DesignLibraryEntryView }) {
   const { colors } = theme;
-  const titles = [...(design.stageTitles ?? []), ...(design.artboards ?? [])].filter(Boolean);
+  const titles = Array.from(new Set([...(design.stageTitles ?? []), ...(design.artboards ?? [])].filter(Boolean)));
   const count = designArtboardCount(design);
   const joined = `${design.title} ${titles.join(" ")}`.toLowerCase();
   const soft = toneColor(theme, "accent", "soft");
@@ -83,21 +83,30 @@ function MiniPreview({ theme, design }: { theme: PluginTheme; design: DesignLibr
   }
   if (count <= 1) {
     const label = titles[0] ?? design.title;
-    return <View style={{ flex: 1, backgroundColor: colors.surface0, borderWidth: hairline, borderColor: colors.border, borderRadius: 8, alignItems: "center", justifyContent: "center", gap: 6, padding: 8 }}>
+    return <View style={{ flex: 1, backgroundColor: colors.surface0, borderWidth: hairline, borderColor: colors.border, borderRadius: 8, padding: 8, gap: 5 }}>
+      <View style={{ height: 7, borderRadius: 4, backgroundColor: colors.surface2, flexDirection: "row", alignItems: "center", gap: 2, paddingHorizontal: 4 }}>
+        {[0, 1, 2].map(index => <View key={index} style={{ width: 2, height: 2, borderRadius: 1, backgroundColor: colors.foregroundMuted, opacity: 0.55 }} />)}
+      </View>
       <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 11, fontWeight: "700" }}>{label}</Text>
-      <View style={{ width: 46, height: 12, borderRadius: radius.full, backgroundColor: colors.accent }} />
+      <View style={{ height: 5, width: "82%", borderRadius: 3, backgroundColor: colors.surface2 }} />
+      <View style={{ height: 5, width: "62%", borderRadius: 3, backgroundColor: colors.surface2 }} />
+      <View style={{ marginTop: "auto", flexDirection: "row", alignItems: "center", gap: 4, paddingRight: 16 }}>
+        <View style={{ width: 28, height: 7, borderRadius: radius.full, backgroundColor: soft, borderWidth: hairline, borderColor: colors.accent }} />
+        <View style={{ width: 20, height: 7, borderRadius: radius.full, backgroundColor: colors.surface2 }} />
+        <View style={{ width: 14, height: 7, borderRadius: radius.full, backgroundColor: colors.surface2 }} />
+      </View>
     </View>;
   }
   const grid = count >= 4;
-  return <View style={{ width: 74, height: 110, marginHorizontal: "auto", backgroundColor: colors.surface0, borderWidth: hairline, borderColor: colors.border, borderRadius: 10, padding: 6, gap: 4 }}>
+  return <View style={{ flex: 1, width: 74, marginHorizontal: "auto", backgroundColor: colors.surface0, borderWidth: hairline, borderColor: colors.border, borderRadius: 10, padding: 6, gap: 4 }}>
     <View style={{ height: 6, width: "42%", borderRadius: 3, backgroundColor: colors.foreground, opacity: 0.7 }} />
     <View style={{ flexDirection: "row", gap: 3 }}>
       {[0, 1, 2].map(index => <View key={index} style={{ flex: 1, height: 8, borderRadius: 3, backgroundColor: index === 0 ? colors.accent : colors.surface2 }} />)}
     </View>
     {grid ? <View style={{ flex: 1, flexDirection: "row", flexWrap: "wrap", gap: 3 }}>
-      {[0, 1, 2, 3].map(index => <View key={index} style={{ width: "47%", height: 30, borderRadius: 4, backgroundColor: index % 2 === 1 ? soft : colors.surface2, borderWidth: line, borderColor: index % 2 === 1 ? colors.accent : colors.border }} />)}
+      {[0, 1, 2, 3].map(index => <View key={index} style={{ width: "47%", height: 26, borderRadius: 4, backgroundColor: index % 2 === 1 ? soft : colors.surface2, borderWidth: line, borderColor: index % 2 === 1 ? colors.accent : colors.border }} />)}
     </View> : <>
-      <View style={{ height: 20, borderRadius: 5, backgroundColor: colors.surface2, borderWidth: line, borderColor: colors.border }} />
+      <View style={{ height: 18, borderRadius: 5, backgroundColor: colors.surface2, borderWidth: line, borderColor: colors.border }} />
       <View style={{ flex: 1, borderRadius: 5, backgroundColor: soft, borderWidth: line, borderColor: colors.accent }} />
     </>}
   </View>;
@@ -110,11 +119,11 @@ function GalleryCard({ theme, design, poolName, onOpen, onMore }: {
   const pages = designArtboardCount(design);
   const linked = Boolean(design.noteId);
   const time = relativeTime(design.updatedAt ?? design.createdAt ?? "");
-  return <View style={{ position: "relative", borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("designLibrary.openWhiteboard", { title: design.title })}
+  return <View style={{ position: "relative", flex: 1, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
+    <Pressable testID={`design-card-${design.key}-${design.slug}`} accessibilityRole="button" accessibilityLabel={t("designLibrary.openWhiteboard", { title: design.title })}
       onPress={() => onOpen(design)}
-      style={({ pressed }) => ({ backgroundColor: pressed ? colors.surface2 : "transparent" })}>
-      <View style={{ height: 116, backgroundColor: colors.surface2, borderBottomWidth: hairline, borderBottomColor: colors.border, padding: 10, overflow: "hidden" }}>
+      style={({ pressed }) => ({ flex: 1, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
+      <View style={{ height: 148, backgroundColor: colors.surface2, borderBottomWidth: hairline, borderBottomColor: colors.border, paddingHorizontal: 10, paddingTop: 28, paddingBottom: 28, overflow: "hidden" }}>
         <DesignStatusBadge theme={theme} design={design} />
         <MiniPreview theme={theme} design={design} />
         <View style={{ position: "absolute", bottom: 7, right: 7, zIndex: 2, flexDirection: "row", alignItems: "center", gap: 3,
@@ -123,9 +132,9 @@ function GalleryCard({ theme, design, poolName, onOpen, onMore }: {
           {(design.reportCount ?? 0) > 0 ? <Icon name="FileText" size={11} color="#FFFFFF" /> : null}
         </View>
       </View>
-      <View style={{ paddingHorizontal: 10, paddingTop: 9, paddingBottom: 10, gap: 5 }}>
+      <View style={{ flex: 1, paddingHorizontal: 10, paddingTop: 9, paddingBottom: 10, gap: 5 }}>
         <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 4 }}>
-          <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, paddingRight: 32, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600", lineHeight: 19 }}>{design.title}</Text>
+          <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, minHeight: 38, paddingRight: 32, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600", lineHeight: 19 }}>{design.title}</Text>
         </View>
         <View style={{ marginTop: "auto", flexDirection: "row", alignItems: "center", gap: 5, minWidth: 0 }}>
           {linked ? <View accessibilityLabel={t("designGallery.linkedTask")}><Icon name="Link" size={11} color={colors.accent} /></View> : null}
@@ -136,9 +145,9 @@ function GalleryCard({ theme, design, poolName, onOpen, onMore }: {
         </View>
       </View>
     </Pressable>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("ui.moreTitle", { title: design.title })} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+    <Pressable testID={`design-card-more-${design.key}-${design.slug}`} accessibilityRole="button" accessibilityLabel={t("ui.moreTitle", { title: design.title })} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
       onPress={() => onMore(design)}
-      style={({ pressed }) => ({ position: "absolute", top: 118, right: 2, width: 36, height: 36, borderRadius: radius.sm, alignItems: "center", justifyContent: "center",
+      style={({ pressed }) => ({ position: "absolute", top: 150, right: 2, width: 36, height: 36, borderRadius: radius.sm, alignItems: "center", justifyContent: "center",
         backgroundColor: pressed ? colors.surface2 : "transparent" })}>
       <Icon name="Ellipsis" size={16} color={colors.foregroundMuted} />
     </Pressable>
@@ -216,8 +225,8 @@ export function DesignGallery({ theme, designs, poolFilterId, needle, searchText
           ? <View style={{ flex: 1, justifyContent: "center" }}><EmptyState theme={theme} icon="Search" tone="violet"
               title={needle ? t("designGallery.noMatches", { query: searchText.trim() }) : t("designGallery.noFilterMatches")}
               message={t("designGallery.noMatchesHint")} action={{ label: t("designGallery.clearFilters"), onPress: onClearFilters }} /></View>
-          : <View style={{ flexDirection: "row", flexWrap: "wrap", marginHorizontal: -5 }}>
-            {visible.map(design => <View key={`${design.key}/${design.slug}`} style={{ width: `${100 / columns}%` as never, padding: 5 }}>
+          : <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "stretch", marginHorizontal: -5 }}>
+            {visible.map(design => <View key={`${design.key}/${design.slug}`} style={{ width: `${100 / columns}%` as never, padding: 5, alignItems: "stretch" }}>
               <GalleryCard theme={theme} design={design} poolName={poolNameOf(design)} onOpen={onOpen} onMore={onMore} />
             </View>)}
           </View>}

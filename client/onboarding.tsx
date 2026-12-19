@@ -106,7 +106,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask }: {
   const dashboard = dashboardQuery.data;
   const hasTasks = Boolean(dashboard && "boards" in dashboard && dashboard.boards?.some(board => board.items.some(item => item.kind === "task" && item.deletedAt === null)));
   const hasBoundPool = Boolean(taxonomyQuery.data?.pools.some(pool => pool.repoIds.length > 0));
-  const steps: Array<{ title: string; body: string; actions: Array<{ label: string; primary?: boolean; onPress(): void }> }> = [
+  const steps: Array<{ title: string; body: string; actions: Array<{ label: string; onPress(): void }> }> = [
     {
       title: t("onboarding.step1Title"),
       body: t("onboarding.step1Body"),
@@ -115,7 +115,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask }: {
     {
       title: t("onboarding.step3Title"),
       body: t("onboarding.step3Body"),
-      actions: [{ label: t("onboarding.step3Action"), primary: true, onPress: () => { dismiss(); onNewTask?.(); } }],
+      actions: [{ label: t("onboarding.step3Action"), onPress: () => { dismiss(); onNewTask?.(); } }],
     },
   ];
   return <Modal title={t("onboarding.title")} open={open} onOpenChange={value => { if (!value) dismiss(); }}>
@@ -130,7 +130,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask }: {
             <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{step.title}</Text>
             <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{step.body}</Text>
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2, marginTop: space.xs }}>
-              {step.actions.map(action => <Button key={action.label} theme={theme} size="sm" variant={action.primary ? "primary" : "secondary"} label={action.label} onPress={action.onPress} />)}
+              {step.actions.map(action => <Button key={action.label} theme={theme} size="sm" variant="secondary" label={action.label} onPress={action.onPress} />)}
             </View>
           </View>
         </View>)}
@@ -151,7 +151,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask }: {
         </View> : null}
       </View> : null}
       <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap" }}>
-        <Button theme={theme} label={t("onboarding.finish")} grow onPress={dismiss} />
+        <Button theme={theme} label={t("onboarding.finish")} variant="primary" grow onPress={dismiss} />
         <Button theme={theme} label={t("onboarding.dismiss")} variant="ghost" onPress={dismiss} />
       </View>
     </Modal.Content>

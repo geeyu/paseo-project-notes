@@ -7,7 +7,7 @@ import { cloneElement, useEffect, useState, type ReactElement } from "react";
 import { Modal, Icon, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
 import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
-import { Banner, Button, Chip, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { Banner, Button, Chip, EmptyState, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { MARK_HUES, NoteMeta, StatusSegmented, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignListCard, designStatusList } from "./design";
@@ -340,13 +340,12 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     {showTabs && tab === "designs" ? <View testID="detail-designs" style={{ gap: space.sm }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.designsTitle", { count: designs.length })}</Text>
-        {canCreateDesign ? <Button theme={theme} label={t("detail.newDesign")} icon="Plus" size="sm" onPress={() => { setDesignError(null); setNewDesignOpen(true); }} /> : null}
+        {canCreateDesign && designs.length ? <Button theme={theme} label={t("detail.newDesign")} icon="Plus" size="sm" onPress={() => { setDesignError(null); setNewDesignOpen(true); }} /> : null}
       </View>
       {designs.length ? designs.map((entry, index) => <DesignListCard key={entry.slug ?? index} theme={theme} status={entry}
         onOpen={onOpenDesign} onOpenReport={onOpenDesignReport} />)
-        : <View style={{ alignItems: "center", padding: space.lg, borderRadius: radius.md, borderWidth: hairline, borderStyle: "dashed", borderColor: colors.border }}>
-          <Text style={{ textAlign: "center", color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{t("detail.noDesigns")}</Text>
-        </View>}
+        : <EmptyState theme={theme} icon="LayoutGrid" tone="accent" title={t("detail.noDesigns")} message={t("detail.noDesignsHint")}
+          action={canCreateDesign ? { label: t("detail.newDesign"), icon: "Plus", onPress: () => { setDesignError(null); setNewDesignOpen(true); } } : undefined} />}
     </View> : <>
     <View style={{ gap: space.sm }}>
       {item.body ? <NoteBody theme={theme} body={item.body} hostId={hostId} onOpenImage={setImagePreview} />
@@ -363,7 +362,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         </View>
         {filingOpen && onFiling ? <View style={{ gap: 2, padding: space.xs, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
           {pools?.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} onPress={() => { onFiling(pool.id); setFilingOpen(false); }}
-            style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: item.poolId === pool.id ? toneColor(theme, "info", "soft") : "transparent" }}>
+            style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: item.poolId === pool.id ? toneColor(theme, "accent", "soft") : "transparent" }}>
             <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{pool.name}</Text>
           </Pressable>)}
         </View> : null}

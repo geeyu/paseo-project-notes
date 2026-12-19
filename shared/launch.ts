@@ -146,7 +146,7 @@ export const bindWorkspaceRpc = defineRpc({
   output: launchRecordSchema,
 });
 export const unbindWorkspaceRpc = defineRpc({ name: "project-notes.unbind-workspace", input: z.object({ launchId: z.string().min(8).max(100) }), output: z.object({ ok: z.literal(true) }) });
-/** A note typed in a Space's footer: it lands in 收集箱 with the Space's repository as its start target, already linked. */
+/** A note typed in a Space's footer: it lands in 随手记 with the Space's repository as its start target, already linked. */
 export const bindNewNoteRpc = defineRpc({
   name: "project-notes.bind-new-note",
   input: z.object({

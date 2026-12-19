@@ -8,7 +8,7 @@ import type { BoardItem, BoardSnapshot } from "../shared/board";
 import { templateVariables } from "../shared/composer";
 import { QUICK_LIMIT, QUICK_PILL_LIMIT, pillLabel, quickEntries, quickRef, quickSettingsRpc, type QuickEntry } from "../shared/quick";
 import type { QuickStore } from "./quick-store";
-import { Badge, Banner, Button, EmptyState, IconButton, fontSize, hairline, hue, radius, space, toneColor } from "./kit";
+import { Badge, Banner, Button, EmptyState, IconButton, fontSize, hairline, radius, space, toneColor } from "./kit";
 
 /** Whether a prompt needs its {{variables}} filled before it can go out (the picker's own test). */
 export const isTemplate = (item: Pick<BoardItem, "title" | "body">) => templateVariables(item.body || item.title).length > 0;
@@ -95,10 +95,10 @@ export const quickChanges = {
 };
 
 /** A pill as the composer draws it, for the strip and the manager's preview. */
-function PillPreview({ theme, label, icon = "Zap", tone = "violet" }: { theme: PluginTheme; label: string; icon?: string; tone?: "violet" | "amber" }) {
+function PillPreview({ theme, label, icon = "Zap" }: { theme: PluginTheme; label: string; icon?: string }) {
   return <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 1, minWidth: 0, maxWidth: 200, height: 24, paddingHorizontal: space.sm, borderRadius: radius.full, borderWidth: hairline,
-    borderColor: toneColor(theme, tone, "line"), backgroundColor: theme.colors.surface1 }}>
-    <View style={{ flexShrink: 0 }}><Icon name={icon} size={12} color={hue(theme, tone)} /></View>
+    borderColor: theme.colors.border, backgroundColor: theme.colors.surface0 }}>
+    <View style={{ flexShrink: 0 }}><Icon name={icon} size={12} color={toneColor(theme, "accent", "mark")} /></View>
     <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.colors.foreground, fontSize: fontSize.meta }}>{label}</Text>
   </View>;
 }
@@ -114,28 +114,28 @@ function PillRow({ theme, shown }: { theme: PluginTheme; shown: readonly QuickEn
  * manager. With nothing chosen it says how to choose.
  */
 export function QuickStrip({ theme, entries, compact, onManage }: { theme: PluginTheme; entries: readonly QuickEntry[]; compact: boolean; onManage: () => void }) {
-  const shown = entries.filter(entry => !entry.hidden), violet = toneColor(theme, "violet", "mark");
+  const shown = entries.filter(entry => !entry.hidden), accent = toneColor(theme, "accent", "mark");
   return <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}>
     <Pressable testID="quick-strip" accessibilityRole="button" accessibilityLabel={t("quick.stripLabel", { count: shown.length })} onPress={onManage}
-      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 40, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline,
-        borderColor: toneColor(theme, "violet", "line"), backgroundColor: toneColor(theme, "violet", "soft"), opacity: pressed ? 0.8 : 1 })}>
-      <View style={{ flexShrink: 0 }}><Icon name="Zap" size={16} color={violet} /></View>
+      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 40, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.lg, borderWidth: hairline,
+        borderColor: theme.colors.border, backgroundColor: pressed ? theme.colors.surface2 : theme.colors.surface1, opacity: pressed ? 0.85 : 1 })}>
+      <View style={{ flexShrink: 0 }}><Icon name="Zap" size={16} color={accent} /></View>
       <Text numberOfLines={1} style={{ flexShrink: 0, color: theme.colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("quick.stripTitle")}</Text>
       {shown.length ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, flexGrow: 1, flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
         {compact ? <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("quick.stripCount", { count: shown.length })}</Text> : <PillRow theme={theme} shown={shown} />}
       </View> : <Text numberOfLines={compact ? 2 : 1} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("quick.stripEmpty")}</Text>}
-      <Text style={{ flexShrink: 0, color: hue(theme, "violet", "text"), fontSize: fontSize.small, fontWeight: "500" }}>{t("quick.manage")}</Text>
-      <View style={{ flexShrink: 0 }}><Icon name="ChevronRight" size={14} color={violet} /></View>
+      <Text style={{ flexShrink: 0, color: accent, fontSize: fontSize.small, fontWeight: "500" }}>{t("quick.manage")}</Text>
+      <View style={{ flexShrink: 0 }}><Icon name="ChevronRight" size={14} color={accent} /></View>
     </Pressable>
   </View>;
 }
 
 /** Why an entry shows no pill (or opens a form), as the manager names it; `items` is the board's copy, when loaded. */
-function entryNotes(entry: QuickEntry, item: BoardItem | null | undefined): { label: string; tone: "violet" | "neutral" | "danger" }[] {
-  const notes: { label: string; tone: "violet" | "neutral" | "danger" }[] = [];
+function entryNotes(entry: QuickEntry, item: BoardItem | null | undefined): { label: string; tone: "accent" | "neutral" | "danger" }[] {
+  const notes: { label: string; tone: "accent" | "neutral" | "danger" }[] = [];
   if (item === null) notes.push({ label: t("quick.missing"), tone: "danger" });
   else if (entry.hidden) notes.push({ label: t("quick.hidden"), tone: "neutral" });
-  if (entry.template) notes.push({ label: t("quick.template"), tone: "violet" });
+  if (entry.template) notes.push({ label: t("quick.template"), tone: "accent" });
   return notes;
 }
 
@@ -168,11 +168,11 @@ export function QuickManager({ theme, open, onClose, entries, find, busy, error,
           if (!item || !onEdit) { setNotice(t("quick.editUnavailable")); return; }
           setNotice(null); onEdit(entry, item);
         };
-        return <View key={quickRef(entry)} style={{ gap: space.xs, paddingVertical: space.xs + 2, paddingLeft: space.md, paddingRight: space.xs, borderRadius: radius.md, borderWidth: hairline,
-          borderColor: entry.hidden ? colors.border : toneColor(theme, "violet", "line"), backgroundColor: entry.hidden ? colors.surface1 : toneColor(theme, "violet", "soft"), opacity: entry.hidden ? 0.75 : 1 }}>
+        return <View key={quickRef(entry)} style={{ gap: space.xs, paddingVertical: space.xs + 2, paddingLeft: space.md, paddingRight: space.xs, borderRadius: radius.lg, borderWidth: hairline,
+          borderColor: entry.hidden ? colors.border : toneColor(theme, "accent", "line"), backgroundColor: entry.hidden ? colors.surface1 : colors.surface1, opacity: entry.hidden ? 0.75 : 1 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
             <Text style={{ width: 18, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{index + 1}</Text>
-            <View style={{ flexShrink: 0 }}><Icon name={entry.template ? "Braces" : "Zap"} size={14} color={entry.hidden ? colors.foregroundMuted : hue(theme, "violet")} /></View>
+            <View style={{ flexShrink: 0 }}><Icon name={entry.template ? "Braces" : "Zap"} size={14} color={entry.hidden ? colors.foregroundMuted : toneColor(theme, "accent", "mark")} /></View>
             <View style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 3 }}>
               <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{title}</Text>
               {notes.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>{notes.map(note => <Badge key={note.label} theme={theme} label={note.label} tone={note.tone} />)}</View> : null}
@@ -185,7 +185,7 @@ export function QuickManager({ theme, open, onClose, entries, find, busy, error,
             <Button theme={theme} label={t("quick.delete")} accessibilityLabel={t("quick.deleteTitle", { title })} icon="Trash2" size="sm" tone="danger" disabled={busy} onPress={() => onRemove(entry)} />
           </View>
         </View>;
-      })}</View> : <EmptyState theme={theme} icon="Zap" tone="violet" title={t("quick.emptyTitle")} message={t("quick.emptyMessage")} />}
+      })}</View> : <EmptyState theme={theme} icon="Zap" tone="accent" title={t("quick.emptyTitle")} message={t("quick.emptyMessage")} />}
     </Modal.Content>
   </Modal>;
 }

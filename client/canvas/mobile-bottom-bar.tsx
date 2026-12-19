@@ -248,6 +248,7 @@ export function MobileBottomBar({
       )}
 
       <Pressable
+        testID="canvas-annotate"
         accessibilityRole="button"
         accessibilityLabel={middleA11y}
         accessibilityState={{ disabled: middleDisabled, selected: annotate && !hasPending }}

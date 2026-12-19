@@ -37,6 +37,7 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
   const spaceConfig = useSpaceConfig(hostId ?? "", open);
   const spaces = spacePanel.data?.spaces ?? [];
   const log = spacePanel.data?.log ?? [];
+  useEffect(() => { if (tab === "log" && log.length === 0) setTab("done"); }, [tab, log.length]);
   const doneItems = useMemo(() => items.filter(item => item.kind === "task" && item.status === "done" && item.deletedAt === null)
     .sort((a, b) => (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt)), [items]);
   const trashItems = useMemo(() => items.filter(item => item.deletedAt !== null).sort((a, b) => (b.deletedAt ?? "").localeCompare(a.deletedAt ?? "")), [items]);
@@ -68,7 +69,7 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
     const bound = spaceOfNote(spaces, mode, item);
     const busy = busyKey === itemKey(item);
     const design = designs[item.id] ?? null;
-    return <View key={itemKey(item)} style={{ gap: space.xs + 2, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+    return <View key={itemKey(item)} style={{ gap: space.xs + 2, padding: space.sm + 2, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         <Pressable accessibilityRole="button" accessibilityLabel={item.title} style={{ flex: 1, minWidth: 0 }} onPress={() => onOpenItem?.(item)}>
           <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{item.title}</Text>
@@ -98,7 +99,7 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
 
   const trashRow = (item: BoardItem) => {
     const busy = busyKey === itemKey(item);
-    return <View key={itemKey(item)} style={{ gap: space.xs + 2, padding: space.sm + 2, borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: colors.border, backgroundColor: colors.surface1 }}>
+    return <View key={itemKey(item)} style={{ gap: space.xs + 2, padding: space.sm + 2, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         {item.kind === "task" ? <StatusGlyph theme={theme} status={item.status} size={14} /> : <Icon name={item.kind === "prompt" ? "Terminal" : "Lightbulb"} size={14} color={colors.foregroundMuted} />}
         <Pressable accessibilityRole="button" accessibilityLabel={item.title} style={{ flex: 1, minWidth: 0 }} onPress={() => onOpenItem?.(item)}>
@@ -130,7 +131,6 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
   return <Modal title={t("archivePage.title")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
       <ArchiveTabs theme={theme} value={tab} onChange={value => { setTab(value); setConfirmEmpty(false); setPurgeTarget(null); }} counts={{ done: doneItems.length, trash: trashItems.length, log: log.length }} />
-      {spacePanel.isError ? <Banner theme={theme} tone="warning" message={t("archivePage.spacePanelUnavailable", { error: spacePanel.error.message })} action={{ label: t("board.retry"), onPress: () => void spacePanel.refetch() }} /> : null}
       {tab === "done" ? <>
         {doneItems.length ? doneItems.slice(0, 100).map(doneRow) : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, paddingVertical: space.md }}>{t("archivePage.doneEmpty")}</Text>}
       </> : null}

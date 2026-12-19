@@ -338,7 +338,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     return entries;
   }), [sections, needle, closedSections]);
   const list = <FlatList data={listEntries} keyExtractor={entry => entry.key} initialNumToRender={12} maxToRenderPerBatch={12} windowSize={5}
-    style={{ flex: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.xs, paddingBottom: compact ? 72 : space.xxl }}
+    style={{ flex: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.sm, gap: 6, paddingBottom: compact ? 72 : space.xxl }}
     renderItem={({ item: entry }) => {
       if ("item" in entry) return row(entry.item);
       if ("empty" in entry) return <Text style={{ paddingHorizontal: space.md, paddingTop: space.xs, paddingBottom: space.sm, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("board.none")}</Text>;

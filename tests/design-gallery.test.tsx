@@ -89,7 +89,7 @@ describe("DesignGallery", () => {
     expect(labels(renderer)).toContain("打开设计白板：拍照诊断核心链路架构");
     expect(labels(renderer)).not.toContain("打开设计白板：已归档设计");
     expect(labels(renderer)).not.toContain("打开设计白板：历史报告");
-    expect(JSON.stringify(renderer.toJSON())).toContain("未归类");
+    expect(JSON.stringify(renderer.toJSON())).toContain("随手记");
 
     await press(renderer, "待确认 1");
     expect(labels(renderer)).toContain("打开设计白板：首页改版");
@@ -146,7 +146,7 @@ describe("DesignCardMenu", () => {
     const renderer = await render(createElement(DesignCardMenu, { theme, design: design({ lifecycleState: "in_review" }), pools: [
       { id: "prj_web", name: "AI 伴学", color: "blue", order: 0, createdAt: "" }, { id: "prj_checkout", name: "教研云", color: "violet", order: 1, createdAt: "" },
     ] as never, tasks: [], poolNameOf, onClose, onOpenCanvas: () => undefined, onExport: () => undefined }));
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["打开画布", "重命名", "更改归属项目", "关联任务", "导出与分享", "删除设计"]));
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["打开画布", "重命名", "更改归属项目", "关联任务", "分享", "删除设计"]));
     await press(renderer, "更改归属项目");
     await press(renderer, "教研云");
     expect(host.calls.find(call => call.name === "project-notes.design-library.update-meta")!.input).toMatchObject({ key: "note-task-1", slug: "home", poolId: "prj_checkout" });

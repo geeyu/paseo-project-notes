@@ -161,7 +161,7 @@ export function NoteMeta({ theme, item, project }: { theme: PluginTheme; item: B
 function PressableFrame({ theme, label, onPress, selected = false, selectedColor, base = "transparent", hovered, style, children }: {
   theme: PluginTheme; label: string; onPress: () => void; selected?: boolean; selectedColor?: string; base?: string; hovered: string; style?: StyleProp<ViewStyle>; children: ReactNode;
 }) {
-  return <View style={[{ borderRadius: radius.md, overflow: "hidden" }, style]}>
+  return <View style={[{ borderRadius: radius.lg, overflow: "hidden" }, style]}>
     <Pressable accessibilityRole="button" accessibilityLabel={label} aria-selected={selected} onPress={onPress}
       style={state => ({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: selected ? selectedColor ?? theme.colors.surface2 : hover(state).hovered || hover(state).pressed ? hovered : base })} />
     <View style={[touch.through, { flexDirection: "row", alignItems: "flex-start", gap: 10 }]}>{children}</View>
@@ -241,7 +241,7 @@ export const NoteRow = memo(function NoteRow({ theme, item, project, selected = 
       {task ? null : <IconButton theme={theme} icon="Copy" size="sm" label={t("ui.copyTitle", { title: item.title })} onPress={() => actions.copy(item)} />}
       {onMore ? <IconButton theme={theme} icon="Ellipsis" size="sm" label={t("ui.moreTitle", { title: item.title })} onPress={onMore} /> : null}
     </View>;
-  return <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} hovered={colors.surface1} style={{ paddingVertical: 10, paddingHorizontal: space.md }}>
+  return <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={colors.surface1} hovered={colors.surface2} style={{ paddingVertical: 10, paddingHorizontal: space.md, borderWidth: hairline, borderColor: selected ? toneColor(theme, KIND_TONES[item.kind], "line") : colors.border }}>
     <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{leading}</View>
     <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2 }]}>
       <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} />
@@ -389,12 +389,13 @@ export type ArchiveTab = "done" | "trash" | "log";
 
 /** 已完成 / 回收站 / Space 归档记录 tabs of the archive view. */
 export function ArchiveTabs({ theme, value, onChange, counts }: { theme: PluginTheme; value: ArchiveTab; onChange: (value: ArchiveTab) => void; counts?: Partial<Record<ArchiveTab, number>> }) {
+  const options: Array<{ value: ArchiveTab; label: string; count?: number }> = [
+    { value: "done", label: t("archive.tabDone"), count: counts?.done },
+    { value: "trash", label: t("archive.tabTrash"), count: counts?.trash },
+    ...(counts?.log ? [{ value: "log" as const, label: t("archive.tabLog"), count: counts.log }] : []),
+  ];
   return <View testID="archive-tabs">
-    <Tabs theme={theme} value={value} onChange={onChange} options={[
-      { value: "done", label: t("archive.tabDone"), count: counts?.done },
-      { value: "trash", label: t("archive.tabTrash"), count: counts?.trash },
-      { value: "log", label: t("archive.tabLog"), count: counts?.log },
-    ]} />
+    <Tabs theme={theme} value={value} onChange={onChange} options={options} />
   </View>;
 }
 

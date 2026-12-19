@@ -241,7 +241,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
     {error ? <Banner theme={theme} tone="danger" message={t("editor.errorDraftKept", { error })} /> : null}
   </View> : null;
   const bar = { gap: space.md, paddingHorizontal: space.xl, paddingVertical: space.md, borderColor: colors.surface2 };
-  const bodyField = <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => update({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 140 : 160} maxHeight={compact ? 320 : undefined} placeholder={compact && creating && fields.kind === "task" ? t("editor.mobileBodyHintTask") : BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
+  const bodyField = <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => update({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 96 : 140} maxHeight={compact ? 300 : undefined} placeholder={compact && creating && fields.kind === "task" ? t("editor.mobileBodyHintTask") : BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
     below={imageStrip}
     footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : compact ? null : { text: t("editor.imageHint") }}
     corner={canPickFiles() ? <IconButton theme={theme} icon="Plus" label={t("editor.attach")} disabled={busy || pasting} onPress={() => void attach()} /> : undefined} />;
@@ -249,7 +249,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
   const parentLabel = fields.parentId ? (parentOptions.find(option => option.id === fields.parentId)?.title ?? parentTitle) : null;
   return <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
     {compact && banners ? <View style={[bar, { borderBottomWidth: hairline }]}>{banners}</View> : null}
-    <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: compact ? space.md : space.lg, padding: compact ? space.lg : space.xl }}>
+    <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: compact ? space.sm + 2 : space.lg, padding: compact ? space.md : space.xl }}>
       {parentTitle ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 24 }}>
         <Icon name="Layers" size={14} color={colors.foregroundMuted} />
         <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("editor.childOf", { title: parentTitle })}</Text>
@@ -270,7 +270,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
           {!pools.length ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.emptyPools")}</Text> : null}
           {filingOpen ? <View style={{ gap: 2, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, padding: space.xs }}>
             {pools.map(value => <Pressable key={value.id} accessibilityRole="button" accessibilityLabel={value.name} onPress={() => { onFiling?.(value.id); update({ poolId: value.id, repoId: defaultRepo?.(value.id) ?? null }); setFilingOpen(false); }}
-              style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: value.id === fields.poolId ? toneColor(theme, "info", "soft") : "transparent" }}>
+              style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: value.id === fields.poolId ? toneColor(theme, "accent", "soft") : "transparent" }}>
               <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{value.name}</Text>
             </Pressable>)}
             {onManage ? <Button theme={theme} label={t("editor.managePools")} icon="Plus" size="sm" variant="ghost" onPress={onManage} /> : null}
@@ -300,7 +300,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
                     const selected = repo.id === current.id;
                     return <Pressable key={repo.id} accessibilityRole="button" accessibilityLabel={repo.name} aria-selected={selected}
                       onPress={() => { if (!busy) { update({ repoId: repo.id }); setRepoOpen(false); } }}
-                      style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "info", "soft") : "transparent" }}>
+                      style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "accent", "soft") : "transparent" }}>
                       <Icon name={selected ? "Check" : "FolderGit2"} size={14} color={selected ? colors.accent : colors.foregroundMuted} />
                       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: selected ? colors.accent : colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{repo.name}</Text>
                     </Pressable>;

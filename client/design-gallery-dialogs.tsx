@@ -127,14 +127,13 @@ export function DesignCardMenu({ theme, design, pools, tasks, poolNameOf, onClos
     <Modal.Content scrollable={false} contentContainerStyle={{ padding: space.sm, gap: space.xs }}>
       {error ? <View style={{ paddingHorizontal: space.sm, paddingBottom: space.xs }}><Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /></View> : null}
       {step === "menu" ? <>
-        <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: 2 }}>
-          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{design.title}</Text>
+        <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm }}>
           <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
             {t("designGallery.menuSubtitle", { project: projectName, task: taskTitle || t("designGallery.noTaskHint") })}
           </Text>
         </View>
         {row("open", t("designGallery.openCanvas"), "Maximize2", () => { onClose(); onOpenCanvas(design); })}
-        {row("rename", t("designGallery.rename"), "Pencil", () => { setError(null); setTitle(design.title); setStep("rename"); }, { trailing: design.title })}
+        {row("rename", t("designGallery.rename"), "Pencil", () => { setError(null); setTitle(design.title); setStep("rename"); })}
         {row("project", t("designGallery.changeProject"), "FolderInput", () => { setError(null); setStep("project"); }, { trailing: projectName })}
         {row("task", t("designGallery.linkTask"), "Link", () => { setError(null); setStep("task"); }, { trailing: taskTitle || t("designGallery.noTaskHint") })}
         {row("export", t("designGallery.exportShare"), "Share2", () => { onClose(); onExport(design); })}
@@ -188,6 +187,7 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
   const [profileId, setProfileId] = useState<string | null>(null);
   const [taskPickerOpen, setTaskPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const { width } = useWindowDimensions();
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
@@ -233,9 +233,17 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
   };
   const chip = (key: string, label: string, selected: boolean, onPress: () => void) => <Pressable key={key} accessibilityRole="button" accessibilityLabel={label}
     accessibilityState={{ selected }} onPress={onPress}
-    style={{ minHeight: 34, paddingHorizontal: space.md, justifyContent: "center", borderRadius: radius.full, borderWidth: hairline,
+    style={{ minHeight: 36, paddingHorizontal: space.md, justifyContent: "center", borderRadius: radius.full, borderWidth: hairline,
       borderColor: selected ? colors.accent : colors.border, backgroundColor: selected ? toneColor(theme, "accent", "soft") : colors.surface1 }}>
     <Text style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{label}</Text>
+  </Pressable>;
+  const narrow = width > 0 && width < 600;
+  const dialogButton = (key: string, label: string, primary: boolean, disabled: boolean, onPress: () => void) => <Pressable key={key}
+    accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, busy }} disabled={disabled} onPress={onPress}
+    style={({ pressed }) => ({ flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: space.md, borderRadius: radius.md,
+      borderWidth: primary ? 0 : hairline, borderColor: colors.border, backgroundColor: primary ? colors.accent : colors.surface2,
+      opacity: disabled ? 0.45 : pressed ? 0.8 : 1 })}>
+    <Text numberOfLines={1} style={{ color: primary ? colors.accentForeground : colors.foreground, fontSize: fontSize.body, fontWeight: primary ? "600" : "400" }}>{label}</Text>
   </Pressable>;
   if (!open) return null;
   const rootStyle = Platform?.OS === "web"
@@ -246,10 +254,10 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
       style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.42)" }} />
     <SafeAreaView style={[overlay.through, { flex: 1 }]}>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={[overlay.through, { flex: 1, alignItems: "center", paddingHorizontal: space.md, paddingTop: space.sm }]}>
+        style={[overlay.through, { flex: 1, alignItems: "center", paddingHorizontal: space.md, paddingTop: narrow ? 48 : space.sm }]}>
         <View {...({ role: "dialog", "aria-label": t("designGallery.newDesignTitle") } as object)}
-          style={{ width: "100%", maxWidth: 560, maxHeight: "92%", borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border,
-            backgroundColor: colors.surface0, overflow: "hidden" }}>
+          style={{ width: "100%", maxWidth: 560, maxHeight: "92%", borderRadius: 16, borderWidth: hairline, borderColor: colors.border,
+            backgroundColor: colors.surface0, overflow: "hidden", boxShadow: "0px 12px 32px rgba(15, 23, 42, 0.22)" } as object}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
             <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.title, fontWeight: "700" }}>{t("designGallery.newDesignTitle")}</Text>
             <IconButton theme={theme} icon="X" label={t("designLibrary.close")} disabled={busy} onPress={onClose} />
@@ -259,10 +267,10 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
             <TextField theme={theme} label={t("designGallery.briefLabel")} value={brief} onChangeText={setBrief} placeholder={t("designGallery.briefPlaceholder")} multiline minHeight={96} autoFocus />
             <View style={{ gap: space.xs }}>
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.projectLabel")}</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: "row", gap: space.xs }}>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
                 {chip("pool:none", t("designGallery.unassigned"), poolId === null, () => setPoolId(null))}
                 {pools.map(pool => chip(`pool:${pool.id}`, pool.name, poolId === pool.id, () => setPoolId(pool.id)))}
-              </ScrollView>
+              </View>
             </View>
             <View style={{ gap: space.xs }}>
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.taskLabel")}</Text>
@@ -290,8 +298,8 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
               </View>
             </View>
             <View style={{ flexDirection: "row", gap: space.sm }}>
-              <Button theme={theme} label={t("designGallery.newDesignCancel")} grow disabled={busy} onPress={onClose} />
-              <Button theme={theme} label={t("designGallery.newDesignSubmit")} grow variant="primary" busy={busy} disabled={busy || !brief.trim()} onPress={() => void submit()} />
+              {dialogButton("cancel", t("designGallery.newDesignCancel"), false, busy, onClose)}
+              {dialogButton("submit", t("designGallery.newDesignSubmit"), true, busy || !brief.trim(), () => void submit())}
             </View>
           </ScrollView>
         </View>

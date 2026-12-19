@@ -242,6 +242,7 @@ export function MobileCommentDraftOverlay({ theme, t, draft, saving, error, onCl
             <Text style={{ color: colors.foregroundMuted, fontSize: size.small }}>{t("cancel")}</Text>
           </Pressable>
           <Pressable
+            testID="comment-save"
             accessibilityRole="button"
             accessibilityLabel={t("addComment")}
             disabled={disabled}
@@ -262,6 +263,7 @@ export function MobileCommentDraftOverlay({ theme, t, draft, saving, error, onCl
           </Text>
         ) : null}
         <TextInput
+          testID="comment-input"
           value={draft?.text ?? ""}
           onChangeText={onChangeText}
           multiline

@@ -286,7 +286,7 @@ test("design gallery: project view shows a square gallery, status filters, searc
   await expect(page.getByRole("button", { name: "重命名", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "关联任务", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "存储与保留", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "导出与分享", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "分享", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "更改归属项目", exact: true }).click();
   await page.getByRole("button", { name: "教研云", exact: true }).click();
   await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.design-library.update-meta").length).toBe(1);
