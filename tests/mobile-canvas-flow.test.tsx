@@ -31,8 +31,8 @@ vi.mock("@getpaseo/plugin/client/ui", () => {
     return createElement("HtmlFrame", props);
   });
   const Modal = Object.assign(
-    ({ open, title, children }: { open: boolean; title: string; children: ReactNode }) => (open ? createElement("Modal", { title }, children) : null),
-    { Content: ({ children }: { children: ReactNode }) => createElement("Content", null, children) },
+    () => { throw new Error("native Modal must not be rendered"); },
+    { Content: () => { throw new Error("native Modal.Content must not be rendered"); } },
   );
   return {
     Icon: "Icon",

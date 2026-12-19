@@ -85,8 +85,8 @@ describe("composer contributions", () => {
     const context = { ...h.client, args: "评审", agent: { id: "agent-1" }, openScreen: vi.fn(), openPanel: vi.fn() };
     await h.slashes.find(command => command.name === "prompt").onSubmit(context);
     expect(context.openScreen).toHaveBeenCalledWith({ screenId: "prompts", params: { agentId: "agent-1", query: "评审" } });
-    // Only the one-tap prompt list is read at start (no events in this host, so at once); /prompt itself calls nothing.
-    expect(h.client.rpc.mock.calls.map(([contract]) => (contract as { name: string }).name)).toEqual(["settings.quick-prompts.read"]);
+    // At start only the one-tap list and the prompt-library count are probed; /prompt itself calls nothing.
+    expect(h.client.rpc.mock.calls.map(([contract]) => (contract as { name: string }).name)).toEqual(["settings.quick-prompts.read", "project-notes.composer.search"]);
     h.client.rpc.mockClear();
     const toast = vi.fn(), removeNotice = onComposerNotice(h.client.paseo, toast);
     // Registration loaded nothing; the capture brings the quick chunk (its contracts and schemas) with it.
@@ -102,13 +102,18 @@ describe("composer contributions", () => {
   });
   const services = (h: ReturnType<typeof host>) => ({ directory: createAgentDirectory(h.client.paseo as never), quick: createQuickStore(h.client as never) });
   const noActions = () => Promise.reject(new Error("not loaded in this test"));
+  const flush = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
   it("registers pills without reading notes or timelines and reconciles removals and workspace changes", async () => {
-    const h = host(), shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
-    await Promise.resolve();
+    const h = host();
+    h.client.rpc.mockImplementation(async (contract: unknown) => (contract as { name: string }).name === "project-notes.composer.search"
+      ? { items: [{ id: "p1" }], truncated: false, unavailable: 0 } : {});
+    const shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
+    await flush();
     expect(h.pills).toHaveLength(1);
+    expect(h.pills[0].id).toBe("note-prompts");
     expect(h.pills[0].button.behavior.kind).toBe("popover");
-    // No notes and no timelines: only the (empty) one-tap list.
-    expect(h.client.rpc.mock.calls.map(([contract]) => (contract as { name: string }).name)).toEqual(["settings.quick-prompts.read"]);
+    // No notes and no timelines: only the one-tap list and the prompt-library count.
+    expect(h.client.rpc.mock.calls.map(([contract]) => (contract as { name: string }).name)).toEqual(["settings.quick-prompts.read", "project-notes.composer.search"]);
     h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-1", workspaceId: "workspace-1" } } });
     expect(h.pills).toHaveLength(1);
     h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-1", workspaceId: "workspace-2" } } });
@@ -138,6 +143,30 @@ describe("composer contributions", () => {
     expect(h.headerButtons[0].registration.remove).toHaveBeenCalledTimes(1);
     stop(); shared.directory.dispose(); shared.quick.dispose();
   });
+  it("hides the prompts pill while the library is empty, adds it when prompts exist, removes it when they disappear and never duplicates it", async () => {
+    const h = host();
+    let prompts: unknown[] = [];
+    h.client.rpc.mockImplementation(async (contract: unknown) => (contract as { name: string }).name === "project-notes.composer.search"
+      ? { items: prompts, truncated: false, unavailable: 0 } : {});
+    const shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
+    await flush();
+    const live = () => h.pills.filter(pill => pill.id === "note-prompts" && !pill.registration.remove.mock.calls.length);
+    expect(live()).toHaveLength(0);
+    prompts = [{ id: "p1" }];
+    h.observer().snapshot({ entries: [{ agent: { id: "agent-1", workspaceId: "workspace-1" } }] });
+    await flush();
+    expect(live()).toHaveLength(1);
+    h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-1", workspaceId: "workspace-1" } } });
+    h.observer().snapshot({ entries: [{ agent: { id: "agent-1", workspaceId: "workspace-1" } }] });
+    await flush();
+    expect(live()).toHaveLength(1);
+    prompts = [];
+    h.observer().snapshot({ entries: [{ agent: { id: "agent-1", workspaceId: "workspace-1" } }] });
+    await flush();
+    expect(live()).toHaveLength(0);
+    stop(); shared.directory.dispose(); shared.quick.dispose();
+  });
+
   it("adds a back-to-task pill for agents started from a note", async () => {
     const h = host(), shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
     await Promise.resolve();
@@ -153,6 +182,7 @@ describe("composer contributions", () => {
   });
   it("reads subsequent metadata pages and preserves an update that arrives during pagination", async () => {
     const h = host();
+    h.client.rpc.mockImplementation(async (contract: unknown) => (contract as { name: string }).name === "project-notes.composer.search" ? { items: [{ id: "p1" }], truncated: false, unavailable: 0 } : {});
     let nextPage!: (value: unknown) => void;
     h.client.paseo.agents.list
       .mockResolvedValueOnce({ entries: [{ agent: { id: "agent-1", workspaceId: "workspace-1" } }], pageInfo: { hasMore: true, nextCursor: "page-2" }, subscription: h.subscription } as never)
