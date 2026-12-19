@@ -302,8 +302,8 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
                     return <Pressable key={repo.id} accessibilityRole="button" accessibilityLabel={repo.name} aria-selected={selected}
                       onPress={() => { if (!busy) { update({ repoId: repo.id }); setRepoOpen(false); } }}
                       style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "accent", "soft") : "transparent" }}>
-                      <Icon name={selected ? "Check" : "FolderGit2"} size={14} color={selected ? colors.accent : colors.foregroundMuted} />
-                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: selected ? colors.accent : colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{repo.name}</Text>
+                      <Icon name={selected ? "Check" : "FolderGit2"} size={14} color={selected ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
+                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: selected ? toneColor(theme, "accent", "text") : colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{repo.name}</Text>
                     </Pressable>;
                   })}
                 </View> : null}

@@ -171,6 +171,53 @@ describe("DesignGallery", () => {
   });
 });
 
+describe("DesignGallery archived and reports", () => {
+  it("keeps active designs in 全部 and surfaces archived designs and report entries in their own filters", async () => {
+    const onOpenReport = vi.fn();
+    const active = design({ slug: "home", title: "首页改版", lifecycleState: "in_review", reportCount: 1 });
+    const archived = design({ key: "note-task-3", slug: "old", title: "已归档设计", archived: true });
+    const legacy = design({ key: "reports", slug: "legacy", title: "历史报告", kind: "report" });
+    const attached = [{
+      id: "r-verify-1", title: "验收报告", kind: "verify" as const, format: "markdown" as const, file: "reports/verify.md",
+      createdBy: "agent" as const, createdAt: "2026-12-18T00:00:00.000Z", updatedAt: "2026-12-18T00:00:00.000Z",
+      designKey: "note-task-1", designSlug: "home", designTitle: "首页改版", poolId: "prj_web",
+    }];
+    const renderer = await render(createElement(DesignGallery, { theme, designs: [active, archived, legacy], attachedReports: attached, poolFilterId: null, needle: "", searchText: "", width: 390, poolNameOf,
+      onOpen: () => undefined, onMore: () => undefined, onShare: () => undefined, onCreate: () => undefined, onClearFilters: () => undefined, onOpenReport }));
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["全部 1", "待确认 1", "已归档 1", "报告 3"]));
+    expect(labels(renderer)).toContain("打开设计白板：首页改版");
+    expect(labels(renderer)).not.toContain("打开设计白板：已归档设计");
+    expect(labels(renderer)).not.toContain("打开设计白板：历史报告");
+
+    await press(renderer, "已归档 1");
+    expect(labels(renderer)).toContain("打开设计白板：已归档设计");
+    expect(labels(renderer)).not.toContain("打开设计白板：首页改版");
+    expect(JSON.stringify(renderer.toJSON())).toContain("已归档");
+
+    await press(renderer, "报告 3");
+    expect(labels(renderer)).toContain("打开报告：验收报告");
+    expect(labels(renderer)).toContain("打开设计白板：首页改版");
+    expect(labels(renderer)).toContain("打开设计白板：历史报告");
+    await press(renderer, "打开报告：验收报告");
+    expect(onOpenReport).toHaveBeenCalledWith(attached[0], active);
+    await act(async () => renderer.unmount());
+  });
+
+  it("resets the internal status filter back to 全部 when the empty state clears filters", async () => {
+    const cleared = vi.fn();
+    const renderer = await render(createElement(DesignGallery, { theme, designs: [design({ title: "首页改版", lifecycleState: "in_review" })], poolFilterId: null, needle: "", searchText: "", width: 390, poolNameOf,
+      onOpen: () => undefined, onMore: () => undefined, onShare: () => undefined, onCreate: () => undefined, onClearFilters: cleared }));
+    await press(renderer, "已确认 0");
+    expect(JSON.stringify(renderer.toJSON())).toContain("没有符合条件的设计");
+    await press(renderer, "清空搜索与筛选");
+    expect(cleared).toHaveBeenCalledTimes(1);
+    expect(labels(renderer)).toContain("打开设计白板：首页改版");
+    const allTab = renderer.root.findAll(node => is(node, "Pressable") && node.props.testID === "design-status-all")[0]!;
+    expect(allTab.props.accessibilityState?.selected).toBe(true);
+    await act(async () => renderer.unmount());
+  });
+});
+
 describe("DesignCardMenu", () => {
   it("updates ownership project and deletes inline inside one modal", async () => {
     const onClose = vi.fn();

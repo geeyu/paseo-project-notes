@@ -9,6 +9,7 @@ import {
   pendingChangeOf,
   type MobileCanvasMode,
 } from "./mobile-overview";
+import { toneColor } from "../kit";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
@@ -178,7 +179,7 @@ export function MobileNavDrawer({
     if (!change) return null;
     return (
       <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
-        <Text style={{ color: colors.accent, fontSize: font.meta, fontWeight: "600" }}>{t(changeMarkKey(change.kind))}</Text>
+        <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: font.meta, fontWeight: "600" }}>{t(changeMarkKey(change.kind))}</Text>
       </View>
     );
   };
@@ -208,7 +209,7 @@ export function MobileNavDrawer({
             <Text style={{ color: colors.foreground, fontSize: font.meta, fontWeight: "600" }}>{open}</Text>
           </View>
         ) : null}
-        {selected ? <Icon name="Check" size={15} color={colors.accent} /> : null}
+        {selected ? <Icon name="Check" size={15} color={toneColor(theme, "accent", "mark")} /> : null}
       </Pressable>
     );
   };
@@ -223,14 +224,14 @@ export function MobileNavDrawer({
           onPress={onSelectOverview}
           style={({ pressed }) => rowStyle(active?.kind === "overview", pressed)}
         >
-          <Icon name="Layers" size={16} color={colors.accent} />
+          <Icon name="Layers" size={16} color={toneColor(theme, "accent", "mark")} />
           <Text style={{ flex: 1, color: colors.foreground, fontSize: font.body, fontWeight: "600" }}>{t("catalogOverview")}</Text>
           {openDecisions > 0 ? (
             <View style={{ minWidth: 22, height: 20, paddingHorizontal: 6, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.statusWarning }}>
               <Text style={{ color: colors.statusWarning, fontSize: font.meta, fontWeight: "700" }}>{openDecisions}</Text>
             </View>
           ) : null}
-          {active?.kind === "overview" ? <Icon name="Check" size={15} color={colors.accent} /> : null}
+          {active?.kind === "overview" ? <Icon name="Check" size={15} color={toneColor(theme, "accent", "mark")} /> : null}
         </Pressable>
 
         {groups.map(({ stage, artboards }) => (
@@ -273,12 +274,12 @@ export function MobileNavDrawer({
                   onPress={() => onSelectReport(report.id)}
                   style={({ pressed }) => rowStyle(selected, pressed)}
                 >
-                  <Icon name="FileText" size={15} color={colors.accent} />
+                  <Icon name="FileText" size={15} color={toneColor(theme, "accent", "mark")} />
                   <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                     <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: font.small, fontWeight: selected ? "600" : "400" }}>{report.title}</Text>
                     <Text numberOfLines={1} style={muted}>{t(`reportKind_${report.kind}`)}</Text>
                   </View>
-                  {selected ? <Icon name="Check" size={15} color={colors.accent} /> : null}
+                  {selected ? <Icon name="Check" size={15} color={toneColor(theme, "accent", "mark")} /> : null}
                 </Pressable>
               );
             })

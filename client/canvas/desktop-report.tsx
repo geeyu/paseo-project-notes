@@ -4,6 +4,7 @@ import { Pressable, Text, View } from "react-native";
 import type { AttachedReportMeta, CompareReportBody } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
 import { describeError } from "./types";
+import { toneColor } from "../kit";
 
 export type Translate = (key: string, values?: Record<string, string | number>) => string;
 export const FONT = { meta: 12, small: 13, body: 14, title: 16, heading: 18 } as const;
@@ -104,7 +105,7 @@ export function DesktopReport({ theme, meta, artboards, load, t }: {
 
   if (loading) return <View style={{ padding: 24 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportLoading")}</Text></View>;
   if (error) return <View style={{ padding: 24, gap: 10 }}>
-    <Text style={{ color: colors.statusDanger ?? colors.accent, fontSize: FONT.small }}>{t("reportFailed", { error })}</Text>
+    <Text style={{ color: colors.statusDanger ?? toneColor(theme, "accent", "text"), fontSize: FONT.small }}>{t("reportFailed", { error })}</Text>
     <Pressable accessibilityRole="button" accessibilityLabel={t("retry")} onPress={() => setAttempt(value => value + 1)} style={{ alignSelf: "flex-start", paddingHorizontal: 12, minHeight: 30, justifyContent: "center", borderRadius: 8, backgroundColor: colors.accent }}>
       <Text style={{ color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{t("retry")}</Text>
     </Pressable>
@@ -114,7 +115,7 @@ export function DesktopReport({ theme, meta, artboards, load, t }: {
   if (content.compare) {
     const compare = content.compare;
     const verdictLabel = compare.verdict === "pass" ? t("reportVerdictPass") : compare.verdict === "pass_with_notes" ? t("reportVerdictPassWithNotes") : t("reportVerdictBlocked");
-    const verdictColor = compare.verdict === "pass" ? (colors.statusSuccess ?? colors.accent) : compare.verdict === "blocked" ? (colors.statusDanger ?? colors.accent) : (colors.statusWarning ?? colors.accent);
+    const verdictColor = compare.verdict === "pass" ? (colors.statusSuccess ?? toneColor(theme, "accent", "text")) : compare.verdict === "blocked" ? (colors.statusDanger ?? toneColor(theme, "accent", "text")) : (colors.statusWarning ?? toneColor(theme, "accent", "text"));
     return <View style={{ padding: 18, gap: 12 }}>
       <View style={{ gap: 6, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -140,7 +141,7 @@ export function DesktopReport({ theme, meta, artboards, load, t }: {
           return <View key={index} style={{ gap: 8, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{pair.title}</Text>
-              <Text style={{ color: pair.matched ? (colors.statusSuccess ?? colors.accent) : (colors.statusWarning ?? colors.accent), fontSize: FONT.meta, fontWeight: "600" }}>{pair.matched ? t("reportPairMatched") : t("reportPairUnmatched")}</Text>
+              <Text style={{ color: pair.matched ? (colors.statusSuccess ?? toneColor(theme, "accent", "text")) : (colors.statusWarning ?? toneColor(theme, "accent", "text")), fontSize: FONT.meta, fontWeight: "600" }}>{pair.matched ? t("reportPairMatched") : t("reportPairUnmatched")}</Text>
             </View>
             {pair.note ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small, lineHeight: 18 }}>{pair.note}</Text> : null}
             <View style={{ flexDirection: "row", gap: 10 }}>
@@ -158,10 +159,10 @@ export function DesktopReport({ theme, meta, artboards, load, t }: {
         }))
         : compare.checklist.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportChecklistEmpty")}</Text>
           : compare.checklist.map(item => <View key={item.id} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-            <Text style={{ color: item.checked ? (colors.statusSuccess ?? colors.accent) : colors.foregroundMuted, fontSize: FONT.title, fontWeight: "700" }}>{item.checked ? "✓" : "○"}</Text>
+            <Text style={{ color: item.checked ? (colors.statusSuccess ?? toneColor(theme, "accent", "text")) : colors.foregroundMuted, fontSize: FONT.title, fontWeight: "700" }}>{item.checked ? "✓" : "○"}</Text>
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{item.label}</Text>
-              <Text style={{ color: item.checked ? (colors.statusSuccess ?? colors.accent) : colors.foregroundMuted, fontSize: FONT.meta }}>{item.checked ? t("reportChecklistChecked") : t("reportChecklistUnchecked")}</Text>
+              <Text style={{ color: item.checked ? (colors.statusSuccess ?? toneColor(theme, "accent", "text")) : colors.foregroundMuted, fontSize: FONT.meta }}>{item.checked ? t("reportChecklistChecked") : t("reportChecklistUnchecked")}</Text>
               {item.evidence ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small, lineHeight: 18 }}>{item.evidence}</Text> : null}
             </View>
           </View>)}

@@ -40,7 +40,7 @@ export function ScopeSelect({ theme, pools, filters, stats, needsCount, value, o
     <Pressable key={key} accessibilityRole="menuitem" accessibilityLabel={title} accessibilityState={{ selected }} onPress={onPress}
       style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingVertical: space.xs + 2, paddingHorizontal: space.sm, paddingLeft: indent ? space.xl : space.sm,
         borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "accent", "soft") : pressed ? colors.surface1 : "transparent" })}>
-      {leading ? <Icon name={leading} size={14} color={selected ? colors.accent : colors.foregroundMuted} /> : null}
+      {leading ? <Icon name={leading} size={14} color={selected ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} /> : null}
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{title}</Text>
       {count !== undefined ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{count}</Text> : null}
     </Pressable>;
@@ -66,8 +66,8 @@ export function ScopeSelect({ theme, pools, filters, stats, needsCount, value, o
         <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} />
         <Pressable accessibilityRole="button" accessibilityLabel={t("library.manage")} onPress={() => { setOpen(false); onManage(); }}
           style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: pressed ? colors.surface1 : "transparent" })}>
-          <Icon name="Settings2" size={14} color={colors.accent} />
-          <Text style={{ color: colors.accent, fontSize: fontSize.small, fontWeight: "600" }}>{t("library.manage")}</Text>
+          <Icon name="Settings2" size={14} color={toneColor(theme, "accent", "mark")} />
+          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "600" }}>{t("library.manage")}</Text>
         </Pressable>
       </Modal.Content>
     </Modal>
@@ -170,7 +170,7 @@ export function TaxonomyManager({ theme, open, onClose, pools, repos, stats, app
               onPress={() => { setSelectedPoolId(pool.id); setConfirmPoolDelete(null); }}
               style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.md,
                 borderWidth: hairline, borderColor: selected ? colors.accent : colors.border, backgroundColor: selected ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface0 })}>
-              <Icon name="Folder" size={14} color={selected ? colors.accent : colors.foregroundMuted} />
+              <Icon name="Folder" size={14} color={selected ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
               <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{pool.name}</Text>
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{stats.pool.get(pool.id) ?? 0}</Text>
             </Pressable>;

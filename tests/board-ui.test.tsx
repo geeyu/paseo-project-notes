@@ -152,6 +152,23 @@ describe("NotesSurface polling", () => {
     expect(dashboardCalls().at(-1)!.input).toEqual({ revision: "rev-1" });
   });
 
+  it("does not poll the Space panel every 10s under per-task until the panel is opened", async () => {
+    const config = {
+      version: 1 as const, space: { mode: "per-task" as const, isolation: "local" as const, concurrent: 1, title: "{{pool.name}}" }, roles: {}, skills: { roots: [], default: [] },
+      workflows: { default: "direct", items: { direct: { name: "direct", stages: [{ id: "implement", role: "orchestrator" }] } } },
+      templates: { task: "{title}", parent: "{title}", syncNote: "", analyze: "", designDoc: "" },
+    };
+    host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config, defaults: config, issues: [] }));
+    host.handlers.set("project-notes.space-panel", async () => ({ spaces: [], log: [] }));
+    const root = await mount();
+    await advance(0);
+    const panels = () => host.calls.filter(call => call.method === "project-notes.space-panel").length;
+    const initial = panels();
+    expect(initial).toBeGreaterThanOrEqual(1);
+    await advance(30_000);
+    expect(panels()).toBe(initial);
+  });
+
   it("stops polling in the background and inactive states and refreshes on return", async () => {
     await mount();
     await act(async () => host.appState.set("background"));

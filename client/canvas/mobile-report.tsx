@@ -5,6 +5,7 @@ import { ActivityIndicator, Image, Pressable, Text, View } from "react-native";
 import type { AttachedReportMeta, CompareReportBody } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
 import { previewHtml } from "./preview";
+import { toneColor } from "../kit";
 
 export interface ReportContent {
   meta: AttachedReportMeta;
@@ -213,14 +214,14 @@ export function MobileReport({ theme, meta, artboards, load, t }: MobileReportPr
             const size = block.level <= 1 ? font.heading : block.level === 2 ? font.title : font.body;
             return (
               <Text key={index} selectable style={{ color: colors.foreground, fontSize: size, fontWeight: "700", lineHeight: size + 6 }}>
-                {inlineSpans(block.text, colors.foreground, colors.accent)}
+                {inlineSpans(block.text, colors.foreground, toneColor(theme, "accent", "text"))}
               </Text>
             );
           }
           if (block.type === "paragraph") {
             return (
               <Text key={index} selectable style={{ color: colors.foreground, fontSize: font.body, lineHeight: 22 }}>
-                {inlineSpans(block.text, colors.foreground, colors.accent)}
+                {inlineSpans(block.text, colors.foreground, toneColor(theme, "accent", "text"))}
               </Text>
             );
           }
@@ -228,7 +229,7 @@ export function MobileReport({ theme, meta, artboards, load, t }: MobileReportPr
             return (
               <View key={index} style={{ borderLeftWidth: 3, borderLeftColor: colors.border, paddingLeft: space.md, paddingVertical: space.xs }}>
                 <Text selectable style={{ color: colors.foregroundMuted, fontSize: font.body, lineHeight: 21 }}>
-                  {inlineSpans(block.text, colors.foregroundMuted, colors.accent)}
+                  {inlineSpans(block.text, colors.foregroundMuted, toneColor(theme, "accent", "text"))}
                 </Text>
               </View>
             );
@@ -253,7 +254,7 @@ export function MobileReport({ theme, meta, artboards, load, t }: MobileReportPr
                     {block.ordered ? `${itemIndex + 1}.` : "·"}
                   </Text>
                   <Text selectable style={{ flex: 1, color: colors.foreground, fontSize: font.body, lineHeight: 22 }}>
-                    {inlineSpans(item, colors.foreground, colors.accent)}
+                    {inlineSpans(item, colors.foreground, toneColor(theme, "accent", "text"))}
                   </Text>
                 </View>
               ))}

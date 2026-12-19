@@ -6,12 +6,15 @@ import type { DesignView } from "../../shared/canvas/rpc";
 import { changeKindKey, changeMarkKey, groupArtboardsByStage, needsDevSyncOf, openDecisionsOf, overviewContentOf, pendingChangeOf } from "../../shared/canvas/view";
 import { FONT, reportKindKey, type Translate } from "./desktop-report";
 import { describeError } from "./types";
+import { toneColor } from "../kit";
 
 export function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onResolve }: {
   theme: PluginTheme; t: Translate; decision: DesignDecision; readOnly: boolean; busy: boolean;
   onResolve(decisionId: string, chosenOptionId: string | null): Promise<void>;
 }) {
   const colors = theme.colors;
+  const accentText = toneColor(theme, "accent", "text");
+  const accentMark = toneColor(theme, "accent", "mark");
   const recommended = decision.options.find(option => option.recommended) ?? decision.options[0];
   const [selected, setSelected] = useState<string | null>(decision.chosenOptionId ?? recommended?.id ?? null);
   const [error, setError] = useState<string | null>(null);
@@ -25,9 +28,9 @@ export function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onReso
   return <View style={{ padding: 10, gap: 6, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
       <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{decision.title}</Text>
-      <Text style={{ color: resolved ? (colors.statusSuccess ?? colors.accent) : colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{resolved ? t("overviewDecisionResolved") : t("overviewDecisionOpen")}</Text>
+      <Text style={{ color: resolved ? (colors.statusSuccess ?? accentText) : colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{resolved ? t("overviewDecisionResolved") : t("overviewDecisionOpen")}</Text>
     </View>
-    {decision.blocking && !resolved ? <Text style={{ color: colors.statusWarning ?? colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewDecisionBlocking")}</Text> : null}
+    {decision.blocking && !resolved ? <Text style={{ color: colors.statusWarning ?? accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewDecisionBlocking")}</Text> : null}
     {decision.context ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, lineHeight: 17 }}>{decision.context}</Text> : null}
     {decision.options.map(option => {
       const on = selected === option.id;
@@ -35,12 +38,12 @@ export function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onReso
         onPress={() => setSelected(option.id)}
         style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 28, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.surface2 : "transparent" }}>
         <View style={{ width: 14, height: 14, borderRadius: 7, borderWidth: 2, borderColor: on ? colors.accent : colors.border, alignItems: "center", justifyContent: "center" }}>
-          {on ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent }} /> : null}
+          {on ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: accentMark }} /> : null}
         </View>
         <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.meta, fontWeight: on ? "600" : "400" }}>{option.label}{option.recommended ? ` · ${t("overviewDecisionRecommended")}` : ""}</Text>
       </Pressable>;
     })}
-    {error ? <Text style={{ color: colors.statusDanger ?? colors.accent, fontSize: FONT.meta }}>{t("overviewDecisionFailed", { error })}</Text> : null}
+    {error ? <Text style={{ color: colors.statusDanger ?? accentText, fontSize: FONT.meta }}>{t("overviewDecisionFailed", { error })}</Text> : null}
     <Pressable accessibilityRole="button" accessibilityLabel={resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")} disabled={readOnly || busy} onPress={() => void submit()}
       style={{ minHeight: 30, alignItems: "center", justifyContent: "center", borderRadius: 7, backgroundColor: readOnly ? colors.surface2 : colors.accent, opacity: readOnly || busy ? 0.5 : 1 }}>
       <Text style={{ color: readOnly ? colors.foregroundMuted : colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")}</Text>
@@ -55,6 +58,7 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOp
   onResolveDecision(decisionId: string, chosenOptionId: string | null): Promise<void>;
 }) {
   const colors = theme.colors;
+  const accentText = toneColor(theme, "accent", "text");
   const manifest = view.manifest;
   const workflow = view.workflow;
   const { groups, other } = groupArtboardsByStage(view.stages, view.artboards);
@@ -76,10 +80,10 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOp
 
   const banner = (() => {
     if (readOnly && readOnlyReason) return { title: t("overviewArchived"), text: readOnlyReason, color: colors.foregroundMuted };
-    if (workflow.state === "revising") return { title: t("overviewRevising", { version }), text: t("overviewRevisingBody", { baseline: baseline ?? "-", version }), color: colors.statusWarning ?? colors.accent };
-    if (needsSync) return { title: t("overviewApprovedUnsynced", { version: baseline ?? version }), text: t("overviewApprovedUnsyncedBody"), color: colors.accent };
-    if (workflow.state === "in_review") return { title: t("overviewAwaitingReview"), text: t("overviewAwaitingReviewBody", { version }), color: colors.statusWarning ?? colors.accent };
-    if (workflow.state === "approved") return { title: t("overviewApproved", { version: baseline ?? version }), text: "", color: colors.statusSuccess ?? colors.accent };
+    if (workflow.state === "revising") return { title: t("overviewRevising", { version }), text: t("overviewRevisingBody", { baseline: baseline ?? "-", version }), color: colors.statusWarning ?? accentText };
+    if (needsSync) return { title: t("overviewApprovedUnsynced", { version: baseline ?? version }), text: t("overviewApprovedUnsyncedBody"), color: accentText };
+    if (workflow.state === "in_review") return { title: t("overviewAwaitingReview"), text: t("overviewAwaitingReviewBody", { version }), color: colors.statusWarning ?? accentText };
+    if (workflow.state === "approved") return { title: t("overviewApproved", { version: baseline ?? version }), text: "", color: colors.statusSuccess ?? accentText };
     return null;
   })();
 
@@ -109,7 +113,7 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOp
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Text style={[heading, { flex: 1 }]}>{t("overviewGoalTitle")}</Text>
         <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
-          <Text style={{ color: colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{baseline ? t("overviewBaselineBadge", { version: baseline }) : t("overviewWorkingBadge", { version })}</Text>
+          <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{baseline ? t("overviewBaselineBadge", { version: baseline }) : t("overviewWorkingBadge", { version })}</Text>
         </View>
       </View>
       {!goal && !audience && inScope.length === 0 && outOfScope.length === 0 ? <Text style={mutedStyle}>{t("overviewNoGoal")}</Text> : <>
@@ -143,7 +147,7 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOp
             <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{stage.title}</Text>
             <Text numberOfLines={1} style={mutedStyle}>{[t("overviewStageMeta", { count: artboards.length }), comments > 0 ? t("overviewStageComments", { count: comments }) : null].filter(Boolean).join(" · ")}</Text>
           </View>
-          {[...marks].map(kind => <Text key={kind} style={{ color: colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{t(changeMarkKey(kind as "added" | "modified" | "deprecated"))}</Text>)}
+          {[...marks].map(kind => <Text key={kind} style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t(changeMarkKey(kind as "added" | "modified" | "deprecated"))}</Text>)}
         </Pressable>;
       })}
       {other.length > 0 ? <Pressable accessibilityRole="button" accessibilityLabel={t("catalogOther")} onPress={() => other[0] && onOpenArtboard(other[0].id)}

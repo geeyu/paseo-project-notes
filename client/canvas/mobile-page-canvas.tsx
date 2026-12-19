@@ -6,6 +6,7 @@ import type { Comment } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
 import { ImageStage, type ImageStageHandle } from "./image-stage";
 import { PIN_COLORS } from "./mobile-dialogs";
+import { contrast } from "../kit";
 
 /** How the phone viewer lays out an artboard: at its designed desktop width, or reflowed to the phone. */
 export type ViewMode = "desktop" | "phone";
@@ -93,6 +94,8 @@ export function PageCanvas({
   const scale = zoom ?? 1;
   // Fitting only ever shrinks, so a page at 100% toggles to it and a page showing it reads as fitted.
   const fitted = fit < 1 && Math.abs(scale - fit) < 0.005;
+  const dark = contrast(colors.surface0, "#ffffff") > contrast(colors.surface0, "#000000");
+  const accentText = contrast(colors.accent, colors.surface0) >= 4.5 ? colors.accent : dark ? "#34D399" : "#047857";
   const pill = { minHeight: 26, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 13, backgroundColor: colors.surface1 };
   const pillText = { color: colors.foregroundMuted, fontSize: size.meta };
 
@@ -206,7 +209,7 @@ export function PageCanvas({
           <Text style={{ color: colors.foregroundMuted, fontSize: size.small }}>{labels.pageMissing}</Text>
           {artboard.error ? <Text style={{ color: colors.statusDanger, fontSize: size.small }}>{artboard.error}</Text> : null}
           <Pressable accessibilityRole="button" onPress={onRefresh} style={{ minHeight: 44, justifyContent: "center" }}>
-            <Text style={{ color: colors.accent, fontSize: size.small }}>{labels.retry}</Text>
+            <Text style={{ color: accentText, fontSize: size.small }}>{labels.retry}</Text>
           </Pressable>
         </View>
       )}
