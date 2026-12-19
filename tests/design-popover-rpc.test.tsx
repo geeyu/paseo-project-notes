@@ -27,7 +27,7 @@ vi.mock("react-native", () => ({
 vi.mock("@getpaseo/plugin/client/react-native", () => {
   const Modal = Object.assign(({ open, children }: { open: boolean; children: ReactNode }) => open ? children as never : null,
     { Content: ({ children }: { children: ReactNode }) => children as never });
-  return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput" };
+  return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput", useToast: () => ({ show: () => undefined, error: () => undefined }) };
 });
 vi.mock("@getpaseo/plugin/client", () => ({
   useRpc: (contract: PluginRpcContract) => {
@@ -36,6 +36,10 @@ vi.mock("@getpaseo/plugin/client", () => ({
       await contract.input.parseAsync(input);
       if (contract.name === "project-notes.design-library.list") {
         return { designs: probe.designs };
+      }
+      if (contract.name === "project-notes.media.read") {
+        const refs = (input as { refs: string[] }).refs;
+        return { images: refs.map(ref => ({ ref, dataUrl: "data:image/png;base64,AAAA", width: 10, height: 10 })) };
       }
       throw new Error(`unexpected ${contract.name}`);
     };
@@ -159,6 +163,32 @@ describe("DesignPopover RPC routing", () => {
       expect(texts).not.toContain("任务详情");
     });
     expect(tree.root.findAll(node => node.props.accessibilityLabel === "关闭").length).toBeGreaterThan(0);
+  });
+
+  it("scrolls long task bodies on desktop and renders markdown, file links and inline images", async () => {
+    probe.platform = "web";
+    const media = `media/${"a".repeat(64)}.png`;
+    const body = `## 验收步骤\n**重点** 见 [规格.md](</tmp/spec.md>)\n![截图](${media})`;
+    const external = vi.fn(async (contract: PluginRpcContract, input: unknown) => {
+      if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: [{ id: "task-1", projectId: "prj_x", kind: "task", title: "登录页崩溃", body, status: "doing", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: null, repoId: null, workType: "bug", completedAt: null, revision: 1, createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z", deletedAt: null }] }] };
+      if (contract.name === "project-notes.write") return { unchanged: false, boards: [] };
+      throw new Error(`unexpected ${contract.name}: ${JSON.stringify(input)}`);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = await act(async () => create(createElement(QueryClientProvider, { client },
+      createElement(TaskDialog, { ...props, layout: { compact: false, platform: "web" as const }, rpc: external as unknown as CallRpc }))));
+    await vi.waitFor(() => {
+      const shown = tree.root.findAllByType("Text" as never).map(node => node.props.children).join("|");
+      expect(shown).toContain("验收步骤");
+      expect(shown).toContain("重点");
+      expect(shown).not.toContain("##");
+      expect(shown).not.toContain("**");
+      expect(shown).not.toContain("](<");
+    });
+    expect(tree.root.findAll(node => (node.type as unknown) === "ScrollView" && (node.props.style as { flex?: number; minHeight?: number } | undefined)?.flex === 1 && (node.props.style as { minHeight?: number }).minHeight === 0).length).toBeGreaterThan(0);
+    expect(tree.root.findAll(node => node.props.accessibilityLabel === "预览 规格.md").length).toBeGreaterThan(0);
+    expect(tree.root.findAll(node => (node.type as unknown) === "Text" && String(node.props.children ?? "").includes("图片")).length + tree.root.findAll(node => node.props.accessibilityLabel === "截图").length).toBeGreaterThan(0);
+    await act(async () => tree.unmount());
   });
 
   it("picks the latest design for the Space, then the newest library design, and skips reports", async () => {

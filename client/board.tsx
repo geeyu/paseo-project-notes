@@ -3,6 +3,9 @@ import { useRpc, useWorkspace, type PluginScreenProps, type PluginSurfaceProps, 
 import { FlatList, Icon, Modal, ScrollView } from "@getpaseo/plugin/client/react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type ReactNode } from "react";
+import { currentLanguage } from "../shared/i18n";
+import { defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
+import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
 import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot, type NoteKind, type TaskStatus } from "../shared/board";
 import { DetailMarkButtons, NoteDetail, detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail";
@@ -28,7 +31,7 @@ import { ArchivePanel } from "./archive";
 import { SpacePanel, notePagePill } from "./space-panel";
 import { BOARD_MIN_WIDTH, COMPACT_BELOW, useBoardController, useBoardDashboard, type BoardView, type HostProps, type NotesServices } from "./board-controller";
 import type { DashboardData } from "./sync";
-import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 
 export type { NotesServices };
 export { compareItems } from "./board-controller";
@@ -48,6 +51,53 @@ export function NotesWorkspacePanel(props: PluginWorkspacePanelProps & { service
 }
 
 /** Moves one or several tasks to a pool; pressing a pool commits at once. */
+/** Project-scope dropdown for views where the scope is only a project pool (design / commands / ideas / phone). */
+function ProjectScopeSelect({ theme, pools, value, counts, onChange, onManage, compact = false, disabled = false }: {
+  theme: PluginTheme;
+  pools: readonly Pool[];
+  value: string | null;
+  counts: { pool: ReadonlyMap<string, number>; all: number };
+  onChange(poolId: string | null): void;
+  onManage(): void;
+  compact?: boolean;
+  disabled?: boolean;
+}) {
+  const { colors } = theme;
+  const [open, setOpen] = useState(false);
+  const active = value ? pools.find(pool => pool.id === value) ?? null : null;
+  const label = active?.name ?? t("library.allProjects");
+  const row = (key: string, name: string, count: number, selected: boolean, onPick: () => void, leading: string, indent = false) =>
+    <Pressable key={key} accessibilityRole="menuitem" accessibilityLabel={name} accessibilityState={{ selected }}
+      onPress={() => { onPick(); setOpen(false); }}
+      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingVertical: space.xs + 2, paddingHorizontal: space.sm,
+        paddingLeft: indent ? space.xl : space.sm, borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "accent", "soft") : pressed ? colors.surface1 : "transparent" })}>
+      <Icon name={leading} size={14} color={selected ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{name}</Text>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{count}</Text>
+    </Pressable>;
+  return <>
+    <Pressable accessibilityRole="button" accessibilityLabel={t("taxonomyUi.scopeSelect", { name: label })} accessibilityState={{ expanded: open, disabled }} disabled={disabled} onPress={() => setOpen(true)} testID="project-scope"
+      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 32, maxWidth: compact ? 132 : 220, paddingHorizontal: space.sm, borderRadius: radius.md,
+        borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1, opacity: disabled ? 0.55 : 1 })}>
+      <Icon name="FolderTree" size={14} color={colors.foregroundMuted} />
+      <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{label}</Text>
+      <Icon name="ChevronDown" size={13} color={colors.foregroundMuted} />
+    </Pressable>
+    <Modal title={t("taxonomyUi.scopeTitle")} open={open} onOpenChange={setOpen}>
+      <Modal.Content contentContainerStyle={{ padding: space.md, gap: 2 }}>
+        {row("all", t("library.allProjects"), counts.all, value === null, () => onChange(null), "ListChecks")}
+        {pools.map(pool => row(`pool:${pool.id}`, pool.name, counts.pool.get(pool.id) ?? 0, value === pool.id, () => onChange(pool.id), "Folder", true))}
+        <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} />
+        <Pressable accessibilityRole="button" accessibilityLabel={t("library.manage")} onPress={() => { setOpen(false); onManage(); }}
+          style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: pressed ? colors.surface1 : "transparent" })}>
+          <Icon name="Settings2" size={14} color={toneColor(theme, "accent", "mark")} />
+          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "600" }}>{t("library.manage")}</Text>
+        </Pressable>
+      </Modal.Content>
+    </Modal>
+  </>;
+}
+
 function MoveDialog({ theme, open, count, pools, onClose, onMove }: {
   theme: PluginTheme; open: boolean; count: number; pools: readonly Pool[]; onClose(): void;
   onMove(poolId: string): void;
@@ -94,7 +144,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     board, taxonomy, mutation, refreshing, syncState, refresh, errorText, copy, setFilters, applyTaxonomy, pools, filters, filters$, activeFilter,
     selection, setSelection, selectionPool, stats, needsCount, boardLayout, setBoardLayout, kind, kindCounts, activeItems, trashedItems,
     allItems, visibleItems, scoped, byStatus, boardView, mobileBoard, showPool, projects, repos, projectOf, projectName, poolById,
-    poolLabel, asProject, reposFor, defaultRepoFor, knownTags, search, setSearch, needle, clearFilters, filterPanelOpen, setFilterPanelOpen,
+    poolLabel, asProject, reposFor, defaultRepoFor, search, setSearch, needle, clearFilters, filterPanelOpen, setFilterPanelOpen,
     spaceEntries, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel, designs, designLibrary, rawDesigns, designFocus, openDesignEntry, closeDesignFocus,
     openDesign, openDesignArtboard, openDesignReport, view, switchView, exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen,
     manageOpen, setManageOpen, openMenu, closedSections, toggleSection, sheet, setSheet, sheetItem, editor, editorParent, editorRepos,
@@ -117,6 +167,16 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const [designCardMenu, setDesignCardMenu] = useState<DesignLibraryEntryView | null>(null);
   const [designCreateOpen, setDesignCreateOpen] = useState(false);
   const [exportPreset, setExportPreset] = useState<{ key: string; slug: string; title: string } | null>(null);
+  const readDetailWorkflows = useRpc(workflowsReadRpc);
+  const detailWorkflows = useQuery({
+    queryKey: ["project-notes", "workflows", currentLanguage()],
+    queryFn: () => readDetailWorkflows({}),
+    enabled: compact && sheet?.mode === "detail" && sheetItem?.kind === "task" && sheetItem.deletedAt === null,
+    retry: false, staleTime: 30_000, refetchOnWindowFocus: false,
+  });
+  const detailStartDesign = detailWorkflows.data ? defaultWorkflowStartsDesign(detailWorkflows.data.config) : false;
+  const detailWorkflowId = detailWorkflows.data?.config.workflows.default;
+  const detailBlocked = Boolean(detailWorkflowId && detailWorkflows.data && issuesForWorkflow(detailWorkflows.data.issues, detailWorkflowId).some(issue => issueLevel(issue) === "error"));
   const pagerRef = useRef<ElementRef<typeof ScrollView>>(null);
   const queryClient = useQueryClient();
   const cancelQueuedCall = useRpc(cancelQueuedRpc);
@@ -184,7 +244,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const compactLaunch = sheetItem ? detailLaunchInfo(launches, sheetItem.id) : null;
   const compactActions = sheetItem && compact && sheet?.mode === "detail" ? resolveDetailActions({
     item: sheetItem, phase: compactLaunch?.phase === "ended" ? null : compactLaunch?.phase ?? null, launchId: compactLaunch?.launchId ?? null, pages: detailSpacePages,
-    design: designs[sheetItem.id] ?? null, busy: pendingKey === itemKey(sheetItem) || quickBusy, cancelling: cancellingDetail,
+    design: designs[sheetItem.id] ?? null, startDesign: detailStartDesign, blocked: detailBlocked, busy: pendingKey === itemKey(sheetItem) || quickBusy, cancelling: cancellingDetail,
     hasSession: Boolean(compactLaunch?.agentId && openAgent), hasChooseAgent: !sheetItem.deletedAt,
     hasDesignAction: Boolean(openDesign),
   }) : null;
@@ -254,11 +314,47 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       { value: "board", label: t("boardShell.viewBoard") },
       { value: "list", label: t("boardShell.viewList") },
     ]} />;
-  const scopeSelect = <ScopeSelect theme={theme} compact={compact} disabled={!taxonomy.data} pools={pools} filters={view === "design" ? [] : filters$}
-    stats={view === "design" ? designScopeStats : stats} needsCount={view === "design" ? 0 : needsCount} poolOnly={view === "design"}
-    value={view === "design" ? (filters.poolId ? { kind: "pool", poolId: filters.poolId } : { kind: "all" }) : kind === "task" ? selection : { kind: "all" }}
-    onChange={next => { if (view === "design") { setFilters({ poolId: next.kind === "pool" ? next.poolId : null }); return; } setSelection(next); if (kind !== "task") setFilters({ kind: "task" }); }}
-    onManage={() => setManageOpen(true)} />;
+  const setPoolScope = (poolId: string | null) => {
+    setFilters({ poolId });
+    setSelection(poolId ? { kind: "pool", poolId } : { kind: "all" });
+  };
+  const scopeSelect = view === "design" || kind !== "task"
+    ? <ProjectScopeSelect theme={theme} compact={compact} disabled={!taxonomy.data} pools={pools}
+        value={filters.poolId} counts={view === "design" ? designScopeStats : stats} onChange={setPoolScope} onManage={() => setManageOpen(true)} />
+    : <ScopeSelect theme={theme} compact={compact} disabled={!taxonomy.data} pools={pools} filters={filters$}
+        stats={stats} needsCount={needsCount} value={selection}
+        onChange={next => { setSelection(next); setFilters({ poolId: next.kind === "pool" ? next.poolId : null }); }}
+        onManage={() => setManageOpen(true)} />;
+  const selectionPoolId = selection.kind === "pool" ? selection.poolId : null;
+  const previousFiltersPool = useRef<string | null>(filters.poolId);
+  const previousSelectionPool = useRef<string | null>(selectionPoolId);
+  // One shared project scope: the filter panel writes filters.poolId and the top-bar selection writes selection.poolId;
+  // whichever changed last is mirrored to the other so both controls always agree.
+  useEffect(() => {
+    const filtersChanged = previousFiltersPool.current !== filters.poolId;
+    const selectionChanged = previousSelectionPool.current !== selectionPoolId;
+    previousFiltersPool.current = filters.poolId;
+    previousSelectionPool.current = selectionPoolId;
+    if (filtersChanged && selectionChanged) {
+      if (filters.poolId !== null) setSelection({ kind: "pool", poolId: filters.poolId });
+      else if (selectionPoolId !== null) setFilters({ poolId: selectionPoolId });
+      return;
+    }
+    if (filtersChanged) {
+      if (filters.poolId !== null) setSelection({ kind: "pool", poolId: filters.poolId });
+      else if (selection.kind === "pool") setSelection({ kind: "all" });
+    } else if (selectionChanged && selectionPoolId !== filters.poolId) {
+      setFilters({ poolId: selectionPoolId });
+    }
+  }, [filters.poolId, selection, selectionPoolId, setFilters, setSelection]);
+  const quickScope = compact && view !== "design" ? <ScrollView horizontal showsHorizontalScrollIndicator={false} nestedScrollEnabled
+    contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.md, paddingBottom: space.xs }}>
+    <ProjectScopeSelect theme={theme} compact pools={pools} value={filters.poolId} counts={stats} onChange={setPoolScope} onManage={() => setManageOpen(true)} />
+    {kind === "task" ? <>
+      <Chip theme={theme} label={t("library.needsQuick")} count={needsCount} selected={selection.kind === "needs"} onPress={() => setSelection(selection.kind === "needs" ? { kind: "all" } : { kind: "needs" })} testID="quick-needs" />
+      <Chip theme={theme} label={t("workType.bug")} selected={selection.kind === "bugs"} onPress={() => setSelection(selection.kind === "bugs" ? { kind: "all" } : { kind: "bugs" })} testID="quick-bugs" />
+    </> : null}
+  </ScrollView> : null;
   const filterActive = view === "design" ? filters.poolId !== null : hasActiveFilters(filters);
   const filterButton = <IconButton theme={theme} icon="Filter" label={t("library.filters")} active={filterPanelOpen || filterActive} badge={filterActive}
     onPress={() => setFilterPanelOpen(value => !value)} />;
@@ -397,6 +493,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
 
   return <View style={{ flex: 1, minHeight: 0 }}>
     {toolbar}
+    {quickScope}
     {mobileTabs}
     {activeFilters.length ? <ChipBar theme={theme} border>
       {activeFilters.map(entry => <Chip key={entry.key} theme={theme} label={entry.label} selected onRemove={() => setFilters(entry.clear)} testID={`active-filter-${entry.key}`} />)}
@@ -456,7 +553,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       ? <Modal title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onOpenChange={open => { if (!open) dismissSheet(); }}>
           <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
             <EditorForm theme={theme} hostId={host.id} editor={editor} poolName={editor.original ? poolLabel(editor.original) : undefined} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
-          pools={pools} repos={editorRepos} knownTags={knownTags} onFiling={poolId => updateDraft({ poolId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
+          pools={pools} repos={editorRepos} onFiling={poolId => updateDraft({ poolId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
           onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId, profileId) => void save(true, fields, false, workflowId, profileId)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
     
@@ -464,7 +561,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         </Modal>
       : <WideSheet theme={theme} title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onClose={dismissSheet} maxWidth={760} scroll={false}>
           <EditorForm theme={theme} hostId={host.id} editor={editor} poolName={editor.original ? poolLabel(editor.original) : undefined} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
-          pools={pools} repos={editorRepos} knownTags={knownTags} onFiling={poolId => updateDraft({ poolId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
+          pools={pools} repos={editorRepos} onFiling={poolId => updateDraft({ poolId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
           onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId, profileId) => void save(true, fields, false, workflowId, profileId)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
     

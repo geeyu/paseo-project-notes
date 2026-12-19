@@ -157,7 +157,7 @@ describe("detail action state machine", () => {
 
     for (const phase of ["failed", "rejected"] as const) {
       const failed = resolveDetailActions({ item: task(), phase });
-      expect(failed.actions[0]).toMatchObject({ id: "wake", label: "重新唤醒" });
+      expect(failed.actions[0]).toMatchObject({ id: "wake", label: "继续会话" });
     }
 
     const idle = resolveDetailActions({ item: task(), phase: "idle", hasSession: true });
@@ -188,10 +188,29 @@ describe("phone detail footer", () => {
     await advance(0);
     expect(texts(root)).toContain("审查");
     expect(root.findAll(node => is(node, "Modal") && node.props.title === "选择执行 Agent")).toHaveLength(0);
-    await press(root, "中控 omp");
+    await press(root, "开始处理");
     await advance(0);
     const call = calls("project-notes.orchestrate")[0];
     expect(call).toMatchObject({ profileId: "review" });
+  });
+
+  it("lets a failed task switch Agent and passes the chosen profile to 继续会话", async () => {
+    host.handlers.set("project-notes.launch-options", async () => ({ projects: [], project: null, providers: [],
+      agents: [
+        { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
+        { id: "review", name: "审查", provider: "cursor", model: "composer-2.5", modeId: "agent", thinkingOptionId: "high", notes: "用于代码审查与方案复核" },
+      ] }));
+    const root = await mount({ compact: true, services: { directory: fakeDirectory([liveAgent({ status: "error" })]), quick: fakeQuick([]) } });
+    await press(root, "修复登录超时");
+    await advance(0);
+    expect(labels(root)).toContain("继续会话");
+    await press(root, "选 Agent");
+    await advance(0);
+    await press(root, "审查");
+    await advance(0);
+    await press(root, "继续会话");
+    await advance(0);
+    expect(calls("project-notes.orchestrate")[0]).toMatchObject({ profileId: "review" });
   });
 
   it("exposes pin and priority in the compact detail header and keeps them out of the more menu", async () => {
@@ -227,7 +246,6 @@ describe("phone detail footer", () => {
     await advance(0);
     const footerLabels = labels(root);
     expect(footerLabels).toContain("打开会话");
-    expect(footerLabels).not.toContain("中控 omp");
     expect(footerLabels).not.toContain("开始处理");
     await press(root, "打开会话");
     expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
@@ -250,12 +268,11 @@ describe("phone detail footer", () => {
     await press(root, "修复登录超时");
     await advance(0);
     const detail = root.findAll(node => is(node, "View") && node.props.testID === "compact-detail")[0]!;
-    expect(labels(detail)).toContain("中控 omp");
+    expect(labels(detail)).toContain("开始处理");
     const tab = root.findAll(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "设计")[0];
     expect(tab).toBeDefined();
     await act(async () => { tab!.props.onPress(); });
     const footerLabels = labels(root.findAll(node => is(node, "View") && node.props.testID === "compact-detail")[0]!);
-    expect(footerLabels).not.toContain("中控 omp");
     expect(footerLabels).not.toContain("开始处理");
     expect(footerLabels).not.toContain("标记完成");
   });
@@ -296,19 +313,43 @@ describe("quick manager edit wiring", () => {
 });
 
 describe("first-run onboarding", () => {
-  it("shows the two real steps and opens project management from the repository step", async () => {
-    const data = new Map<string, string>();
+  it("shows the two real steps on a fresh install and closes the guide before opening project management", async () => {
+    const data = new Map<string, string>([["project-notes.onboarded", ""]]);
     const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); } };
     vi.stubGlobal("window", { localStorage: storage, addEventListener() {}, removeEventListener() {} });
-    const root = await mount();
-    expect(root.findAll(node => is(node, "Modal") && node.props.title === "首次使用引导").length).toBeGreaterThan(0);
-    expect(texts(root)).toEqual(expect.arrayContaining(["项目管理", "新建第一条任务"]));
-    const dialogText = texts(root).join("\n");
-    expect(dialogText).not.toContain("角色");
-    expect(dialogText).not.toContain("技能：");
-    expect(dialogText).not.toContain("工作流");
-    expect(dialogText).not.toContain("模板");
-    await press(root, "打开项目管理");
-    expect(texts(root)).toContain("为任务分类归属，并配置默认关联的代码仓库。");
+    try {
+      serverBoard = { projectId: "prj_git", revision: 1, items: [] };
+      host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [{ id: "pool_empty", name: "空项目", color: "green", order: 0, createdAt: now, repoIds: [] }], filters: [] }));
+      const root = await mount();
+      await advance(0);
+      expect(root.findAll(node => is(node, "Modal") && node.props.title === "首次使用引导").length).toBeGreaterThan(0);
+      expect(texts(root)).toEqual(expect.arrayContaining(["项目管理", "新建第一条任务"]));
+      const dialogText = texts(root).join("\n");
+      expect(dialogText).not.toContain("角色");
+      expect(dialogText).not.toContain("技能：");
+      expect(dialogText).not.toContain("工作流");
+      expect(dialogText).not.toContain("模板");
+      await press(root, "打开项目管理");
+      expect(root.findAll(node => is(node, "Modal") && node.props.title === "首次使用引导")).toHaveLength(0);
+      expect(texts(root)).toContain("为任务分类归属，并配置默认关联的代码仓库。");
+    } finally {
+      await act(async () => renderer.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("silently retires the guide for returning users who already have tasks or bound pools", async () => {
+    const data = new Map<string, string>([["project-notes.onboarded", ""]]);
+    const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); } };
+    vi.stubGlobal("window", { localStorage: storage, addEventListener() {}, removeEventListener() {} });
+    try {
+      const root = await mount();
+      await advance(0);
+      expect(root.findAll(node => is(node, "Modal") && node.props.title === "首次使用引导")).toHaveLength(0);
+      expect(data.get("project-notes.onboarded")).toBe("1");
+    } finally {
+      await act(async () => renderer.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 });

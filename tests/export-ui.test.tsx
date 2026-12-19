@@ -134,6 +134,11 @@ describe("displayShareUrl", () => {
     host.handlers.set("project-notes.report.list", async () => listResult([servingRecord()]));
     const renderer = await mount({ singleDesign: { key: "note-1", slug: "home", title: "首页改版" } });
     let tree = textOf(renderer);
+    expect(tree).toContain("访问地址设置");
+    expect(tree).not.toContain("局域网 (192.168.1.2)");
+    await press(renderer, "访问地址设置");
+    await flush();
+    tree = textOf(renderer);
     expect(tree).toContain("访问地址");
     expect(tree).toContain("局域网 (192.168.1.2)");
     expect(tree).toContain("本机 (127.0.0.1)");
@@ -252,6 +257,30 @@ describe("share manager", () => {
     expect(host.calls.filter(call => call.name === "project-notes.report.export").at(-1)!.input).toMatchObject({ mode: "static" });
     expect(textOf(second)).toContain("file:///tmp/export/index.html");
     await act(async () => second.unmount());
+  });
+
+  it("puts the single design first, collapses address settings below it, shows the live bind host and toggles allowAllInterfaces", async () => {
+    let config: Record<string, unknown> = { mode: "lan" };
+    host.handlers.set("project-notes.report.list", async () => listResult([], { shareConfig: config, hubBindHost: "192.168.1.2" }));
+    host.handlers.set("project-notes.report.share-config", async input => { config = input as Record<string, unknown>; return config; });
+    const renderer = await mount({ singleDesign: { key: "note-1", slug: "home", title: "首页改版" } });
+    const tree = () => textOf(renderer);
+    expect(tree().indexOf("首页改版")).toBeLessThan(tree().indexOf("访问地址设置"));
+    expect(tree()).toContain("分享页为只读视图，不含密钥与 Agent 配置");
+    expect(tree()).not.toContain("当前监听：192.168.1.2");
+    await press(renderer, "访问地址设置");
+    await flush();
+    expect(tree()).toContain("当前监听：192.168.1.2");
+    const toggle = () => renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "允许跨网卡监听 (0.0.0.0)")[0]!;
+    expect(toggle().props.accessibilityState).toMatchObject({ checked: false });
+    await act(async () => { await toggle().props.onPress(); });
+    await flush();
+    expect(host.calls.filter(call => call.name === "project-notes.report.share-config").at(-1)!.input).toEqual({ mode: "lan", allowAllInterfaces: true });
+    expect(toggle().props.accessibilityState).toMatchObject({ checked: true });
+    await act(async () => { await toggle().props.onPress(); });
+    await flush();
+    expect(host.calls.filter(call => call.name === "project-notes.report.share-config").at(-1)!.input).toEqual({ mode: "lan", allowAllInterfaces: false });
+    await act(async () => renderer.unmount());
   });
 
   it("opens a share link with Linking.openURL on native and toasts when it fails", async () => {

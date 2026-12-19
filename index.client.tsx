@@ -16,6 +16,7 @@ import { ChatNoteFooter, type ChatFooterProps } from "./client/chat-footer";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
 import { createElement, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
+import { fontSize, toneColor } from "./client/kit";
 import { Animated, Easing, Platform, Text, View } from "react-native";
 import type { AgentDirectory } from "./client/agent-directory";
 import type { NotesServices } from "./client/board-controller";
@@ -39,12 +40,12 @@ function SpinningDot({ color }: { color: string }) {
 function Dot({ color, ring, spin, count, label }: { color: string; ring?: boolean; spin?: boolean; count: number; label: string }) {
   return <View accessibilityLabel={label} style={{ flexDirection: "row", alignItems: "center", gap: 3 }}>
     {spin ? <SpinningDot color={color} /> : <View style={{ width: 8, height: 8, borderRadius: 4, borderWidth: ring ? 2 : 0, borderColor: color, backgroundColor: ring ? "transparent" : color }} />}
-    <Text style={{ fontSize: 11, color: "#8A8F98", fontVariant: ["tabular-nums"] }}>{count}</Text>
+    <Text style={{ fontSize: fontSize.meta, color: color, fontVariant: ["tabular-nums"] }}>{count}</Text>
   </View>;
 }
 
 /** Sidebar row with the work that is moving and the work that is done, so the tab reports without opening it. */
-function NotesSidebar({ currentScreen, openScreen, directory }: PluginSidebarItemProps & { directory: AgentDirectory }) {
+function NotesSidebar({ currentScreen, openScreen, directory, theme }: PluginSidebarItemProps & { directory: AgentDirectory }) {
   useI18n();
   // Same three states Better Paseo's Tasks row counts, read from the live agent directory: no board polling, and the
   // spinner exists only while an agent is actually running.
@@ -55,9 +56,9 @@ function NotesSidebar({ currentScreen, openScreen, directory }: PluginSidebarIte
   const needs = count(agent => agent.pending.length > 0 || agent.attention === "permission");
   const review = count(agent => agent.attention !== null && agent.attention !== "permission");
   const trailing = running || needs || review ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-    {needs ? <Dot color="#F59E0B" count={needs} label={t("boot.dotNeeds", { count: needs })} /> : null}
-    {running ? <Dot color="#3B82F6" ring spin count={running} label={t("boot.dotRunning", { count: running })} /> : null}
-    {review ? <Dot color="#22C55E" count={review} label={t("boot.dotReview", { count: review })} /> : null}
+    {needs ? <Dot color={toneColor(theme, "warning", "mark")} count={needs} label={t("boot.dotNeeds", { count: needs })} /> : null}
+    {running ? <Dot color={toneColor(theme, "info", "mark")} ring spin count={running} label={t("boot.dotRunning", { count: running })} /> : null}
+    {review ? <Dot color={toneColor(theme, "success", "mark")} count={review} label={t("boot.dotReview", { count: review })} /> : null}
   </View> : undefined;
   return <SidebarRow label={t("boot.screenTitle")} icon="NotebookPen" active={currentScreen?.screenId === "notes"} trailing={trailing} onPress={() => openScreen({ screenId: "notes" })} />;
 }
