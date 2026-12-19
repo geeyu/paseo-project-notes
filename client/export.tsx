@@ -232,7 +232,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
                 <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "700" }}>{record.title}</Text>
                 {livePill}
               </View>
-              {url ? <Text selectable style={{ color: colors.accent, fontSize: fontSize.meta, flexShrink: 1 }}>{url}</Text> : null}
+              {url ? <Text selectable style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, flexShrink: 1 }}>{url}</Text> : null}
               {url ? shareActions(url, record.id, true) : null}
             </View>;
           })}

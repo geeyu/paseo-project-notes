@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import type { ArtboardChangeKind, DesignDecision, RevisionChangeItem } from "../../shared/canvas/design";
 import type { ArtboardView, DesignView } from "../../shared/canvas/rpc";
+import { toneColor } from "../kit";
 
 export type MobileCanvasMode =
   | { kind: "overview" }
@@ -94,7 +95,7 @@ export function MobileOverview({
       return {
         title: t("overviewApprovedUnsynced", { version: baseline ?? version }),
         text: t("overviewApprovedUnsyncedBody"),
-        color: colors.accent,
+        color: toneColor(theme, "accent", "text"),
         background: colors.surface2,
       };
     }
@@ -177,7 +178,7 @@ export function MobileOverview({
             <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: font.body, fontWeight: "600" }}>{title}</Text>
             {[...marks].map((kind) => (
               <View key={kind} style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
-                <Text style={{ color: colors.accent, fontSize: font.meta, fontWeight: "600" }}>
+                <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: font.meta, fontWeight: "600" }}>
                   {t(changeMarkKey(kind as ArtboardChangeKind))}
                 </Text>
               </View>
@@ -217,7 +218,7 @@ export function MobileOverview({
                   <Text numberOfLines={2} style={muted}>{change.summary}</Text>
                 </Pressable>
               ))}
-              <Text style={{ color: colors.accent, fontSize: font.small }}>{t("viewChanges")}</Text>
+              <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: font.small }}>{t("viewChanges")}</Text>
             </View>
           ) : null}
         </View>
@@ -227,7 +228,7 @@ export function MobileOverview({
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
           <Text style={[heading, { flex: 1 }]}>{t("overviewGoalTitle")}</Text>
           <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: radius.full, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
-            <Text style={{ color: colors.accent, fontSize: font.meta, fontWeight: "600" }}>
+            <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: font.meta, fontWeight: "600" }}>
               {baseline ? t("overviewBaselineBadge", { version: baseline }) : t("overviewWorkingBadge", { version })}
             </Text>
           </View>
@@ -314,7 +315,7 @@ export function MobileOverview({
                 backgroundColor: pressed ? colors.surface2 : colors.surface1,
               })}
             >
-              <Icon name="FileText" size={16} color={colors.accent} />
+              <Icon name="FileText" size={16} color={toneColor(theme, "accent", "mark")} />
               <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                 <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: font.body, fontWeight: "600" }}>{report.title}</Text>
                 <Text numberOfLines={1} style={muted}>
@@ -396,7 +397,7 @@ function ScopeContent({
           onPress={() => setExpanded((value) => !value)}
           style={{ minHeight: 44, justifyContent: "center" }}
         >
-          <Text style={{ color: theme.colors.accent, fontSize: font.small }}>{expanded ? t("overviewShowLess") : t("overviewShowMore")}</Text>
+          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: font.small }}>{expanded ? t("overviewShowLess") : t("overviewShowMore")}</Text>
         </Pressable>
       ) : null}
     </View>
@@ -481,7 +482,7 @@ function DecisionCard({
               })}
             >
               <View style={{ width: 18, height: 18, borderRadius: 9, borderWidth: 2, borderColor: on ? colors.accent : colors.border, alignItems: "center", justifyContent: "center" }}>
-                {on ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.accent }} /> : null}
+                {on ? <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: toneColor(theme, "accent", "mark") }} /> : null}
               </View>
               <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                 <Text style={{ color: colors.foreground, fontSize: font.small, fontWeight: on ? "600" : "400" }}>

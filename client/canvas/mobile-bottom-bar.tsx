@@ -5,6 +5,7 @@ import type { DesignWorkflowFile } from "../../shared/canvas/design";
 import type { ArtboardView, DesignView } from "../../shared/canvas/rpc";
 import { MOBILE_FONT as size, MOBILE_RADIUS as radius, MOBILE_SPACE as space, type ConfirmKind } from "./mobile-dialogs";
 import type { MobileCanvasMode } from "./mobile-overview";
+import { toneColor } from "../kit";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
@@ -73,9 +74,9 @@ export function MobileBottomBar({
       })}
     >
       {publishing ? (
-        <ActivityIndicator size="small" color={colors.accent} />
+        <ActivityIndicator size="small" color={toneColor(theme, "accent", "mark")} />
       ) : (
-        <Text numberOfLines={1} style={{ color: colors.accent, fontSize: size.small, fontWeight: "600" }}>{t("actionShare")}</Text>
+        <Text numberOfLines={1} style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small, fontWeight: "600" }}>{t("actionShare")}</Text>
       )}
     </Pressable>
   );

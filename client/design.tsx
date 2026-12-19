@@ -132,7 +132,7 @@ export function DesignListCard({ theme, status, onOpen, onOpenReport }: {
   return <View style={{ borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
     <Pressable accessibilityRole="button" accessibilityLabel={t("designs.open", { detail: title })} disabled={!onOpen} onPress={() => onOpen?.(slug)}
       style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.md, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
-      <Icon name="Palette" size={16} color={colors.accent} />
+      <Icon name="Palette" size={16} color={toneColor(theme, "accent", "mark")} />
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title}</Text>
         {stats.length ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{stats.join(t("ui.metaSeparator"))}</Text> : null}
@@ -146,7 +146,7 @@ export function DesignListCard({ theme, status, onOpen, onOpenReport }: {
       {status.reports.map(report => <Pressable key={report.id} accessibilityRole="button" accessibilityLabel={t("designs.openReport", { title: report.title })}
         onPress={() => onOpenReport?.(report.id, slug)}
         style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
-        <Icon name="FileText" size={12} color={colors.accent} />
+        <Icon name="FileText" size={12} color={toneColor(theme, "accent", "mark")} />
         <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta }}>{report.title}</Text>
         <Icon name="ChevronRight" size={12} color={colors.foregroundMuted} />
       </Pressable>)}

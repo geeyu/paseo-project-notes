@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from 
 import type { Anchor, Comment, CommentStatus, DesignBaseline, DesignDecision, DesignWorkflowFile } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
 import { MobileOverlay } from "./mobile-drawer";
+import { toneColor } from "../kit";
 
 export const MOBILE_SPACE = { xs: 4, sm: 8, md: 12, lg: 16 } as const;
 export const MOBILE_FONT = { meta: 12, small: 13, body: 14, title: 16, lg: 20 } as const;
@@ -183,7 +184,7 @@ export function MobileHistoryDialog({ open, theme, t, workflow, activeBaseline, 
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
                 <Text style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>{baseline.version}</Text>
                 {baseline.version === activeBaseline ? (
-                  <Text style={{ color: colors.accent, fontSize: size.meta, fontWeight: "600" }}>{t("historyCurrent")}</Text>
+                  <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.meta, fontWeight: "600" }}>{t("historyCurrent")}</Text>
                 ) : null}
               </View>
               <Text style={muted}>{new Date(baseline.approvedAt).toLocaleString()}</Text>
@@ -398,7 +399,7 @@ export function MobilePendingCommentsSheet({
                       </Text>
                     ) : null}
                     <View style={{ flex: 1 }} />
-                    <Text style={{ color: colors.accent, fontSize: size.small }}>{t("locate")}</Text>
+                    <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{t("locate")}</Text>
                   </View>
                   <Text numberOfLines={1} style={muted}>
                     {element}
@@ -422,7 +423,7 @@ export function MobilePendingCommentsSheet({
             <Text
               style={{
                 color:
-                  activeBoard?.kind === "image" || sending || isReadOnly ? colors.foregroundMuted : colors.accent,
+                  activeBoard?.kind === "image" || sending || isReadOnly ? colors.foregroundMuted : toneColor(theme, "accent", "text"),
                 fontSize: size.small,
               }}
             >

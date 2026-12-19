@@ -11,7 +11,7 @@ import { DesignCanvasView } from "./design-canvas-view";
 import { DesktopDesignModalShell, portal } from "./design-modal-shell";
 import type { CallRpc } from "./canvas/types";
 import { useI18n } from "./i18n-client";
-import { Banner, Button, fontSize, hairline, radius, space } from "./kit";
+import { Banner, Button, fontSize, hairline, radius, space, toneColor } from "./kit";
 
 /** One big dialog for the current Space: composer pill and chat footer ask this dialog to open a design or a task. */
 type DialogRequest =
@@ -144,7 +144,7 @@ function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId
         const active = entry !== null && id === `${entry.key}/${entry.slug}`;
         return <Pressable key={id} accessibilityRole="button" accessibilityLabel={design.title} onPress={() => { setPickedSlug(id); setPicking(false); }}
           style={({ pressed }) => ({ minHeight: 44, flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: 10, borderRadius: radius.md, borderWidth: hairline, borderColor: active ? colors.accent : colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
-          <Icon name="Palette" size={16} color={colors.accent} />
+          <Icon name="Palette" size={16} color={toneColor(theme, "accent", "mark")} />
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{design.title}</Text>
             <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
@@ -152,7 +152,7 @@ function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId
               {design.artboardRefs?.length ? ` · ${design.artboardRefs.length}` : ""}
             </Text>
           </View>
-          {active ? <Icon name="Check" size={16} color={colors.accent} /> : null}
+          {active ? <Icon name="Check" size={16} color={toneColor(theme, "accent", "mark")} /> : null}
         </Pressable>;
       })}
     </ScrollView>
@@ -161,8 +161,8 @@ function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId
   return <View style={frame}>
     {!singleLayer && canSwitch ? <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingHorizontal: 10, minHeight: 34, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
       <Pressable accessibilityRole="button" accessibilityLabel={switchLabel} onPress={() => setPicking(true)} hitSlop={8} style={{ minHeight: 40, flexDirection: "row", alignItems: "center", gap: 2, paddingHorizontal: 4 }}>
-        <Text style={{ color: colors.accent, fontSize: fontSize.meta, fontWeight: "600" }}>{switchLabel}</Text>
-        <Icon name="ChevronDown" size={15} color={colors.accent} />
+        <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{switchLabel}</Text>
+        <Icon name="ChevronDown" size={15} color={toneColor(theme, "accent", "mark")} />
       </Pressable>
     </View> : null}
     <View style={{ flex: 1, minHeight: 0 }}>
@@ -309,7 +309,7 @@ function TaskDialogBody({ theme, host, layout, itemId, openScreen, callRpc }: Ta
   // The native bottom sheet already draws the handle and close button; a second 48px header only pushes the task down.
   const native = Platform.OS !== "web";
   const header = native ? null : <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, minHeight: 48, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-    <Icon name="NotebookPen" size={16} color={colors.accent} />
+    <Icon name="NotebookPen" size={16} color={toneColor(theme, "accent", "mark")} />
     <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("board.detail", { kind: t("board.taskNoun") })}</Text>
     <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={closeDesignDialog} hitSlop={8} style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}><Icon name="X" size={16} color={colors.foregroundMuted} /></Pressable>
   </View>;

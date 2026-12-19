@@ -2,6 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { MOBILE_FONT as size, MOBILE_RADIUS as radius } from "./mobile-dialogs";
+import { toneColor } from "../kit";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 
@@ -13,7 +14,7 @@ export function MobileNotice({ theme, t, text, retry, onRetry }: { theme: Plugin
       <Text style={muted}>{text}</Text>
       {retry ? (
         <Pressable accessibilityRole="button" accessibilityLabel={t("retry")} onPress={onRetry}>
-          <Text style={{ color: colors.accent, fontSize: size.small }}>{t("retry")}</Text>
+          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{t("retry")}</Text>
         </Pressable>
       ) : null}
     </View>
@@ -80,7 +81,7 @@ export function MobileEmptyState({
         <>
           {openAgent && agentId ? (
             <Pressable accessibilityRole="button" accessibilityLabel={t("openAgentChat")} onPress={() => openAgent(agentId)} style={{ alignSelf: "flex-start", paddingHorizontal: 12, minHeight: 44, justifyContent: "center", borderRadius: 10, borderWidth: 1, borderColor: colors.border }}>
-              <Text style={{ color: colors.accent, fontSize: size.body }}>{t("openAgentChat")}</Text>
+              <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.body }}>{t("openAgentChat")}</Text>
             </Pressable>
           ) : null}
           <TextInput
@@ -130,7 +131,7 @@ export function MobileEmptyState({
         <Text style={muted}>{t("mobileNoAgent")}</Text>
       )}
       <Pressable accessibilityRole="button" onPress={onRefresh}>
-        <Text style={{ color: colors.accent, fontSize: size.small }}>{t("refresh")}</Text>
+        <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{t("refresh")}</Text>
       </Pressable>
     </ScrollView>
   );
@@ -177,7 +178,7 @@ export function MobileTopBar({ theme, t, title, statusLabel, isReadOnly, reviewi
         </Text>
         {statusLabel ? (
           <View style={{ flexShrink: 0, paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.full, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
-            <Text numberOfLines={1} style={{ color: isReadOnly ? colors.foregroundMuted : reviewing ? colors.statusWarning : colors.accent, fontSize: size.meta, fontWeight: "600" }}>
+            <Text numberOfLines={1} style={{ color: isReadOnly ? colors.foregroundMuted : reviewing ? colors.statusWarning : toneColor(theme, "accent", "text"), fontSize: size.meta, fontWeight: "600" }}>
               {statusLabel}
             </Text>
           </View>
@@ -221,7 +222,7 @@ export function MobilePublishedBanner({ theme, t, published, activeSlug, onOpenU
           {t("published", { url: published.url })}
         </Text>
         <Pressable accessibilityRole="button" accessibilityLabel={t("copyReportLink")} onPress={() => onCopyLink(published.url)} style={{ minHeight: 44, justifyContent: "center" }}>
-          <Text style={{ color: colors.accent, fontSize: size.small }}>{t("copyReportLink")}</Text>
+          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{t("copyReportLink")}</Text>
         </Pressable>
       </View>
       {/* The hub's newer fields; a report from before them shows the report link alone. */}
@@ -232,7 +233,7 @@ export function MobilePublishedBanner({ theme, t, published, activeSlug, onOpenU
           ...(published.pdfUrl ? [{ label: t("pdf"), url: published.pdfUrl }] : []),
         ].map((item) => (
           <Pressable key={item.url} accessibilityRole="link" accessibilityLabel={item.label} onPress={() => onOpenUrl(item.url)} style={{ minHeight: 36, justifyContent: "center" }}>
-            <Text style={{ color: colors.accent, fontSize: size.small }}>{item.label}</Text>
+            <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{item.label}</Text>
           </Pressable>
         ))}
       </View>

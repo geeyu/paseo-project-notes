@@ -4,6 +4,7 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import type { ClientChunkManifest, createClientChunkRpc } from "../shared/client-chunk";
 import { addDefaults, onTextChange, t, translator, type TextSource } from "../shared/i18n";
 import { kitLazy } from "../shared/locales/kit/zh-CN.json";
+import { toneColor } from "./kit";
 
 addDefaults({ kitLazy });
 
@@ -94,7 +95,7 @@ export function lazySurfaces(client: PluginClientContext, options: Options): (id
     const colors = props.theme?.colors ?? {};
     return <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 16 }}>
       {state.error ? <><Text style={{ color: colors.foreground }}>{t("kitLazy.failed", { label: loader.label(), error: state.error })}</Text>
-        <Pressable accessibilityRole="button" onPress={() => { setState({}); setAttempt((value) => value + 1); }}><Text style={{ color: colors.accent }}>{t("kitLazy.retry")}</Text></Pressable></>
+        <Pressable accessibilityRole="button" onPress={() => { setState({}); setAttempt((value) => value + 1); }}><Text style={{ color: props.theme ? toneColor(props.theme, "accent", "text") : colors.accent }}>{t("kitLazy.retry")}</Text></Pressable></>
         : options.fallback ? options.fallback(id, props) : <><ActivityIndicator color={colors.foregroundMuted} /><Text style={{ color: colors.foregroundMuted }}>{t("kitLazy.loading", { label: loader.label() })}</Text></>}
     </View>;
   };

@@ -114,7 +114,7 @@ function PillRow({ theme, shown }: { theme: PluginTheme; shown: readonly QuickEn
  * manager. With nothing chosen it says how to choose.
  */
 export function QuickStrip({ theme, entries, compact, onManage }: { theme: PluginTheme; entries: readonly QuickEntry[]; compact: boolean; onManage: () => void }) {
-  const shown = entries.filter(entry => !entry.hidden), accent = toneColor(theme, "accent", "mark");
+  const shown = entries.filter(entry => !entry.hidden), accent = toneColor(theme, "accent", "mark"), accentText = toneColor(theme, "accent", "text");
   return <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}>
     <Pressable testID="quick-strip" accessibilityRole="button" accessibilityLabel={t("quick.stripLabel", { count: shown.length })} onPress={onManage}
       style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 40, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.lg, borderWidth: hairline,
@@ -124,7 +124,7 @@ export function QuickStrip({ theme, entries, compact, onManage }: { theme: Plugi
       {shown.length ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, flexGrow: 1, flexShrink: 1, minWidth: 0, overflow: "hidden" }}>
         {compact ? <Text numberOfLines={1} style={{ flexShrink: 1, color: theme.colors.foregroundMuted, fontSize: fontSize.meta }}>{t("quick.stripCount", { count: shown.length })}</Text> : <PillRow theme={theme} shown={shown} />}
       </View> : <Text numberOfLines={compact ? 2 : 1} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("quick.stripEmpty")}</Text>}
-      <Text style={{ flexShrink: 0, color: accent, fontSize: fontSize.small, fontWeight: "500" }}>{t("quick.manage")}</Text>
+      <Text style={{ flexShrink: 0, color: accentText, fontSize: fontSize.small, fontWeight: "500" }}>{t("quick.manage")}</Text>
       <View style={{ flexShrink: 0 }}><Icon name="ChevronRight" size={14} color={accent} /></View>
     </Pressable>
   </View>;

@@ -154,13 +154,16 @@ export function useBoardController({ host, navigation, services, params, default
   // Spaces: the panel data is the single source for card tags, detail Space blocks and bindings.
   const spaceConfig = useSpaceConfig(host.id, visible);
   const spacePanel = useSpacePanelQuery(host.id, visible);
+  const spaceMode = spaceConfig?.mode ?? "per-pool";
+  // per-task binds no reusable Space, so the expensive panel poll runs only where cards can tag a Space or the panel is open.
+  const spacePolling = visible && (spaceMode !== "per-task" || spaceOpen);
   useEffect(() => {
-    if (!visible) return;
+    if (!spacePolling) return;
+    void spacePanel.refetch();
     const timer = setInterval(() => void spacePanel.refetch(), 10_000);
     return () => clearInterval(timer);
-  }, [visible, spacePanel.refetch]);
+  }, [spacePolling, spacePanel.refetch]);
   const spaceEntries = spacePanel.data?.spaces ?? [];
-  const spaceMode = spaceConfig?.mode ?? "per-pool";
   const perform = async (projectId: string, operation: WriteBoardInput["operation"], key: string | null = null) => {
     if (inFlight.current) return null;
     inFlight.current = true;

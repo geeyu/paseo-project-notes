@@ -7,7 +7,7 @@ import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot, type NoteKind, type TaskStatus } from "../shared/board";
 import { DetailMarkButtons, NoteDetail, detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail";
 import { WideSheet } from "./wide-sheet";
-import type { DesignLibraryEntryView } from "../shared/report";
+import type { AttachedReportSummary, DesignLibraryEntryView } from "../shared/report";
 import { EditorForm, editorFor } from "./editor";
 import { ActionMenu, Banner, Button, Chip, ChipBar, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, space, toneColor, withAlpha, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
@@ -220,7 +220,13 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const viewLabels = (value: BoardView) => value === "design" ? t("designLibrary.title") : kindNoun(value);
   const viewIcons = (value: BoardView) => value === "design" ? "LayoutGrid" : KIND_ICONS[value];
   const viewTone = (value: BoardView) => value === "design" ? "green" as const : KIND_TONES[value];
-  const galleryDesigns = useMemo(() => rawDesigns.filter(design => design.kind !== "report" && design.key !== "reports" && !design.archived), [rawDesigns]);
+  const galleryDesigns = useMemo(() => rawDesigns.filter(design => design.kind !== "report" && design.key !== "reports"), [rawDesigns]);
+  const attachedReports = designLibrary.data?.attachedReports ?? [];
+  const openDesignAttachedReport = useCallback((report: AttachedReportSummary, design?: DesignLibraryEntryView) => {
+    const owner = design ?? rawDesigns.find(entry => entry.key === report.designKey && entry.slug === report.designSlug)
+      ?? { key: report.designKey, slug: report.designSlug, title: report.designTitle, commit: "", createdAt: report.createdAt, updatedAt: report.updatedAt, archived: false, artboards: [], artboardRefs: [], live: true };
+    openDesignEntry(owner, report.id);
+  }, [openDesignEntry, rawDesigns]);
   const designProjectId = view === "design" ? filters.poolId : selection.kind === "pool" ? selection.poolId : filters.poolId;
   const designCountForFilter = useMemo(() => galleryDesigns.filter(design => designProjectId === null || design.poolId === designProjectId).length, [galleryDesigns, designProjectId]);
   const designPoolName = useCallback((design: DesignLibraryEntryView) => design.poolName ?? (design.poolId ? poolById.get(design.poolId)?.name ?? design.poolId : ""), [poolById]);
@@ -378,9 +384,10 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const compactSession = compactPrimary?.id === "session" ? undefined : compactFooterActions.find(action => action.id === "session");
   const compactTaskControlsHidden = Boolean(sheetItem && sheetItem.kind === "task" && !sheetItem.deletedAt && detailTab === "designs");
   let content: ReactNode;
-  if (view === "design") content = <DesignGallery theme={theme} designs={rawDesigns} poolFilterId={filters.poolId} needle={needle} searchText={search} width={width}
+  if (view === "design") content = <DesignGallery theme={theme} designs={rawDesigns} attachedReports={attachedReports} poolFilterId={filters.poolId} needle={needle} searchText={search} width={width}
     loading={designLibrary.isPending} error={designLibrary.isError ? errorText(designLibrary.error) : null} onRetry={() => void designLibrary.refetch()}
-    poolNameOf={designPoolName} onOpen={openDesignEntry} onMore={setDesignCardMenu} onShare={openDesignExport} onCreate={openDesignCreate} onClearFilters={clearDesignFilters} />;
+    poolNameOf={designPoolName} onOpen={openDesignEntry} onMore={setDesignCardMenu} onShare={openDesignExport} onCreate={openDesignCreate} onClearFilters={clearDesignFilters}
+    onOpenReport={openDesignAttachedReport} />;
   else if (board.isPending) content = boardView ? <View style={{ flex: 1, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: 50 }}>{STATUSES.map(status => <View key={status} style={{ flex: 1 }}><Skeleton theme={theme} rows={3} /></View>)}</View> : <Skeleton theme={theme} rows={6} />;
   else if (!board.data) content = <EmptyState theme={theme} icon="CloudOff" tone="danger" title={t("board.readFailed")} message={errorText(board.error)} action={{ label: t("board.retry"), icon: "RefreshCw", onPress: () => void refresh() }} />;
   else if (mobileBoard) content = mobilePager;
@@ -471,6 +478,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       {sheet?.mode === "detail" && sheetItem ? <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} hideEdit onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={slug => openDesign(sheetItem.id, null, slug ?? null)} onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(sheetItem.id, artboardId, slug ?? null)} onOpenDesignReport={(reportId, slug) => openDesignReport(sheetItem.id, reportId, slug ?? null)} {...filing(sheetItem)}
         onManage={() => setManageOpen(true)}
         parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
+        onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)}
         onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
         onOpenItem={target => openDetail(target, true)} onStart={profileId => { setOperationError(null); void startNote(sheetItem, undefined, profileId); }} onProfileChange={setDetailProfileId}
         onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} onOpenSpace={detailOnOpenSpace} /> : null}
@@ -512,6 +520,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
           onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={slug => openDesign(sheetItem.id, null, slug ?? null)} onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(sheetItem.id, artboardId, slug ?? null)} onOpenDesignReport={(reportId, slug) => openDesignReport(sheetItem.id, reportId, slug ?? null)} hideStart hideEdit {...filing(sheetItem)}
           tab={detailTab} onTabChange={setDetailTab} onManage={() => setManageOpen(true)}
           parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
+          onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)}
           onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
           onOpenItem={target => openDetail(target, true)} onStart={profileId => { setOperationError(null); void startNote(sheetItem, undefined, profileId); }} onProfileChange={setDetailProfileId}
           onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} onOpenSpace={detailOnOpenSpace} />

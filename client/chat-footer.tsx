@@ -12,7 +12,7 @@ import { workTypeSchema } from "../shared/schema";
 import { t } from "../shared/text";
 import type { AgentDirectory } from "./agent-directory";
 import { useI18n } from "./i18n-client";
-import { InlineInput } from "./kit";
+import { InlineInput, toneColor } from "./kit";
 import type { CallRpc } from "./canvas/types";
 import { DesignDialog, TaskDialog, closeOwnerDialog, openDesignDialog, openTaskDialog, useSpaceDialog } from "./design-popover";
 
@@ -119,6 +119,8 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   }, [client, note?.itemId, agentStatus, designRefresh]);
 
   const { colors } = theme;
+  const accentText = toneColor(theme, "accent", "text");
+  const accentMark = toneColor(theme, "accent", "mark");
   const fontSize = (theme as SizedTheme).fontSize;
   if (!workspaceId) return null;
   const row = { flexDirection: "row" as const, alignItems: "center" as const, gap: 7, minHeight: 30, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 };
@@ -136,7 +138,7 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
         <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: fontSize?.base ?? 13, color: colors.foregroundMuted }}>{t("boot.chatFooterUnbound")}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterBind")} onPress={() => setPicker(true)}
           style={state => ({ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
-          <Text style={{ fontSize: fontSize?.sm ?? 11, fontWeight: "600", color: colors.accent }}>{t("boot.chatFooterBind")}</Text>
+          <Text style={{ fontSize: fontSize?.sm ?? 11, fontWeight: "600", color: accentText }}>{t("boot.chatFooterBind")}</Text>
         </Pressable>
       </View>
     </View>
@@ -144,8 +146,8 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
     {dialogView}
   </>;
   const type = note.workType ?? "requirement";
-  const typeColor = type === "bug" ? colors.statusWarning : type === "chore" ? colors.foregroundMuted : colors.accent;
-  const status = note.status === "done" ? colors.statusSuccess : note.status === "doing" ? colors.accent : colors.foregroundMuted;
+  const typeColor = type === "bug" ? colors.statusWarning : type === "chore" ? colors.foregroundMuted : accentText;
+  const status = note.status === "done" ? colors.statusSuccess : note.status === "doing" ? accentMark : colors.foregroundMuted;
   const designPill = !designStatus
     ? null
     : designStatus.needsDevSync
@@ -169,8 +171,8 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
       {designPill ? <Pressable accessibilityRole="button" accessibilityLabel={designPill}
         onPress={event => { event?.stopPropagation?.(); openDesignDialog(note.itemId, agentId); }}
         style={state => ({ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
-        <Icon name="Palette" size={11} color={colors.accent} />
-        <Text style={{ fontSize: fontSize?.sm ?? 11, fontWeight: "600", color: colors.accent }}>{designPill}</Text>
+        <Icon name="Palette" size={11} color={accentMark} />
+        <Text style={{ fontSize: fontSize?.sm ?? 11, fontWeight: "600", color: accentText }}>{designPill}</Text>
       </Pressable> : null}
       <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: status }} />
       <Text style={{ fontSize: fontSize?.sm ?? 11, color: colors.foregroundMuted }}>{t(STATUS_LABEL[note.status])}</Text>

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, type ReactNode } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, environmentManager, notifyManager } from "@tanstack/react-query";
 import type { PluginRpcContract } from "@getpaseo/plugin";
 import type { DesignLibraryEntryView } from "../shared/report";
 
@@ -100,11 +100,14 @@ async function mount(entryOverride: Partial<DesignLibraryEntryView> = {}) {
   return renderer;
 }
 
+environmentManager.setIsServer(() => false);
+notifyManager.setScheduler(queueMicrotask);
 beforeEach(() => {
   host.calls.length = 0;
   host.handlers.clear();
   host.mount = null;
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  host.handlers.set("project-notes.canvas.get_design_version", async () => ({ version: "v1" }));
 });
 
 describe("desktop three-column design workspace", () => {
@@ -251,6 +254,36 @@ describe("desktop three-column design workspace", () => {
     await press(renderer, "关闭");
     expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());
+  });
+
+  it("polls the cheap design version and refetches the full design only when the version changes", async () => {
+    vi.useFakeTimers();
+    try {
+      let remoteVersion = "v1";
+      let designCalls = 0, versionCalls = 0;
+      host.handlers.set("project-notes.canvas.get_design", async () => { designCalls += 1; return makeView({ version: remoteVersion }); });
+      host.handlers.set("project-notes.canvas.get_design_version", async () => { versionCalls += 1; return { version: remoteVersion }; });
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      let renderer!: ReactTestRenderer;
+      await act(async () => { renderer = create(canvasElement(client) as never, { createNodeMock: () => ({}) }); });
+      const flush = async () => { for (let i = 0; i < 20; i += 1) await act(async () => { await vi.advanceTimersByTimeAsync(10); }); };
+      await flush();
+      expect(designCalls).toBe(1);
+      expect(versionCalls).toBeGreaterThanOrEqual(1);
+      const versionBefore = versionCalls;
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
+      await flush();
+      expect(versionCalls).toBeGreaterThan(versionBefore);
+      expect(designCalls).toBe(1);
+      remoteVersion = "v2";
+      await act(async () => { await vi.advanceTimersByTimeAsync(4_100); });
+      await flush();
+      expect(designCalls).toBe(2);
+      expect(allText(renderer)).toContain("设计目标与范围");
+      await act(async () => renderer.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("resets the workspace state when switching to another design", async () => {
