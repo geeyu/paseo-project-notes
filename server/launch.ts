@@ -18,6 +18,10 @@ import { BoardStore, defaultStorageRoot, paseoHome } from "./store";
 import { acquireFileLock, isFileLockHeld, withFileLock } from "./file-lock";
 import { SpacesService, spaceKeyForNote, spaceTitle } from "./spaces";
 import type { WorkflowConfig } from "../shared/workflows";
+import { resolveNoteRepoId } from "./orchestrate";
+import { keyFromDirectory } from "./canvas/paths";
+import { updateDesignKeyMeta } from "./design-library";
+import { ENABLED_LABEL } from "../shared/canvas/prompts";
 import type { WorkflowStore } from "./workflows";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -251,6 +255,8 @@ export interface LaunchServiceOptions {
   workflows?: WorkflowStore;
   config?: WorkflowConfig;
   spaces?: SpacesService;
+  /** The pool library, read when an independent design picks its default repository and records pool ownership. */
+  taxonomy?: { read(): Promise<{ pools: Array<{ id: string; repoIds?: readonly string[] }> }> };
 }
 
 /** A launch is asynchronous, journaled before mutations, and never blindly retried. */
@@ -427,6 +433,62 @@ export class LaunchService {
     finally { if (this.accepting.get(input.launchId) === operation) this.accepting.delete(input.launchId); }
   }
   private hash(input: LaunchInput) { return createHash("sha256").update(JSON.stringify(input)).digest("hex"); }
+
+  /** Starts an independent design (no note): picks the pool's default repository and creates a worktree agent with the design tools. */
+  async startStandaloneDesign(input: { launchId: string; brief: string; poolId?: string; profileId?: string }, paseo: Paseo): Promise<{ agentId: string; workspaceId: string }> {
+    const { launchId, brief, poolId, profileId } = input;
+    const listed = await this.projects.list(paseo).catch(() => []);
+    const valid = new Set(listed.map(project => project.projectId));
+    const library = await this.options.taxonomy?.read().catch(() => null) ?? null;
+    const pool = poolId ? library?.pools.find(value => value.id === poolId) : undefined;
+    const repoId = resolveNoteRepoId({
+      poolRepoIds: pool?.repoIds ?? [], firstProjectId: listed[0]?.projectId,
+    }, valid);
+    if (!repoId) throw new Error("没有可用的代码仓库，无法开始新设计"); // i18n-ignore
+    const options = await loadLaunchOptions(paseo, repoId, async () => listed);
+    const project = options.project;
+    if (!project) throw new Error("没有可用的代码仓库，无法开始新设计"); // i18n-ignore
+    const explicit = profileId ? options.agents.find(agent => agent.id === profileId) : undefined;
+    const providerReady = (agent: { provider: string }) => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0);
+    if (profileId && (!explicit || !providerReady(explicit))) throw new Error(`Agent 配置不可用或未就绪：${profileId}`); // i18n-ignore
+    const preset = explicit ?? options.agents.find(providerReady) ?? null;
+    if (!preset) throw new Error("没有就绪的 Agent 配置，无法开始新设计"); // i18n-ignore
+    const provider = options.providers.find(value => value.id === preset.provider && value.status === "ready" && value.models.length > 0);
+    if (!provider) throw new Error("没有就绪的 Agent 配置，无法开始新设计"); // i18n-ignore
+    const model = provider.models.find(value => value.id === preset.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
+    const modeId = preset.modeId ?? provider.defaultModeId;
+    const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset.thinkingOptionId) ? preset.thinkingOptionId : model.defaultThinkingOptionId;
+    const presetMeta = await agentPresets(paseo).then(list => list.find(agent => agent.id === preset.id)).catch(() => undefined);
+    const suffix = launchSuffix(launchId);
+    const title = `设计：${brief.trim().slice(0, 40)}`; // i18n-ignore
+    const workspace = await paseo.workspaces.create({
+      idempotencyKey: `project-notes:${launchId}:workspace`,
+      title,
+      source: project.kind === "git"
+        ? { kind: "worktree", projectId: project.id, cwd: project.path, action: "branch-off", branchName: `design/${suffix}`, worktreeSlug: `design-${suffix}` }
+        : { kind: "directory", projectId: project.id, path: project.path },
+    });
+    if (poolId) {
+      // The design folder for this workspace is keyed by its directory; record the pool there before the agent creates any slug.
+      const directory = workspace.directory ?? workspace.current()?.workspaceDirectory ?? null;
+      if (directory) await updateDesignKeyMeta(keyFromDirectory(directory), { poolId });
+      await workspace.setMetadata({ "project-notes.poolId": poolId }).catch(() => undefined);
+    }
+    const agent = await paseo.workspaces.ref(workspace.id).agents.create({
+      idempotencyKey: `project-notes:${launchId}:agent`,
+      config: {
+        provider: `${provider.id}/${model.id}`,
+        ...(modeId ? { modeId } : {}),
+        ...(thinkingOptionId ? { thinkingOptionId } : {}),
+        ...(presetMeta?.featureValues ? { featureValues: presetMeta.featureValues } : {}),
+      },
+      title,
+      autoArchive: false,
+      labels: { [ENABLED_LABEL]: "true" },
+      prompt: `请使用设计画布工具（design_create 等）完成以下新设计，并调用 design_check 检查：\n\n${brief.trim()}`, // i18n-ignore
+    });
+    return { agentId: agent.id, workspaceId: workspace.id };
+  }
 
   private async accept(input: LaunchInput, paseo: Paseo): Promise<LaunchReceipt> {
     this.checkAlive();

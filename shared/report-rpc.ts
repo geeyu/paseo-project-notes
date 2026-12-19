@@ -2,16 +2,8 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import {
   attachedReportSummarySchema,
-  designLibraryArtboardInputSchema,
-  designLibraryArtboardOutputSchema,
-  designLibraryCreateInputSchema,
-  designLibraryCreateOutputSchema,
   designLibraryEntrySchema,
   designLibraryFolderEntrySchema,
-  designLibraryFolderInputSchema,
-  designLibraryFolderOutputSchema,
-  designLibraryRenameInputSchema,
-  designLibraryRenameOutputSchema,
   designLibraryStartDesignInputSchema,
   designLibraryStartDesignOutputSchema,
   designLibraryUpdateMetaInputSchema,
@@ -31,12 +23,6 @@ export const designLibraryListRpc = defineRpc({
     folders: z.array(designLibraryFolderEntrySchema).optional(),
     attachedReports: z.array(attachedReportSummarySchema).optional(),
   }),
-});
-
-export const designLibraryArtboardRpc = defineRpc({
-  name: "project-notes.design-library.artboard",
-  input: designLibraryArtboardInputSchema,
-  output: designLibraryArtboardOutputSchema,
 });
 
 export const designLibraryCleanRpc = defineRpc({
@@ -77,24 +63,6 @@ export const reportStopRpc = defineRpc({
   name: "project-notes.report.stop",
   input: z.object({ id: z.string().min(1).max(128) }),
   output: z.object({ id: z.string(), status: z.literal("stopped"), serverStopped: z.boolean() }),
-});
-
-export const designLibraryFolderRpc = defineRpc({
-  name: "project-notes.design-library.folder",
-  input: designLibraryFolderInputSchema,
-  output: designLibraryFolderOutputSchema,
-});
-
-export const designLibraryRenameRpc = defineRpc({
-  name: "project-notes.design-library.rename",
-  input: designLibraryRenameInputSchema,
-  output: designLibraryRenameOutputSchema,
-});
-
-export const designLibraryCreateRpc = defineRpc({
-  name: "project-notes.design-library.create",
-  input: designLibraryCreateInputSchema,
-  output: designLibraryCreateOutputSchema,
 });
 
 export const designLibraryUpdateMetaRpc = defineRpc({

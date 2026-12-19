@@ -674,22 +674,6 @@ export const designLibraryFolderEntrySchema = z.object({
 });
 export type DesignLibraryFolderEntry = z.infer<typeof designLibraryFolderEntrySchema>;
 
-export const designLibraryArtboardInputSchema = z.object({
-  key: z.string().min(1).max(128),
-  slug: z.string().min(1).max(128),
-  file: z.string().min(1).max(512),
-});
-export type DesignLibraryArtboardInput = z.infer<typeof designLibraryArtboardInputSchema>;
-
-export const designLibraryArtboardOutputSchema = z.object({
-  html: z.string(),
-  artboardId: z.string(),
-  title: z.string(),
-  width: z.number().int().positive().optional(),
-  height: z.number().int().positive().optional(),
-});
-export type DesignLibraryArtboardView = z.infer<typeof designLibraryArtboardOutputSchema>;
-
 /** The export scope the panel picks from: one board, one design snapshot, or the whole pool including archived notes. */
 export const reportExportScopeInputSchema = z.object({
   kind: reportScopeSchema,
@@ -940,28 +924,6 @@ export function precheckReportExport(draft: {
   };
 }
 
-export const designLibraryFolderInputSchema = z.object({
-  folderKey: z.string().min(1).max(200),
-  title: z.string().max(120).optional(),
-  note: z.string().max(2000).optional(),
-});
-export type DesignLibraryFolderInput = z.infer<typeof designLibraryFolderInputSchema>;
-export const designLibraryFolderOutputSchema = z.object({
-  title: z.string().optional(),
-  note: z.string().optional(),
-  updatedAt: z.string().optional(),
-});
-export const designLibraryRenameInputSchema = z.object({
-  key: z.string().min(1).max(128),
-  slug: z.string().min(1).max(128),
-  title: z.string().min(1).max(200),
-});
-export const designLibraryRenameOutputSchema = z.object({ title: z.string() });
-export const designLibraryCreateInputSchema = z.object({
-  folderKey: z.string().min(1).max(200),
-  title: z.string().min(1).max(200),
-});
-export const designLibraryCreateOutputSchema = z.object({ key: z.string(), slug: z.string(), title: z.string() });
 export const designLibraryUpdateMetaInputSchema = z.object({
   key: z.string().min(1).max(128),
   slug: z.string().min(1).max(128),

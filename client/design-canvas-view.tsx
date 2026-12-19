@@ -1,9 +1,10 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useAgent, usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, View } from "react-native";
-import { mountCanvas, type CanvasApi, type CanvasHandle } from "./canvas/canvas";
+import type { CanvasApi, CanvasHandle } from "./canvas/canvas";
+import { loadCanvasChunk } from "./canvas/load-canvas-chunk";
 import { pickZip } from "./canvas/files";
 import en from "./canvas/locales/en.json";
 import zhCN from "./canvas/locales/zh-CN.json";
@@ -35,6 +36,7 @@ import {
 } from "../shared/canvas/rpc";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { currentLanguage } from "../shared/i18n";
+import { getClientChunk } from "../shared/ui-chunk";
 import { readDashboardRpc } from "../shared/board";
 import { orchestrateRpc, type LaunchReceipt } from "../shared/launch";
 import { newDesignPrompt } from "../shared/canvas/prompts";
@@ -139,7 +141,7 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
   const callPublish = useRpc(publishDesign), callHandoff = useRpc(handoffDesign);
   const callSubmitReview = useRpc(submitReview), callApprove = useRpc(approveDesign), callStartRevision = useRpc(startRevision);
   const callDiscardRevision = useRpc(discardRevision), callResolveDecision = useRpc(resolveDecision);
-  const callSyncRevisionToDev = useRpc(syncRevisionToDev), callGetReport = useRpc(getReport);
+  const callSyncRevisionToDev = useRpc(syncRevisionToDev), callGetReport = useRpc(getReport), callGetClientChunk = useRpc(getClientChunk);
   const callRpc = useMemo<CallRpc>(() => {
     const calls = new Map<unknown, (input: never) => Promise<unknown>>([
       [listDesigns, callList], [getDesign, callGet], [getDesignVersion, callVersion],
@@ -152,13 +154,14 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
       [discardRevision, callDiscardRevision], [resolveDecision, callResolveDecision],
       [syncRevisionToDev, callSyncRevisionToDev], [getReport, callGetReport],
       [readDashboardRpc, callDashboard], [workflowsReadRpc, callWorkflows], [orchestrateRpc, callOrchestrate],
+      [getClientChunk, callGetClientChunk],
     ]);
     return ((contract: { name: string }, input: unknown) => {
       const handler = calls.get(contract);
       if (!handler) return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
       return handler(input as never);
     }) as CallRpc;
-  }, [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callSyncRevisionToDev, callGetReport, callDashboard, callWorkflows, callOrchestrate]);
+  }, [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callSyncRevisionToDev, callGetReport, callDashboard, callWorkflows, callOrchestrate, callGetClientChunk]);
   return <DesignCanvasViewBody {...props} callRpc={callRpc} />;
 }
 
@@ -286,30 +289,43 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
     },
   }), [workspaceId, queryClient]);
 
+  const [canvasChunkState, setCanvasChunkState] = useState<{ state: "idle" | "loading" | "ready" | "error"; error?: string }>({ state: "idle" });
+  const [canvasAttempt, setCanvasAttempt] = useState(0);
   useEffect(() => {
-    if (Platform.OS !== "web") return;
+    if (Platform.OS !== "web" || compact) return;
     const host = hostRef.current as unknown as HTMLElement | null;
     if (!host) return;
-    const handle = mountCanvas({
-      host,
-      t: translate,
-      api,
-      theme: theme.colors as never,
-      fontSizes: undefined,
-      embedded: Platform.OS === "web" && !compact,
-      initialSlug: entry.slug,
-      onSlugChange: () => undefined,
-      sendDisabledReason: effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent"),
-      ...(onEscape ? { onEscape: () => latest.current.onEscape?.() } : {}),
+    let live = true;
+    let handle: CanvasHandle | null = null;
+    setCanvasChunkState({ state: "loading" });
+    loadCanvasChunk(latest.current.callRpc).then(module => {
+      if (!live) return;
+      handle = module.mountCanvas({
+        host,
+        t: translate,
+        api,
+        theme: theme.colors as never,
+        fontSizes: undefined,
+        embedded: true,
+        embeddedWorkspace: true,
+        initialSlug: entry.slug,
+        onSlugChange: () => undefined,
+        sendDisabledReason: effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent"),
+        ...(onEscape ? { onEscape: () => latest.current.onEscape?.() } : {}),
+      });
+      handleRef.current = handle;
+      setCanvasChunkState({ state: "ready" });
+    }, error => {
+      if (live) setCanvasChunkState({ state: "error", error: error instanceof Error ? error.message : String(error) });
     });
-    handleRef.current = handle;
     return () => {
-      handle.destroy();
+      live = false;
+      handle?.destroy();
       handleRef.current = null;
     };
     // Remount when another design or language is shown; theme changes are pushed below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, entry.key, entry.slug, currentLanguage()]);
+  }, [api, entry.key, entry.slug, currentLanguage(), canvasAttempt, compact]);
 
   useEffect(() => { handleRef.current?.setTheme(theme.colors as never, undefined); }, [theme]);
   // The review stream queues a send while the agent is working.
@@ -331,6 +347,8 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
     agentId={effectiveAgentId} sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
     openAgent={openAgent} onClose={onClose} onStartImplementation={api.startImplementation}
     onRenameDesign={onRenameDesign}
+    sendToAgent={(text) => api.sendToAgent(text)}
+    canvasStatus={canvasChunkState} onRetryCanvas={() => setCanvasAttempt(value => value + 1)}
     {...(initialReportId ? { initialReportId } : {})}
     {...(initialArtboardId ? { initialArtboardId } : {})} />;
 }
