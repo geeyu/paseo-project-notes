@@ -209,6 +209,12 @@ describe("createReportHubServer", () => {
       const ok = await request(hub.port, `/s/${shareId}/index.html`);
       expect(ok.status).toBe(200);
       expect(ok.body).toContain("离线首页");
+      expect(ok.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+      await mkdir(path.join(dir, "designs", "demo"), { recursive: true });
+      await writeFile(path.join(dir, "designs", "demo", "page.html"), "<!doctype html><p>board</p>", "utf8");
+      const board = await request(hub.port, `/s/${shareId}/designs/demo/page.html`);
+      expect(board.status).toBe(200);
+      expect(board.headers["content-security-policy"]).toContain("frame-ancestors 'self'");
       expect((await request(hub.port, `/s/${"1".repeat(32)}/index.html`)).status).toBe(404);
 
       await writeFile(recordsFile, JSON.stringify({ version: 1, exports: [{ ...record, status: "stopped" }] }), "utf8");

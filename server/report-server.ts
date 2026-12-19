@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
@@ -117,8 +117,8 @@ function applyBaseHeaders(res: ServerResponse): void {
   res.setHeader("Referrer-Policy", "no-referrer");
 }
 
-/** Offline share pages keep inline styles/scripts and local assets, but never load remote resources or frame the page. */
-const HTML_CSP = [
+/** Offline share pages keep inline styles/scripts and local assets, but never load remote resources. */
+const HTML_CSP_BASE = [
   "default-src 'none'",
   "img-src 'self' data: blob:",
   "style-src 'self' 'unsafe-inline'",
@@ -127,11 +127,13 @@ const HTML_CSP = [
   "media-src 'self' data: blob:",
   "connect-src 'none'",
   "frame-src 'self'",
-  "frame-ancestors 'none'",
   "base-uri 'none'",
   "form-action 'none'",
   "object-src 'none'",
-].join("; ");
+];
+/** Top-level share page cannot be framed by any site; embedded artboard HTML may only be framed same-origin. */
+const HTML_TOP_CSP = [...HTML_CSP_BASE, "frame-ancestors 'none'"].join("; ");
+const HTML_FRAME_CSP = [...HTML_CSP_BASE, "frame-ancestors 'self'"].join("; ");
 
 function sendText(res: ServerResponse, status: number, text: string, extra?: Record<string, string>): void {
   res.statusCode = status;
@@ -158,7 +160,7 @@ function createRequestHandler(resolveDir: DirResolver) {
       res.statusCode = 200;
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       if (method === "HEAD") { res.end(); return; }
-      res.end(JSON.stringify({ service: HEALTH_SERVICE }));
+      res.end(JSON.stringify({ service: HEALTH_SERVICE, pid: process.pid }));
       return;
     }
     if (!rawPath.startsWith("/s/")) { sendText(res, 404, "Not Found\n"); return; }
@@ -212,7 +214,10 @@ function createRequestHandler(resolveDir: DirResolver) {
     res.statusCode = 200;
     res.setHeader("Content-Type", type);
     res.setHeader("Content-Length", String(info.size));
-    if (type.startsWith("text/html")) res.setHeader("Content-Security-Policy", HTML_CSP);
+    if (type.startsWith("text/html")) {
+      const topLevel = segments.length === 0 || (segments.length === 1 && segments[0] === "index.html");
+      res.setHeader("Content-Security-Policy", topLevel ? HTML_TOP_CSP : HTML_FRAME_CSP);
+    }
     if (method === "HEAD") { res.end(); return; }
     const stream = createReadStream(file);
     stream.once("error", () => {
@@ -503,7 +508,12 @@ export function tcpAlive(host: string, port: number, timeoutMs = 800): Promise<b
 }
 
 /** Confirms a listener is this plugin's report server, not another service that took the port. */
-export async function verifyReportServer(host: string, port: number, timeoutMs = 800): Promise<boolean> {
+export async function verifyReportServer(
+  host: string,
+  port: number,
+  timeoutMs = 800,
+  options: { bindHost?: string; expectedPid?: number } = {},
+): Promise<boolean> {
   const probe = (target: string) => new Promise<boolean>(resolve => {
     let settled = false;
     const finish = (value: boolean) => {
@@ -516,8 +526,9 @@ export async function verifyReportServer(host: string, port: number, timeoutMs =
       res.on("data", chunk => chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
       res.on("end", () => {
         try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { service?: unknown };
-          finish(res.statusCode === 200 && parsed.service === HEALTH_SERVICE);
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { service?: unknown; pid?: unknown };
+          const pidOk = options.expectedPid === undefined || parsed.pid === undefined || parsed.pid === options.expectedPid;
+          finish(res.statusCode === 200 && parsed.service === HEALTH_SERVICE && pidOk);
         } catch { finish(false); }
       });
       res.on("error", () => finish(false));
@@ -526,8 +537,23 @@ export async function verifyReportServer(host: string, port: number, timeoutMs =
     req.on("error", () => finish(false));
   });
   if (host === "127.0.0.1") return probe("127.0.0.1");
-  // A LAN hub listens on every interface, so loopback answers even when the recorded LAN address is not reachable.
-  return (await probe(host)) || probe("127.0.0.1");
+  if (await probe(host)) return true;
+  // Only fall back to loopback when the hub actually bound 0.0.0.0.
+  return options.bindHost === "0.0.0.0" ? probe("127.0.0.1") : false;
+}
+
+function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+/** Fallback identity check when a concrete LAN IP disappeared (e.g. Wi-Fi switch) before hub shutdown. */
+function isRecordedHubProcess(pid: number, root: string): boolean {
+  try {
+    const args = execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return args.includes("report") && args.includes("serve") && args.includes(path.resolve(root));
+  } catch {
+    return false;
+  }
 }
 
 /** Stops the recorded hub process after validating its concrete bind address; never signals this process or pid 1. */
@@ -539,20 +565,23 @@ export async function stopHubProcess(root: string): Promise<void> {
     await clearReportServerState(root, state.pid);
     return;
   }
-  // Never signal a pid unless the listener on that port still answers as this plugin's report server:
-  // a recycled pid could belong to an unrelated process.
-  if (!(await verifyReportServer(state.host, state.port).catch(() => false))) {
+  const bindHost = state.bindHost ?? (state.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0");
+  // Never signal a pid unless the listener still answers as this plugin's report server (or ps confirms
+  // it is the same `report serve --root <root>` process when its concrete LAN IP vanished after a network switch).
+  const verifiedHttp = await verifyReportServer(state.host, state.port, 800, { bindHost, expectedPid: state.pid }).catch(() => false);
+  const verifiedProc = !verifiedHttp && isRecordedHubProcess(state.pid, root);
+  if (!verifiedHttp && !verifiedProc) {
     await clearReportServerState(root, state.pid);
     return;
   }
-  const alive = await tcpAlive(state.host, state.port, 400);
-  if (alive) {
+  const stillUp = () => verifiedHttp ? tcpAlive(state.host, state.port, 150) : Promise.resolve(pidAlive(state.pid));
+  if (await stillUp()) {
     try { process.kill(state.pid, "SIGTERM"); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
     }
     const deadline = Date.now() + 3000;
-    while (Date.now() < deadline && await tcpAlive(state.host, state.port, 150)) await sleep(50);
-    if (await tcpAlive(state.host, state.port, 200)) {
+    while (Date.now() < deadline && await stillUp()) await sleep(50);
+    if (await stillUp()) {
       try { process.kill(state.pid, "SIGKILL"); } catch { /* already gone */ }
     }
   }
@@ -589,7 +618,7 @@ export async function ensureHubServer(options: EnsureHubOptions): Promise<HubSta
   const port = options.port === undefined ? undefined : validatePort(options.port);
   const existing = await readReportServerState(root);
   const existingBind = existing ? existing.bindHost ?? (existing.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0") : null;
-  if (existing && existing.host === host && existingBind === desiredBind && (port === undefined || port === 0 || existing.port === port) && await verifyReportServer(existing.host, existing.port)) {
+  if (existing && existing.host === host && existingBind === desiredBind && (port === undefined || port === 0 || existing.port === port) && await verifyReportServer(existing.host, existing.port, 800, { bindHost: existingBind, expectedPid: existing.pid })) {
     return { host: existing.host, bindHost: existingBind, port: existing.port, reused: true };
   }
   if (existing) await stopHubProcess(root).catch(() => undefined);

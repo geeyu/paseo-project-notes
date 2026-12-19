@@ -117,7 +117,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
     setBusy(true);
     setError(null);
     try {
-      const result = await exportReport(toReportExportRpcInput({ scope: { kind: "design", key: single.key, slug: single.slug }, mode }));
+      const result = await exportReport(toReportExportRpcInput({ scope: { kind: "design", key: single.key, slug: single.slug }, mode, ...(mode === "lan" && shareConfig.mode === "local" ? { local: true } : {}) }));
       setCreated(result);
       refreshRecords();
       toast.show(t("reportExport.doneToast"), { variant: "success" });

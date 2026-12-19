@@ -37,7 +37,7 @@ import {
   type DevAgentLaunchRecord,
   type TaskAgentEntry,
 } from "../dev-agents";
-import { withPathLock } from "../path-lock";
+import { externalLockFile, withPathLock } from "../path-lock";
 import { DeferredSend } from "../deferred-send";
 import { paseoHome } from "../store";
 import { readSendCapabilities } from "../steerable-providers";
@@ -466,7 +466,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     const key = libraryKeyFor(root, workspaceId);
     const itemId = noteIdFromDesignKey(key);
-    const lockFile = path.join(designDir(root, slug, key ?? undefined), ".revision-sync.lock");
+    const lockFile = externalLockFile(designDir(root, slug, key ?? undefined), "revision-sync");
     return withPathLock(lockFile, async () => {
       const [workflow, read] = await Promise.all([store.readWorkflow(root, slug), store.readManifest(root, slug)]);
       if (!workflow.baselines.some((baseline) => baseline.version === baselineVersion)) {

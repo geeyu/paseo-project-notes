@@ -800,7 +800,9 @@ export interface PublishReportOptions {
 export async function publishReport(options: PublishReportOptions): Promise<PublishedDesignReport> {
   const env = options.env ?? process.env;
   const root = path.resolve(options.root);
-  const host = selectReportHost({ host: options.host, local: options.local });
+  const savedConfig = await readShareConfig(root);
+  const effectiveLocal = options.local ?? (options.host === undefined && savedConfig.mode === "local");
+  const host = selectReportHost({ host: options.host, local: effectiveLocal });
   const port = options.port;
   if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) throw new Error(`端口不合法：${options.port}`); // i18n-ignore
   const result = await buildExport(options.request, {
@@ -814,7 +816,7 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
     host,
     ...(port !== undefined ? { port } : {}),
   });
-  const allowAllInterfaces = options.allowAllInterfaces ?? (await readShareConfig(root)).allowAllInterfaces === true;
+  const allowAllInterfaces = options.allowAllInterfaces ?? savedConfig.allowAllInterfaces === true;
   const hub = await (options.ensureHub ?? ensureHubServer)({
     root, host,
     ...(port !== undefined ? { port } : {}),

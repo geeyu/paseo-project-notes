@@ -118,10 +118,12 @@ export function DesktopWorkspace({
     const token = `${workspaceId}:${entry.slug}:${remote}`;
     if (query.data?.version === remote) { appliedVersion.current = token; return; }
     if (query.isPending || query.isFetching) return;
-    if (appliedVersion.current === token) return;
+    if (appliedVersion.current === token && !query.isError) return;
     appliedVersion.current = token;
-    void query.refetch();
-  }, [workspaceId, entry.slug, versionQuery.data?.version, query.data?.version, query.isPending, query.isFetching, query.refetch]);
+    void query.refetch().then(result => {
+      if (result.isError && appliedVersion.current === token) appliedVersion.current = null;
+    });
+  }, [workspaceId, entry.slug, versionQuery.data?.version, versionQuery.dataUpdatedAt, query.data?.version, query.isPending, query.isFetching, query.isError, query.refetch]);
   const baselineQuery = useQuery({
     queryKey: [...designKey, "baseline", baselineVersion],
     queryFn: () => loadDesign(baselineVersion ?? undefined),

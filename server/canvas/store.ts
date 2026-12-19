@@ -60,7 +60,7 @@ import { designGuide } from "./guide";
 import { findByDcId, replaceText, setInlineStyle } from "./html-patch";
 import { inlineHtml } from "./inline";
 import { designDir, designRoot, resolveInside } from "./paths";
-import { withPathLock } from "../path-lock";
+import { externalLockFile, withPathLock } from "../path-lock";
 import { ensureDesign, type EnsureDesignOptions } from "./repo";
 import { readZip, writeZip, type ZipEntry } from "./zip";
 
@@ -1444,7 +1444,7 @@ async function exists(file: string): Promise<boolean> {
 /** Changes the title the canvas and the agents see; the folder keeps its name. */
 export function renameDesign(root: string, slug: string, title: string, designKey?: string): Promise<{ title: string }> {
   const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(path.join(dir, ".manifest.lock"), async () => {
+  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest"), async () => {
     const read = await readManifest(root, slug, designKey);
     if (!read.manifest) throw new Error(read.error);
     await writeManifest(root, slug, { ...read.manifest, title }, designKey);

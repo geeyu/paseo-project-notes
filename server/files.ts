@@ -57,10 +57,17 @@ export interface FilePreviewOptions {
 const SENSITIVE_SEGMENTS: Record<string, true> = { ".ssh": true, ".aws": true, ".gnupg": true, ".kube": true };
 const SENSITIVE_NAMES: Record<string, true> = { ".netrc": true, id_rsa: true, id_dsa: true, id_ecdsa: true, id_ed25519: true, authorized_keys: true };
 const SENSITIVE_SUFFIXES = [".pem", ".key", ".p12", ".pfx"];
-const DENIED_SYSTEM_DIRS = ["/etc", "/root", "/proc", "/sys", "/dev", "/var/run"];
+const DENIED_SYSTEM_DIRS = [
+  "/etc", "/private/etc",
+  "/root", "/private/root",
+  "/proc", "/private/proc",
+  "/sys", "/private/sys",
+  "/dev", "/private/dev",
+  "/var/run", "/private/var/run",
+];
 
 /** Credential files and system directories a file preview must never read, even when linked from a note. */
-function isSensitivePath(file: string): boolean {
+function isSensitivePath(file: string, env?: Record<string, string | undefined>): boolean {
   const resolved = path.resolve(file);
   const lowerBase = path.basename(resolved).toLowerCase();
   if (lowerBase === ".env" || lowerBase.startsWith(".env.")) return true;
@@ -68,7 +75,10 @@ function isSensitivePath(file: string): boolean {
   if (SENSITIVE_SUFFIXES.some(suffix => lowerBase.endsWith(suffix))) return true;
   if (resolved.split(path.sep).some(segment => SENSITIVE_SEGMENTS[segment.toLowerCase()] === true)) return true;
   if (DENIED_SYSTEM_DIRS.some(dir => resolved === dir || resolved.startsWith(`${dir}${path.sep}`))) return true;
-  const paseoConfigs = [path.join(homedir(), ".paseo", "config.json"), path.join(paseoHome(), "config.json")];
+  const paseoConfigs = [
+    path.resolve(path.join(homedir(), ".paseo", "config.json")),
+    path.resolve(path.join(paseoHome(env), "config.json")),
+  ];
   return paseoConfigs.includes(resolved);
 }
 
@@ -88,12 +98,17 @@ export async function fileMeta(raw: string): Promise<{ path: string; name: strin
  */
 export async function readFilePreview(raw: string, options: FilePreviewOptions = {}): Promise<FilePreview> {
   const file = absolute(raw);
-  if (isSensitivePath(file)) throw new Error(`拒绝读取敏感文件：${basename(file)}`); // i18n-ignore
+  if (isSensitivePath(file, options.env)) throw new Error(`拒绝读取敏感文件：${basename(file)}`); // i18n-ignore
   const real = await realpath(file).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") throw new Error(t("serverFiles.missing"));
     throw error;
   });
-  if (isSensitivePath(real)) throw new Error(`拒绝读取敏感文件：${basename(file)}`); // i18n-ignore
+  if (isSensitivePath(real, options.env)) throw new Error(`拒绝读取敏感文件：${basename(file)}`); // i18n-ignore
+  const paseoConfigReals = await Promise.all(
+    [path.join(homedir(), ".paseo", "config.json"), path.join(paseoHome(options.env), "config.json")]
+      .map(candidate => realpath(candidate).catch(() => path.resolve(candidate))),
+  );
+  if (paseoConfigReals.includes(real)) throw new Error(`拒绝读取敏感文件：${basename(file)}`); // i18n-ignore
   const rootCandidates = [path.join(paseoHome(options.env), "plugin-data", "project-notes"), ...(options.allowedRoots ?? [])];
   const roots = await Promise.all(rootCandidates.map(async root => realpath(root).catch(() => path.resolve(root))));
   const explicit = new Set<string>();

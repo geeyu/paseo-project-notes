@@ -11,7 +11,7 @@ import {
   reportsFileSchema,
   type AttachedReportMeta,
 } from "../shared/canvas/design";
-import { withPathLock } from "./path-lock";
+import { externalLockFile, withPathLock } from "./path-lock";
 import { paseoHome } from "./store";
 
 /**
@@ -947,7 +947,7 @@ export async function renameLibraryDesign(key: string, slug: string, title: stri
   if (!clean) throw new Error("设计稿名称不能为空"); // i18n-ignore
   const dir = path.join(designLibraryRoot(env), key, slug);
   const manifestFile = path.join(dir, "design.json");
-  return withPathLock(path.join(dir, ".manifest.lock"), async () => {
+  return withPathLock(externalLockFile(dir, "manifest"), async () => {
     const raw = await readFile(manifestFile, "utf8").catch(() => null);
     if (raw === null) throw new Error(`设计不存在：${key}/${slug}`); // i18n-ignore
     let parsedRaw: unknown;

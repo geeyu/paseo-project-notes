@@ -61,9 +61,12 @@ describe("file references", () => {
       join(homedir(), ".paseo", "config.json"),
       join(homedir(), ".ssh", "id_rsa"),
       "/etc/passwd",
+      "/private/etc/passwd",
     ]) {
-      await expect(readFilePreview(sensitive, { allowedRoots: [root] })).rejects.toThrow(/敏感/);
+      await expect(readFilePreview(sensitive, { allowedRoots: [root], explicitPaths: [sensitive] })).rejects.toThrow(/敏感/);
     }
+    await symlink("/etc/passwd", join(root, "etc-link.txt")).catch(() => undefined);
+    await expect(readFilePreview(join(root, "etc-link.txt"), { allowedRoots: [root], explicitPaths: [join(root, "etc-link.txt")] })).rejects.toThrow(/敏感/);
     await expect(readFilePreview(join(outside, "notes.md"), { allowedRoots: [root] })).rejects.toThrow(/允许范围/);
     await expect(readFilePreview(join(root, "escape.md"), { allowedRoots: [root] })).rejects.toThrow(/允许范围/);
     const explicit = await readFilePreview(join(outside, "notes.md"), { allowedRoots: [root], explicitPaths: [join(outside, "notes.md")] });
