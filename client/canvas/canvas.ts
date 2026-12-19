@@ -120,6 +120,8 @@ export interface CanvasOptions {
   onEscape?(): void;
   /** Embedded in a workspace that already renders the design title and switcher in its own top bar. */
   embedded?: boolean;
+  /** Embedded in the three-column desktop workbench: its right review panel replaces the canvas toolbar and DOM review side. */
+  embeddedWorkspace?: boolean;
 }
 
 export interface CanvasHandle {
@@ -321,6 +323,11 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   side.append(sideHead, stream, sideFoot);
   body.append(viewport, side);
   root.append(toolbar, body);
+  if (options.embeddedWorkspace) {
+    root.classList.add("dc-embedded-workspace");
+    toolbar.hidden = true;
+    side.hidden = true;
+  }
   host.append(root);
 
   // ---- State -------------------------------------------------------------------------------
@@ -1566,6 +1573,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   }
 
   function setSide(open: boolean): void {
+    if (options.embeddedWorkspace) { side.hidden = true; return; }
     side.hidden = !open;
     panelButton.classList.toggle("dc-on", open);
     sendTweakScan();
@@ -3092,7 +3100,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   setMode("comment");
   // Focus the canvas so its shortcuts work right away; the chat keeps its own focus when shown beside it.
   if (!doc.activeElement || doc.activeElement === doc.body) root.focus({ preventScroll: true });
-  setSide(host.clientWidth >= 900);
+  if (!options.embeddedWorkspace) setSide(host.clientWidth >= 900);
   renderSide();
   applyView();
   listFeed();

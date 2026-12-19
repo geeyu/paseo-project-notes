@@ -48,6 +48,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
 }));
 
 const { DesignCanvasView } = await import("../client/design-canvas-view");
+const canvasMock = await import("../client/canvas/canvas");
 
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground"].map(key => [key, "#000000"])) } as never;
 const task: BoardItem = {
@@ -84,6 +85,7 @@ beforeEach(() => {
   host.send = vi.fn(async () => undefined);
   host.createAgent = vi.fn(async () => ({ id: "direct-agent" }));
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  (globalThis as Record<string, unknown>).__paseoCanvasChunkV1 = { mountCanvas: canvasMock.mountCanvas };
 });
 
 async function mount(props: { rpc?: unknown; entry?: DesignLibraryEntryView; onClose?: () => void; currentAgentId?: string | null } = {}) {

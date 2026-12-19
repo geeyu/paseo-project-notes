@@ -104,8 +104,7 @@ describe("native mobile canvas viewer", () => {
     expect(tree).toContain("拍照诊断结果页改版");
     expect(tree).toContain("1/1");
     expect(tree).toContain("directoryCatalog");
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["more", "catalog", "comments"]));
-    expect(labels(renderer).some(label => label.startsWith("actionSendPending"))).toBe(true);
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["more", "catalog", "comments", "actionConfirmDesign"]));
     expect(host.calls.find(call => call.name === "project-notes.canvas.list_designs")?.input).toEqual({ workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001" });
     expect(host.calls.find(call => call.name === "project-notes.canvas.get_design")?.input).toMatchObject({ workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001", slug: "result-page" });
     const more = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "more");
@@ -196,7 +195,7 @@ describe("native mobile canvas viewer", () => {
     }
   });
 
-  it("switches the primary action to sending pending comments to the AI and calls mark_comments_sent", async () => {
+  it("keeps confirm design primary while pending comments, offers direct annotate, and sends pending comments from the sheet", async () => {
     (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
     const original = handlers["project-notes.canvas.get_design"]!;
     const version = handlers["project-notes.canvas.get_design_version"]!;
@@ -208,7 +207,16 @@ describe("native mobile canvas viewer", () => {
     handlers["project-notes.canvas.mark_comments_sent"] = (input) => { sent = true; return mark(input); };
     try {
       const renderer = await mount({});
-      const send = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "actionSendPending:{\"count\":1}");
+      // Pending comments no longer displace the unique primary confirm action.
+      expect(labels(renderer)).toContain("actionConfirmDesign");
+      // The artboard view keeps a direct toggle into annotate mode while comments are pending.
+      expect(labels(renderer)).toContain("annotate");
+      const toggle = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "annotate");
+      await act(async () => { toggle.props.onPress(); });
+      expect(textOf(renderer)).toContain("annotateDone");
+      const comments = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "comments");
+      await act(async () => { comments.props.onPress(); });
+      const send = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "send");
       await act(async () => { await send.props.onPress(); await Promise.resolve(); });
       expect(host.sent).toHaveLength(1);
       expect(host.sent[0]).toContain("按钮太小");
@@ -278,8 +286,8 @@ describe("native mobile canvas viewer", () => {
     const renderer = await mount({});
     for (const label of ["artboardPrev", "artboardNext"]) {
       const arrow = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === label);
-      const hitSlop = typeof arrow.props.hitSlop === "number" ? arrow.props.hitSlop : 0;
-      expect(30 + hitSlop * 2).toBeGreaterThanOrEqual(44);
+      expect(arrow.props.hitSlop).toBeUndefined();
+      expect(arrow.props.style).toMatchObject({ width: 44, height: 44 });
     }
     const layout = renderer.root.find(node => typeof node.props.onLayout === "function");
     await act(async () => { layout.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 700 } } }); });
@@ -327,6 +335,39 @@ describe("native mobile canvas viewer", () => {
     } finally {
       if (renderer) await act(async () => renderer.unmount());
     }
+  });
+
+  it("gives a reflowing artboard an explicit frame height fallback so narrow web pages never render blank", async () => {
+    const { PageCanvas } = await import("../client/canvas/mobile-page-canvas");
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(createElement(PageCanvas as never, {
+        artboard: { id: "flow", title: "流程", file: "flow.html", width: 1440, height: null, kind: "html", html: "<main>结果页</main>", image: null, error: null, version: "v1", source: "s1" },
+        html: "<main>结果页</main>",
+        viewport: { width: 390, height: 700 },
+        viewMode: "phone",
+        measuredHeight: undefined,
+        zoom: 1,
+        pan: { x: 0, y: 0 },
+        annotate: false,
+        pins: [],
+        compare: null,
+        onOpenComment: () => undefined,
+        fit: 1,
+        onScale: () => undefined,
+        onRefresh: () => undefined,
+        onMessage: () => undefined,
+        onFrame: () => undefined,
+        colors: theme,
+        size: { meta: 12, small: 13, body: 14, title: 16, lg: 18 },
+        labels: { pageMissing: "missing", retry: "retry", annotateHint: "hint", commentPin: String },
+      } as never));
+    });
+    const frame = renderer.root.find(node => isType(node, "HtmlFrame"));
+    expect(frame.props.height).toBe(700);
+    const sized = renderer.root.findAll(node => isType(node, "View") && node.props.style?.width === 390 && node.props.style?.height === 700);
+    expect(sized.length).toBeGreaterThan(0);
+    await act(async () => renderer.unmount());
   });
 
   it("keeps comments readable but disables sending for a snapshot design and says why", async () => {

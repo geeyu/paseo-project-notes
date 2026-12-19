@@ -38,6 +38,7 @@ export const CANVAS_CSS = `
 .dc-root button { font: inherit; color: inherit; }
 .dc-toolbar { display: flex; align-items: center; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--dc-border);
   background: var(--dc-surface); flex: none; min-height: 44px; flex-wrap: wrap; }
+.dc-toolbar[hidden] { display: none; }
 .dc-sep { width: 1px; align-self: stretch; margin: 6px 6px; background: var(--dc-border); }
 .dc-spacer { flex: 1; }
 .dc-btn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 8px;

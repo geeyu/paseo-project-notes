@@ -132,7 +132,7 @@ export function PageCanvas({
             left: offsetX,
             top: offsetY,
             width: frameWidth,
-            ...(fixed ? { height: frameHeight } : null),
+            height: frameHeight,
           }}
         >
           <HtmlFrame
@@ -140,7 +140,7 @@ export function PageCanvas({
             ref={onFrame}
             html={html}
             autoHeight={fixed ? false : { min: 160, max: 6000 }}
-            height={fixed ? (artboard.height ?? undefined) : measuredHeight}
+            height={frameHeight}
             scrollEnabled={false}
             onMessage={onMessage}
           />

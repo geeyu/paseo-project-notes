@@ -25,7 +25,7 @@ export function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onReso
     setError(null);
     try { await onResolve(decision.id, selected); } catch (failure) { setError(describeError(failure)); }
   };
-  return <View style={{ padding: 10, gap: 6, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+  return <View style={{ padding: 12, gap: 8, borderRadius: 10, backgroundColor: colors.surface1 }}>
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
       <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{decision.title}</Text>
       <Text style={{ color: resolved ? (colors.statusSuccess ?? accentText) : colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{resolved ? t("overviewDecisionResolved") : t("overviewDecisionOpen")}</Text>
@@ -45,8 +45,8 @@ export function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onReso
     })}
     {error ? <Text style={{ color: colors.statusDanger ?? accentText, fontSize: FONT.meta }}>{t("overviewDecisionFailed", { error })}</Text> : null}
     <Pressable accessibilityRole="button" accessibilityLabel={resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")} disabled={readOnly || busy} onPress={() => void submit()}
-      style={{ minHeight: 30, alignItems: "center", justifyContent: "center", borderRadius: 7, backgroundColor: readOnly ? colors.surface2 : colors.accent, opacity: readOnly || busy ? 0.5 : 1 }}>
-      <Text style={{ color: readOnly ? colors.foregroundMuted : colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")}</Text>
+      style={{ minHeight: 32, alignItems: "center", justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: readOnly ? colors.border : colors.accent, backgroundColor: readOnly ? colors.surface2 : "transparent", opacity: readOnly || busy ? 0.5 : 1 }}>
+      <Text style={{ color: readOnly ? colors.foregroundMuted : accentText, fontSize: FONT.small, fontWeight: "600" }}>{resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")}</Text>
     </Pressable>
   </View>;
 }
@@ -73,7 +73,8 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOp
   const { goal, audience, inScope, outOfScope } = overviewContentOf(manifest);
   const baseline = workflow.activeBaseline;
   const version = workflow.workingVersion;
-  const section = { borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, padding: 14, gap: 8 } as const;
+  const section = { gap: 10, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: colors.border } as const;
+  const compactEmpty = { color: colors.foregroundMuted, fontSize: FONT.meta } as const;
   const heading = { color: colors.foreground, fontSize: FONT.title, fontWeight: "600" as const };
   const mutedStyle = { color: colors.foregroundMuted, fontSize: FONT.meta, lineHeight: 17 };
   const bodyStyle = { color: colors.foreground, fontSize: FONT.body, lineHeight: 20 };
@@ -109,31 +110,32 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOp
       </View> : null}
     </View> : null}
 
-    <View style={section}>
+    {!goal && !audience && inScope.length === 0 && outOfScope.length === 0 ? <Text style={compactEmpty}>{t("overviewNoGoal")}</Text> : <View style={section}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <Text style={[heading, { flex: 1 }]}>{t("overviewGoalTitle")}</Text>
-        <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
+        <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: colors.surface2 }}>
           <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{baseline ? t("overviewBaselineBadge", { version: baseline }) : t("overviewWorkingBadge", { version })}</Text>
         </View>
       </View>
-      {!goal && !audience && inScope.length === 0 && outOfScope.length === 0 ? <Text style={mutedStyle}>{t("overviewNoGoal")}</Text> : <>
-        {goal ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewGoal")}</Text><Text style={bodyStyle}>{goal}</Text></View> : null}
-        {audience ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewAudience")}</Text><Text style={bodyStyle}>{audience}</Text></View> : null}
-        {inScope.length > 0 ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewInScope")}</Text>{inScope.map((item, index) => <Text key={index} style={bodyStyle}>{`· ${item}`}</Text>)}</View> : null}
-        {outOfScope.length > 0 ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewOutOfScope")}</Text>{outOfScope.map((item, index) => <Text key={index} style={bodyStyle}>{`· ${item}`}</Text>)}</View> : null}
-      </>}
-    </View>
+      {goal ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewGoal")}</Text><Text style={bodyStyle}>{goal}</Text></View> : null}
+      {audience ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewAudience")}</Text><Text style={bodyStyle}>{audience}</Text></View> : null}
+      {inScope.length > 0 ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewInScope")}</Text>{inScope.map((item, index) => <Text key={index} style={bodyStyle}>{`· ${item}`}</Text>)}</View> : null}
+      {outOfScope.length > 0 ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewOutOfScope")}</Text>{outOfScope.map((item, index) => <Text key={index} style={bodyStyle}>{`· ${item}`}</Text>)}</View> : null}
+    </View>}
 
-    <View style={section}>
-      <Text style={heading}>{t("overviewDecisionsTitle", { count: openDecisions.length })}</Text>
-      {workflow.decisions.length === 0 ? <Text style={mutedStyle}>{t("overviewNoDecisions")}</Text>
-        : [...workflow.decisions].sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved")).map(decision =>
+    {workflow.decisions.length === 0
+      ? <Text style={compactEmpty}>{`${t("overviewDecisionsTitle", { count: 0 })} · ${t("overviewNoDecisions")}`}</Text>
+      : <View style={section}>
+        <Text style={heading}>{t("overviewDecisionsTitle", { count: openDecisions.length })}</Text>
+        {[...workflow.decisions].sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved")).map(decision =>
           <DesktopDecisionCard key={decision.id} theme={theme} t={t} decision={decision} readOnly={readOnly} busy={false} onResolve={onResolveDecision} />)}
-    </View>
+      </View>}
 
-    <View style={section}>
-      <Text style={heading}>{t("overviewStagesTitle")}</Text>
-      {groups.map(({ stage, artboards }) => {
+    {groups.length === 0 && other.length === 0
+      ? <Text style={compactEmpty}>{`${t("overviewStagesTitle")} · ${t("overviewNoStages")}`}</Text>
+      : <View style={section}>
+        <Text style={heading}>{t("overviewStagesTitle")}</Text>
+        {groups.map(({ stage, artboards }) => {
         const comments = artboards.reduce((sum, artboard) => sum + (openByArtboard.get(artboard.id) ?? 0), 0);
         const marks = new Set<string>();
         for (const artboard of artboards) {
@@ -142,8 +144,8 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOp
         }
         return <Pressable key={stage.id} accessibilityRole="button" accessibilityLabel={stage.title} disabled={artboards.length === 0}
           onPress={() => { const first = artboards[0]; if (first) onOpenArtboard(first.id); else onOpenStage(stage.id); }}
-          style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, opacity: artboards.length ? 1 : 0.55 }}>
-          <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+          style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 46, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, backgroundColor: colors.surface1, opacity: artboards.length ? 1 : 0.55 }}>
+          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
             <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{stage.title}</Text>
             <Text numberOfLines={1} style={mutedStyle}>{[t("overviewStageMeta", { count: artboards.length }), comments > 0 ? t("overviewStageComments", { count: comments }) : null].filter(Boolean).join(" · ")}</Text>
           </View>
@@ -151,19 +153,20 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOp
         </Pressable>;
       })}
       {other.length > 0 ? <Pressable accessibilityRole="button" accessibilityLabel={t("catalogOther")} onPress={() => other[0] && onOpenArtboard(other[0].id)}
-        style={{ minHeight: 34, paddingHorizontal: 10, justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+        style={{ minHeight: 40, paddingHorizontal: 14, justifyContent: "center", borderRadius: 10, backgroundColor: colors.surface1 }}>
         <Text style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{t("catalogOther")}</Text>
       </Pressable> : null}
-    </View>
+      </View>}
 
-    <View style={section}>
-      <Text style={heading}>{t("overviewReportsTitle", { count: view.reports.length })}</Text>
-      {view.reports.length === 0 ? <Text style={mutedStyle}>{t("overviewNoReports")}</Text>
-        : view.reports.map(report => <Pressable key={report.id} accessibilityRole="button" accessibilityLabel={report.title} onPress={() => onOpenReport(report.id)}
-          style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+    {view.reports.length === 0
+      ? <Text style={compactEmpty}>{`${t("overviewReportsTitle", { count: 0 })} · ${t("overviewNoReports")}`}</Text>
+      : <View style={section}>
+        <Text style={heading}>{t("overviewReportsTitle", { count: view.reports.length })}</Text>
+        {view.reports.map(report => <Pressable key={report.id} accessibilityRole="button" accessibilityLabel={report.title} onPress={() => onOpenReport(report.id)}
+          style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, backgroundColor: colors.surface1 }}>
           <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{report.title}</Text>
           <Text numberOfLines={1} style={mutedStyle}>{[t(reportKindKey(report.kind)), report.baselineVersion ?? null].filter(Boolean).join(" · ")}</Text>
         </Pressable>)}
-    </View>
+      </View>}
   </View>;
 }

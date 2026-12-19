@@ -9,6 +9,7 @@ const host = vi.hoisted(() => ({
   calls: [] as Array<{ name: string; input: unknown }>,
   handlers: new Map<string, (input: unknown) => Promise<unknown>>(),
   mount: null as null | { api: unknown; embedded?: boolean },
+  sends: [] as string[],
 }));
 
 vi.mock("react-native", () => ({
@@ -32,7 +33,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
     if (!handler) throw new Error(`unexpected ${contract.name}`);
     return contract.output.parseAsync(await handler(parsed));
   },
-  usePaseo: () => ({ agents: { list: async () => ({ entries: [] }), ref: () => ({ send: async () => undefined }) } }),
+  usePaseo: () => ({ agents: { list: async () => ({ entries: [] }), ref: () => ({ send: async (text: string) => { host.sends.push(text); } }) } }),
   useAgent: () => ({ status: "idle" }),
 }));
 
@@ -89,13 +90,13 @@ const press = async (renderer: ReactTestRenderer, label: string) => {
 async function waitFor(check: () => boolean) {
   for (let i = 0; i < 60 && !check(); i += 1) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
 }
-function canvasElement(client: QueryClient, entryValue: DesignLibraryEntryView = entry): ReactNode {
+function canvasElement(client: QueryClient, entryValue: DesignLibraryEntryView = entry, extra: Record<string, unknown> = {}): ReactNode {
   return createElement(QueryClientProvider, { client },
-    createElement(DesignCanvasView, { theme, entry: entryValue, openAgent: () => undefined } as never)) as ReactNode;
+    createElement(DesignCanvasView, { theme, entry: entryValue, openAgent: () => undefined, ...extra } as never)) as ReactNode;
 }
-async function mount(entryOverride: Partial<DesignLibraryEntryView> = {}) {
+async function mount(entryOverride: Partial<DesignLibraryEntryView> = {}, extra: Record<string, unknown> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const renderer = await act(async () => create(canvasElement(client, { ...entry, ...entryOverride }) as never, { createNodeMock: () => ({}) }));
+  const renderer = await act(async () => create(canvasElement(client, { ...entry, ...entryOverride }, extra) as never, { createNodeMock: () => ({}) }));
   await waitFor(() => renderer.root.findAll(node => is(node, "Text") && String(node.props.children ?? "").includes("设计目标与范围")).length > 0);
   return renderer;
 }
@@ -106,8 +107,15 @@ beforeEach(() => {
   host.calls.length = 0;
   host.handlers.clear();
   host.mount = null;
+  host.sends.length = 0;
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   host.handlers.set("project-notes.canvas.get_design_version", async () => ({ version: "v1" }));
+  (globalThis as Record<string, unknown>).__paseoCanvasChunkV1 = {
+    mountCanvas: (options: { api: unknown; embedded?: boolean; embeddedWorkspace?: boolean }) => {
+      host.mount = options;
+      return { destroy: () => undefined, setTheme: () => undefined, setAgentStatus: () => undefined };
+    },
+  };
 });
 
 describe("desktop three-column design workspace", () => {
@@ -156,8 +164,8 @@ describe("desktop three-column design workspace", () => {
     await press(renderer, "返回工作版");
     expect(allText(renderer)).not.toContain("正在查看历史基线 v1.0 · 只读");
 
-    // Right drawer: decision tab resolves one decision.
-    await press(renderer, "批注与决策抽屉");
+    // Right review panel: decision tab resolves one decision.
+    await press(renderer, "评审面板");
     expect(labels(renderer)).toEqual(expect.arrayContaining(["批注", "决策", "基线历史"]));
     await press(renderer, "决策");
     expect(allText(renderer)).toContain("首屏默认落点");
@@ -168,10 +176,9 @@ describe("desktop three-column design workspace", () => {
     const decisionCall = host.calls.find(call => call.name === "project-notes.canvas.resolve_decision")!;
     expect(decisionCall.input).toMatchObject({ decisionId: "d-aaaa", chosenOptionId: "first" });
 
-    // Baseline history tab starts a revision.
+    // Low-frequency revision action lives in the top-right more menu.
     host.handlers.set("project-notes.canvas.start_revision", async () => ({ workflow: { ...workflowBase, state: "revising", workingVersion: "v1.2" } }));
-    await press(renderer, "基线历史");
-    expect(allText(renderer)).toContain("v1.0");
+    await press(renderer, "更多操作");
     await press(renderer, "发起修订");
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.start_revision"));
     await act(async () => renderer.unmount());
@@ -244,6 +251,7 @@ describe("desktop three-column design workspace", () => {
       createElement(DesignCanvasView, { theme, entry, onClose } as never)) as never, { createNodeMock: () => ({}) }));
     await waitFor(() => allText(renderer).includes("设计目标与范围"));
     expect(host.mount?.embedded).toBe(true);
+    expect((host.mount as { embeddedWorkspace?: boolean } | null)?.embeddedWorkspace).toBe(true);
     const bar = renderer.root.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.minHeight === 50)[0]!;
     expect(bar.props.style).toMatchObject({ minHeight: 50, paddingHorizontal: 14 });
     const barLabels = bar.findAll(node => is(node, "Pressable")).map(node => String(node.props.accessibilityLabel ?? ""));
@@ -283,6 +291,81 @@ describe("desktop three-column design workspace", () => {
       await act(async () => renderer.unmount());
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("drives the interactive review panel: locate, resolve, delete and send pending comments to AI", async () => {
+    const live = makeView({
+      comments: [
+        { id: "c-aaaa", number: 1, body: "按钮太小", status: "pending", createdAt: 1, anchor: { artboardId: "main-flow", dcId: "btn", path: "body > button", tag: "button", text: "按钮", html: "<button>", rect: { x: 0, y: 0, width: 10, height: 10 } } },
+        { id: "c-bbbb", number: 2, body: "间距偏大", status: "resolved", createdAt: 2, anchor: { artboardId: "concept-map", dcId: "gap", path: "body > main", tag: "main", text: "", html: "<main>", rect: { x: 0, y: 0, width: 10, height: 10 } } },
+      ],
+    });
+    host.handlers.set("project-notes.canvas.get_design", async () => live);
+    host.handlers.set("project-notes.canvas.update_comment", async input => {
+      const request = input as { id: string; status: string };
+      return { comment: { ...live.comments[0]!, id: request.id, status: request.status } };
+    });
+    host.handlers.set("project-notes.canvas.delete_comment", async () => ({}));
+    host.handlers.set("project-notes.canvas.mark_comments_sent", async () => ({}));
+    const renderer = await mount();
+    await press(renderer, "评审面板");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["待处理", "全部", "定位到画板（批注 #1）", "标为已解决", "删除"]));
+    // Filter defaults to open comments; resolved one only appears under "全部".
+    expect(allText(renderer)).toContain("按钮太小");
+    expect(allText(renderer)).not.toContain("间距偏大");
+    await press(renderer, "全部");
+    expect(allText(renderer)).toContain("间距偏大");
+    // Opening a comment jumps to its artboard stage.
+    await press(renderer, "定位到画板（批注 #1）");
+    expect(allText(renderer)).not.toContain("设计目标与范围");
+    // Resolve, then delete, both hit the canvas RPCs.
+    await press(renderer, "标为已解决");
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.update_comment"));
+    expect(host.calls.find(call => call.name === "project-notes.canvas.update_comment")!.input).toMatchObject({ id: "c-aaaa", status: "resolved" });
+    await press(renderer, "删除");
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.delete_comment"));
+    // Bottom footer sends the pending comments to the agent and marks them sent.
+    await waitFor(() => renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "发送 1 条待处理批注给 AI")[0]?.props.disabled === false);
+    await press(renderer, "发送 1 条待处理批注给 AI");
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.mark_comments_sent"));
+    expect(host.sends[0]).toContain("按钮太小");
+    expect(host.calls.find(call => call.name === "project-notes.canvas.mark_comments_sent")!.input).toMatchObject({ ids: ["c-aaaa"] });
+    await act(async () => renderer.unmount());
+  });
+
+  it("closes only the confirm card on capture Escape or backdrop press", async () => {
+    const reviewView = makeView({ workflow: { ...workflowBase, state: "in_review", activeBaseline: null, workingVersion: "v1.0", baselines: [], decisions: [] }, devAgents: [] });
+    host.handlers.set("project-notes.canvas.get_design", async () => reviewView);
+    const listeners = new Map<string, (event: { key?: string; preventDefault(): void; stopPropagation(): void }) => void>();
+    const previousDocument = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).document = {
+      addEventListener: (type: string, handler: (event: never) => void, capture?: boolean) => { if (type === "keydown" && capture) listeners.set(type, handler as never); },
+      removeEventListener: (type: string) => { listeners.delete(type); },
+    };
+    try {
+      const renderer = await mount();
+      await press(renderer, "确认设计");
+      expect(allText(renderer)).toContain("确认并锁定基线 v1.0");
+      // Backdrop press dismisses the card.
+      const backdrop = renderer.root.find(node => node.props?.testID === "confirm-backdrop");
+      await act(async () => { backdrop.props.onPress(); });
+      expect(allText(renderer)).not.toContain("确认并锁定基线 v1.0");
+      // Escape in capture phase dismisses the card and stops propagation to the dialog.
+      await press(renderer, "确认设计");
+      const handler = listeners.get("keydown");
+      expect(handler).toBeDefined();
+      const preventDefault = vi.fn();
+      const stopPropagation = vi.fn();
+      await act(async () => { handler!({ key: "Escape", preventDefault, stopPropagation }); });
+      expect(preventDefault).toHaveBeenCalledTimes(1);
+      expect(stopPropagation).toHaveBeenCalledTimes(1);
+      expect(allText(renderer)).not.toContain("确认并锁定基线 v1.0");
+      expect(allText(renderer)).toContain("设计目标与范围");
+      await act(async () => renderer.unmount());
+    } finally {
+      if (previousDocument === undefined) delete (globalThis as Record<string, unknown>).document;
+      else (globalThis as Record<string, unknown>).document = previousDocument;
     }
   });
 
