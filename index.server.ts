@@ -100,6 +100,7 @@ export default function contribute(server: PluginServerContext) {
     launchRecords: async () => (await launches.records()).records,
     listActiveAgentIds: paseo => listActiveAgentIds(paseo as PluginHandlerContext["paseo"]),
     deferredSend: deferred,
+    readWorkflowConfig: () => workflows.read().then(read => read.config),
   });
   const organizer = new AutoOrganizer(store);
   const wake = createAgentWatcher(launches);

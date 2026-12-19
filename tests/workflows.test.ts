@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { designDocTemplate, issuesForWorkflow, mergeWorkflowConfig, PROMPT_LIMIT, promptWithDesignDoc, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, WorkflowError, validateWorkflowConfig } from "../shared/workflows";
-import { DEFAULT_WORKFLOW_CONFIG, WorkflowStore, resolveSkill } from "../server/workflows";
+import { DEFAULT_WORKFLOW_CONFIG, WorkflowStore, formatSkillGuidance, resolveDesignStageSkills, resolveHandoffSkills, resolveSkill } from "../server/workflows";
+import { handoffPrompt, newDesignPrompt } from "../shared/canvas/prompts";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -138,6 +139,46 @@ describe("workflow validation and skills", () => {
     const store = new WorkflowStore(await temp());
     const issues = await store.validate(mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { skills: { roots: [root] }, workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator", skills: ["missing"] }] } } } }), { availableProfiles: ["implementation"] });
     expect(issues).toEqual(expect.arrayContaining([expect.objectContaining({ code: "skill.missing", message: expect.stringContaining("missing") })]));
+  });
+
+  it("formats progressive-disclosure skill pointers for handoff and keeps canvas prompts conflict-free", async () => {
+    const root = await temp();
+    await mkdir(join(root, "architecture"), { recursive: true });
+    await writeFile(join(root, "architecture", "SKILL.md"), "# architecture\nG0-G7");
+    await mkdir(join(root, "product"), { recursive: true });
+    await writeFile(join(root, "product", "SKILL.md"), "# product");
+    await mkdir(join(root, "design"), { recursive: true });
+    await writeFile(join(root, "design", "SKILL.md"), "# design");
+    const config = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
+      skills: { roots: [root], mode: "pointer" },
+      workflows: {
+        items: {
+          "design-first": {
+            name: "先设计再实现",
+            stages: [
+              { id: "design", role: "designer", labels: { "design-canvas/enabled": "true" }, skills: ["product", "design"] },
+              { id: "implement", role: "orchestrator", after: "design", skills: ["architecture"] },
+            ],
+          },
+        },
+      },
+    });
+    expect(resolveDesignStageSkills(config).map(skill => skill.name)).toEqual(["product", "design"]);
+    const handoffSkills = resolveHandoffSkills(config);
+    expect(handoffSkills.map(skill => skill.name)).toEqual(["architecture"]);
+    const guidance = formatSkillGuidance(handoffSkills, config.skills.mode);
+    expect(guidance).toContain(`- architecture: ${join(root, "architecture", "SKILL.md")}`);
+    expect(guidance).not.toContain("G0-G7");
+    const prompt = handoffPrompt({
+      slug: "demo", directory: "/designs", manifest: null, manifestError: null,
+      links: [], comments: [], skillGuidance: guidance,
+    });
+    expect(prompt).toContain("适用技能");
+    expect(prompt).toContain("architecture");
+    expect(prompt).toContain("不再重复追问已拍板项");
+    const designPrompt = newDesignPrompt("新建设置页", "/designs");
+    expect(designPrompt).toContain("1 recommended direction by default");
+    expect(designPrompt).not.toContain("V0 概念");
   });
 });
 

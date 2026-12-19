@@ -174,7 +174,13 @@ describe("configured workflow stages", () => {
     expect(launch).toMatchObject({ profileId: "review", defId: "custom", workflowStage: "run", workflowVersion: 1, poolId: "pool-ai", poolName: "AI 伴学", labels: { "design-canvas/enabled": "true" } });
     expect(launch.prompt).toContain(`node "/plugin/bin/notes.mjs" update ${childId} --status doing`);
     expect(launch.prompt).toContain("【自定义】AI 伴学 · 实现登录\n详细正文");
-    expect(launch.prompt).toContain("[skill: demo]\nSKILL_BODY_MARKER");
+    // Default skillMode is "pointer" (progressive disclosure): injects the verified SKILL.md path instead of dumping the body.
+    expect(launch.prompt).toContain(`- demo: ${join(root, "demo", "SKILL.md")}`);
+    expect(launch.prompt).not.toContain("SKILL_BODY_MARKER");
+    // Explicit inline mode embeds the full SKILL.md body.
+    const inlineConfig = mergeWorkflowConfig(config, { skills: { mode: "inline" } });
+    const inlineLaunch = orchestrationInput({ ...input, workflow: "custom" }, task, withReview, "/plugin/bin/notes.mjs", null, inlineConfig, { pool: "AI 伴学", poolId: "pool-ai" });
+    expect(inlineLaunch.prompt).toContain("[skill: demo]\nSKILL_BODY_MARKER");
   });
 
   it("lets an explicit profileId win and fails clearly on a missing role or skill", async () => {
