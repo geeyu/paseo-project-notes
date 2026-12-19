@@ -244,8 +244,8 @@ export function MobileAnnotateOffHint({ theme, t }: { theme: PluginTheme; t: Tra
   const colors = theme.colors;
   return (
     <View
-      pointerEvents="none"
       style={{
+        pointerEvents: "none",
         alignItems: "center",
         paddingHorizontal: 16,
         paddingVertical: 8,

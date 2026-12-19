@@ -143,8 +143,8 @@ export function PageCanvas({
           />
           {/* The page moves its own body; this layer repeats that transform for pins and the overlay. */}
           <View
-            pointerEvents="box-none"
             style={{
+              pointerEvents: "box-none",
               position: "absolute",
               left: 0,
               top: 0,
@@ -157,9 +157,9 @@ export function PageCanvas({
             {compare ? (
               <View
                 testID="compare-overlay"
-                pointerEvents="none"
                 accessible={false}
                 style={{
+                  pointerEvents: "none",
                   position: "absolute",
                   left: 0,
                   top: 0,
@@ -211,7 +211,7 @@ export function PageCanvas({
         </View>
       )}
       {annotate ? (
-        <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: 12, alignItems: "center" }}>
+        <View style={{ pointerEvents: "none", position: "absolute", left: 0, right: 0, bottom: 12, alignItems: "center" }}>
           <View style={{ ...pill, paddingHorizontal: 10 }}>
             <Text style={pillText}>{labels.annotateHint}</Text>
           </View>

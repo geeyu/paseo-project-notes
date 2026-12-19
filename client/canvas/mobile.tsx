@@ -1108,7 +1108,7 @@ function MobileCanvasPanelBody({
         onSend={() => void sendPendingComments()}
       />
       {inlineNotice ? (
-        <View pointerEvents="box-none" style={{ position: "absolute", left: 12, right: 12, bottom: 96, zIndex: 90, elevation: 12 }}>
+        <View style={{ pointerEvents: "box-none", position: "absolute", left: 12, right: 12, bottom: 96, zIndex: 90, elevation: 12 }}>
           <Pressable accessibilityRole="button" accessibilityLabel="inlineNotice" onPress={() => setInlineNotice(null)}
             style={{
               flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10,

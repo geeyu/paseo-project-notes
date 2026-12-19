@@ -62,7 +62,7 @@ export function MobileOverlay({
         ? { width: "100%" as const, maxWidth: 460, maxHeight: 340, borderRadius: 16 }
         : { width: "100%" as const, maxHeight: "84%" as const, borderTopLeftRadius: 16, borderTopRightRadius: 16 };
   return (
-    <View pointerEvents="box-none" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex }}>
+    <View style={{ pointerEvents: "box-none", position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex }}>
       <Pressable
         testID="mobile-overlay-backdrop"
         accessibilityRole="button"
@@ -70,14 +70,13 @@ export function MobileOverlay({
         style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.45)" }}
       />
       <View
-        pointerEvents="box-none"
         testID={`mobile-overlay-${placement}`}
         style={
           placement === "center"
-            ? { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", padding: space.md }
+            ? { pointerEvents: "box-none", position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", padding: space.md }
             : placement === "top"
-              ? { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "flex-start", paddingTop: 52, paddingHorizontal: 14 }
-              : { position: "absolute", left: 0, right: 0, bottom: 0 }
+              ? { pointerEvents: "box-none", position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "flex-start", paddingTop: 52, paddingHorizontal: 14 }
+              : { pointerEvents: "box-none", position: "absolute", left: 0, right: 0, bottom: 0 }
         }
       >
         <View
