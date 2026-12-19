@@ -437,6 +437,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(handoffDesign, async ({ workspaceId, slug, reportUrl }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const read = await store.readManifest(root, slug);
+    const workflow = await store.readWorkflow(root, slug).catch(() => null);
     const comments: Comment[] = await store
       .readComments(root, slug)
       .then((file) => file.comments)
@@ -449,7 +450,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       })),
     );
     return {
-      prompt: handoffPrompt({ slug, directory: designRoot(root), manifest: read.manifest, manifestError: read.error, links, comments, reportUrl }),
+      prompt: handoffPrompt({ slug, directory: designRoot(root), manifest: read.manifest, manifestError: read.error, links, comments, reportUrl, workflow }),
     };
   });
 

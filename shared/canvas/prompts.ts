@@ -1,4 +1,4 @@
-import { artboardKind, type Comment, type DesignKind, type Manifest } from "./design";
+import { artboardKind, type Comment, type DesignKind, type DesignWorkflowFile, type Manifest } from "./design";
 import { cssValue, effectiveValue, prune, TWEAKS_CSS, type TweakValues } from "./tweaks";
 
 /** The agent label that gives an agent the design tools even before its workspace uses the canvas. */
@@ -83,39 +83,49 @@ export interface HandoffDesign {
   comments: readonly Comment[];
   /** The report the design was published to, when it was. */
   reportUrl?: string;
+  /** The design's lifecycle file, for the confirmed baseline and settled decisions. */
+  workflow?: DesignWorkflowFile | null;
 }
 
-/** The message that hands a design to an agent implementing it in the app. */
+/** The message that hands a confirmed design to the conversation implementing it in the app. */
 export function handoffPrompt(input: HandoffDesign): string {
-  const { slug, manifest, directory } = input;
+  const { slug, manifest, directory, workflow } = input;
   const title = manifest ? `"${manifest.title}"` : `"${slug}"`;
-  const lines = [`Implement the design ${title} in ${directory}/${slug}/ as working product code.`, ""];
-  if (manifest?.description) lines.push(oneLine(manifest.description, 400), "");
-  lines.push("Artboards:");
+  const lines = [`设计稿 ${title} 已确认，请按确认稿进入开发实施。`, "", `设计目录：${directory}/${slug}/`];
+  if (workflow?.activeBaseline) lines.push(`确认基线：${workflow.activeBaseline}`);
+  const resolved = (workflow?.decisions ?? []).filter((decision) => decision.status === "resolved");
+  if (resolved.length > 0) {
+    lines.push("", "已拍板决策：");
+    for (const decision of resolved) {
+      const option = decision.options.find((candidate) => candidate.id === decision.chosenOptionId);
+      const note = decision.resolutionNote ? `（${oneLine(decision.resolutionNote, 160)}）` : "";
+      lines.push(`- ${decision.title}：${option?.label ?? decision.chosenOptionId ?? "已确认"}${note}`);
+    }
+  }
+  lines.push("", "画板：");
   if (manifest) {
     for (const artboard of manifest.artboards) {
       if (artboardKind(artboard) !== "html") continue;
-      const size = artboard.height ? `${artboard.width}x${artboard.height}` : `${artboard.width} wide, page height`;
-      lines.push(`- ${artboard.title} (${artboard.file}, artboard "${artboard.id}"): ${size}`);
+      const size = artboard.height ? `${artboard.width}x${artboard.height}` : `${artboard.width} 宽，页高自适应`;
+      lines.push(`- ${artboard.title}（${artboard.file}，画板 "${artboard.id}"）：${size}`);
     }
-  } else lines.push(`- design.json could not be read: ${input.manifestError ?? "unknown error"}`);
-  lines.push("", "Interaction paths in the design:");
+  } else lines.push(`- design.json 读取失败：${input.manifestError ?? "unknown error"}`);
   const linked = input.links.filter((link) => link.targets.length > 0);
-  if (linked.length === 0) lines.push("- The pages do not link to each other.");
-  else for (const link of linked) lines.push(`- ${link.file} → ${link.targets.join(", ")}`);
+  if (linked.length > 0) {
+    lines.push("", "交互路径：");
+    for (const link of linked) lines.push(`- ${link.file} → ${link.targets.join(", ")}`);
+  }
   const open = input.comments.filter((comment) => comment.status !== "resolved");
-  lines.push("", `Open comments: ${open.length === 0 ? "none" : open.length}`);
-  if (open.length > 0) lines.push("", open.map((comment) => formatComment(comment, manifest)).join("\n\n"));
-  if (input.reportUrl) lines.push("", `Design report, with screenshots: ${input.reportUrl}`);
+  if (open.length > 0) {
+    lines.push("", `待处理评论（${open.length}）：`, "", open.map((comment) => formatComment(comment, manifest)).join("\n\n"));
+  }
+  if (input.reportUrl) lines.push("", `设计报告（含截图）：${input.reportUrl}`);
   lines.push(
     "",
-    "Requirements:",
-    "- Build these screens with the codebase's own components, styles and data flow, and match the design's layout, spacing, type and color rather than only its structure.",
-    "- Keep every data-dc-id as that element's stable name while you implement it, and say in your reply which element each one became, so later comments from the design still land on the right place.",
-    "- Make the interaction paths work: each link or data-dc-link in the design becomes a real route, tab or transition.",
-    "- Cover the states the design shows and the ones the code needs (default, hover, focus-visible, disabled with a reason, empty with its one action, loading, error with retry and kept input, partial failure, forbidden, extreme content), with real data rather than fake zeros, colour never alone, focus-visible rings, reduced-motion fallbacks and 44px touch targets on phone.",
-    `- After implementing each artboard, take a screenshot of the result in the same viewport as that artboard (its width, and its height when fixed), then call design_add_reference with slug "${slug}", source set to the screenshot's absolute path, pairWith set to "<artboardId>", and a title saying what was captured. This is required: the canvas shows the implementation beside the design.`,
-    "- When you are done, reply with the files you changed, one line per artboard on what you built, and one line per open comment on how you handled it.",
+    "要求：",
+    "- 用代码库自己的组件、样式和数据流实现，按设计的布局、间距、字体和颜色还原。",
+    "- 保留每个 data-dc-id 作为元素稳定标识，并接通交互路径；覆盖默认、悬停、聚焦、禁用、空、加载、错误、部分失败、无权限和极端内容等状态。",
+    `- 每个画板实现后在对应视口截图，并调用 design_add_reference（slug "${slug}"，source 为截图绝对路径，pairWith 为画板 id）；完成后回复改动文件、各画板实现说明和待处理评论处理说明。`,
   );
   return lines.join("\n");
 }

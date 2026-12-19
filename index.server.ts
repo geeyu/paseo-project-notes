@@ -516,7 +516,7 @@ export default function contribute(server: PluginServerContext) {
     }
     // A new card was already saved from local inference; the agent refines it afterwards, off this request.
     if (current && input.operation.type === "create" && input.operation.organize) {
-      const scope: OrganizeScope = { title: false, workType: false, priority: false, tags: false, pool: false, ...input.operation.organize };
+      const scope: OrganizeScope = { title: false, workType: false, priority: false, pool: false, ...input.operation.organize };
       organizer.schedule({ projectId: input.projectId, itemId: current.id, scope, analyze: async () => {
         const library = await taxonomy.read(await legacyPools(paseo));
         return new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId), analysisPrompt).analyze({

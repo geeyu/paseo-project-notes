@@ -52,7 +52,7 @@ const task: BoardItem = {
 };
 const entry: DesignLibraryEntryView = {
   key: `note-${task.id}`, slug: "home", title: "首页", commit: "abc", createdAt: "2026-12-19T00:00:00.000Z", archived: false,
-  noteId: task.id, artboards: ["首页"], artboardRefs: [], live: true, agentId: "agent-1", workspaceId: "wks_1",
+  noteId: task.id, artboards: ["首页"], artboardRefs: [], live: true, agentId: null, workspaceId: "wks_1",
 };
 const config = {
   version: 1 as const,
@@ -80,17 +80,27 @@ beforeEach(() => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 });
 
-async function mount(props: { rpc?: unknown } = {}) {
+async function mount(props: { rpc?: unknown; entry?: DesignLibraryEntryView } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const element = createElement(QueryClientProvider, { client },
-    createElement(DesignCanvasView, { theme, entry, openAgent: host.openAgent!, ...(props.rpc ? { rpc: props.rpc } : {}) } as never)) as ReactNode;
+    createElement(DesignCanvasView, { theme, entry: props.entry ?? entry, openAgent: host.openAgent!, ...(props.rpc ? { rpc: props.rpc } : {}) } as never)) as ReactNode;
   const renderer = await act(async () => create(element as never, { createNodeMock: () => ({}) }));
   if (!host.api) throw new Error("canvas did not mount");
   return renderer;
 }
 
 describe("DesignCanvasView implementation handoff", () => {
-  it("starts a note-owned design through orchestrateRpc instead of creating an agent directly", async () => {
+  it("sends the handoff to the active conversation and never starts a Space or agent", async () => {
+    await mount({ entry: { ...entry, agentId: "agent-1" } });
+    let via: "agent" | "chat" = "agent";
+    await act(async () => { via = await host.api!.startImplementation({ slug: "home", title: "首页", prompt: "实现首页" }); });
+    expect(via).toBe("chat");
+    expect(host.send).toHaveBeenCalledWith("实现首页");
+    expect(host.calls.some(call => call.name === "project-notes.orchestrate")).toBe(false);
+    expect(host.createAgent).not.toHaveBeenCalled();
+  });
+
+  it("starts a note-owned design through orchestrateRpc when there is no active conversation", async () => {
     host.handlers.set("project-notes.dashboard", async () => ({ unchanged: false, boards: [{ projectId: "prj_x", revision: 1, items: [task] }] }));
     host.handlers.set("project-notes.workflows.read", async () => workflows);
     host.handlers.set("project-notes.orchestrate", async input => {
