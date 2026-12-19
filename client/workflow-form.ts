@@ -42,3 +42,14 @@ export function defaultWorkflowStartsDesign(config: WorkflowConfig | undefined):
 export function workflowHasDesignStage(workflow: Workflow): boolean {
   return workflow.stages.some(isDesignStage);
 }
+
+/** The workflow a 新建设计 request starts: design-first when configured, else any workflow with a design stage. */
+export function designWorkflowId(config: WorkflowConfig | undefined): string | undefined {
+  if (!config) return "design-first";
+  const items = config.workflows.items;
+  if (items["design-first"]) return "design-first";
+  const defaultId = config.workflows.default;
+  const fallback = workflowStages(config, undefined);
+  if (fallback && workflowHasDesignStage(fallback.workflow)) return defaultId;
+  return Object.keys(items).find(id => items[id] && workflowHasDesignStage(items[id]!));
+}

@@ -66,6 +66,23 @@ export function newDesignPrompt(brief: string, directory: string, kind?: DesignK
   ].join("\n");
 }
 
+/** The block appended to a launch prompt when 新建设计 supplied a requirement; empty for a blank brief. */
+export function designBriefBlock(brief: string): string {
+  const text = brief.trim();
+  return text ? `\n\n【设计要求】\n${text}` : "";
+}
+
+/** The message that asks a task's conversation to create a fresh design from a requirement typed in the detail. */
+export function taskDesignPrompt(brief: string): string {
+  return [
+    "请为本任务在 Design canvas 上新建一份独立设计稿并绘制，完成后提交评审。",
+    "",
+    `设计要求：\n${brief.trim()}`,
+    "",
+    "调用 design_list / design_create 等设计画布工具创建并编写画板，给可批注元素加 data-dc-id；完成后调用 design_submit_review 提交评审。",
+  ].join("\n");
+}
+
 /** How one of a design's pages links onward: the pages or artboards it leads to. */
 export interface HandoffLink {
   file: string;

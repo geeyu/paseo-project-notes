@@ -28,6 +28,7 @@ vi.mock("../client/motion", () => ({ Ping: () => null, Breathe: ({ children }: {
 vi.mock("@getpaseo/plugin/client", () => {
   const cache = new Map<string, unknown>();
   return {
+    usePaseo: () => ({ agents: { ref: () => ({ send: async () => undefined }) } }),
     useWorkspace: () => null,
     // Like the SDK: validate input, call the host, validate output. Stable per contract.
     useRpc: (contract: PluginRpcContract) => {

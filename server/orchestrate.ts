@@ -2,6 +2,7 @@ import path from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { BoardItem } from "../shared/board";
 import type { LaunchInput, LaunchOptions, OrchestrateInput } from "../shared/launch";
+import { designBriefBlock } from "../shared/canvas/prompts";
 import { clipPrompt, designDocTemplate, PROMPT_LIMIT, promptWithDesignDoc, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, templatePlaceholders, WorkflowError, type WorkflowConfig } from "../shared/workflows";
 import { t } from "../shared/text";
 import { DEFAULT_WORKFLOW_CONFIG, resolveSkills } from "./workflows";
@@ -107,7 +108,9 @@ export function orchestrationInput(
   const designDocText = designTemplate ? renderStageDesignDoc(config, stage, { ...designVars, body }) : "";
   const designDoc = designDocText ? `\n\n${designDocText}` : "";
   const fullPrompt = `${parentContext}${taskPrompt}${skillText}${designDoc}`;
-  const prompt = designDoc ? promptWithDesignDoc(fullPrompt, designDoc, PROMPT_LIMIT) : clipPrompt(fullPrompt, PROMPT_LIMIT);
+  const basePrompt = designDoc ? promptWithDesignDoc(fullPrompt, designDoc, PROMPT_LIMIT) : clipPrompt(fullPrompt, PROMPT_LIMIT);
+  const briefBlock = designBriefBlock(input.brief ?? "");
+  const prompt = briefBlock ? `${clipPrompt(basePrompt, Math.max(0, PROMPT_LIMIT - briefBlock.length))}${briefBlock}` : basePrompt;
   return {
     launchId: input.launchId,
     sourceProjectId: input.sourceProjectId,

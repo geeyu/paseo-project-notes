@@ -9,6 +9,7 @@ import type { DesignStatus } from "../shared/launch";
 const host = vi.hoisted(() => ({
   handlers: new Map<string, (input: unknown) => Promise<unknown>>(),
   calls: [] as Array<{ name: string; input: unknown }>,
+  sent: [] as string[],
 }));
 
 vi.mock("react-native", () => ({
@@ -25,7 +26,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
     if (!handler) throw new Error(`unexpected ${contract.name}`);
     return contract.output.parseAsync(await handler(parsed));
   },
-  usePaseo: () => ({}),
+  usePaseo: () => ({ agents: { ref: () => ({ send: async (text: string) => { host.sent.push(text); } }) } }),
   useAgent: () => null,
 }));
 vi.mock("@getpaseo/plugin/client/react-native", () => {
@@ -57,7 +58,7 @@ const config = {
   space: { mode: "per-pool" as const, isolation: "local" as const, concurrent: 1, title: "{{pool.name}}" },
   roles: { orchestrator: "implementation", designer: "implementation" },
   skills: { roots: [], default: [] },
-  workflows: { default: "direct", items: { direct: { name: "通用直接实现", stages: [{ id: "implement", role: "orchestrator" }] } } },
+  workflows: { default: "direct", items: { direct: { name: "通用直接实现", stages: [{ id: "implement", role: "orchestrator" }] }, "design-first": { name: "先设计再实现", stages: [{ id: "design", role: "designer" }, { id: "implement", role: "orchestrator", after: "design" }] } } },
   templates: { task: "{title}", parent: "{title}", syncNote: "", analyze: "{}", designDoc: "" },
 };
 const is = (node: ReactTestInstance, type: string) => (node.type as unknown) === type;
@@ -68,30 +69,32 @@ const press = async (renderer: ReactTestRenderer, label: string) => {
   if (!target) throw new Error(`No Pressable labelled ${label}`);
   await act(async () => { await target.props.onPress(); });
 };
+const flush = async () => { await act(async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve(); }); };
 const actions = { start: vi.fn(), copy: vi.fn(), update: vi.fn(), status: vi.fn(), edit: vi.fn(), remove: vi.fn(), restore: vi.fn(), open: vi.fn(), startPrompt: vi.fn(), snapshot: vi.fn() };
 
 beforeEach(() => {
   host.handlers.clear();
   host.calls.length = 0;
+  host.sent.length = 0;
   actions.start.mockClear();
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config, defaults: config, issues: [] }));
-  host.handlers.set("project-notes.design-library.create", async () => ({ key: `note-${item.id}`, slug: "design-new", title: item.title }));
+  host.handlers.set("project-notes.orchestrate", async () => ({ launchId: "launch-0001", stage: "started", workspaceId: "ws-1", agentId: "agent-new", error: null, replayed: false }));
   host.handlers.set("project-notes.launches", async input => (input as { itemId?: string }).itemId
     ? { revision: "r-item", records: [{ launchId: "launch-0001", itemId: item.id, stage: "started", workspaceId: "ws-1", agentId: "agent-1", error: null, at: "2026-12-19T00:00:00.000Z" }], agents: [] }
     : { revision: "r-1", records: [] });
   host.handlers.set("project-notes.space-panel", async () => ({ spaces: [], log: [] }));
 });
 
-async function mountDetail(design: DesignStatus | null, onOpenDesign = vi.fn(), onOpenDesignReport = vi.fn(), onCreateDesign = vi.fn(), launches?: unknown) {
+async function mountDetail(design: DesignStatus | null, onOpenDesign = vi.fn(), onOpenDesignReport = vi.fn(), launches?: unknown, onOpenSession?: (agentId: string) => void) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const element = createElement(QueryClientProvider, { client },
     createElement(NoteDetail, {
       theme, item, project: { id: "prj_x", name: "项目", path: "/repo" }, actions: actions as never, busy: false, compact: false, hostId: "host-1",
-      design, onOpenDesign, onOpenDesignReport, onCreateDesign, launches,
+      design, onOpenDesign, onOpenDesignReport, launches, onOpenSession,
     } as never));
   const renderer = await act(async () => create(element as never));
-  return { renderer, onOpenDesign, onOpenDesignReport, onCreateDesign };
+  return { renderer, onOpenDesign, onOpenDesignReport };
 }
 
 describe("board card design pill and detail design list", () => {
@@ -184,7 +187,7 @@ describe("board card design pill and detail design list", () => {
   });
 
   it("splits the detail into 概览 and 设计稿 tabs: overview has no design cards, the designs tab lists them cleanly", async () => {
-    const { renderer, onOpenDesign, onOpenDesignReport, onCreateDesign } = await mountDetail(statusBase);
+    const { renderer, onOpenDesign, onOpenDesignReport } = await mountDetail(statusBase);
     expect(labels(renderer)).toEqual(expect.arrayContaining(["概览", "设计稿 (1)"]));
     // Overview keeps the body and the minimal action row, but no design card or artboard pills.
     const overview = textOf(renderer);
@@ -207,18 +210,54 @@ describe("board card design pill and detail design list", () => {
     expect(onOpenDesign).toHaveBeenLastCalledWith("project-ui");
     await press(renderer, "打开报告：实现还原验收报告");
     expect(onOpenDesignReport).toHaveBeenCalledWith("r-verify-1", "project-ui");
-    await press(renderer, "新建画板");
-    expect(onCreateDesign).toHaveBeenCalledTimes(1);
+    await press(renderer, "新建设计");
+    expect(textOf(renderer)).toContain("新建设计稿");
+    const starts = () => renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "让 Agent 开始设计");
+    expect(starts()[0]?.props.disabled).toBe(true);
+    const briefInput = renderer.root.find(node => is(node, "TextInput") && node.props.testID === "new-design-brief");
+    await act(async () => { briefInput.props.onChangeText("登录页与注册流程"); });
+    expect(starts()[0]?.props.disabled).toBe(false);
+    await press(renderer, "让 Agent 开始设计");
+    await flush();
+    expect(host.calls.find(call => call.name === "project-notes.orchestrate")?.input).toMatchObject({
+      itemId: item.id, projectId: item.projectId, workflow: "design-first", brief: "登录页与注册流程",
+    });
+    expect(host.calls.some(call => call.name === "project-notes.design-library.create")).toBe(false);
     await act(async () => renderer.unmount());
   });
 
   it("shows a clean empty state on the designs tab when the task has none", async () => {
-    const { renderer, onCreateDesign } = await mountDetail(null);
+    const { renderer } = await mountDetail(null);
     expect(labels(renderer)).toEqual(expect.arrayContaining(["概览", "设计稿"]));
     await press(renderer, "设计稿");
     expect(textOf(renderer)).toContain("还没有设计稿");
-    await press(renderer, "新建画板");
-    expect(onCreateDesign).toHaveBeenCalledTimes(1);
+    await press(renderer, "新建设计");
+    expect(textOf(renderer)).toContain("新建设计稿");
+    await press(renderer, "取消");
+    expect(textOf(renderer)).not.toContain("新建设计稿");
+    await act(async () => renderer.unmount());
+  });
+
+  it("sends the design brief to the active conversation instead of creating a blank design folder", async () => {
+    const open = vi.fn();
+    const onOpenSession = vi.fn();
+    const links = {
+      directory: { ready: () => true, get: () => undefined, list: () => [], version: () => 0, dispose() {}, subscribe: () => () => undefined },
+      records: () => [{ launchId: "launch-0001", itemId: item.id, stage: "started", workspaceId: "ws-1", agentId: "agent-1", error: null, at: "2026-12-19T00:00:00.000Z" }],
+      open,
+    };
+    const { renderer } = await mountDetail(statusBase, vi.fn(), vi.fn(), links, onOpenSession);
+    await press(renderer, "设计稿 (1)");
+    await press(renderer, "新建设计");
+    const briefInput = renderer.root.find(node => is(node, "TextInput") && node.props.testID === "new-design-brief");
+    await act(async () => { briefInput.props.onChangeText("改版后的筛选抽屉"); });
+    await press(renderer, "让 Agent 开始设计");
+    await flush();
+    expect(host.sent).toHaveLength(1);
+    expect(host.sent[0]).toContain("改版后的筛选抽屉");
+    expect(onOpenSession).toHaveBeenCalledWith("agent-1");
+    expect(host.calls.some(call => call.name === "project-notes.orchestrate")).toBe(false);
+    expect(host.calls.some(call => call.name === "project-notes.design-library.create")).toBe(false);
     await act(async () => renderer.unmount());
   });
 
@@ -240,14 +279,14 @@ describe("board card design pill and detail design list", () => {
     await act(async () => renderer.unmount());
   });
 
-  it("puts a 设计稿 button on every launch card and switches to the designs tab when several exist", async () => {
+  it("puts a 设计稿 button on every launch card that opens the design directly even when several exist", async () => {
     const open = vi.fn();
     const links = {
       directory: { ready: () => true, get: () => undefined, list: () => [], version: () => 0, dispose() {}, subscribe: () => () => undefined },
       records: () => [{ launchId: "launch-0001", itemId: item.id, stage: "started", workspaceId: "ws-1", agentId: "agent-1", error: null, at: "2026-12-19T00:00:00.000Z" }],
       open,
     };
-    const single = await mountDetail(statusBase, vi.fn(), vi.fn(), vi.fn(), links);
+    const single = await mountDetail(statusBase, vi.fn(), vi.fn(), links);
     let target = single.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计稿")[0];
     for (let i = 0; !target && i < 30; i += 1) {
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
@@ -259,7 +298,7 @@ describe("board card design pill and detail design list", () => {
     await act(async () => single.renderer.unmount());
 
     const second = { ...statusBase, slug: "second-design", title: "第二份设计" };
-    const many = await mountDetail({ ...statusBase, designs: [statusBase, second] }, vi.fn(), vi.fn(), vi.fn(), links);
+    const many = await mountDetail({ ...statusBase, designs: [statusBase, second] }, vi.fn(), vi.fn(), links);
     let multi = many.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计稿 · 2 份")[0];
     for (let i = 0; !multi && i < 30; i += 1) {
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
@@ -267,7 +306,8 @@ describe("board card design pill and detail design list", () => {
     }
     expect(multi).toBeDefined();
     await act(async () => { multi!.props.onPress(); });
-    expect(textOf(many.renderer)).toContain("本任务设计稿 · 2 份");
+    expect(many.onOpenDesign).toHaveBeenCalledWith("project-ui");
+    expect(textOf(many.renderer)).not.toContain("本任务设计稿 · 2 份");
     await act(async () => many.renderer.unmount());
   });
 });

@@ -340,7 +340,7 @@ export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBi
           {entry.bound && entry.launchId && onUnbind ? <Button theme={theme} label={t("launchStatus.unbind")} size="sm" variant="ghost" onPress={() => onUnbind(entry.launchId!)} /> : null}
           {designCount > 0 && onOpenDesign ? <Button theme={theme} label={designBadgeLabel ?? t("launchStatus.design")} icon="Palette" size="sm"
             accessibilityLabel={designCount > 1 ? t("launchStatus.designMultiple", { count: designCount }) : designBadgeLabel ?? t("launchStatus.design")}
-            onPress={() => onOpenDesign(designCount === 1 ? designSlug : null)} /> : null}
+            onPress={() => onOpenDesign(designSlug ?? null)} /> : null}
           {openable ? <Button theme={theme} label={t("launchStatus.open")} icon="ArrowUpRight" size="sm" accessibilityLabel={t("launchStatus.openAgent", { status: phaseLabel(entry.phase) })} onPress={() => links.open!(entry.agentId!)} /> : null}
         </View>
       </View>;

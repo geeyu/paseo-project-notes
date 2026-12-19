@@ -197,8 +197,14 @@
     "tabDesigns": "设计稿",
     "tabDesignsCount": "设计稿 ({count})",
     "designsTitle": "本任务设计稿 · {count} 份",
-    "newArtboard": "新建画板",
-    "noDesigns": "还没有设计稿 · 启动「先出设计稿」后 Agent 会自动创建"
+    "newDesign": "新建设计",
+    "newDesignTitle": "新建设计稿",
+    "newDesignPlaceholder": "描述你想让 Agent 画什么，例如：登录页与注册流程、改版后的筛选抽屉…",
+    "newDesignStart": "让 Agent 开始设计",
+    "newDesignSent": "已通知对话开始绘制设计稿",
+    "newDesignStarted": "已启动设计会话，进度看这条会话",
+    "cancel": "取消",
+    "noDesigns": "还没有设计稿 · 让 Agent 开始设计后会创建"
   },
   "board": {
     "operationFailed": "操作没有完成，请重试。",

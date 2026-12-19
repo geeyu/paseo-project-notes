@@ -203,8 +203,14 @@
     "tabDesigns": "Designs",
     "tabDesignsCount": "Designs ({count})",
     "designsTitle": "Designs in this task · {count}",
-    "newArtboard": "New artboard",
-    "noDesigns": "No designs yet · start “Design first” and the Agent creates one automatically"
+    "newDesign": "New design",
+    "newDesignTitle": "New design",
+    "newDesignPlaceholder": "Describe what you want the Agent to design, e.g. sign-in and registration flow, a redesigned filter drawer…",
+    "newDesignStart": "Start designing with Agent",
+    "newDesignSent": "Asked the conversation to start designing",
+    "newDesignStarted": "Design session started; follow this conversation for progress",
+    "cancel": "Cancel",
+    "noDesigns": "No designs yet · start designing with the Agent to create one"
   },
   "board": {
     "operationFailed": "The operation did not finish. Try again.",

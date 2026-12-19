@@ -219,6 +219,36 @@ describe("native mobile canvas viewer", () => {
     }
   });
 
+  it("pins the comment input to the top of the screen so the iOS keyboard cannot cover it", async () => {
+    const original = handlers["project-notes.canvas.get_design"]!;
+    handlers["project-notes.canvas.get_design"] = () => ({ ...DESIGN, comments: [] });
+    let renderer!: ReactTestRenderer;
+    try {
+      renderer = await mount({});
+      const annotate = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "annotate");
+    await act(async () => { annotate.props.onPress(); });
+    const frame = renderer.root.find(node => isType(node, "HtmlFrame"));
+    await act(async () => {
+      frame.props.onMessage({
+        mark: "design-canvas/1",
+        type: "pick",
+        picked: { dcId: "title", path: "body > main", tag: "main", text: "结果页", html: "<main>", rect: { x: 0, y: 0, width: 10, height: 10 } },
+        viewport: { x: 0, y: 0, width: 10, height: 10 },
+      });
+    });
+    const position = renderer.root.find(node => node.props?.testID === "mobile-overlay-top");
+    expect(position.props.style).toMatchObject({ justifyContent: "flex-start", paddingTop: 56, paddingHorizontal: 14 });
+    const cards = renderer.root.findAll(node => isType(node, "View") && node.props.style?.maxHeight === "52%");
+    expect(cards).toHaveLength(1);
+    expect(cards[0]!.props.style.borderRadius).toBe(16);
+      const input = renderer.root.find(node => isType(node, "TextInput") && node.props.accessibilityLabel === "commentPlaceholder");
+      expect(input.props.style).toMatchObject({ minHeight: 84, maxHeight: 140 });
+    } finally {
+      handlers["project-notes.canvas.get_design"] = original;
+      if (renderer) await act(async () => renderer.unmount());
+    }
+  });
+
   it("keeps the page number complete in the bottom catalog slot instead of a long stage title", async () => {
     const renderer = await mount({});
     expect(labels(renderer)).toContain("artboardPrev");

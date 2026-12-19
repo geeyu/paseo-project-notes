@@ -7,7 +7,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, readDashboardRpc, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
-import { designLibraryCreateRpc } from "../shared/report-rpc";
 import { inferFields } from "../shared/infer";
 import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from "./sync";
 import { collectTags } from "../shared/organize";
@@ -492,24 +491,6 @@ export function useBoardController({ host, navigation, services, params, default
     setDesignFocusNote(itemId);
     setDesignsOpen(true);
   }, [designs, toast]);
-  const createLibraryDesign = useRpc(designLibraryCreateRpc);
-  // Low-frequency manual blank artboard: reachable from the task detail's more menu.
-  const createDesign = useCallback(async (item: BoardItem) => {
-    try {
-      await createLibraryDesign({ folderKey: `note-${item.id}`, title: item.title });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "design"] }),
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] }),
-      ]);
-      setDesignFocusSlug(null);
-      setDesignFocusReport(null);
-      setDesignFocusArtboard("starter");
-      setDesignFocusNote(item.id);
-      setDesignsOpen(true);
-    } catch (failure) {
-      toast.show(errorText(failure), { variant: "error" });
-    }
-  }, [createLibraryDesign, queryClient, toast]);
   // A 「设计」 entry from the chat footer or composer pill opens this task's design, or the design library when it has none yet.
   const designParam = typeof params?.design === "string" && params.design ? params.design : null;
   const designItem = typeof params?.itemId === "string" ? params.itemId : "";
@@ -805,7 +786,7 @@ export function useBoardController({ host, navigation, services, params, default
     projects, repos, projectOf, projectName, poolOf, poolById, poolLabel, asProject, repoIdsFor, reposFor, defaultRepoFor, knownTags,
     search, setSearch, needle, settledSearch, clearFilters, filterPanelOpen, setFilterPanelOpen,
     spaceEntries, spaceMode, spaceConfig, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel,
-    designs, designIds, designsOpen, setDesignsOpen, designFocusNote, setDesignFocusNote, designFocusSlug, setDesignFocusSlug, designFocusReport, setDesignFocusReport, designFocusArtboard, setDesignFocusArtboard, openDesign, openDesignArtboard, openDesignReport, createDesign,
+    designs, designIds, designsOpen, setDesignsOpen, designFocusNote, setDesignFocusNote, designFocusSlug, setDesignFocusSlug, designFocusReport, setDesignFocusReport, designFocusArtboard, setDesignFocusArtboard, openDesign, openDesignArtboard, openDesignReport,
     exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen, manageOpen, setManageOpen, openMenu,
     closedSections, openSection, toggleSection,
     sheet, setSheet, sheetItem, detailStack, editor, editorParent, editorRepos, editorChangedElsewhere, latestEditorItem,

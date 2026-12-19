@@ -24,8 +24,9 @@ export interface MobileOverlayProps {
   onClose(): void;
   /** A busy action keeps the sheet open against backdrop taps and the close button. */
   dismissible?: boolean;
-  /** `sheet` rises from the bottom; `center` is a centered card for short confirmations. */
-  placement?: "sheet" | "center";
+  /** `sheet` rises from the bottom; `center` is a centered card for short confirmations; `top` pins below the
+   * status bar so an iOS keyboard never covers a comment input. */
+  placement?: "sheet" | "center" | "top";
   zIndex?: number;
   children: ReactNode;
 }
@@ -54,7 +55,9 @@ export function MobileOverlay({
   const card =
     placement === "center"
       ? { width: "100%" as const, maxWidth: 460, maxHeight: "84%" as const, borderRadius: 16 }
-      : { width: "100%" as const, maxHeight: "84%" as const, borderTopLeftRadius: 16, borderTopRightRadius: 16 };
+      : placement === "top"
+        ? { width: "100%" as const, maxWidth: 460, maxHeight: "52%" as const, borderRadius: 16 }
+        : { width: "100%" as const, maxHeight: "84%" as const, borderTopLeftRadius: 16, borderTopRightRadius: 16 };
   return (
     <View pointerEvents="box-none" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex }}>
       <Pressable
@@ -65,10 +68,13 @@ export function MobileOverlay({
       />
       <View
         pointerEvents="box-none"
+        testID={`mobile-overlay-${placement}`}
         style={
           placement === "center"
             ? { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", padding: space.md }
-            : { position: "absolute", left: 0, right: 0, bottom: 0 }
+            : placement === "top"
+              ? { position: "absolute", top: 0, left: 0, right: 0, alignItems: "center", justifyContent: "flex-start", paddingTop: 56, paddingHorizontal: 14 }
+              : { position: "absolute", left: 0, right: 0, bottom: 0 }
         }
       >
         <View

@@ -1805,7 +1805,7 @@ function MobileCanvasPanelBody({
             setDraftError(null);
           }
         }}
-        placement="sheet"
+        placement="top"
         zIndex={50}
       >
         <View style={{ gap: 10 }}>
@@ -1823,7 +1823,8 @@ function MobileCanvasPanelBody({
             placeholderTextColor={colors.foregroundMuted}
             accessibilityLabel={t("commentPlaceholder")}
             style={{
-              minHeight: 96,
+              minHeight: 84,
+              maxHeight: 140,
               paddingHorizontal: 12,
               paddingTop: 10,
               paddingBottom: 10,

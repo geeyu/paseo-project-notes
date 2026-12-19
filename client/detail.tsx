@@ -1,19 +1,20 @@
 import { t } from "../shared/text";
 import { currentLanguage } from "../shared/i18n";
-import { useRpc } from "@getpaseo/plugin/client";
+import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { cloneElement, useEffect, useMemo, useState, type ReactElement } from "react";
-import { Modal, Icon } from "@getpaseo/plugin/client/react-native";
+import { Modal, Icon, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
 import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { Banner, Button, Chip, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { MARK_HUES, NoteMeta, StatusSegmented, type NoteActions, type SpaceSectionInfo } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignListCard, designStatusList } from "./design";
-import { defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
-import { cancelQueuedRpc, type DesignStatus } from "../shared/launch";
+import { cancelQueuedRpc, orchestrateRpc, type DesignStatus } from "../shared/launch";
+import { taskDesignPrompt } from "../shared/canvas/prompts";
+import { designWorkflowId, defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import type { SpacePage } from "../shared/spaces";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
 import { NoteFiles } from "./files";
@@ -30,7 +31,7 @@ const FAILED_PHASES = new Set(["failed", "rejected", "check"]);
  * Order follows the board design: title/meta → state-driven actions → this task's pages → its Space → body → the rest
  * (filing, children, deadline, tags, pin/priority/delete, snapshots) → launch records last.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, onCreateDesign, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onOpenSettings, spaceInfo = null, spacePages, concurrent, onOpenSpace, primaryFooter = false }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onOpenSettings, spaceInfo = null, spacePages, concurrent, onOpenSpace, primaryFooter = false }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
@@ -38,8 +39,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   onOpenDesignArtboard?: (artboardId: string, slug?: string | null) => void;
   /** Opens this task's design directly on one attached report. */
   onOpenDesignReport?: (reportId: string, slug?: string | null) => void;
-  /** Low-frequency action: creates an empty artboard for this task from the detail's more menu. */
-  onCreateDesign?: () => void;
   /** Where the task is filed, and the tree to move it in. */
   poolName?: string; pools?: readonly { id: string; name: string }[]; onFiling?: (poolId: string) => void;
   /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
@@ -69,9 +68,14 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const [filingOpen, setFilingOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const [newDesignOpen, setNewDesignOpen] = useState(false);
+  const [newDesignBrief, setNewDesignBrief] = useState("");
+  const [designSending, setDesignSending] = useState(false);
+  const [designError, setDesignError] = useState<string | null>(null);
   const [tab, setTab] = useState<"overview" | "designs">("overview");
   useEffect(() => { setRepairRevision(null); setActionError(null); setTab("overview"); }, [item.id, item.revision]);
-  const loadHistory = useRpc(readHistoryRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), queryClient = useQueryClient();
+  const loadHistory = useRpc(readHistoryRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), orchestrateDesign = useRpc(orchestrateRpc), queryClient = useQueryClient();
+  const paseo = usePaseo(), toast = useToast();
   const readWorkflows = useRpc(workflowsReadRpc);
   const workflows = useQuery({ queryKey: ["project-notes", "workflows", currentLanguage()],
     queryFn: () => readWorkflows({}), enabled: item.kind === "task" && !trashed,
@@ -87,7 +91,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const versions = history.data?.versions ?? [];
   const preview = versions.find(version => version.revision === previewRevision);
   const designs = designStatusList(design);
-  const canCreateDesign = Boolean(onCreateDesign) && item.kind === "task" && !trashed;
+  const canCreateDesign = item.kind === "task" && !trashed;
   const showTabs = item.kind === "task" && !trashed;
 
   const pages = spacePages ?? [];
@@ -107,6 +111,45 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const failed = phase !== null && FAILED_PHASES.has(phase);
   const openSessionId = primary?.agentId ?? null;
   const openSession = openSessionId ? () => { const open = onOpenSession ?? launches?.open; if (open) open(openSessionId); } : undefined;
+
+  const closeNewDesign = () => {
+    if (designSending) return;
+    setNewDesignOpen(false);
+    setDesignError(null);
+  };
+  const submitNewDesign = async () => {
+    const brief = newDesignBrief.trim();
+    if (!brief || designSending) return;
+    setDesignSending(true);
+    setDesignError(null);
+    try {
+      if (openSessionId) {
+        await paseo.agents.ref(openSessionId).send(taskDesignPrompt(brief));
+        setNewDesignOpen(false);
+        setNewDesignBrief("");
+        toast.show(t("detail.newDesignSent"), { variant: "success" });
+        openSession?.();
+      } else {
+        const workflow = designWorkflowId(workflows.data?.config);
+        const receipt = await orchestrateDesign({
+          launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
+          sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId,
+          ...(item.repoId ? { repoId: item.repoId } : {}), ...(workflow ? { workflow } : {}), brief,
+        });
+        if (receipt.error) throw new Error(receipt.error);
+        setNewDesignOpen(false);
+        setNewDesignBrief("");
+        toast.show(t("detail.newDesignStarted"), { variant: "success" });
+        void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] });
+        void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] });
+        if (receipt.agentId) (onOpenSession ?? launches?.open)?.(receipt.agentId);
+      }
+    } catch (failure) {
+      setDesignError(failure instanceof Error ? failure.message : t("board.operationFailed"));
+    } finally {
+      setDesignSending(false);
+    }
+  };
 
   const cancelQueued = async () => {
     if (!queuedLaunchId || cancelling) return;
@@ -207,7 +250,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     {showTabs && tab === "designs" ? <View testID="detail-designs" style={{ gap: space.sm }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.designsTitle", { count: designs.length })}</Text>
-        {canCreateDesign ? <Button theme={theme} label={t("detail.newArtboard")} icon="Plus" size="sm" onPress={() => onCreateDesign?.()} /> : null}
+        {canCreateDesign ? <Button theme={theme} label={t("detail.newDesign")} icon="Plus" size="sm" onPress={() => { setDesignError(null); setNewDesignOpen(true); }} /> : null}
       </View>
       {designs.length ? designs.map((entry, index) => <DesignListCard key={entry.slug ?? index} theme={theme} status={entry}
         onOpen={onOpenDesign} onOpenReport={onOpenDesignReport} />)
@@ -277,12 +320,32 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     {/* 启动记录: the single list of this task's launches, sessions and retries. */}
     {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} onNewSession={() => actions.start(item)} onOpenSpace={spaceInfo && onOpenSpace ? () => onOpenSpace(spaceInfo.workspaceId) : undefined} onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace}
       designCount={designs.length} designSlug={designs[0]?.slug ?? null} designBadgeLabel={t("launchStatus.design")}
-      onOpenDesign={onOpenDesign ? (designs.length > 1 ? () => setTab("designs") : (slug) => onOpenDesign(slug ?? designs[0]?.slug ?? null)) : undefined} /> : null}
+      onOpenDesign={onOpenDesign ? (slug) => onOpenDesign(slug ?? designs[0]?.slug ?? null) : undefined} /> : null}
     </>}
     <Modal title={imagePreview ? t("detail.imageOpen") : ""} open={imagePreview !== null} onOpenChange={open => { if (!open) setImagePreview(null); }}>
       <Modal.Content contentContainerStyle={{ padding: space.md, gap: space.md }}>
         {imagePreview ? <MediaPicture image={imagePreview} /> : null}
         <Button theme={theme} label={t("detail.imageClose")} onPress={() => setImagePreview(null)} />
+      </Modal.Content>
+    </Modal>
+    <Modal title={t("detail.newDesignTitle")} open={newDesignOpen} onOpenChange={open => { if (!open) closeNewDesign(); }}>
+      <Modal.Content contentContainerStyle={{ padding: space.md, gap: space.md }}>
+        <TextInput
+          testID="new-design-brief"
+          accessibilityLabel={t("detail.newDesignTitle")}
+          value={newDesignBrief}
+          onChangeText={setNewDesignBrief}
+          multiline
+          autoFocus
+          placeholder={t("detail.newDesignPlaceholder")}
+          placeholderTextColor={colors.foregroundMuted}
+          style={{ minHeight: 96, maxHeight: 180, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, color: colors.foreground, fontSize: fontSize.body, textAlignVertical: "top" }}
+        />
+        {designError ? <Banner theme={theme} tone="danger" message={designError} /> : null}
+        <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+          <Button theme={theme} label={t("detail.cancel")} disabled={designSending} onPress={closeNewDesign} />
+          <Button theme={theme} label={t("detail.newDesignStart")} icon="Play" variant="primary" busy={designSending} disabled={designSending || !newDesignBrief.trim()} onPress={() => void submitNewDesign()} />
+        </View>
       </Modal.Content>
     </Modal>
   </View>;

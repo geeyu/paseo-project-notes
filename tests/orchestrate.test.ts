@@ -106,6 +106,17 @@ describe("design stage brief", () => {
   });
 });
 
+describe("design brief", () => {
+  it("appends the brief typed in 新建设计 to the first prompt and keeps it whole under the prompt limit", () => {
+    const prompt = orchestrationInput({ ...input, workflow: "design-first", brief: "登录页与注册流程" }, item(childId, "画流程", "正文"), options, null, null, DEFAULT_WORKFLOW_CONFIG).prompt;
+    expect(prompt.endsWith("\n\n【设计要求】\n登录页与注册流程")).toBe(true);
+    const longBrief = "设计".repeat(1500);
+    const long = orchestrationInput({ ...input, workflow: "design-first", brief: longBrief }, item(childId, "长正文", "长".repeat(40_000)), options, null, null, DEFAULT_WORKFLOW_CONFIG).prompt;
+    expect(long.length).toBeLessThanOrEqual(32_000);
+    expect(long.endsWith(`\n\n【设计要求】\n${longBrief}`)).toBe(true);
+  });
+});
+
 describe("prompt and idea launches", () => {
   it("uses the note text as the task and the first ready Agent", () => {
     const prompt = { ...item(childId, "写一条 CHANGELOG", "把 0.20.0 的变化写成 CHANGELOG"), kind: "prompt" as const };

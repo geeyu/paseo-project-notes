@@ -74,6 +74,8 @@ export const orchestrateRpc = defineRpc({
     /** Workflow id and stage id; absent means `workflows.default` and its first stage. */
     workflow: z.string().max(100).optional(),
     stage: z.string().max(100).optional(),
+    /** Extra design requirement typed in the detail's 新建设计 dialog; appended whole to the first prompt. */
+    brief: z.string().max(4000).optional(),
   }),
   output: launchReceiptSchema,
 });

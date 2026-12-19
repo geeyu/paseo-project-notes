@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_WORKFLOW_CONFIG } from "../server/workflows";
-import { defaultWorkflowStartsDesign, issueLevel, workflowHasDesignStage, workflowStages } from "../client/workflow-form";
+import { defaultWorkflowStartsDesign, designWorkflowId, issueLevel, workflowHasDesignStage, workflowStages } from "../client/workflow-form";
 import type { WorkflowConfig } from "../shared/workflows";
 
 const config = (): WorkflowConfig => structuredClone(DEFAULT_WORKFLOW_CONFIG);
@@ -31,5 +31,15 @@ describe("workflow helpers", () => {
     expect(workflowStages(base, "missing")).toMatchObject({ id: "direct" });
     expect(workflowStages(undefined, "direct")).toBeNull();
     expect(defaultWorkflowStartsDesign(undefined)).toBe(false);
+  });
+
+  it("resolves the workflow for 新建设计, preferring design-first and falling back to any design-stage workflow", () => {
+    const base = config();
+    expect(designWorkflowId(base)).toBe("design-first");
+    expect(designWorkflowId(undefined)).toBe("design-first");
+    const noDesignFirst = { ...base, workflows: { default: "direct", items: { direct: base.workflows.items.direct! } } };
+    expect(designWorkflowId(noDesignFirst)).toBeUndefined();
+    const custom = { ...base, workflows: { default: "custom", items: { custom: { name: "自定义", stages: [{ id: "draft", role: "designer" as const, labels: { "design-canvas/enabled": "true" } }] } } } };
+    expect(designWorkflowId(custom)).toBe("custom");
   });
 });
