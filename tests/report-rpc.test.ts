@@ -74,12 +74,12 @@ describe("report export wire input", () => {
     expect(designLibraryCleanRpc.input.parse({ key: "note-1", slug: "login", confirm: true })).toEqual({ key: "note-1", slug: "login", confirm: true });
     expect(() => reportExportRpcOutputSchema.parse({
       id: "exp-1", url: "", title: "t", dir: "/tmp/x", createdAt: "2026-01-01T00:00:00.000Z", snapshotAt: "2026-01-01T00:00:00.000Z",
-      shareId: "not-a-share", host: "192.168.1.2", port: 8788, status: "serving",
+      shareId: "not-a-share", host: "192.168.1.2", port: 18788, status: "serving",
     })).toThrow();
     expect(reportExportRpcOutputSchema.parse({
-      id: "exp-1", url: "http://192.168.1.2:8788/s/0123456789abcdef0123456789abcdef/", title: "t", dir: "/tmp/x",
+      id: "exp-1", url: "http://192.168.1.2:18788/s/0123456789abcdef0123456789abcdef/", title: "t", dir: "/tmp/x",
       createdAt: "2026-01-01T00:00:00.000Z", snapshotAt: "2026-01-01T00:00:00.000Z",
-      shareId: "0123456789abcdef0123456789abcdef", host: "192.168.1.2", port: 8788, status: "serving",
+      shareId: "0123456789abcdef0123456789abcdef", host: "192.168.1.2", port: 18788, status: "serving",
     }).status).toBe("serving");
   });
 

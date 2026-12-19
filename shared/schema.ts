@@ -8,7 +8,7 @@ import { z } from "zod";
 export const INBOX_PROJECT_ID = "__inbox__";
 /** The inbox has no folder. Where a project shows its path, the inbox shows this, in the RPCs, the dashboard and the CLI. */
 // i18n-ignore: Legacy exported fixture kept for tests and consumers; production display uses getInboxDescription().
-export const INBOX_DESCRIPTION = "暂不归入项目的想法";
+export const INBOX_DESCRIPTION = "暂不归入项目的灵感";
 export const getInboxDescription = () => t("schema.inboxDescription");
 /** Longest note body, in UTF-16 code units (what `string.length` and zod count). */
 export const BODY_MAX_LENGTH = 32000;

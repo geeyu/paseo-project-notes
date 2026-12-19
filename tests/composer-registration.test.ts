@@ -55,7 +55,7 @@ describe("composer contributions", () => {
   it("registers named screens and preserves the legacy registration path", async () => {
     const modern = host(); const stop = contribute(modern.client as unknown as PluginClientContext);
     await Promise.resolve();
-    expect(modern.screens.map(screen => [screen.id, screen.title])).toEqual([["notes", "项目"], ["prompts", "提示词库"]]);
+    expect(modern.screens.map(screen => [screen.id, screen.title])).toEqual([["notes", "项目"], ["prompts", "指令库"]]);
     expect(modern.client.addSurface).not.toHaveBeenCalled();
     expect(modern.client.addSidebarHeaderItem).toHaveBeenCalledTimes(1);
     expect(modern.client.addAttachmentSource).toHaveBeenCalledTimes(1);

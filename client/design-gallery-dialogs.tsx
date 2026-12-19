@@ -14,47 +14,10 @@ import { Banner, Button, EmptyState, IconButton, TextField, fontSize, hairline, 
 import { DesignCanvasView } from "./design-canvas-view";
 import type { DesignFocusRequest } from "./board-controller";
 
-type Tone = "success" | "warning" | "info";
 const overlay = StyleSheet.create({ through: { pointerEvents: "box-none" } });
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
-}
-
-export function DesignStorageModal({ theme, open, onClose }: { theme: PluginTheme; open: boolean; onClose(): void }) {
-  const colors = theme.colors;
-  const sideRows: Array<[string, string]> = [
-    [t("designLibrary.storageRepo"), t("designLibrary.repoPath")],
-    [t("designLibrary.storageRule"), t("designLibrary.storageRuleValue")],
-    [t("designLibrary.storageSave"), t("designLibrary.storageSaveValue")],
-    [t("designLibrary.storageArchive"), t("designLibrary.storageArchiveValue")],
-    [t("designLibrary.storageDelete"), t("designLibrary.storageDeleteValue")],
-    [t("designLibrary.storageClean"), t("designLibrary.storageCleanValue")],
-  ];
-  const sideNotes: Array<{ title: string; body: string; tone?: "warning" }> = [
-    { title: t("designLibrary.noteGitTitle"), body: t("designLibrary.noteGitBody") },
-    { title: t("designLibrary.noteBoundaryTitle"), body: t("designLibrary.noteBoundaryBody"), tone: "warning" },
-    { title: t("designLibrary.noteCleanTitle"), body: t("designLibrary.noteCleanBody") },
-    { title: t("designLibrary.noteCanvasTitle"), body: t("designLibrary.noteCanvasBody") },
-  ];
-  return <Modal title={t("designLibrary.storageTitle")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
-    <Modal.Content scrollable contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-      <View style={{ gap: space.xs }}>
-        {sideRows.map(([label, value]) => <View key={label} style={{ flexDirection: "row", justifyContent: "space-between", gap: space.sm, paddingVertical: 5, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{label}</Text>
-          <Text style={{ flexShrink: 1, textAlign: "right", color: colors.foreground, fontSize: fontSize.meta }}>{value}</Text>
-        </View>)}
-      </View>
-      {sideNotes.map(note => <View key={note.title} style={{ borderWidth: hairline, borderColor: note.tone ? toneColor(theme, note.tone, "line") : colors.border,
-        backgroundColor: note.tone ? toneColor(theme, note.tone, "soft") : colors.surface2, borderRadius: radius.md, padding: space.sm, gap: space.xxs }}>
-        <Text style={{ color: note.tone ? toneColor(theme, note.tone, "mark") : colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{note.title}</Text>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{note.body}</Text>
-      </View>)}
-      <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
-        <Button theme={theme} label={t("designLibrary.close")} size="sm" onPress={onClose} />
-      </View>
-    </Modal.Content>
-  </Modal>;
 }
 
 export function DesignRenameModal({ theme, target, error, busy, onClose, onTitleChange, onSave }: {
@@ -367,13 +330,12 @@ export function DesignCanvasOverlayHost({ theme, focus, designs, pending, compac
   const queryClient = useQueryClient();
   const updateMeta = useRpc(designLibraryUpdateMetaRpc);
   const { width } = useWindowDimensions();
-  const [storageOpen, setStorageOpen] = useState(false);
   const [renameTarget, setRenameTarget] = useState<{ design: DesignLibraryEntryView; title: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const design = focus ? resolveDesign(focus, designs) : null;
   useEffect(() => {
-    if (!focus) { setStorageOpen(false); setRenameTarget(null); setError(null); }
+    if (!focus) { setRenameTarget(null); setError(null); }
   }, [focus]);
   if (!focus) return null;
   const rootStyle = Platform?.OS === "web"
@@ -414,11 +376,9 @@ export function DesignCanvasOverlayHost({ theme, focus, designs, pending, compac
         <DesignCanvasView theme={theme} entry={design} compact={narrow} openAgent={openAgent}
           initialReportId={focus.reportId ?? null} initialArtboardId={focus.artboardId ?? null}
           onClose={onClose}
-          {...(design.kind === "report" ? {} : { onRenameDesign: () => { setError(null); setRenameTarget({ design, title: design.title }); } })}
-          onOpenStorage={() => setStorageOpen(true)} />
+          {...(design.kind === "report" ? {} : { onRenameDesign: () => { setError(null); setRenameTarget({ design, title: design.title }); } })} />
       </View>
     </SafeAreaView>
-    <DesignStorageModal theme={theme} open={storageOpen} onClose={() => setStorageOpen(false)} />
     <DesignRenameModal theme={theme} target={renameTarget} error={error} busy={busy}
       onClose={() => setRenameTarget(null)}
       onTitleChange={title => setRenameTarget(current => current ? { ...current, title } : current)}

@@ -91,7 +91,7 @@ describe("DesignPopover RPC routing", () => {
     await act(async () => { await Promise.resolve(); });
     expect(probe.views).toHaveLength(0);
     const texts = JSON.stringify(tree.toJSON());
-    expect(texts).toContain("这个任务还没有设计稿");
+    expect(texts).toContain("这个任务还没有设计");
     expect(texts).not.toContain("其他任务设计");
     expect(texts).not.toContain("任务日报");
   });

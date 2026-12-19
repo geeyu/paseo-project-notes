@@ -11,7 +11,7 @@ import { DesignLine } from "./design";
 import type { DesignStatus } from "../shared/launch";
 import { PAGE_PILL_TONES, hasActiveFilters, pagePillState, useNotesFilters, type NotesFilters, type PagePillState } from "./store";
 export const KIND_LABELS: Record<NoteKind, string> = { get task() { return t("ui.task"); }, get prompt() { return t("ui.prompt"); }, get idea() { return t("ui.idea"); } };
-export const KIND_ICONS: Record<NoteKind, string> = { task: "SquareCheck", prompt: "MessageSquareText", idea: "Lightbulb" };
+export const KIND_ICONS: Record<NoteKind, string> = { task: "CheckSquare", prompt: "Terminal", idea: "Lightbulb" };
 /** Fixed category colors: the same in tabs, the editor, list marks and empty states. */
 export const KIND_TONES: Record<NoteKind, Hue> = { task: "blue", prompt: "violet", idea: "amber" };
 export const STATUSES: TaskStatus[] = ["todo", "doing", "done"];

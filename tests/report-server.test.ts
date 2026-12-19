@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  clearReportServerState, createReportHubServer, createReportServer, readReportServerState,
-  reportServerStateFile, selectReportHost, stopHubProcess, writeReportServerState,
+  clearReportServerState, createReportHubServer, createReportServer, DEFAULT_REPORT_PORT, ensureHubServer, findFreeReportPort,
+  readReportServerState, reportServerStateFile, selectReportHost, stopHubProcess, verifyReportServer, writeReportServerState,
 } from "../server/report-server";
 
 const directories: string[] = [];
@@ -170,19 +170,67 @@ describe("createReportHubServer", () => {
   });
 });
 
+describe("report server port selection and identity", () => {
+  it("defaults to 18788 and skips a port occupied on loopback even for a LAN host", async () => {
+    expect(DEFAULT_REPORT_PORT).toBe(18788);
+    const lanHost = (() => { try { return selectReportHost({}); } catch { return "127.0.0.1"; } })();
+    const { dir } = await exportFixture();
+    const blocker = await createReportServer({ dir, host: "127.0.0.1", port: 0 });
+    try {
+      const end = Math.min(65535, blocker.port + 5);
+      const picked = await findFreeReportPort(lanHost, blocker.port, end);
+      expect(picked).toBeGreaterThan(blocker.port);
+      expect(picked).toBeLessThanOrEqual(end);
+      await expect(findFreeReportPort("127.0.0.1", blocker.port, blocker.port)).rejects.toThrow(/均已被占用/);
+    } finally {
+      await blocker.close();
+    }
+  });
+
+  it("reuses a recorded hub only after its health endpoint confirms this service", async () => {
+    const { root } = await exportFixture();
+    const hub = await createReportHubServer({ root, host: "127.0.0.1", port: 0 });
+    await writeReportServerState(root, { pid: process.pid, host: "127.0.0.1", port: hub.port, startedAt: new Date().toISOString() });
+    try {
+      await expect(ensureHubServer({ root, host: "127.0.0.1", port: hub.port })).resolves.toMatchObject({ host: "127.0.0.1", port: hub.port, reused: true });
+    } finally {
+      await hub.close();
+    }
+  });
+
+  it("identifies only its own listener and rejects a foreign service on the same port", async () => {
+    const { root } = await exportFixture();
+    const hub = await createReportHubServer({ root, host: "127.0.0.1", port: 0 });
+    const foreign = http.createServer((_req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ error: "未知路由 GET /s/test" }));
+    });
+    await new Promise<void>(resolve => foreign.listen(0, "127.0.0.1", resolve));
+    try {
+      expect(await verifyReportServer("127.0.0.1", hub.port)).toBe(true);
+      const address = foreign.address();
+      const foreignPort = typeof address === "object" && address ? address.port : 0;
+      expect(await verifyReportServer("127.0.0.1", foreignPort)).toBe(false);
+    } finally {
+      await hub.close();
+      await new Promise<void>(resolve => foreign.close(() => resolve()));
+    }
+  });
+});
+
 describe("report server state safety", () => {
   it("rejects unsafe host bindings and pids when writing or reading state", async () => {
     const { root } = await exportFixture();
     const startedAt = "2026-01-01T00:00:00.000Z";
-    await expect(writeReportServerState(root, { pid: process.pid, host: "0.0.0.0", port: 8788, startedAt })).rejects.toThrow();
-    await expect(writeReportServerState(root, { pid: 1, host: "127.0.0.1", port: 8788, startedAt })).rejects.toThrow();
-    await writeFile(reportServerStateFile(root), JSON.stringify({ pid: 999999, host: "::", port: 8788, startedAt }), "utf8");
+    await expect(writeReportServerState(root, { pid: process.pid, host: "0.0.0.0", port: 18788, startedAt })).rejects.toThrow();
+    await expect(writeReportServerState(root, { pid: 1, host: "127.0.0.1", port: 18788, startedAt })).rejects.toThrow();
+    await writeFile(reportServerStateFile(root), JSON.stringify({ pid: 999999, host: "::", port: 18788, startedAt }), "utf8");
     expect(await readReportServerState(root)).toBeNull();
   });
 
   it("clears state for our own pid without signalling this process", async () => {
     const { root } = await exportFixture();
-    await writeReportServerState(root, { pid: process.pid, host: "127.0.0.1", port: 8788, startedAt: "2026-01-01T00:00:00.000Z" });
+    await writeReportServerState(root, { pid: process.pid, host: "127.0.0.1", port: 18788, startedAt: "2026-01-01T00:00:00.000Z" });
     expect((await readReportServerState(root))?.pid).toBe(process.pid);
     await stopHubProcess(root);
     expect(await readReportServerState(root)).toBeNull();

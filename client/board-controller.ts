@@ -120,6 +120,8 @@ export function useBoardController({ host, navigation, services, params, default
   const [bindItem, setBindItem] = useState<BoardItem | null>(null);
   const [purgeItem, setPurgeItem] = useState<BoardItem | null>(null);
   const [purging, setPurging] = useState(false);
+  const [savingEditor, setSavingEditor] = useState(false);
+  const savingEditorRef = useRef(false);
   const unbindWorkspace = useRpc(unbindWorkspaceRpc);
 
   // Only an explicit refresh shows 同步中; background polls must not re-render the board.
@@ -326,7 +328,7 @@ export function useBoardController({ host, navigation, services, params, default
   }, [params?.view, designParam, designItem, paramSlug, paramReport, paramArtboard, designLibrary.isPending]);
   const editor = sheet?.mode === "editor" ? sheet.editor : null;
   const latestEditorItem = editor?.original ? allItems.find(item => item.id === editor.original?.id && item.projectId === editor.projectId) ?? null : null;
-  const editorChangedElsewhere = Boolean(editor?.original && latestEditorItem && latestEditorItem.revision !== editor.original.revision);
+  const editorChangedElsewhere = Boolean(!savingEditor && !savingEditorRef.current && editor?.original && latestEditorItem && latestEditorItem.revision !== editor.original.revision);
   // A board refresh can remove the open card (another process purged it): close the empty sheet instead of keeping
   // shortcuts disabled behind a hidden dialog.
   useEffect(() => { if (sheet?.mode === "detail" && board.data && !sheetItem) { setSheet(null); setDetailStack([]); } }, [sheet, sheetItem, board.data]);
@@ -416,12 +418,21 @@ export function useBoardController({ host, navigation, services, params, default
       });
       return;
     }
-    const result = await perform(draft.projectId, { type: "update", id: draft.original!.id, expectedRevision: draft.original!.revision, fields });
-    if (!result || !mounted.current) return;
-    setFilters({ kind: fields.kind, includeTrash: false });
-    if (fields.kind === "task") openSection(`status:${fields.status}`);
-    setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
-    toast.show(t("board.saved"), { variant: "success" });
+    if (savingEditorRef.current) return;
+    savingEditorRef.current = true;
+    setSavingEditor(true);
+    try {
+      const result = await perform(draft.projectId, { type: "update", id: draft.original!.id, expectedRevision: draft.original!.revision, fields });
+      if (!result || !mounted.current) return;
+      setOperationError(null);
+      setFilters({ kind: fields.kind, includeTrash: false });
+      if (fields.kind === "task") openSection(`status:${fields.status}`);
+      setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
+      toast.show(t("board.saved"), { variant: "success" });
+    } finally {
+      savingEditorRef.current = false;
+      if (mounted.current) setSavingEditor(false);
+    }
   };
   // Web shortcuts, ignored while typing: n creates, f toggles the filter panel, Escape clears filters.
   useEffect(() => {

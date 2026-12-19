@@ -56,7 +56,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     useI18n();
     const toast = useToast();
     useEffect(() => onComposerNotice(client.paseo, message => toast.show(message, { variant: "success" })), [toast]);
-    return <Icon name="MessageSquareText" color={markColor(theme.colors.surface0, VIOLET[0], VIOLET[1])} size={size} />;
+    return <Icon name="Terminal" color={markColor(theme.colors.surface0, VIOLET[0], VIOLET[1])} size={size} />;
   }
   // One stable fill form per prompt: the prompt picker opened on it.
   const forms = new Map<string, ComponentType<PluginButtonContentProps>>();

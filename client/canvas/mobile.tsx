@@ -31,8 +31,8 @@ import { MobileReport } from "./mobile-report";
 import {
   MOBILE_FONT as font,
   MobileCommentDialog,
+  MobileCommentDraftOverlay,
   MobileConfirmDialog,
-  MobileDraftDialog,
   MobileHistoryDialog,
   MobilePendingCommentsSheet,
   type ConfirmKind,
@@ -88,8 +88,6 @@ export interface MobileCanvasPanelProps {
   onSwitchDesign?(): void;
   /** Renames the open design from the overflow menu. */
   onRenameDesign?(): void;
-  /** Opens the design library's storage & retention dialog from the overflow menu. */
-  onOpenStorage?(): void;
   t(key: string, values?: Record<string, string | number>): string;
 }
 
@@ -112,7 +110,6 @@ function MobileCanvasPanelBody({
   onOpenLibrary,
   onSwitchDesign,
   onRenameDesign,
-  onOpenStorage,
   t,
   callRpc,
 }: MobileCanvasPanelProps & { callRpc: CallRpc }) {
@@ -880,7 +877,6 @@ function MobileCanvasPanelBody({
     }
     if (onSwitchDesign) actions.push({ key: "switch-design", label: t("menuSwitchDesign"), icon: "Layers", onPress: onSwitchDesign });
     if (onRenameDesign) actions.push({ key: "rename-design", label: t("renameDesign"), icon: "Pencil", onPress: onRenameDesign });
-    if (onOpenStorage) actions.push({ key: "open-storage", label: t("menuOpenStorage"), icon: "HardDrive", onPress: onOpenStorage });
     actions.push({ key: "history", label: t("menuHistory"), icon: "History", onPress: () => setHistoryOpen(true) });
     if (!isReadOnly && workflow?.state === "drafting" && starter) {
       actions.push({
@@ -1068,7 +1064,7 @@ function MobileCanvasPanelBody({
         }}
       />
 
-      <MobileDraftDialog
+      <MobileCommentDraftOverlay
         theme={theme}
         t={t}
         draft={draft}

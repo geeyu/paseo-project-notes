@@ -70,7 +70,7 @@ describe("one-tap sends on the server", () => {
   it("queues for 「等这一轮结束再发」 and finds the copy already on its way", async () => {
     const id = await create(), quick = new QuickPrompts(store, ledger), a = daemon("example-acp", "running");
     expect(await quick.send(input(id, { wait: true }), a.paseo)).toEqual({ status: "queued", message: "已排队：「跑测试并修复」将在这一轮结束、没有待审批时发出" });
-    expect(await ledger.list({ agentId: "agent-1" })).toMatchObject([{ state: "queued", source: "提示词「跑测试并修复」" }]);
+    expect(await ledger.list({ agentId: "agent-1" })).toMatchObject([{ state: "queued", source: "指令「跑测试并修复」" }]);
     // The same prompt again (from a pill or the picker) answers with that copy instead of a second one.
     expect(await quick.send(input(id, { consent: { interrupt: true, approvals: [] } }), a.paseo)).toMatchObject({ status: "existing" });
     expect(await quick.send(input(id, { wait: true }), a.paseo)).toMatchObject({ status: "existing" });

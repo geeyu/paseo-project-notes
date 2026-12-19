@@ -196,7 +196,7 @@ describe("phone detail footer", () => {
     await advance(0);
     const detail = root.findAll(node => is(node, "View") && node.props.testID === "compact-detail")[0]!;
     expect(labels(detail)).toContain("中控 omp");
-    const tab = root.findAll(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "设计稿")[0];
+    const tab = root.findAll(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "设计")[0];
     expect(tab).toBeDefined();
     await act(async () => { tab!.props.onPress(); });
     const footerLabels = labels(root.findAll(node => is(node, "View") && node.props.testID === "compact-detail")[0]!);

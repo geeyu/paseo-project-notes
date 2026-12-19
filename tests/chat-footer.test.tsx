@@ -219,7 +219,7 @@ describe("chat footer", () => {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
     expect(text(tree)).toContain("设计 · 待确认");
     await press(tree, "设计 · 待确认");
-    await act(async () => { await vi.waitFor(() => expect(text(tree)).toContain("这个任务还没有设计稿")); });
+    await act(async () => { await vi.waitFor(() => expect(text(tree)).toContain("这个任务还没有设计")); });
     const before = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
     await press(tree, "关闭");
     await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });

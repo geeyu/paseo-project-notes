@@ -19,7 +19,7 @@ import { quickRef } from "../shared/quick";
 import { cancelQueuedRpc } from "../shared/launch";
 import { type Pool } from "../shared/taxonomy";
 import { DesignGallery } from "./design-gallery";
-import { DesignCanvasOverlayHost, DesignCardMenu, DesignStorageModal, NewDesignDialog } from "./design-gallery-dialogs";
+import { DesignCanvasOverlayHost, DesignCardMenu, NewDesignDialog } from "./design-gallery-dialogs";
 import { OnboardingGuide } from "./onboarding";
 import { ExportPanel } from "./export";
 import { hasActiveFilters } from "./store";
@@ -115,8 +115,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const [kindMenuOpen, setKindMenuOpen] = useState(false);
   const [designCardMenu, setDesignCardMenu] = useState<DesignLibraryEntryView | null>(null);
   const [designCreateOpen, setDesignCreateOpen] = useState(false);
-  const [designStorageOpen, setDesignStorageOpen] = useState(false);
-  const [exportPreset, setExportPreset] = useState<{ key: string; slug: string } | null>(null);
+  const [exportPreset, setExportPreset] = useState<{ key: string; slug: string; title: string } | null>(null);
   const pagerRef = useRef<ElementRef<typeof ScrollView>>(null);
   const queryClient = useQueryClient();
   const cancelQueuedCall = useRpc(cancelQueuedRpc);
@@ -232,7 +231,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   }, [galleryDesigns]);
   const activeTasks = useMemo(() => activeItems.filter(item => item.kind === "task"), [activeItems]);
   const openDesignCreate = () => setDesignCreateOpen(true);
-  const openDesignExport = (design: DesignLibraryEntryView) => { setExportPreset({ key: design.key, slug: design.slug }); setExportOpen(true); };
+  const openDesignExport = (design: DesignLibraryEntryView) => { setExportPreset({ key: design.key, slug: design.slug, title: design.title }); setExportOpen(true); };
   const openExportPlain = () => { setExportPreset(null); setExportOpen(true); };
   const clearDesignFilters = () => { setSearch(""); clearFilters(); };
   const createLabel = view === "design" ? t("designGallery.createDesign") : t("board.create", { kind: kindNoun(kind) });
@@ -301,7 +300,6 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: activeItems.filter(item => item.kind === "task" && item.status === "done").length }), onPress: () => { setMenuOpen(false); setArchiveTab("done"); } },
     { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
     { key: "manage-pools", section: t("board.sectionTools"), label: t("board.managePools"), icon: "FolderTree", onPress: () => { setMenuOpen(false); setManageOpen(true); } },
-    ...(view === "design" ? [{ key: "storage", section: t("board.sectionTools"), label: t("designLibrary.storageTitle"), icon: "HardDrive", onPress: () => { setMenuOpen(false); setDesignStorageOpen(true); } }] : []),
     ...(view === "design" ? [] : [{ key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => { setMenuOpen(false); setSelectedIds(current => current ? null : new Set()); } }]),
     { key: "export", section: t("board.sectionTools"), label: t("board.export"), icon: "Share2", onPress: () => { setMenuOpen(false); openExportPlain(); } },
   ];
@@ -469,11 +467,10 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
     <ActionMenu theme={theme} title={t("board.sectionViewType")} open={kindMenuOpen} onClose={() => setKindMenuOpen(false)} actions={kindActions} />
     <DesignCanvasOverlayHost theme={theme} focus={designFocus} designs={rawDesigns} pending={designLibrary.isPending} compact={compact} openAgent={openAgent} onClose={closeDesignFocus} />
-    <DesignStorageModal theme={theme} open={designStorageOpen} onClose={() => setDesignStorageOpen(false)} />
     <DesignCardMenu theme={theme} design={designCardMenu} pools={pools} tasks={activeTasks} poolNameOf={designPoolName}
       onClose={() => setDesignCardMenu(null)} onOpenCanvas={openDesignEntry} onExport={openDesignExport} />
     <NewDesignDialog theme={theme} open={designCreateOpen} defaultPoolId={filters.poolId} pools={pools} tasks={activeTasks} openAgent={openAgent} onClose={() => setDesignCreateOpen(false)} />
-    <ExportPanel theme={theme} open={exportOpen} initialDesign={exportPreset} onClose={() => { setExportOpen(false); setExportPreset(null); }} />
+    <ExportPanel theme={theme} open={exportOpen} singleDesign={exportPreset} onClose={() => { setExportOpen(false); setExportPreset(null); }} />
     <SpacePanel theme={theme} hostId={host.id} open={spaceOpen} onClose={() => setSpaceOpen(false)}
       initialKey={spaceTarget?.key ?? null} initialWorkspaceId={spaceTarget?.workspaceId ?? null}
       onOpenTask={itemId => { const item = allItems.find(entry => entry.id === itemId); if (item) openDetail(item); }}

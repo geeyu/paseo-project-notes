@@ -17,6 +17,10 @@ import { exportRecordSchema } from "../shared/report";
 
 const SHARE_ID = /^[a-f0-9]{32}$/;
 const FORBIDDEN_HOSTS = new Set(["", "0.0.0.0", "::", "::0", "0:0:0:0:0:0:0:0", "::ffff:0.0.0.0"]);
+const HEALTH_PATH = "/__project-notes-report-server";
+const HEALTH_SERVICE = "project-notes-report-server";
+export const DEFAULT_REPORT_PORT = 18788;
+export const REPORT_PORT_MAX = 18830;
 
 export interface HostSelectionOptions {
   /** Explicit IPv4 address supplied with --host. */
@@ -131,6 +135,13 @@ function createRequestHandler(resolveDir: DirResolver) {
     const rawUrl = req.url ?? "/";
     if (rawUrl.length > 8192) { sendText(res, 404, "Not Found\n"); return; }
     const rawPath = rawUrl.split("?")[0] ?? "/";
+    if (rawPath === HEALTH_PATH) {
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      if (method === "HEAD") { res.end(); return; }
+      res.end(JSON.stringify({ service: HEALTH_SERVICE }));
+      return;
+    }
     if (!rawPath.startsWith("/s/")) { sendText(res, 404, "Not Found\n"); return; }
     const afterPrefix = rawPath.slice(3);
     const slash = afterPrefix.indexOf("/");
@@ -221,9 +232,37 @@ function closeServer(server: http.Server): Promise<void> {
 }
 
 function validatePort(port: number | undefined): number {
-  const value = port ?? 8788;
+  const value = port ?? DEFAULT_REPORT_PORT;
   if (!Number.isInteger(value) || value < 0 || value > 65535) throw new Error(`端口不合法：${port}`); // i18n-ignore
   return value;
+}
+
+/** Whether a port can be bound on one concrete host right now. */
+export function isPortFree(host: string, port: number): Promise<boolean> {
+  return new Promise(resolve => {
+    const probe = net.createServer();
+    probe.once("error", () => resolve(false));
+    probe.once("listening", () => {
+      probe.close(() => resolve(true));
+      probe.unref();
+    });
+    probe.listen(port, host);
+  });
+}
+
+/** First port in [start, end] free on both loopback and the target LAN address. */
+export async function findFreeReportPort(host: string, start = DEFAULT_REPORT_PORT, end = REPORT_PORT_MAX): Promise<number> {
+  const bindHost = assertBindHost(host);
+  const targets = bindHost === "127.0.0.1" ? ["127.0.0.1"] : ["127.0.0.1", bindHost];
+  for (let port = start; port <= end; port += 1) {
+    const free = await Promise.all(targets.map(target => isPortFree(target, port)));
+    if (free.every(Boolean)) return port;
+  }
+  throw new Error(`端口 ${start}-${end} 均已被占用`); // i18n-ignore
+}
+
+async function resolvePort(host: string, port: number | undefined): Promise<number> {
+  return port === undefined ? findFreeReportPort(host) : validatePort(port);
 }
 
 export interface ReportServerOptions {
@@ -248,7 +287,7 @@ export async function createReportServer(options: ReportServerOptions): Promise<
   const info = await stat(dir).catch(() => null);
   if (!info?.isDirectory()) throw new Error(`导出目录不存在：${options.dir}`); // i18n-ignore
   const host = assertBindHost(options.host);
-  const port = validatePort(options.port);
+  const port = await resolvePort(host, options.port);
   const shareId = options.shareId ?? randomBytes(16).toString("hex");
   if (!SHARE_ID.test(shareId)) throw new Error("shareId 必须是 32 位小写十六进制字符串（128 bit）"); // i18n-ignore
   const server = http.createServer(createRequestHandler(shareIdValue => shareIdValue === shareId ? dir : null));
@@ -299,7 +338,7 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
   const root = path.resolve(options.root);
   await mkdir(root, { recursive: true });
   const host = assertBindHost(options.host);
-  const port = validatePort(options.port);
+  const port = await resolvePort(host, options.port);
   const server = http.createServer(createRequestHandler(shareId => resolveServingDir(root, shareId)));
   const actualPort = await listenOn(server, host, port);
   return {
@@ -365,6 +404,31 @@ export function tcpAlive(host: string, port: number, timeoutMs = 800): Promise<b
   });
 }
 
+/** Confirms a listener is this plugin's report server, not another service that took the port. */
+export function verifyReportServer(host: string, port: number, timeoutMs = 800): Promise<boolean> {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const req = http.get({ host, port, path: HEALTH_PATH, timeout: timeoutMs }, res => {
+      const chunks: Buffer[] = [];
+      res.on("data", chunk => chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
+      res.on("end", () => {
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { service?: unknown };
+          finish(res.statusCode === 200 && parsed.service === HEALTH_SERVICE);
+        } catch { finish(false); }
+      });
+      res.on("error", () => finish(false));
+    });
+    req.on("timeout", () => { req.destroy(); finish(false); });
+    req.on("error", () => finish(false));
+  });
+}
+
 /** Stops the recorded hub process after validating its concrete bind address; never signals this process or pid 1. */
 export async function stopHubProcess(root: string): Promise<void> {
   const state = await readReportServerState(root);
@@ -393,7 +457,8 @@ const readyFileSchema = z.object({ host: z.string(), port: z.number().int().min(
 export interface EnsureHubOptions {
   root: string;
   host: string;
-  port: number;
+  /** Explicit port; omitted means probe [18788, 18830] on 127.0.0.1 and the target LAN address. */
+  port?: number;
   /** Path to the `notes` CLI entry (`bin/notes.mjs`); the plugin host passes it from Paseo config. */
   cliPath?: string;
   waitMs?: number;
@@ -405,13 +470,13 @@ export interface HubStatus {
   reused: boolean;
 }
 
-/** Reuses a live hub on the same host/port, otherwise spawns a detached `notes report serve` hub and waits for it. */
+/** Reuses a verified live hub on the same host/port, otherwise spawns a detached `notes report serve` hub and waits for it. */
 export async function ensureHubServer(options: EnsureHubOptions): Promise<HubStatus> {
   const root = path.resolve(options.root);
   const host = assertBindHost(options.host);
-  const port = validatePort(options.port);
+  const port = options.port === undefined ? undefined : validatePort(options.port);
   const existing = await readReportServerState(root);
-  if (existing && existing.host === host && (port === 0 || existing.port === port) && await tcpAlive(existing.host, existing.port)) {
+  if (existing && existing.host === host && (port === undefined || port === 0 || existing.port === port) && await verifyReportServer(existing.host, existing.port)) {
     return { host: existing.host, port: existing.port, reused: true };
   }
   if (existing) await stopHubProcess(root).catch(() => undefined);
@@ -420,7 +485,8 @@ export async function ensureHubServer(options: EnsureHubOptions): Promise<HubSta
   if (!script || !/\.[cm]?[jt]s$/.test(script) || !(await stat(script).then(s => s.isFile(), () => false))) throw new Error("无法定位 notes CLI 入口，不能启动局域网服务"); // i18n-ignore
   const readyFile = path.join(tmpdir(), `pn-report-ready-${randomUUID()}.json`);
   const hostArgs = host === "127.0.0.1" ? ["--host", host, "--local"] : ["--host", host];
-  const child = spawn(process.execPath, [script, "report", "serve", "--root", root, ...hostArgs, "--port", String(port), "--ready-file", readyFile], {
+  const targetPort = port === undefined ? await findFreeReportPort(host) : port;
+  const child = spawn(process.execPath, [script, "report", "serve", "--root", root, ...hostArgs, "--port", String(targetPort), "--ready-file", readyFile], {
     detached: true,
     stdio: "ignore",
     env: process.env,

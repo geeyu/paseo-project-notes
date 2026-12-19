@@ -162,8 +162,8 @@ test("delete moves the note to 回收站 in one write; 恢复 brings it back", a
 
 test("copy: a prompt row copies its body without any RPC", async ({ page }, info) => {
   await open(page);
-  if (info.project.name === "mobile") { await button(page, "内容类型").click(); await page.getByRole("button", { name: /^提示词 \(\d+\)$/ }).click(); }
-  else await page.getByRole("tab", { name: /^提示词/ }).click();
+  if (info.project.name === "mobile") { await button(page, "内容类型").click(); await page.getByRole("button", { name: /^指令 \(\d+\)$/ }).click(); }
+  else await page.getByRole("tab", { name: /^指令/ }).click();
   const before = (await calls(page)).length;
   await button(page, "复制：排查线上告警").click();
   expect(await page.evaluate(() => globalThis.__clipboard)).toBe("你是值班工程师。先确认影响面（哪些服务、多少请求、从何时开始），再给出最可能的三个原因和各自的验证命令。只做只读操作，不要改配置。");
@@ -251,30 +251,30 @@ test("design gallery: project view shows a square gallery, status filters, searc
   await open(page, "&view=design");
   const desktop = info.project.name === "desktop";
   if (desktop) {
-    await expect(page.getByRole("tab", { name: /^设计稿/ })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("tab", { name: /^设计/ })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("tab", { name: "全部 6", exact: true })).toBeVisible();
-    await expect(button(page, "打开设计稿白板：拍照诊断核心链路架构")).toBeVisible();
-    await expect(button(page, "打开设计稿白板：统一登录失败提示")).toHaveCount(0);
+    await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
+    await expect(button(page, "打开设计白板：统一登录失败提示")).toHaveCount(0);
     await page.getByRole("tab", { name: "已确认 2", exact: true }).click();
-    await expect(button(page, "打开设计稿白板：拍照诊断核心链路架构")).toBeVisible();
-    await expect(button(page, "打开设计稿白板：拍照诊断结果页改版")).toHaveCount(0);
+    await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
+    await expect(button(page, "打开设计白板：拍照诊断结果页改版")).toHaveCount(0);
     await page.getByRole("tab", { name: "全部 6", exact: true }).click();
-    await page.getByRole("textbox", { name: "搜索设计稿、任务、画板" }).fill("链路");
-    await expect(button(page, "打开设计稿白板：拍照诊断核心链路架构")).toBeVisible();
-    await expect(button(page, "打开设计稿白板：项目插件全端体验重构")).toHaveCount(0);
-    await page.getByRole("textbox", { name: "搜索设计稿、任务、画板" }).fill("");
+    await page.getByRole("textbox", { name: "搜索设计、任务、画板" }).fill("链路");
+    await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
+    await expect(button(page, "打开设计白板：项目插件全端体验重构")).toHaveCount(0);
+    await page.getByRole("textbox", { name: "搜索设计、任务、画板" }).fill("");
     await page.getByRole("button", { name: /项目：/ }).click();
     await page.getByRole("menuitem", { name: "AI 伴学" }).click();
     await expect(page.getByRole("tab", { name: "全部 2", exact: true })).toBeVisible();
-    await expect(button(page, "打开设计稿白板：项目插件全端体验重构")).toHaveCount(0);
+    await expect(button(page, "打开设计白板：项目插件全端体验重构")).toHaveCount(0);
   } else {
     await expect(button(page, "新建设计")).toBeVisible();
     await button(page, "内容类型").click();
     await expect(page.getByRole("button", { name: /^任务 \(\d+\)$/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^设计稿 \(\d+\)$/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^想法 \(\d+\)$/ })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^提示词 \(\d+\)$/ })).toBeVisible();
-    await page.getByRole("button", { name: /^设计稿 \(\d+\)$/ }).click();
+    await expect(page.getByRole("button", { name: /^设计 \(\d+\)$/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^灵感 \(\d+\)$/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^指令 \(\d+\)$/ })).toBeVisible();
+    await page.getByRole("button", { name: /^设计 \(\d+\)$/ }).click();
     await button(page, "筛选").click();
     await expect(page.getByTestId("filter-pool-all")).toBeVisible();
     await expect(page.getByTestId("filter-worktype-all")).toHaveCount(0);
@@ -285,34 +285,35 @@ test("design gallery: project view shows a square gallery, status filters, searc
   await expect(page.getByRole("button", { name: "打开画布", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "重命名", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "关联任务", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "存储与保留", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "导出与分享", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "更改归属项目", exact: true }).click();
   await page.getByRole("button", { name: "教研云", exact: true }).click();
   await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.design-library.update-meta").length).toBe(1);
   expect((await calls(page)).at(-1)!.input).toMatchObject({ key: "note-preview-3", slug: "flow", poolId: "prj_checkout" });
-  await expect.poll(() => toasts(page)).toContain("设计稿信息已更新");
+  await expect.poll(() => toasts(page)).toContain("设计信息已更新");
   if (desktop) {
     await button(page, "项目：AI 伴学").click();
     await page.getByRole("menuitem", { name: "全部" }).click();
   }
-  await expect(button(page, "打开设计稿白板：拍照诊断核心链路架构")).toBeVisible();
+  await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
 });
 
 test("design gallery: deleting a card confirms inline inside one modal", async ({ page }) => {
   await open(page, "&view=design");
   await button(page, "更多操作：导出面板独立探索").click();
-  await page.getByRole("button", { name: "删除设计稿", exact: true }).click();
+  await page.getByRole("button", { name: "删除设计", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(1);
   await page.getByRole("button", { name: "确认删除", exact: true }).click();
   await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.design-library.clean").length).toBe(1);
-  await expect(button(page, "打开设计稿白板：导出面板独立探索")).toHaveCount(0);
-  await expect.poll(() => toasts(page)).toContain("设计稿已删除");
+  await expect(button(page, "打开设计白板：导出面板独立探索")).toHaveCount(0);
+  await expect.poll(() => toasts(page)).toContain("设计已删除");
 });
 
 test("design gallery: new design submits a brief and starts a design agent", async ({ page }) => {
   await open(page, "&view=design");
   await button(page, "新建设计").click();
-  const dialog = page.getByRole("dialog", { name: "新建设计稿" });
+  const dialog = page.getByRole("dialog", { name: "新建设计" });
   await dialog.getByRole("textbox", { name: "你想让 Agent 设计什么？" }).fill("设计错题本导出 PDF 的手机端流程");
   await dialog.getByRole("button", { name: "让 Agent 开始设计", exact: true }).click();
   await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.design-library.start-design").length).toBe(1);
@@ -323,10 +324,10 @@ test("design gallery: new design submits a brief and starts a design agent", asy
 test("design gallery: a card tap opens the full canvas and closing returns to the gallery", async ({ page }, info) => {
   test.skip(info.project.name !== "mobile", "the phone fullscreen canvas path");
   await open(page, "&view=design");
-  await button(page, "打开设计稿白板：拍照诊断核心链路架构").click();
+  await button(page, "打开设计白板：拍照诊断核心链路架构").click();
   await expect(page.getByRole("button", { name: "返回" })).toBeVisible();
   await page.getByRole("button", { name: "返回" }).click();
-  await expect(button(page, "打开设计稿白板：拍照诊断核心链路架构")).toBeVisible();
+  await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
 });
 
 test("more menu: project settings is gone", async ({ page }, info) => {
@@ -359,8 +360,8 @@ test("back: closing the editor returns to the detail it came from", async ({ pag
 
 test("start: 开始处理 hands a prompt to a session without opening launch settings", async ({ page }, info) => {
   await open(page);
-  if (info.project.name === "mobile") { await button(page, "内容类型").click(); await page.getByRole("button", { name: /^提示词 \(\d+\)$/ }).click(); }
-  else await page.getByRole("tab", { name: /^提示词/ }).click();
+  if (info.project.name === "mobile") { await button(page, "内容类型").click(); await page.getByRole("button", { name: /^指令 \(\d+\)$/ }).click(); }
+  else await page.getByRole("tab", { name: /^指令/ }).click();
   await button(page, "写一条 CHANGELOG").click();
   await button(page, "开始处理").click();
   await expect(page.getByRole("dialog", { name: "开始处理" })).toHaveCount(0);

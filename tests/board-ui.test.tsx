@@ -51,7 +51,8 @@ vi.mock("@getpaseo/plugin/client/react-native", async () => {
 
 const { NotesSurface, compareItems } = await import("../client/board");
 const { NotesUiProvider, createNotesUiStore } = await import("../client/store");
-const { KIND_TONES, MARK_HUES, STATUS_TONES, statusColor, excerpt } = await import("../client/ui");
+const { KIND_LABELS, KIND_ICONS, KIND_TONES, MARK_HUES, STATUS_TONES, statusColor, excerpt } = await import("../client/ui");
+const { t } = await import("../shared/text");
 const { hue } = await import("../client/kit");
 
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger"].map(key => [key, "#000"])) } as never;
@@ -356,7 +357,7 @@ describe("NotesSurface actions", () => {
     await press(root, "选择：上线检查");
     expect(texts(root)).toContain("已选 1");
     // Switching 任务 → 提示词 leaves multi-select instead of carrying task selection across kinds.
-    await press(root, "提示词");
+    await press(root, "指令");
     expect(texts(root)).not.toContain("已选 1");
     await press(root, "更多操作"); await press(root, "多选");
     await press(root, "选择：常用提示词");
@@ -473,10 +474,27 @@ describe("NotesSurface actions", () => {
     expect(writes()).toHaveLength(0);
   });
 
+  it("saves an edit without reporting the just-saved revision as a conflict", async () => {
+    applyWrites();
+    const root = await mount();
+    await press(root, "上线检查");
+    await press(root, "编辑");
+    const title = () => root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "标题");
+    await act(async () => { title().props.onChangeText("改过的标题"); });
+    await press(root, "保存");
+    expect(writes()).toHaveLength(1);
+    expect(host.toasts).toContain("已保存");
+    expect(texts(root)).not.toContain("这条记录已在别处更新，保存已停用。");
+    expect(texts(root)).not.toContain("载入最新");
+    await advance(0);
+    expect(texts(root)).not.toContain("这条记录已在别处更新，保存已停用。");
+    expect(texts(root)).toContain("改过的标题");
+  });
+
   it("copies a prompt from its row and opens sheets and menus without any RPC", async () => {
     serverBoard = { ...board(1), items: [...board(1).items, { ...board(1).items[0]!, id: "5b2c3d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", kind: "prompt", title: "评审提示词", body: "只看正确性" }] };
     const root = await mount();
-    await press(root, "更多操作"); await press(root, "提示词");
+    await press(root, "更多操作"); await press(root, "指令");
     const before = host.calls.length + host.calls.filter(call => call.method === "project-notes.design-status" || call.method === "project-notes.space-panel" || call.method === "project-notes.workflows.read").length;
     await press(root, "复制：评审提示词");
     expect(host.copies).toEqual(["只看正确性"]);
@@ -613,11 +631,21 @@ describe("minimal settings and filter entry points", () => {
     expect(texts(root)).toContain("为任务分类归属，并配置默认关联的代码仓库。");
   });
 
+  it("uses the unified four view names and matching line icons", async () => {
+    expect(KIND_LABELS).toEqual({ task: "任务", prompt: "指令", idea: "灵感" });
+    expect(KIND_ICONS).toEqual({ task: "CheckSquare", prompt: "Terminal", idea: "Lightbulb" });
+    expect(t("designLibrary.title")).toBe("设计");
+    const root = await mount(true);
+    await press(root, "内容类型");
+    const icons = root.findAll(node => is(node, "Icon")).map(node => node.props.name);
+    expect(icons).toEqual(expect.arrayContaining(["CheckSquare", "LayoutGrid", "Lightbulb", "Terminal"]));
+  });
+
   it("shows the view switch on phones, fills the search row and keeps the more menu to two tidy groups", async () => {
     const root = await mount(true);
     await press(root, "内容类型");
-    await press(root, "想法 (0)");
-    expect(root.find(node => is(node, "TextInput") && node.props.placeholder === "搜索想法")).toBeDefined();
+    await press(root, "灵感 (0)");
+    expect(root.find(node => is(node, "TextInput") && node.props.placeholder === "搜索灵感")).toBeDefined();
 
     await press(root, "更多操作");
     const menu = texts(root).join("\n");
@@ -627,12 +655,13 @@ describe("minimal settings and filter entry points", () => {
     expect(menu).toContain("工具");
     expect(menu).toContain("项目管理");
     expect(menu).toContain("多选");
-    expect(menu).toContain("导出");
+    expect(menu).toContain("导出与分享");
     expect(menu).not.toContain("归属项目管理");
     expect(menu).not.toContain("工具与设置");
     expect(menu).not.toContain("视图类型");
-    expect(menu).not.toContain("想法 (");
-    expect(menu).not.toContain("提示词 (");
+    expect(menu).not.toContain("灵感 (");
+    expect(menu).not.toContain("指令 (");
+    expect(menu).not.toContain("存储与保留");
   });
 
   it("keeps project management wording free of Space and module leftovers and confirms deletion by task count", async () => {

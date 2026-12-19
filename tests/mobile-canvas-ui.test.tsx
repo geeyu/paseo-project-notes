@@ -112,29 +112,24 @@ describe("native mobile canvas viewer", () => {
     expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone", "menuViewDesktop", "menuHistory", "menuPublish"]));
   });
 
-  it("renders the back button only with an onClose callback and exposes rename and storage in the overflow menu", async () => {
+  it("renders the back button only with an onClose callback and exposes rename in the overflow menu", async () => {
     const onClose = vi.fn();
     const onRenameDesign = vi.fn();
-    const onOpenStorage = vi.fn();
     const plain = await mount({});
     expect(labels(plain)).not.toContain("back");
     await act(async () => plain.unmount());
-    const renderer = await mount({ onClose, onRenameDesign, onOpenStorage });
+    const renderer = await mount({ onClose, onRenameDesign });
     expect(labels(renderer)).toContain("back");
     const back = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "back");
     await act(async () => { back.props.onPress(); });
     expect(onClose).toHaveBeenCalledTimes(1);
     const more = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "more");
     await act(async () => { more.props.onPress(); });
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["renameDesign", "menuOpenStorage"]));
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["renameDesign"]));
+    expect(labels(renderer)).not.toContain("menuOpenStorage");
     const rename = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "renameDesign");
     await act(async () => { rename.props.onPress(); });
     expect(onRenameDesign).toHaveBeenCalledTimes(1);
-    const reopen = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "more");
-    await act(async () => { reopen.props.onPress(); });
-    const storage = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "menuOpenStorage");
-    await act(async () => { storage.props.onPress(); });
-    expect(onOpenStorage).toHaveBeenCalledTimes(1);
   });
 
   it("asks the linked agent to draft a starter placeholder instead of offering confirm as the primary action", async () => {
@@ -240,17 +235,22 @@ describe("native mobile canvas viewer", () => {
       frame.props.onMessage({
         mark: "design-canvas/1",
         type: "pick",
-        picked: { dcId: "title", path: "body > main", tag: "main", text: "结果页", html: "<main>", rect: { x: 0, y: 0, width: 10, height: 10 } },
+        picked: { dcId: "title", path: "body > main", tag: "main", text: "", html: "<main>", rect: { x: 0, y: 0, width: 10, height: 10 } },
         viewport: { x: 0, y: 0, width: 10, height: 10 },
       });
     });
     const position = renderer.root.find(node => node.props?.testID === "mobile-overlay-top");
-    expect(position.props.style).toMatchObject({ justifyContent: "flex-start", paddingTop: 56, paddingHorizontal: 14 });
-    const cards = renderer.root.findAll(node => isType(node, "View") && node.props.style?.maxHeight === "52%");
+    expect(position.props.style).toMatchObject({ justifyContent: "flex-start", paddingTop: 52, paddingHorizontal: 14, top: 0, right: 0, bottom: 0, left: 0 });
+    const cards = renderer.root.findAll(node => isType(node, "View") && node.props.style?.maxHeight === 340);
     expect(cards).toHaveLength(1);
     expect(cards[0]!.props.style.borderRadius).toBe(16);
-      const input = renderer.root.find(node => isType(node, "TextInput") && node.props.accessibilityLabel === "commentPlaceholder");
-      expect(input.props.style).toMatchObject({ minHeight: 84, maxHeight: 140 });
+    expect(renderer.root.findAll(node => node.props.style?.maxHeight === "52%")).toHaveLength(0);
+    const input = renderer.root.find(node => isType(node, "TextInput") && node.props.accessibilityLabel === "commentPlaceholder");
+    expect(input.props.style).toMatchObject({ minHeight: 76, maxHeight: 120 });
+    expect(textOf(renderer)).toContain("newComment");
+    expect(textOf(renderer)).toContain("selectedArea");
+    expect(textOf(renderer)).not.toContain("body > main");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["cancel", "addComment"]));
     } finally {
       handlers["project-notes.canvas.get_design"] = original;
       if (renderer) await act(async () => renderer.unmount());

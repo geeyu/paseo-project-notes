@@ -177,7 +177,7 @@ export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", 
   };
   return <View testID="prompt-picker" style={{ width: "100%", maxWidth: 640, minWidth: 0, flex: 1, minHeight: 0, maxHeight: "100%", gap: space.sm, padding: layout.compact ? space.sm : space.md, backgroundColor: theme.colors.surface0 }}>
     <View style={{ flexDirection: "row", flexShrink: 0, alignItems: "center", gap: space.sm, minHeight: 28 }}>
-      {selected ? <Button theme={theme} label={t("composer.chooseAgain")} icon="ArrowLeft" size="sm" disabled={busy} onPress={() => choose(null)} /> : <Badge theme={theme} label={t("composer.libraryTitle")} tone="violet" icon="MessageSquareText" />}
+      {selected ? <Button theme={theme} label={t("composer.chooseAgain")} icon="ArrowLeft" size="sm" disabled={busy} onPress={() => choose(null)} /> : <Badge theme={theme} label={t("composer.libraryTitle")} tone="violet" icon="Terminal" />}
       {selected ? <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{selected.title}</Text> : null}
     </View>
     <ScrollView key={`${selected?.id ?? "list"}:${confirmation ? "confirm" : "preview"}:${error ?? ""}`} testID="prompt-picker-scroll" keyboardShouldPersistTaps="handled" nestedScrollEnabled style={{ flex: 1, flexBasis: 0, minHeight: 0 }} contentContainerStyle={{ gap: space.md, paddingBottom: space.xs }}>
@@ -209,7 +209,7 @@ export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", 
             </View> : null}
           </View>;
         })}
-        {library.data?.items.length === 0 ? <EmptyState theme={theme} tone="violet" icon="MessageSquareText" title={t("composer.emptyTitle")} message={t("composer.emptyMessage")} /> : null}
+        {library.data?.items.length === 0 ? <EmptyState theme={theme} tone="violet" icon="Terminal" title={t("composer.emptyTitle")} message={t("composer.emptyMessage")} /> : null}
         {library.data?.truncated ? <Text style={{ color: theme.colors.foregroundMuted }}>{t("composer.truncated")}</Text> : null}
       </> : <>
         {confirmation && !waiting ? <Banner theme={theme} tone="warning" message={confirmation.plan.confirm ?? t("composer.confirmSend")} /> : null}

@@ -100,7 +100,7 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
     const busy = busyKey === itemKey(item);
     return <View key={itemKey(item)} style={{ gap: space.xs + 2, padding: space.sm + 2, borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: colors.border, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-        {item.kind === "task" ? <StatusGlyph theme={theme} status={item.status} size={14} /> : <Icon name={item.kind === "prompt" ? "Quote" : "Lightbulb"} size={14} color={colors.foregroundMuted} />}
+        {item.kind === "task" ? <StatusGlyph theme={theme} status={item.status} size={14} /> : <Icon name={item.kind === "prompt" ? "Terminal" : "Lightbulb"} size={14} color={colors.foregroundMuted} />}
         <Pressable accessibilityRole="button" accessibilityLabel={item.title} style={{ flex: 1, minWidth: 0 }} onPress={() => onOpenItem?.(item)}>
           <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.body, fontWeight: "500" }}>{item.title}</Text>
         </Pressable>

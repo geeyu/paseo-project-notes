@@ -46,7 +46,7 @@ async function harness() {
       root: dataRoot,
       ensureHub: async ({ host, port }) => {
         hubCalls += 1;
-        return { host, port, reused: false };
+        return { host, port: port ?? 0, reused: false };
       },
       stopHub: async () => { stopCalls += 1; },
     },

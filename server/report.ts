@@ -675,7 +675,7 @@ export interface PublishReportOptions {
   /** Path to the `notes` CLI entry; passed to the hub spawn (plugin host supplies it from Paseo config). */
   cliPath?: string;
   /** Test seam: start or reuse the LAN hub; defaults to spawning a detached `notes report serve` process. */
-  ensureHub?: (options: { root: string; host: string; port: number; cliPath?: string }) => Promise<{ host: string; port: number; reused?: boolean }>;
+  ensureHub?: (options: { root: string; host: string; port?: number; cliPath?: string }) => Promise<{ host: string; port: number; reused?: boolean }>;
 }
 
 /**
@@ -686,8 +686,8 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
   const env = options.env ?? process.env;
   const root = path.resolve(options.root);
   const host = selectReportHost({ host: options.host, local: options.local });
-  const port = options.port ?? 8788;
-  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`端口不合法：${options.port}`); // i18n-ignore
+  const port = options.port;
+  if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) throw new Error(`端口不合法：${options.port}`); // i18n-ignore
   const result = await buildExport(options.request, {
     root,
     env,
@@ -697,9 +697,9 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
     loadSpacePages: options.loadSpacePages,
     loadLaunches: options.loadLaunches,
     host,
-    port,
+    ...(port !== undefined ? { port } : {}),
   });
-  const hub = await (options.ensureHub ?? ensureHubServer)({ root, host, port, ...(options.cliPath ? { cliPath: options.cliPath } : {}) });
+  const hub = await (options.ensureHub ?? ensureHubServer)({ root, host, ...(port !== undefined ? { port } : {}), ...(options.cliPath ? { cliPath: options.cliPath } : {}) });
   const url = `http://${hub.host}:${hub.port}/s/${result.record.shareId}/`;
   const updated = await updateExportRecord(result.record.id, { host: hub.host, port: hub.port, url, status: "serving" }, { root });
   if (!updated) throw new Error("导出记录写入失败"); // i18n-ignore

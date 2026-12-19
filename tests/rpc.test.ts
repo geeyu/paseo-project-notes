@@ -692,8 +692,8 @@ describe("design library and report record RPCs", () => {
 
     const shareId = "0123456789abcdef0123456789abcdef";
     await writeFile(join(home, "plugin-data", "project-notes", "exports.json"), JSON.stringify({ version: 1, exports: [{
-      id: "exp-1", url: `http://192.168.1.2:8788/s/${shareId}/`, dir: join(home, "exports", "exp-1"), title: "看板导出", scope: "board",
-      createdAt: "2026-01-01T00:00:00.000Z", snapshotAt: "2026-01-01T00:00:00.000Z", shareId, host: "192.168.1.2", port: 8788, status: "serving",
+      id: "exp-1", url: `http://192.168.1.2:18788/s/${shareId}/`, dir: join(home, "exports", "exp-1"), title: "看板导出", scope: "board",
+      createdAt: "2026-01-01T00:00:00.000Z", snapshotAt: "2026-01-01T00:00:00.000Z", shareId, host: "192.168.1.2", port: 18788, status: "serving",
     }] }), "utf8");
     expect((await call(reportListRpc, {})).exports.map(record => [record.id, record.status])).toEqual([["exp-1", "serving"]]);
     const stopped = await call(reportStopRpc, { id: "exp-1" });

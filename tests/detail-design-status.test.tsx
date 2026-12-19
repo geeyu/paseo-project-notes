@@ -139,7 +139,7 @@ describe("board card design pill and detail design list", () => {
     expect(tree).not.toContain("01 概念与边界");
     expect(tree).not.toContain("03 完整流程");
     expect(tree).not.toContain("概念图");
-    await press(renderer, "打开设计稿（项目插件重设计）");
+    await press(renderer, "打开设计（项目插件重设计）");
     expect(onOpen).toHaveBeenCalledWith("project-ui");
     await press(renderer, "打开报告：实现还原验收报告");
     expect(onOpenReport).toHaveBeenCalledWith("r-verify-1", "project-ui");
@@ -188,7 +188,7 @@ describe("board card design pill and detail design list", () => {
 
   it("splits the detail into 概览 and 设计稿 tabs: overview has no design cards, the designs tab lists them cleanly", async () => {
     const { renderer, onOpenDesign, onOpenDesignReport } = await mountDetail(statusBase);
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["概览", "设计稿 (1)"]));
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["概览", "设计 (1)"]));
     // Overview keeps the body and the minimal action row, but no design card or artboard pills.
     const overview = textOf(renderer);
     expect(overview).toContain("项目插件设计稿重构");
@@ -199,19 +199,19 @@ describe("board card design pill and detail design list", () => {
     expect(overview).not.toContain("没有标签");
     expect(labels(renderer)).toEqual(expect.arrayContaining(["复制", "置顶", "标为重点", "删除"]));
 
-    await press(renderer, "设计稿 (1)");
-    expect(textOf(renderer)).toContain("本任务设计稿 · 1 份");
+    await press(renderer, "设计 (1)");
+    expect(textOf(renderer)).toContain("本任务设计 · 1 份");
     expect(textOf(renderer)).toContain("项目插件重设计");
     expect(textOf(renderer)).toContain("2 张画板");
     expect(textOf(renderer)).toContain("实现还原验收报告");
     expect(textOf(renderer)).not.toContain("01 概念与边界");
     expect(textOf(renderer)).not.toContain("概念图");
-    await press(renderer, "打开设计稿（项目插件重设计）");
+    await press(renderer, "打开设计（项目插件重设计）");
     expect(onOpenDesign).toHaveBeenLastCalledWith("project-ui");
     await press(renderer, "打开报告：实现还原验收报告");
     expect(onOpenDesignReport).toHaveBeenCalledWith("r-verify-1", "project-ui");
     await press(renderer, "新建设计");
-    expect(textOf(renderer)).toContain("新建设计稿");
+    expect(textOf(renderer)).toContain("新建设计");
     const starts = () => renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "让 Agent 开始设计");
     expect(starts()[0]?.props.disabled).toBe(true);
     const briefInput = renderer.root.find(node => is(node, "TextInput") && node.props.testID === "new-design-brief");
@@ -228,13 +228,14 @@ describe("board card design pill and detail design list", () => {
 
   it("shows a clean empty state on the designs tab when the task has none", async () => {
     const { renderer } = await mountDetail(null);
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["概览", "设计稿"]));
-    await press(renderer, "设计稿");
-    expect(textOf(renderer)).toContain("还没有设计稿");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["概览", "设计"]));
+    await press(renderer, "设计");
+    expect(textOf(renderer)).toContain("还没有设计");
     await press(renderer, "新建设计");
-    expect(textOf(renderer)).toContain("新建设计稿");
+    expect(renderer.root.findAll(node => is(node, "Modal"))).toHaveLength(1);
+    expect(textOf(renderer)).toContain("让 Agent 开始设计");
     await press(renderer, "取消");
-    expect(textOf(renderer)).not.toContain("新建设计稿");
+    expect(renderer.root.findAll(node => is(node, "Modal"))).toHaveLength(0);
     await act(async () => renderer.unmount());
   });
 
@@ -247,7 +248,7 @@ describe("board card design pill and detail design list", () => {
       open,
     };
     const { renderer } = await mountDetail(statusBase, vi.fn(), vi.fn(), links, onOpenSession);
-    await press(renderer, "设计稿 (1)");
+    await press(renderer, "设计 (1)");
     await press(renderer, "新建设计");
     const briefInput = renderer.root.find(node => is(node, "TextInput") && node.props.testID === "new-design-brief");
     await act(async () => { briefInput.props.onChangeText("改版后的筛选抽屉"); });
@@ -270,11 +271,11 @@ describe("board card design pill and detail design list", () => {
         second,
       ],
     });
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["设计稿 (2)"]));
-    await press(renderer, "设计稿 (2)");
-    expect(textOf(renderer)).toContain("本任务设计稿 · 2 份");
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["打开设计稿（项目插件重设计）", "打开设计稿（第二份设计）"]));
-    await press(renderer, "打开设计稿（第二份设计）");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["设计 (2)"]));
+    await press(renderer, "设计 (2)");
+    expect(textOf(renderer)).toContain("本任务设计 · 2 份");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["打开设计（项目插件重设计）", "打开设计（第二份设计）"]));
+    await press(renderer, "打开设计（第二份设计）");
     expect(onOpenDesign).toHaveBeenLastCalledWith("second-design");
     await act(async () => renderer.unmount());
   });
@@ -287,10 +288,10 @@ describe("board card design pill and detail design list", () => {
       open,
     };
     const single = await mountDetail(statusBase, vi.fn(), vi.fn(), links);
-    let target = single.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计稿")[0];
+    let target = single.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计")[0];
     for (let i = 0; !target && i < 30; i += 1) {
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-      target = single.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计稿")[0];
+      target = single.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计")[0];
     }
     expect(target).toBeDefined();
     await act(async () => { target!.props.onPress(); });
@@ -299,15 +300,15 @@ describe("board card design pill and detail design list", () => {
 
     const second = { ...statusBase, slug: "second-design", title: "第二份设计" };
     const many = await mountDetail({ ...statusBase, designs: [statusBase, second] }, vi.fn(), vi.fn(), links);
-    let multi = many.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计稿 · 2 份")[0];
+    let multi = many.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计 · 2 份")[0];
     for (let i = 0; !multi && i < 30; i += 1) {
       await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
-      multi = many.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计稿 · 2 份")[0];
+      multi = many.renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "设计 · 2 份")[0];
     }
     expect(multi).toBeDefined();
     await act(async () => { multi!.props.onPress(); });
     expect(many.onOpenDesign).toHaveBeenCalledWith("project-ui");
-    expect(textOf(many.renderer)).not.toContain("本任务设计稿 · 2 份");
+    expect(textOf(many.renderer)).not.toContain("本任务设计 · 2 份");
     await act(async () => many.renderer.unmount());
   });
 });

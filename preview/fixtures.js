@@ -13,7 +13,7 @@ globalThis.__notesCalls = [];
 const PREVIEW_IMAGE = `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="#c9d3df"/><rect x="24" y="24" width="272" height="132" rx="8" fill="#e8edf3"/><rect x="44" y="48" width="180" height="14" rx="4" fill="#8d9db1"/><rect x="44" y="74" width="232" height="10" rx="3" fill="#b3c0cf"/><rect x="44" y="92" width="196" height="10" rx="3" fill="#b3c0cf"/></svg>')}`;
 
 const projects = [
-  { id: "__inbox__", name: "随手记", path: "暂不归入项目的想法" },
+  { id: "__inbox__", name: "随手记", path: "暂不归入项目的灵感" },
   { id: "prj_web", repoIds: ["prj_web"], name: "web-app", path: "/home/user/projects/web-app", kind: "git" },
   { id: "prj_checkout", repoIds: ["prj_checkout"], name: "checkout-service", path: "/home/user/projects/checkout-service", kind: "git" },
   { id: "prj_release", repoIds: ["prj_release"], name: "release-pipeline", path: "/home/user/projects/release-pipeline", kind: "git" },

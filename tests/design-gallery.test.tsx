@@ -85,23 +85,23 @@ describe("DesignGallery", () => {
     const props = { theme, designs, poolFilterId: null, needle: "", searchText: "", width: 390, poolNameOf, onOpen: (entry: { slug: string }) => opened.push(entry.slug), onMore: () => undefined, onCreate: () => undefined, onClearFilters: () => undefined };
     const renderer = await render(createElement(DesignGallery, props));
     expect(labels(renderer)).toEqual(expect.arrayContaining(["全部 3", "待确认 1", "已确认 1", "修订中 0", "草稿 1"]));
-    expect(labels(renderer)).toContain("打开设计稿白板：首页改版");
-    expect(labels(renderer)).toContain("打开设计稿白板：拍照诊断核心链路架构");
-    expect(labels(renderer)).not.toContain("打开设计稿白板：已归档设计");
-    expect(labels(renderer)).not.toContain("打开设计稿白板：历史报告");
+    expect(labels(renderer)).toContain("打开设计白板：首页改版");
+    expect(labels(renderer)).toContain("打开设计白板：拍照诊断核心链路架构");
+    expect(labels(renderer)).not.toContain("打开设计白板：已归档设计");
+    expect(labels(renderer)).not.toContain("打开设计白板：历史报告");
     expect(JSON.stringify(renderer.toJSON())).toContain("未归类");
 
     await press(renderer, "待确认 1");
-    expect(labels(renderer)).toContain("打开设计稿白板：首页改版");
-    expect(labels(renderer)).not.toContain("打开设计稿白板：拍照诊断核心链路架构");
-    await press(renderer, "打开设计稿白板：首页改版");
+    expect(labels(renderer)).toContain("打开设计白板：首页改版");
+    expect(labels(renderer)).not.toContain("打开设计白板：拍照诊断核心链路架构");
+    await press(renderer, "打开设计白板：首页改版");
     expect(opened).toEqual(["home"]);
     await act(async () => renderer.unmount());
 
     const projectFiltered = await render(createElement(DesignGallery, { ...props, poolFilterId: "prj_checkout" }));
     expect(labels(projectFiltered)).toEqual(expect.arrayContaining(["全部 1", "已确认 1", "待确认 0"]));
-    expect(labels(projectFiltered)).toContain("打开设计稿白板：拍照诊断核心链路架构");
-    expect(labels(projectFiltered)).not.toContain("打开设计稿白板：首页改版");
+    expect(labels(projectFiltered)).toContain("打开设计白板：拍照诊断核心链路架构");
+    expect(labels(projectFiltered)).not.toContain("打开设计白板：首页改版");
     await act(async () => projectFiltered.unmount());
   });
 
@@ -113,7 +113,7 @@ describe("DesignGallery", () => {
     expect(designMatchesSearch(designs[0] as never, "支付", "AI 伴学")).toBe(false);
     const renderer = await render(createElement(DesignGallery, { theme, designs, poolFilterId: null, needle: "支付", searchText: "支付", width: 390, poolNameOf,
       onOpen: () => undefined, onMore: () => undefined, onCreate: () => undefined, onClearFilters: cleared }));
-    expect(JSON.stringify(renderer.toJSON())).toContain("没有匹配「支付」的设计稿");
+    expect(JSON.stringify(renderer.toJSON())).toContain("没有匹配「支付」的设计");
     await press(renderer, "清空搜索与筛选");
     expect(cleared).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());
@@ -124,7 +124,7 @@ describe("DesignGallery", () => {
     const create = vi.fn();
     const renderer = await render(createElement(DesignGallery, { theme, designs: [], poolFilterId: null, needle: "", searchText: "", width: 390, poolNameOf,
       onOpen: () => undefined, onMore: more, onCreate: create, onClearFilters: () => undefined }));
-    expect(JSON.stringify(renderer.toJSON())).toContain("当前项目还没有设计稿");
+    expect(JSON.stringify(renderer.toJSON())).toContain("当前项目还没有设计");
     await press(renderer, "+ 新建第一份设计");
     expect(create).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());
@@ -146,7 +146,7 @@ describe("DesignCardMenu", () => {
     const renderer = await render(createElement(DesignCardMenu, { theme, design: design({ lifecycleState: "in_review" }), pools: [
       { id: "prj_web", name: "AI 伴学", color: "blue", order: 0, createdAt: "" }, { id: "prj_checkout", name: "教研云", color: "violet", order: 1, createdAt: "" },
     ] as never, tasks: [], poolNameOf, onClose, onOpenCanvas: () => undefined, onExport: () => undefined }));
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["打开画布", "重命名", "更改归属项目", "关联任务", "导出与分享", "删除设计稿"]));
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["打开画布", "重命名", "更改归属项目", "关联任务", "导出与分享", "删除设计"]));
     await press(renderer, "更改归属项目");
     await press(renderer, "教研云");
     expect(host.calls.find(call => call.name === "project-notes.design-library.update-meta")!.input).toMatchObject({ key: "note-task-1", slug: "home", poolId: "prj_checkout" });
@@ -154,7 +154,7 @@ describe("DesignCardMenu", () => {
     await act(async () => renderer.unmount());
 
     const second = await render(createElement(DesignCardMenu, { theme, design: design({}), pools: [], tasks: [], poolNameOf, onClose, onOpenCanvas: () => undefined, onExport: () => undefined }));
-    await press(second, "删除设计稿");
+    await press(second, "删除设计");
     expect(second.root.findAll(node => is(node, "Modal"))).toHaveLength(1);
     expect(JSON.stringify(second.toJSON())).toContain("确认删除");
     await press(second, "确认删除");
@@ -200,7 +200,7 @@ describe("DesignCanvasOverlayHost", () => {
     expect(host.canvas[0]).toMatchObject({ compact: true, initialReportId: "r-1", initialArtboardId: "a-1" });
     expect(typeof host.canvas[0]!.onClose).toBe("function");
     expect(typeof host.canvas[0]!.onRenameDesign).toBe("function");
-    expect(typeof host.canvas[0]!.onOpenStorage).toBe("function");
+    expect(host.canvas[0]!.onOpenStorage).toBeUndefined();
     await act(async () => { (host.canvas[0]!.onClose as () => void)(); });
     expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());

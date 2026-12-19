@@ -60,16 +60,16 @@ beforeEach(() => {
   host.handlers.set("project-notes.report.export", async input => {
     const title = input !== null && typeof input === "object" && "title" in input && typeof input.title === "string" ? input.title : undefined;
     return {
-      id: "exp-1", url: `http://192.168.1.2:8788/s/${"a".repeat(32)}`, title: title ?? "看板", dir: "/tmp/export",
-      createdAt: "2026-12-19T00:00:00.000Z", snapshotAt: "2026-12-19T00:00:00.000Z", shareId: "a".repeat(32), host: "192.168.1.2", port: 8788, status: "serving",
+      id: "exp-1", url: `http://192.168.1.2:18788/s/${"a".repeat(32)}`, title: title ?? "看板", dir: "/tmp/export",
+      createdAt: "2026-12-19T00:00:00.000Z", snapshotAt: "2026-12-19T00:00:00.000Z", shareId: "a".repeat(32), host: "192.168.1.2", port: 18788, status: "serving",
     };
   });
 });
 
-async function mount() {
+async function mount(extra: Record<string, unknown> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let renderer!: ReactTestRenderer;
-  await act(async () => { renderer = create(createElement(QueryClientProvider, { client }, createElement(ExportPanel, { theme, open: true, onClose: vi.fn() } as never))); });
+  await act(async () => { renderer = create(createElement(QueryClientProvider, { client }, createElement(ExportPanel, { theme, open: true, onClose: vi.fn(), ...extra } as never))); });
   await flush();
   return renderer;
 }
@@ -80,9 +80,9 @@ describe("export and share panel", () => {
     const tree = textOf(renderer);
     expect(tree).toContain("导出与分享");
     expect(tree).toContain("整个看板");
-    expect(tree).toContain("单个设计稿");
+    expect(tree).toContain("单个设计");
     expect(tree).toContain("任务");
-    expect(tree).toContain("设计稿");
+    expect(tree).toContain("设计");
     expect(tree).toContain("评论与详情");
     expect(tree).toContain("局域网分享链接");
     expect(tree).toContain("导出本地文件");
@@ -100,7 +100,7 @@ describe("export and share panel", () => {
       include: { notes: true, designs: true, comments: true, spacePages: false, launches: false },
       mode: "lan",
     });
-    expect(textOf(renderer)).toContain("http://192.168.1.2:8788/s/");
+    expect(textOf(renderer)).toContain("http://192.168.1.2:18788/s/");
     expect(textOf(renderer)).toContain("分享页为只读视图，不含密钥与 Agent 配置");
 
     await press(renderer, "导出本地文件", "tab");
@@ -111,14 +111,14 @@ describe("export and share panel", () => {
 
   it("hides task-only content for one design and keeps export disabled until a design is picked", async () => {
     const renderer = await mount();
-    await press(renderer, "单个设计稿", "tab");
+    await press(renderer, "单个设计", "tab");
     await flush();
     const tree = textOf(renderer);
-    expect(tree).toContain("设计库还没有设计稿快照。");
+    expect(tree).toContain("设计库还没有设计快照。");
     expect(tree).not.toContain("评论与详情");
     const submit = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "生成分享链接" && node.props.accessibilityRole === "button")[0];
     expect(submit!.props.disabled).toBe(true);
-    expect(texts(renderer)).toContain("请先选择一个设计稿。");
+    expect(texts(renderer)).toContain("请先选择一个设计。");
     await act(async () => renderer.unmount());
   });
 
@@ -132,7 +132,7 @@ describe("export and share panel", () => {
     host.openURL = async url => { opened.push(url); };
     await press(renderer, "在浏览器打开", "button");
     await flush();
-    expect(opened).toEqual([`http://192.168.1.2:8788/s/${"a".repeat(32)}`]);
+    expect(opened).toEqual([`http://192.168.1.2:18788/s/${"a".repeat(32)}`]);
     host.openURL = async () => { throw new Error("denied"); };
     await press(renderer, "在浏览器打开", "button");
     await flush();
@@ -148,17 +148,56 @@ describe("export and share panel", () => {
       ],
     }));
     const renderer = await mount();
-    await press(renderer, "单个设计稿", "tab");
+    await press(renderer, "单个设计", "tab");
     await flush();
     expect(textOf(renderer)).toContain("首页设计");
     expect(textOf(renderer)).toContain("设置页设计");
-    const search = renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "搜索任务标题、Space、设计稿描述…")[0];
+    const search = renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "搜索任务标题、Space、设计描述…")[0];
     expect(search).toBeDefined();
     await act(async () => { search!.props.onChangeText("设置"); });
     expect(textOf(renderer)).toContain("设置页设计");
     expect(textOf(renderer)).not.toContain("首页设计");
     const scrolls = renderer.root.findAll(node => is(node, "ScrollView") && typeof (node.props.style as { maxHeight?: unknown } | undefined)?.maxHeight === "number");
     expect(scrolls.length).toBeGreaterThan(0);
+    await act(async () => renderer.unmount());
+  });
+
+  it("shows a minimal single-design share card without the global list or export history", async () => {
+    host.handlers.set("project-notes.report.list", async () => ({
+      exports: [{ id: "exp-1", url: `http://192.168.1.2:18788/s/${"a".repeat(32)}`, title: "旧导出", dir: "/tmp/export", scope: "board",
+        createdAt: "2026-12-19T00:00:00.000Z", snapshotAt: "2026-12-19T00:00:00.000Z", shareId: "a".repeat(32), host: "192.168.1.2", port: 18788, status: "serving" }],
+    }));
+    host.handlers.set("project-notes.design-library.list", async () => ({
+      designs: [{ key: "note-1", slug: "home", title: "首页改版", commit: "", createdAt: "2026-12-19T00:00:00.000Z", archived: false, artboards: [] }],
+    }));
+    const renderer = await mount({ singleDesign: { key: "note-1", slug: "home", title: "首页改版" } });
+    const tree = textOf(renderer);
+    expect(tree).toContain("分享设计");
+    expect(tree).toContain("首页改版");
+    expect(tree).toContain("分享页为只读视图，不含密钥与 Agent 配置");
+    expect(tree).toContain("局域网链接");
+    expect(tree).not.toContain("范围");
+    expect(tree).not.toContain("选择设计");
+    expect(tree).not.toContain("包含内容");
+    expect(tree).not.toContain("导出标题");
+    expect(tree).not.toContain("最近导出");
+    expect(tree).not.toContain("旧导出");
+    expect(tree).not.toContain("设计库还没有设计快照");
+    expect(host.calls.some(call => call.name === "project-notes.design-library.list")).toBe(false);
+    expect(host.calls.some(call => call.name === "project-notes.report.list")).toBe(false);
+    await press(renderer, "生成分享链接", "button");
+    await flush();
+    expect(host.calls.find(call => call.name === "project-notes.report.export")!.input).toEqual({
+      scope: { kind: "design", key: "note-1", slug: "home" },
+      include: { notes: true, designs: true, comments: true, spacePages: false, launches: false },
+      mode: "lan",
+    });
+    expect(textOf(renderer)).toContain("http://192.168.1.2:18788/s/");
+    expect(renderer.root.findAll(node => is(node, "Pressable") && ["复制链接", "在浏览器打开", "停止"].includes(node.props.accessibilityLabel ?? ""))).toHaveLength(3);
+    await press(renderer, "导出本地文件", "tab");
+    await press(renderer, "导出到本地", "button");
+    await flush();
+    expect(host.calls.filter(call => call.name === "project-notes.report.export").at(-1)?.input).toMatchObject({ mode: "static" });
     await act(async () => renderer.unmount());
   });
 

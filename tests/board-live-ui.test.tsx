@@ -159,14 +159,14 @@ describe("task cards follow the agents their notes started", () => {
     expect(texts(root)).toContain("设计 · main · 0123456");
     // The launch chip and the design pill share one horizontal row; no duplicate Space capsule on cards.
     const launchChip = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("打开 Agent"))[0];
-    const designPill = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("打开设计稿"))[0];
+    const designPill = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("打开设计"))[0];
     expect(launchChip?.parent?.parent).toBe(designPill?.parent?.parent);
     expect(root.findAll(node => node.props.testID === "space-tag")).toHaveLength(0);
-    await press(root, /^打开设计稿/);
+    await press(root, /^打开设计/);
     expect(calls("project-notes.design-library.list")).toHaveLength(1);
     expect(texts(root)).toContain("任务设计稿");
     // A note without a design shows no line at all.
-    expect(labels(root).filter(label => label.startsWith("打开设计稿"))).toHaveLength(1);
+    expect(labels(root).filter(label => label.startsWith("打开设计"))).toHaveLength(1);
   });
 
   it("stops following the directory in the background", async () => {
@@ -202,7 +202,7 @@ describe("one-tap prompts on the board", () => {
     saving();
     const root = await mount({ directory: fakeDirectory([]).directory, quick: fakeQuick([]) }, { view: "quick" });
     // Opened from the pill's 「管理一键发送…」: the prompts with the manager open.
-    expect(texts(root)).toContain("还没有一键发送的提示词");
+    expect(texts(root)).toContain("还没有一键发送的指令");
     await press(root, "管理一键发送，当前 0 条");
     await press(root, "跑测试并修复");
     await press(root, "一键发送");

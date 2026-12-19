@@ -73,7 +73,7 @@ describe("prompt picker", () => {
   const json = () => JSON.stringify(renderer.toJSON());
   const reread = async () => { await act(async () => { await renderer.root.findByType(QueryClientProvider as never).props.client.invalidateQueries(); }); await settle(); };
   const running = { agent: { id: "agent-1", provider: "example-provider", status: "running", pendingPermissions: [], archivedAt: null } };
-  async function ready(presentation: "screen" | "popover" = "screen") { await mount(presentation); await press("选择提示词：评审方案"); await fill("变量：项目", "示例应用"); }
+  async function ready(presentation: "screen" | "popover" = "screen") { await mount(presentation); await press("选择指令：评审方案"); await fill("变量：项目", "示例应用"); }
   async function confirm() { await ready(); await press("发送给当前 Agent"); }
 
   it("keeps the picker and quick-fill containers flexible, with sticky single-line actions", async () => {
@@ -83,7 +83,7 @@ describe("prompt picker", () => {
     expect(root.props.style).toMatchObject({ flex: 1, minHeight: 0, maxHeight: "100%" });
     const scroll = renderer.root.find(node => is(node, "ScrollView") && node.props.testID === "prompt-picker-scroll");
     expect(scroll.props.style).toMatchObject({ flex: 1, flexBasis: 0, minHeight: 0 });
-    await press("选择提示词：评审方案");
+    await press("选择指令：评审方案");
     const actions = renderer.root.find(node => is(node, "View") && node.props.testID === "prompt-picker-actions");
     expect(actions.props.style.flexShrink).toBe(0);
     expect(actions.props.style.flexWrap).toBe("nowrap");
@@ -104,8 +104,8 @@ describe("prompt picker", () => {
     expect(host.copies).toEqual([plainText]);
     await press("发送给当前 Agent"); await settle();
     expect(sends()).toHaveLength(1);
-    expect(sends()[0]).toMatchObject({ agentId: "agent-1", text: plainText, key: promptKey(plainText), source: "提示词「每日站会」", consent: null });
-    expect(host.toasts).toContain("提示词已发送");
+    expect(sends()[0]).toMatchObject({ agentId: "agent-1", text: plainText, key: promptKey(plainText), source: "指令「每日站会」", consent: null });
+    expect(host.toasts).toContain("指令已发送");
     const button = renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "发送给当前 Agent");
     expect(button.props.disabled).toBe(true);
     await act(async () => button.props.onPress());
@@ -114,7 +114,7 @@ describe("prompt picker", () => {
   });
 
   it("a plain prompt on its way in the ledger locks its list row", async () => {
-    queue = [{ messageId: "queued-1", agentId: "agent-1", key: promptKey(plainText), source: "提示词「每日站会」", preview: "来源：手记", createdAt: Date.now(), at: Date.now(), state: "queued", note: "已排队" }];
+    queue = [{ messageId: "queued-1", agentId: "agent-1", key: promptKey(plainText), source: "指令「每日站会」", preview: "来源：手记", createdAt: Date.now(), at: Date.now(), state: "queued", note: "已排队" }];
     host.rpc.set("project-notes.composer.search", async () => ({ items: [plainNote], unavailable: 0, truncated: false }));
     await mount(); await settle();
     expect(labels()).toContain("已排队");
@@ -136,14 +136,14 @@ describe("prompt picker", () => {
     expect(labels()).toContain("重新选择");
     await press("等这一轮结束再发"); await settle();
     expect(sends()).toEqual([]);
-    expect(calls.find(call => call.name === "enqueue")!.input).toMatchObject({ agentId: "agent-1", text: plainText, key: promptKey(plainText), source: "提示词「每日站会」" });
+    expect(calls.find(call => call.name === "enqueue")!.input).toMatchObject({ agentId: "agent-1", text: plainText, key: promptKey(plainText), source: "指令「每日站会」" });
   });
 
   it("variable prompts have no list shortcuts and open the preview to fill them in", async () => {
     await mount();
     expect(labels()).not.toContain("复制到剪贴板");
     expect(labels()).not.toContain("发送给当前 Agent");
-    await press("选择提示词：评审方案");
+    await press("选择指令：评审方案");
     expect(renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "变量：项目")).toHaveLength(1);
     expect(renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "复制到剪贴板").props.disabled).toBe(true);
     await fill("变量：项目", "示例应用");
@@ -152,10 +152,10 @@ describe("prompt picker", () => {
 
   it("preview shows only back and title, without the preview badge, instructions, or source IDs", async () => {
     await mount();
-    await press("选择提示词：评审方案");
+    await press("选择指令：评审方案");
     expect(json()).toContain("评审方案");
     expect(labels()).toContain("重新选择");
-    expect(json()).not.toContain("预览提示词");
+    expect(json()).not.toContain("预览指令");
     expect(json()).not.toContain("附件菜单可附加");
     expect(json()).not.toContain("/notes");
     expect(json()).not.toContain("来源手记");
@@ -163,7 +163,7 @@ describe("prompt picker", () => {
   });
 
   it("selects and previews without sending, requires variables, and copies resolved text", async () => {
-    await mount(); await press("选择提示词：评审方案");
+    await mount(); await press("选择指令：评审方案");
     expect(sends()).toEqual([]);
     const copy = renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "复制到剪贴板");
     expect(copy.props.disabled).toBe(true);
@@ -175,10 +175,10 @@ describe("prompt picker", () => {
   it("sends through the server with the prompt's key and source, and no consent where nothing needs one", async () => {
     await ready();
     await press("发送给当前 Agent"); await settle();
-    expect(sends()).toEqual([{ agentId: "agent-1", text: expect.stringContaining(`来源：手记 #${note.id}`), messageId: expect.stringMatching(/^[0-9a-f-]{36}$/), key: promptKey(noteContext(note as never, "请检查 示例应用 的实现")), source: "提示词「评审方案」", what: "提示词", consent: null }]);
+    expect(sends()).toEqual([{ agentId: "agent-1", text: expect.stringContaining(`来源：手记 #${note.id}`), messageId: expect.stringMatching(/^[0-9a-f-]{36}$/), key: promptKey(noteContext(note as never, "请检查 示例应用 的实现")), source: "指令「评审方案」", what: "指令", consent: null }]);
     expect(host.send).not.toHaveBeenCalled();
-    expect(host.toasts).toContain("提示词已发送");
-    expect(json()).toContain("提示词已发送。");
+    expect(host.toasts).toContain("指令已发送");
+    expect(json()).toContain("指令已发送。");
     expect(renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "发送给当前 Agent").props.disabled).toBe(true);
   });
   it("asks before interrupting an active provider and sends the confirmation's consent", async () => {
@@ -204,7 +204,7 @@ describe("prompt picker", () => {
   // Recheck R1: the server plans again at the last moment; what the picker saw may be out of date.
   it("shows the server's confirmation when the agent changed after the picker looked; yes repeats the same id with its consent", async () => {
     await ready();
-    answers.push(() => ({ status: "confirm", plan: { label: "仍然发送", note: "Agent 正在等你审批，发送会取消这次审批", confirm: "Agent 正在等你审批。发送后这条提示词会插进当前回合，同时取消这次审批请求。仍然发送吗？" }, consent: { interrupt: false, approvals: ["permission-7"] } }));
+    answers.push(() => ({ status: "confirm", plan: { label: "仍然发送", note: "Agent 正在等你审批，发送会取消这次审批", confirm: "Agent 正在等你审批。发送后这条指令会插进当前回合，同时取消这次审批请求。仍然发送吗？" }, consent: { interrupt: false, approvals: ["permission-7"] } }));
     await press("发送给当前 Agent"); await settle();
     expect(json()).toContain("同时取消这次审批请求");
     expect(labels()).toEqual(expect.arrayContaining(["仍然发送", "等审批处理完再发", "取消发送"]));
@@ -213,7 +213,7 @@ describe("prompt picker", () => {
     expect(second.messageId).toBe(first.messageId);
     expect(first.consent).toBeNull();
     expect(second.consent).toEqual({ interrupt: false, approvals: ["permission-7"] });
-    expect(json()).toContain("提示词已发送。");
+    expect(json()).toContain("指令已发送。");
   });
   it("a send without an answer points at the ledger's list instead of retrying, and the list then decides", async () => {
     await ready();
@@ -228,7 +228,7 @@ describe("prompt picker", () => {
   });
   it("a held send stays held and locked when the picker opens again; 仍然发送 resumes that id", async () => {
     const key = promptKey(noteContext(note as never, "请检查 示例应用 的实现"));
-    queue = [{ messageId: "held-1", agentId: "agent-1", key, source: "提示词「评审方案」", preview: "来源：手记", createdAt: Date.now(), at: Date.now(), state: "held", note: "没收到发送结果，可能已经送达。" }];
+    queue = [{ messageId: "held-1", agentId: "agent-1", key, source: "指令「评审方案」", preview: "来源：手记", createdAt: Date.now(), at: Date.now(), state: "held", note: "没收到发送结果，可能已经送达。" }];
     await ready(); await settle();
     expect(labels()).toContain("待确认");
     expect(labels()).not.toContain("发送给当前 Agent");
@@ -241,10 +241,10 @@ describe("prompt picker", () => {
     await ready();
     answers.push(input => ({ status: "existing", view: keep({ ...record(input, "queued", "已排队"), messageId: "elsewhere-1" }) }));
     await press("发送给当前 Agent"); await settle();
-    expect(host.toasts).toContain("这条提示词已在排队");
+    expect(host.toasts).toContain("这条指令已在排队");
     expect(labels()).toContain("已排队");
     expect(labels()).not.toContain("发送给当前 Agent");
-    expect(json()).not.toContain("提示词已发送。");
+    expect(json()).not.toContain("指令已发送。");
   });
   it("says busy and gone as they are", async () => {
     await ready();
@@ -294,7 +294,7 @@ describe("prompt picker", () => {
       await press("等这一轮结束再发"); await settle();
       expect(sends()).toEqual([]);
       const enqueue = calls.find(call => call.name === "enqueue")!.input;
-      expect(enqueue).toMatchObject({ agentId: "agent-1", source: "提示词「评审方案」", key: promptKey(noteContext(note as never, "请检查 示例应用 的实现")) });
+      expect(enqueue).toMatchObject({ agentId: "agent-1", source: "指令「评审方案」", key: promptKey(noteContext(note as never, "请检查 示例应用 的实现")) });
       expect(enqueue.text).toContain(`来源：手记 #${note.id}`);
       expect(enqueue.messageId).toMatch(/^[0-9a-f-]{36}$/);
       expect(host.toasts).toContain("已排队，这一轮结束后自动发送");
@@ -309,7 +309,7 @@ describe("prompt picker", () => {
       await confirm();
       await press("等这一轮结束再发"); await settle();
       const id = calls.find(call => call.name === "enqueue")!.input.messageId;
-      await press("取消排队：提示词「评审方案」"); await settle();
+      await press("取消排队：指令「评审方案」"); await settle();
       expect(calls.find(call => call.name === "cancel")!.input).toEqual({ messageId: id });
       expect(json()).toContain("已取消");
       expect(labels()).toContain("发送给当前 Agent");
@@ -320,7 +320,7 @@ describe("prompt picker", () => {
       await confirm();
       await press("等这一轮结束再发"); await settle();
       const id = calls.find(call => call.name === "enqueue")!.input.messageId;
-      await press("重新选择"); await press("选择提示词：评审方案"); await fill("变量：项目", "示例应用"); await settle();
+      await press("重新选择"); await press("选择指令：评审方案"); await fill("变量：项目", "示例应用"); await settle();
       expect(labels()).toContain("已排队");
       expect(labels()).not.toContain("发送给当前 Agent");
       // Reopened, and the agent idle now: still the queued copy, still no second delivery.
@@ -362,7 +362,7 @@ describe("prompt picker", () => {
       queue = queue.map(view => ({ ...view, state: "sent", note: "已送达" }));
       await reread();
       expect(json()).toContain("请检查 其他应用 的实现");
-      expect(json()).not.toContain("提示词已发送。");
+      expect(json()).not.toContain("指令已发送。");
       // The old message's outcome shows on its row only; the edited prompt can be sent.
       expect(json()).toContain("已送达");
       const send = renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "发送给当前 Agent");
@@ -375,7 +375,7 @@ describe("prompt picker", () => {
       await press("等这一轮结束再发"); await settle();
       queue = queue.map(view => ({ ...view, state: "sent", note: "已送达" }));
       await reread();
-      expect(json()).toContain("提示词已发送。");
+      expect(json()).toContain("指令已发送。");
       expect(json()).toContain("已送达");
       await act(async () => renderer.unmount());
       queue = queue.map(view => ({ ...view, state: "maybe-sent", note: "已取消，没有再发；之前那一次可能已经送达" }));
@@ -391,7 +391,7 @@ describe("prompt picker", () => {
       await press("发送给当前 Agent"); await settle();
       expect(labels()).toContain("发送中");
       expect(json()).toContain("发送中");
-      expect(labels()).not.toContain("取消排队：提示词「评审方案」");
+      expect(labels()).not.toContain("取消排队：指令「评审方案」");
     });
   });
   // Review r3: the picker against the plugin's real server and its ledger (index.server.ts); only the agent's daemon,
@@ -486,8 +486,8 @@ describe("prompt picker", () => {
         await press("发送给当前 Agent"); await settle();
         expect(sends().map(input => input.messageId)).toEqual([sends()[0].messageId, sends()[0].messageId]);
         expect(server.delivered).toHaveLength(1);
-        await until(() => host.toasts.includes("提示词已发送"));
-        expect(host.toasts).toContain("提示词已发送");
+        await until(() => host.toasts.includes("指令已发送"));
+        expect(host.toasts).toContain("指令已发送");
       } finally { clock.mockRestore(); }
     });
 
@@ -531,10 +531,10 @@ describe("prompt picker", () => {
         expect(labels()).toContain("中断并发送");
         const queued = calls.find(call => call.name === "enqueue")!.input;
         now += 11_000;
-        await press("中断并发送"); await until(() => host.toasts.includes("提示词已发送"));
+        await press("中断并发送"); await until(() => host.toasts.includes("指令已发送"));
         expect(sends().map(input => input.messageId)).toEqual([queued.messageId]);
         expect(server.delivered).toHaveLength(1);
-        expect(json()).toContain("提示词已发送。");
+        expect(json()).toContain("指令已发送。");
       } finally { clock.mockRestore(); }
     });
 
@@ -547,12 +547,12 @@ describe("prompt picker", () => {
         await ready(); await press("发送给当前 Agent"); await until(() => json().includes("没有收到发送结果"));
         expect(server.delivered).toHaveLength(1);
         // The list is read again and has that message, sent.
-        await reread(); await until(() => json().includes("提示词已发送。"));
+        await reread(); await until(() => json().includes("指令已发送。"));
         expect(json()).not.toContain("没有收到发送结果");
         // Long after its 已送达 row went, the preview still is the one that went out: the button sends nothing.
         now += 13_000;
         await reread();
-        expect(json()).toContain("提示词已发送。");
+        expect(json()).toContain("指令已发送。");
         expect(renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "发送给当前 Agent").props.disabled).toBe(true);
         await press("发送给当前 Agent"); await settle();
         expect(sends()).toHaveLength(1);
@@ -572,7 +572,7 @@ describe("prompt picker", () => {
         await act(async () => renderer.unmount());
         now += 11_000;
         await ready(); await press("发送给当前 Agent"); await press("等这一轮结束再发");
-        await until(() => calls.some(call => call.name === "enqueue") && json().includes("提示词已发送。"));
+        await until(() => calls.some(call => call.name === "enqueue") && json().includes("指令已发送。"));
         expect(calls.find(call => call.name === "enqueue")!.input.messageId).toBe(sends()[0].messageId);
         expect(server.delivered).toHaveLength(1);
       } finally { clock.mockRestore(); }
@@ -617,6 +617,6 @@ describe("one-tap prompt with variables", () => {
   it("says so when the prompt is gone", async () => {
     host.rpc.set("project-notes.quick.note", async () => null);
     await mountPopover();
-    expect(JSON.stringify(renderer.toJSON())).toContain("这条提示词已删除、在回收站里，或已不是提示词。");
+    expect(JSON.stringify(renderer.toJSON())).toContain("这条指令已删除、在回收站里，或已不是指令。");
   });
 });

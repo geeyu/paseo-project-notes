@@ -61,11 +61,11 @@ describe("the offer next to a confirmation", () => {
     expect(check).toMatchObject({ text: "提示词", messageId: "message-0007", plan: { kind: "confirm", label: "仍然发送" }, consent: { interrupt: false, approvals: ["permission-9"] }, offer: { label: "等审批处理完再发" } });
   });
   it("names the queued prompt by its title, cut well inside the queue's limit", () => {
-    expect(promptSource("复核改动")).toBe("提示词「复核改动」");
-    expect(promptSource("  多行\n标题  ")).toBe("提示词「多行 标题」");
-    expect(promptSource("")).toBe("提示词");
+    expect(promptSource("复核改动")).toBe("指令「复核改动」");
+    expect(promptSource("  多行\n标题  ")).toBe("指令「多行 标题」");
+    expect(promptSource("")).toBe("指令");
     const long = promptSource("长".repeat(300));
-    expect(Array.from(long)).toHaveLength(66);
+    expect(Array.from(long)).toHaveLength(65);
     expect(long.endsWith("…」")).toBe(true);
   });
 });

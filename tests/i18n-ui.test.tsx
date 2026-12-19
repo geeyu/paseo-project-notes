@@ -96,7 +96,7 @@ afterEach(async () => {
 describe("English views", () => {
   it("renders board actions and editor labels in English while preserving user content", async () => {
     await mount(createElement(NotesSurface, props));
-    expect(buttons()).toEqual(expect.arrayContaining(["New task", "Board", "List", "task", "Designs", "Prompts", "Ideas", "Views", "More actions", "用户原始标题: Move to In progress"]));
+    expect(buttons()).toEqual(expect.arrayContaining(["New task", "Board", "List", "task", "Designs", "Commands", "Ideas", "Views", "More actions", "用户原始标题: Move to In progress"]));
     expect(buttons()).not.toContain("Project settings");
     expect(texts()).toContain("用户原始标题");
     expect(texts()).toContain("To do");
@@ -109,9 +109,9 @@ describe("English views", () => {
 
   it("selects an English prompt action and copies user-written variables verbatim", async () => {
     await mount(createElement(PromptPicker, props));
-    expect(texts()).toContain("Prompt library");
+    expect(texts()).toContain("Command library");
     expect(texts()).toContain("用户项目 · 1 variable");
-    await press("Choose prompt: Review plan");
+    await press("Choose command: Review plan");
     expect(texts()).toContain("Review plan");
     const copy = () => renderer!.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "Copy to clipboard");
     expect(copy().props.disabled).toBe(true);
@@ -124,7 +124,7 @@ describe("English views", () => {
 
   it("explains interruption and the wait option in English before any prompt is sent", async () => {
     await mount(createElement(PromptPicker, { ...props, agentId: "agent-i18n" }));
-    await press("Choose prompt: Review plan");
+    await press("Choose command: Review plan");
     await fill("Variable: 项目", "示例应用");
     await press("Send to current agent");
     expect(buttons()).toEqual(expect.arrayContaining(["Interrupt and send", "Send when this turn ends", "Cancel send"]));
@@ -159,7 +159,7 @@ describe("English views", () => {
     host.refresh.mockResolvedValue({ agent: { id: "agent-i18n", provider: "example-provider", status: "idle", pendingPermissions: [], archivedAt: null } });
     host.handlers.set("project-notes.deferred.send", async input => ({ status: "sent", view: { messageId: input.messageId, agentId: input.agentId, key: input.key, source: input.source, preview: input.text, createdAt: Date.now(), at: Date.now(), state: "sent", note: "" } }));
     await mount(createElement(PromptPicker, { ...props, agentId: "agent-i18n" }));
-    await press("Choose prompt: Review plan");
+    await press("Choose command: Review plan");
     await fill("Variable: 项目", "示例应用");
     await press("Send to current agent");
     await advance();
@@ -167,8 +167,8 @@ describe("English views", () => {
     expect(sends).toHaveLength(1);
     expect(sends[0]!.input).toHaveProperty("what", "Eingabeaufforderung");
     expect(translator.t("composer.prompt")).toBe("Eingabeaufforderung");
-    expect(host.toasts).toContain("Prompt sent");
-    expect(texts()).toContain("Prompt sent.");
+    expect(host.toasts).toContain("Command sent");
+    expect(texts()).toContain("Command sent.");
   });
 
   it("keeps a queued prompt locked across Chinese, English and a reordered custom provenance message", async () => {
@@ -184,7 +184,7 @@ describe("English views", () => {
       return view;
     });
     await mount(createElement(PromptPicker, { ...props, agentId: "agent-i18n" }));
-    await press("选择提示词：Review plan");
+    await press("选择指令：Review plan");
     await fill("变量：项目", "示例应用");
     await press("发送给当前 Agent");
     await press("等这一轮结束再发");
@@ -198,7 +198,7 @@ describe("English views", () => {
       expect(promptKey(noteContext(prompt, body))).not.toBe(legacyKey);
       expect(notePromptKey(prompt, body)).toBe(legacyKey);
       await mount(createElement(PromptPicker, { ...props, agentId: "agent-i18n" }));
-      await press("Choose prompt: Review plan");
+      await press("Choose command: Review plan");
       await fill("Variable: 项目", "示例应用");
       expect(buttons()).toContain("Queued");
       expect(buttons()).not.toContain("Send to current agent");

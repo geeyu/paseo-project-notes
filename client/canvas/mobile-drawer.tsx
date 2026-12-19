@@ -28,6 +28,8 @@ export interface MobileOverlayProps {
    * status bar so an iOS keyboard never covers a comment input. */
   placement?: "sheet" | "center" | "top";
   zIndex?: number;
+  /** Pinned action bar under the scrollable body so a limited height never clips the primary action. */
+  footer?: ReactNode;
   children: ReactNode;
 }
 
@@ -45,6 +47,7 @@ export function MobileOverlay({
   dismissible = true,
   placement = "sheet",
   zIndex = 40,
+  footer,
   children,
 }: MobileOverlayProps) {
   if (!open) return null;
@@ -56,7 +59,7 @@ export function MobileOverlay({
     placement === "center"
       ? { width: "100%" as const, maxWidth: 460, maxHeight: "84%" as const, borderRadius: 16 }
       : placement === "top"
-        ? { width: "100%" as const, maxWidth: 460, maxHeight: "52%" as const, borderRadius: 16 }
+        ? { width: "100%" as const, maxWidth: 460, maxHeight: 340, borderRadius: 16 }
         : { width: "100%" as const, maxHeight: "84%" as const, borderTopLeftRadius: 16, borderTopRightRadius: 16 };
   return (
     <View pointerEvents="box-none" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex }}>
@@ -73,7 +76,7 @@ export function MobileOverlay({
           placement === "center"
             ? { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", padding: space.md }
             : placement === "top"
-              ? { position: "absolute", top: 0, left: 0, right: 0, alignItems: "center", justifyContent: "flex-start", paddingTop: 56, paddingHorizontal: 14 }
+              ? { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "flex-start", paddingTop: 52, paddingHorizontal: 14 }
               : { position: "absolute", left: 0, right: 0, bottom: 0 }
         }
       >
@@ -111,9 +114,14 @@ export function MobileOverlay({
               <Icon name="X" size={18} color={colors.foregroundMuted} />
             </Pressable>
           </View>
-          <View style={{ flexShrink: 1, gap: space.sm, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.lg }}>
+          <View style={{ flexShrink: 1, minHeight: 0, gap: space.sm, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: footer ? space.sm : space.lg }}>
             {children}
           </View>
+          {footer ? (
+            <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderTopWidth: 1, borderTopColor: colors.border }}>
+              {footer}
+            </View>
+          ) : null}
         </View>
       </View>
     </View>

@@ -269,7 +269,7 @@ describe("what a press does", () => {
     h.pills.setEntries([entry(1)]);
     const button = h.live()[0]!.button;
     // The answer was lost, not the send: the message says it may have gone out and to check before pressing again.
-    await expect(h.press(button)).rejects.toThrow(/「提示词 1」没有确认发送结果：connection lost。可能已经送达，请先在「提示词」胶囊的队列或会话里核对。这次连接内再点/);
+    await expect(h.press(button)).rejects.toThrow(/「提示词 1」没有确认发送结果：connection lost。可能已经送达，请先在「指令」胶囊的队列或会话里核对。这次连接内再点/);
     await h.press(button);
     expect(h.sends[1].messageId).toBe(h.sends[0].messageId);
     await h.press(button);

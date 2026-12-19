@@ -38,7 +38,7 @@ export interface ReportCliDeps {
   /** 数据根，默认 `$PASEO_HOME/plugin-data/project-notes`。 */
   root?: string;
   /** 测试用：替代真实的子进程启动，返回实际监听的 host/port。 */
-  ensureHub?: (options: { root: string; host: string; port: number }) => Promise<{ host: string; port: number; reused?: boolean }>;
+  ensureHub?: (options: { root: string; host: string; port?: number }) => Promise<{ host: string; port: number; reused?: boolean }>;
   stopHub?: (root: string) => Promise<void>;
 }
 
@@ -384,7 +384,7 @@ const REPORT_USAGE = `用法：notes report <publish|list|stop|serve> [选项]
 
   publish --dir <设计目录> --slug <slug> [--key <key>] [--title <标题>]
           快照到设计库、生成导出包并确保局域网只读服务在跑；--json 输出画布可用的发布结果。
-          另有 --host <IP>、--port <端口>（默认 8788）、--local。
+          另有 --host <IP>、--port <端口>（默认从 18788 起自动探测空闲端口）、--local。
   list [--json]
           列出导出记录。
   stop --id <id> [--json]
@@ -440,18 +440,18 @@ async function runReportCli(args: ParsedArgs, deps: CliDeps, emit: (human: strin
   }
   if (action === "serve") {
     const host = selectReportHost({ host: args.values.get("host"), local: args.flags.has("local") });
-    const port = parseReportPort(args.values.get("port")) ?? 8788;
+    const port = parseReportPort(args.values.get("port"));
     const readyFile = args.values.get("ready-file");
     const dir = args.values.get("dir");
     const singleDir = dir ? path.resolve(deps.cwd, dir) : null;
     let hub: ReportHubServerHandle;
     let url: string;
     if (singleDir) {
-      const handle = await createReportServer({ dir: singleDir, host, port, ...(args.values.get("share-id") ? { shareId: args.values.get("share-id") } : {}) });
+      const handle = await createReportServer({ dir: singleDir, host, ...(port !== undefined ? { port } : {}), ...(args.values.get("share-id") ? { shareId: args.values.get("share-id") } : {}) });
       hub = { baseUrl: `http://${handle.host}:${handle.port}`, host: handle.host, port: handle.port, root, close: handle.close };
       url = handle.url;
     } else {
-      hub = await createReportHubServer({ root, host, port });
+      hub = await createReportHubServer({ root, host, ...(port !== undefined ? { port } : {}) });
       url = hub.baseUrl;
     }
     const state: ReportServerState = { pid: process.pid, host: hub.host, port: hub.port, startedAt: new Date().toISOString() };

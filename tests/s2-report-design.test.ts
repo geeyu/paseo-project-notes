@@ -97,7 +97,7 @@ describe("in-process canvas publish", () => {
         root: reportRoot(env),
         local: true,
         port: 0,
-        ensureHub: async ({ host, port }) => ({ host, port, reused: false }),
+        ensureHub: async ({ host, port }) => ({ host, port: port ?? 0, reused: false }),
         now: () => new Date("2026-03-04T05:06:07.000Z"),
       });
       expect(published).toMatchObject({

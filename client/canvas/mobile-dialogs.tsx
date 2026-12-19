@@ -202,7 +202,7 @@ export function MobileHistoryDialog({ open, theme, t, workflow, activeBaseline, 
   );
 }
 
-export interface MobileDraftDialogProps {
+export interface MobileCommentDraftOverlayProps {
   theme: PluginTheme;
   t: Translate;
   draft: { text: string; anchor: Anchor } | null;
@@ -214,11 +214,12 @@ export interface MobileDraftDialogProps {
   onSubmit(): void;
 }
 
-export function MobileDraftDialog({ theme, t, draft, saving, error, onClose, onCancel, onChangeText, onSubmit }: MobileDraftDialogProps) {
+export function MobileCommentDraftOverlay({ theme, t, draft, saving, error, onClose, onCancel, onChangeText, onSubmit }: MobileCommentDraftOverlayProps) {
   const colors = theme.colors;
   const size = MOBILE_FONT;
   const muted = { color: colors.foregroundMuted, fontSize: size.small };
   const disabled = saving || (draft?.text.trim() ?? "") === "";
+  const anchorText = draft?.anchor.text?.replace(/\s+/g, " ").trim();
   return (
     <MobileOverlay
       open={draft !== null}
@@ -229,11 +230,35 @@ export function MobileDraftDialog({ theme, t, draft, saving, error, onClose, onC
       onClose={onClose}
       placement="top"
       zIndex={50}
+      footer={
+        <>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("cancel")}
+            disabled={saving}
+            onPress={onCancel}
+            style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: MOBILE_RADIUS.md, borderWidth: 1, borderColor: colors.border }}
+          >
+            <Text style={{ color: colors.foregroundMuted, fontSize: size.small }}>{t("cancel")}</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("addComment")}
+            disabled={disabled}
+            onPress={onSubmit}
+            style={{ minHeight: 44, paddingHorizontal: 16, alignItems: "center", justifyContent: "center", borderRadius: MOBILE_RADIUS.md, backgroundColor: disabled ? colors.surface2 : colors.accent }}
+          >
+            <Text style={{ color: disabled ? colors.foregroundMuted : colors.accentForeground, fontSize: size.small, fontWeight: "600" }}>
+              {saving ? t("savingComment") : t("addComment")}
+            </Text>
+          </Pressable>
+        </>
+      }
     >
-      <View style={{ gap: 10 }}>
+      <View style={{ gap: 8 }}>
         {draft ? (
           <Text numberOfLines={1} style={muted}>
-            {draft.anchor.dcId || draft.anchor.text || draft.anchor.path}
+            {anchorText || t("selectedArea")}
           </Text>
         ) : null}
         <TextInput
@@ -245,8 +270,8 @@ export function MobileDraftDialog({ theme, t, draft, saving, error, onClose, onC
           placeholderTextColor={colors.foregroundMuted}
           accessibilityLabel={t("commentPlaceholder")}
           style={{
-            minHeight: 84,
-            maxHeight: 140,
+            minHeight: 76,
+            maxHeight: 120,
             paddingHorizontal: 12,
             paddingTop: 10,
             paddingBottom: 10,
@@ -260,34 +285,6 @@ export function MobileDraftDialog({ theme, t, draft, saving, error, onClose, onC
           }}
         />
         {error ? <Text style={{ color: colors.statusDanger, fontSize: size.small }}>{t("commentFailed", { error })}</Text> : null}
-        <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: 18 }}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("cancel")}
-            disabled={saving}
-            onPress={onCancel}
-            style={{ minHeight: 44, justifyContent: "center" }}
-          >
-            <Text style={{ color: colors.foregroundMuted, fontSize: size.body }}>{t("cancel")}</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={t("addComment")}
-            disabled={disabled}
-            onPress={onSubmit}
-            style={{ minHeight: 44, justifyContent: "center" }}
-          >
-            <Text
-              style={{
-                color: disabled ? colors.foregroundMuted : colors.accent,
-                fontSize: size.body,
-                fontWeight: "600",
-              }}
-            >
-              {saving ? t("loading") : t("addComment")}
-            </Text>
-          </Pressable>
-        </View>
       </View>
     </MobileOverlay>
   );

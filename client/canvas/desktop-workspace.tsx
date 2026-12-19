@@ -45,7 +45,6 @@ export interface DesktopWorkspaceProps {
   initialArtboardId?: string | null;
   onStartImplementation?(input: { slug: string; title: string; prompt: string }): Promise<"agent" | "chat">;
   onRenameDesign?(): void;
-  onOpenStorage?(): void;
 }
 
 /** Desktop three-column design workbench: catalogue, dual-mode stage and on-demand drawer over the live canvas. */
@@ -64,7 +63,6 @@ export function DesktopWorkspace({
   initialArtboardId,
   onStartImplementation,
   onRenameDesign,
-  onOpenStorage,
 }: DesktopWorkspaceProps) {
   const colors = theme.colors;
   const paseo = usePaseo();
@@ -449,10 +447,6 @@ export function DesktopWorkspace({
         {onRenameDesign ? <Pressable accessibilityRole="button" accessibilityLabel={t("renameDesign")} onPress={onRenameDesign}
           style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
           <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("renameDesign")}</Text>
-        </Pressable> : null}
-        {onOpenStorage ? <Pressable accessibilityRole="button" accessibilityLabel={t("menuOpenStorage")} onPress={onOpenStorage}
-          style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-          <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("menuOpenStorage")}</Text>
         </Pressable> : null}
         {!isReadOnly && workflow?.state === "drafting" && starter ? <Pressable accessibilityRole="button" accessibilityLabel={t("actionConfirmDesign")} disabled={actionBusy !== null} onPress={() => { setActionError(null); setConfirm("approve"); }}
           style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, opacity: actionBusy ? 0.5 : 1 }}>
