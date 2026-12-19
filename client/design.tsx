@@ -103,11 +103,11 @@ export function DesignLine({ theme, status, archived = false, onOpen }: { theme:
     onPress={event => { event?.stopPropagation?.(); onOpen(); }} style={({ pressed }) => [frame, pressed ? { opacity: 0.7 } : null]}>{content}</Pressable>;
 }
 
-export function DesignStatusCard({ theme, status, onOpen, onOpenArtboard, onOpenReport }: {
+/** A task's design as one compact, whole-card clickable row in the detail's 设计稿 tab. */
+export function DesignListCard({ theme, status, onOpen, onOpenReport }: {
   theme: PluginTheme;
   status?: DesignStatus | null;
   onOpen?: (slug?: string | null) => void;
-  onOpenArtboard?: (artboardId: string, slug?: string | null) => void;
   onOpenReport?: (reportId: string, slug?: string | null) => void;
 }) {
   const { colors } = theme;
@@ -115,65 +115,41 @@ export function DesignStatusCard({ theme, status, onOpen, onOpenArtboard, onOpen
   const slug = status.slug ?? null;
   const badge = designStatusBadge(status) ?? { label: designLegacyLabel(status), tone: "info" as Tone };
   const title = status.title ?? t("designs.cardUntitled");
+  const artboards = (status.stageArtboards ?? []).reduce((sum, stage) => sum + stage.artboards.length, 0);
+  const baseline = status.activeBaseline
+    ? t("designs.cardActiveBaseline", { version: status.activeBaseline })
+    : status.workingVersion ? t("designs.cardWorkingVersion", { version: status.workingVersion }) : null;
   const working = status.activeBaseline && status.workingVersion && status.workingVersion !== status.activeBaseline
-    ? ` · ${t("designs.cardWorkingVersion", { version: status.workingVersion })}`
-    : "";
-  const meta = status.activeBaseline
-    ? `${t("designs.cardActiveBaseline", { version: status.activeBaseline })}${working}`
-    : status.workingVersion
-      ? t("designs.cardWorkingVersion", { version: status.workingVersion })
-      : null;
+    ? t("designs.cardWorkingVersion", { version: status.workingVersion }) : null;
   const stats = [
+    artboards > 0 ? t("designs.cardArtboards", { count: artboards }) : null,
+    baseline,
+    working,
     (status.openDecisions ?? 0) > 0 ? t("designs.cardDecisions", { count: status.openDecisions ?? 0 }) : null,
     (status.openComments ?? 0) > 0 ? t("designs.cardComments", { count: status.openComments ?? 0 }) : null,
-    (status.reportCount ?? 0) > 0 ? t("designs.cardReports", { count: status.reportCount ?? 0 }) : null,
   ].filter((text): text is string => text !== null);
   const color = pillColor(theme, badge.tone);
-  const card = { gap: space.xs + 2, padding: space.md, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 };
-  const subPill = { flexDirection: "row" as const, alignItems: "center" as const, gap: 4, maxWidth: "100%" as const, minHeight: 28, paddingHorizontal: 8, paddingVertical: 2,
-    borderRadius: radius.full, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 };
-  return <View style={card}>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-      <Icon name="Palette" size={15} color={colors.accent} />
-      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title}</Text>
+  return <View style={{ borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
+    <Pressable accessibilityRole="button" accessibilityLabel={t("designs.open", { detail: title })} disabled={!onOpen} onPress={() => onOpen?.(slug)}
+      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, padding: space.md, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
+      <Icon name="Palette" size={16} color={colors.accent} />
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title}</Text>
+        {stats.length ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{stats.join(t("ui.metaSeparator"))}</Text> : null}
+      </View>
       <View style={{ flexShrink: 0, paddingHorizontal: 7, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, ...pillStyle(theme, badge.tone) }}>
         <Text numberOfLines={1} style={{ color, fontSize: fontSize.meta, fontWeight: "600" }}>{badge.label}</Text>
       </View>
-    </View>
-    {status.stageArtboards?.length ? <View style={{ gap: 6 }}>
-      {status.stageArtboards.map(stage => <View key={stage.stageId} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{stage.stageTitle}</Text>
-        {stage.artboards.map(artboard => <Pressable key={artboard.id} accessibilityRole="button"
-          accessibilityLabel={t("designs.openArtboard", { title: artboard.title })}
-          onPress={() => onOpenArtboard?.(artboard.id, slug)}
-          style={({ pressed }) => [subPill, { backgroundColor: pressed ? colors.surface2 : colors.surface0 }]}>
-          <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta }}>{artboard.title}</Text>
-          {artboard.changed ? <Text style={{ color: colors.accent, fontSize: fontSize.meta, fontWeight: "700" }}>·</Text> : null}
-        </Pressable>)}
-      </View>)}
-    </View> : null}
-    {status.reports?.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-      {status.reports.map(report => <Pressable key={report.id} accessibilityRole="button"
-        accessibilityLabel={t("designs.openReport", { title: report.title })}
+      <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />
+    </Pressable>
+    {status.reports?.length ? <View style={{ borderTopWidth: hairline, borderTopColor: colors.border }}>
+      {status.reports.map(report => <Pressable key={report.id} accessibilityRole="button" accessibilityLabel={t("designs.openReport", { title: report.title })}
         onPress={() => onOpenReport?.(report.id, slug)}
-        style={({ pressed }) => [subPill, { backgroundColor: pressed ? colors.surface2 : colors.surface0 }]}>
+        style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
         <Icon name="FileText" size={12} color={colors.accent} />
-        <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta }}>{report.title}</Text>
+        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta }}>{report.title}</Text>
+        <Icon name="ChevronRight" size={12} color={colors.foregroundMuted} />
       </Pressable>)}
     </View> : null}
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        {meta ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{meta}</Text> : null}
-        {stats.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-          {stats.map(text => <Text key={text} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{text}</Text>)}
-        </View> : null}
-      </View>
-      {onOpen ? <Pressable accessibilityRole="button" accessibilityLabel={t("designs.cardOverview")} onPress={() => onOpen(slug)}
-        style={({ pressed }) => ({ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 2, minHeight: 32, paddingHorizontal: 8, borderRadius: radius.md, borderWidth: hairline,
-          borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface0 })}>
-        <Text numberOfLines={1} style={{ color: colors.accent, fontSize: fontSize.meta, fontWeight: "600" }}>{t("designs.cardOverview")}</Text>
-        <Icon name="ChevronRight" size={13} color={colors.accent} />
-      </Pressable> : null}
-    </View>
   </View>;
 }

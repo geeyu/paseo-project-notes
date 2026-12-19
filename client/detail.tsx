@@ -7,10 +7,10 @@ import { cloneElement, useEffect, useMemo, useState, type ReactElement } from "r
 import { Modal, Icon } from "@getpaseo/plugin/client/react-native";
 import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
-import { ActionMenu, Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
-import { DueBadge, MARK_HUES, NoteMeta, StatusGlyph, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, WorkTypeBadge, workTypeOf, shortDay, type NoteActions, type SpaceSectionInfo } from "./ui";
+import { Banner, Button, Chip, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { MARK_HUES, NoteMeta, StatusSegmented, type NoteActions, type SpaceSectionInfo } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
-import { DesignStatusCard, designStatusList } from "./design";
+import { DesignListCard, designStatusList } from "./design";
 import { defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
 import { cancelQueuedRpc, type DesignStatus } from "../shared/launch";
@@ -69,8 +69,8 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const [filingOpen, setFilingOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
-  useEffect(() => { setRepairRevision(null); setActionError(null); setMoreOpen(false); }, [item.id, item.revision]);
+  const [tab, setTab] = useState<"overview" | "designs">("overview");
+  useEffect(() => { setRepairRevision(null); setActionError(null); setTab("overview"); }, [item.id, item.revision]);
   const loadHistory = useRpc(readHistoryRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), queryClient = useQueryClient();
   const readWorkflows = useRpc(workflowsReadRpc);
   const workflows = useQuery({ queryKey: ["project-notes", "workflows", currentLanguage()],
@@ -88,12 +88,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const preview = versions.find(version => version.revision === previewRevision);
   const designs = designStatusList(design);
   const canCreateDesign = Boolean(onCreateDesign) && item.kind === "task" && !trashed;
-  const moreActions = canCreateDesign ? [{
-    key: "create-design",
-    label: t("detail.createDesign"),
-    icon: "Palette",
-    onPress: () => { setMoreOpen(false); onCreateDesign?.(); },
-  }] : [];
+  const showTabs = item.kind === "task" && !trashed;
 
   const pages = spacePages ?? [];
   const entries = launches ? launchEntries(launches.directory, item.id, launches.records(item.id)) : [];
@@ -176,19 +171,24 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       <View style={{ gap: space.xs }}>
         <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
           <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.heading, lineHeight: 25, fontWeight: "600" }}>{item.title}</Text>
-          {moreActions.length && !compact ? <IconButton theme={theme} icon="Ellipsis" label={t("detail.more")} onPress={() => setMoreOpen(true)} /> : null}
         </View>
         <NoteMeta theme={theme} item={item} project={project} />
-        {!trashed ? designs.map((entry, index) => <DesignStatusCard
-          key={entry.slug ?? index}
-          theme={theme}
-          status={entry}
-          onOpen={onOpenDesign}
-          {...(onOpenDesignArtboard ? { onOpenArtboard: onOpenDesignArtboard } : {})}
-          {...(onOpenDesignReport ? { onOpenReport: onOpenDesignReport } : {})}
-        />) : null}
       </View>
       {item.kind === "task" && !trashed ? <StatusSegmented theme={theme} value={item.status} onChange={status => { if (status !== item.status && !busy) actions.status(item, status); }} /> : null}
+      {showTabs ? <View accessibilityRole="tablist" accessibilityLabel={t("detail.tabsLabel")} testID="detail-tabs" style={{ flexDirection: "row", padding: 3, gap: space.xxs, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
+        {([
+          { key: "overview" as const, label: t("detail.tabOverview") },
+          { key: "designs" as const, label: designs.length ? t("detail.tabDesignsCount", { count: designs.length }) : t("detail.tabDesigns") },
+        ]).map(entry => {
+          const selected = tab === entry.key;
+          return <Pressable key={entry.key} accessibilityRole="tab" accessibilityLabel={entry.label} aria-selected={selected} accessibilityState={{ selected }}
+            onPress={() => setTab(entry.key)}
+            style={({ pressed }) => ({ flex: 1, minHeight: 32, alignItems: "center", justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm,
+              backgroundColor: selected ? colors.surface0 : pressed ? colors.surface1 : "transparent", borderWidth: selected ? hairline : 0, borderColor: colors.border })}>
+            <Text numberOfLines={1} style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{entry.label}</Text>
+          </Pressable>;
+        })}
+      </View> : null}
       {!trashed && item.kind === "task" && waiting ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
         <Chip theme={theme} label={t("detailUi.waitingConfirm")} tone="warning" selected onPress={() => undefined} />
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("detailUi.waitingHint")}</Text>
@@ -197,13 +197,24 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       {blockers.length ? <Banner theme={theme} tone="warning" message={blockers[0]!.message}
         action={onOpenSettings ? { label: t("detailUi.goSettings"), onPress: onOpenSettings } : undefined} /> : null}
       {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
-      {inlineActions && !primaryFooter ? <View style={{ gap: space.sm }}>
+      {tab === "overview" && inlineActions && !primaryFooter ? <View style={{ gap: space.sm }}>
         {primaryButton ? <View style={{ flexDirection: "row" }}>{cloneElement(primaryButton as ReactElement<{ grow?: boolean; variant?: string }>, { grow: true })}</View> : null}
         {secondaryButtons.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
           {secondaryButtons.map(button => cloneElement(button as ReactElement<{ grow?: boolean; variant?: string }>, { grow: false, variant: "secondary" }))}
         </View> : null}
       </View> : null}
     </View>
+    {showTabs && tab === "designs" ? <View testID="detail-designs" style={{ gap: space.sm }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.designsTitle", { count: designs.length })}</Text>
+        {canCreateDesign ? <Button theme={theme} label={t("detail.newArtboard")} icon="Plus" size="sm" onPress={() => onCreateDesign?.()} /> : null}
+      </View>
+      {designs.length ? designs.map((entry, index) => <DesignListCard key={entry.slug ?? index} theme={theme} status={entry}
+        onOpen={onOpenDesign} onOpenReport={onOpenDesignReport} />)
+        : <View style={{ alignItems: "center", padding: space.lg, borderRadius: radius.md, borderWidth: hairline, borderStyle: "dashed", borderColor: colors.border }}>
+          <Text style={{ textAlign: "center", color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{t("detail.noDesigns")}</Text>
+        </View>}
+    </View> : <>
     <View style={{ gap: space.sm }}>
       {item.body ? <NoteBody theme={theme} body={item.body} hostId={hostId} onOpenImage={setImagePreview} />
         : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.noBody")}</Text>}
@@ -216,7 +227,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
           <Text numberOfLines={1} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>
             {poolName ?? t("board.unnamedProject")}
           </Text>
-          {onFiling ? <Button theme={theme} label={t("detail.move")} icon="FolderInput" size="sm" variant="ghost" disabled={busy} onPress={() => setFilingOpen(value => !value)} /> : null}
         </View>
         {filingOpen && onFiling ? <View style={{ gap: 2, padding: space.xs, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
           {pools?.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} onPress={() => { onFiling(pool.id); setFilingOpen(false); }}
@@ -225,22 +235,9 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
           </Pressable>)}
         </View> : null}
       </> : null}
-      <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.sm }}>
-        <View style={{ gap: space.xs }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("detail.due")}</Text>
-          {item.due ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
-            <DueBadge theme={theme} item={item} />
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, fontVariant: ["tabular-nums"] }}>{shortDay(item.due)}</Text>
-          </View> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.dueNone")}</Text>}
-        </View>
-        <View style={{ gap: space.xs, flexShrink: 1, minWidth: 0 }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("detail.tags")}</Text>
-          {item.tags?.length ? <TagChips theme={theme} tags={item.tags} max={12} /> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.tagsNone")}</Text>}
-        </View>
-      </View>
-      <Divider theme={theme} />
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
-        {compact && hideStart && hideEdit ? <Chip theme={theme} icon="Copy" label={t("detail.copy")} onPress={() => actions.copy(item)} /> : null}
+        <Chip theme={theme} icon="Copy" label={t("detail.copy")} onPress={() => actions.copy(item)} />
+        {item.kind === "task" && onFiling ? <Chip theme={theme} icon="FolderInput" label={t("detail.move")} onPress={() => { if (!busy) setFilingOpen(value => !value); }} /> : null}
         <Chip theme={theme} icon="Pin" label={item.pinned ? t("detail.pinned") : t("detail.pin")} selected={item.pinned} tone={item.pinned ? MARK_HUES.pinned : undefined} onPress={() => { if (!busy) actions.update(item, { pinned: !item.pinned }); }} />
         <Chip theme={theme} icon="Flag" label={high ? t("detail.priority") : t("detail.markPriority")} selected={high} tone={high ? MARK_HUES.high : undefined} onPress={() => { if (!busy) actions.update(item, { priority: high ? "normal" : "high" }); }} />
         {quick && item.kind === "prompt" ? <Chip theme={theme} icon="Zap" label={quick.on ? t("detail.quickOn") : t("detail.quickOff")} selected={quick.on} tone={quick.on ? "violet" : undefined} onPress={() => { if (!busy) quick.toggle(); }} /> : null}
@@ -278,8 +275,10 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       </> : null}
     </View> : null}
     {/* 启动记录: the single list of this task's launches, sessions and retries. */}
-    {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} onNewSession={() => actions.start(item)} onOpenSpace={spaceInfo && onOpenSpace ? () => onOpenSpace(spaceInfo.workspaceId) : undefined} onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace} /> : null}
-    <ActionMenu theme={theme} title={t("detail.more")} open={moreOpen} onClose={() => setMoreOpen(false)} actions={moreActions} />
+    {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} onNewSession={() => actions.start(item)} onOpenSpace={spaceInfo && onOpenSpace ? () => onOpenSpace(spaceInfo.workspaceId) : undefined} onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace}
+      designCount={designs.length} designSlug={designs[0]?.slug ?? null} designBadgeLabel={t("launchStatus.design")}
+      onOpenDesign={onOpenDesign ? (designs.length > 1 ? () => setTab("designs") : (slug) => onOpenDesign(slug ?? designs[0]?.slug ?? null)) : undefined} /> : null}
+    </>}
     <Modal title={imagePreview ? t("detail.imageOpen") : ""} open={imagePreview !== null} onOpenChange={open => { if (!open) setImagePreview(null); }}>
       <Modal.Content contentContainerStyle={{ padding: space.md, gap: space.md }}>
         {imagePreview ? <MediaPicture image={imagePreview} /> : null}

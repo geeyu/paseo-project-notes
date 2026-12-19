@@ -25,7 +25,7 @@ import { isTemplate, quickChanges, quickCorrections, useQuickList, useQuickSave 
 import { quickRef, type QuickEntry } from "../shared/quick";
 import type { QuickToggle } from "./detail";
 import { readTaxonomyRpc, writeTaxonomyRpc, type Pool, type SavedFilter, type TaxonomyOperation } from "../shared/taxonomy";
-import { hasActiveFilters, matchesFilters, spaceKeyOfItem, useNotesFilters } from "./store";
+import { hasActiveFilters, matchesFilters, useNotesFilters } from "./store";
 import type { ScopeSelection } from "./taxonomy";
 import { spaceKeyForNote, spaceOfNote, useSpaceConfig, useSpacePanelQuery, type SpacePanelTarget } from "./space-panel";
 import { readPref, writePref } from "./prefs";
@@ -34,8 +34,6 @@ import { readPref, writePref } from "./prefs";
 export interface NotesServices {
   directory: AgentDirectory;
   quick: QuickStore;
-  /** Opens the host's project settings screen (the top bar's ⚙); wired by index.client.tsx. */
-  openSettings?: () => void;
   /** Opens a Space workspace in Paseo; falls back to `navigation.openWorkspace`. */
   openWorkspace?: (workspaceId: string) => void;
 }
@@ -459,8 +457,8 @@ export function useBoardController({ host, navigation, services, params, default
   }), [scoped, spaceOf, spaceEntries, poolLabel]);
   const searched = useMemo(() => indexed.filter(entry => !needle || entry.text.includes(needle)).map(entry => entry.item), [indexed, needle]);
   const visibleItems = useMemo(() => searched.filter(item => matchesFilters(item, { ...filters, kind: "all" }, {
-    hasDesign: Boolean(designs[item.id]), waiting: waitingIds.has(item.id), spaceKey: spaceKeyForNote(spaceMode, item) ?? spaceKeyOfItem(item),
-  })), [searched, filters, designs, waitingIds, spaceMode]);
+    poolId: poolOf(item),
+  })), [searched, filters, poolOf]);
   const kindCounts = useMemo(() => { const result: Record<NoteKind, number> = { task: 0, prompt: 0, idea: 0 }; for (const item of activeItems) result[item.kind]++; return result; }, [activeItems]);
   const boardView = kind === "task" && !filters.includeTrash && !compact && boardLayout && width >= BOARD_MIN_WIDTH;
   // The phone keeps the same three statuses: tabs, swipeable pages, a tinted page per status.
@@ -596,8 +594,6 @@ export function useBoardController({ host, navigation, services, params, default
   /** Opens 启动设置 for this note, where the Agent 配置 (and workspace options) can be picked by hand. */
   const chooseAgent = (item: BoardItem) => { setLaunchItem(item); setLaunchOpen(true); };
   const chooseAgentFromDetail = (item: BoardItem) => { setSheet(null); setDetailStack([]); chooseAgent(item); };
-  /** 创建并开始 with 选智能体: save the draft, then open 启动设置 on the saved note. */
-  const startWithAgent = async (fields: NoteFields) => save(true, fields, true);
   const unbindWorkspaceFrom = async (launchId: string) => {
     try {
       await unbindWorkspace({ launchId });
@@ -608,7 +604,7 @@ export function useBoardController({ host, navigation, services, params, default
     } catch (error) { if (mounted.current) setOperationError(errorText(error)); }
   };
   const updateDraft = (fields: Partial<Editor["fields"]>) => setSheet(current => current?.mode === "editor" ? { ...current, editor: { ...current.editor, fields: { ...current.editor.fields, ...fields } } } : current);
-  const save = async (start = false, override?: NoteFields, askAgent = false, workflowId?: string) => {
+  const save = async (start = false, override?: NoteFields, askAgent = false, workflowId?: string, profileId?: string) => {
     if (sheet?.mode !== "editor") return;
     const { editor: draft, returnTo } = sheet;
     if (!projects.some(project => project.id === draft.projectId)) { setOperationError(t("board.invalidProject")); return; }
@@ -639,7 +635,7 @@ export function useBoardController({ host, navigation, services, params, default
     if (!fields.title.trim()) { setOperationError(t(creating ? "schema.bodyRequired" : "schema.titleRequired")); return; }
     if (creating) {
       // A new card must be visible where it lands: clear any narrowing that would hide it.
-      setFilters({ kind: fields.kind, includeTrash: false, status: "all", workType: "all", priority: "all", tag: null, due: "all", hasDesign: false, waiting: false, spaceKey: null });
+      setFilters({ kind: fields.kind, includeTrash: false, workType: "all", priority: "all", poolId: null });
       setSearch("");
       if (selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs" || selection.kind === "filter") setSelection({ kind: "all" });
       if (fields.kind === "task") openSection(`status:${fields.status}`);
@@ -652,7 +648,7 @@ export function useBoardController({ host, navigation, services, params, default
         if (start) {
           const created = result.board.items.find(item => item.id === result.itemId);
           if (created && askAgent) chooseAgent(created);
-          else if (created) void startNote(created, workflowId);
+          else if (created) void startNote(created, workflowId, profileId);
         } else toast.show(t("library.saved"), { variant: "success" });
       }).catch(error => {
         if (!mounted.current) return;
@@ -721,14 +717,14 @@ export function useBoardController({ host, navigation, services, params, default
   };
 
   /** One click starts a note in its configured repository with the remembered Agent 配置; 启动设置 can change it. */
-  const startNote = async (item: BoardItem, workflow?: string) => {
+  const startNote = async (item: BoardItem, workflow?: string, profileId?: string) => {
     if (starting.current.has(item.id)) return;
     starting.current.add(item.id);
     setPendingKey(itemKey(item));
     try {
       setSheet(null);
       const result = await orchestrate({ launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
-        sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId, ...(item.repoId ? { repoId: item.repoId } : {}), ...(workflow ? { workflow } : {}) });
+        sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId, ...(item.repoId ? { repoId: item.repoId } : {}), ...(workflow ? { workflow } : {}), ...(profileId ? { profileId } : {}) });
       void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", host.id] });
       void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] });
       if (!mounted.current) return;
@@ -795,10 +791,6 @@ export function useBoardController({ host, navigation, services, params, default
   });
 
   const openSpacePanel = (target?: SpacePanelTarget) => { setSpaceTarget(target); setSpaceOpen(true); };
-  const openSettings = () => {
-    if (services?.openSettings) services.openSettings();
-    else toast.show(t("boardShell.settingsUnavailable"), { variant: "success" });
-  };
   const detailOnOpenSpace = openWorkspace ? (workspaceId?: string) => { if (workspaceId) openWorkspace(workspaceId); } : undefined;
   const syncState: "stale" | "error" | "syncing" | null = board.isError ? (board.data ? "stale" : "error") : refreshing ? "syncing" : null;
   const activePoolId = selection.kind === "pool" ? selection.poolId : activeFilter?.poolId ?? null;
@@ -819,12 +811,12 @@ export function useBoardController({ host, navigation, services, params, default
     closedSections, openSection, toggleSection,
     sheet, setSheet, sheetItem, detailStack, editor, editorParent, editorRepos, editorChangedElsewhere, latestEditorItem,
     detailTree, detailChildren, detailOnOpenSpace,
-    openCreate, closeSheet, cancelEditor, backFromDetail, dismissSheet, updateDraft, save, startWithAgent,
+    openCreate, closeSheet, cancelEditor, backFromDetail, dismissSheet, updateDraft, save,
     launchItem, launchOpen, closeLaunch, chooseAgent, chooseAgentFromDetail,
     bindItem, setBindItem, purgeItem, setPurgeItem, purging, confirmPurge, actionPurge, actionEmptyTrash,
     operationError, setOperationError, pendingKey, selectedIds, setSelectedIds, selectedItems, toggleSelect,
     moving, setMoving, bulkBusy, bulkChange, moveSelected, cardMenu, setCardMenu,
-    launches, openAgent, openWorkspace, openSettings, quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, quickNote, changeQuick, quickFor,
+    launches, openAgent, openWorkspace, quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, quickNote, changeQuick, quickFor,
     restoreVersion, repairHistory, unbindWorkspaceFrom, openDetail, startNote, actions, filing,
     unavailable, unavailableText,
   };

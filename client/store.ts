@@ -1,29 +1,22 @@
 import { createContext, createElement, useCallback, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
-import type { BoardItem, NoteKind, TaskStatus } from "../shared/schema";
+import type { BoardItem, NoteKind } from "../shared/schema";
 import type { WorkflowConfig } from "../shared/workflows";
-import { matchesDue, tagMatches } from "../shared/organize";
 
-/** A task's work type; kept here so pure filter helpers need no React Native imports. */
-export type WorkType = NonNullable<BoardItem["workType"]>;
-
-/** The one shared filter state of the board, list, search results and archive. */
+/** The one shared filter state of the board, list and search results. */
 export interface NotesFilters {
-  status: TaskStatus | "all";
-  spaceKey: string | null;
   kind: NoteKind | "all";
+  poolId: string | null;
   workType: WorkType | "all";
   priority: "all" | "high";
   includeTrash: boolean;
-  hasDesign: boolean;
-  waiting: boolean;
-  tag: string | null;
-  due: "all" | "today" | "overdue" | "week";
 }
 
 export const DEFAULT_NOTES_FILTERS: Readonly<NotesFilters> = {
-  status: "all", spaceKey: null, kind: "all", workType: "all", priority: "all",
-  includeTrash: false, hasDesign: false, waiting: false, tag: null, due: "all",
+  kind: "all", poolId: null, workType: "all", priority: "all", includeTrash: false,
 };
+
+/** A task's work type; kept here so pure filter helpers need no React Native imports. */
+export type WorkType = NonNullable<BoardItem["workType"]>;
 export const defaultNotesFilters = (): NotesFilters => ({ ...DEFAULT_NOTES_FILTERS });
 
 export const NOTES_FILTERS_STORAGE_KEY = "project-notes.filters";
@@ -75,13 +68,6 @@ export function pagePillState(status: string): PagePillState {
   }
 }
 
-/** The Space key a note belongs to when it only knows its pool or repository. */
-export function spaceKeyOfItem(item: Pick<BoardItem, "poolId" | "repoId">): string | null {
-  if (item.poolId) return `pool:${item.poolId}`;
-  if (item.repoId) return `repo:${item.repoId}`;
-  return null;
-}
-
 /** Mirrors `workTypeOf` in ui.tsx without pulling React Native into pure helpers. */
 function workTypeFor(item: Pick<BoardItem, "workType" | "tags">): WorkType {
   if (item.workType) return item.workType;
@@ -90,73 +76,37 @@ function workTypeFor(item: Pick<BoardItem, "workType" | "tags">): WorkType {
   return "requirement";
 }
 
-const DAY = 24 * 60 * 60 * 1000;
-function dayNumber(day: string): number | null {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
-  if (!match) return null;
-  return Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) / DAY;
-}
-
 export interface FilterMatchOptions {
-  /** Today as `YYYY-MM-DD`; defaults to the local day. */
-  today?: string;
-  /** Whether the note has a design (read from design status). */
-  hasDesign?: boolean;
-  /** Whether a page of the note is waiting for the user (idle or needs input). */
-  waiting?: boolean;
-  /** The note's Space key when the board knows it; defaults to pool/repo derivation. */
-  spaceKey?: string | null;
-}
-
-function localDayString(): string {
-  const now = new Date();
-  const month = String(now.getMonth() + 1).padStart(2, "0"), day = String(now.getDate()).padStart(2, "0");
-  return `${now.getFullYear()}-${month}-${day}`;
+  /** The note's pool on the board; defaults to its pool or the board it lives in. */
+  poolId?: string | null;
 }
 
 /** Pure filter match shared by the board, list and search results. */
 export function matchesFilters(item: BoardItem, filters: NotesFilters, options: FilterMatchOptions = {}): boolean {
   if (!filters.includeTrash && item.deletedAt !== null) return false;
   if (filters.kind !== "all" && item.kind !== filters.kind) return false;
-  if (filters.status !== "all" && (item.kind !== "task" || item.status !== filters.status)) return false;
   if (filters.workType !== "all" && (item.kind !== "task" || workTypeFor(item) !== filters.workType)) return false;
   if (filters.priority === "high" && item.priority !== "high") return false;
-  if (filters.tag !== null && !(item.tags ?? []).some(tag => tagMatches(tag, filters.tag))) return false;
-  if (filters.hasDesign && !options.hasDesign) return false;
-  if (filters.waiting && !options.waiting) return false;
-  if (filters.spaceKey !== null) {
-    const key = options.spaceKey !== undefined ? options.spaceKey : spaceKeyOfItem(item);
-    if (key !== filters.spaceKey) return false;
-  }
-  if (filters.due !== "all") {
-    if (item.kind !== "task" || !item.due) return false;
-    const due = dayNumber(item.due), today = dayNumber(options.today ?? localDayString());
-    if (due === null || today === null) return false;
-    if (filters.due === "today" && due !== today) return false;
-    if (filters.due === "overdue" && !(due < today && item.status !== "done")) return false;
-    if (filters.due === "week" && !(due >= today && due <= today + 6)) return false;
+  if (filters.poolId !== null) {
+    const pool = options.poolId !== undefined ? options.poolId : item.poolId ?? item.projectId;
+    if (pool !== filters.poolId) return false;
   }
   return true;
 }
 
 export function hasActiveFilters(filters: NotesFilters): boolean {
-  return filters.status !== "all" || filters.spaceKey !== null || filters.kind !== "all" || filters.workType !== "all"
-    || filters.priority !== "all" || filters.includeTrash || filters.hasDesign || filters.waiting || filters.tag !== null || filters.due !== "all";
+  return filters.kind !== "all" || filters.poolId !== null || filters.workType !== "all"
+    || filters.priority !== "all" || filters.includeTrash;
 }
 
 function validFilters(value: unknown): Partial<NotesFilters> {
   if (typeof value !== "object" || value === null) return {};
   const record = value as Record<string, unknown>, next: Partial<NotesFilters> = {};
-  if (record.status === "all" || record.status === "todo" || record.status === "doing" || record.status === "done") next.status = record.status;
-  if (record.spaceKey === null || typeof record.spaceKey === "string") next.spaceKey = record.spaceKey;
   if (record.kind === "all" || record.kind === "task" || record.kind === "prompt" || record.kind === "idea") next.kind = record.kind;
+  if (record.poolId === null || typeof record.poolId === "string") next.poolId = record.poolId;
   if (record.workType === "all" || record.workType === "requirement" || record.workType === "bug" || record.workType === "chore") next.workType = record.workType;
   if (record.priority === "all" || record.priority === "high") next.priority = record.priority;
   if (typeof record.includeTrash === "boolean") next.includeTrash = record.includeTrash;
-  if (typeof record.hasDesign === "boolean") next.hasDesign = record.hasDesign;
-  if (typeof record.waiting === "boolean") next.waiting = record.waiting;
-  if (record.tag === null || typeof record.tag === "string") next.tag = record.tag;
-  if (record.due === "all" || record.due === "today" || record.due === "overdue" || record.due === "week") next.due = record.due;
   return next;
 }
 

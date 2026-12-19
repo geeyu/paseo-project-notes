@@ -7,7 +7,6 @@
     "screenTitle": "项目",
     "designsScreenTitle": "设计稿",
     "promptsTitle": "提示词库",
-    "settingsTitle": "项目设置",
     "openNotes": "打开项目",
     "openProjects": "打开项目 · 全部项目",
     "keywordBrand": "项目",
@@ -75,11 +74,6 @@
     "designPillNeedsSync": "设计 · 待同步",
     "designPillApproved": "设计 · {version}"
   },
-  "settings": {
-    "description": "按项目整理任务、提示词和想法。",
-    "title": "项目设置",
-    "sectionsInfo": "语言、生命周期与流程配置分为独立小节，保存后立即生效。"
-  },
   "ui": {
     "task": "任务",
     "prompt": "提示词",
@@ -100,8 +94,6 @@
     "metaSeparator": "·",
     "overdue": "逾期",
     "dueToday": "今天到期",
-    "tagMore": "还有其他标签",
-    "tagFilter": "按标签「{tag}」筛选",
     "clearPriority": "取消重点：{title}",
     "markPriority": "标记重点：{title}",
     "unpin": "取消置顶：{title}",
@@ -137,22 +129,13 @@
     "priority": "重点",
     "pin": "置顶",
     "errorDraftKept": "{error} 草稿已保留。",
-    "due": "截止日期",
-    "dueHint": "不填就是没有截止",
-    "dueToday": "今天",
-    "dueTomorrow": "明天",
-    "dueThisWeek": "本周内",
-    "dueClear": "清除",
-    "tags": "标签",
-    "tagsHint": "用逗号分隔；多级标签写成 父/子，如 ddd/xxxx",
-    "tagsPlaceholder": "例如：线上问题, 待评审",
-    "dueCustom": "或填写具体日期",
+    "execAgent": "执行 Agent",
+    "agentDefault": "默认（跟随 Paseo）",
     "imageRemove": "从正文移除这张图片",
     "imageMissing": "图片缺失",
     "filing": "归属",
     "changeFiling": "更改",
     "newIn": "在「{name}」新建任务",
-    "projectLocked": "所属项目：{name}，不可更改",
     "childOf": "子任务：{title}",
     "aiDone": "已用 AI 整理",
     "aiLocal": "AI 不可用，已按关键词整理",
@@ -169,13 +152,10 @@
     "repoUnbound": "当前需求池未绑定仓库，启动时默认第一个 Paseo 项目。",
     "repoEmpty": "没有可用的代码仓库。",
     "create": "创建",
-    "chooseAgent": "选智能体…",
     "aiApplied": "已把建议填入当前手记，保存后生效。",
     "aiNewUnavailable": "编辑已有手记时不能直接新建任务；可先「只改当前手记」或从看板新建。",
     "repoPickerLabel": "选择代码仓库",
-    "mobileBodyHintTask": "直接说要做的事，标题会自动生成",
-    "moreOptions": "更多选项",
-    "lessOptions": "收起选项"
+    "mobileBodyHintTask": "直接说要做的事，标题会自动生成"
   },
   "detail": {
     "start": "开始处理",
@@ -205,10 +185,6 @@
     "quickOn": "一键发送已开",
     "quickHint": "已显示在每个 Agent 的输入框上方，点按即发；会打断回合或取消审批时先问你。",
     "quickTemplateHint": "含变量：点按胶囊会先打开填写。",
-    "due": "截止",
-    "dueNone": "未设置",
-    "tags": "标签",
-    "tagsNone": "没有标签",
     "imageOpen": "查看大图",
     "imageClose": "关闭",
     "move": "移动到需求池",
@@ -216,7 +192,13 @@
     "chooseAgent": "选智能体",
     "startDesign": "开始设计",
     "more": "更多",
-    "createDesign": "新建空白设计画板"
+    "tabsLabel": "任务详情切换",
+    "tabOverview": "概览",
+    "tabDesigns": "设计稿",
+    "tabDesignsCount": "设计稿 ({count})",
+    "designsTitle": "本任务设计稿 · {count} 份",
+    "newArtboard": "新建画板",
+    "noDesigns": "还没有设计稿 · 启动「先出设计稿」后 Agent 会自动创建"
   },
   "board": {
     "operationFailed": "操作没有完成，请重试。",
@@ -371,11 +353,9 @@
     "cardUntitled": "未命名设计稿",
     "cardActiveBaseline": "基线：{version}",
     "cardWorkingVersion": "工作版 {version}",
+    "cardArtboards": "{count} 张画板",
     "cardDecisions": "{count} 项待拍板",
     "cardComments": "{count} 条未解决批注",
-    "cardReports": "{count} 份内附报告",
-    "cardOverview": "总览与决策",
-    "openArtboard": "打开画板：{title}",
     "openReport": "打开报告：{title}"
   },
   "quick": {
@@ -441,7 +421,9 @@
     "uncertainRetry": "重试",
     "uncertainAbandon": "放弃",
     "uncertainHint": "按同一 launchId 重试会复用已创建的页面，不会开第二个；放弃则记录标为已放弃。",
-    "openSpace": "打开 Space"
+    "openSpace": "打开 Space",
+    "design": "设计稿",
+    "designMultiple": "设计稿 · {count} 份"
   },
   "launchUi": {
     "prepared": "启动请求已确认",
@@ -771,13 +753,6 @@
     "noPath": "浏览器没有给出文件路径，这个文件无法引用。"
   },
   "lifecycle": {
-    "title": "任务完成后的会话",
-    "info": "完成即归档：任务标记为完成后，归档它启动的会话及其工作区，由 Paseo 移除 worktree 释放磁盘；取消完成会还原工作区和对话，不会给 Agent 发消息。",
-    "archiveLabel": "完成后自动归档关联会话",
-    "archiveHint": "归档工作区后 Paseo 会移除它的 worktree，释放 node_modules 等占用的磁盘。",
-    "restoreLabel": "取消完成时还原会话与工作区",
-    "restoreHint": "还原会重新创建 worktree 并重新打开对话。",
-    "saveFailed": "设置没有保存，请重试。",
     "archivedToast": "已完成，关联会话已归档",
     "restoredToast": "已恢复，关联会话正在还原"
   },
@@ -871,26 +846,11 @@
     "queuedCancelled": "已取消排队。"
   },
   "workflowSettings": {
-    "title": "默认执行方式",
-    "description": "任务开始处理或开始设计时使用的 Agent 与工作区复用方式，修改后自动保存。",
-    "loading": "正在读取设置…",
-    "loadFailed": "读取设置失败：{error}",
-    "reload": "重新读取",
-    "saved": "已保存，下一次启动生效。",
-    "saveFailed": "保存失败：{error}",
     "levelError": "错误",
     "levelWarning": "警告",
-    "devAgent": "默认开发 Agent",
-    "devAgentAuto": "自动跟随 Paseo 默认（auto）",
-    "devAgentHint": "开始处理任务时使用的 Agent；旧配置指向不存在的预设时自动跟随默认。",
-    "designAgent": "默认设计 Agent",
-    "designAgentSame": "与开发相同",
-    "workspaceMode": "工作区策略",
-    "workspaceModeHint": "任务复用同一个 Space 的依据与隔离方式。",
     "spaceModePerPool": "按需求池复用",
     "spaceModePerRepo": "按仓库复用",
-    "spaceModePerTask": "每任务独立",
-    "agentsFailed": "读取 Agent 预设失败：{error}"
+    "spaceModePerTask": "每任务独立"
   },
   "designLibrary": {
     "title": "设计稿",
@@ -1185,26 +1145,15 @@
     "tabLog": "Space 归档记录"
   },
   "filters": {
-    "searchPlaceholder": "搜索标题、正文、标签、模块、Space…",
-    "current": "当前筛选",
     "clearAll": "清除全部",
+    "reset": "重置",
+    "apply": "应用筛选",
     "activeCount": "{count} 项筛选",
     "chipLabel": "{name}：{value}",
-    "groupKind": "内容",
-    "groupStatus": "任务状态",
-    "groupSpace": "Space",
+    "groupPool": "归属项目",
     "groupWorkType": "类型",
     "groupPriority": "优先级",
-    "groupTag": "标签",
-    "groupDue": "截止日",
-    "groupMore": "其它",
-    "all": "全部",
-    "dueToday": "今天",
-    "dueWeek": "本周",
-    "dueOverdue": "已逾期",
-    "includeTrash": "包含回收站",
-    "hasDesign": "有设计稿",
-    "waiting": "等待确认"
+    "all": "全部"
   },
   "guide": {
     "title": "欢迎使用项目手记",
@@ -1224,8 +1173,6 @@
     "viewLabel": "视图切换",
     "viewBoard": "看板",
     "viewList": "列表",
-    "projectSettings": "项目设置",
-    "settingsUnavailable": "当前宿主没有打开项目设置的入口。",
     "kindCount": "{count} 条",
     "emptyFiltered": "当前筛选下没有结果",
     "noMatchesFiltered": "没有找到「{query}」相关的手记",

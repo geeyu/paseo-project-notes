@@ -67,6 +67,7 @@ test("create: a new card is visible even when a type filter or search would hide
   await open(page);
   await page.getByRole("button", { name: "筛选", exact: true }).click();
   await page.getByTestId("filter-worktype-requirement").click();
+  await page.getByRole("button", { name: "应用筛选", exact: true }).click();
   await page.getByRole("textbox", { name: "搜索任务" }).fill("找不到我");
   await button(page, "新建任务").click();
   const dialog = page.getByRole("dialog", { name: "新建任务" });
@@ -85,17 +86,15 @@ test("detail: the body reads before its metadata", async ({ page }, info) => {
   expect(bodyBox!.y).toBeLessThan(propertiesBox!.y);
 });
 
-test("create: secondary attributes stay collapsed on phones and open with 更多选项", async ({ page }, info) => {
+test("create: the form stays minimal on every width with an inline Agent picker", async ({ page }) => {
   await open(page);
   await button(page, "新建任务").click();
   const dialog = page.getByRole("dialog", { name: "新建任务" });
-  if (info.project.name !== "mobile") {
-    await expect(dialog.getByText("截止日期", { exact: true })).toBeVisible();
-    return;
-  }
   await expect(dialog.getByText("截止日期", { exact: true })).toHaveCount(0);
-  await dialog.getByRole("button", { name: "更多选项", exact: true }).click();
-  await expect(dialog.getByText("截止日期", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("标签", { exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "更多选项", exact: true })).toHaveCount(0);
+  await expect(dialog.getByText("执行 Agent", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("默认（跟随 Paseo）", { exact: true })).toBeVisible();
 });
 
 test("create: a bug report in the body is filed as a bug with high priority", async ({ page }) => {
@@ -115,7 +114,10 @@ test("edit: from the detail sheet, one update with the item's revision, back to 
   await button(page, "整理 2.0 迁移后的发布清单").click();
   await button(page, "编辑").click();
   const dialog = page.getByRole("dialog", { name: "编辑任务" });
-  await expect(dialog.getByRole("button", { name: "所属项目：web-app，不可更改" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: /不可更改/ })).toHaveCount(0);
+  await expect(dialog.getByText("截止日期", { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText("标签", { exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole("tablist", { name: "状态", exact: true })).toBeVisible();
   await dialog.getByRole("textbox", { name: "标题" }).fill("整理 2.0 迁移后的发布清单与回滚步骤");
   await dialog.getByRole("button", { name: "保存", exact: true }).click();
   if (info.project.name === "mobile") await expect(page.getByText("整理 2.0 迁移后的发布清单与回滚步骤", { exact: true }).first()).toBeVisible();
@@ -235,10 +237,21 @@ test("phone: status tabs page through 进行中 / 待办 / 已完成 on tinted g
   expect(new Set(grounds as string[]).size).toBe(3);
   await done.click();
   await expect(done).toHaveAttribute("aria-selected", "true");
-  // The toolbar filter button opens the same panel that carries the due/tag choices on a phone.
+  // The toolbar filter button opens a scrollable modal with only pool, type and priority.
   await button(page, "筛选").click();
   await expect(page.getByTestId("filter-panel")).toBeVisible();
-  await expect(page.getByRole("button", { name: "今天", exact: true })).toBeVisible();
+  await expect(page.getByTestId("filter-pool-all")).toBeVisible();
+  await expect(page.getByRole("button", { name: "应用筛选", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "今天", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "应用筛选", exact: true }).click();
+  await expect(page.getByTestId("filter-panel")).toHaveCount(0);
+});
+
+test("more menu: project settings is gone", async ({ page }, info) => {
+  await open(page);
+  if (info.project.name === "mobile") await button(page, "更多操作").click();
+  else await page.getByRole("button", { name: "更多操作" }).click();
+  await expect(page.getByRole("button", { name: "项目设置" })).toHaveCount(0);
 });
 
 test("sessions: a note's launch history starts a new session", async ({ page }) => {

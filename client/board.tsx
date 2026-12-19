@@ -7,7 +7,6 @@ import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot, type NoteKind, type TaskStatus } from "../shared/board";
 import { NoteDetail } from "./detail";
 import { WideSheet } from "./wide-sheet";
-import { collectTags } from "../shared/organize";
 import { EditorForm, editorFor } from "./editor";
 import { ActionMenu, Banner, Button, Chip, ChipBar, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, space, toneColor, withAlpha, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
@@ -39,7 +38,7 @@ const COMPACT_ORDER: TaskStatus[] = ["doing", "todo", "done"];
 export function NotesSurface(props: PluginSurfaceProps & { services?: NotesServices; params?: PluginScreenProps["params"] }) {
   return <>
     <NotesApp key={props.host.id} {...props} />
-    {props.theme ? <OnboardingGuide theme={props.theme} onOpenSettings={props.services?.openSettings} /> : null}
+    {props.theme ? <OnboardingGuide theme={props.theme} /> : null}
   </>;
 }
 
@@ -100,10 +99,10 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     designFocusNote, setDesignFocusNote, designFocusSlug, setDesignFocusSlug, designFocusReport, setDesignFocusReport, designFocusArtboard, setDesignFocusArtboard, openDesign, openDesignArtboard, openDesignReport, createDesign, exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen,
     manageOpen, setManageOpen, openMenu, closedSections, toggleSection, sheet, setSheet, sheetItem, editor, editorParent, editorRepos,
     editorChangedElsewhere, latestEditorItem, detailTree, detailChildren, detailOnOpenSpace, openCreate, cancelEditor, backFromDetail,
-    dismissSheet, updateDraft, save, startWithAgent, launchItem, launchOpen, closeLaunch, chooseAgent, chooseAgentFromDetail, bindItem,
+    dismissSheet, updateDraft, save, launchItem, launchOpen, closeLaunch, chooseAgent, chooseAgentFromDetail, bindItem,
     setBindItem, purgeItem, setPurgeItem, purging, confirmPurge, actionPurge, actionEmptyTrash, operationError, setOperationError, pendingKey,
     selectedIds, setSelectedIds, selectedItems, toggleSelect, moving, setMoving, bulkBusy, bulkChange, moveSelected, cardMenu, setCardMenu,
-    launches, openAgent, openWorkspace, openSettings, quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, quickNote,
+    launches, openAgent, openWorkspace, quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, quickNote,
     changeQuick, quickFor, restoreVersion, repairHistory, unbindWorkspaceFrom, openDetail, actions, filing, unavailable, unavailableText,
   } = c;
 
@@ -170,9 +169,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const sheetSpace = sheetItem ? spaceOf(sheetItem) : undefined;
   const detailSpace = sheetSpace ? { title: sheetSpace.entry.title || sheetSpace.entry.key, workspaceId: sheetSpace.entry.workspaceId, isolation: sheetSpace.entry.isolation, running: sheetSpace.running, queued: sheetSpace.queued } : null;
   const detailSpacePages = sheetSpace && sheetItem ? sheetSpace.pages.filter(page => page.itemId === sheetItem.id) : [];
-  const spaceFilterOptions = spaceEntries.map(entry => ({ key: entry.entry.key, title: entry.entry.title || entry.entry.key }));
-  const tagsInScope = collectTags(scoped).map(entry => entry.tag);
-  const activeFilters = activeFilterList(filters, spaceFilterOptions);
+  const activeFilters = activeFilterList(filters, pools);
   const createLabel = t("board.create", { kind: kindNoun(kind) });
   const searchPlaceholder = filters.includeTrash ? t("board.searchTrash") : t("board.search", { kind: kindNoun(kind) });
   const searchField = <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={searchPlaceholder} />;
@@ -191,7 +188,6 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     onChange={next => { setSelection(next); if (kind !== "task") setFilters({ kind: "task" }); }} onManage={() => setManageOpen(true)} />;
   const filterButton = <IconButton theme={theme} icon="Filter" label={t("library.filters")} active={filterPanelOpen || hasActiveFilters(filters)} badge={hasActiveFilters(filters)}
     onPress={() => setFilterPanelOpen(value => !value)} />;
-  const settingsButton = <IconButton theme={theme} icon="Settings" label={t("boardShell.projectSettings")} onPress={openSettings} />;
   const kindSegmented = <Segmented theme={theme} size="sm" value={filters.kind} accessibilityLabel={t("boardShell.kindLabel")}
     options={[
       { value: "task", label: t("board.taskNoun") },
@@ -217,7 +213,6 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     {width < 900 ? designsIcon : null}
     {filterButton}
     <IconButton theme={theme} icon="Archive" label={t("board.completed")} onPress={() => setArchiveTab("done")} />
-    {settingsButton}
     {sync}{create}{more}
   </Toolbar>;
   const menuActions: MenuAction[] = [
@@ -228,7 +223,6 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
     { key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => { setMenuOpen(false); setSelectedIds(current => current ? null : new Set()); } },
     { key: "export", section: t("board.sectionTools"), label: t("board.export"), icon: "Share2", onPress: () => { setMenuOpen(false); setExportOpen(true); } },
-    { key: "settings", section: t("board.sectionTools"), label: t("boardShell.projectSettings"), icon: "Settings", onPress: () => { setMenuOpen(false); openSettings(); } },
   ];
 
   // ── Content ────────────────────────────────────────────────────────────────────────────────────────────
@@ -308,9 +302,17 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       {activeFilters.map(entry => <Chip key={entry.key} theme={theme} label={entry.label} selected onRemove={() => setFilters(entry.clear)} testID={`active-filter-${entry.key}`} />)}
       <Chip theme={theme} label={t("filters.clearAll")} onPress={clearFilters} testID="quick-clear" />
     </ChipBar> : null}
-    {filterPanelOpen ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}>
-      <FilterPanel theme={theme} spaces={spaceFilterOptions} tags={tagsInScope} />
-    </View> : null}
+    {filterPanelOpen ? <Modal title={t("library.filters")} open onOpenChange={open => { if (!open) setFilterPanelOpen(false); }}>
+      <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+        <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={{ padding: space.md, gap: space.md }}>
+          <FilterPanel theme={theme} pools={pools} />
+        </ScrollView>
+        <View style={{ flexDirection: "row", gap: space.sm, padding: space.md, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface1 }}>
+          <Button theme={theme} label={t("filters.reset")} grow onPress={clearFilters} testID="filter-reset" />
+          <Button theme={theme} label={t("filters.apply")} variant="primary" grow onPress={() => setFilterPanelOpen(false)} testID="filter-apply" />
+        </View>
+      </Modal.Content>
+    </Modal> : null}
     {selectedIds ? <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 48, flexGrow: 0, flexShrink: 0, borderTopWidth: hairline, borderBottomWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}
       contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md }}>
       <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("library.selectedCount", { count: selectedItems.length })}</Text>
@@ -333,17 +335,17 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     {editor ? (compact
       ? <Modal title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onOpenChange={open => { if (!open) dismissSheet(); }}>
           <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
-            <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
+            <EditorForm theme={theme} hostId={host.id} editor={editor} poolName={editor.original ? poolLabel(editor.original) : undefined} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
           pools={pools} repos={editorRepos} knownTags={knownTags} onFiling={poolId => updateDraft({ poolId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
-          onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId) => void save(true, fields, false, workflowId)} onChooseAgent={fields => void startWithAgent(fields)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
+          onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId, profileId) => void save(true, fields, false, workflowId, profileId)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
     
           </Modal.Content>
         </Modal>
       : <WideSheet theme={theme} title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onClose={dismissSheet} maxWidth={760} scroll={false}>
-          <EditorForm theme={theme} hostId={host.id} editor={editor} projectName={projectOf(editor.projectId)?.name ?? editor.projectId} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
+          <EditorForm theme={theme} hostId={host.id} editor={editor} poolName={editor.original ? poolLabel(editor.original) : undefined} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
           pools={pools} repos={editorRepos} knownTags={knownTags} onFiling={poolId => updateDraft({ poolId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
-          onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId) => void save(true, fields, false, workflowId)} onChooseAgent={fields => void startWithAgent(fields)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
+          onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId, profileId) => void save(true, fields, false, workflowId, profileId)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
     
         </WideSheet>) : null}
@@ -353,7 +355,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
         onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
         onOpenItem={target => openDetail(target, true)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}
-        onOpenSession={openAgent} onOpenSettings={openSettings} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} /> : null}
+        onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} /> : null}
     </WideSheet>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
     <DesignsPanel theme={theme} open={designsOpen} direct={designFocusNote !== null} focusNoteId={designFocusNote} focusSlug={designFocusSlug} initialReportId={designFocusReport} initialArtboardId={designFocusArtboard} openAgent={openAgent} onClose={() => { setDesignsOpen(false); setDesignFocusNote(null); setDesignFocusSlug(null); setDesignFocusReport(null); setDesignFocusArtboard(null); }} />
@@ -386,7 +388,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
           parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
           onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
           onOpenItem={target => openDetail(target, true)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}
-          onOpenSession={openAgent} onOpenSettings={openSettings} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} />
+          onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} />
       </ScrollView>
       <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
         {sheetItem.deletedAt ? <Button theme={theme} label={t("detail.restore")} icon="RotateCcw" grow onPress={() => actions.restore(sheetItem)} />
@@ -397,7 +399,6 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       </View>
     </View> : null}
     <ActionMenu theme={theme} title={t("detail.more")} open={detailMenuOpen && sheetItem !== null} onClose={() => setDetailMenuOpen(false)} actions={sheetItem ? [
-      ...(sheetItem.kind === "task" && !sheetItem.deletedAt ? [{ key: "create-design", label: t("detail.createDesign"), icon: "Palette", onPress: () => { setDetailMenuOpen(false); void createDesign(sheetItem); } }] : []),
       { key: "copy", label: t("detail.copy"), icon: "Copy", onPress: () => { setDetailMenuOpen(false); actions.copy(sheetItem); } },
       { key: "delete", label: sheetItem.deletedAt ? t("detail.restore") : t("detail.delete"), icon: sheetItem.deletedAt ? "RotateCcw" : "Trash2", tone: sheetItem.deletedAt ? undefined : "danger" as const,
         onPress: () => { setDetailMenuOpen(false); if (sheetItem.deletedAt) actions.restore(sheetItem); else actions.remove(sheetItem); } },

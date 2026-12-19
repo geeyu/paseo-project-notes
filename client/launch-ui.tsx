@@ -236,7 +236,7 @@ export function LaunchChip({ theme, links, itemId }: { theme: PluginTheme; links
  * records and its agents (archived ones too) when the detail opens; again every few seconds only while a launch is
  * still being created and the app is in front.
  */
-export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBind, onUnbind, onRetry, onAbandon, onOpenSpace }: { theme: PluginTheme; links: LaunchLinks; itemId: string; hostId: string; onNewSession?: () => void; onBind?: () => void; onUnbind?: (launchId: string) => void; onRetry?: (launchId: string) => void; onAbandon?: (launchId: string) => void; onOpenSpace?: () => void }) {
+export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBind, onUnbind, onRetry, onAbandon, onOpenSpace, designCount = 0, designSlug = null, designBadgeLabel, onOpenDesign }: { theme: PluginTheme; links: LaunchLinks; itemId: string; hostId: string; onNewSession?: () => void; onBind?: () => void; onUnbind?: (launchId: string) => void; onRetry?: (launchId: string) => void; onAbandon?: (launchId: string) => void; onOpenSpace?: () => void; designCount?: number; designSlug?: string | null; designBadgeLabel?: string; onOpenDesign?: (slug?: string | null) => void }) {
   const load = useRpc(launchesRpc), cancelQueued = useRpc(cancelQueuedRpc), queryClient = useQueryClient(), foreground = useForeground();
   const readWorkflows = useRpc(workflowsReadRpc), readSpaces = useRpc(spacePanelRpc);
   const [cancelling, setCancelling] = useState<string | null>(null), [cancelError, setCancelError] = useState<string | null>(null);
@@ -338,6 +338,9 @@ export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBi
           {uncertain ? <Button theme={theme} label={t("launchStatus.uncertainAbandon")} size="sm" onPress={() => abandonLaunch(entry)} /> : null}
           {entry.phase === "queued" && entry.launchId ? <Button theme={theme} label={t("launchStatus.cancelQueued")} icon="X" size="sm" busy={cancelling === entry.launchId} disabled={cancelling !== null} onPress={() => void cancel(entry.launchId!)} /> : null}
           {entry.bound && entry.launchId && onUnbind ? <Button theme={theme} label={t("launchStatus.unbind")} size="sm" variant="ghost" onPress={() => onUnbind(entry.launchId!)} /> : null}
+          {designCount > 0 && onOpenDesign ? <Button theme={theme} label={designBadgeLabel ?? t("launchStatus.design")} icon="Palette" size="sm"
+            accessibilityLabel={designCount > 1 ? t("launchStatus.designMultiple", { count: designCount }) : designBadgeLabel ?? t("launchStatus.design")}
+            onPress={() => onOpenDesign(designCount === 1 ? designSlug : null)} /> : null}
           {openable ? <Button theme={theme} label={t("launchStatus.open")} icon="ArrowUpRight" size="sm" accessibilityLabel={t("launchStatus.openAgent", { status: phaseLabel(entry.phase) })} onPress={() => links.open!(entry.agentId!)} /> : null}
         </View>
       </View>;

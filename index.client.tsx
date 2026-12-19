@@ -79,10 +79,7 @@ export default function contribute(client: PluginClientContext) {
   const actions = () => quickChunk.load() as unknown as Promise<QuickActions>;
   // One live copy of the agent directory and of the quick prompt list, shared by the pills and the board (task-card
   // status, the quick prompt manager), which get them as a prop.
-  const openSettings = () => {
-    try { if (typeof client.openSettings === "function") client.openSettings("language"); } catch { /* older hosts have no settings screen */ }
-  };
-  const services = { directory: createAgentDirectory(client.paseo), quick: createQuickStore(client), openSettings };
+  const services = { directory: createAgentDirectory(client.paseo), quick: createQuickStore(client) };
   const withServices = (Lazy: ComponentType<any>) => function NotesView(props: object) {
     return createElement(Lazy, { ...props, services });
   };
@@ -128,7 +125,6 @@ export default function contribute(client: PluginClientContext) {
     else context.openSurface("prompts");
   } })));
   if (typeof client.addAttachmentSource === "function") own(i18n.localized(() => client.addAttachmentSource(notesAttachmentSource())));
-  if (typeof client.addSettingsScreen === "function") own(client.addSettingsScreen({ id: "language", title: t("boot.settingsTitle"), icon: "Settings2", Component: lazy("language") }));
   const stopPills = contributePromptPills(client, lazy("prompt-popover"), services, actions);
   let stopped = false;
   return () => {

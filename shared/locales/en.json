@@ -7,7 +7,6 @@
     "screenTitle": "Project Notes",
     "designsScreenTitle": "Designs",
     "promptsTitle": "Prompt library",
-    "settingsTitle": "Project settings",
     "openNotes": "Open Project Notes",
     "openProjects": "Open Project Notes · All projects",
     "keywordBrand": "Project Notes",
@@ -75,11 +74,6 @@
     "designPillNeedsSync": "Design · Sync needed",
     "designPillApproved": "Design · {version}"
   },
-  "settings": {
-    "description": "Tasks, prompts and ideas organized by project.",
-    "title": "Project settings",
-    "sectionsInfo": "Language, lifecycle and workflow configuration live in separate sections and take effect on save."
-  },
   "ui": {
     "task": "Task",
     "prompt": "Prompt",
@@ -100,8 +94,6 @@
     "metaSeparator": "·",
     "overdue": "Overdue",
     "dueToday": "Due today",
-    "tagMore": "More tags",
-    "tagFilter": "Filter by tag {tag}",
     "clearPriority": "Clear important: {title}",
     "markPriority": "Mark important: {title}",
     "unpin": "Unpin: {title}",
@@ -137,22 +129,13 @@
     "priority": "Important",
     "pin": "Pin",
     "errorDraftKept": "{error} Your draft has been kept.",
-    "due": "Deadline",
-    "dueHint": "Leave it empty for no deadline",
-    "dueToday": "Today",
-    "dueTomorrow": "Tomorrow",
-    "dueThisWeek": "This week",
-    "dueClear": "Clear",
-    "tags": "Tags",
-    "tagsHint": "Comma-separated; use parent/child for nested tags, e.g. ddd/xxxx",
-    "tagsPlaceholder": "e.g. incident, needs review",
-    "dueCustom": "Or type a date",
+    "execAgent": "Execution agent",
+    "agentDefault": "Default (follow Paseo)",
     "imageRemove": "Remove this image from the body",
     "imageMissing": "Image missing",
     "filing": "Filed under",
     "changeFiling": "Change",
     "newIn": "New task in {name}",
-    "projectLocked": "Project: {name} (fixed)",
     "childOf": "Subtask of: {title}",
     "aiDone": "Organized with AI",
     "aiLocal": "AI unavailable; organized by keywords",
@@ -169,13 +152,10 @@
     "repoUnbound": "No repository bound to this pool; launches use the first Paseo project.",
     "repoEmpty": "No code repository available.",
     "create": "Create",
-    "chooseAgent": "Choose agent…",
     "aiApplied": "Applied the suggestion to this note; save to keep it.",
     "aiNewUnavailable": "Cannot create a new task while editing an existing note; apply to this note or create one from the board.",
     "repoPickerLabel": "Choose repository",
-    "mobileBodyHintTask": "Say what to do; the title is generated for you",
-    "moreOptions": "More options",
-    "lessOptions": "Fewer options"
+    "mobileBodyHintTask": "Say what to do; the title is generated for you"
   },
   "detail": {
     "start": "Start work",
@@ -211,10 +191,6 @@
     "quickOn": "One-tap send on",
     "quickHint": "Shown above every agent's composer. A tap sends it, and asks first when that would interrupt a turn or cancel an approval.",
     "quickTemplateHint": "Has variables: tapping the pill opens the fill form first.",
-    "due": "Due",
-    "dueNone": "None",
-    "tags": "Tags",
-    "tagsNone": "No tags",
     "imageOpen": "Open the image",
     "imageClose": "Close",
     "move": "Move to module",
@@ -222,7 +198,13 @@
     "chooseAgent": "Choose agent",
     "startDesign": "Start design",
     "more": "More",
-    "createDesign": "New blank design artboard"
+    "tabsLabel": "Task detail tabs",
+    "tabOverview": "Overview",
+    "tabDesigns": "Designs",
+    "tabDesignsCount": "Designs ({count})",
+    "designsTitle": "Designs in this task · {count}",
+    "newArtboard": "New artboard",
+    "noDesigns": "No designs yet · start “Design first” and the Agent creates one automatically"
   },
   "board": {
     "operationFailed": "The operation did not finish. Try again.",
@@ -392,11 +374,12 @@
     "cardUntitled": "Untitled design",
     "cardActiveBaseline": "Baseline: {version}",
     "cardWorkingVersion": "Working {version}",
+    "cardArtboards": {
+      "one": "{count} artboard",
+      "other": "{count} artboards"
+    },
     "cardDecisions": "{count} open decisions",
     "cardComments": "{count} open comments",
-    "cardReports": "{count} attached reports",
-    "cardOverview": "Overview & decisions",
-    "openArtboard": "Open artboard: {title}",
     "openReport": "Open report: {title}"
   },
   "quick": {
@@ -471,7 +454,9 @@
     "uncertainRetry": "Retry",
     "uncertainAbandon": "Abandon",
     "uncertainHint": "Retrying reuses the same launchId and any created page; abandoning closes the record.",
-    "openSpace": "Open Space"
+    "openSpace": "Open Space",
+    "design": "Design",
+    "designMultiple": "Designs · {count}"
   },
   "launchUi": {
     "prepared": "Launch request confirmed",
@@ -807,13 +792,6 @@
     "noPath": "The browser did not expose the file path, so this file cannot be referenced."
   },
   "lifecycle": {
-    "title": "Finished tasks and their sessions",
-    "info": "Archive on done: finishing a task archives the sessions it started and their workspaces, so Paseo removes the worktree and frees the disk; undoing completion restores the workspace and conversation without sending the agent a message.",
-    "archiveLabel": "Archive linked sessions when a task is done",
-    "archiveHint": "Archiving the workspace lets Paseo remove its worktree, freeing the disk node_modules and build output use.",
-    "restoreLabel": "Restore sessions and workspaces when completion is undone",
-    "restoreHint": "Restoring recreates the worktree and reopens the conversation.",
-    "saveFailed": "The setting was not saved. Try again.",
     "archivedToast": "Done; linked sessions archived",
     "restoredToast": "Reopened; linked sessions are being restored"
   },
@@ -907,26 +885,11 @@
     "queuedCancelled": "Queued launch cancelled."
   },
   "workflowSettings": {
-    "title": "Default execution",
-    "description": "Agent and workspace reuse used when a task starts work or design; changes save automatically.",
-    "loading": "Reading settings…",
-    "loadFailed": "Could not read settings: {error}",
-    "reload": "Reload",
-    "saved": "Saved. Applies to the next launch.",
-    "saveFailed": "Save failed: {error}",
     "levelError": "Error",
     "levelWarning": "Warning",
-    "devAgent": "Default development agent",
-    "devAgentAuto": "Follow Paseo default (auto)",
-    "devAgentHint": "Agent used when starting work; a legacy preset that no longer exists falls back to the default.",
-    "designAgent": "Default design agent",
-    "designAgentSame": "Same as development",
-    "workspaceMode": "Workspace strategy",
-    "workspaceModeHint": "How tasks share a Space and how the workspace is isolated.",
     "spaceModePerPool": "Reuse per pool",
     "spaceModePerRepo": "Reuse per repo",
-    "spaceModePerTask": "Separate per task",
-    "agentsFailed": "Could not read agent presets: {error}"
+    "spaceModePerTask": "Separate per task"
   },
   "designLibrary": {
     "title": "Designs",
@@ -1221,26 +1184,18 @@
     "tabLog": "Space archive log"
   },
   "filters": {
-    "searchPlaceholder": "Search title, body, tags, module, Space…",
-    "current": "Active filters",
     "clearAll": "Clear all",
-    "activeCount": "{count} filters",
+    "reset": "Reset",
+    "apply": "Apply filters",
+    "activeCount": {
+      "one": "{count} filter",
+      "other": "{count} filters"
+    },
     "chipLabel": "{name}: {value}",
-    "groupKind": "Content",
-    "groupStatus": "Task status",
-    "groupSpace": "Space",
+    "groupPool": "Project",
     "groupWorkType": "Type",
     "groupPriority": "Priority",
-    "groupTag": "Tags",
-    "groupDue": "Due",
-    "groupMore": "Other",
-    "all": "All",
-    "dueToday": "Today",
-    "dueWeek": "This week",
-    "dueOverdue": "Overdue",
-    "includeTrash": "Include trash",
-    "hasDesign": "Has design",
-    "waiting": "Waiting for you"
+    "all": "All"
   },
   "guide": {
     "title": "Welcome to Project Notes",
@@ -1260,8 +1215,6 @@
     "viewLabel": "Switch view",
     "viewBoard": "Board",
     "viewList": "List",
-    "projectSettings": "Project settings",
-    "settingsUnavailable": "This host has no entry to project settings.",
     "kindCount": "{count}",
     "emptyFiltered": "No notes match the current filters",
     "noMatchesFiltered": "No notes found for \"{query}\"",

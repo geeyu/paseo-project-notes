@@ -122,6 +122,7 @@ beforeEach(() => {
   host.handlers.set("project-notes.dashboard", async input => dashboardHandler(input));
   host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [{ id: "prj_git", name: "Git 项目", color: "blue", order: 0, createdAt: now, repoIds: ["prj_git"] }], filters: [] }));
   host.handlers.set("project-notes.taxonomy.write", async () => ({ revision: 2, pools: [], filters: [] }));
+  host.handlers.set("project-notes.launch-options", async () => ({ projects: [], project: null, providers: [], agents: [] }));
   host.handlers.set("project-notes.analyze", async (input: { body: string; title?: string; kind: "task" | "prompt" | "idea"; pools: { id: string; name: string }[]; knownTags: string[] }) => ({
     suggestion: inferFields(input), source: "local",
   }));
@@ -455,13 +456,13 @@ describe("NotesSurface actions", () => {
     expect(host.copies).toEqual(["只看正确性"]);
     expect(host.toasts).toEqual(["已复制"]);
     await press(root, "评审提示词");
-    // Non-task details keep the same property controls as tasks (pin, priority, delete, due, tags).
+    // Non-task details keep the same minimal property controls as tasks (copy, pin, priority, delete).
     const properties = root.find(node => node.props.testID === "detail-properties");
     const labels = properties.findAll(node => node.props.accessibilityLabel).map(node => node.props.accessibilityLabel);
-    expect(labels).toEqual(expect.arrayContaining(["置顶", "标为重点", "删除"]));
+    expect(labels).toEqual(expect.arrayContaining(["复制", "置顶", "标为重点", "删除"]));
     const cardText = properties.findAll(node => is(node, "Text")).map(node => node.props.children).flat().join(" ");
-    expect(cardText).toContain("截止");
-    expect(cardText).toContain("标签");
+    expect(cardText).not.toContain("截止");
+    expect(cardText).not.toContain("标签");
     // The design line reads on its own while the board shows; the presses here must add no read or write.
     expect(host.calls.slice(before).map(call => call.method).filter(method => method !== "project-notes.design-status")).toEqual([]);
   });
@@ -486,19 +487,25 @@ describe("one-click orchestration", () => {
 
 
 describe("manual Agent pick", () => {
-  it("keeps a 选智能体 draft as todo and opens 启动设置 on the saved note", async () => {
+  it("picks the execution Agent inline in the new-task form and passes profileId to orchestrate", async () => {
     applyWrites();
     host.handlers.set("project-notes.launch-options", async () => ({ projects: [{ id: "prj_git", name: "Git 项目", path: "/repo/git", kind: "git" }], project: { id: "prj_git", name: "Git 项目", path: "/repo/git", kind: "git" },
       providers: [{ id: "omp", label: "omp", status: "ready", error: null, defaultModeId: "full", models: [{ id: "m", label: "M", isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null }], modes: [{ id: "full", label: "Full Access" }] }],
-      agents: [{ id: "implementation", name: "实现", provider: "omp", model: "m", modeId: "full", thinkingOptionId: null }] }));
+      agents: [{ id: "implementation", name: "实现", provider: "omp", model: "m", modeId: "full", thinkingOptionId: null }, { id: "review", name: "审查", provider: "omp", model: "m", modeId: "plan", thinkingOptionId: null }] }));
+    host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-9", error: null, replayed: false }));
     const root = await mount();
     await press(root, "新建任务");
     await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("补证书下载入口"); });
-    await press(root, "选智能体…");
     await advance(0);
-    expect(writes()[0]!.input.operation).toMatchObject({ type: "create", fields: { status: "todo", title: "补证书下载入口" } });
-    expect(host.calls.some(call => call.method === "project-notes.launch-options")).toBe(true);
-    expect(host.calls.some(call => call.method === "project-notes.orchestrate")).toBe(false);
+    expect(texts(root)).toContain("默认（跟随 Paseo）");
+    await press(root, "执行 Agent");
+    await press(root, "审查");
+    expect(texts(root)).toContain("审查");
+    await press(root, "创建并开始");
+    await advance(0);
+    expect(writes()[0]!.input.operation).toMatchObject({ type: "create", fields: { status: "doing", title: "补证书下载入口" } });
+    const call = host.calls.filter(entry => entry.method === "project-notes.orchestrate")[0];
+    expect(call!.input).toMatchObject({ profileId: "review" });
   });
 
   it("lets the server resolve the default role Agent on the one-click start", async () => {
@@ -547,6 +554,23 @@ describe("large-board search", () => {
     await advance(160);
     expect(texts(root)).toContain("任务 3999");
     expect(texts(root)).not.toContain("任务 0");
+  });
+});
+
+describe("minimal settings and filter entry points", () => {
+  it("removes project settings from the more menu and opens filters as a scrollable modal with reset/apply", async () => {
+    const root = await mount();
+    await press(root, "更多操作");
+    expect(texts(root)).not.toContain("项目设置");
+    expect(root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "项目设置")).toHaveLength(0);
+    await press(root, "更多操作");
+    await press(root, "筛选");
+    const panel = root.find(node => node.props.testID === "filter-panel");
+    expect(panel).toBeDefined();
+    // The panel sits inside a ScrollView modal, not squeezing the board.
+    expect(root.findAll(node => is(node, "ScrollView") && node.findAll(child => child.props.testID === "filter-panel").length > 0).length).toBeGreaterThan(0);
+    await press(root, "应用筛选");
+    expect(root.findAll(node => node.props.testID === "filter-panel")).toHaveLength(0);
   });
 });
 

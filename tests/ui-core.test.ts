@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { BoardItem } from "../shared/schema";
 import type { WorkflowConfig } from "../shared/workflows";
 import {
-  PAGE_PILL_TONES, agentRoles, defaultNotesFilters, hasActiveFilters, matchesFilters, pagePillState, spaceKeyOfItem,
+  PAGE_PILL_TONES, agentRoles, defaultNotesFilters, hasActiveFilters, matchesFilters, pagePillState,
   type NotesFilters,
 } from "../client/store";
 
@@ -18,50 +18,29 @@ const filters = (patch: Partial<NotesFilters> = {}): NotesFilters => ({ ...defau
 describe("notes filters", () => {
   it("starts empty and reports active filters", () => {
     expect(hasActiveFilters(defaultNotesFilters())).toBe(false);
-    expect(hasActiveFilters(filters({ status: "doing" }))).toBe(true);
+    expect(hasActiveFilters(filters({ poolId: "pool_1" }))).toBe(true);
     expect(hasActiveFilters(filters({ includeTrash: true }))).toBe(true);
-    expect(hasActiveFilters(filters({ tag: "线上" }))).toBe(true);
+    expect(hasActiveFilters(filters({ workType: "bug" }))).toBe(true);
   });
 
-  it("matches kind, status, work type, priority and tags", () => {
-    const task = item({ workType: "bug", priority: "high", tags: ["线上"] });
+  it("matches kind, work type, priority and pool", () => {
+    const task = item({ workType: "bug", priority: "high", poolId: "pool_1" });
     expect(matchesFilters(task, filters({ kind: "task" }))).toBe(true);
     expect(matchesFilters(task, filters({ kind: "prompt" }))).toBe(false);
-    expect(matchesFilters(task, filters({ status: "todo" }))).toBe(true);
-    expect(matchesFilters(task, filters({ status: "doing" }))).toBe(false);
-    expect(matchesFilters(item({ kind: "idea", status: "done" }), filters({ status: "done" }))).toBe(false);
     expect(matchesFilters(task, filters({ workType: "bug" }))).toBe(true);
     expect(matchesFilters(task, filters({ workType: "chore" }))).toBe(false);
     expect(matchesFilters(item({ tags: ["缺陷"] }), filters({ workType: "bug" }))).toBe(true);
     expect(matchesFilters(task, filters({ priority: "high" }))).toBe(true);
     expect(matchesFilters(item(), filters({ priority: "high" }))).toBe(false);
-    expect(matchesFilters(task, filters({ tag: "线上" }))).toBe(true);
-    expect(matchesFilters(task, filters({ tag: "其他" }))).toBe(false);
+    expect(matchesFilters(task, filters({ poolId: "pool_1" }))).toBe(true);
+    expect(matchesFilters(item({ poolId: "pool_1" }), filters({ poolId: "pool_2" }))).toBe(false);
+    expect(matchesFilters(item(), filters({ poolId: "pool_1" }), { poolId: "pool_1" })).toBe(true);
   });
 
-  it("hides trash unless asked for and reads external page facts", () => {
+  it("hides trash unless asked for", () => {
     const trashed = item({ deletedAt: "2026-12-02T00:00:00.000Z" });
     expect(matchesFilters(trashed, filters())).toBe(false);
     expect(matchesFilters(trashed, filters({ includeTrash: true }))).toBe(true);
-    expect(matchesFilters(item(), filters({ hasDesign: true }), { hasDesign: true })).toBe(true);
-    expect(matchesFilters(item(), filters({ hasDesign: true }))).toBe(false);
-    expect(matchesFilters(item(), filters({ waiting: true }), { waiting: true })).toBe(true);
-    expect(matchesFilters(item(), filters({ waiting: true }))).toBe(false);
-  });
-
-  it("matches Space keys and deadlines against today", () => {
-    expect(spaceKeyOfItem(item({ poolId: "pool_1" }))).toBe("pool:pool_1");
-    expect(spaceKeyOfItem(item({ repoId: "repo_1" }))).toBe("repo:repo_1");
-    expect(spaceKeyOfItem(item())).toBeNull();
-    expect(matchesFilters(item({ poolId: "pool_1" }), filters({ spaceKey: "pool:pool_1" }))).toBe(true);
-    expect(matchesFilters(item({ poolId: "pool_1" }), filters({ spaceKey: "pool:pool_2" }))).toBe(false);
-    const today = "2026-12-17";
-    expect(matchesFilters(item({ due: "2026-12-17" }), filters({ due: "today" }), { today })).toBe(true);
-    expect(matchesFilters(item({ due: "2026-12-16" }), filters({ due: "overdue" }), { today })).toBe(true);
-    expect(matchesFilters(item({ due: "2026-12-16", status: "done" }), filters({ due: "overdue" }), { today })).toBe(false);
-    expect(matchesFilters(item({ due: "2026-12-23" }), filters({ due: "week" }), { today })).toBe(true);
-    expect(matchesFilters(item({ due: "2026-12-24" }), filters({ due: "week" }), { today })).toBe(false);
-    expect(matchesFilters(item(), filters({ due: "today" }), { today })).toBe(false);
   });
 });
 
