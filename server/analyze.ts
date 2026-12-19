@@ -7,10 +7,12 @@ import { inferFields, type InferResult } from "../shared/infer";
 import { renderTemplate, WorkflowError } from "../shared/workflows";
 import { paseoHome } from "./store";
 import { DEFAULT_WORKFLOW_CONFIG } from "./workflows";
+import { loadLaunchOptions } from "./launch";
 
 import { t } from "../shared/text";
 
 type Paseo = PluginHandlerContext["paseo"];
+type ListProjects = NonNullable<Parameters<typeof loadLaunchOptions>[2]>;
 
 const TIMEOUT_MS = 20_000;
 // A short note can still name a bug or a goal; one word cannot. Below this the local guess is the whole answer.
@@ -173,4 +175,22 @@ export class AnalyzeService {
       createAgent: request => this.paseo.agents.create(request),
     });
   }
+}
+
+/** The first ready Agent profile of the note's project; a launch dialog's own pick never reaches the background job. */
+export async function resolveAnalysisAgent(paseo: Paseo, listProjects: ListProjects, projectId: string) {
+  let options = await loadLaunchOptions(paseo, projectId, listProjects);
+  // 随手记 has no folder of its own; its analysis still runs in the plugin's own directory, so any project's
+  // provider catalogue can choose the agent.
+  if (!options.project) {
+    const fallback = (await listProjects()).find(project => project.projectRootPath.trim());
+    if (!fallback) return undefined;
+    options = await loadLaunchOptions(paseo, fallback.projectId, listProjects);
+  }
+  const preset = options.agents.find(agent => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0));
+  if (!preset) return undefined;
+  const provider = options.providers.find(value => value.id === preset.provider)!;
+  const model = preset.model ?? provider.models.find(value => value.isDefault)?.id ?? provider.models[0]?.id;
+  if (!model) return undefined;
+  return { provider: preset.provider, model, ...(preset.modeId ?? provider.defaultModeId ? { modeId: preset.modeId ?? provider.defaultModeId ?? undefined } : {}), ...(preset.thinkingOptionId ? { thinkingOptionId: preset.thinkingOptionId } : {}) };
 }

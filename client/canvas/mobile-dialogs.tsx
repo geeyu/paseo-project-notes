@@ -1,0 +1,461 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import type { Anchor, Comment, CommentStatus, DesignBaseline, DesignDecision, DesignWorkflowFile } from "../../shared/canvas/design";
+import type { ArtboardView } from "../../shared/canvas/rpc";
+import { MobileOverlay } from "./mobile-drawer";
+
+export const MOBILE_SPACE = { xs: 4, sm: 8, md: 12, lg: 16 } as const;
+export const MOBILE_FONT = { meta: 12, small: 13, body: 14, title: 16, lg: 20 } as const;
+export const MOBILE_RADIUS = { sm: 6, md: 8, lg: 12, full: 999 } as const;
+
+export type ConfirmKind = "approve" | "sync" | "discard";
+
+/** The pin colours the desktop runtime uses, so a comment looks the same on both. */
+export const PIN_COLORS: Record<CommentStatus, string> = { pending: "#d97757", sent: "#3b82f6", resolved: "#16a34a" };
+export const STATUS_LABELS = { pending: "status_pending", sent: "status_sent", resolved: "status_resolved" } as const;
+
+type Translate = (key: string, values?: Record<string, string | number>) => string;
+
+export interface MobileConfirmDialogProps {
+  theme: PluginTheme;
+  t: Translate;
+  confirm: ConfirmKind | null;
+  workflow: DesignWorkflowFile | undefined;
+  activeBaseline: string | null;
+  activeBaselineRecord: DesignBaseline | null;
+  confirmVersion: string;
+  blocking: DesignDecision[];
+  busy: boolean;
+  error: string | null;
+  onClose(): void;
+  onCancel(): void;
+  onResolveDecisions(): void;
+  onConfirm(kind: ConfirmKind): void;
+}
+
+export function MobileConfirmDialog({
+  theme, t, confirm, workflow, activeBaseline, activeBaselineRecord, confirmVersion, blocking, busy, error,
+  onClose, onCancel, onResolveDecisions, onConfirm,
+}: MobileConfirmDialogProps) {
+  const colors = theme.colors;
+  const size = MOBILE_FONT;
+  const space = MOBILE_SPACE;
+  const radius = MOBILE_RADIUS;
+  if (!confirm || !workflow) return null;
+  const title =
+    confirm === "sync"
+      ? t("syncTitle", { version: activeBaseline ?? confirmVersion })
+      : confirm === "discard"
+        ? t("discardTitle")
+        : workflow.state === "revising"
+          ? t("confirmRevisionTitle", { version: confirmVersion })
+          : t("confirmDesignTitle", { version: confirmVersion });
+  return (
+    <MobileOverlay
+      open={confirm !== null}
+      theme={theme}
+      title={title}
+      closeLabel={t("close")}
+      dismissible={!busy}
+      onClose={onClose}
+      placement="center"
+      zIndex={60}
+    >
+      <View style={{ gap: space.md }}>
+        {confirm === "approve" ? (
+          <>
+            <Text style={{ color: colors.foreground, fontSize: size.body, lineHeight: 20 }}>{t("confirmDesignBody")}</Text>
+            {blocking.length > 0 ? (
+              <View style={{ gap: 6, padding: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.statusWarning, backgroundColor: colors.surface1 }}>
+                <Text style={{ color: colors.statusWarning, fontSize: size.small, fontWeight: "600" }}>
+                  {t("blockingDecisionsTitle", { count: blocking.length })}
+                </Text>
+                {blocking.map((decision) => (
+                  <Text key={decision.id} style={{ color: colors.foreground, fontSize: size.small }}>{`${decision.id} · ${decision.title}`}</Text>
+                ))}
+                <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>{t("blockingDecisionsHint")}</Text>
+              </View>
+            ) : null}
+          </>
+        ) : null}
+        {confirm === "sync" ? (
+          <>
+            <Text style={{ color: colors.foreground, fontSize: size.body, lineHeight: 20 }}>{t("syncBody")}</Text>
+            <View style={{ gap: 4, padding: space.sm, borderRadius: radius.md, backgroundColor: colors.surface1 }}>
+              {(activeBaselineRecord?.changes ?? []).length === 0 ? (
+                <Text style={{ color: colors.foregroundMuted, fontSize: size.small }}>{t("syncNoChanges")}</Text>
+              ) : (
+                (activeBaselineRecord?.changes ?? []).map((change, index) => (
+                  <Text key={index} style={{ color: colors.foreground, fontSize: size.meta, lineHeight: 18 }}>
+                    {`[${t(`change${change.kind === "added" ? "Added" : change.kind === "deprecated" ? "Deprecated" : "Modified"}`)}] ${change.summary}`}
+                  </Text>
+                ))
+              )}
+            </View>
+          </>
+        ) : null}
+        {confirm === "discard" ? (
+          <Text style={{ color: colors.foreground, fontSize: size.body, lineHeight: 20 }}>
+            {t("discardBody", { version: activeBaseline ?? "-" })}
+          </Text>
+        ) : null}
+        {error ? <Text style={{ color: colors.statusDanger, fontSize: size.small }}>{t("approveFailed", { error })}</Text> : null}
+        <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap", justifyContent: "flex-end" }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("cancel")}
+            disabled={busy}
+            onPress={onCancel}
+            style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }}
+          >
+            <Text style={{ color: colors.foregroundMuted, fontSize: size.small }}>{t("cancel")}</Text>
+          </Pressable>
+          {confirm === "approve" && blocking.length > 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("goResolveDecisions")}
+              disabled={busy}
+              onPress={onResolveDecisions}
+              style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }}
+            >
+              <Text style={{ color: colors.foreground, fontSize: size.small }}>{t("goResolveDecisions")}</Text>
+            </Pressable>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={
+              confirm === "approve"
+                ? blocking.length > 0
+                  ? t("acceptRecommendedAndConfirm")
+                  : t("confirm")
+                : confirm === "sync"
+                  ? t("syncConfirm")
+                  : t("discardConfirm")
+            }
+            disabled={busy}
+            onPress={() => onConfirm(confirm)}
+            style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: confirm === "discard" ? colors.statusDanger : colors.accent, opacity: busy ? 0.5 : 1 }}
+          >
+            {busy ? (
+              <ActivityIndicator size="small" color={colors.accentForeground} />
+            ) : (
+              <Text style={{ color: colors.accentForeground, fontSize: size.small, fontWeight: "600" }}>
+                {confirm === "approve"
+                  ? blocking.length > 0
+                    ? t("acceptRecommendedAndConfirm")
+                    : t("confirm")
+                  : confirm === "sync"
+                    ? t("syncConfirm")
+                    : t("discardConfirm")}
+              </Text>
+            )}
+          </Pressable>
+        </View>
+      </View>
+    </MobileOverlay>
+  );
+}
+
+export interface MobileHistoryDialogProps {
+  open: boolean;
+  theme: PluginTheme;
+  t: Translate;
+  workflow: DesignWorkflowFile | undefined;
+  activeBaseline: string | null;
+  onClose(): void;
+}
+
+export function MobileHistoryDialog({ open, theme, t, workflow, activeBaseline, onClose }: MobileHistoryDialogProps) {
+  const colors = theme.colors;
+  const size = MOBILE_FONT;
+  const space = MOBILE_SPACE;
+  const radius = MOBILE_RADIUS;
+  const muted = { color: colors.foregroundMuted, fontSize: size.small };
+  const baselines = workflow?.baselines ?? [];
+  return (
+    <MobileOverlay open={open} theme={theme} title={t("historyTitle")} closeLabel={t("close")} onClose={onClose} placement="sheet" zIndex={50}>
+      <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ gap: space.sm }}>
+        {baselines.length === 0 ? (
+          <Text style={muted}>{t("historyEmpty")}</Text>
+        ) : (
+          [...baselines].reverse().map((baseline) => (
+            <View key={baseline.version} style={{ gap: 2, padding: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                <Text style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>{baseline.version}</Text>
+                {baseline.version === activeBaseline ? (
+                  <Text style={{ color: colors.accent, fontSize: size.meta, fontWeight: "600" }}>{t("historyCurrent")}</Text>
+                ) : null}
+              </View>
+              <Text style={muted}>{new Date(baseline.approvedAt).toLocaleString()}</Text>
+              {baseline.note ? <Text style={{ color: colors.foreground, fontSize: size.small, lineHeight: 18 }}>{baseline.note}</Text> : null}
+              {baseline.changes.length > 0 ? (
+                <Text style={muted}>{baseline.changes.map((change) => change.summary).join("; ")}</Text>
+              ) : null}
+              {baseline.syncedAgentIds.length > 0 ? (
+                <Text style={muted}>{t("historySynced", { count: baseline.syncedAgentIds.length })}</Text>
+              ) : null}
+            </View>
+          ))
+        )}
+      </ScrollView>
+    </MobileOverlay>
+  );
+}
+
+export interface MobileDraftDialogProps {
+  theme: PluginTheme;
+  t: Translate;
+  draft: { text: string; anchor: Anchor } | null;
+  saving: boolean;
+  error: string | null;
+  onClose(): void;
+  onCancel(): void;
+  onChangeText(text: string): void;
+  onSubmit(): void;
+}
+
+export function MobileDraftDialog({ theme, t, draft, saving, error, onClose, onCancel, onChangeText, onSubmit }: MobileDraftDialogProps) {
+  const colors = theme.colors;
+  const size = MOBILE_FONT;
+  const muted = { color: colors.foregroundMuted, fontSize: size.small };
+  const disabled = saving || (draft?.text.trim() ?? "") === "";
+  return (
+    <MobileOverlay
+      open={draft !== null}
+      theme={theme}
+      title={t("newComment")}
+      closeLabel={t("close")}
+      dismissible={!saving}
+      onClose={onClose}
+      placement="top"
+      zIndex={50}
+    >
+      <View style={{ gap: 10 }}>
+        {draft ? (
+          <Text numberOfLines={1} style={muted}>
+            {draft.anchor.dcId || draft.anchor.text || draft.anchor.path}
+          </Text>
+        ) : null}
+        <TextInput
+          value={draft?.text ?? ""}
+          onChangeText={onChangeText}
+          multiline
+          autoFocus
+          placeholder={t("commentPlaceholder")}
+          placeholderTextColor={colors.foregroundMuted}
+          accessibilityLabel={t("commentPlaceholder")}
+          style={{
+            minHeight: 84,
+            maxHeight: 140,
+            paddingHorizontal: 12,
+            paddingTop: 10,
+            paddingBottom: 10,
+            borderRadius: 12,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: colors.surface1,
+            color: colors.foreground,
+            fontSize: size.body,
+            textAlignVertical: "top",
+          }}
+        />
+        {error ? <Text style={{ color: colors.statusDanger, fontSize: size.small }}>{t("commentFailed", { error })}</Text> : null}
+        <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: 18 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("cancel")}
+            disabled={saving}
+            onPress={onCancel}
+            style={{ minHeight: 44, justifyContent: "center" }}
+          >
+            <Text style={{ color: colors.foregroundMuted, fontSize: size.body }}>{t("cancel")}</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("addComment")}
+            disabled={disabled}
+            onPress={onSubmit}
+            style={{ minHeight: 44, justifyContent: "center" }}
+          >
+            <Text
+              style={{
+                color: disabled ? colors.foregroundMuted : colors.accent,
+                fontSize: size.body,
+                fontWeight: "600",
+              }}
+            >
+              {saving ? t("loading") : t("addComment")}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    </MobileOverlay>
+  );
+}
+
+export interface MobileCommentDialogProps {
+  theme: PluginTheme;
+  t: Translate;
+  comment: Comment | null;
+  onClose(): void;
+}
+
+export function MobileCommentDialog({ theme, t, comment, onClose }: MobileCommentDialogProps) {
+  const colors = theme.colors;
+  const size = MOBILE_FONT;
+  const muted = { color: colors.foregroundMuted, fontSize: size.small };
+  return (
+    <MobileOverlay
+      open={comment !== null}
+      theme={theme}
+      title={comment ? `#${comment.number}` : t("comments")}
+      closeLabel={t("close")}
+      onClose={onClose}
+      placement="center"
+      zIndex={50}
+    >
+      <View style={{ gap: 8 }}>
+        {comment ? (
+          <>
+            <Text style={muted}>{t(STATUS_LABELS[comment.status])}</Text>
+            <Text style={{ color: colors.foreground, fontSize: size.body }}>{comment.body}</Text>
+          </>
+        ) : null}
+      </View>
+    </MobileOverlay>
+  );
+}
+
+export interface MobilePendingCommentsSheetProps {
+  open: boolean;
+  theme: PluginTheme;
+  t: Translate;
+  pendingComments: Comment[];
+  artboards: ArtboardView[];
+  activeBoard: ArtboardView | null;
+  openTotal: number;
+  agentId: string | null;
+  sendDisabledReason: string | null;
+  isReadOnly: boolean;
+  sending: boolean;
+  error: string | null;
+  onClose(): void;
+  onLocate(comment: Comment): void;
+  onAddAnother(): void;
+  onSend(): void;
+}
+
+export function MobilePendingCommentsSheet({
+  open, theme, t, pendingComments, artboards, activeBoard, openTotal, agentId, sendDisabledReason, isReadOnly, sending, error,
+  onClose, onLocate, onAddAnother, onSend,
+}: MobilePendingCommentsSheetProps) {
+  const colors = theme.colors;
+  const size = MOBILE_FONT;
+  const muted = { color: colors.foregroundMuted, fontSize: size.small };
+  const canSend = openTotal > 0 && agentId !== null && !sendDisabledReason && !sending;
+  return (
+    <MobileOverlay
+      open={open}
+      theme={theme}
+      title={t("comments")}
+      closeLabel={t("close")}
+      dismissible={!sending}
+      onClose={onClose}
+      placement="sheet"
+      zIndex={50}
+    >
+      <View style={{ gap: 10 }}>
+        {pendingComments.length === 0 ? (
+          <Text style={muted}>{t("sendNoneHint")}</Text>
+        ) : (
+          <ScrollView style={{ maxHeight: 300 }} contentContainerStyle={{ gap: 8 }}>
+            {pendingComments.map((comment) => {
+              const board = artboards.find((candidate) => candidate.id === comment.anchor.artboardId) ?? null;
+              const element = comment.anchor.dcId || comment.anchor.text || comment.anchor.path;
+              return (
+                <Pressable
+                  key={comment.id}
+                  accessibilityRole="button"
+                  accessibilityLabel={`#${comment.number}`}
+                  onPress={() => onLocate(comment)}
+                  style={{
+                    paddingVertical: 8,
+                    paddingHorizontal: 10,
+                    borderRadius: 10,
+                    gap: 2,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: colors.surface1,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: PIN_COLORS.pending }} />
+                    <Text style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>
+                      {`#${comment.number}`}
+                    </Text>
+                    {board ? (
+                      <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foregroundMuted, fontSize: size.small }}>
+                        {board.title}
+                      </Text>
+                    ) : null}
+                    <View style={{ flex: 1 }} />
+                    <Text style={{ color: colors.accent, fontSize: size.small }}>{t("locate")}</Text>
+                  </View>
+                  <Text numberOfLines={1} style={muted}>
+                    {element}
+                  </Text>
+                  <Text style={{ color: colors.foreground, fontSize: size.body }}>{comment.body}</Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+        )}
+        {error ? <Text style={{ color: colors.statusDanger, fontSize: size.small }}>{t("error", { error })}</Text> : null}
+        {openTotal > 0 && (agentId === null || sendDisabledReason) ? <Text style={muted}>{sendDisabledReason ?? t("mobileNoAgent")}</Text> : null}
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("addAnotherComment")}
+            disabled={activeBoard?.kind === "image" || sending || isReadOnly}
+            onPress={onAddAnother}
+            style={{ minHeight: 44, justifyContent: "center" }}
+          >
+            <Text
+              style={{
+                color:
+                  activeBoard?.kind === "image" || sending || isReadOnly ? colors.foregroundMuted : colors.accent,
+                fontSize: size.small,
+              }}
+            >
+              {t("addAnotherComment")}
+            </Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("send")}
+            disabled={openTotal === 0 || agentId === null || Boolean(sendDisabledReason) || sending}
+            onPress={onSend}
+            style={{
+              minHeight: 44,
+              paddingHorizontal: 16,
+              borderRadius: 10,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: canSend ? colors.accent : colors.surface2,
+            }}
+          >
+            <Text
+              style={{
+                color: canSend ? colors.accentForeground : colors.foregroundMuted,
+                fontSize: size.small,
+                fontWeight: "600",
+              }}
+            >
+              {sending ? t("sending") : t("send")}
+            </Text>
+          </Pressable>
+        </View>
+      </View>
+    </MobileOverlay>
+  );
+}

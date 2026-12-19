@@ -6,7 +6,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
-import type { BoardItem, NoteFields, NoteKind } from "../shared/board";
+import { newFields, type BoardItem, type NoteFields, type NoteKind } from "../shared/board";
 import { Banner, Button, Chip, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { bodyMediaRefs, removeMediaRef } from "../shared/media";
 import { uploadMediaPathRpc } from "../shared/board";
@@ -20,10 +20,6 @@ import { launchOptionsRpc } from "../shared/launch";
 import { FieldLabel, FormField, MARK_HUES, StatusSegmented } from "./ui";
 
 export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
-export function newFields(kind: NoteKind, status: NoteFields["status"] = "todo", filing: { poolId?: string | null; workType?: NoteFields["workType"] } = {}): NoteFields {
-  return { kind, status, title: "", body: "", priority: "normal", pinned: false, parentId: null,
-    ...(kind === "task" ? { poolId: filing.poolId ?? null, workType: filing.workType ?? "requirement" } : {}) };
-}
 export function editorFor(item: BoardItem): Editor { return { original: item, projectId: item.projectId, fields: { ...item, parentId: item.parentId ?? null, poolId: item.poolId ?? null } }; }
 
 const AvoidView = (KeyboardAvoidingView ?? View) as typeof KeyboardAvoidingView;

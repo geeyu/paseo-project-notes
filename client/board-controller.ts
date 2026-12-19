@@ -1,34 +1,39 @@
 import { t } from "../shared/text";
-import { currentLanguage, joinList } from "../shared/i18n";
 import { useRpc, type PluginScreenProps, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "react-native";
-import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, readDashboardRpc, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
+import { INBOX_PROJECT_ID, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
-import { inferFields } from "../shared/infer";
-import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from "./sync";
+import type { DashboardData } from "./sync";
 import { collectTags } from "../shared/organize";
 import type { Editor } from "./editor";
-import { editorFor, newFields } from "./editor";
+import { editorFor } from "./editor";
 import { KIND_LABELS, STATUS_LABELS, itemKey, type ArchiveTab, type NoteActions } from "./ui";
-import { workTypeOf } from "../shared/organize";
 import { useForeground } from "./visibility";
-import { searchText } from "./search";
+import { useBoardQuickPrompts } from "./board-quick";
+import { runBulkBoardOperations } from "./board-bulk";
+import { createBoardActions } from "./board-actions";
 import type { AgentDirectory } from "./agent-directory";
-import { LIVE_PHASES, launchEntries, primaryLaunch } from "./launch-status";
+import { launchEntries, primaryLaunch } from "./launch-status";
 import type { QuickStore } from "./quick-store";
 import { useLaunchLinks } from "./launch-ui";
 import { DESIGN_BATCH, useDesignStatus } from "./design";
-import { isTemplate, quickChanges, quickCorrections, useQuickList, useQuickSave } from "./quick-ui";
-import { quickRef, type QuickEntry } from "../shared/quick";
-import type { QuickToggle } from "./detail";
 import { readTaxonomyRpc, writeTaxonomyRpc, type Pool, type SavedFilter, type TaxonomyOperation } from "../shared/taxonomy";
-import { hasActiveFilters, matchesFilters, useNotesFilters } from "./store";
+import { useNotesFilters } from "./store";
 import type { ScopeSelection } from "./taxonomy";
-import { spaceKeyForNote, spaceOfNote, useSpaceConfig, useSpacePanelQuery, type SpacePanelTarget } from "./space-panel";
-import { readPref, writePref } from "./prefs";
+import { spaceOfNote, useSpaceConfig, useSpacePanelQuery, type SpacePanelTarget } from "./space-panel";
+import { writePref } from "./prefs";
+import {
+  ancestorTree, boardViewFlags, boundRepoIds, collectLaunchIds, computeStats, countKinds, createProjectLookup,
+  defaultRepoId, designIdsOf, detailChildrenOf, errorText, filterSearched, filterVisibleItems, groupByStatus,
+  indexItems, inferDraftFields, poolIdOf, poolLabelOf, repoOptionsOf, reposForPool, rootDraft, selectScopedItems, selectedItemsOf,
+  splitItems, subtaskDraft, syncStateOf, unavailableText,
+} from "./board-selectors";
+import { readViewState } from "./board-dashboard";
+export { compareItems, errorText, unavailableText, BOARD_MIN_WIDTH } from "./board-selectors";
+export { useBoardDashboard } from "./board-dashboard";
 
 /** Live copies the resident plugin keeps for the board: the agent directory and the quick prompt list. */
 export interface NotesServices {
@@ -44,85 +49,13 @@ export type HostProps = PluginSurfaceProps & { services?: NotesServices; params?
 export type Sheet = { mode: "detail"; key: string } | { mode: "editor"; editor: Editor; returnTo: string | null };
 
 export const COMPACT_BELOW = 560;
-/** Three status columns need this much width; below it the list stays the readable fallback. */
-export const BOARD_MIN_WIDTH = 620;
 const NO_PROJECTS: BoardProject[] = [];
 const NO_BOARDS: BoardSnapshot[] = [];
 const NO_UNAVAILABLE: UnavailableBoard[] = [];
 const NO_POOLS: Pool[] = [];
 const NO_FILTERS: SavedFilter[] = [];
-const STATUS_RANK: Record<TaskStatus, number> = { doing: 0, todo: 1, done: 2 };
 let localRequestSequence = 0;
 function requestId() { return `notes-${Date.now().toString(36)}-${(++localRequestSequence).toString(36)}-${Math.random().toString(36).slice(2, 10)}`; }
-export function errorText(error: unknown) { return error instanceof Error ? error.message : t("board.operationFailed"); }
-
-/** Completed tasks sink by completion time; everything else keeps pins, priority and freshness first. */
-export function compareItems(a: BoardItem, b: BoardItem) {
-  // Status is the primary key, so the comparator stays transitive across a mixed list (columns are grouped from it).
-  if (a.kind === "task" && b.kind === "task") {
-    const byStatus = STATUS_RANK[a.status] - STATUS_RANK[b.status];
-    if (byStatus) return byStatus;
-    if (a.status === "done")
-      return (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt) || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id);
-  }
-  return Number(b.pinned) - Number(a.pinned) || Number(b.priority === "high") - Number(a.priority === "high") || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id);
-}
-
-const megabytes = (bytes: number) => t("board.megabytes", { count: Math.round(bytes / (1024 * 1024)) });
-/** Why boards were left out of the overview (they exceed the size limits); the other projects still show. */
-function unavailableReason(boards: readonly UnavailableBoard[]) {
-  if (boards.every(board => board.reason === "file")) return t("board.fileTooLarge", { size: megabytes(BOARD_FILE_LIMIT_BYTES) });
-  if (boards.every(board => board.reason === "total")) return t("board.totalTooLarge", { size: megabytes(OVERVIEW_LIMIT_BYTES) });
-  return t("board.dataTooLarge");
-}
-export function unavailableText(boards: readonly UnavailableBoard[], projectName: (projectId: string) => string) {
-  const named = boards.flatMap(board => board.projectId ? [t("board.quotedProject", { name: projectName(board.projectId) })] : []), unnamed = boards.length - named.length;
-  const names = joinList([...named.slice(0, 3), ...(unnamed ? [t("board.removedProjects", { count: unnamed })] : [])]);
-  const who = named.length > 3 ? t("board.projectOverflow", { names, count: boards.length }) : names;
-  return t("board.unavailableProjects", { projects: who, reason: unavailableReason(boards) });
-}
-
-type ViewState = { selection: ScopeSelection; boardLayout: boolean };
-/** The last place this host was left in: reopening the plugin returns there instead of to 全部任务. */
-function readViewState(hostId: string): Partial<ViewState> | null {
-  try {
-    const raw = readPref(`project-notes.view.${hostId}`).value;
-    if (!raw) return null;
-    const value = JSON.parse(raw) as Partial<ViewState>;
-    const okSelection = value.selection && typeof value.selection === "object" && ["all", "needs", "doing", "bugs", "pool", "filter"].includes(value.selection.kind);
-    return { ...(okSelection ? { selection: value.selection } : {}), ...(typeof value.boardLayout === "boolean" ? { boardLayout: value.boardLayout } : {}) };
-  } catch { return null; }
-}
-
-/** The shared dashboard query with incremental delta sync and visibility-aware polling. */
-export function useBoardDashboard(hostId: string, visible: boolean) {
-  const loadDashboard = useRpc(readDashboardRpc);
-  const queryClient = useQueryClient();
-  const language = currentLanguage();
-  const queryKey = useMemo(() => ["project-notes", "dashboard", hostId, language], [hostId, language]);
-  const dashboard = useQuery({
-    queryKey, retry: false, staleTime: 5_000, refetchOnWindowFocus: false, refetchIntervalInBackground: false,
-    queryFn: async (): Promise<DashboardData> => {
-      // The query cache is shared by every open view of this host: its revision describes exactly what they show.
-      const before = queryClient.getQueryData<DashboardData>(queryKey);
-      const known = before?.revision;
-      const update = await loadDashboard({ ...(known ? { revision: known } : {}), ...(before?.pendingProjectIds?.length ? { refreshProjectIds: before.pendingProjectIds } : {}) });
-      const current = queryClient.getQueryData<DashboardData>(queryKey);
-      if (update.unchanged && !current) return mergeDashboard(undefined, await loadDashboard({}), Date.now());
-      return mergeDashboard(current, update, Date.now(), before?.writeEpoch ?? 0);
-    },
-    refetchInterval: query => pollInterval(visible, query.state.data, Date.now()),
-  });
-  const wasVisible = useRef(visible);
-  useEffect(() => {
-    if (visible && !wasVisible.current) void dashboard.refetch({ cancelRefetch: false });
-    wasVisible.current = visible;
-  }, [visible, dashboard.refetch]);
-  const patchBoard = useCallback((snapshot: BoardSnapshot) => {
-    queryClient.setQueryData<DashboardData>(queryKey, current => patchDashboard(current, snapshot, Date.now()));
-  }, [queryClient, queryKey]);
-  return { dashboard, queryKey, patchBoard };
-}
 
 export interface BoardControllerInput {
   host: HostProps["host"];
@@ -218,14 +151,6 @@ export function useBoardController({ host, navigation, services, params, default
   }, [visible, spacePanel.refetch]);
   const spaceEntries = spacePanel.data?.spaces ?? [];
   const spaceMode = spaceConfig?.mode ?? "per-pool";
-  // 一键发送: the list the pills show, its manager, and keeping it in line with the notes.
-  const quickList = useQuickList(services?.quick), saveQuick = useQuickSave(services?.quick);
-  const quickRefs = useMemo(() => new Set(quickList.map(quickRef)), [quickList]);
-  const [quickOpen, setQuickOpen] = useState(params?.view === "quick");
-  const [quickBusy, setQuickBusy] = useState(false);
-  const [quickError, setQuickError] = useState<string | null>(null);
-  useEffect(() => { if (params?.view === "quick") { setFilters({ kind: "prompt" }); setQuickOpen(true); } }, [params?.view, setFilters]);
-
   const perform = async (projectId: string, operation: WriteBoardInput["operation"], key: string | null = null) => {
     if (inFlight.current) return null;
     inFlight.current = true;
@@ -245,134 +170,46 @@ export function useBoardController({ host, navigation, services, params, default
     try { await copyText(value); toast.show(t("board.copied"), { variant: "success" }); }
     catch (error) { setOperationError(t("board.copyFailed", { error: errorText(error) })); }
   };
-  /** Saves a change to the quick prompt list; a failure shows in the manager when it is open, else above the board. */
-  const changeQuick = async (change: (entries: QuickEntry[]) => QuickEntry[] | null, done?: string) => {
-    if (quickBusy) return;
-    setQuickBusy(true); setQuickError(null);
-    try { if (await saveQuick(change) && done && mounted.current) toast.show(done, { variant: "success" }); }
-    catch (error) { if (mounted.current) (quickOpen ? setQuickError : setOperationError)(errorText(error)); }
-    finally { if (mounted.current) setQuickBusy(false); }
-  };
-  /** Notes deleted for good leave the list (in the background: the deletion itself already succeeded). */
-  const dropQuick = (refs: readonly string[]) => { if (refs.some(ref => quickRefs.has(ref))) void saveQuick(quickChanges.remove(refs)).catch(() => undefined); };
-  const quickFor = (item: BoardItem): QuickToggle | undefined => {
-    if (!services || item.kind !== "prompt" || item.deletedAt !== null) return undefined;
-    const on = quickRefs.has(itemKey(item)), template = isTemplate(item);
-    return { on, template, toggle: () => void changeQuick(quickChanges.toggle(item, on), on ? t("board.quickRemoved") : template ? t("board.quickAddedTemplate") : t("board.quickAdded")) };
-  };
-  const restoreVersion = (item: BoardItem, revision: number) => void perform(item.projectId, { type: "restoreVersion", id: item.id, expectedRevision: item.revision, revision }, itemKey(item)).then(result => {
-    if (result && mounted.current) toast.show(t("board.restoredRevision", { revision }), { variant: "success" });
-  });
-  const repairHistory = async (item: BoardItem, expectedRevision: number) => {
-    const result = await perform(item.projectId, { type: "repairHistory", id: item.id, expectedRevision }, itemKey(item));
-    if (result && mounted.current) toast.show(t("board.discardedSnapshots"), { variant: "success" });
-    return result !== null;
-  };
   const refresh = async () => {
     if (refreshing) return;
     setRefreshing(true);
     try { await Promise.all([board.refetch(), taxonomy.refetch(), spacePanel.refetch()]); } finally { if (mounted.current) setRefreshing(false); }
   };
-  const confirmPurge = async () => {
-    if (!purgeItem || purging) return;
-    setPurging(true);
-    try { await actionPurge(purgeItem); setPurgeItem(null); } finally { setPurging(false); }
-  };
-  /** Permanent delete of one trashed note (ArchivePanel confirms its own rows; the detail confirms here). */
-  const actionPurge = async (item: BoardItem) => {
-    const result = await perform(item.projectId, { type: "purge", id: item.id, expectedRevision: item.revision }, itemKey(item));
-    if (!result) return;
-    setSheet(current => current?.mode === "detail" && current.key === itemKey(item) ? null : current);
-    dropQuick([itemKey(item)]);
-    if (mounted.current) toast.show(t("board.deleted"), { variant: "success" });
-  };
-  /** Empty the recycle bin on every board that has trashed notes (confirmation lives in ArchivePanel). */
-  const actionEmptyTrash = async () => {
-    if (inFlight.current) return;
-    let done = 0;
-    for (const snapshot of boards.filter(entry => entry.items.some(item => item.deletedAt !== null))) {
-      if (!await perform(snapshot.projectId, { type: "emptyTrash", expectedRevision: snapshot.revision })) break;
-      dropQuick(snapshot.items.filter(item => item.deletedAt !== null).map(itemKey));
-      done++;
-    }
-    if (done && mounted.current) toast.show(t("board.deleted"), { variant: "success" });
-  };
 
   const projects = board.data?.projects ?? NO_PROJECTS;
-  const repos = useMemo(() => projects.filter(project => project.id !== INBOX_PROJECT_ID && !project.retired && project.path.trim()).map(project => ({ id: project.id, name: project.name, path: project.path })), [projects]);
+  const repos = useMemo(() => repoOptionsOf(projects), [projects]);
   const boards = board.data?.boards ?? NO_BOARDS;
-  // Quick prompt titles, {{variables}} and trash follow the notes; each entry only from a copy of its note newer than it.
-  const latestBoards = useRef(boards);
-  latestBoards.current = boards;
-  useEffect(() => {
-    if (!services?.quick.ready() || !board.data || !quickCorrections(quickList, boards)) return;
-    void saveQuick(entries => quickCorrections(entries, latestBoards.current)).catch(() => undefined);
-  }, [quickList, boards, services, board.data, saveQuick]);
-  const quickNote = (entry: QuickEntry): BoardItem | null | undefined => {
-    const snapshot = boards.find(candidate => candidate.projectId === entry.projectId);
-    return snapshot ? snapshot.items.find(item => item.id === entry.itemId) ?? null : undefined;
-  };
+  // 一键发送: the list the pills show, its manager, and keeping it in line with the notes.
+  const { quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, changeQuick, dropQuick, quickFor, quickNote } = useBoardQuickPrompts({
+    services, boards, params, hasData: Boolean(board.data), mounted, setFilters, setOperationError, t, toast,
+  });
   const unavailable = board.data?.unavailable ?? NO_UNAVAILABLE;
   // One stable object per project (memoized rows compare it by reference); boards without a listed project get a stand-in.
-  const projectOf = useMemo(() => {
-    const known = new Map(projects.map(project => [project.id, project])), standIns = new Map<string, BoardProject>();
-    return (projectId: string): BoardProject => {
-      const project = known.get(projectId) ?? standIns.get(projectId);
-      if (project) return project;
-      const standIn = { id: projectId, name: projectId === INBOX_PROJECT_ID ? t("board.inbox") : t("board.unnamedProject"), path: "" };
-      standIns.set(projectId, standIn);
-      return standIn;
-    };
-  }, [projects]);
+  const projectOf = useMemo(() => createProjectLookup(projects, { inbox: t("board.inbox"), unnamed: t("board.unnamedProject") }), [projects, t]);
   const projectName = useCallback((projectId: string) => projectOf(projectId).name, [projectOf]);
   /** A task's pool: set when filed, else the board it was written to (every legacy board became a pool). */
-  const poolOf = useCallback((item: BoardItem) => item.poolId ?? item.projectId, []);
+  const poolOf = useCallback(poolIdOf, []);
   const poolById = useMemo(() => new Map(pools.map(pool => [pool.id, pool])), [pools]);
   // A pool's bound repositories are the only choices; the first is the default. An unbound pool still gets one
   // fallback so "create and start" never opens a picker, matching the configured default.
-  const repoIdsFor = useCallback((poolId: string | null | undefined) => {
-    const pool = poolId ? poolById.get(poolId) : null;
-    const bound = (pool?.repoIds ?? []).filter(id => repos.some(repo => repo.id === id));
-    if (bound.length) return bound;
-    return repos.some(repo => repo.id === poolId) ? [poolId!] : [];
-  }, [poolById, repos]);
-  const reposFor = useCallback((poolId: string | null | undefined) => {
-    const ids = repoIdsFor(poolId), found = ids.flatMap(id => repos.filter(repo => repo.id === id));
-    return found.length ? found : repos.slice(0, 1);
-  }, [repoIdsFor, repos]);
-  const defaultRepoFor = useCallback((poolId: string | null | undefined) => reposFor(poolId)[0]?.id ?? null, [reposFor]);
+  const repoIdsFor = useCallback((poolId: string | null | undefined) => boundRepoIds(poolId, poolById, repos), [poolById, repos]);
+  const reposFor = useCallback((poolId: string | null | undefined) => reposForPool(poolId, poolById, repos), [poolById, repos]);
+  const defaultRepoFor = useCallback((poolId: string | null | undefined) => defaultRepoId(poolId, poolById, repos), [poolById, repos]);
   const filterById = useMemo(() => new Map(filters$.map(filter => [filter.id, filter])), [filters$]);
   const activeFilter = selection.kind === "filter" ? filterById.get(selection.filterId) ?? null : null;
-  const poolLabel = useCallback((item: BoardItem) => poolById.get(poolOf(item))?.name ?? (poolOf(item) === INBOX_PROJECT_ID ? t("board.inbox") : t("board.unnamedProject")), [poolById, poolOf]);
+  const poolLabel = useCallback((item: BoardItem) => poolLabelOf(item, poolById, (id) => id === INBOX_PROJECT_ID ? t("board.inbox") : t("board.unnamedProject")), [poolById, t]);
   const asProject = useCallback((item: BoardItem): BoardProject => ({ id: poolOf(item), name: poolLabel(item), path: "" }), [poolOf, poolLabel]);
   const allItems = useMemo(() => boards.flatMap(snapshot => snapshot.items), [boards]);
   // Reused tag names, so a body mention like "#线上问题" matches the tag the project already uses.
   const knownTags = useMemo(() => collectTags(allItems).map(entry => entry.tag), [allItems]);
-  const { activeItems, trashedItems, counts } = useMemo(() => {
-    const active: BoardItem[] = [], trashed: BoardItem[] = [], tally: Record<NoteKind, number> = { task: 0, prompt: 0, idea: 0 };
-    for (const item of allItems) {
-      if (item.deletedAt === null) { active.push(item); tally[item.kind]++; } else trashed.push(item);
-    }
-    return { activeItems: active, trashedItems: trashed, counts: tally };
-  }, [allItems]);
+  const { activeItems, trashedItems, counts } = useMemo(() => splitItems(allItems), [allItems]);
   /** Counts for the rail and the mobile pool screens, over live tasks only. */
   useEffect(() => {
     if (!taxonomy.data) return;
     if (selection.kind === "pool" && !pools.some(pool => pool.id === selection.poolId)) setSelection({ kind: "all" });
     else if (selection.kind === "filter" && !filters$.some(filter => filter.id === selection.filterId)) setSelection({ kind: "all" });
   }, [taxonomy.data, pools, filters$, selection]);
-  const stats = useMemo(() => {
-    const pool = new Map<string, number>();
-    let doing = 0, bugs = 0;
-    for (const item of activeItems) {
-      if (item.kind !== "task") continue;
-      const poolId = poolOf(item);
-      pool.set(poolId, (pool.get(poolId) ?? 0) + 1);
-      if (item.status === "doing") doing++;
-      if (workTypeOf(item) === "bug") bugs++;
-    }
-    return { pool, doing, bugs, all: [...pool.values()].reduce((sum, value) => sum + value, 0) };
-  }, [activeItems, poolOf]);
+  const stats = useMemo(() => computeStats(activeItems, poolOf), [activeItems, poolOf]);
   // Tasks whose agents wait for a person (approval, question) or failed: the 需要我 view and the waiting filter.
   const appliedTask = useRef<string | null>(null);
   useEffect(() => {
@@ -398,85 +235,38 @@ export function useBoardController({ host, navigation, services, params, default
     return primaryLaunch(launchEntries(launches.directory, item.id, launches.records(item.id)))?.phase ?? null;
   }, [launches]);
   const needsIds = useMemo(() => {
-    const ids = new Set<string>();
-    if (!launches?.directory?.ready()) return ids;
-    for (const item of activeItems) {
-      if (item.kind !== "task") continue;
-      const phase = launchPhaseOf(item);
-      if (phase === "needs" || phase === "check" || phase === "failed") ids.add(item.id);
-    }
-    return ids;
+    if (!launches?.directory?.ready()) return new Set<string>();
+    return collectLaunchIds(activeItems, launchPhaseOf, new Set(["needs", "check", "failed"]));
   }, [activeItems, launches, launchPhaseOf, needsTick]);
-  const waitingIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const item of activeItems) {
-      if (item.kind !== "task") continue;
-      const phase = launchPhaseOf(item);
-      if (phase === "needs" || phase === "unread") ids.add(item.id);
-    }
-    return ids;
-  }, [activeItems, launchPhaseOf, needsTick]);
   const [settledSearch, setSettledSearch] = useState("");
   useEffect(() => { const timer = setTimeout(() => setSettledSearch(search), 160); return () => clearTimeout(timer); }, [search]);
   const needle = settledSearch.trim().toLowerCase();
   // The board shows one kind at a time (tasks by default); filters.kind switches to 提示词 / 想法.
   const kind: NoteKind = filters.kind === "prompt" ? "prompt" : filters.kind === "idea" ? "idea" : "task";
-  const matchesSaved = (item: BoardItem, filter: SavedFilter) =>
-    (!filter.poolId || poolOf(item) === filter.poolId) &&
-    (!filter.workType || workTypeOf(item) === filter.workType) &&
-    (!filter.status || item.status === filter.status);
-  const inSelection = (item: BoardItem) => {
-    if (kind !== "task") return true;
-    if (selection.kind === "pool") return poolOf(item) === selection.poolId;
-    if (selection.kind === "needs") return needsIds.has(item.id);
-    if (selection.kind === "doing") return item.status === "doing";
-    if (selection.kind === "bugs") return workTypeOf(item) === "bug";
-    if (selection.kind === "filter") { const filter = filterById.get(selection.filterId); return filter ? matchesSaved(item, filter) : false; }
-    return true;
-  };
   const spaceOf = useCallback((item: BoardItem) => spaceOfNote(spaceEntries, spaceMode, item), [spaceEntries, spaceMode]);
   // Rows before the filter panel narrows them: designs and Space names join the searchable text below.
-  const scoped = useMemo(() => (filters.includeTrash ? [...activeItems, ...trashedItems] : activeItems)
-    .filter(item => item.kind === kind && inSelection(item))
-    .sort(compareItems), [filters.includeTrash, activeItems, trashedItems, kind, selection, needsIds]);
+  const scoped = useMemo(() => selectScopedItems({
+    activeItems, trashedItems, includeTrash: filters.includeTrash, kind, selection, needsIds, filterById, poolOf,
+  }), [filters.includeTrash, activeItems, trashedItems, kind, selection, needsIds, filterById, poolOf]);
   // Designs: the notes on screen (and the open sheet, even beyond the batch), read together; pressing the line opens
   // the design canvas on that note's agent.
   const sheetItem = sheet?.mode === "detail" ? allItems.find(item => itemKey(item) === sheet.key) ?? null : null;
   const designIds = useMemo(() => {
-    const ids = scoped.slice(0, DESIGN_BATCH).map(item => item.id);
-    if (sheetItem && !ids.includes(sheetItem.id)) ids.push(sheetItem.id);
     const paramItem = typeof params?.design === "string" && params.design && typeof params?.itemId === "string" ? params.itemId : null;
-    if (paramItem && !ids.includes(paramItem)) ids.push(paramItem);
-    return ids;
+    return designIdsOf(scoped, DESIGN_BATCH, sheetItem, paramItem);
   }, [scoped, sheetItem, params]);
   const designs = useDesignStatus(host.id, designIds);
-  const indexed = useMemo(() => scoped.map(item => {
-    const space = spaceOf(item);
-    const pages = spaceEntries.flatMap(entry => entry.pages).filter(page => page.itemId === item.id)
-      .map(page => ({ title: null, stage: page.workflowStage ?? page.defId, status: page.stage, error: page.error }));
-    const text = searchText(item, { poolName: poolLabel(item), spaces: space ? [space.entry.title, space.entry.key] : null, pages });
-    return { item, text };
-  }), [scoped, spaceOf, spaceEntries, poolLabel]);
-  const searched = useMemo(() => indexed.filter(entry => !needle || entry.text.includes(needle)).map(entry => entry.item), [indexed, needle]);
-  const visibleItems = useMemo(() => searched.filter(item => matchesFilters(item, { ...filters, kind: "all" }, {
-    poolId: poolOf(item),
-  })), [searched, filters, poolOf]);
-  const kindCounts = useMemo(() => { const result: Record<NoteKind, number> = { task: 0, prompt: 0, idea: 0 }; for (const item of activeItems) result[item.kind]++; return result; }, [activeItems]);
+  const indexed = useMemo(() => indexItems(scoped, { spaceOf, spaceEntries, poolLabel }), [scoped, spaceOf, spaceEntries, poolLabel]);
+  const searched = useMemo(() => filterSearched(indexed, needle), [indexed, needle]);
+  const visibleItems = useMemo(() => filterVisibleItems(searched, filters, poolOf), [searched, filters, poolOf]);
+  const kindCounts = useMemo(() => countKinds(activeItems), [activeItems]);
   // The board is the live view of the prompt library: every new or removed prompt updates the composer pill at once.
   useEffect(() => {
     if (!board.data) return;
     services?.setPromptCount?.(kindCounts.prompt);
   }, [board.data, kindCounts.prompt, services]);
-  const boardView = kind === "task" && !filters.includeTrash && !compact && boardLayout && width >= BOARD_MIN_WIDTH;
-  // The phone keeps the same three statuses: tabs, swipeable pages, a tinted page per status.
-  const mobileBoard = kind === "task" && !filters.includeTrash && compact && boardLayout;
-  // Cross-cutting views say which pool a task came from; a pool view already says it.
-  const showPool = kind === "task" && (selection.kind === "all" || selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs" || (selection.kind === "filter" && !activeFilter?.poolId));
-  const byStatus = useMemo(() => {
-    const columns: Record<TaskStatus, BoardItem[]> = { todo: [], doing: [], done: [] };
-    for (const item of visibleItems) columns[item.status].push(item);
-    return columns;
-  }, [visibleItems]);
+  const { boardView, mobileBoard, showPool, activePoolId } = boardViewFlags({ kind, filters, compact, boardLayout, width, selection, activeFilter });
+  const byStatus = useMemo(() => groupByStatus(visibleItems), [visibleItems]);
   // A task's design opens inside this plugin's design page, focused on that task's design (optionally one artboard).
   const openDesign = useCallback((itemId: string, artboardId: string | null = null, slug: string | null = null) => {
     const design = designs[itemId] ?? null;
@@ -523,24 +313,8 @@ export function useBoardController({ host, navigation, services, params, default
   // A board refresh can remove the open card (another process purged it): close the empty sheet instead of keeping
   // shortcuts disabled behind a hidden dialog.
   useEffect(() => { if (sheet?.mode === "detail" && board.data && !sheetItem) { setSheet(null); setDetailStack([]); } }, [sheet, sheetItem, board.data]);
-  /** Ancestors from the nearest up to five; `missing` when a parentId points at a purged card. */
-  const treeOf = (item: BoardItem) => {
-    const chain: BoardItem[] = [], seen = new Set([item.id]);
-    let parentId = item.parentId ?? null, missing = false, more = false;
-    while (parentId) {
-      if (chain.length >= 5) { more = true; break; }
-      if (seen.has(parentId)) break;
-      const parent = allItems.find(entry => entry.id === parentId);
-      if (!parent) { missing = true; break; }
-      chain.push(parent); seen.add(parentId);
-      if (parent.deletedAt !== null) break;
-      parentId = parent.parentId ?? null;
-    }
-    return { chain, missing, more };
-  };
-  const detailTree = sheetItem ? treeOf(sheetItem) : null;
-  const detailChildren = sheetItem ? allItems.filter(entry => entry.parentId === sheetItem.id && entry.deletedAt === null)
-    .sort((a, b) => Number(a.status === "done") - Number(b.status === "done") || b.updatedAt.localeCompare(a.updatedAt)) : [];
+  const detailTree = sheetItem ? ancestorTree(sheetItem, allItems) : null;
+  const detailChildren = sheetItem ? detailChildrenOf(sheetItem, allItems) : [];
   const editorParent = editor?.fields.parentId ? allItems.find(item => item.id === editor.fields.parentId) ?? null : null;
   const editorRepos = reposFor(editor?.fields.poolId);
 
@@ -550,16 +324,13 @@ export function useBoardController({ host, navigation, services, params, default
     setOperationError(null);
     // A subtask lives in the parent's board, pool and work type; its status starts at 待办.
     if (parent) {
-      const poolId = parent.poolId ?? parent.projectId;
-      const fields: NoteFields = { ...newFields("task", "todo", { poolId, workType: parent.workType }), parentId: parent.id, repoId: parent.repoId ?? defaultRepoFor(poolId) };
+      const draft = subtaskDraft(parent, defaultRepoFor);
       setDetailStack(current => current.includes(itemKey(parent)) ? current : [...current, itemKey(parent)]);
-      setSheet({ mode: "editor", returnTo: itemKey(parent), editor: { original: null, projectId: parent.projectId, fields } });
+      setSheet({ mode: "editor", returnTo: itemKey(parent), editor: { original: null, ...draft } });
       return;
     }
     const filedPool = kind === "task" && selection.kind === "pool" ? selection.poolId : activeFilter?.poolId ?? null;
-    const suggested = defaultProjectId && projects.some(project => project.id === defaultProjectId) ? defaultProjectId : INBOX_PROJECT_ID;
-    const poolId = filedPool ?? (projects.some(project => project.id === suggested) ? suggested : INBOX_PROJECT_ID);
-    setSheet({ mode: "editor", returnTo, editor: { original: null, projectId: suggested, fields: { ...newFields(kind, status, { poolId }), repoId: defaultRepoFor(poolId) } } });
+    setSheet({ mode: "editor", returnTo, editor: { original: null, ...rootDraft({ kind, status, filedPool, defaultProjectId, projects, defaultRepoFor }) } });
   };
   const closeSheet = () => { if (sheet?.mode === "editor" && inFlight.current) return; setSheet(null); setDetailStack([]); setOperationError(null); };
   const cancelEditor = () => {
@@ -599,27 +370,10 @@ export function useBoardController({ host, navigation, services, params, default
     if (!projects.some(project => project.id === draft.projectId)) { setOperationError(t("board.invalidProject")); return; }
     const creating = draft.original === null;
     const draftFields = override ? { ...draft.fields, ...override } : draft.fields;
-    let fields: NoteFields = { ...draftFields, title: draftFields.title.trim(), ...(creating && start && !askAgent ? { status: "doing" as const } : {}) };
     // A new card is organized locally at once: the title is derived when blank and attributes fill gaps. The agent
     // refines exactly those fields afterwards, so creating never waits for it.
-    const inferred = creating && draftFields.body.trim()
-      ? inferFields({ body: draftFields.body, kind: draftFields.kind, pools, knownTags })
-      : null;
-    const fill = { title: false, workType: false, priority: false, pool: false };
-    if (inferred) {
-      const task = fields.kind === "task";
-      if (!fields.title && inferred.title) { fill.title = true; fields = { ...fields, title: inferred.title }; }
-      if (task) {
-        // A subtask inherits its parent's type. A root create hides type, so the agent may refine it, but a local
-        // "requirement" is only a default: a bug word in the body should show immediately.
-        fill.workType = !fields.parentId;
-        if (!fields.parentId && (!fields.workType || fields.workType === "requirement") && inferred.workType !== fields.workType) {
-          fields = { ...fields, workType: inferred.workType };
-        }
-      }
-      if (fields.priority !== "high" && inferred.priority === "high") { fill.priority = true; fields = { ...fields, priority: "high" }; }
-      if (task && !fields.poolId && inferred.poolId) { fill.pool = true; fields = { ...fields, poolId: inferred.poolId }; }
-    }
+    const draftInput: NoteFields = { ...draftFields, title: draftFields.title.trim(), ...(creating && start && !askAgent ? { status: "doing" as const } : {}) };
+    const { fields, fill } = inferDraftFields({ creating, fields: draftInput, pools, knownTags });
     if (!fields.title.trim()) { setOperationError(t(creating ? "schema.bodyRequired" : "schema.titleRequired")); return; }
     if (creating) {
       // A new card must be visible where it lands: clear any narrowing that would hide it.
@@ -666,44 +420,23 @@ export function useBoardController({ host, navigation, services, params, default
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [sheet, designsOpen, exportOpen, spaceOpen, archiveTab, manageOpen, clearFilters]);
-  const selectedItems = useMemo(() => selectedIds ? activeItems.filter(item => selectedIds.has(item.id)) : [], [activeItems, selectedIds]);
+  const selectedItems = useMemo(() => selectedItemsOf(activeItems, selectedIds), [activeItems, selectedIds]);
   const toggleSelect = (id: string) => setSelectedIds(current => { const next = new Set(current ?? []); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const bulkChange = async (fields: (item: BoardItem) => Partial<NoteFields>) => {
     if (bulkBusy || !selectedItems.length) return;
-    setBulkBusy(true);
-    let done = 0;
-    for (const item of selectedItems) {
-      const result = await perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields: fields(item) });
-      if (!result) break;
-      done++;
-    }
-    setBulkBusy(false);
+    const done = await runBulkBoardOperations({ items: selectedItems, perform, setBusy: setBulkBusy, operationOf: item => ({ type: "update", id: item.id, expectedRevision: item.revision, fields: fields(item) }) });
     if (done) { setSelectedIds(null); toast.show(t("library.updated", { count: done }), { variant: "success" }); }
   };
   const bulkDelete = async () => {
     if (bulkBusy || !selectedItems.length) return;
-    setBulkBusy(true);
-    let done = 0;
-    for (const item of selectedItems) {
-      const result = await perform(item.projectId, { type: "delete", id: item.id, expectedRevision: item.revision });
-      if (!result) break;
-      done++;
-    }
-    setBulkBusy(false);
+    const done = await runBulkBoardOperations({ items: selectedItems, perform, setBusy: setBulkBusy, operationOf: item => ({ type: "delete", id: item.id, expectedRevision: item.revision }) });
     if (done) { setSelectedIds(null); toast.show(t("board.trashed"), { variant: "success" }); }
   };
   const moveSelected = async (poolId: string) => {
     const items = moving;
     setMoving(null);
     if (!items?.length || bulkBusy) return;
-    setBulkBusy(true);
-    let done = 0;
-    for (const item of items) {
-      const result = await perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields: { poolId } });
-      if (!result) break;
-      done++;
-    }
-    setBulkBusy(false);
+    const done = await runBulkBoardOperations({ items, perform, setBusy: setBulkBusy, operationOf: item => ({ type: "update", id: item.id, expectedRevision: item.revision, fields: { poolId } }) });
     if (done) { setSelectedIds(null); toast.show(t("library.moved", { count: done }), { variant: "success" }); }
   };
   const openMenu = () => setMenuOpen(true);
@@ -716,36 +449,12 @@ export function useBoardController({ host, navigation, services, params, default
     setSheet({ mode: "detail", key });
   };
 
-  /** One click starts a note in its configured repository with the remembered Agent 配置; 启动设置 can change it. */
-  const startNote = async (item: BoardItem, workflow?: string, profileId?: string) => {
-    if (starting.current.has(item.id)) return;
-    const entries = launches ? launchEntries(launches.directory, item.id, launches.records(item.id)) : [];
-    const active = entries.find(entry => LIVE_PHASES.has(entry.phase) && entry.agentId);
-    if (active?.agentId) {
-      setOperationError(null);
-      setSheet(null);
-      openAgent?.(active.agentId);
-      return;
-    }
-    starting.current.add(item.id);
-    setPendingKey(itemKey(item));
-    try {
-      setSheet(null);
-      const result = await orchestrate({ launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
-        sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId, ...(item.repoId ? { repoId: item.repoId } : {}), ...(workflow ? { workflow } : {}), ...(profileId ? { profileId } : {}) });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", host.id] });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] });
-      if (!mounted.current) return;
-      if (result.error) setOperationError(result.error);
-      else {
-        toast.show(t(item.kind === "task" ? "board.orchestrated" : "board.started"), { variant: "success" });
-        // The workspace and its agent exist; open the conversation so the launch is visible, not just a toast.
-        if (result.agentId) openAgent?.(result.agentId);
-      }
-    } catch (error) {
-      if (mounted.current) setOperationError(error instanceof Error ? error.message : t("launchUi.requestFailed"));
-    } finally { starting.current.delete(item.id); if (mounted.current) setPendingKey(null); }
-  };
+  const { restoreVersion, repairHistory, confirmPurge, actionPurge, actionEmptyTrash, startNote } = createBoardActions({
+    perform, mounted, inFlight, toast, t, itemKey,
+    closeDetailIfKey: key => setSheet(current => current?.mode === "detail" && current.key === key ? null : current),
+    closeSheet, dropQuick, boards, purgeItem, setPurgeItem, purging, setPurging, starting, launches, orchestrate,
+    queryClient, hostId: host.id, openAgent, setOperationError, setPendingKey,
+  });
 
   // Stable row callbacks that always run the latest handlers, so memoized rows skip unrelated re-renders.
   const latest = useRef<NoteActions>(null as unknown as NoteActions);
@@ -800,10 +509,8 @@ export function useBoardController({ host, navigation, services, params, default
 
   const openSpacePanel = (target?: SpacePanelTarget) => { setSpaceTarget(target); setSpaceOpen(true); };
   const detailOnOpenSpace = openWorkspace ? (workspaceId?: string) => { if (workspaceId) openWorkspace(workspaceId); } : undefined;
-  const syncState: "stale" | "error" | "syncing" | null = board.isError ? (board.data ? "stale" : "error") : refreshing ? "syncing" : null;
-  const activePoolId = selection.kind === "pool" ? selection.poolId : activeFilter?.poolId ?? null;
+  const syncState = syncStateOf(board, refreshing);
   const selectionPool = activePoolId ? poolById.get(activePoolId) ?? null : null;
-  const doneCount = activeItems.filter(item => item.kind === "task" && item.status === "done").length;
 
   return {
     board, taxonomy, mutation, refreshing, syncState, refresh, errorText, copy, setFilters,

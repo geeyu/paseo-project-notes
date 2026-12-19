@@ -1,25 +1,12 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { createElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { AttachedReportMeta, CompareReportBody, DesignDecision, DesignWorkflowFile } from "../../shared/canvas/design";
-import {
-  approveDesign,
-  discardRevision,
-  getDesign,
-  getReport,
-  handoffDesign,
-  publishDesign,
-  resolveDecision,
-  startRevision,
-  syncRevisionToDev,
-  type ArtboardView,
-  type DesignView,
-} from "../../shared/canvas/rpc";
+import type { AttachedReportMeta, DesignWorkflowFile } from "../../shared/canvas/design";
+import { getDesign, getReport, type DesignView } from "../../shared/canvas/rpc";
 import {
   blockingOpenDecisions,
-  changeKindKey,
   changeMarkKey,
   groupArtboardsByStage,
   isStarterPlaceholderDesign,
@@ -29,7 +16,10 @@ import {
   starterDraftPrompt,
 } from "../../shared/canvas/view";
 import type { DesignLibraryEntryView } from "../../shared/report";
+import { DesktopDecisionCard, DesktopOverview } from "./desktop-overview";
+import { DesktopReport, FONT } from "./desktop-report";
 import { describeError, type CallRpc } from "./types";
+import { approveDesignRpc, discardRevisionRpc, handoffDesignRpc, publishDesignRpc, resolveDecisionRpc, startRevisionRpc, syncRevisionToDevRpc } from "./workflow-actions";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 type TranslateMessages = (key: string, values?: Record<string, string>) => string;
@@ -57,12 +47,6 @@ export interface DesktopWorkspaceProps {
   onRenameDesign?(): void;
   onOpenStorage?(): void;
 }
-
-function requestId(kind: string): string {
-  return `${kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
-const FONT = { meta: 12, small: 13, body: 14, title: 16, heading: 18 } as const;
 
 /** Desktop three-column design workbench: catalogue, dual-mode stage and on-demand drawer over the live canvas. */
 export function DesktopWorkspace({
@@ -207,15 +191,15 @@ export function DesktopWorkspace({
   const resolveDecisionAction = useCallback(async (decisionId: string, chosenOptionId: string | null) => {
     if (!entry.slug) return;
     await runAction(`decision:${decisionId}`, async () => {
-      const result = await callRpc(resolveDecision, { workspaceId, slug: entry.slug, decisionId, chosenOptionId }) as { workflow: DesignWorkflowFile };
-      updateCachedWorkflow(entry.slug, result.workflow);
+      const workflowNext = await resolveDecisionRpc(callRpc, { workspaceId, slug: entry.slug, decisionId, chosenOptionId });
+      updateCachedWorkflow(entry.slug, workflowNext);
     });
   }, [callRpc, entry.slug, updateCachedWorkflow, workspaceId, runAction]);
 
   const approveAction = useCallback(async (acceptRecommended: boolean) => {
     if (!entry.slug) return;
     await runAction("approve", async () => {
-      const result = await callRpc(approveDesign, { workspaceId, slug: entry.slug, requestId: requestId("approve"), ...(acceptRecommended ? { acceptRecommendedDefaults: true } : {}) }) as { workflow: DesignWorkflowFile; baseline: { version: string } };
+      const result = await approveDesignRpc(callRpc, { workspaceId, slug: entry.slug, acceptRecommendedDefaults: acceptRecommended });
       updateCachedWorkflow(entry.slug, result.workflow);
       setConfirm(null);
       setNotice(t("approvedToast", { version: result.baseline.version }));
@@ -225,7 +209,7 @@ export function DesktopWorkspace({
   const syncToDevAction = useCallback(async () => {
     if (!entry.slug || !activeBaseline) return;
     await runAction("sync", async () => {
-      const result = await callRpc(syncRevisionToDev, { workspaceId, slug: entry.slug, baselineVersion: activeBaseline, requestId: requestId("sync") }) as { syncedAgentId: string; workflow: DesignWorkflowFile };
+      const result = await syncRevisionToDevRpc(callRpc, { workspaceId, slug: entry.slug, baselineVersion: activeBaseline });
       queryClient.setQueryData<DesignView>([...designKey], previous => previous && previous.slug === entry.slug ? {
         ...previous,
         workflow: result.workflow,
@@ -239,17 +223,17 @@ export function DesktopWorkspace({
   const startRevisionAction = useCallback(async () => {
     if (!entry.slug) return;
     await runAction("start-revision", async () => {
-      const result = await callRpc(startRevision, { workspaceId, slug: entry.slug }) as { workflow: DesignWorkflowFile };
-      updateCachedWorkflow(entry.slug, result.workflow);
-      setNotice(t("revisionStartedToast", { version: result.workflow.workingVersion }));
+      const workflowNext = await startRevisionRpc(callRpc, { workspaceId, slug: entry.slug });
+      updateCachedWorkflow(entry.slug, workflowNext);
+      setNotice(t("revisionStartedToast", { version: workflowNext.workingVersion }));
     });
   }, [callRpc, entry.slug, runAction, t, updateCachedWorkflow, workspaceId]);
 
   const discardRevisionAction = useCallback(async () => {
     if (!entry.slug) return;
     await runAction("discard", async () => {
-      const result = await callRpc(discardRevision, { workspaceId, slug: entry.slug, confirm: true, requestId: requestId("discard") }) as { workflow: DesignWorkflowFile };
-      updateCachedWorkflow(entry.slug, result.workflow);
+      const workflowNext = await discardRevisionRpc(callRpc, { workspaceId, slug: entry.slug });
+      updateCachedWorkflow(entry.slug, workflowNext);
       setConfirm(null);
       setNotice(t("discardedToast"));
     });
@@ -258,7 +242,7 @@ export function DesktopWorkspace({
   const publishAction = useCallback(async () => {
     if (!entry.slug || !manifest) return;
     await runAction("publish", async () => {
-      const result = await callRpc(publishDesign, { workspaceId, slug: entry.slug, title: manifest.title }) as { url: string };
+      const result = await publishDesignRpc(callRpc, { workspaceId, slug: entry.slug, title: manifest.title });
       setNotice(t("published", { url: result.url }));
       try {
         if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) await navigator.clipboard.writeText(result.url);
@@ -273,7 +257,7 @@ export function DesktopWorkspace({
       return;
     }
     await runAction("start", async () => {
-      const { prompt } = await callRpc(handoffDesign, { workspaceId, slug: entry.slug }) as { prompt: string };
+      const prompt = await handoffDesignRpc(callRpc, { workspaceId, slug: entry.slug });
       const via = await onStartImplementation({ slug: entry.slug, title: manifest.title, prompt });
       setNotice(t(via === "chat" ? "implementationChatStartedToast" : "implementationStartedToast"));
     });
@@ -563,7 +547,7 @@ export function DesktopWorkspace({
                   {baselineQuery.isError ? t("desktopBaselineLoadFailed", { error: describeError(baselineQuery.error) }) : query.isError ? t("error", { error: describeError(query.error) }) : query.isPending || baselineQuery.isPending ? t("loading") : t("desktopNoDesign")}
                 </Text></View>
                   : view && mode.kind === "report" && selectedReport && !baselineVersion
-                    ? <DesktopReport theme={theme} meta={selectedReport} artboards={view.artboards} load={() => callRpc(getReport, { workspaceId, slug: entry.slug, reportId: selectedReport.id }) as Promise<ReportContent>} t={t} />
+                    ? <DesktopReport theme={theme} meta={selectedReport} artboards={view.artboards} load={() => callRpc(getReport, { workspaceId, slug: entry.slug, reportId: selectedReport.id })} t={t} />
                     : <DesktopOverview theme={theme} view={displayedView} readOnly={isReadOnly || baselineVersion !== null} readOnlyReason={isReadOnly ? sendDisabledReason : null} t={t}
                       onOpenArtboard={id => openBoard(id)} onOpenStage={stageId => {
                         const first = groupArtboardsByStage(displayedView.stages, displayedView.artboards).groups.find(group => group.stage.id === stageId)?.artboards[0];
@@ -643,353 +627,3 @@ export function DesktopWorkspace({
   );
 }
 
-function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onResolve }: {
-  theme: PluginTheme; t: Translate; decision: DesignDecision; readOnly: boolean; busy: boolean;
-  onResolve(decisionId: string, chosenOptionId: string | null): Promise<void>;
-}) {
-  const colors = theme.colors;
-  const recommended = decision.options.find(option => option.recommended) ?? decision.options[0];
-  const [selected, setSelected] = useState<string | null>(decision.chosenOptionId ?? recommended?.id ?? null);
-  const [error, setError] = useState<string | null>(null);
-  const resolved = decision.status === "resolved";
-  useEffect(() => { setSelected(decision.chosenOptionId ?? recommended?.id ?? null); }, [decision.id, decision.chosenOptionId, decision.status, recommended?.id]);
-  const submit = async () => {
-    if (busy || readOnly) return;
-    setError(null);
-    try { await onResolve(decision.id, selected); } catch (failure) { setError(describeError(failure)); }
-  };
-  return <View style={{ padding: 10, gap: 6, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-      <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{`${decision.id} · ${decision.title}`}</Text>
-      <Text style={{ color: resolved ? (colors.statusSuccess ?? colors.accent) : colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{resolved ? t("overviewDecisionResolved") : t("overviewDecisionOpen")}</Text>
-    </View>
-    {decision.blocking && !resolved ? <Text style={{ color: colors.statusWarning ?? colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewDecisionBlocking")}</Text> : null}
-    {decision.context ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, lineHeight: 17 }}>{decision.context}</Text> : null}
-    {decision.options.map(option => {
-      const on = selected === option.id;
-      return <Pressable key={option.id} accessibilityRole="button" accessibilityLabel={option.label} accessibilityState={{ selected: on, disabled: readOnly }} disabled={readOnly}
-        onPress={() => setSelected(option.id)}
-        style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 28, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.surface2 : "transparent" }}>
-        <View style={{ width: 14, height: 14, borderRadius: 7, borderWidth: 2, borderColor: on ? colors.accent : colors.border, alignItems: "center", justifyContent: "center" }}>
-          {on ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent }} /> : null}
-        </View>
-        <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.meta, fontWeight: on ? "600" : "400" }}>{option.label}{option.recommended ? ` · ${t("overviewDecisionRecommended")}` : ""}</Text>
-      </Pressable>;
-    })}
-    {error ? <Text style={{ color: colors.statusDanger ?? colors.accent, fontSize: FONT.meta }}>{t("overviewDecisionFailed", { error })}</Text> : null}
-    <Pressable accessibilityRole="button" accessibilityLabel={resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")} disabled={readOnly || busy} onPress={() => void submit()}
-      style={{ minHeight: 30, alignItems: "center", justifyContent: "center", borderRadius: 7, backgroundColor: readOnly ? colors.surface2 : colors.accent, opacity: readOnly || busy ? 0.5 : 1 }}>
-      <Text style={{ color: readOnly ? colors.foregroundMuted : colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")}</Text>
-    </Pressable>
-  </View>;
-}
-
-/** Native "00 Overview & decisions" page for the desktop stage. */
-function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOpenArtboard, onOpenStage, onOpenReport, onResolveDecision }: {
-  theme: PluginTheme; view: DesignView; readOnly: boolean; readOnlyReason?: string | null; t: Translate;
-  onOpenArtboard(id: string): void; onOpenStage(stageId: string): void; onOpenReport(id: string): void;
-  onResolveDecision(decisionId: string, chosenOptionId: string | null): Promise<void>;
-}) {
-  const colors = theme.colors;
-  const manifest = view.manifest;
-  const workflow = view.workflow;
-  const { groups, other } = groupArtboardsByStage(view.stages, view.artboards);
-  const pending = workflow.pendingChanges;
-  const openDecisions = openDecisionsOf(workflow);
-  const needsSync = needsDevSyncOf(workflow, view.devAgents);
-  const openByArtboard = new Map<string, number>();
-  for (const comment of view.comments) {
-    if (comment.status === "resolved") continue;
-    openByArtboard.set(comment.anchor.artboardId, (openByArtboard.get(comment.anchor.artboardId) ?? 0) + 1);
-  }
-  const overview = manifest?.overview;
-  const goal = overview?.goal ?? manifest?.description ?? "";
-  const audience = overview?.audience ?? "";
-  const inScope = overview?.inScope ?? [];
-  const outOfScope = overview?.outOfScope ?? [];
-  const baseline = workflow.activeBaseline;
-  const version = workflow.workingVersion;
-  const section = { borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, padding: 14, gap: 8 } as const;
-  const heading = { color: colors.foreground, fontSize: FONT.title, fontWeight: "600" as const };
-  const mutedStyle = { color: colors.foregroundMuted, fontSize: FONT.meta, lineHeight: 17 };
-  const bodyStyle = { color: colors.foreground, fontSize: FONT.body, lineHeight: 20 };
-
-  const banner = (() => {
-    if (readOnly && readOnlyReason) return { title: t("overviewArchived"), text: readOnlyReason, color: colors.foregroundMuted };
-    if (workflow.state === "revising") return { title: t("overviewRevising", { version }), text: t("overviewRevisingBody", { baseline: baseline ?? "-", version }), color: colors.statusWarning ?? colors.accent };
-    if (needsSync) return { title: t("overviewApprovedUnsynced", { version: baseline ?? version }), text: t("overviewApprovedUnsyncedBody"), color: colors.accent };
-    if (workflow.state === "in_review") return { title: t("overviewAwaitingReview"), text: t("overviewAwaitingReviewBody", { version }), color: colors.statusWarning ?? colors.accent };
-    if (workflow.state === "approved") return { title: t("overviewApproved", { version: baseline ?? version }), text: "", color: colors.statusSuccess ?? colors.accent };
-    return null;
-  })();
-
-  const pendingTargetLabel = (change: { artboardId?: string; stageId?: string }) => {
-    if (change.artboardId) return view.artboards.find(artboard => artboard.id === change.artboardId)?.title ?? change.artboardId;
-    if (change.stageId) return view.stages.find(stage => stage.id === change.stageId)?.title ?? change.stageId;
-    return t("overviewOverallChange");
-  };
-
-  return <View style={{ padding: 18, gap: 12 }}>
-    {banner ? <View style={{ borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, padding: 12, gap: 4 }}>
-      <Text style={{ color: banner.color, fontSize: FONT.body, fontWeight: "600" }}>{banner.title}</Text>
-      {banner.text ? <Text style={mutedStyle}>{banner.text}</Text> : null}
-      {workflow.state === "revising" && pending.length > 0 ? <View style={{ gap: 4, marginTop: 4 }}>
-        {pending.map((change, index) => (
-          <Pressable key={index} accessibilityRole="button" accessibilityLabel={pendingTargetLabel(change)}
-            onPress={() => { if (change.artboardId) onOpenArtboard(change.artboardId); else if (change.stageId) onOpenStage(change.stageId); else if (view.artboards[0]) onOpenArtboard(view.artboards[0].id); }}
-            style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 }}>
-            <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{`${t(changeKindKey(change.kind))} · ${pendingTargetLabel(change)}`}</Text>
-            <Text numberOfLines={2} style={mutedStyle}>{change.summary}</Text>
-          </Pressable>
-        ))}
-      </View> : null}
-    </View> : null}
-
-    <View style={section}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <Text style={[heading, { flex: 1 }]}>{t("overviewGoalTitle")}</Text>
-        <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
-          <Text style={{ color: colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{baseline ? t("overviewBaselineBadge", { version: baseline }) : t("overviewWorkingBadge", { version })}</Text>
-        </View>
-      </View>
-      {!goal && !audience && inScope.length === 0 && outOfScope.length === 0 ? <Text style={mutedStyle}>{t("overviewNoGoal")}</Text> : <>
-        {goal ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewGoal")}</Text><Text style={bodyStyle}>{goal}</Text></View> : null}
-        {audience ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewAudience")}</Text><Text style={bodyStyle}>{audience}</Text></View> : null}
-        {inScope.length > 0 ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewInScope")}</Text>{inScope.map((item, index) => <Text key={index} style={bodyStyle}>{`· ${item}`}</Text>)}</View> : null}
-        {outOfScope.length > 0 ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewOutOfScope")}</Text>{outOfScope.map((item, index) => <Text key={index} style={bodyStyle}>{`· ${item}`}</Text>)}</View> : null}
-      </>}
-    </View>
-
-    <View style={section}>
-      <Text style={heading}>{t("overviewDecisionsTitle", { count: openDecisions.length })}</Text>
-      {workflow.decisions.length === 0 ? <Text style={mutedStyle}>{t("overviewNoDecisions")}</Text>
-        : [...workflow.decisions].sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved")).map(decision =>
-          <DesktopDecisionCard key={decision.id} theme={theme} t={t} decision={decision} readOnly={readOnly} busy={false} onResolve={onResolveDecision} />)}
-    </View>
-
-    <View style={section}>
-      <Text style={heading}>{t("overviewStagesTitle")}</Text>
-      {groups.map(({ stage, artboards }) => {
-        const comments = artboards.reduce((sum, artboard) => sum + (openByArtboard.get(artboard.id) ?? 0), 0);
-        const marks = new Set<string>();
-        for (const artboard of artboards) {
-          const change = pendingChangeOf(artboard.id, pending);
-          if (change) marks.add(change.kind);
-        }
-        return <Pressable key={stage.id} accessibilityRole="button" accessibilityLabel={stage.title} disabled={artboards.length === 0}
-          onPress={() => { const first = artboards[0]; if (first) onOpenArtboard(first.id); else onOpenStage(stage.id); }}
-          style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, opacity: artboards.length ? 1 : 0.55 }}>
-          <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{stage.title}</Text>
-            <Text numberOfLines={1} style={mutedStyle}>{[t("overviewStageMeta", { count: artboards.length }), comments > 0 ? t("overviewStageComments", { count: comments }) : null].filter(Boolean).join(" · ")}</Text>
-          </View>
-          {[...marks].map(kind => <Text key={kind} style={{ color: colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{t(changeMarkKey(kind as "added" | "modified" | "deprecated"))}</Text>)}
-        </Pressable>;
-      })}
-      {other.length > 0 ? <Pressable accessibilityRole="button" accessibilityLabel={t("catalogOther")} onPress={() => other[0] && onOpenArtboard(other[0].id)}
-        style={{ minHeight: 34, paddingHorizontal: 10, justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-        <Text style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{t("catalogOther")}</Text>
-      </Pressable> : null}
-    </View>
-
-    <View style={section}>
-      <Text style={heading}>{t("overviewReportsTitle", { count: view.reports.length })}</Text>
-      {view.reports.length === 0 ? <Text style={mutedStyle}>{t("overviewNoReports")}</Text>
-        : view.reports.map(report => <Pressable key={report.id} accessibilityRole="button" accessibilityLabel={report.title} onPress={() => onOpenReport(report.id)}
-          style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-          <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{report.title}</Text>
-          <Text numberOfLines={1} style={mutedStyle}>{[t(reportKindKey(report.kind)), report.baselineVersion ?? null].filter(Boolean).join(" · ")}</Text>
-        </Pressable>)}
-    </View>
-  </View>;
-}
-
-function reportKindKey(kind: AttachedReportMeta["kind"]): string {
-  return kind === "research" ? "reportKind_research" : kind === "review" ? "reportKind_review" : kind === "verify" ? "reportKind_verify" : "reportKind_note";
-}
-
-interface ReportContent {
-  meta: AttachedReportMeta;
-  markdown?: string;
-  html?: string;
-  compare?: CompareReportBody;
-}
-
-type MarkdownBlock =
-  | { type: "heading"; level: number; text: string }
-  | { type: "paragraph"; text: string }
-  | { type: "quote"; text: string }
-  | { type: "code"; text: string }
-  | { type: "rule" }
-  | { type: "list"; ordered: boolean; items: string[] };
-
-function parseMarkdown(source: string): MarkdownBlock[] {
-  const lines = source.replace(/\r\n?/g, "\n").split("\n");
-  const blocks: MarkdownBlock[] = [];
-  let paragraph: string[] = [];
-  const flush = () => {
-    if (paragraph.length === 0) return;
-    blocks.push({ type: "paragraph", text: paragraph.join(" ") });
-    paragraph = [];
-  };
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? "";
-    if (/^\s*```/.test(line)) {
-      flush();
-      const code: string[] = [];
-      index += 1;
-      while (index < lines.length && !/^\s*```/.test(lines[index] ?? "")) {
-        code.push(lines[index] ?? "");
-        index += 1;
-      }
-      blocks.push({ type: "code", text: code.join("\n") });
-      continue;
-    }
-    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
-    if (heading) { flush(); blocks.push({ type: "heading", level: heading[1]!.length, text: heading[2]!.trim() }); continue; }
-    if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { flush(); blocks.push({ type: "rule" }); continue; }
-    const quote = /^\s*>\s?(.*)$/.exec(line);
-    if (quote) {
-      flush();
-      const quoted: string[] = [quote[1] ?? ""];
-      while (index + 1 < lines.length && /^\s*>\s?/.test(lines[index + 1] ?? "")) { index += 1; quoted.push(/^\s*>\s?(.*)$/.exec(lines[index] ?? "")?.[1] ?? ""); }
-      blocks.push({ type: "quote", text: quoted.join(" ") });
-      continue;
-    }
-    const bullet = /^\s*[-*+]\s+(.*)$/.exec(line);
-    const ordered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
-    if (bullet || ordered) {
-      flush();
-      const isOrdered = ordered !== null;
-      const items: string[] = [(bullet?.[1] ?? ordered?.[1] ?? "").trim()];
-      while (index + 1 < lines.length) {
-        const next = lines[index + 1] ?? "";
-        const nextItem = isOrdered ? /^\s*\d+[.)]\s+(.*)$/.exec(next) : /^\s*[-*+]\s+(.*)$/.exec(next);
-        if (!nextItem) break;
-        index += 1;
-        items.push((nextItem[1] ?? "").trim());
-      }
-      blocks.push({ type: "list", ordered: isOrdered, items });
-      continue;
-    }
-    if (line.trim() === "") { flush(); continue; }
-    paragraph.push(line.trim());
-  }
-  flush();
-  return blocks;
-}
-
-/** Attached report reader: Markdown, comparison report (screenshots + checklist) or read-only HTML. */
-function DesktopReport({ theme, meta, artboards, load, t }: {
-  theme: PluginTheme; meta: AttachedReportMeta; artboards: ArtboardView[]; load(): Promise<ReportContent>; t: Translate;
-}) {
-  const colors = theme.colors;
-  const [content, setContent] = useState<ReportContent | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [attempt, setAttempt] = useState(0);
-  const [compareTab, setCompareTab] = useState<"pairs" | "checklist">("pairs");
-  useEffect(() => {
-    let live = true;
-    setLoading(true);
-    setError(null);
-    load().then(next => { if (!live) return; setContent(next); setLoading(false); }, (failure: unknown) => { if (!live) return; setError(describeError(failure)); setLoading(false); });
-    return () => { live = false; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [meta.id, meta.updatedAt, attempt]);
-
-  if (loading) return <View style={{ padding: 24 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportLoading")}</Text></View>;
-  if (error) return <View style={{ padding: 24, gap: 10 }}>
-    <Text style={{ color: colors.statusDanger ?? colors.accent, fontSize: FONT.small }}>{t("reportFailed", { error })}</Text>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("retry")} onPress={() => setAttempt(value => value + 1)} style={{ alignSelf: "flex-start", paddingHorizontal: 12, minHeight: 30, justifyContent: "center", borderRadius: 8, backgroundColor: colors.accent }}>
-      <Text style={{ color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{t("retry")}</Text>
-    </Pressable>
-  </View>;
-  if (!content) return null;
-
-  if (content.compare) {
-    const compare = content.compare;
-    const verdictLabel = compare.verdict === "pass" ? t("reportVerdictPass") : compare.verdict === "pass_with_notes" ? t("reportVerdictPassWithNotes") : t("reportVerdictBlocked");
-    const verdictColor = compare.verdict === "pass" ? (colors.statusSuccess ?? colors.accent) : compare.verdict === "blocked" ? (colors.statusDanger ?? colors.accent) : (colors.statusWarning ?? colors.accent);
-    return <View style={{ padding: 18, gap: 12 }}>
-      <View style={{ gap: 6, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text style={{ color: verdictColor, fontSize: FONT.meta, fontWeight: "700" }}>{verdictLabel}</Text>
-          {content.compare.baselineVersion || meta.baselineVersion ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta }}>{content.compare.baselineVersion ?? meta.baselineVersion}</Text> : null}
-        </View>
-        <Text selectable style={{ color: colors.foreground, fontSize: FONT.body, lineHeight: 20 }}>{compare.summary}</Text>
-      </View>
-      <View style={{ flexDirection: "row", gap: 4 }}>
-        {(["pairs", "checklist"] as const).map(key => {
-          const on = compareTab === key;
-          const label = key === "pairs" ? t("reportTabCompare") : t("reportTabChecklist");
-          return <Pressable key={key} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: on }} onPress={() => setCompareTab(key)}
-            style={{ flex: 1, minHeight: 32, alignItems: "center", justifyContent: "center", borderRadius: 7, borderWidth: 1, borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.surface2 : colors.surface0 }}>
-            <Text style={{ color: on ? colors.foreground : colors.foregroundMuted, fontSize: FONT.small, fontWeight: on ? "600" : "400" }}>{label}</Text>
-          </Pressable>;
-        })}
-      </View>
-      {compareTab === "pairs" ? (compare.pairs.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportPairsEmpty")}</Text>
-        : compare.pairs.map((pair, index) => {
-          const design = artboards.find(artboard => artboard.id === pair.artboardId) ?? null;
-          const reference = artboards.find(artboard => artboard.file === pair.referenceFile) ?? null;
-          return <View key={index} style={{ gap: 8, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{pair.title}</Text>
-              <Text style={{ color: pair.matched ? (colors.statusSuccess ?? colors.accent) : (colors.statusWarning ?? colors.accent), fontSize: FONT.meta, fontWeight: "600" }}>{pair.matched ? t("reportPairMatched") : t("reportPairUnmatched")}</Text>
-            </View>
-            {pair.note ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small, lineHeight: 18 }}>{pair.note}</Text> : null}
-            <View style={{ flexDirection: "row", gap: 10 }}>
-              <View style={{ flex: 1, height: 260, borderRadius: 8, borderWidth: 1, borderColor: colors.border, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: colors.surface0 }}>
-                {design?.image ? <View style={{ width: "100%", height: "100%" }}>{createElement("img", { src: design.image, alt: pair.title, style: { width: "100%", height: "100%", objectFit: "contain" } } as never)}</View>
-                  : design?.html ? createElement("iframe", { title: pair.title, sandbox: "allow-scripts", srcDoc: design.html, style: { border: 0, width: "100%", height: "100%", background: "#fff" } } as never)
-                    : <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportShowDesign")}</Text>}
-              </View>
-              <View style={{ flex: 1, height: 260, borderRadius: 8, borderWidth: 1, borderColor: colors.border, overflow: "hidden", alignItems: "center", justifyContent: "center", backgroundColor: colors.surface0 }}>
-                {reference?.image ? <View style={{ width: "100%", height: "100%" }}>{createElement("img", { src: reference.image, alt: pair.title, style: { width: "100%", height: "100%", objectFit: "contain" } } as never)}</View>
-                  : <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportPairNoImage")}</Text>}
-              </View>
-            </View>
-          </View>;
-        }))
-        : compare.checklist.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportChecklistEmpty")}</Text>
-          : compare.checklist.map(item => <View key={item.id} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, padding: 10, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-            <Text style={{ color: item.checked ? (colors.statusSuccess ?? colors.accent) : colors.foregroundMuted, fontSize: FONT.title, fontWeight: "700" }}>{item.checked ? "✓" : "○"}</Text>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Text style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{item.label}</Text>
-              <Text style={{ color: item.checked ? (colors.statusSuccess ?? colors.accent) : colors.foregroundMuted, fontSize: FONT.meta }}>{item.checked ? t("reportChecklistChecked") : t("reportChecklistUnchecked")}</Text>
-              {item.evidence ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small, lineHeight: 18 }}>{item.evidence}</Text> : null}
-            </View>
-          </View>)}
-    </View>;
-  }
-  if (content.html !== undefined) {
-    return <View style={{ flex: 1, minHeight: 0 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 16, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta }}>{t("reportHtmlHint")}</Text>
-      </View>
-      <View style={{ height: 720, borderWidth: 1, borderColor: colors.border }}>
-        {createElement("iframe", { title: meta.title, sandbox: "allow-scripts", srcDoc: content.html, style: { border: 0, width: "100%", height: "100%", background: "#fff" } } as never)}
-      </View>
-    </View>;
-  }
-  const blocks = parseMarkdown(content.markdown ?? "");
-  return <View style={{ padding: 18, gap: 10 }}>
-    {blocks.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportMarkdownEmpty")}</Text>
-      : blocks.map((block, index) => {
-        if (block.type === "heading") {
-          const size = block.level <= 1 ? 20 : block.level === 2 ? FONT.title : FONT.body;
-          return <Text key={index} selectable style={{ color: colors.foreground, fontSize: size, fontWeight: "700", lineHeight: size + 6 }}>{block.text}</Text>;
-        }
-        if (block.type === "paragraph") return <Text key={index} selectable style={{ color: colors.foreground, fontSize: FONT.body, lineHeight: 21 }}>{block.text}</Text>;
-        if (block.type === "quote") return <View key={index} style={{ borderLeftWidth: 3, borderLeftColor: colors.border, paddingLeft: 10 }}><Text selectable style={{ color: colors.foregroundMuted, fontSize: FONT.body, lineHeight: 20 }}>{block.text}</Text></View>;
-        if (block.type === "rule") return <View key={index} style={{ height: 1, backgroundColor: colors.border }} />;
-        if (block.type === "code") return <View key={index} style={{ padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-          <Text selectable style={{ color: colors.foreground, fontSize: FONT.meta, lineHeight: 18, fontFamily: "monospace" }}>{block.text}</Text>
-        </View>;
-        return <View key={index} style={{ gap: 3 }}>
-          {block.items.map((item, itemIndex) => <Text key={itemIndex} selectable style={{ color: colors.foreground, fontSize: FONT.body, lineHeight: 21 }}>{`${block.ordered ? `${itemIndex + 1}.` : "·"} ${item}`}</Text>)}
-        </View>;
-      })}
-  </View>;
-}

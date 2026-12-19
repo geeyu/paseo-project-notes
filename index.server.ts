@@ -1,13 +1,10 @@
-import { appendFile, mkdir, stat } from "node:fs/promises";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { appendFile, mkdir } from "node:fs/promises";
+import path, { join } from "node:path";
 import { createLocaleService } from "./server/i18n-server";
 import { BUILTIN_CATALOGS } from "./server/locales";
 import { registerClientChunks } from "./server/ui-chunk";
-import { join } from "node:path";
-import type { PluginHandlerContext, PluginHookContext, PluginServerContext, PluginSubscriptionContext } from "@getpaseo/plugin/server";
+import type { PluginHandlerContext, PluginServerContext, PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import type { PluginRpcContract, PluginSubscriptionContract } from "@getpaseo/plugin";
-import type { PaseoAgentUpdate } from "@getpaseo/client";
 import { z } from "zod";
 import { BoardStore } from "./server/store";
 import { defaultStorageRoot } from "./server/store";
@@ -18,19 +15,19 @@ import { readTaxonomyRpc, writeTaxonomyRpc } from "./shared/taxonomy";
 import { TaxonomyStore, applyTaxonomyOperation } from "./server/taxonomy";
 import { t } from "./shared/text";
 import { DashboardService, ProjectDirectory, boardProjects } from "./server/dashboard";
-import { INBOX_PROJECT_ID, projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaPathRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
+import { projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaPathRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
 import { LaunchService, agentPresets, loadLaunchOptions } from "./server/launch";
-import { AnalyzeService } from "./server/analyze";
+import { AnalyzeService, resolveAnalysisAgent } from "./server/analyze";
 import { AutoOrganizer, type OrganizeScope } from "./server/auto-organize";
 import { analyzeRpc } from "./shared/analyze";
 import { noteLaunchInput, notesCliPath, orchestrationInput, resolveNoteRepoId } from "./server/orchestrate";
-import { TaskLifecycle, countActiveTasksForSpace } from "./server/lifecycle";
+import { TaskLifecycle } from "./server/lifecycle";
 import { lifecycleSettings } from "./shared/lifecycle";
 import { bindableWorkspacesRpc, bindNewNoteRpc, bindWorkspaceRpc, cancelQueuedRpc, designStatusRpc, launchesRpc, spaceDraftRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc, workspaceNoteRpc } from "./shared/launch";
 import { WorkflowStore } from "./server/workflows";
 import { SpacesService } from "./server/spaces";
 import { workflowsReadRpc } from "./shared/workflows";
-import { closeSpaceRpc, spacePanelRpc, type SpaceEntry } from "./shared/spaces";
+import { closeSpaceRpc, spacePanelRpc } from "./shared/spaces";
 import { DesignStatusService } from "./server/design-status";
 import { ComposerLibrary } from "./server/composer";
 import { probeProject } from "./server/enhance";
@@ -41,16 +38,18 @@ import { daemonHome, readSendCapabilities } from "./server/steerable-providers";
 import { QuickPrompts } from "./server/quick";
 import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
-import { precheckReportExport, type AttachedReportSummary, type DesignLibraryEntryView } from "./shared/report";
 import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, reportExportRpc, reportListRpc, reportStopRpc } from "./shared/report-rpc";
-import { assertSafeSegment, cleanDesign, createLibraryDesign, designLibraryRoot, isImplementationLaunch, listDesigns, needsDevSyncFor, readArtboardDocument, readDesignFolders, readDesignState, renameLibraryDesign, REPORT_LIBRARY_KEY, resolveDesignFolder, updateDesignFolder, type DesignStateSnapshot } from "./server/design-library";
-import { buildExport, getExportRecord, listExportRecords, publishReport, readDesignComments, readDesignManifest, reportRoot, stopExport } from "./server/report";
-import type { BoardItem } from "./shared/schema";
+import { cleanDesign, createLibraryDesign, readArtboardDocument, renameLibraryDesign, resolveDesignFolder, updateDesignFolder } from "./server/design-library";
+import { listExportRecords, reportRoot, stopExport } from "./server/report";
 import { registerHandlers as registerCanvasHandlers } from "./server/canvas/handlers";
 import { designKeyFor, isInitializedForWorkspace } from "./server/canvas/paths";
 import { designKeyFromLabels } from "./server/canvas/repo";
 import { createDesignTools } from "./server/canvas/tools";
 import { ENABLED_LABEL } from "./shared/canvas/prompts";
+import { buildDesignLibraryView } from "./server/design-library-view";
+import { createTaxonomyHelpers } from "./server/taxonomy-helpers";
+import { runReportExport } from "./server/report-export-service";
+import { createAgentWatcher } from "./server/agent-wake";
 
 export default function contribute(server: PluginServerContext) {
   // The design canvas lives in this plugin: its RPCs serve both the design page here and agents' tools.
@@ -83,40 +82,9 @@ export default function contribute(server: PluginServerContext) {
   // picker read.
   const deferred = new DeferredSend({ file: join(daemonHome(), "plugin-data", "project-notes", "deferred-send.json"), capabilities: readSendCapabilities });
   const organizer = new AutoOrganizer(store);
-  // A page turning idle or ending frees its Space slot: advance the queued ledger from the daemon's event stream.
-  const agentWatchers = new Map<object, () => void>();
-  const watchAgents = (paseo: unknown) => {
-    if (!paseo || typeof paseo !== "object" || agentWatchers.has(paseo)) return;
-    if (!("agents" in paseo) || !paseo.agents || typeof paseo.agents !== "object" || !("subscribe" in paseo.agents)) return;
-    const subscribe = paseo.agents.subscribe;
-    if (typeof subscribe !== "function") return;
-    // The host context is a validated PaseoApi; the agent stream is optional on older hosts.
-    const current = paseo as PluginHandlerContext["paseo"];
-    const onUpdate = (update: PaseoAgentUpdate) => {
-      if (update.kind === "upsert" && (update.agent.status === "running" || update.agent.status === "initializing") && !update.agent.archivedAt) return;
-      void launches.reclaimQueued(current).catch(error => console.warn(`[project-notes] woken queue failed: ${error instanceof Error ? error.message : String(error)}`));
-    };
-    try {
-      const off = (subscribe as (handler: (update: PaseoAgentUpdate) => void) => () => void)(onUpdate);
-      if (typeof off === "function") agentWatchers.set(paseo, off);
-    } catch { /* Without the event stream the read paths still advance the queue. */ }
-  };
-  // Lifecycle hooks run even when no RPC arrives after a reload: an agent finishing wakes the queue and attaches the
-  // event stream; the RPC handlers keep watchAgents as a fallback for hosts without lifecycle hooks.
-  const stopHooks: (() => void)[] = [];
-  if (typeof server.addHook === "function") {
-    const wakeQueue = async (_payload: unknown, context: PluginHookContext) => {
-      try {
-        watchAgents(context?.paseo);
-        if (context?.paseo) await launches.reclaimQueued(context.paseo);
-      } catch (error) {
-        console.warn(`[project-notes] hook wake failed: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    };
-    for (const name of ["agent.turn.after", "agent.close.after", "agent.archive.after"] as const) {
-      try { stopHooks.push(server.addHook(name, wakeQueue)); } catch { /* Older hosts may not know this hook. */ }
-    }
-  }
+  const wake = createAgentWatcher(launches);
+  const stopHooks = wake.attach(server);
+  const { watchAgents } = wake;
   // A heterogeneous passthrough: every handler observes the deferred-send ledger before running.
   function handle<I extends z.ZodType, O extends z.ZodType>(contract: PluginRpcContract<I, O>, handler: (input: z.output<I>, context: PluginHandlerContext) => z.input<O> | Promise<z.input<O>>): void;
   function handle<I extends z.ZodType, E extends z.ZodType>(contract: PluginSubscriptionContract<I, E>, handler: (input: z.output<I>, context: PluginSubscriptionContext<z.input<E>>) => void | Promise<void>): void;
@@ -128,28 +96,8 @@ export default function contribute(server: PluginServerContext) {
   if (typeof server.registerSettings === "function") server.registerSettings(quickSettings);
   const quick = new QuickPrompts(store, deferred, projects);
   registerClientChunks({ handle });
-  // A board older than the library becomes a pool with its Paseo project's name, so no note is orphaned.
-  const legacyPools = async (paseo: Parameters<typeof projects.list>[0]) => {
-    const [snapshots, listed] = await Promise.all([store.readAll().catch(() => []), projects.list(paseo).catch(() => [])]);
-    const names = new Map(boardProjects(listed).map(project => [project.id, project.name]));
-    // The inbox always exists, even before the first board file, so the first task has a home.
-    return [{ id: INBOX_PROJECT_ID, name: t("serverStore.inbox") }, ...snapshots.map(snapshot => ({ id: snapshot.projectId, name: names.get(snapshot.projectId) ?? t("serverStore.historicalProject", { id: snapshot.projectId.slice(0, 12) }) }))];
-  };
+  const { legacyPools, removeUnusedSpaces } = createTaxonomyHelpers({ store, projects, workflows, launches, spaces });
   handle(readTaxonomyRpc, async (_input, { paseo }) => taxonomy.read(await legacyPools(paseo)));
-  const removeUnusedSpaces = async (paseo: PluginHandlerContext["paseo"], reasonFor: (entry: SpaceEntry) => string | null) => {
-    const [boards, config, { records }, file] = await Promise.all([
-      store.readAll(), workflows.read().then(read => read.config), launches.records(), spaces.read(),
-    ]);
-    for (const entry of Object.values(file.entries)) {
-      const reason = reasonFor(entry);
-      if (!reason) continue;
-      const linked = new Set(records.filter(record => record.workspaceId === entry.workspaceId && record.itemId).map(record => record.itemId!));
-      if (countActiveTasksForSpace(entry, boards, config.space.mode, linked) > 0) continue;
-      const pages = records.filter(record => record.workspaceId === entry.workspaceId && record.agentId && !record.bound).length;
-      try { await spaces.purgeSpace(paseo, entry, reason, pages); }
-      catch (error) { console.warn(`[project-notes] clearing Space ${entry.key} failed: ${error instanceof Error ? error.message : String(error)}`); }
-    }
-  };
   handle(writeTaxonomyRpc, async (input, { paseo }) => {
     const current = await taxonomy.read(await legacyPools(paseo));
     const operation = input.operation;
@@ -193,24 +141,8 @@ export default function contribute(server: PluginServerContext) {
   handle(quickNoteRpc, ({ projectId, itemId }, { paseo }) => quick.note(paseo, projectId, itemId));
   handle(launchOptionsRpc, (input, { paseo }) => loadLaunchOptions(paseo, input.projectId, () => projects.list(paseo)));
   handle(workspaceNoteRpc, async ({ workspaceId }) => ({ note: await launches.noteForWorkspace(workspaceId) }));
-  // The first ready Agent profile of the note's project; a launch dialog's own pick never reaches the background job.
-  const analysisAgent = async (paseo: Parameters<typeof loadLaunchOptions>[0], projectId: string) => {
-    let options = await loadLaunchOptions(paseo, projectId, () => projects.list(paseo));
-    // 随手记 has no folder of its own; its analysis still runs in the plugin's own directory, so any project's
-    // provider catalogue can choose the agent.
-    if (!options.project) {
-      const fallback = (await projects.list(paseo)).find(project => project.projectRootPath.trim());
-      if (!fallback) return undefined;
-      options = await loadLaunchOptions(paseo, fallback.projectId, () => projects.list(paseo));
-    }
-    const preset = options.agents.find(agent => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0));
-    if (!preset) return undefined;
-    const provider = options.providers.find(value => value.id === preset.provider)!;
-    const model = preset.model ?? provider.models.find(value => value.isDefault)?.id ?? provider.models[0]?.id;
-    if (!model) return undefined;
-    return { provider: preset.provider, model, ...(preset.modeId ?? provider.defaultModeId ? { modeId: preset.modeId ?? provider.defaultModeId ?? undefined } : {}), ...(preset.thinkingOptionId ? { thinkingOptionId: preset.thinkingOptionId } : {}) };
-  };
   // 自动整理: local inference answers at once; a background agent may refine it and is archived after one turn.
+  const analysisAgent = (paseo: PluginHandlerContext["paseo"], projectId: string) => resolveAnalysisAgent(paseo, () => projects.list(paseo), projectId);
   const analysisPrompt = async () => (await workflows.read()).config.templates.analyze;
   handle(analyzeRpc, (input, { paseo }) => new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId), analysisPrompt).analyze(input));
   handle(launchRpc, async (input, { paseo }) => {
@@ -267,145 +199,7 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const, entry };
   });
   handle(designStatusRpc, ({ itemIds }) => designs.status(itemIds));
-  const designLibraryView = async (_paseo: unknown, filter?: "all" | "designs" | "reports"): Promise<{ designs: DesignLibraryEntryView[]; folders: Array<{ key: string; title?: string; note?: string; updatedAt?: string }>; attachedReports: AttachedReportSummary[] }> => {
-    const [entries, boards, folderMeta] = await Promise.all([
-      listDesigns(),
-      store.readAll().catch(() => []),
-      readDesignFolders().catch(() => ({} as Record<string, { title?: string; note?: string; updatedAt?: string }>)),
-    ]);
-    const metaFor = (folderKey: string): { folderTitle?: string; folderNote?: string } => {
-      const meta = folderMeta[folderKey];
-      return meta ? { ...(meta.title ? { folderTitle: meta.title } : {}), ...(meta.note ? { folderNote: meta.note } : {}) } : {};
-    };
-    const launchRecords = await launches.records().then(result => result.records).catch(() => []);
-    const agentByNote = new Map<string, string>();
-    const workspaceByNote = new Map<string, string>();
-    const implAgentsByNote = new Map<string, Set<string>>();
-    for (const record of [...launchRecords].sort((a, b) => a.at.localeCompare(b.at))) {
-      if (record.itemId && record.agentId && !record.archivedAt) {
-        agentByNote.set(record.itemId, record.agentId);
-        if (isImplementationLaunch(record)) {
-          const set = implAgentsByNote.get(record.itemId) ?? new Set<string>();
-          set.add(record.agentId);
-          implAgentsByNote.set(record.itemId, set);
-        }
-      }
-      if (record.itemId && record.workspaceId && !record.archivedAt) workspaceByNote.set(record.itemId, record.workspaceId);
-    }
-    const notes = new Map<string, BoardItem>();
-    for (const board of boards) {
-      for (const item of board.items) {
-        const previous = notes.get(item.id);
-        if (!previous || (previous.deletedAt !== null && item.deletedAt === null)) notes.set(item.id, item);
-      }
-    }
-    const root = designLibraryRoot();
-    const viewForNote = (noteId: string | undefined, note: BoardItem | undefined) => ({
-      archived: note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false,
-      ...(noteId ? { noteId, agentId: agentByNote.get(noteId) ?? null, workspaceId: workspaceByNote.get(noteId) ?? null } : {}),
-      ...(note ? { noteTitle: note.title, noteProjectId: note.projectId, ...(note.repoId ? { noteRepoId: note.repoId } : {}) } : {}),
-      ...(note && note.poolId ? { poolId: note.poolId } : {}),
-      ...(note && note.kind === "task" ? { taskStatus: note.status } : {}),
-    });
-    const refsOf = (artboards: Array<{ id: string; title: string; file: string; width?: number; height?: number; group?: string }>) =>
-      artboards.map(artboard => ({ id: artboard.id, title: artboard.title, file: artboard.file,
-        ...(artboard.width ? { width: artboard.width } : {}), ...(artboard.height ? { height: artboard.height } : {}),
-        ...(artboard.group ? { group: artboard.group } : {}) }));
-    const commentsOf = async (dir: string) => {
-      const comments = await readDesignComments(dir).catch(() => []);
-      return { ...(comments.length ? { comments } : {}), commentCount: comments.length };
-    };
-    const stateOf = async (dir: string) => readDesignState(dir).catch(() => null);
-    const stateFields = (state: DesignStateSnapshot | null, noteId: string | undefined) => {
-      if (!state) return {};
-      return {
-        lifecycleState: state.workflow.state,
-        activeBaseline: state.workflow.activeBaseline,
-        workingVersion: state.workflow.workingVersion,
-        openDecisions: state.workflow.decisions.filter(decision => decision.status === "open").length,
-        reportCount: state.reports.length,
-        needsDevSync: needsDevSyncFor(state.workflow, [...(noteId ? implAgentsByNote.get(noteId) ?? [] : [])]),
-      };
-    };
-    const attachedReports: AttachedReportSummary[] = [];
-    const collectReports = (state: DesignStateSnapshot | null, base: { key: string; slug: string; title: string; noteId?: string; poolId?: string | null }) => {
-      if (!state) return;
-      for (const report of state.reports) {
-        attachedReports.push({
-          ...report,
-          designKey: base.key,
-          designSlug: base.slug,
-          designTitle: base.title,
-          ...(base.noteId ? { noteId: base.noteId } : {}),
-          ...(base.poolId !== undefined ? { poolId: base.poolId } : {}),
-        });
-      }
-    };
-    const allDesigns = await Promise.all(entries.map(async entry => {
-      const designDir = path.join(root, entry.key, entry.slug);
-      let description: string | undefined;
-      let artboards: string[] = [];
-      let artboardRefs: DesignLibraryEntryView["artboardRefs"] = [];
-      let manifestKind: string | undefined;
-      try {
-        const manifest = await readDesignManifest(designDir);
-        if (manifest.description) description = manifest.description;
-        if (manifest.kind) manifestKind = manifest.kind;
-        artboards = manifest.artboards.map(artboard => artboard.title);
-        artboardRefs = refsOf(manifest.artboards);
-      } catch { /* a folder without a readable manifest still lists by its slug */ }
-      const noteId = /^note-(.+)$/.exec(entry.key)?.[1];
-      const state = await stateOf(designDir);
-      const note = noteId ? notes.get(noteId) : undefined;
-      const isReport = entry.key === REPORT_LIBRARY_KEY || manifestKind === "report";
-      collectReports(state, { key: entry.key, slug: entry.slug, title: entry.title, ...(noteId ? { noteId } : {}), ...(note?.poolId ? { poolId: note.poolId } : {}) });
-      const folderTitle = isReport
-        ? t("designLibrary.reportsFolder")
-        : note?.title?.trim() || folderMeta[entry.key]?.title || entry.title;
-      return {
-        key: entry.key,
-        slug: entry.slug,
-        title: entry.title,
-        ...(description ? { description } : {}),
-        ...(isReport ? { kind: "report" as const } : {}),
-        commit: entry.lastCommit ?? "",
-        createdAt: entry.lastCommitAt ?? entry.updatedAt ?? "",
-        ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
-        live: true,
-        ...viewForNote(noteId, note),
-        folderKey: entry.key,
-        folderTitle,
-        ...metaFor(entry.key),
-        artboards,
-        artboardRefs,
-        ...stateFields(state, noteId),
-        ...(await commentsOf(designDir)),
-      };
-    })).then(list => list.sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)));
-    const designs = filter === "designs"
-      ? allDesigns.filter(design => design.kind !== "report" && design.key !== REPORT_LIBRARY_KEY)
-      : filter === "reports"
-        ? allDesigns.filter(design => design.kind === "report" || design.key === REPORT_LIBRARY_KEY)
-        : allDesigns;
-    attachedReports.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
-    const folders = Object.entries(folderMeta).map(([key, meta]) => ({ key, ...(meta.title ? { title: meta.title } : {}), ...(meta.note ? { note: meta.note } : {}), ...(meta.updatedAt ? { updatedAt: meta.updatedAt } : {}) }));
-    return { designs, folders, attachedReports };
-  };
-  const resolveDesignDir = async (key: string | undefined, slug: string): Promise<string> => {
-    const root = designLibraryRoot();
-    const inside = async (safeKey: string, safeSlug: string) => {
-      const dir = path.join(root, safeKey, safeSlug);
-      const info = await stat(dir).catch(() => null);
-      if (!info?.isDirectory()) throw new Error(t("reportExport.errorDesignNotFound", { design: `${safeKey}/${safeSlug}` }));
-      return dir;
-    };
-    if (key) return inside(assertSafeSegment(key, "key"), assertSafeSegment(slug, "slug"));
-    const matches = (await listDesigns()).filter(entry => entry.slug === slug);
-    if (!matches.length) throw new Error(t("reportExport.errorDesignNotFound", { design: slug }));
-    if (matches.length > 1) throw new Error(t("reportExport.errorDesignAmbiguous", { design: slug }));
-    return inside(matches[0]!.key, matches[0]!.slug);
-  };
-  handle(designLibraryListRpc, async ({ filter }, { paseo }) => designLibraryView(paseo as never, filter));
+  handle(designLibraryListRpc, async ({ filter }) => buildDesignLibraryView({ readBoards: () => store.readAll(), readLaunchRecords: () => launches.records() }, filter));
   handle(designLibraryArtboardRpc, async ({ key, slug, file }) => {
     const folder = await resolveDesignFolder(key, slug);
     if (!folder) throw new Error(t("reportExport.errorDesignNotFound", { design: `${key}/${slug}` }));
@@ -429,55 +223,7 @@ export default function contribute(server: PluginServerContext) {
     }
     return result;
   });
-  handle(reportExportRpc, async (input, { paseo }) => {
-    const precheck = precheckReportExport({
-      scope: input.scope,
-      ...(input.title ? { title: input.title } : {}),
-      ...(input.include ? { include: input.include } : {}),
-      confirmed: true,
-    });
-    if (!precheck.ok) throw new Error(t(precheck.code === "no-content" ? "reportExport.errorNoContent" : "reportExport.errorMissingDesign"));
-    let request = precheck.request;
-    if (request.scope === "design") {
-      const designDir = await resolveDesignDir(request.key, request.slug ?? "");
-      request = { ...request, designDir };
-    }
-    const root = reportRoot();
-    const mode = input.mode ?? "lan";
-    if (mode === "static") {
-      const built = await buildExport(request, { root });
-      const record = built.record;
-      return {
-        id: record.id,
-        url: pathToFileURL(path.join(record.dir, "index.html")).href,
-        title: record.title,
-        dir: record.dir,
-        createdAt: record.createdAt,
-        snapshotAt: record.snapshotAt,
-        shareId: record.shareId,
-        host: record.host,
-        port: record.port,
-        status: record.status,
-      };
-    }
-    if (mode === "remote") throw new Error(t("reportExport.errorRemoteUnavailable"));
-    const cliPath = (await notesCliPath(paseo)) ?? undefined;
-    const published = await publishReport({ root, request, ...(cliPath ? { cliPath } : {}), ...(input.local ? { local: true } : {}) });
-    const record = await getExportRecord(published.id, { root });
-    if (!record?.url) throw new Error(t("reportExport.errorRecordMissing"));
-    return {
-      id: record.id,
-      url: record.url,
-      title: record.title,
-      dir: record.dir,
-      createdAt: record.createdAt,
-      snapshotAt: record.snapshotAt,
-      shareId: record.shareId,
-      host: record.host,
-      port: record.port,
-      status: record.status,
-    };
-  });
+  handle(reportExportRpc, (input, { paseo }) => runReportExport(input, { paseo, cliPath: notesCliPath }));
   handle(reportListRpc, async () => {
     const records = await listExportRecords({ root: reportRoot() });
     return { exports: records.sort((a, b) => b.createdAt.localeCompare(a.createdAt)) };
@@ -527,8 +273,7 @@ export default function contribute(server: PluginServerContext) {
   return async () => {
     stopCanvasHook();
     for (const off of stopHooks.splice(0)) { try { off(); } catch { /* already released */ } }
-    for (const off of agentWatchers.values()) { try { off(); } catch { /* already released */ } }
-    agentWatchers.clear();
+    wake.stop();
     locales.dispose(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop();
   };
 }

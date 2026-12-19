@@ -1,9 +1,14 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { dashboardUpdateSchema, noteVersionSchema, projectSchema, snapshotSchema, writeBoardInputSchema } from "./schema";
+import { dashboardUpdateSchema, noteVersionSchema, projectSchema, snapshotSchema, writeBoardInputSchema, type NoteFields, type NoteKind } from "./schema";
 import { MEDIA_REFS_PER_REQUEST, mediaRefSchema, mediaUploadInputSchema } from "./media";
 
 export * from "./schema";
+
+export function newFields(kind: NoteKind, status: NoteFields["status"] = "todo", filing: { poolId?: string | null; workType?: NoteFields["workType"] } = {}): NoteFields {
+  return { kind, status, title: "", body: "", priority: "normal", pinned: false, parentId: null,
+    ...(kind === "task" ? { poolId: filing.poolId ?? null, workType: filing.workType ?? "requirement" } : {}) };
+}
 
 export const projectsRpc = defineRpc({
   name: "project-notes.projects",

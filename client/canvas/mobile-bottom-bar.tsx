@@ -1,0 +1,308 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import type { DesignWorkflowFile } from "../../shared/canvas/design";
+import type { ArtboardView, DesignView } from "../../shared/canvas/rpc";
+import { MOBILE_FONT as size, MOBILE_RADIUS as radius, MOBILE_SPACE as space, type ConfirmKind } from "./mobile-dialogs";
+import type { MobileCanvasMode } from "./mobile-overview";
+
+type Translate = (key: string, values?: Record<string, string | number>) => string;
+
+export interface MobileBottomBarProps {
+  theme: PluginTheme;
+  t: Translate;
+  current: DesignView | null;
+  workflow: DesignWorkflowFile | undefined;
+  mode: MobileCanvasMode | null;
+  activeBoard: ArtboardView | null;
+  orderedArtboards: ArtboardView[];
+  activeOrder: number;
+  directoryTitle: string;
+  showCatalogWord: boolean;
+  pagePosition: string | null;
+  openTotal: number;
+  annotate: boolean;
+  isReadOnly: boolean;
+  agentId: string | null;
+  sendDisabledReason: string | null;
+  starter: boolean;
+  devAgents: DesignView["devAgents"];
+  needsSync: boolean;
+  publishing: boolean;
+  actionBusy: string | null;
+  sendingComments: boolean;
+  onOpenOverview(): void;
+  onOpenDrawer(): void;
+  onToggleAnnotate(): void;
+  onOpenComments(): void;
+  onSendPendingComments(): void;
+  onDeliver(): void;
+  onAskAgentDraft(): void;
+  onConfirm(kind: ConfirmKind): void;
+  onStartImplementation(): void;
+  onOpenDevPage(): void;
+  onOpenArtboard(id: string): void;
+}
+
+export function MobileBottomBar({
+  theme, t, current, workflow, mode, activeBoard, orderedArtboards, activeOrder, directoryTitle, showCatalogWord,
+  pagePosition, openTotal, annotate, isReadOnly, agentId, sendDisabledReason, starter, devAgents, needsSync,
+  publishing, actionBusy, sendingComments, onOpenOverview, onOpenDrawer, onToggleAnnotate, onOpenComments,
+  onSendPendingComments, onDeliver, onAskAgentDraft, onConfirm, onStartImplementation, onOpenDevPage, onOpenArtboard,
+}: MobileBottomBarProps) {
+  const colors = theme.colors;
+  if (!current?.manifest || !workflow) return null;
+
+  const shareAction = () => (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={t("actionShare")}
+      accessibilityState={{ disabled: publishing || !current?.manifest, busy: publishing }}
+      disabled={publishing || !current?.manifest}
+      onPress={() => onDeliver()}
+      style={({ pressed }) => ({
+        flex: 1,
+        minHeight: 44,
+        alignItems: "center",
+        justifyContent: "center",
+        borderRadius: radius.md,
+        borderWidth: 1,
+        borderColor: colors.accent,
+        backgroundColor: colors.surface1,
+        opacity: publishing || !current?.manifest ? 0.45 : pressed ? 0.8 : 1,
+      })}
+    >
+      {publishing ? (
+        <ActivityIndicator size="small" color={colors.accent} />
+      ) : (
+        <Text numberOfLines={1} style={{ color: colors.accent, fontSize: size.small, fontWeight: "600" }}>{t("actionShare")}</Text>
+      )}
+    </Pressable>
+  );
+
+  if (mode?.kind === "report") {
+    return (
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, paddingTop: space.sm, paddingBottom: space.sm, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("catalog")}
+          onPress={onOpenDrawer}
+          style={({ pressed }) => ({ flex: 1, minWidth: 0, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 3, paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}
+        >
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{directoryTitle}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>▴</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("actionBackOverview")}
+          onPress={onOpenOverview}
+          style={({ pressed }) => ({ flex: 1, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, borderRadius: radius.md, backgroundColor: colors.surface1, opacity: pressed ? 0.8 : 1 })}
+        >
+          <Icon name="ChevronLeft" size={16} color={colors.foreground} />
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>{t("actionBackOverview")}</Text>
+        </Pressable>
+        {shareAction()}
+      </View>
+    );
+  }
+
+  const hasPending = openTotal > 0;
+  const middleDisabled = hasPending ? false : isReadOnly || !activeBoard || activeBoard.kind === "image";
+  const middleLabel = hasPending ? t("pendingSlot", { count: openTotal }) : annotate ? t("annotateDone") : t("commentsSlot");
+  const middleA11y = hasPending ? t("comments") : t("annotate");
+  const onMiddle = () => {
+    if (hasPending) onOpenComments();
+    else if (activeBoard && activeBoard.kind !== "image" && !isReadOnly) onToggleAnnotate();
+  };
+
+  const sendPendingToAi = !isReadOnly && openTotal > 0 && agentId !== null && !sendDisabledReason && Boolean(current?.manifest);
+  const primary = (() => {
+    if (sendPendingToAi) {
+      return {
+        key: "send-pending-ai",
+        label: t("actionSendPending", { count: openTotal }),
+        disabled: sendingComments || actionBusy !== null,
+        onPress: () => onSendPendingComments(),
+      };
+    }
+    if (isReadOnly || !current?.manifest) {
+      return { key: "share", label: t("actionShare"), disabled: publishing, onPress: () => onDeliver() };
+    }
+    if (workflow.state === "drafting" && starter) {
+      return {
+        key: "ask-agent-draft",
+        label: t("actionAskAgentDraft"),
+        disabled: actionBusy !== null,
+        onPress: () => onAskAgentDraft(),
+      };
+    }
+    if (workflow.state === "drafting" || workflow.state === "in_review") {
+      return {
+        key: "confirm-design",
+        label: t("actionConfirmDesign"),
+        disabled: actionBusy !== null,
+        onPress: () => onConfirm("approve"),
+      };
+    }
+    if (workflow.state === "revising") {
+      return {
+        key: "confirm-revision",
+        label: t("actionConfirmRevision"),
+        disabled: actionBusy !== null,
+        onPress: () => onConfirm("approve"),
+      };
+    }
+    if (devAgents.length === 0) {
+      return {
+        key: "start-implementation",
+        label: t("actionStartImplementation"),
+        disabled: actionBusy !== null,
+        onPress: () => onStartImplementation(),
+      };
+    }
+    if (needsSync) {
+      return {
+        key: "sync-dev",
+        label: t("actionSyncToDev"),
+        disabled: actionBusy !== null,
+        onPress: () => onConfirm("sync"),
+      };
+    }
+    return { key: "open-dev", label: t("actionOpenDevPage"), disabled: false, onPress: onOpenDevPage };
+  })();
+
+  const atFirst = activeOrder <= 0;
+  const atLast = activeOrder < 0 || activeOrder >= orderedArtboards.length - 1;
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: space.sm,
+        paddingHorizontal: space.sm,
+        paddingTop: space.sm,
+        paddingBottom: space.sm,
+        borderTopWidth: 1,
+        borderTopColor: colors.border,
+        backgroundColor: colors.surface0,
+      }}
+    >
+      {mode?.kind === "artboard" && activeBoard ? (
+        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("artboardPrev")}
+            accessibilityState={{ disabled: atFirst }}
+            disabled={atFirst}
+            hitSlop={10}
+            onPress={() => { const target = orderedArtboards[activeOrder - 1]; if (target) onOpenArtboard(target.id); }}
+            style={{ width: 30, minHeight: 44, alignItems: "center", justifyContent: "center", opacity: atFirst ? 0.35 : 1 }}
+          >
+            <Text style={{ color: colors.foreground, fontSize: 18, fontWeight: "600" }}>{"<"}</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("catalog")}
+            onPress={onOpenDrawer}
+            style={({ pressed }) => ({ flex: 1, minWidth: 0, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 3, paddingHorizontal: 4, backgroundColor: pressed ? colors.surface2 : "transparent" })}
+          >
+            <Text numberOfLines={1} style={{ flexShrink: 0, color: colors.foreground, fontSize: size.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{pagePosition}</Text>
+            {showCatalogWord ? <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{t("directoryCatalog")}</Text> : null}
+            <Text style={{ flexShrink: 0, color: colors.foregroundMuted, fontSize: size.meta }}>▴</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("artboardNext")}
+            accessibilityState={{ disabled: atLast }}
+            disabled={atLast}
+            hitSlop={10}
+            onPress={() => { const target = orderedArtboards[activeOrder + 1]; if (target) onOpenArtboard(target.id); }}
+            style={{ width: 30, minHeight: 44, alignItems: "center", justifyContent: "center", opacity: atLast ? 0.35 : 1 }}
+          >
+            <Text style={{ color: colors.foreground, fontSize: 18, fontWeight: "600" }}>{">"}</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("catalog")}
+          onPress={onOpenDrawer}
+          style={({ pressed }) => ({
+            flex: 1,
+            minWidth: 0,
+            minHeight: 44,
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 4,
+            paddingHorizontal: space.sm,
+            borderRadius: radius.md,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: pressed ? colors.surface2 : colors.surface1,
+          })}
+        >
+          <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{directoryTitle}</Text>
+          <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>▴</Text>
+        </Pressable>
+      )}
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={middleA11y}
+        accessibilityState={{ disabled: middleDisabled, selected: annotate && !hasPending }}
+        disabled={middleDisabled}
+        onPress={onMiddle}
+        style={({ pressed }) => ({
+          flex: 0.9,
+          minWidth: 0,
+          minHeight: 44,
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 4,
+          paddingHorizontal: space.sm,
+          borderRadius: radius.md,
+          borderWidth: 1,
+          borderColor: annotate && !hasPending ? colors.accent : colors.border,
+          backgroundColor: hasPending ? colors.surface2 : annotate && !hasPending ? colors.accent : pressed ? colors.surface2 : colors.surface1,
+          opacity: middleDisabled ? 0.45 : 1,
+        })}
+      >
+        <Icon
+          name={hasPending ? "MessageSquareText" : "PenLine"}
+          size={14}
+          color={annotate && !hasPending ? colors.accentForeground : colors.foregroundMuted}
+        />
+        <Text numberOfLines={1} style={{ color: annotate && !hasPending ? colors.accentForeground : colors.foreground, fontSize: size.meta, fontWeight: "600" }}>
+          {middleLabel}
+        </Text>
+      </Pressable>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={primary.label}
+        accessibilityState={{ disabled: primary.disabled }}
+        disabled={primary.disabled}
+        onPress={primary.onPress}
+        style={({ pressed }) => ({
+          flex: 1.15,
+          minWidth: 0,
+          minHeight: 44,
+          alignItems: "center",
+          justifyContent: "center",
+          paddingHorizontal: space.sm,
+          borderRadius: radius.md,
+          backgroundColor: colors.accent,
+          opacity: primary.disabled ? 0.5 : pressed ? 0.8 : 1,
+        })}
+      >
+        {(actionBusy === "start" && primary.key === "start-implementation") || (actionBusy === "draft" && primary.key === "ask-agent-draft") || (sendingComments && primary.key === "send-pending-ai") ? (
+          <ActivityIndicator size="small" color={colors.accentForeground} />
+        ) : (
+          <Text numberOfLines={1} style={{ color: colors.accentForeground, fontSize: size.small, fontWeight: "600" }}>{primary.label}</Text>
+        )}
+      </Pressable>
+    </View>
+  );
+}

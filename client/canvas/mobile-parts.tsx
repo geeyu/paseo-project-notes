@@ -1,0 +1,270 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { MOBILE_FONT as size, MOBILE_RADIUS as radius } from "./mobile-dialogs";
+
+type Translate = (key: string, values?: Record<string, string | number>) => string;
+
+export function MobileNotice({ theme, t, text, retry, onRetry }: { theme: PluginTheme; t: Translate; text: string; retry?: boolean; onRetry(): void }) {
+  const colors = theme.colors;
+  const muted = { color: colors.foregroundMuted, fontSize: size.small };
+  return (
+    <View style={{ padding: 24, gap: 12 }}>
+      <Text style={muted}>{text}</Text>
+      {retry ? (
+        <Pressable accessibilityRole="button" accessibilityLabel={t("retry")} onPress={onRetry}>
+          <Text style={{ color: colors.accent, fontSize: size.small }}>{t("retry")}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+export function MobileSkeleton({ theme, t }: { theme: PluginTheme; t: Translate }) {
+  const colors = theme.colors;
+  const muted = { color: colors.foregroundMuted, fontSize: size.small };
+  return (
+    <View style={{ flex: 1, padding: 16, gap: 12 }}>
+      <View style={{ height: 30, width: "55%", borderRadius: 8, backgroundColor: colors.surface1 }} />
+      <View
+        style={{
+          flex: 1,
+          borderRadius: 14,
+          borderWidth: 1,
+          borderColor: colors.border,
+          backgroundColor: colors.surface1,
+          padding: 16,
+          gap: 12,
+        }}
+      >
+        <View style={{ height: 18, width: "70%", borderRadius: 6, backgroundColor: colors.surface2 }} />
+        <View style={{ height: 12, width: "90%", borderRadius: 6, backgroundColor: colors.surface2 }} />
+        <View style={{ height: 12, width: "64%", borderRadius: 6, backgroundColor: colors.surface2 }} />
+        <View style={{ height: 96, borderRadius: 10, backgroundColor: colors.surface2, marginTop: 4 }} />
+      </View>
+      <View style={{ alignItems: "center", flexDirection: "row", gap: 8, paddingHorizontal: 4 }}>
+        <ActivityIndicator size="small" color={colors.foregroundMuted} />
+        <Text style={muted}>{t("loading")}</Text>
+      </View>
+    </View>
+  );
+}
+
+export interface MobileEmptyStateProps {
+  theme: PluginTheme;
+  t: Translate;
+  agentId: string | null;
+  sendDisabledReason: string | null;
+  openAgent?(agentId: string): void;
+  brief: string;
+  onChangeBrief(text: string): void;
+  sending: boolean;
+  sent: boolean;
+  sendError: string | null;
+  onSend(): void;
+  onRefresh(): void;
+}
+
+export function MobileEmptyState({
+  theme, t, agentId, sendDisabledReason, openAgent, brief, onChangeBrief, sending, sent, sendError, onSend, onRefresh,
+}: MobileEmptyStateProps) {
+  const colors = theme.colors;
+  const muted = { color: colors.foregroundMuted, fontSize: size.small };
+  const errorText = { color: colors.statusDanger, fontSize: size.small };
+  const canSend = brief.trim() !== "" && agentId !== null && !sending;
+  return (
+    <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 24, gap: 12 }}>
+      <Text style={{ color: colors.foreground, fontSize: size.lg, fontWeight: "600" }}>{t("emptyTitle")}</Text>
+      <Text style={muted}>{t("mobileEmptyHint")}</Text>
+      {agentId && !sendDisabledReason ? (
+        <>
+          {openAgent && agentId ? (
+            <Pressable accessibilityRole="button" accessibilityLabel={t("openAgentChat")} onPress={() => openAgent(agentId)} style={{ alignSelf: "flex-start", paddingHorizontal: 12, minHeight: 44, justifyContent: "center", borderRadius: 10, borderWidth: 1, borderColor: colors.border }}>
+              <Text style={{ color: colors.accent, fontSize: size.body }}>{t("openAgentChat")}</Text>
+            </Pressable>
+          ) : null}
+          <TextInput
+            value={brief}
+            onChangeText={onChangeBrief}
+            multiline
+            placeholder={t("briefPlaceholder")}
+            placeholderTextColor={colors.foregroundMuted}
+            accessibilityLabel={t("briefPlaceholder")}
+            style={{
+              minHeight: 88,
+              paddingHorizontal: 12,
+              paddingTop: 10,
+              paddingBottom: 10,
+              borderRadius: 12,
+              borderWidth: 1,
+              borderColor: colors.border,
+              backgroundColor: colors.surface1,
+              color: colors.foreground,
+              fontSize: size.body,
+              textAlignVertical: "top",
+            }}
+          />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("startDesign")}
+            disabled={!canSend}
+            onPress={onSend}
+            style={{
+              alignSelf: "flex-start",
+              paddingHorizontal: 14,
+              minHeight: 44,
+              borderRadius: 10,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: canSend ? colors.accent : colors.surface2,
+            }}
+          >
+            <Text style={{ color: canSend ? colors.accentForeground : colors.foregroundMuted, fontSize: size.body }}>
+              {sending ? t("sending") : t("startDesign")}
+            </Text>
+          </Pressable>
+          {sent ? <Text style={muted}>{t("startedDesign")}</Text> : null}
+          {sendError ? <Text style={errorText}>{t("error", { error: sendError })}</Text> : null}
+        </>
+      ) : (
+        <Text style={muted}>{t("mobileNoAgent")}</Text>
+      )}
+      <Pressable accessibilityRole="button" onPress={onRefresh}>
+        <Text style={{ color: colors.accent, fontSize: size.small }}>{t("refresh")}</Text>
+      </Pressable>
+    </ScrollView>
+  );
+}
+
+export function MobileTopBar({ theme, t, title, statusLabel, isReadOnly, reviewing, onClose, onMore }: {
+  theme: PluginTheme;
+  t: Translate;
+  title: string | null;
+  statusLabel: string | null;
+  isReadOnly: boolean;
+  reviewing: boolean;
+  onClose?(): void;
+  onMore(): void;
+}) {
+  const colors = theme.colors;
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 4,
+        minHeight: 48,
+        maxHeight: 52,
+        paddingHorizontal: 6,
+        borderBottomWidth: 1,
+        borderBottomColor: colors.border,
+        backgroundColor: colors.surface0,
+      }}
+    >
+      {onClose ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("back")}
+          onPress={onClose}
+          style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}
+        >
+          <Icon name="ChevronLeft" size={19} color={colors.foreground} />
+        </Pressable>
+      ) : null}
+      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
+        <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: size.body, fontWeight: "600" }}>
+          {title ?? t("panelTitle")}
+        </Text>
+        {statusLabel ? (
+          <View style={{ flexShrink: 0, paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.full, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
+            <Text numberOfLines={1} style={{ color: isReadOnly ? colors.foregroundMuted : reviewing ? colors.statusWarning : colors.accent, fontSize: size.meta, fontWeight: "600" }}>
+              {statusLabel}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={t("more")}
+        onPress={onMore}
+        style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}
+      >
+        <Icon name="Ellipsis" size={19} color={colors.foregroundMuted} />
+      </Pressable>
+    </View>
+  );
+}
+
+export function MobilePublishedBanner({ theme, t, published, activeSlug, onOpenUrl, onCopyLink }: {
+  theme: PluginTheme;
+  t: Translate;
+  published: { slug: string; url: string; compareUrl: string | null; pdfUrl: string | null } | null;
+  activeSlug: string | null;
+  onOpenUrl(url: string): void;
+  onCopyLink(url: string): void;
+}) {
+  const colors = theme.colors;
+  if (!published || published.slug !== activeSlug) return null;
+  return (
+    <View
+      style={{
+        gap: 6,
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+        borderBottomWidth: 1,
+        borderColor: colors.border,
+        backgroundColor: colors.surface1,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Text numberOfLines={1} style={{ flex: 1, color: colors.foregroundMuted, fontSize: size.small }}>
+          {t("published", { url: published.url })}
+        </Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={t("copyReportLink")} onPress={() => onCopyLink(published.url)} style={{ minHeight: 44, justifyContent: "center" }}>
+          <Text style={{ color: colors.accent, fontSize: size.small }}>{t("copyReportLink")}</Text>
+        </Pressable>
+      </View>
+      {/* The hub's newer fields; a report from before them shows the report link alone. */}
+      <View style={{ flexDirection: "row", gap: 16 }}>
+        {[
+          { label: t("report"), url: published.url },
+          ...(published.compareUrl ? [{ label: t("implementationCompare"), url: published.compareUrl }] : []),
+          ...(published.pdfUrl ? [{ label: t("pdf"), url: published.pdfUrl }] : []),
+        ].map((item) => (
+          <Pressable key={item.url} accessibilityRole="link" accessibilityLabel={item.label} onPress={() => onOpenUrl(item.url)} style={{ minHeight: 36, justifyContent: "center" }}>
+            <Text style={{ color: colors.accent, fontSize: size.small }}>{item.label}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+export function MobileAnnotateOffHint({ theme, t }: { theme: PluginTheme; t: Translate }) {
+  const colors = theme.colors;
+  return (
+    <View
+      pointerEvents="none"
+      style={{
+        alignItems: "center",
+        paddingHorizontal: 16,
+        paddingVertical: 8,
+        backgroundColor: colors.surface0,
+      }}
+    >
+      <View
+        style={{
+          paddingHorizontal: 12,
+          paddingVertical: 6,
+          borderRadius: 14,
+          backgroundColor: colors.surface2,
+          borderWidth: 1,
+          borderColor: colors.border,
+        }}
+      >
+        <Text style={{ color: colors.foreground, fontSize: size.small }}>{t("annotateOffHint")}</Text>
+      </View>
+    </View>
+  );
+}
+

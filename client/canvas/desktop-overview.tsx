@@ -1,0 +1,169 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { useEffect, useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import type { DesignDecision } from "../../shared/canvas/design";
+import type { DesignView } from "../../shared/canvas/rpc";
+import { changeKindKey, changeMarkKey, groupArtboardsByStage, needsDevSyncOf, openDecisionsOf, pendingChangeOf } from "../../shared/canvas/view";
+import { FONT, reportKindKey, type Translate } from "./desktop-report";
+import { describeError } from "./types";
+
+export function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onResolve }: {
+  theme: PluginTheme; t: Translate; decision: DesignDecision; readOnly: boolean; busy: boolean;
+  onResolve(decisionId: string, chosenOptionId: string | null): Promise<void>;
+}) {
+  const colors = theme.colors;
+  const recommended = decision.options.find(option => option.recommended) ?? decision.options[0];
+  const [selected, setSelected] = useState<string | null>(decision.chosenOptionId ?? recommended?.id ?? null);
+  const [error, setError] = useState<string | null>(null);
+  const resolved = decision.status === "resolved";
+  useEffect(() => { setSelected(decision.chosenOptionId ?? recommended?.id ?? null); }, [decision.id, decision.chosenOptionId, decision.status, recommended?.id]);
+  const submit = async () => {
+    if (busy || readOnly) return;
+    setError(null);
+    try { await onResolve(decision.id, selected); } catch (failure) { setError(describeError(failure)); }
+  };
+  return <View style={{ padding: 10, gap: 6, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+      <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{`${decision.id} · ${decision.title}`}</Text>
+      <Text style={{ color: resolved ? (colors.statusSuccess ?? colors.accent) : colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{resolved ? t("overviewDecisionResolved") : t("overviewDecisionOpen")}</Text>
+    </View>
+    {decision.blocking && !resolved ? <Text style={{ color: colors.statusWarning ?? colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewDecisionBlocking")}</Text> : null}
+    {decision.context ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, lineHeight: 17 }}>{decision.context}</Text> : null}
+    {decision.options.map(option => {
+      const on = selected === option.id;
+      return <Pressable key={option.id} accessibilityRole="button" accessibilityLabel={option.label} accessibilityState={{ selected: on, disabled: readOnly }} disabled={readOnly}
+        onPress={() => setSelected(option.id)}
+        style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 28, paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.surface2 : "transparent" }}>
+        <View style={{ width: 14, height: 14, borderRadius: 7, borderWidth: 2, borderColor: on ? colors.accent : colors.border, alignItems: "center", justifyContent: "center" }}>
+          {on ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors.accent }} /> : null}
+        </View>
+        <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.meta, fontWeight: on ? "600" : "400" }}>{option.label}{option.recommended ? ` · ${t("overviewDecisionRecommended")}` : ""}</Text>
+      </Pressable>;
+    })}
+    {error ? <Text style={{ color: colors.statusDanger ?? colors.accent, fontSize: FONT.meta }}>{t("overviewDecisionFailed", { error })}</Text> : null}
+    <Pressable accessibilityRole="button" accessibilityLabel={resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")} disabled={readOnly || busy} onPress={() => void submit()}
+      style={{ minHeight: 30, alignItems: "center", justifyContent: "center", borderRadius: 7, backgroundColor: readOnly ? colors.surface2 : colors.accent, opacity: readOnly || busy ? 0.5 : 1 }}>
+      <Text style={{ color: readOnly ? colors.foregroundMuted : colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")}</Text>
+    </Pressable>
+  </View>;
+}
+
+/** Native "00 Overview & decisions" page for the desktop stage. */
+export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOpenArtboard, onOpenStage, onOpenReport, onResolveDecision }: {
+  theme: PluginTheme; view: DesignView; readOnly: boolean; readOnlyReason?: string | null; t: Translate;
+  onOpenArtboard(id: string): void; onOpenStage(stageId: string): void; onOpenReport(id: string): void;
+  onResolveDecision(decisionId: string, chosenOptionId: string | null): Promise<void>;
+}) {
+  const colors = theme.colors;
+  const manifest = view.manifest;
+  const workflow = view.workflow;
+  const { groups, other } = groupArtboardsByStage(view.stages, view.artboards);
+  const pending = workflow.pendingChanges;
+  const openDecisions = openDecisionsOf(workflow);
+  const needsSync = needsDevSyncOf(workflow, view.devAgents);
+  const openByArtboard = new Map<string, number>();
+  for (const comment of view.comments) {
+    if (comment.status === "resolved") continue;
+    openByArtboard.set(comment.anchor.artboardId, (openByArtboard.get(comment.anchor.artboardId) ?? 0) + 1);
+  }
+  const overview = manifest?.overview;
+  const goal = overview?.goal ?? manifest?.description ?? "";
+  const audience = overview?.audience ?? "";
+  const inScope = overview?.inScope ?? [];
+  const outOfScope = overview?.outOfScope ?? [];
+  const baseline = workflow.activeBaseline;
+  const version = workflow.workingVersion;
+  const section = { borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, padding: 14, gap: 8 } as const;
+  const heading = { color: colors.foreground, fontSize: FONT.title, fontWeight: "600" as const };
+  const mutedStyle = { color: colors.foregroundMuted, fontSize: FONT.meta, lineHeight: 17 };
+  const bodyStyle = { color: colors.foreground, fontSize: FONT.body, lineHeight: 20 };
+
+  const banner = (() => {
+    if (readOnly && readOnlyReason) return { title: t("overviewArchived"), text: readOnlyReason, color: colors.foregroundMuted };
+    if (workflow.state === "revising") return { title: t("overviewRevising", { version }), text: t("overviewRevisingBody", { baseline: baseline ?? "-", version }), color: colors.statusWarning ?? colors.accent };
+    if (needsSync) return { title: t("overviewApprovedUnsynced", { version: baseline ?? version }), text: t("overviewApprovedUnsyncedBody"), color: colors.accent };
+    if (workflow.state === "in_review") return { title: t("overviewAwaitingReview"), text: t("overviewAwaitingReviewBody", { version }), color: colors.statusWarning ?? colors.accent };
+    if (workflow.state === "approved") return { title: t("overviewApproved", { version: baseline ?? version }), text: "", color: colors.statusSuccess ?? colors.accent };
+    return null;
+  })();
+
+  const pendingTargetLabel = (change: { artboardId?: string; stageId?: string }) => {
+    if (change.artboardId) return view.artboards.find(artboard => artboard.id === change.artboardId)?.title ?? change.artboardId;
+    if (change.stageId) return view.stages.find(stage => stage.id === change.stageId)?.title ?? change.stageId;
+    return t("overviewOverallChange");
+  };
+
+  return <View style={{ padding: 18, gap: 12 }}>
+    {banner ? <View style={{ borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, padding: 12, gap: 4 }}>
+      <Text style={{ color: banner.color, fontSize: FONT.body, fontWeight: "600" }}>{banner.title}</Text>
+      {banner.text ? <Text style={mutedStyle}>{banner.text}</Text> : null}
+      {workflow.state === "revising" && pending.length > 0 ? <View style={{ gap: 4, marginTop: 4 }}>
+        {pending.map((change, index) => (
+          <Pressable key={index} accessibilityRole="button" accessibilityLabel={pendingTargetLabel(change)}
+            onPress={() => { if (change.artboardId) onOpenArtboard(change.artboardId); else if (change.stageId) onOpenStage(change.stageId); else if (view.artboards[0]) onOpenArtboard(view.artboards[0].id); }}
+            style={{ paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 }}>
+            <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{`${t(changeKindKey(change.kind))} · ${pendingTargetLabel(change)}`}</Text>
+            <Text numberOfLines={2} style={mutedStyle}>{change.summary}</Text>
+          </Pressable>
+        ))}
+      </View> : null}
+    </View> : null}
+
+    <View style={section}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Text style={[heading, { flex: 1 }]}>{t("overviewGoalTitle")}</Text>
+        <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
+          <Text style={{ color: colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{baseline ? t("overviewBaselineBadge", { version: baseline }) : t("overviewWorkingBadge", { version })}</Text>
+        </View>
+      </View>
+      {!goal && !audience && inScope.length === 0 && outOfScope.length === 0 ? <Text style={mutedStyle}>{t("overviewNoGoal")}</Text> : <>
+        {goal ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewGoal")}</Text><Text style={bodyStyle}>{goal}</Text></View> : null}
+        {audience ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewAudience")}</Text><Text style={bodyStyle}>{audience}</Text></View> : null}
+        {inScope.length > 0 ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewInScope")}</Text>{inScope.map((item, index) => <Text key={index} style={bodyStyle}>{`· ${item}`}</Text>)}</View> : null}
+        {outOfScope.length > 0 ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewOutOfScope")}</Text>{outOfScope.map((item, index) => <Text key={index} style={bodyStyle}>{`· ${item}`}</Text>)}</View> : null}
+      </>}
+    </View>
+
+    <View style={section}>
+      <Text style={heading}>{t("overviewDecisionsTitle", { count: openDecisions.length })}</Text>
+      {workflow.decisions.length === 0 ? <Text style={mutedStyle}>{t("overviewNoDecisions")}</Text>
+        : [...workflow.decisions].sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved")).map(decision =>
+          <DesktopDecisionCard key={decision.id} theme={theme} t={t} decision={decision} readOnly={readOnly} busy={false} onResolve={onResolveDecision} />)}
+    </View>
+
+    <View style={section}>
+      <Text style={heading}>{t("overviewStagesTitle")}</Text>
+      {groups.map(({ stage, artboards }) => {
+        const comments = artboards.reduce((sum, artboard) => sum + (openByArtboard.get(artboard.id) ?? 0), 0);
+        const marks = new Set<string>();
+        for (const artboard of artboards) {
+          const change = pendingChangeOf(artboard.id, pending);
+          if (change) marks.add(change.kind);
+        }
+        return <Pressable key={stage.id} accessibilityRole="button" accessibilityLabel={stage.title} disabled={artboards.length === 0}
+          onPress={() => { const first = artboards[0]; if (first) onOpenArtboard(first.id); else onOpenStage(stage.id); }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, opacity: artboards.length ? 1 : 0.55 }}>
+          <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{stage.title}</Text>
+            <Text numberOfLines={1} style={mutedStyle}>{[t("overviewStageMeta", { count: artboards.length }), comments > 0 ? t("overviewStageComments", { count: comments }) : null].filter(Boolean).join(" · ")}</Text>
+          </View>
+          {[...marks].map(kind => <Text key={kind} style={{ color: colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{t(changeMarkKey(kind as "added" | "modified" | "deprecated"))}</Text>)}
+        </Pressable>;
+      })}
+      {other.length > 0 ? <Pressable accessibilityRole="button" accessibilityLabel={t("catalogOther")} onPress={() => other[0] && onOpenArtboard(other[0].id)}
+        style={{ minHeight: 34, paddingHorizontal: 10, justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+        <Text style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{t("catalogOther")}</Text>
+      </Pressable> : null}
+    </View>
+
+    <View style={section}>
+      <Text style={heading}>{t("overviewReportsTitle", { count: view.reports.length })}</Text>
+      {view.reports.length === 0 ? <Text style={mutedStyle}>{t("overviewNoReports")}</Text>
+        : view.reports.map(report => <Pressable key={report.id} accessibilityRole="button" accessibilityLabel={report.title} onPress={() => onOpenReport(report.id)}
+          style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+          <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{report.title}</Text>
+          <Text numberOfLines={1} style={mutedStyle}>{[t(reportKindKey(report.kind)), report.baselineVersion ?? null].filter(Boolean).join(" · ")}</Text>
+        </Pressable>)}
+    </View>
+  </View>;
+}
