@@ -22,7 +22,7 @@ import { resolveNoteRepoId } from "./orchestrate";
 import { keyFromDirectory } from "./canvas/paths";
 import { updateDesignKeyMeta } from "./design-library";
 import { ENABLED_LABEL } from "../shared/canvas/prompts";
-import type { WorkflowStore } from "./workflows";
+import { formatSkillGuidance, resolveDesignStageSkills, type WorkflowStore } from "./workflows";
 
 type Paseo = PluginHandlerContext["paseo"];
 type ListProjects = () => Promise<PaseoProject[]>;
@@ -470,6 +470,8 @@ export class LaunchService {
       if (directory) await updateDesignKeyMeta(keyFromDirectory(directory), { poolId });
       await workspace.setMetadata({ "project-notes.poolId": poolId }).catch(() => undefined);
     }
+    const workflowConfig = await this.workflowConfig().catch(() => null);
+    const skillGuidance = workflowConfig ? formatSkillGuidance(resolveDesignStageSkills(workflowConfig), workflowConfig.skills.mode) : "";
     const agent = await paseo.workspaces.ref(workspace.id).agents.create({
       idempotencyKey: `project-notes:${launchId}:agent`,
       config: {
@@ -481,7 +483,7 @@ export class LaunchService {
       title,
       autoArchive: false,
       labels: { [ENABLED_LABEL]: "true" },
-      prompt: `请使用设计画布工具（design_create 等）完成以下新设计，并调用 design_check 检查：\n\n${brief.trim()}`, // i18n-ignore
+      prompt: `请使用设计画布工具（design_create / design_add_decision 等）完成以下新设计，跑通 design_check 后调用 design_submit_review：\n\n${brief.trim()}${skillGuidance}`, // i18n-ignore
     });
     return { agentId: agent.id, workspaceId: workspace.id };
   }

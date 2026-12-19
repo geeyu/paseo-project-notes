@@ -9,6 +9,8 @@ import { t } from "./text";
  */
 export const spaceModeSchema = z.enum(["per-pool", "per-repo", "per-task"]);
 export const spaceIsolationSchema = z.enum(["local", "worktree"]);
+export const skillModeSchema = z.enum(["pointer", "inline"]);
+export type SkillMode = z.infer<typeof skillModeSchema>;
 export const spaceConfigSchema = z.object({
   mode: spaceModeSchema,
   isolation: spaceIsolationSchema,
@@ -56,7 +58,7 @@ export const workflowsConfigSchema = z.object({
   space: spaceConfigSchema,
   /** role name → Paseo Agent 配置 id. */
   roles: z.record(z.string(), z.string()),
-  skills: z.object({ roots: z.array(z.string()), default: z.array(z.string()) }),
+  skills: z.object({ roots: z.array(z.string()), default: z.array(z.string()), mode: skillModeSchema.default("pointer") }),
   workflows: z.object({ default: z.string(), items: z.record(z.string(), workflowSchema) }),
   templates: templatesSchema,
 });
@@ -67,7 +69,7 @@ export const workflowConfigPatchSchema = z.object({
   version: z.literal(1).optional(),
   space: spaceConfigSchema.partial().optional(),
   roles: z.record(z.string(), z.string().nullable()).optional(),
-  skills: z.object({ roots: z.array(z.string()).optional(), default: z.array(z.string()).optional() }).optional(),
+  skills: z.object({ roots: z.array(z.string()).optional(), default: z.array(z.string()).optional(), mode: skillModeSchema.optional() }).optional(),
   workflows: z.object({
     default: z.string().optional(),
     items: z.record(z.string(), workflowSchema.nullable()).optional(),

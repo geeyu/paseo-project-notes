@@ -41,6 +41,8 @@ import { externalLockFile, withPathLock } from "../path-lock";
 import { DeferredSend } from "../deferred-send";
 import { paseoHome } from "../store";
 import { readSendCapabilities } from "../steerable-providers";
+import type { WorkflowConfig } from "../../shared/workflows";
+import { DEFAULT_WORKFLOW_CONFIG, formatSkillGuidance, resolveHandoffSkills } from "../workflows";
 import { designDir, designKeyFor, designRoot } from "./paths";
 import * as store from "./store";
 import { watchVersions } from "./watcher";
@@ -54,6 +56,8 @@ export interface CanvasHandlerOptions {
   listActiveAgentIds?: (paseo: unknown) => Promise<Set<string> | null>;
   /** Shared anti-interrupt send ledger; revision syncs go through it. */
   deferredSend?: Pick<DeferredSend, "enqueue">;
+  /** Reads the active workflow config so design handoff carries configured implement-stage skill pointers. */
+  readWorkflowConfig?: () => Promise<WorkflowConfig>;
 }
 
 /** Agents labelled with a task, read from the daemon directory; an unavailable directory yields none. */
@@ -384,8 +388,15 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         targets: linksOf(await readFile(path.join(directory, artboard.file), "utf8").catch(() => "")),
       })),
     );
+    const workflowConfig = options.readWorkflowConfig
+      ? await options.readWorkflowConfig().catch(() => DEFAULT_WORKFLOW_CONFIG)
+      : DEFAULT_WORKFLOW_CONFIG;
+    const skillGuidance = formatSkillGuidance(resolveHandoffSkills(workflowConfig), workflowConfig.skills.mode);
     return {
-      prompt: handoffPrompt({ slug, directory: designRoot(root), manifest: read.manifest, manifestError: read.error, links, comments, reportUrl, workflow }),
+      prompt: handoffPrompt({
+        slug, directory: designRoot(root), manifest: read.manifest, manifestError: read.error,
+        links, comments, reportUrl, workflow, ...(skillGuidance ? { skillGuidance } : {}),
+      }),
     };
   });
 

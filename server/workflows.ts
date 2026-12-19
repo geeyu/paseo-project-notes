@@ -7,7 +7,7 @@ import defaultsJson from "../shared/workflows.defaults.json";
 import { t } from "../shared/text";
 import {
   expandSkillRoot, mergeWorkflowConfig, validateWorkflowConfig, workflowConfigPatchSchema, workflowsConfigSchema,
-  WorkflowError, type WorkflowConfig, type WorkflowConfigPatch, type WorkflowIssue, type WorkflowStage,
+  WorkflowError, type SkillMode, type WorkflowConfig, type WorkflowConfigPatch, type WorkflowIssue, type WorkflowStage,
 } from "../shared/workflows";
 import { paseoHome } from "./store";
 
@@ -110,6 +110,60 @@ export function resolveSkill(name: string, config: Pick<WorkflowConfig, "skills"
 
 export function resolveSkills(names: readonly string[], config: Pick<WorkflowConfig, "skills">, env: Record<string, string | undefined> = process.env, home = homedir()): ResolvedSkill[] {
   return names.map(name => resolveSkill(name, config, env, home));
+}
+
+/**
+ * Formats resolved skills for prompt injection.
+ * - `pointer` (default): progressive disclosure — injects only verified `SKILL.md` paths so the agent reads
+ *   relevant skills and `references/` lazily based on change size without bloating the initial prompt.
+ * - `inline`: embeds the full `SKILL.md` content directly for environments without filesystem read access.
+ */
+export function formatSkillGuidance(skills: readonly ResolvedSkill[], mode: SkillMode = "pointer"): string {
+  if (!skills.length) return "";
+  if (mode === "inline") return skills.map(skill => `\n\n[skill: ${skill.name}]\n${skill.content}`).join("");
+  const entries = skills.map(skill => `- ${skill.name}: ${skill.path}`).join("\n");
+  return `\n\n【适用技能（按需渐进披露）】\n先按变更规模判断是否需要重流程；命中对应职责时读取下列 SKILL.md 并按路由表按需阅读 references/，不越界、不造第二套口径：\n${entries}`; // i18n-ignore
+}
+
+/**
+ * Resolves design-stage skills for standalone design launches (best-effort so missing optional skills never block creating a design).
+ */
+export function resolveDesignStageSkills(
+  config: WorkflowConfig,
+  env: Record<string, string | undefined> = process.env,
+  home = homedir(),
+): ResolvedSkill[] {
+  const designWorkflow = config.workflows.items["design-first"];
+  const designStage = designWorkflow?.stages.find(stage => stage.labels?.["design-canvas/enabled"] === "true" || stage.id === "design");
+  const names = designStage ? stageSkillNames(designStage, config) : config.skills.default;
+  const resolved: ResolvedSkill[] = [];
+  for (const name of names) {
+    try { resolved.push(resolveSkill(name, config, env, home)); }
+    catch { /* standalone design stays resilient even if a local skill was moved */ }
+  }
+  return resolved;
+}
+
+/**
+ * Resolves implementation-stage skills for design handoff (best-effort: missing optional skills are skipped so
+ * approving a design never fails on a stale skill path; `WorkflowStore.validate` still surfaces them).
+ */
+export function resolveHandoffSkills(
+  config: WorkflowConfig,
+  env: Record<string, string | undefined> = process.env,
+  home = homedir(),
+): ResolvedSkill[] {
+  const designWorkflow = config.workflows.items["design-first"];
+  const directWorkflow = config.workflows.items[config.workflows.default] ?? config.workflows.items.direct;
+  const implementStage = designWorkflow?.stages.find(stage => stage.id === "implement" || stage.after)
+    ?? directWorkflow?.stages[0];
+  const names = implementStage ? stageSkillNames(implementStage, config) : config.skills.default;
+  const resolved: ResolvedSkill[] = [];
+  for (const name of names) {
+    try { resolved.push(resolveSkill(name, config, env, home)); }
+    catch { /* handoff stays resilient even if a local skill was moved */ }
+  }
+  return resolved;
 }
 
 /** Synchronous best-effort read of the merged config, for pure helpers that cannot await. */

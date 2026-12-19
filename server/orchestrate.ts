@@ -5,7 +5,7 @@ import type { LaunchInput, LaunchOptions, OrchestrateInput } from "../shared/lau
 import { designBriefBlock } from "../shared/canvas/prompts";
 import { clipPrompt, designDocTemplate, PROMPT_LIMIT, promptWithDesignDoc, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, templatePlaceholders, WorkflowError, type WorkflowConfig } from "../shared/workflows";
 import { t } from "../shared/text";
-import { DEFAULT_WORKFLOW_CONFIG, resolveSkills } from "./workflows";
+import { DEFAULT_WORKFLOW_CONFIG, formatSkillGuidance, resolveSkills } from "./workflows";
 
 type Paseo = PluginHandlerContext["paseo"];
 
@@ -74,7 +74,7 @@ export function orchestrationInput(
   const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset?.thinkingOptionId) ? preset!.thinkingOptionId : model.defaultThinkingOptionId;
 
   const skillNames = stage.skills ?? config.skills.default;
-  const skillText = resolveSkills(skillNames, config).map(skill => `\n\n[skill: ${skill.name}]\n${skill.content}`).join("");
+  const skillText = formatSkillGuidance(resolveSkills(skillNames, config), config.skills.mode);
   const syncNote = stage.syncNote && cli ? renderTemplate(config.templates.syncNote, { cli, itemId: note.id, title: note.title }) : "";
   const taskTemplate = stage.template ?? config.templates.task;
   const taskVars = {

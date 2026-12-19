@@ -72,13 +72,13 @@ get the actual absolute directory, and never scan the disk (\`find ~\`, \`ls ~\`
 
 Choose the design depth by the request; never force a heavy staged document onto a small one.
 
-- **Light / quick** (single-screen check, Hello World, small tweak, quick sketch): produce **1–2 clean, interactive artboards** in one slug and stop. Do not invent V0 concept / V1 contract / V2 flow / 10-state matrix / V4 delivery checklists.
-- **Full feature / complex system** (scope, invariants or cross-team alignment really need it): split by stage into separate small artboards, one artboard explains one thing clearly:
-  - \`concept\`: goals, users/scenarios, scope in/out, glossary, alternatives, risks.
-  - \`structure\`: entities/fields, data ownership, state machine, API contracts with real JSON, sequences, migration/rollback.
-  - \`flow\`: end-to-end main path, branches, errors, clickable in Run mode.
-  - \`screens\`: one small artboard per screen or key state, phone-first, real fields and data.
-  - \`delivery\`: artboard index, acceptance checklist, open items, implementation notes, reference screenshots.
+- **Light / quick** (single-screen check, small tweak, quick sketch): produce **1–2 clean, interactive artboards** in one slug and stop. Never invent heavy multi-stage boilerplate for a small change.
+- **Full feature / complex system** (scope, invariants or cross-end alignment really need it): split by stage into separate small artboards in one slug, aligned cleanly with your product / design / architecture methodology:
+  - \`concept\`: product entities, boundaries, goals/non-goals, open gaps (pair key open questions with \`design_add_decision\`).
+  - \`structure\`: data ownership, schema/DDL, API contracts with real JSON, error codes, migration/rollback.
+  - \`flow\`: end-to-end interaction paths, action semantics, state machine, clickable in Run mode.
+  - \`screens\`: visual direction/tokens (1 recommended direction by default; 2–3 variants only when asked to compare), high-fidelity pages and state matrix, phone-first with real data.
+  - \`delivery\`: review findings, acceptance checklist, verification reports (\`design_add_report\`), and paired implementation screenshots (\`design_add_reference\`).
 
 Rules shared by both depths:
 

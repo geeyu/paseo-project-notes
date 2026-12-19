@@ -54,15 +54,15 @@ export function newDesignPrompt(brief: string, directory: string, kind?: DesignK
     brief.trim(),
     ...(kind ? ["", `Make it a ${KIND_NAMES[kind]} (kind "${kind}" in design_create).`] : []),
     "",
-    `Use design_create to set it up (read ${directory}/README.md for the conventions), then write each artboard as a complete, self-contained HTML page with local CSS and assets only, under ${directory}/<slug>/. Give the elements I might comment on a data-dc-id. When the request leaves room for interpretation, show 2 or 3 variants as artboards in one group.`,
+    `Use design_create to set it up (read ${directory}/README.md for the canvas conventions), then write each artboard as a complete, self-contained HTML page with local CSS and assets only, under ${directory}/<slug>/. Give every clickable or reviewable element a stable data-dc-id. Produce 1 recommended direction by default; only add 2–3 variant artboards in one group when the user explicitly asks to compare options.`,
     "",
     `The user also opens designs on a phone. The phone viewer defaults to the 电脑 view (each page at its designed width, panned and zoomed) and has a 手机 view where an artboard without a fixed height (leave height out of design.json) reflows to ~390px wide; so every page without a height needs responsive CSS (a narrow-screen media query around 820px: grids stack to one column, sidebars become a top bar, tables scroll inside their card, no horizontal body overflow) and the viewport meta tag. Use a fixed height only for phone frames (390x844) or slides.`,
     "",
     `Make it an interactive prototype, not a picture: link the pages to each other with <a href="<file>.html"> (or data-dc-link="<artboard id>" to jump to an artboard by id), write what happens inside a page as inline scripts, and give every clickable element a data-dc-id. It must hold up in the canvas's Run mode (P), where pages are clicked through: the sandbox has an opaque origin, so no localStorage, sessionStorage or network calls — keep state in memory.`,
     "",
-    `This is a staged design document in ONE slug, not disconnected screens. Follow the design folder README section "Design document stages": group artboards as 00 总览 / 01 概念 / 02 方案 / 03 流程 / 04 页面 / 05 交付, progress V0 概念 → V1 方案与契约 → V2 完整流程 → V3 页面与状态 → V4 交付与验收, and put a version list with per-version checklists (☑/☐ with IDs), change list and open decisions on the 00-overview artboard. Do not jump to pages before V1/V2 exist; if the brief asks for one stage, stop at that version and leave later versions as pending.`,
+    `Choose depth by task scope (never force heavy boilerplate onto a small request): for light/single-screen work, deliver 1–2 clean interactive artboards; for full features or complex systems, organize ONE slug with stages[] in design.json (concept for entities & scope, structure for data/API contracts, flow for interaction paths & state machines, screens for visual pages & states, delivery for acceptance & references), record blocking open questions via design_add_decision, and attach structured reviews or architecture reports via design_add_report so the user can review and decide directly on "00 总览与决策".`,
     "",
-    `Follow the design folder's quality floor: real fields and values (use — instead of a fake 0), text ≥12px and body ≥14px, contrast, focus-visible rings, reduced-motion fallback, no transition: all, 44px touch targets on phone artboards, data-dc-id on every clickable element, phone readability at 390px (no horizontal overflow), and every state designed — default, hover, focus-visible, disabled, empty, loading, error, partial, forbidden and extreme content. Call design_check before replying that it is done, fix every error, and list the interaction paths you built.`,
+    `Follow the canvas quality floor: real fields and values (use — instead of a fake 0), text ≥12px and body ≥14px, contrast, focus-visible rings, reduced-motion fallback, no transition: all, 44px touch targets on phone artboards, data-dc-id on every clickable element, phone readability at 390px (no horizontal overflow), and all required states designed. Run design_check before calling design_submit_review, fix every error, and list the interaction paths you built.`,
   ].join("\n");
 }
 
@@ -79,7 +79,7 @@ export function taskDesignPrompt(brief: string): string {
     "",
     `设计要求：\n${brief.trim()}`,
     "",
-    "调用 design_list / design_create 等设计画布工具创建并编写画板，给可批注元素加 data-dc-id；完成后调用 design_submit_review 提交评审。",
+    "调用 design_list / design_create 等设计画布工具创建并编写画板，给可批注元素加 data-dc-id；关键未决项用 design_add_decision 登记，完成后跑通 design_check 再调用 design_submit_review 提交评审。",
   ].join("\n");
 }
 
@@ -102,6 +102,8 @@ export interface HandoffDesign {
   reportUrl?: string;
   /** The design's lifecycle file, for the confirmed baseline and settled decisions. */
   workflow?: DesignWorkflowFile | null;
+  /** Optional formatted implementation-stage skill guidance resolved from workflows.json. */
+  skillGuidance?: string;
 }
 
 /** The message that hands a confirmed design to the conversation implementing it in the app. */
@@ -140,10 +142,13 @@ export function handoffPrompt(input: HandoffDesign): string {
   lines.push(
     "",
     "要求：",
+    "- 以上确认基线、已拍板决策与画板即为已签字的设计事实源（不再重复追问已拍板项）；按变更规模补齐必要技术契约后进入实施。",
     "- 用代码库自己的组件、样式和数据流实现，按设计的布局、间距、字体和颜色还原。",
     "- 保留每个 data-dc-id 作为元素稳定标识，并接通交互路径；覆盖默认、悬停、聚焦、禁用、空、加载、错误、部分失败、无权限和极端内容等状态。",
     `- 每个画板实现后在对应视口截图，并调用 design_add_reference（slug "${slug}"，source 为截图绝对路径，pairWith 为画板 id）；完成后回复改动文件、各画板实现说明和待处理评论处理说明。`,
   );
+  const guidance = input.skillGuidance?.trim();
+  if (guidance) lines.push("", guidance);
   return lines.join("\n");
 }
 
