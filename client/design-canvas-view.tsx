@@ -219,6 +219,11 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
     },
     startImplementation: async ({ title, prompt }) => {
       const { workspaceId, agentId, noteId, noteProjectId, noteRepoId, paseo: current, callRpc: rpc } = latest.current;
+      // An active conversation already has the design context: send the confirmed handoff to it, never open another Space/agent.
+      if (agentId) {
+        await current.agents.ref(agentId).send(prompt);
+        return "chat";
+      }
       // A design that belongs to a note starts through the shared launch path: workflow stage, role preset, Space
       // concurrency queue and the note/launch labels all come from the same orchestration the board uses.
       if (noteId) {
@@ -281,14 +286,10 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
           void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
           return "agent";
         } catch {
-          // No separate agent could be started: keep the prompt useful in the note's chat when one exists.
-          if (!agentId) throw new Error(translate(latest.current.live ? "noAgent" : "snapshotNoAgent"));
+          throw new Error(translate(latest.current.live ? "noAgent" : "snapshotNoAgent"));
         }
       }
-      if (!agentId) throw new Error(translate(latest.current.live ? "noAgent" : "snapshotNoAgent"));
-      await current.agents.ref(agentId).send(prompt);
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
-      return "chat";
+      throw new Error(translate(latest.current.live ? "noAgent" : "snapshotNoAgent"));
     },
   }), [workspaceId, queryClient]);
 

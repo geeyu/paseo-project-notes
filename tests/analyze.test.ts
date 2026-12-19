@@ -31,7 +31,6 @@ function aiJson(overrides: Record<string, unknown> = {}) {
     title: "AI 整理后的标题",
     workType: "chore",
     priority: "normal",
-    tags: ["整理"],
     poolName: "AI 伴学",
     ...overrides,
   });
@@ -71,7 +70,7 @@ describe("analyzeWithDeps", () => {
       title: "AI 整理后的标题",
       workType: "bug",
       priority: "normal",
-      tags: ["整理"],
+      tags: [],
       poolId: "pool-ai",
     });
     expect(requests).toHaveLength(1);
@@ -82,8 +81,9 @@ describe("analyzeWithDeps", () => {
       config: { provider: "anthropic/claude-sonnet-4" },
     });
     expect(requests[0]!.prompt).toContain("只输出");
+    expect(requests[0]!.prompt).not.toContain("tags");
     expect(Object.keys(requests[0]!.outputSchema.properties as Record<string, unknown>)).toEqual(
-      ["title", "workType", "priority", "tags", "poolName"],
+      ["title", "workType", "priority", "poolName"],
     );
   });
 

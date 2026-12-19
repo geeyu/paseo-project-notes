@@ -243,6 +243,7 @@
   "historyEmpty": "No baseline confirmed yet",
   "historySynced": "Synced to {{count}} development pages",
   "historyTitle": "Baseline history",
+  "implementationChatStartedToast": "Notified the current conversation to start development",
   "implementationStartedToast": "Development page started",
   "markAdded": "New",
   "markDeprecated": "Gone",

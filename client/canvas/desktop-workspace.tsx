@@ -278,8 +278,8 @@ export function DesktopWorkspace({
     }
     await runAction("start", async () => {
       const { prompt } = await callRpc(handoffDesign, { workspaceId, slug: entry.slug }) as { prompt: string };
-      await onStartImplementation({ slug: entry.slug, title: manifest.title, prompt });
-      setNotice(t("implementationStartedToast"));
+      const via = await onStartImplementation({ slug: entry.slug, title: manifest.title, prompt });
+      setNotice(t(via === "chat" ? "implementationChatStartedToast" : "implementationStartedToast"));
     });
   }, [callRpc, entry.slug, manifest, onStartImplementation, runAction, t, workspaceId]);
 

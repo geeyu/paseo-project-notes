@@ -125,7 +125,7 @@ export const writeBoardInputSchema = z.object({
       /** The metadata the client filled locally on a new card; a background agent may refine exactly these. */
       organize: z.object({
         title: z.boolean().optional(), workType: z.boolean().optional(), priority: z.boolean().optional(),
-        tags: z.boolean().optional(), pool: z.boolean().optional(),
+        pool: z.boolean().optional(),
       }).optional(),
     }),
     z.object({

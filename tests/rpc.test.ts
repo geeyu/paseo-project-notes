@@ -167,7 +167,7 @@ describe("configuration RPCs", () => {
     const { call } = host(fakePaseo());
     const initial = await call(workflowsReadRpc, {});
     expect(initial.revision).toBe(0);
-    expect(initial.config.space).toMatchObject({ mode: "per-pool", isolation: "local", concurrent: 1 });
+    expect(initial.config.space).toMatchObject({ mode: "per-task", isolation: "worktree", concurrent: 1 });
     expect(initial.defaults.workflows.items.direct).toBeTruthy();
     const written = await call(workflowsWriteRpc, { expectedRevision: 0, config: { space: { concurrent: 2 }, workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator", skills: [] }] } } } } });
     expect(written.revision).toBe(1);
@@ -367,10 +367,10 @@ describe("launch RPCs", () => {
     expect(accepted).toMatchObject({ stage: "prepared", replayed: false, workspaceId: null });
     const done = await settle(call, "launch-test-0001");
     expect(done).toMatchObject({ stage: "started", workspaceId: "wks_0000000000000001", agentId: "agent-1", error: null });
-    expect(paseo.log.workspaces).toEqual([{
-      idempotencyKey: "project-notes:space:pool:__inbox__", title: "Git 项目",
-      source: { kind: "directory", projectId: "prj_git", path: "/repo/git" },
-    }]);
+    expect(paseo.log.workspaces).toEqual([expect.objectContaining({
+      idempotencyKey: "project-notes:launch-test-0001:workspace", title: "上线检查",
+      source: expect.objectContaining({ kind: "worktree", projectId: "prj_git", cwd: "/repo/git", action: "branch-off", baseBranch: "main", branchName: expect.stringMatching(/^notes\//) }),
+    })]);
     const attachments = [{ type: "text", mimeType: "text/plain", contextKind: "project-notes", title: `手记 #${itemId.slice(0, 8)} · 上线检查`, text: `来源：手记 #${itemId}\n项目：随手记\n标题：上线检查\n状态：待办\n重点：是` }];
     // The agent is created with its first task and attachments, so a launch is one daemon request, not create-then-send.
     expect(paseo.log.agents).toEqual([expect.objectContaining({
@@ -466,6 +466,7 @@ describe("launch RPCs", () => {
   it("shows the reusable Space panel and closes it by hand without touching tasks", async () => {
     const paseo = fakePaseo();
     const { call } = host(paseo);
+    await call(workflowsWriteRpc, { expectedRevision: 0, config: { space: { mode: "per-pool", isolation: "local" } } });
     const itemId = await seed(call);
     await call(launchRpc, launchInput(itemId, { launchId: "launch-space-panel" }));
     expect(await settle(call, "launch-space-panel")).toMatchObject({ stage: "started", workspaceId: "wks_0000000000000001", spaceId: "wks_0000000000000001" });
@@ -493,7 +494,7 @@ describe("launch RPCs", () => {
     const accepted = await call(orchestrateRpc, { launchId: "launch-orchestrate-01", sourceProjectId: "prj_git", itemId, projectId: "prj_git" });
     expect(accepted).toMatchObject({ stage: "prepared", replayed: false });
     expect(await settle(call, "launch-orchestrate-01")).toMatchObject({ stage: "started" });
-    expect(paseo.log.workspaces[0]!.source).toMatchObject({ kind: "directory", projectId: "prj_git", path: "/repo/git" });
+    expect(paseo.log.workspaces[0]!.source).toMatchObject({ kind: "worktree", projectId: "prj_git", cwd: "/repo/git" });
     expect(paseo.log.agents[0]!.config).toEqual({ provider: "omp/xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max" });
     const prompt = String(paseo.log.agents[0]!.prompt);
     expect(prompt).toContain(`node "/plugin/bin/notes.mjs" update ${itemId} --status doing`);

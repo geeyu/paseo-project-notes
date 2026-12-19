@@ -620,7 +620,7 @@ export function useBoardController({ host, navigation, services, params, default
     const inferred = creating && draftFields.body.trim()
       ? inferFields({ body: draftFields.body, kind: draftFields.kind, pools, knownTags })
       : null;
-    const fill = { title: false, workType: false, priority: false, tags: false, pool: false };
+    const fill = { title: false, workType: false, priority: false, pool: false };
     if (inferred) {
       const task = fields.kind === "task";
       if (!fields.title && inferred.title) { fill.title = true; fields = { ...fields, title: inferred.title }; }
@@ -633,7 +633,6 @@ export function useBoardController({ host, navigation, services, params, default
         }
       }
       if (fields.priority !== "high" && inferred.priority === "high") { fill.priority = true; fields = { ...fields, priority: "high" }; }
-      if (!fields.tags?.length && inferred.tags.length) { fill.tags = true; fields = { ...fields, tags: inferred.tags }; }
       if (task && !fields.poolId && inferred.poolId) { fill.pool = true; fields = { ...fields, poolId: inferred.poolId }; }
     }
     if (!fields.title.trim()) { setOperationError(t(creating ? "schema.bodyRequired" : "schema.titleRequired")); return; }

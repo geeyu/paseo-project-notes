@@ -19,7 +19,7 @@ describe("workflow templates", () => {
 
   it("merges user overrides over the shipped defaults key by key", () => {
     const merged = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { space: { concurrent: 3 }, templates: { task: "任务：{title}" } });
-    expect(merged.space).toMatchObject({ mode: "per-pool", isolation: "local", concurrent: 3 });
+    expect(merged.space).toMatchObject({ mode: "per-task", isolation: "worktree", concurrent: 3 });
     expect(merged.templates.task).toBe("任务：{title}");
     expect(merged.templates.analyze).toBe(DEFAULT_WORKFLOW_CONFIG.templates.analyze);
     expect(merged.workflows.items.direct?.name).toBe("通用直接实现");
@@ -176,11 +176,12 @@ describe("workflow store", () => {
     const dir = await temp(), store = new WorkflowStore(dir);
     const initial = await store.read();
     expect(initial.revision).toBe(0);
-    expect(initial.config.space.mode).toBe("per-pool");
+    expect(initial.config.space.mode).toBe("per-task");
+    expect(initial.config.space.isolation).toBe("worktree");
     const written = await store.write(0, { space: { concurrent: 2 } });
     expect(written.revision).toBe(1);
     expect(written.config.space.concurrent).toBe(2);
-    expect(written.config.space.mode).toBe("per-pool");
+    expect(written.config.space.mode).toBe("per-task");
     await expect(store.write(0, { space: { concurrent: 4 } })).rejects.toThrow(/另一处修改/);
     const disk = JSON.parse(await readFile(join(dir, "workflows.json"), "utf8"));
     expect(disk).toMatchObject({ revision: 1, space: { concurrent: 2 } });

@@ -8,7 +8,6 @@ export type OrganizeScope = {
   title: boolean;
   workType: boolean;
   priority: boolean;
-  tags: boolean;
   pool: boolean;
 };
 
@@ -51,7 +50,6 @@ export class AutoOrganizer {
     if (job.scope.title && suggestion.title.trim() && suggestion.title !== current.title) changes.title = suggestion.title;
     if (task && job.scope.workType && suggestion.workType !== (current.workType ?? "requirement")) changes.workType = suggestion.workType;
     if (job.scope.priority && suggestion.priority !== current.priority) changes.priority = suggestion.priority;
-    if (job.scope.tags && suggestion.tags.length && suggestion.tags.join("\u0000") !== (current.tags ?? []).join("\u0000")) changes.tags = suggestion.tags;
     if (task && job.scope.pool && suggestion.poolId && suggestion.poolId !== current.poolId) changes.poolId = suggestion.poolId;
     if (!Object.keys(changes).length) return;
     await this.store.write({

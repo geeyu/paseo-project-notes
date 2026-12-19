@@ -2,7 +2,6 @@ import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { normalizeTags } from "../shared/organize";
 import type { AnalyzeInput, AnalyzeResult } from "../shared/analyze";
 import { inferFields, type InferResult } from "../shared/infer";
 import { renderTemplate, WorkflowError } from "../shared/workflows";
@@ -29,10 +28,9 @@ const OUTPUT_SCHEMA: Record<string, unknown> = {
     title: { type: "string" },
     workType: { type: "string", enum: [...workTypes] },
     priority: { type: "string", enum: [...priorities] },
-    tags: { type: "array", items: { type: "string" } },
     poolName: { type: ["string", "null"] },
   },
-  required: ["title", "workType", "priority", "tags", "poolName"],
+  required: ["title", "workType", "priority", "poolName"],
   additionalProperties: false,
 };
 
@@ -41,7 +39,6 @@ const aiSuggestionSchema = z.object({
   title: z.string().optional(),
   workType: z.enum(workTypes),
   priority: z.enum(priorities),
-  tags: z.array(z.string()).optional(),
   poolName: z.string().nullable().optional(),
 });
 
@@ -141,7 +138,7 @@ export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): P
       title: Array.from((parsed.title ?? "").trim()).slice(0, MAX_TITLE).join("").trim() || local.title,
       workType,
       priority: parsed.priority,
-      tags: normalizeTags(parsed.tags ?? []),
+      tags: [],
       poolId: pool?.id ?? null,
     };
     return { suggestion, source: "ai" };

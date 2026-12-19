@@ -112,6 +112,7 @@ beforeEach(async () => {
   process.env.PASEO_HOME = home;
   await mkdir(join(home, "plugin-data/project-notes"), { recursive: true });
   await writeFile(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
+  await writeFile(join(home, "plugin-data/project-notes/workflows.json"), JSON.stringify({ revision: 1, space: { mode: "per-pool", isolation: "local", concurrent: 1 } }));
 });
 afterEach(async () => { await rm(home, { recursive: true, force: true }); });
 

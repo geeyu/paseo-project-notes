@@ -892,8 +892,14 @@ function MobileCanvasPanelBody({
     setActionBusy("start");
     try {
       const { prompt } = await callRpc(handoffDesign, { workspaceId, slug: activeSlug });
-      await onStartImplementation({ slug: activeSlug, title: current.manifest.title, prompt });
-      toast.show(t("implementationStartedToast"), { variant: "success" });
+      const via = await onStartImplementation({ slug: activeSlug, title: current.manifest.title, prompt });
+      if (via === "chat") {
+        toast.show(t("implementationChatStartedToast"), { variant: "success" });
+        if (onClose) onClose();
+        else if (openAgent && agentId) openAgent(agentId);
+      } else {
+        toast.show(t("implementationStartedToast"), { variant: "success" });
+      }
     } catch (failure) {
       toast.error(t("startImplementationFailed", { error: describe(failure) }));
     } finally {

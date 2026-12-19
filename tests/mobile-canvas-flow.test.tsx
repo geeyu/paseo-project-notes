@@ -453,6 +453,25 @@ describe("mobile canvas flow", () => {
     await act(async () => renderer.unmount());
   });
 
+  it("notifies the active conversation and closes the canvas when development starts in chat", async () => {
+    current = makeDesign({
+      workflow: {
+        state: "approved",
+        activeBaseline: "v1.0",
+        workingVersion: "v1.0",
+        baselines: [{ version: "v1.0", commit: "abc1234", approvedAt: "2026-12-19T00:00:00.000Z", changes: [], syncedAgentIds: [] }],
+      },
+    });
+    const onClose = vi.fn();
+    const onStartImplementation = vi.fn(async () => "chat" as const);
+    const { renderer } = await mountPanel({ onClose, onStartImplementation });
+    await pressLabel(renderer, "actionStartImplementation");
+    expect(onStartImplementation).toHaveBeenCalledWith({ slug: "demo", title: "项目插件重设计", prompt: "按设计实现首页" });
+    expect(host.toasts).toContain("success:implementationChatStartedToast");
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async () => renderer.unmount());
+  });
+
   it("syncs a confirmed revision to the development page and then switches the primary action to opening it", async () => {
     current = makeDesign({
       workflow: {

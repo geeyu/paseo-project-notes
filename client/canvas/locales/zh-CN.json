@@ -243,6 +243,7 @@
   "historyEmpty": "还没有确认过基线",
   "historySynced": "已同步给 {{count}} 个开发页",
   "historyTitle": "历史基线",
+  "implementationChatStartedToast": "已通知当前对话开始开发",
   "implementationStartedToast": "已启动开发页",
   "markAdded": "新",
   "markDeprecated": "废",
