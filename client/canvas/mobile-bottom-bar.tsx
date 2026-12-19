@@ -170,7 +170,7 @@ export function MobileBottomBar({
       style={{
         flexDirection: "row",
         alignItems: "center",
-        gap: space.sm,
+        gap: 6,
         paddingHorizontal: space.sm,
         paddingTop: space.sm,
         paddingBottom: space.sm,
@@ -180,7 +180,7 @@ export function MobileBottomBar({
       }}
     >
       {mode?.kind === "artboard" && activeBoard ? (
-        <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
+        <View style={{ flexShrink: 0, minWidth: 126, flexDirection: "row", alignItems: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("artboardPrev")}
@@ -195,7 +195,7 @@ export function MobileBottomBar({
             accessibilityRole="button"
             accessibilityLabel={t("catalog")}
             onPress={onOpenDrawer}
-            style={({ pressed }) => ({ flex: 1, minWidth: 0, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 3, paddingHorizontal: 4, backgroundColor: pressed ? colors.surface2 : "transparent" })}
+            style={({ pressed }) => ({ flex: 1, minWidth: 38, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 2, paddingHorizontal: 2, backgroundColor: pressed ? colors.surface2 : "transparent" })}
           >
             <Text numberOfLines={1} style={{ flexShrink: 0, color: colors.foreground, fontSize: size.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{pagePosition}</Text>
             {showCatalogWord ? <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{t("directoryCatalog")}</Text> : null}
@@ -268,7 +268,8 @@ export function MobileBottomBar({
         disabled={middleDisabled}
         onPress={onMiddle}
         style={({ pressed }) => ({
-          flex: 0.9,
+          flex: mode?.kind === "artboard" && hasPending ? 0 : 0.9,
+          flexShrink: 0,
           minWidth: 0,
           minHeight: 44,
           flexDirection: "row",
@@ -300,8 +301,8 @@ export function MobileBottomBar({
         disabled={primary.disabled}
         onPress={primary.onPress}
         style={({ pressed }) => ({
-          flex: 1.15,
-          minWidth: 0,
+          flex: 1,
+          minWidth: 78,
           minHeight: 44,
           alignItems: "center",
           justifyContent: "center",

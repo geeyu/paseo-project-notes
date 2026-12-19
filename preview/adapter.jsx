@@ -9,7 +9,10 @@ import { call } from "./fixtures.js";
 
 export { FlatList, ScrollView, TextInput };
 
-export function HtmlFrame() { return null; }
+export function HtmlFrame({ html, height }) {
+  if (!html) return null;
+  return <iframe title="artboard" srcDoc={html} sandbox="allow-scripts" style={{ width: "100%", height: height ?? 640, border: 0, display: "block", background: "transparent" }} />;
+}
 export class PluginWorkspaceUnavailableError extends Error {
   constructor(message = "Workspace layout unavailable") { super(message); this.name = "PluginWorkspaceUnavailableError"; }
 }
