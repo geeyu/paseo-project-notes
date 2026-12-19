@@ -85,8 +85,8 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, navigation
 
   return <Modal title={t("launchUi.title")} open={open} onOpenChange={onOpenChange}>
     <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
-      <View style={{ flex: 1, minHeight: 0 }}>
-        <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
+      <View style={{ flexShrink: 1 }}>
+        <ScrollView style={{ flexShrink: 1, maxHeight: 420 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.lg }}>
           <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md, backgroundColor: colors.surface1, borderWidth: hairline, borderColor: colors.border }}>
             <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{item.title}</Text>
           </View>
