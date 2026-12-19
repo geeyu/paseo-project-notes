@@ -4,7 +4,7 @@ import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import * as ReactNative from "react-native";
-import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readDashboardRpc, type BoardItem } from "../shared/board";
 import { bindNewNoteRpc, bindWorkspaceRpc, designStatusRpc, spaceDraftRpc, workspaceNoteRpc, type ChatNote, type DesignStatus } from "../shared/launch";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
@@ -183,8 +183,9 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
 }
 
 /**
- * Links this Space to a note: pick one that exists, or let the conversation draft a new one. The draft is only a
- * starting point — title, body, 需求池 and 类型 are the person's to edit before it is written and linked.
+ * Links this Space to a note: pick an existing task (always freshly loaded on open) or create one from
+ * the conversation draft. Separating the two modes keeps mobile uncluttered and prevents dashboard loads
+ * from cancelling the slower AI draft request.
  */
 function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, onBound }: {
   theme: PluginTheme; client: PluginClientContext; agentId: string; workspaceId: string; open: boolean;
@@ -194,31 +195,87 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
   const { colors } = theme;
   const fontSize = (theme as SizedTheme).fontSize;
   const small = Math.max(12, fontSize?.sm ?? 12), base = Math.max(13, fontSize?.base ?? 13);
-  const [items, setItems] = useState<BoardItem[] | null>(null), [search, setSearch] = useState("");
+  const accentText = toneColor(theme, "accent", "text");
+  const accentSoft = toneColor(theme, "accent", "soft");
+  const accentLine = toneColor(theme, "accent", "line");
+  const [tab, setTab] = useState<"existing" | "new">("existing");
+  const [items, setItems] = useState<BoardItem[] | null>(null);
+  const [loadingItems, setLoadingItems] = useState(false);
+  const [search, setSearch] = useState("");
   const [pools, setPools] = useState<Pool[]>([]);
-  const [poolId, setPoolId] = useState<string | null>(null), [workType, setWorkType] = useState<WorkType>("requirement");
-  const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const [poolId, setPoolId] = useState<string | null>(null);
+  const [workType, setWorkType] = useState<WorkType>("requirement");
+  const [draftTitle, setDraftTitle] = useState("");
+  const [draftBody, setDraftBody] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [drafting, setDrafting] = useState(false);
+  const [draftReady, setDraftReady] = useState(false);
+  const dirtyRef = useRef({ title: false, body: false, pool: false, type: false });
+
+  // Reset transient inputs when the dialog closes so reopening starts clean.
   useEffect(() => {
-    if (!open || items) return;
+    if (open) return;
+    setTab("existing");
+    setSearch("");
+    setError(null);
+    setDrafting(false);
+    setDraftReady(false);
+    setDraftTitle("");
+    setDraftBody("");
+    setPoolId(null);
+    setWorkType("requirement");
+    dirtyRef.current = { title: false, body: false, pool: false, type: false };
+  }, [open]);
+
+  // Always refresh tasks and projects on every open so newly created tasks show up immediately.
+  useEffect(() => {
+    if (!open) return;
     let live = true;
+    setLoadingItems(true);
+    setError(null);
     client.rpc(readDashboardRpc, {}).then(result => {
       if (!live || result.unchanged) return;
-      setItems(result.boards.flatMap(board => board.items).filter(item => item.kind === "task" && item.deletedAt === null).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
-    }, failure => { if (live) setError(failure instanceof Error ? failure.message : String(failure)); });
+      setItems(result.boards
+        .flatMap(board => board.items)
+        .filter(item => item.kind === "task" && item.deletedAt === null)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+    }, failure => {
+      if (live) setError(failure instanceof Error ? failure.message : String(failure));
+    }).finally(() => {
+      if (live) setLoadingItems(false);
+    });
     client.rpc(readTaxonomyRpc, {}).then(value => { if (live) setPools(value.pools); }, () => undefined);
+    return () => { live = false; };
+  }, [client, open]);
+
+  // Independent draft extraction effect: never cancelled when the faster dashboard query finishes.
+  useEffect(() => {
+    if (!open) return;
+    let live = true;
     setDrafting(true);
+    setDraftReady(false);
     client.rpc(spaceDraftRpc, { agentId }).then(value => {
       if (!live) return;
-      setWorkType(value.workType);
-      setDraftTitle(value.title); setDraftBody(value.body);
-      setPoolId(value.poolId ?? null);
-    }, () => undefined).finally(() => { if (live) setDrafting(false); });
+      if (!dirtyRef.current.type) setWorkType(value.workType);
+      if (!dirtyRef.current.title) setDraftTitle(value.title);
+      if (!dirtyRef.current.body) setDraftBody(value.body);
+      if (!dirtyRef.current.pool) setPoolId(value.poolId ?? null);
+      setDraftReady(true);
+    }, () => undefined).finally(() => {
+      if (live) setDrafting(false);
+    });
     return () => { live = false; };
-  }, [client, open, items, agentId]);
-  const [draftTitle, setDraftTitle] = useState(""), [draftBody, setDraftBody] = useState("");
+  }, [client, open, agentId]);
+
+  const poolNames = useMemo(() => new Map(pools.map(pool => [pool.id, pool.name])), [pools]);
   const needle = search.trim().toLowerCase();
-  const rows = useMemo(() => (items ?? []).filter(item => !needle || `${item.title} ${item.tags?.join(" ") ?? ""}`.toLowerCase().includes(needle)).slice(0, CANDIDATES), [items, needle]);
+  const rows = useMemo(() => (items ?? []).filter(item => {
+    if (!needle) return true;
+    const pool = item.poolId ? poolNames.get(item.poolId) ?? "" : "";
+    return `${item.title} ${pool} ${item.tags?.join(" ") ?? ""}`.toLowerCase().includes(needle);
+  }).slice(0, CANDIDATES), [items, needle, poolNames]);
+
   const bind = async (item: BoardItem) => {
     if (busy) return;
     setBusy(true); setError(null);
@@ -229,6 +286,7 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
     } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { setBusy(false); }
   };
+
   const create = async () => {
     const title = draftTitle.trim();
     if (!title || busy) return;
@@ -244,50 +302,141 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
     } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
     finally { setBusy(false); }
   };
-  const input = { paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, color: colors.foreground, fontSize: base };
-  const chip = (selected: boolean) => (state: { pressed: boolean }) => ({ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 7, borderWidth: 1,
-    borderColor: selected ? colors.accent : colors.border, backgroundColor: selected ? colors.surface2 : colors.surface1, opacity: state.pressed ? 0.7 : 1 });
+
+  const input = {
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: colors.border,
+    backgroundColor: colors.surface1,
+    color: colors.foreground,
+    fontSize: base,
+  };
+  const chip = (selected: boolean) => (state: { pressed: boolean }) => ({
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: selected ? accentLine : colors.border,
+    backgroundColor: selected ? accentSoft : colors.surface1,
+    opacity: state.pressed ? 0.75 : 1,
+  });
+
   return <Modal open={open} title={t("boot.chatFooterBindTitle")} onOpenChange={onOpenChange}>
     <Modal.Content>
-      <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={Platform?.OS === "web" ? undefined : { flex: 1 }}>
-      <Text style={{ color: colors.foregroundMuted, fontSize: small, lineHeight: 16 }}>{t("boot.chatFooterNewHint")}</Text>
-      {drafting ? <Text style={{ color: colors.foregroundMuted, fontSize: small }}>{t("boot.chatFooterNewDrafting")}</Text> : null}
-      <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("editor.title")}</Text>
-      <InlineInput theme={theme} value={draftTitle} onChangeText={setDraftTitle} accessibilityLabel={t("boot.chatFooterNewPlaceholder")} placeholder={t("boot.chatFooterNewPlaceholder")} style={input} />
-      <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("editor.body")}</Text>
-      <InlineInput theme={theme} value={draftBody} onChangeText={setDraftBody} accessibilityLabel={t("boot.chatFooterNewBody")} multiline maxHeight={200} minHeight={96}
-        placeholder={t("boot.chatFooterNewPlaceholder")} style={input} />
-      <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("editor.filing")}</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: "row", gap: 6 }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterInbox")} onPress={() => setPoolId(null)} style={chip(poolId === null)}>
-          <Text style={{ fontSize: small, color: poolId === null ? colors.foreground : colors.foregroundMuted }}>{t("boot.chatFooterInbox")}</Text>
-        </Pressable>
-        {pools.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} onPress={() => setPoolId(pool.id)} style={chip(poolId === pool.id)}>
-          <Text style={{ fontSize: small, color: poolId === pool.id ? colors.foreground : colors.foregroundMuted }}>{pool.name}</Text>
-        </Pressable>)}
-      </ScrollView>
-      <View style={{ flexDirection: "row", gap: 6 }}>
-        {workTypeSchema.options.map(option => <Pressable key={option} accessibilityRole="button" accessibilityLabel={t(TYPE_LABEL[option])} onPress={() => setWorkType(option)} style={chip(workType === option)}>
-          <Text style={{ fontSize: small, color: workType === option ? colors.foreground : colors.foregroundMuted }}>{t(TYPE_LABEL[option])}</Text>
-        </Pressable>)}
-      </View>
-      <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterNewAction")} disabled={busy || !draftTitle.trim()} onPress={() => void create()}
-        style={state => ({ alignItems: "center", paddingVertical: 9, borderRadius: 8, backgroundColor: colors.accent, opacity: busy || !draftTitle.trim() ? 0.5 : state.pressed ? 0.8 : 1 })}>
-        <Text style={{ color: colors.accentForeground, fontSize: base, fontWeight: "600" }}>{t("boot.chatFooterNewAction")}</Text>
-      </Pressable>
-      {error ? <Text style={{ color: colors.statusDanger, fontSize: small }}>{error}</Text> : null}
-      <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 4 }} />
-      <InlineInput theme={theme} value={search} onChangeText={setSearch} placeholder={t("boot.chatFooterBindSearch")} accessibilityLabel={t("boot.chatFooterBindSearch")} style={input} />
-      <ScrollView style={{ maxHeight: 300 }}>
-        {items === null && !error ? <Text style={{ color: colors.foregroundMuted, fontSize: small }}>{t("boot.chatFooterBindLoading")}</Text> : null}
-        {items !== null && !rows.length ? <Text style={{ color: colors.foregroundMuted, fontSize: small }}>{t("boot.chatFooterBindEmpty")}</Text> : null}
-        {rows.map(item => <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={t("boot.chatFooterBindTo", { title: item.title })} disabled={busy}
-          onPress={() => void bind(item)}
-          style={state => ({ marginTop: 6, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: state.pressed ? colors.surface2 : colors.surface1, opacity: busy ? 0.6 : 1 })}>
-          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: base }}>{item.title}</Text>
-        </Pressable>)}
-      </ScrollView>
+      <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ gap: 12, paddingBottom: 8 }}>
+        <View accessibilityRole="tablist" style={{ flexDirection: "row", padding: 3, gap: 4, borderRadius: 10, backgroundColor: colors.surface2 }}>
+          {([
+            { id: "existing", label: t("boot.chatFooterTabExisting") },
+            { id: "new", label: t("boot.chatFooterTabNew") },
+          ] as const).map(option => {
+            const active = tab === option.id;
+            return <Pressable key={option.id} accessibilityRole="tab" accessibilityLabel={option.label} accessibilityState={{ selected: active }}
+              onPress={() => setTab(option.id)}
+              style={({ pressed }) => ({
+                flex: 1, minHeight: 34, alignItems: "center", justifyContent: "center", borderRadius: 8,
+                backgroundColor: active ? colors.surface0 : pressed ? colors.surface1 : "transparent",
+                borderWidth: active ? 1 : 0, borderColor: colors.border,
+              })}>
+              <Text style={{ fontSize: small, fontWeight: active ? "600" : "500", color: active ? colors.foreground : colors.foregroundMuted }}>{option.label}</Text>
+            </Pressable>;
+          })}
+        </View>
+
+        {error ? <View style={{ paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, backgroundColor: toneColor(theme, "danger", "soft"), borderWidth: 1, borderColor: toneColor(theme, "danger", "line") }}>
+          <Text style={{ color: toneColor(theme, "danger", "text"), fontSize: small }}>{error}</Text>
+        </View> : null}
+
+        {tab === "existing" ? <View style={{ gap: 10 }}>
+          <InlineInput theme={theme} value={search} onChangeText={setSearch} placeholder={t("boot.chatFooterBindSearch")} accessibilityLabel={t("boot.chatFooterBindSearch")} style={input} />
+          <ScrollView style={{ maxHeight: 380 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8, paddingBottom: 4 }}>
+            {loadingItems && items === null && !error ? <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 20 }}>
+              <ActivityIndicator size="small" color={colors.foregroundMuted} />
+              <Text style={{ color: colors.foregroundMuted, fontSize: small }}>{t("boot.chatFooterBindLoading")}</Text>
+            </View> : null}
+            {items !== null && !rows.length ? <View style={{ alignItems: "center", gap: 10, paddingVertical: 20 }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: small }}>{t("boot.chatFooterBindEmpty")}</Text>
+              <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterTabNew")} onPress={() => setTab("new")}
+                style={state => ({ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8, borderWidth: 1, borderColor: accentLine, backgroundColor: accentSoft, opacity: state.pressed ? 0.75 : 1 })}>
+                <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>{t("boot.chatFooterTabNew")}</Text>
+              </Pressable>
+            </View> : null}
+            {rows.map(item => {
+              const itemType = item.workType ?? "requirement";
+              const itemTypeColor = itemType === "bug" ? colors.statusWarning : itemType === "chore" ? colors.foregroundMuted : accentText;
+              const statusDot = item.status === "done" ? colors.statusSuccess : item.status === "doing" ? accentMarkFor(theme) : colors.foregroundMuted;
+              const poolLabel = item.poolId ? poolNames.get(item.poolId) : null;
+              return <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={t("boot.chatFooterBindTo", { title: item.title })} disabled={busy}
+                onPress={() => void bind(item)}
+                style={state => ({
+                  gap: 5, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10, borderWidth: 1,
+                  borderColor: colors.border, backgroundColor: state.pressed ? colors.surface2 : colors.surface1, opacity: busy ? 0.6 : 1,
+                })}>
+                <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: base, fontWeight: "500", lineHeight: 20 }}>{item.title}</Text>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <Text style={{ fontSize: small, fontWeight: "600", color: itemTypeColor }}>{t(TYPE_LABEL[itemType])}</Text>
+                  {poolLabel ? <>
+                    <Text style={{ fontSize: small, color: colors.foregroundMuted }}>·</Text>
+                    <Text numberOfLines={1} style={{ fontSize: small, color: colors.foregroundMuted, flexShrink: 1 }}>{poolLabel}</Text>
+                  </> : null}
+                  <Text style={{ fontSize: small, color: colors.foregroundMuted }}>·</Text>
+                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: statusDot }} />
+                  <Text style={{ fontSize: small, color: colors.foregroundMuted }}>{t(STATUS_LABEL[item.status])}</Text>
+                </View>
+              </Pressable>;
+            })}
+          </ScrollView>
+        </View> : <View style={{ gap: 12 }}>
+          {drafting ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, backgroundColor: colors.surface2 }}>
+            <ActivityIndicator size="small" color={accentText} />
+            <Text style={{ color: colors.foregroundMuted, fontSize: small, flex: 1 }}>{t("boot.chatFooterNewDrafting")}</Text>
+          </View> : draftReady ? <Text style={{ color: colors.foregroundMuted, fontSize: small, lineHeight: 18 }}>{t("boot.chatFooterNewHint")}</Text> : null}
+
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("editor.title")}</Text>
+            <InlineInput theme={theme} value={draftTitle} onChangeText={value => { dirtyRef.current.title = true; setDraftTitle(value); }}
+              accessibilityLabel={t("boot.chatFooterNewPlaceholder")} placeholder={t("boot.chatFooterNewPlaceholder")} style={input} />
+          </View>
+
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("editor.body")}</Text>
+            <InlineInput theme={theme} value={draftBody} onChangeText={value => { dirtyRef.current.body = true; setDraftBody(value); }}
+              accessibilityLabel={t("boot.chatFooterNewBody")} multiline maxHeight={180} minHeight={96}
+              placeholder={t("boot.chatFooterNewBodyPlaceholder")} style={input} />
+          </View>
+
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("boot.chatFooterNewPool")}</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ flexDirection: "row", gap: 6 }}>
+              <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterInbox")} onPress={() => { dirtyRef.current.pool = true; setPoolId(null); }} style={chip(poolId === null)}>
+                <Text style={{ fontSize: small, fontWeight: poolId === null ? "600" : "400", color: poolId === null ? accentText : colors.foregroundMuted }}>{t("boot.chatFooterInbox")}</Text>
+              </Pressable>
+              {pools.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} onPress={() => { dirtyRef.current.pool = true; setPoolId(pool.id); }} style={chip(poolId === pool.id)}>
+                <Text style={{ fontSize: small, fontWeight: poolId === pool.id ? "600" : "400", color: poolId === pool.id ? accentText : colors.foregroundMuted }}>{pool.name}</Text>
+              </Pressable>)}
+            </ScrollView>
+          </View>
+
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("boot.chatFooterNewType")}</Text>
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              {workTypeSchema.options.map(option => <Pressable key={option} accessibilityRole="button" accessibilityLabel={t(TYPE_LABEL[option])} onPress={() => { dirtyRef.current.type = true; setWorkType(option); }} style={chip(workType === option)}>
+                <Text style={{ fontSize: small, fontWeight: workType === option ? "600" : "400", color: workType === option ? accentText : colors.foregroundMuted }}>{t(TYPE_LABEL[option])}</Text>
+              </Pressable>)}
+            </View>
+          </View>
+
+          <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterNewAction")} disabled={busy || !draftTitle.trim()} onPress={() => void create()}
+            style={state => ({ alignItems: "center", justifyContent: "center", minHeight: 42, borderRadius: 10, marginTop: 2, backgroundColor: colors.accent, opacity: busy || !draftTitle.trim() ? 0.5 : state.pressed ? 0.8 : 1 })}>
+            <Text style={{ color: colors.accentForeground, fontSize: base, fontWeight: "600" }}>{t("boot.chatFooterNewAction")}</Text>
+          </Pressable>
+        </View>}
       </AvoidView>
     </Modal.Content>
   </Modal>;
+}
+
+function accentMarkFor(theme: PluginTheme): string {
+  return toneColor(theme, "accent", "mark");
 }

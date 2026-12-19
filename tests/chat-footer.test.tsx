@@ -119,11 +119,13 @@ describe("chat footer", () => {
     await act(async () => { await Promise.resolve(); });
     await press(tree, "绑定任务");
     await act(async () => { await Promise.resolve(); });
+    await press(tree, "从对话新建");
     // The form arrives prefilled from the conversation, typed as a bug by the local rules.
     const title = tree.root.findAll(node => node.props.accessibilityLabel === "任务标题").at(-1)!;
     expect(title.props.defaultValue).toBe("登录页点不动了");
     const body = tree.root.findAll(node => node.props.accessibilityLabel === "正文").at(-1)!;
     expect(body.props.defaultValue).toBe("登录页点不动了，一直转圈");
+    expect(body.props.placeholder).toBe("补充背景、目标或验收要点（选填）");
     await act(async () => { title.props.onChangeText("Safari 下登录页一直转圈"); });
     await press(tree, "AI伴学");
     await press(tree, "创建并绑定");
@@ -132,6 +134,48 @@ describe("chat footer", () => {
     });
     expect(text(tree)).toContain("Safari 下登录页一直转圈");
     expect(text(tree)).toContain("待办");
+  });
+
+  it("keeps the slower AI draft alive after the fast dashboard load and reloads tasks on every reopen", async () => {
+    let resolveDraft!: (value: { title: string; body: string; workType: "requirement" | "bug" | "chore"; poolId: string | null }) => void;
+    let boardItems: BoardItem[] = [task];
+    const rpc = vi.fn(async (contract: { name: string }) => {
+      if (contract.name === "project-notes.workspace-note") return { note: null };
+      if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: boardItems }] };
+      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: [] };
+      if (contract.name === "project-notes.space-draft") return new Promise(resolve => { resolveDraft = resolve; });
+      throw new Error(`unexpected ${contract.name}`);
+    });
+    const tree = create(createElement(ChatNoteFooter, {
+      agentId: "agent-1", openScreen: vi.fn(), theme, host: { id: "host", label: "Paseo" }, layout: { compact: true, platform: "ios" },
+      client: { rpc }, directory: directoryFor("wks_1", null),
+    } as never));
+    await act(async () => { await Promise.resolve(); });
+    await press(tree, "绑定任务");
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await press(tree, "从对话新建");
+    expect(text(tree)).toContain("正在从对话提炼标题与归类");
+
+    // Dashboard already resolved earlier; finishing space-draft now must still populate the form and stop the spinner.
+    await act(async () => {
+      resolveDraft({ title: "排查 Skill 与 Paseo 系统", body: "对话提炼的正文内容", workType: "chore", poolId: null });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(text(tree)).not.toContain("正在从对话提炼标题与归类");
+    const title = tree.root.findAll(node => node.props.accessibilityLabel === "任务标题").at(-1)!;
+    expect(title.props.defaultValue).toBe("排查 Skill 与 Paseo 系统");
+
+    // Close and reopen after a newly created task arrives: the list refreshes instead of showing stale items.
+    const modal = tree.root.findAll(node => (node.type as unknown) === "Modal" || typeof node.props.onOpenChange === "function")
+      .find(node => typeof node.props.onOpenChange === "function")!;
+    await act(async () => { modal.props.onOpenChange(false); });
+    const newerTask: BoardItem = { ...task, id: "00000000-0000-4000-8000-000000000099", title: "刚新建的任务", updatedAt: "2026-12-19T23:20:00.000Z" };
+    boardItems = [task, newerTask];
+    await press(tree, "绑定任务");
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    expect(text(tree)).toContain("刚新建的任务");
+    await act(async () => { tree.unmount(); });
   });
 
   it("anchors the footer to the agent's own task when agents share a workspace", async () => {
