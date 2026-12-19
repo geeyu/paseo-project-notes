@@ -72,7 +72,7 @@ export function createBoardActions(deps: BoardActionDeps) {
     if (done && mounted.current) toast.show(t("board.deleted"), { variant: "success" });
   };
 
-  /** One click starts a note in its configured repository with the remembered Agent 配置; 启动设置 can change it. */
+  /** One click starts a note in its configured repository with the remembered Agent 配置; 选择执行 Agent can change it. */
   const startNote = async (item: BoardItem, workflow?: string, profileId?: string) => {
     if (starting.current.has(item.id)) return;
     const entries = launches ? launchEntries(launches.directory, item.id, launches.records(item.id)) : [];

@@ -162,6 +162,8 @@ describe("detail action state machine", () => {
 
     const idle = resolveDetailActions({ item: task(), phase: "idle", hasSession: true });
     expect(idle.actions[0]).toMatchObject({ id: "session", label: "打开会话" });
+    const fresh = resolveDetailActions({ item: task(), phase: null, hasChooseAgent: true });
+    expect(fresh.actions.find(action => action.id === "choose")).toMatchObject({ icon: "Bot" });
   });
 });
 

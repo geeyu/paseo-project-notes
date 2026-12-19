@@ -628,6 +628,20 @@ describe("desktop primary actions", () => {
     expect(menuLabels).not.toContain("取消重点");
   });
 
+  it("shows the edit icon in the desktop detail header and keeps primary and choose Agent on one row", async () => {
+    const root = await mount();
+    await press(root, "上线检查");
+    const editButtons = pressables(root, "编辑");
+    expect(editButtons).toHaveLength(1);
+    expect(editButtons[0]!.findAll(node => is(node, "Icon")).map(node => node.props.name)).toContain("Pencil");
+    const row = root.find(node => is(node, "View") && node.props.testID === "detail-action-row");
+    expect(row.props.style).toMatchObject({ flexDirection: "row", alignItems: "stretch", minHeight: 42 });
+    const rowLabels = row.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
+    expect(rowLabels).toEqual(["中控 omp", "选 Agent"]);
+    const chooseIcon = pressables(root, "选 Agent")[0]!.findAll(node => is(node, "Icon")).map(node => node.props.name);
+    expect(chooseIcon).toContain("Bot");
+  });
+
   it("exposes multi-select in the desktop toolbar and keeps only global tools in the desktop more menu", async () => {
     const root = await mount();
     expect(pressables(root, "多选")).toHaveLength(1);

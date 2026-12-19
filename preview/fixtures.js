@@ -261,7 +261,7 @@ export async function call(method, input) {
       const launchable = projects.filter(project => project.kind).map(({ id: projectId, name, path, kind }) => ({ id: projectId, name, path, kind }));
       const project = launchable.find(value => value.id === input.projectId) ?? null;
       if (scenario === "options-error" && project) throw new Error("读取代理选项超时，请稍后重新读取。");
-      return project ? { projects: launchable, project, providers, agents } : { projects: launchable, project: null, providers: [], agents: [] };
+      return project ? { projects: launchable, project, providers, agents } : { projects: launchable, project: null, providers: [], agents };
     }
     case "project-notes.orchestrate": {
       const existing = launches.get(input.launchId);

@@ -108,7 +108,7 @@ export function resolveDetailActions(input: DetailActionInput): DetailActionReso
   const copy = spec("copy", t("detail.copy"), "Copy", item.kind === "prompt" && !trashed ? "primary" : "secondary");
   const edit = spec("edit", t("detail.edit"), "Pencil", "secondary", { disabled: busy, busy });
   const start = spec("start", startLabel, "Play", item.kind === "prompt" ? "secondary" : "primary", { tone: item.kind === "prompt" ? "info" : undefined, disabled: blockedStart, busy });
-  const choose = hasChooseAgent ? spec("choose", t("detail.chooseAgent"), "Settings2", "secondary", { disabled: busy }) : null;
+  const choose = hasChooseAgent ? spec("choose", t("detail.chooseAgent"), "Bot", "secondary", { disabled: busy }) : null;
   const session = hasSession ? spec("session", t("detailUi.openSession"), "ArrowUpRight", "primary") : null;
   const designMain = hasDesignAction ? spec("designMain", designMainLabel, "Palette", "primary") : null;
   const wake = spec("wake", t("detailUi.wake"), "RotateCcw", session ? "secondary" : "primary", { disabled: blockedStart, busy });
@@ -179,7 +179,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   children?: readonly BoardItem[]; onOpenItem?: (item: BoardItem) => void; onCreateChild?: () => void;
   /** Links an existing Paseo workspace to this note, and unlinks one that was linked. */
   onBindWorkspace?: () => void; onUnbindWorkspace?: (launchId: string) => void;
-  /** Opens 启动设置 to pick the Agent 配置 (and workspace options) by hand before starting. */
+  /** Opens 选择执行 Agent to pick the Paseo Agent 配置 before starting. */
   onChooseAgent?: () => void;
   /** Opens a page's conversation; defaults to the launch link's own navigation. */
   onOpenSession?: (agentId: string) => void;
@@ -378,11 +378,9 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       {blockers.length ? <Banner theme={theme} tone="warning" message={blockers[0]!.message}
         action={onManage ? { label: t("board.managePools"), onPress: onManage } : undefined} /> : null}
       {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
-      {tab === "overview" && inlineActions && !primaryFooter ? <View style={{ gap: space.sm }}>
-        {primaryButton ? <View style={{ flexDirection: "row" }}>{cloneElement(primaryButton as ReactElement<{ grow?: boolean; variant?: string }>, { grow: true })}</View> : null}
-        {secondaryButtons.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2 }}>
-          {secondaryButtons.map(button => cloneElement(button as ReactElement<{ grow?: boolean; variant?: string }>, { grow: false, variant: "secondary" }))}
-        </View> : null}
+      {tab === "overview" && inlineActions && !primaryFooter ? <View testID="detail-action-row" style={{ flexDirection: "row", alignItems: "stretch", gap: space.sm, minHeight: 42 }}>
+        {primaryButton ? cloneElement(primaryButton as ReactElement<{ grow?: boolean; variant?: string }>, { grow: true }) : null}
+        {secondaryButtons.map(button => cloneElement(button as ReactElement<{ grow?: boolean; variant?: string }>, { grow: false, variant: "secondary" }))}
       </View> : null}
     </View>
     {showTabs && tab === "designs" ? <View testID="detail-designs" style={{ gap: space.sm }}>

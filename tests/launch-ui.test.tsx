@@ -4,17 +4,14 @@ import { create, type ReactTestInstance, type ReactTestRenderer } from "react-te
 import { QueryClient, QueryClientProvider, environmentManager, notifyManager } from "@tanstack/react-query";
 import type { PluginRpcContract } from "@getpaseo/plugin";
 import type { BoardItem } from "../shared/board";
-import type { LaunchInput, LaunchReceipt } from "../shared/launch";
 import { DEFAULT_WORKFLOW_CONFIG } from "../server/workflows";
 
-const host = vi.hoisted(() => ({ handlers: new Map<string, (input: any) => Promise<unknown>>(), calls: [] as { method: string; input: any }[] }));
+const host = vi.hoisted(() => ({ handlers: new Map<string, (input: any) => Promise<unknown>>(), calls: [] as { method: string; input: any }[], toasts: [] as string[] }));
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: { OS: "web" },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
 }));
-// Launch status dots animate with the kit's motion (Animated); here only what the marks wrap matters.
-vi.mock("../client/motion", () => ({ Ping: () => null, Breathe: ({ children }: { children: unknown }) => children, Flash: () => null, useChangeCount: () => 0 }));
 vi.mock("@getpaseo/plugin/client", () => {
   const cache = new Map<string, unknown>();
   return { useRpc: (contract: PluginRpcContract) => {
@@ -29,224 +26,128 @@ vi.mock("@getpaseo/plugin/client", () => {
 });
 vi.mock("@getpaseo/plugin/client/react-native", async () => {
   const { createElement: h } = await import("react");
-  const Modal = Object.assign(({ open, children }: { open: boolean; children: ReactNode }) => open ? h("Modal", {}, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
+  const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: ReactNode }) => open ? h("Modal", { title }, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
   const ScrollView = ({ children }: { children: ReactNode }) => h("ScrollView", {}, children);
-  return { Icon: "Icon", Modal, ScrollView, TextInput: "TextInput", copyText: vi.fn(), useToast: () => ({ show: vi.fn() }) };
+  return { Icon: "Icon", Modal, ScrollView, TextInput: "TextInput", copyText: vi.fn(), useToast: () => ({ show: (message: string) => host.toasts.push(message) }) };
 });
 const { LaunchDialog } = await import("../client/launch");
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger"].map(key => [key, "#000"])) } as never;
 const project = { id: "prj_demo", name: "示例项目", path: "/repo/demo", kind: "git" };
+const projects = [project, { id: "prj_other", name: "另一个仓库", path: "/repo/other", kind: "git" }];
 const now = "2026-10-12T00:00:00.000Z";
 let sequence = 0, item: BoardItem, renderer: ReactTestRenderer, client: QueryClient;
+const onOpenChange = vi.fn(), openAgent = vi.fn();
 const is = (node: ReactTestInstance, type: string) => (node.type as unknown) === type;
 const texts = () => renderer.root.findAll(node => is(node, "Text")).flatMap(node => node.children).filter((child): child is string => typeof child === "string");
 const buttons = (label: string) => renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === label);
-const field = (label: string) => renderer.root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === label);
 const press = (label: string) => act(async () => { const button = buttons(label)[0]!; expect(button.props.disabled).not.toBe(true); button.props.onPress(); });
-const change = (label: string, value: string) => act(async () => field(label).props.onChangeText(value));
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
-const launches = () => host.calls.filter(call => call.method === "project-notes.launch");
-const statuses = () => host.calls.filter(call => call.method === "project-notes.launch-status");
-const receipt = (launchId: string, stage: LaunchReceipt["stage"] = "prepared"): LaunchReceipt => ({ launchId, stage, workspaceId: null, agentId: null, error: null, replayed: false });
-const element = (open = true) => createElement(QueryClientProvider, { client }, createElement(LaunchDialog, { theme, host: { id: "test-host", label: "测试主机" }, layout: { compact: false, platform: "web" }, item, open, onOpenChange: vi.fn() } as never));
+const orchestrations = () => host.calls.filter(call => call.method === "project-notes.orchestrate");
+const options = { projects, project, providers: [], agents: [
+  { id: "implementation", name: "实现", provider: "omp", model: "m", modeId: "full", thinkingOptionId: null },
+  { id: "review", name: "审查", provider: "omp", model: "m", modeId: "plan", thinkingOptionId: null },
+  { id: "nameless", name: "", provider: "omp", model: "m", modeId: null, thinkingOptionId: null },
+] };
+const element = () => createElement(QueryClientProvider, { client }, createElement(LaunchDialog, {
+  theme, host: { id: "test-host", label: "测试主机" }, layout: { compact: false, platform: "web" },
+  navigation: { openAgent }, item, open: true, onOpenChange, repoIds: projects.map(entry => entry.id), defaultRepoId: project.id,
+} as never));
 async function mount() { client = new QueryClient(); await act(async () => { renderer = create(element(), { unstable_isConcurrent: true } as never); }); await advance(0); }
-async function update(open = true) { await act(async () => renderer.update(element(open))); await advance(0); }
-async function remount() { await act(async () => renderer.unmount()); await mount(); }
 
 environmentManager.setIsServer(() => false);
 notifyManager.setScheduler(queueMicrotask);
 beforeEach(() => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   (globalThis as Record<string, unknown>).IS_REACT_NATIVE_TEST_ENVIRONMENT = true;
-  vi.useFakeTimers(); host.calls.length = 0; host.handlers.clear();
+  vi.useFakeTimers(); host.calls.length = 0; host.handlers.clear(); host.toasts.length = 0; onOpenChange.mockReset(); openAgent.mockReset();
   item = { id: `00000000-0000-4000-8000-${(++sequence).toString().padStart(12, "0")}`, projectId: project.id, revision: 1, kind: "task", title: "原始标题", body: "原始任务", status: "todo", priority: "normal", pinned: false, createdAt: now, updatedAt: now, deletedAt: null };
-  host.handlers.set("project-notes.launch-options", async () => ({ projects: [project], project, providers: [{ id: "claude", label: "Claude", status: "ready", error: null, models: [{ id: "default", label: "默认模型", isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null }], modes: [], defaultModeId: null }], agents: [] }));
-  host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 0, pools: [], filters: [] }));
-  host.handlers.set("project-notes.launch-status", async () => null);
+  host.handlers.set("project-notes.launch-options", async () => options);
+  host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config: DEFAULT_WORKFLOW_CONFIG, defaults: DEFAULT_WORKFLOW_CONFIG, issues: [] }));
+  host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-new", error: null, replayed: false }));
 });
 afterEach(async () => { await act(async () => renderer?.unmount()); client?.clear(); vi.useRealTimers(); });
 
-describe("launch request recovery", () => {
-  it.each(["请求发送前断线", "写入启动记录前失败"])("replays the sealed input after %s, including after remount", async failure => {
-    host.handlers.set("project-notes.launch", async () => { throw new Error(failure); });
+describe("minimal execution Agent picker", () => {
+  it("shows the task summary, default option and every configured Paseo agent without the old form", async () => {
     await mount();
-    await change("任务说明", "请先跑检查，再开始修改");
-    await press("创建工作区并开始"); await advance(0);
-    const original = launches()[0]!.input;
-    expect(texts()).toContain("尚未查到启动记录");
-    expect(buttons("重试这次请求")).toHaveLength(1);
-    expect(buttons("修改选项重试")).toHaveLength(0);
-    await advance(90_000);
-    const bounded = statuses().length;
-    expect(bounded).toBeLessThanOrEqual(5);
-    await advance(90_000); expect(statuses()).toHaveLength(bounded);
-    item = { ...item, revision: 2, title: "别处改过的标题", body: "别处改过的任务" };
-    await remount();
-    host.handlers.set("project-notes.launch", async input => receipt(input.launchId));
-    await press("重试这次请求"); await advance(0);
-    expect(launches()).toHaveLength(2);
-    expect(launches()[1]!.input).toEqual(original);
-    expect(texts()).toContain("启动请求已确认");
+    expect(renderer.root.find(node => is(node, "Modal")).props.title).toBe("选择执行 Agent");
+    expect(texts()).toEqual(expect.arrayContaining(["原始标题", "执行 Agent", "默认（跟随 Paseo）", "实现", "审查", "nameless", "直接开始", "先出设计稿", "取消", "开始处理"]));
+    expect(renderer.root.findAll(node => is(node, "TextInput"))).toEqual([]);
+    for (const old of ["工作流", "基础分支", "任务说明", "Space", "Provider", "模型"]) expect(texts()).not.toContain(old);
   });
 
-  it("uses the same request even when the response and first status query are lost after acceptance", async () => {
-    let accepted: LaunchReceipt | null = null, resources = 0;
-    host.handlers.set("project-notes.launch", async (input: LaunchInput) => {
-      if (!accepted) { accepted = { ...receipt(input.launchId, "started"), workspaceId: "wks_demo", agentId: "agent-demo" }; resources++; throw new Error("启动回包途中断线"); }
-      expect(input).toEqual(launches()[0]!.input);
-      return { ...accepted, replayed: true };
-    });
-    host.handlers.set("project-notes.launch-status", async () => { throw new Error("连接尚未恢复"); });
-    await mount(); await press("创建工作区并开始"); await advance(0);
-    expect(buttons("重试这次请求")).toHaveLength(1);
-    await press("重试这次请求"); await advance(0);
-    expect(resources).toBe(1); expect(launches()).toHaveLength(2);
-    expect(texts()).toContain("任务已开始");
-    expect(buttons("重试这次请求")).toHaveLength(0);
-  });
-
-  it("allows a new launch ID only after rejection without resource IDs", async () => {
-    host.handlers.set("project-notes.launch", async input => ({ ...receipt(input.launchId, "rejected"), error: "本次启动未完成" }));
-    await mount(); await press("创建工作区并开始"); await advance(0);
-    const original = launches()[0]!.input;
-    await remount();
-    await press("修改选项重试"); await advance(0);
-    await change("任务说明", "修改后的任务");
-    await press("创建工作区并开始");
-    expect(launches()[1]!.input.launchId).not.toBe(original.launchId);
-    expect(launches()[1]!.input.prompt).toBe("修改后的任务");
-  });
-
-  it.each([{}, { workspaceId: "wks_demo" }, { agentId: "agent-demo" }])("keeps uncertain launches with $workspaceId$agentId in the check-existing-result flow", async identifiers => {
-    host.handlers.set("project-notes.launch", async input => ({ ...receipt(input.launchId, "uncertain"), ...identifiers, error: "启动中断，请核对已有工作区" }));
-    await mount(); await press("创建工作区并开始"); await advance(0);
-    expect(buttons("重试这次请求")).toHaveLength(0);
-    expect(buttons("修改选项重试")).toHaveLength(0);
-    expect(buttons("查询状态")).toHaveLength(1);
-    if (!Object.keys(identifiers).length) expect(texts()).toContain("尚未找回工作区或会话标识。请查询状态并核对侧栏；为避免重复创建，本次启动不能修改选项重试。");
-    await remount();
-    expect(buttons("修改选项重试")).toHaveLength(0);
-  });
-
-  it("keeps one launch ID while a status query recovers an uncertain workspace", async () => {
-    host.handlers.set("project-notes.launch", async input => receipt(input.launchId, "uncertain"));
-    await mount(); await press("创建工作区并开始"); await advance(0);
-    expect(buttons("修改选项重试")).toHaveLength(0);
-    host.handlers.set("project-notes.launch-status", async input => ({ ...receipt(input.launchId, "uncertain"), workspaceId: "wks_found" }));
-    await press("查询状态"); await advance(0);
-    expect(buttons("修改选项重试")).toHaveLength(0);
-    expect(buttons("创建工作区并开始")).toHaveLength(0);
-    expect(texts().join("\n")).toContain("wks_found");
-    expect(launches()).toHaveLength(1);
-  });
-
-  it("explains which metadata accompanies the edited initial task", async () => {
+  it("submits the picked agent and design-first workflow, then closes and opens the new conversation", async () => {
     await mount();
-    expect(texts()).toContain("选择工作流与 Agent，确认后新建会话开始处理；原任务保持不变。");
-  });
-});
-
-describe("launch source draft protection", () => {
-  it("preserves title and prompt drafts when another device changes only metadata", async () => {
-    await mount(); await change("任务说明", "本地补充要求");
-    item = { ...item, revision: 2, pinned: true, status: "doing", priority: "high" }; await update();
-    // The native field keeps the typed text; the launch uses the session draft, not the remote note.
-    await press("创建工作区并开始"); await advance(0);
-    expect(launches()[0]!.input).toMatchObject({ title: "原始标题", prompt: "本地补充要求" });
-    expect(buttons("载入最新任务")).toHaveLength(0);
-  });
-
-  it("keeps local drafts across remote body changes and close/reopen until explicitly loaded", async () => {
-    await mount(); await change("任务说明", "保留这个任务");
-    item = { ...item, revision: 2, title: "远端标题", body: "远端任务" }; await update();
-    expect(texts()).toContain("任务已更新，当前任务说明草稿已保留。载入最新会替换为任务正文。");
-    await update(false); await update(true);
-    await remount();
-    await press("创建工作区并开始"); await advance(0);
-    expect(launches()[0]!.input).toMatchObject({ title: "原始标题", prompt: "保留这个任务" });
-    expect(buttons("载入最新任务")).toHaveLength(0);
-  });
-});
-
-describe("workflow selection", () => {
-  it("previews the configured workflow stages and records the first stage on launch", async () => {
-    host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config: DEFAULT_WORKFLOW_CONFIG, defaults: DEFAULT_WORKFLOW_CONFIG, issues: [] }));
-    host.handlers.set("project-notes.space-panel", async () => ({ spaces: [] }));
-    host.handlers.set("project-notes.launch", async (input: LaunchInput) => receipt(input.launchId));
-    await mount();
-    expect(texts().join("\n")).toContain("工作流");
-    expect(texts().join("\n")).not.toContain("implement · auto");
-    await press("工作流");
-    await press("通用直接实现");
-    expect(texts().join("\n")).toContain("implement · auto");
-    await press("工作流");
-    await press("先设计再实现");
-    expect(texts().join("\n")).toContain("先产出设计，再按设计实现");
-    expect(texts().join("\n")).toContain("design · auto");
-    await press("创建工作区并开始");
+    await press("审查");
+    await press("先出设计稿");
+    await press("开始设计");
     await advance(0);
-    expect(launches()[0]!.input).toMatchObject({ defId: "design-first", workflowStage: "design", workflowVersion: 1, labels: { "design-canvas/enabled": "true" } });
+    expect(orchestrations()).toHaveLength(1);
+    expect(orchestrations()[0]!.input).toMatchObject({ sourceProjectId: project.id, itemId: item.id, projectId: project.id, repoId: project.id, profileId: "review", workflow: "design-first" });
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(openAgent).toHaveBeenCalledWith({ agentId: "agent-new" });
+    expect(host.toasts).toContain("已开始处理，进度看这条会话");
   });
 
-  it("appends the rendered design brief once when submitting a design stage", async () => {
-    const config = structuredClone(DEFAULT_WORKFLOW_CONFIG);
-    config.templates.designDoc = "设计说明：{title}|{id}|{itemId}|{pool}|{cli}|{body}";
-    host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config, defaults: config, issues: [] }));
-    host.handlers.set("project-notes.space-panel", async () => ({ spaces: [] }));
-    host.handlers.set("project-notes.launch", async (input: LaunchInput) => receipt(input.launchId));
+  it("omits profileId for the default agent and omits workflow for direct start", async () => {
     await mount();
-    await press("工作流");
-    await press("先设计再实现");
-    await press("创建工作区并开始");
+    await press("开始处理");
     await advance(0);
-    const prompt = launches()[0]!.input.prompt;
-    const rendered = `设计说明：原始标题|${item.id.slice(0, 8)}|${item.id}|||原始任务`;
-    expect(prompt).toBe(`原始标题\n\n原始任务\n\n${rendered}`);
-    expect(prompt.split(rendered)).toHaveLength(2);
-    expect(prompt.split("设计说明：")).toHaveLength(2);
+    expect(orchestrations()[0]!.input).not.toHaveProperty("profileId");
+    expect(orchestrations()[0]!.input).not.toHaveProperty("workflow");
   });
 
-  it("blocks on workflow errors but leaves warnings and other workflows out", async () => {
-    const config = structuredClone(DEFAULT_WORKFLOW_CONFIG);
-    host.handlers.set("project-notes.workflows.read", async () => ({
-      revision: 1, config, defaults: config,
-      issues: [
-        { code: "template.invalid_variable", path: "templates.task", message: "模板变量 x 不可用" },
-        { code: "role.unmapped", path: "workflows.items.direct.stages.0.role", message: "角色 orchestrator 未映射" },
-        { code: "role.unmapped", path: "workflows.items.other.stages.0.role", message: "其他工作流的问题" },
-      ],
-    }));
-    host.handlers.set("project-notes.space-panel", async () => ({ spaces: [] }));
+  it("lets multiple bound repositories be switched while hiding the row for a single bound repository", async () => {
     await mount();
-    await press("工作流");
-    await press("通用直接实现");
-    expect(texts()).toContain("角色 orchestrator 未映射");
-    expect(texts()).not.toContain("模板变量 x 不可用");
-    expect(texts()).not.toContain("其他工作流的问题");
-    expect(buttons("创建工作区并开始")[0]!.props.disabled).toBe(true);
-  });
-
-  it("renders the pool name in the design brief and keeps an oversized prompt within the limit", async () => {
-    const poolId = "pool-ai";
-    item = { ...item, poolId };
-    host.handlers.set("project-notes.taxonomy.read", async () => ({
-      revision: 1, pools: [{ id: poolId, name: "AI 伴学", color: "blue", order: 0, createdAt: now, repoIds: [] }], filters: [],
-    }));
-    const config = structuredClone(DEFAULT_WORKFLOW_CONFIG);
-    config.templates.designDoc = "设计说明：{title}｜{pool}\n结尾标记";
-    host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config, defaults: config, issues: [] }));
-    host.handlers.set("project-notes.space-panel", async () => ({ spaces: [] }));
-    host.handlers.set("project-notes.launch", async (input: LaunchInput) => receipt(input.launchId));
-    await mount();
-    await press("工作流");
-    await press("先设计再实现");
-    await change("任务说明", "长".repeat(40_000));
-    await press("创建工作区并开始");
+    expect(texts()).toContain("代码仓库");
+    await press("另一个仓库");
+    await press("开始处理");
     await advance(0);
-    const prompt = launches()[0]!.input.prompt;
-    const designDoc = "设计说明：原始标题｜AI 伴学\n结尾标记";
-    expect(prompt.length).toBeLessThanOrEqual(32_000);
-    expect(prompt.endsWith(`\n\n${designDoc}`)).toBe(true);
-    expect(prompt.split("设计说明：")).toHaveLength(2);
+    expect(orchestrations()[0]!.input).toMatchObject({ repoId: "prj_other" });
+
+    await act(async () => renderer.unmount());
+    item = { ...item, repoId: project.id };
+    host.handlers.set("project-notes.launch-options", async () => ({ ...options, projects: [project] }));
+    await mount();
+    expect(texts()).not.toContain("代码仓库");
+  });
+
+  it("shows the repository row for an unbound task and hides design-first for non-task notes", async () => {
+    await act(async () => renderer.unmount());
+    host.handlers.set("project-notes.launch-options", async () => ({ ...options, projects: [project] }));
+    item = { ...item, projectId: "__inbox__" };
+    await mount();
+    expect(texts()).toContain("代码仓库");
+    expect(texts()).toContain("示例项目");
+
+    await act(async () => renderer.unmount());
+    item = { ...item, kind: "prompt" };
+    await mount();
+    expect(texts()).not.toContain("直接开始");
+    expect(texts()).not.toContain("先出设计稿");
+  });
+
+  it("keeps the dialog open with a retryable error banner when starting fails", async () => {
+    host.handlers.set("project-notes.orchestrate", async () => { throw new Error("上游服务暂时不可用"); });
+    await mount();
+    await press("开始处理");
+    await advance(0);
+    expect(texts()).toContain("上游服务暂时不可用");
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(buttons("开始处理")).toHaveLength(1);
+    host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-new", error: null, replayed: false }));
+    await press("开始处理");
+    await advance(0);
+    expect(orchestrations()).toHaveLength(2);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+  });
+
+  it("shows an error when the launch receipt is rejected", async () => {
+    host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "rejected", workspaceId: null, agentId: null, error: "所选 Agent 不可用", replayed: false }));
+    await mount();
+    await press("开始处理");
+    await advance(0);
+    expect(texts()).toContain("所选 Agent 不可用");
+    expect(onOpenChange).not.toHaveBeenCalled();
   });
 });

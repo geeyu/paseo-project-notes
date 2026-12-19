@@ -433,7 +433,7 @@ test("back: closing the editor returns to the detail it came from", async ({ pag
   else await expect(page.getByRole("dialog", { name: "任务详情" })).toBeVisible();
 });
 
-test("start: 开始处理 hands a prompt to a session without opening launch settings", async ({ page }, info) => {
+test("start: 开始处理 hands a prompt to a session without opening the Agent picker", async ({ page }, info) => {
   await open(page);
   if (info.project.name === "mobile") { await button(page, "内容类型").click(); await page.getByRole("button", { name: /^指令 \(\d+\)$/ }).click(); }
   else await page.getByRole("tab", { name: /^指令/ }).click();
@@ -443,25 +443,34 @@ test("start: 开始处理 hands a prompt to a session without opening launch set
   await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.orchestrate").length).toBe(1);
 });
 
-test("launch settings: only bound repositories, Agent before repository, primary action visible", async ({ page }, info) => {
+test("launch: minimal execution Agent picker shows Paseo agents, modes and repositories", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "one layout check is enough");
   await open(page);
   await button(page, "更多操作：弱网时给购物车加上重试提示").click();
-  await button(page, "启动设置").click();
-  const dialog = page.getByRole("dialog", { name: "开始处理" });
-  const agent = dialog.getByRole("button", { name: "Agent" });
-  const project = dialog.getByRole("button", { name: "代码仓库" });
-  await expect(agent).toContainText("实现");
-  await expect(project).toContainText("web-app");
-  const [agentBox, projectBox] = await Promise.all([agent.boundingBox(), project.boundingBox()]);
-  expect(agentBox!.y).toBeLessThan(projectBox!.y);
-  const start = dialog.getByRole("button", { name: "创建工作区并开始" });
+  await button(page, "选 Agent 启动").click();
+  const dialog = page.getByRole("dialog", { name: "选择执行 Agent" });
+  await expect(dialog.getByText("弱网时给购物车加上重试提示", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("执行 Agent", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "默认（跟随 Paseo）", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "实现", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "审查", exact: true })).toBeVisible();
+  await expect(dialog.getByText("代码仓库", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "web-app", exact: true })).toBeVisible();
+  for (const old of ["工作流", "基础分支", "任务说明", "Space"]) await expect(dialog.getByText(old, { exact: true })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "审查", exact: true }).click();
+  await dialog.getByRole("tab", { name: "先出设计稿", exact: true }).click();
+  const designStart = dialog.getByRole("button", { name: "开始设计", exact: true });
+  await expect(designStart).toBeVisible();
+  await dialog.getByRole("tab", { name: "直接开始", exact: true }).click();
+  const start = dialog.getByRole("button", { name: "开始处理", exact: true });
   await expect(start).toBeVisible();
   const startBox = await start.boundingBox();
   expect(startBox!.y + startBox!.height).toBeLessThanOrEqual(page.viewportSize()!.height);
-  await agent.click();
-  await dialog.getByRole("button", { name: "审查", exact: true }).click();
-  await expect(agent).toContainText("审查");
+  await start.click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.orchestrate").length).toBe(1);
+  const launch = (await calls(page)).filter(call => call.method === "project-notes.orchestrate")[0]!.input;
+  expect(launch).toMatchObject({ profileId: "review", repoId: "prj_web" });
 });
 
 test("bind: a note links an existing workspace and can unlink it", async ({ page }, info) => {

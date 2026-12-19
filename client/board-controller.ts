@@ -370,7 +370,7 @@ export function useBoardController({ host, navigation, services, params, default
     closeSheet();
   };
   const closeLaunch = (open: boolean) => setLaunchOpen(open);
-  /** Opens 启动设置 for this note, where the Agent 配置 (and workspace options) can be picked by hand. */
+  /** Opens 选择执行 Agent for this note to pick the Paseo Agent 配置 before starting. */
   const chooseAgent = (item: BoardItem) => { setLaunchItem(item); setLaunchOpen(true); };
   const chooseAgentFromDetail = (item: BoardItem) => { setSheet(null); setDetailStack([]); chooseAgent(item); };
   const unbindWorkspaceFrom = async (launchId: string) => {

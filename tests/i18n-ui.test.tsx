@@ -139,18 +139,15 @@ describe("English views", () => {
     if (!tooLong.success) expect(tooLong.error.issues.map(issue => issue.path)).toEqual([["what"]]);
   });
 
-  it("renders launch progress in the language bound after the module loaded", async () => {
-    const receipt = { launchId: "", stage: "prepared", workspaceId: null, agentId: null, error: null, replayed: false };
-    host.handlers.set("project-notes.launch", async input => ({ ...receipt, launchId: input.launchId }));
-    host.handlers.set("project-notes.launch-status", async input => ({ ...receipt, launchId: input.launchId }));
+  it("renders the execution Agent picker in the language bound after the module loaded", async () => {
+    host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config: { version: 1, space: { mode: "per-task", isolation: "local", concurrent: 1, title: "" }, roles: {}, skills: { roots: [], default: [] }, workflows: { default: "direct", items: {} }, templates: { task: "", syncNote: "", analyze: "" } }, defaults: null, issues: [] }));
+    host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-new", error: null, replayed: false }));
     await mount(createElement(LaunchDialog, { ...props, item: note, open: true, onOpenChange: vi.fn() }));
-    expect(renderer!.root.find(node => is(node, "Modal")).props.title).toBe("Start task · 用户原始标题");
-    expect(texts()).toEqual(expect.arrayContaining(["Task instructions"]));
-    await press("Create workspace and start");
+    expect(renderer!.root.find(node => is(node, "Modal")).props.title).toBe("Choose execution Agent");
+    expect(texts()).toEqual(expect.arrayContaining(["Execution Agent", "Default (follow Paseo)", "Start directly", "Design first", "Cancel", "Start task"]));
+    await press("Start task");
     await advance();
-    expect(texts()).toContain("Launch request confirmed");
-    expect(buttons()).toEqual(expect.arrayContaining(["Check status", "Copy IDs"]));
-    expect(host.calls.find(call => call.method === "project-notes.launch")!.input).toMatchObject({ title: note.title, prompt: `${note.title}\n\n${note.body}` });
+    expect(host.calls.find(call => call.method === "project-notes.orchestrate")!.input).toMatchObject({ itemId: note.id, projectId: note.projectId });
   });
 
   it("sends a custom language with a long prompt noun as the confirmation's message name", async () => {
