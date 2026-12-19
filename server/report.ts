@@ -227,11 +227,17 @@ const artboardManifestSchema = z.looseObject({
   group: z.string().optional(),
 });
 
+const stageManifestSchema = z.looseObject({
+  id: z.string().optional(),
+  title: z.string().optional(),
+});
+
 const manifestSchema = z.looseObject({
   version: z.number().optional(),
   title: z.string().min(1),
   kind: z.string().optional(),
   description: z.string().optional(),
+  stages: z.array(stageManifestSchema).optional(),
   artboards: z.array(artboardManifestSchema).default([]),
 });
 
@@ -239,6 +245,7 @@ export interface DesignManifestData {
   title: string;
   kind?: string;
   description?: string;
+  stageTitles?: string[];
   artboards: ReportArtboard[];
 }
 
@@ -262,10 +269,14 @@ export async function readDesignManifest(designDir: string): Promise<DesignManif
       ...(typeof artboard.height === "number" ? { height: Math.trunc(artboard.height) } : {}),
       ...(artboard.group ? { group: artboard.group } : {}),
     }));
+  const stageTitles = (result.data.stages ?? [])
+    .map(stage => stage.title?.trim() ?? "")
+    .filter(Boolean);
   return {
     title: result.data.title,
     ...(result.data.kind ? { kind: result.data.kind } : {}),
     ...(result.data.description ? { description: result.data.description } : {}),
+    ...(stageTitles.length ? { stageTitles } : {}),
     artboards,
   };
 }

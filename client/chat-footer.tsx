@@ -100,8 +100,8 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const shell = { paddingHorizontal: 12, paddingBottom: 6 };
   // The dialog renders for both bound and unbound Spaces: the header design button works before a task is linked.
   const dialogView = dialog ? <QueryClientProvider client={queryClient}>
-    {dialog.kind === "design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc} /> : null}
-    {dialog.kind === "latest-design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} mode="latest" workspaceId={dialog.workspaceId} openScreen={openScreen} rpc={callRpc} /> : null}
+    {dialog.kind === "design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} currentAgentId={agentId} openScreen={openScreen} rpc={callRpc} /> : null}
+    {dialog.kind === "latest-design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} mode="latest" workspaceId={dialog.workspaceId} currentAgentId={agentId} openScreen={openScreen} rpc={callRpc} /> : null}
     {dialog.kind === "task" ? <TaskDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc} /> : null}
   </QueryClientProvider> : null;
   if (!note) return <>

@@ -9,6 +9,7 @@ import {
   listDesigns,
   needsDevSyncFor,
   readDesignFolders,
+  readDesignMeta,
   readDesignState,
   REPORT_LIBRARY_KEY,
   type DesignStateSnapshot,
@@ -18,6 +19,10 @@ import { readDesignComments, readDesignManifest } from "./report";
 export interface DesignLibraryViewDeps {
   readBoards(): Promise<BoardSnapshot[]>;
   readLaunchRecords(): Promise<{ records: LaunchRecord[] }>;
+  /** Agent ids that still exist in Paseo; null when the lookup is unavailable and records are trusted as-is. */
+  listActiveAgentIds?(): Promise<Set<string> | null>;
+  /** Pools (需求池) for resolving a design's pool name. */
+  readPools?(): Promise<Array<{ id: string; name: string }>>;
 }
 
 export interface DesignLibraryView {
@@ -28,25 +33,32 @@ export interface DesignLibraryView {
 
 /** Aggregates the design library list: manifests, note bindings, workflow state, comments and attached reports. */
 export async function buildDesignLibraryView(deps: DesignLibraryViewDeps, filter?: "all" | "designs" | "reports"): Promise<DesignLibraryView> {
-  const [entries, boards, folderMeta] = await Promise.all([
+  const [entries, boards, folderMeta, designMetas, pools] = await Promise.all([
     listDesigns(),
     deps.readBoards().catch(() => []),
     readDesignFolders().catch(() => ({} as Record<string, { title?: string; note?: string; updatedAt?: string }>)),
+    readDesignMeta().catch(() => ({} as Record<string, { poolId?: string | null; noteId?: string | null; updatedAt?: string }>)),
+    deps.readPools ? deps.readPools().catch(() => []) : Promise.resolve([]),
   ]);
+  const poolNames = new Map(pools.map(pool => [pool.id, pool.name]));
   const metaFor = (folderKey: string): { folderTitle?: string; folderNote?: string } => {
     const meta = folderMeta[folderKey];
     return meta ? { ...(meta.title ? { folderTitle: meta.title } : {}), ...(meta.note ? { folderNote: meta.note } : {}) } : {};
   };
-  const launchRecords = await deps.readLaunchRecords().then(result => result.records).catch(() => []);
+  const [launchRecords, activeAgentIds] = await Promise.all([
+    deps.readLaunchRecords().then(result => result.records).catch(() => []),
+    deps.listActiveAgentIds ? deps.listActiveAgentIds().catch(() => null) : Promise.resolve(null),
+  ]);
   const agentByNote = new Map<string, string>();
   const workspaceByNote = new Map<string, string>();
   const implAgentsByNote = new Map<string, Set<string>>();
   for (const record of [...launchRecords].sort((a, b) => a.at.localeCompare(b.at))) {
-    if (record.itemId && record.agentId && !record.archivedAt) {
-      agentByNote.set(record.itemId, record.agentId);
+    const liveAgent = Boolean(record.agentId) && !record.archivedAt && (!activeAgentIds || activeAgentIds.has(record.agentId!));
+    if (record.itemId && liveAgent) {
+      agentByNote.set(record.itemId, record.agentId!);
       if (isImplementationLaunch(record)) {
         const set = implAgentsByNote.get(record.itemId) ?? new Set<string>();
-        set.add(record.agentId);
+        set.add(record.agentId!);
         implAgentsByNote.set(record.itemId, set);
       }
     }
@@ -60,11 +72,11 @@ export async function buildDesignLibraryView(deps: DesignLibraryViewDeps, filter
     }
   }
   const root = designLibraryRoot();
-  const viewForNote = (noteId: string | undefined, note: BoardSnapshot["items"][number] | undefined) => ({
+  const viewForNote = (noteId: string | undefined, note: BoardSnapshot["items"][number] | undefined, poolId: string | null) => ({
     archived: note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false,
     ...(noteId ? { noteId, agentId: agentByNote.get(noteId) ?? null, workspaceId: workspaceByNote.get(noteId) ?? null } : {}),
     ...(note ? { noteTitle: note.title, noteProjectId: note.projectId, ...(note.repoId ? { noteRepoId: note.repoId } : {}) } : {}),
-    ...(note && note.poolId ? { poolId: note.poolId } : {}),
+    poolId,
     ...(note && note.kind === "task" ? { taskStatus: note.status } : {}),
   });
   const refsOf = (artboards: Array<{ id: string; title: string; file: string; width?: number; height?: number; group?: string }>) =>
@@ -106,19 +118,35 @@ export async function buildDesignLibraryView(deps: DesignLibraryViewDeps, filter
     let description: string | undefined;
     let artboards: string[] = [];
     let artboardRefs: DesignLibraryEntryView["artboardRefs"] = [];
+    let stageTitles: string[] | undefined;
+    let coverArtboard: DesignLibraryEntryView["coverArtboard"] | undefined;
     let manifestKind: string | undefined;
     try {
       const manifest = await readDesignManifest(designDir);
       if (manifest.description) description = manifest.description;
       if (manifest.kind) manifestKind = manifest.kind;
+      if (manifest.stageTitles?.length) stageTitles = manifest.stageTitles;
       artboards = manifest.artboards.map(artboard => artboard.title);
       artboardRefs = refsOf(manifest.artboards);
+      const first = manifest.artboards[0];
+      if (first) coverArtboard = {
+        id: first.id,
+        title: first.title,
+        file: first.file,
+        kind: first.kind === "image" ? "image" : "html",
+        ...(typeof first.width === "number" && first.width > 0 ? { width: first.width } : {}),
+        ...(typeof first.height === "number" && first.height > 0 ? { height: first.height } : {}),
+      };
     } catch { /* a folder without a readable manifest still lists by its slug */ }
-    const noteId = /^note-(.+)$/.exec(entry.key)?.[1];
+    const entryMeta = designMetas[`${entry.key}/${entry.slug}`];
+    const folderNoteId = /^note-(.+)$/.exec(entry.key)?.[1];
+    const noteId = entryMeta?.noteId !== undefined ? (entryMeta.noteId ?? undefined) : folderNoteId;
     const state = await stateOf(designDir);
     const note = noteId ? notes.get(noteId) : undefined;
+    const poolId = entryMeta?.poolId !== undefined ? entryMeta.poolId : (note?.poolId ?? null);
+    const poolName = poolId ? poolNames.get(poolId) : undefined;
     const isReport = entry.key === REPORT_LIBRARY_KEY || manifestKind === "report";
-    collectReports(state, { key: entry.key, slug: entry.slug, title: entry.title, ...(noteId ? { noteId } : {}), ...(note?.poolId ? { poolId: note.poolId } : {}) });
+    collectReports(state, { key: entry.key, slug: entry.slug, title: entry.title, ...(noteId ? { noteId } : {}), poolId });
     const folderTitle = isReport
       ? t("designLibrary.reportsFolder")
       : note?.title?.trim() || folderMeta[entry.key]?.title || entry.title;
@@ -132,12 +160,16 @@ export async function buildDesignLibraryView(deps: DesignLibraryViewDeps, filter
       createdAt: entry.lastCommitAt ?? entry.updatedAt ?? "",
       ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
       live: true,
-      ...viewForNote(noteId, note),
+      ...viewForNote(noteId, note, poolId),
+      ...(poolName ? { poolName } : {}),
       folderKey: entry.key,
       folderTitle,
       ...metaFor(entry.key),
       artboards,
       artboardRefs,
+      ...(stageTitles ? { stageTitles } : {}),
+      ...(coverArtboard ? { coverArtboard } : {}),
+      artboardCount: artboardRefs.length,
       ...stateFields(state, noteId),
       ...(await commentsOf(designDir)),
     };

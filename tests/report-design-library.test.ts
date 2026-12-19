@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { DesignLibrary, cleanDesign, createLibraryDesign, listDesigns, readDesignFolders, renameLibraryDesign, restoreDesignSnapshot, snapshotDesign, updateDesignFolder } from "../server/design-library";
+import { DesignLibrary, cleanDesign, createLibraryDesign, listDesigns, readDesignFolders, readDesignMeta, renameLibraryDesign, restoreDesignSnapshot, snapshotDesign, updateDesignFolder, updateDesignMeta } from "../server/design-library";
 
 const directories: string[] = [];
 
@@ -193,5 +193,19 @@ describe("DesignLibrary", () => {
     const cleaned = await cleanDesign(created.key, created.slug, { env });
     expect(cleaned.removed).toEqual([`${created.key}/${created.slug}`]);
     expect(await stat(dir).catch(() => null)).toBeNull();
+  });
+
+  it("persists per-design ownership metadata and keeps explicit null as an unbind", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-design-meta-"));
+    directories.push(root);
+    const env = { PASEO_HOME: root };
+    expect(await readDesignMeta(env)).toEqual({});
+    const saved = await updateDesignMeta("note-item-1", "login", { poolId: "pool-a", noteId: "item-1" }, env);
+    expect(saved).toMatchObject({ poolId: "pool-a", noteId: "item-1" });
+    expect((await readDesignMeta(env))["note-item-1/login"]).toMatchObject({ poolId: "pool-a", noteId: "item-1" });
+    const unbound = await updateDesignMeta("note-item-1", "login", { poolId: null, noteId: null }, env);
+    expect(unbound).toMatchObject({ poolId: null, noteId: null });
+    expect((await readDesignMeta(env))["note-item-1/login"]).toMatchObject({ poolId: null, noteId: null });
+    await expect(updateDesignMeta("../evil", "login", { poolId: "pool-a" }, env)).rejects.toThrow(/非法的设计库 key/);
   });
 });

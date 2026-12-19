@@ -73,6 +73,8 @@ type DesignPopoverProps = PluginHostProps & {
   /** `latest` picks the newest design (Space/task match first, then the whole library); `design` stays strictly task-anchored. */
   mode?: "design" | "latest";
   workspaceId?: string;
+  /** The conversation currently open in front of the design dialog; takes precedence over a stale library agentId. */
+  currentAgentId?: string | null;
   close(): void;
   /** Close handler for the mobile viewer toolbar X when the dialog has no header of its own. */
   onClose?: () => void;
@@ -98,7 +100,7 @@ function DesignPopoverWithHostRpc(props: DesignPopoverProps) {
   return <DesignPopoverBody {...props} callRpc={callRpc} />;
 }
 
-function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId, close, openScreen, openAgent, fill = false, onClose, callRpc, rpc }: DesignPopoverProps & { callRpc: CallRpc }) {
+function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId, currentAgentId, close, openScreen, openAgent, fill = false, onClose, callRpc, rpc }: DesignPopoverProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
   const query = useQuery({ queryKey: ["project-notes", "design-library", "list", mode], queryFn: () => callRpc(designLibraryListRpc, mode === "latest" ? { filter: "designs" } : {}), staleTime: 10_000, refetchOnWindowFocus: false, retry: false });
   const [pickedSlug, setPickedSlug] = useState<string | null>(null);
@@ -173,16 +175,17 @@ function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId
       </Pressable> : null}
     </View> : null}
     <View style={{ flex: 1, minHeight: 0 }}>
-      <DesignCanvasView theme={theme} entry={entry} openAgent={openAgent} onEscape={close} compact={singleLayer ? true : layout.compact} onClose={singleLayer ? onClose ?? close : onClose} dialog={fill} rpc={rpc} onSwitchDesign={canSwitch ? () => setPicking(true) : undefined} />
+      <DesignCanvasView theme={theme} entry={entry} currentAgentId={currentAgentId} openAgent={openAgent} onEscape={close} compact={singleLayer ? true : layout.compact} onClose={singleLayer ? onClose ?? close : onClose} dialog={fill} rpc={rpc} onSwitchDesign={canSwitch ? () => setPicking(true) : undefined} />
     </View>
   </View>;
 }
 
 /** Single-layer full-screen modal on native/compact; large centered dialog on desktop web. */
-export function DesignDialog({ theme, host, layout, itemId, mode = "design", workspaceId, openAgent, openScreen, rpc }: PluginHostProps & {
+export function DesignDialog({ theme, host, layout, itemId, mode = "design", workspaceId, currentAgentId, openAgent, openScreen, rpc }: PluginHostProps & {
   itemId?: string;
   mode?: "design" | "latest";
   workspaceId?: string;
+  currentAgentId?: string | null;
   openAgent?(agentId: string): void;
   openScreen?(input: PluginOpenScreenInput): void;
   rpc?: CallRpc;
@@ -191,7 +194,7 @@ export function DesignDialog({ theme, host, layout, itemId, mode = "design", wor
   const colors = theme.colors;
   const singleLayer = Platform.OS !== "web" || layout.compact === true;
   useEscape(closeDesignDialog);
-  const body = <DesignPopover theme={theme} host={host} layout={layout} itemId={itemId} mode={mode} workspaceId={workspaceId} close={closeDesignDialog} openScreen={openScreen} openAgent={openAgent} fill onClose={closeDesignDialog} rpc={rpc} />;
+  const body = <DesignPopover theme={theme} host={host} layout={layout} itemId={itemId} mode={mode} workspaceId={workspaceId} currentAgentId={currentAgentId} close={closeDesignDialog} openScreen={openScreen} openAgent={openAgent} fill onClose={closeDesignDialog} rpc={rpc} />;
   if (singleLayer) {
     return <RNModal visible animationType="slide" onRequestClose={closeDesignDialog} transparent={false}>
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>{body}</SafeAreaView>

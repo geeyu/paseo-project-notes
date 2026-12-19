@@ -95,6 +95,8 @@ function findNoteOrigin(noteId: string, dashboard: unknown): NoteOrigin | null {
 export interface DesignCanvasViewProps {
   theme: PluginTheme;
   entry: DesignLibraryEntryView;
+  /** The conversation currently open in front of the canvas; takes precedence over a stale library agentId. */
+  currentAgentId?: string | null;
   /** Narrow phone layout: use the mobile viewer (artboard tabs and controls sized for touch). */
   compact?: boolean;
   /** Close button shown in the mobile viewer toolbar when embedding as a dialog. */
@@ -162,15 +164,16 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
   return <DesignCanvasViewBody {...props} callRpc={callRpc} />;
 }
 
-function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEscape, compact = false, onClose, dialog = false, callRpc, initialReportId, initialArtboardId, onSwitchDesign, onRenameDesign, onOpenStorage }: DesignCanvasViewProps & { callRpc: CallRpc }) {
+function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConnectionError, onEscape, compact = false, onClose, dialog = false, callRpc, initialReportId, initialArtboardId, onSwitchDesign, onRenameDesign, onOpenStorage }: DesignCanvasViewProps & { callRpc: CallRpc }) {
   const workspaceId = canvasWorkspaceId(entry);
+  const effectiveAgentId = currentAgentId ?? entry.agentId ?? null;
   const paseo = usePaseo();
-  const agentStatus = useAgent(entry.agentId ?? "", agent => ({ status: agent.status }))?.status ?? null;
+  const agentStatus = useAgent(effectiveAgentId ?? "", agent => ({ status: agent.status }))?.status ?? null;
   const queryClient = useQueryClient();
   const hostRef = useRef<View>(null);
   const handleRef = useRef<CanvasHandle | null>(null);
-  const latest = useRef({ onEscape, callRpc, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, noteProjectId: entry.noteProjectId ?? null, noteRepoId: entry.noteRepoId ?? null, openAgent, onConnectionError });
-  latest.current = { onEscape, callRpc, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, noteProjectId: entry.noteProjectId ?? null, noteRepoId: entry.noteRepoId ?? null, openAgent, onConnectionError };
+  const latest = useRef({ onEscape, callRpc, paseo, agentId: effectiveAgentId, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, noteProjectId: entry.noteProjectId ?? null, noteRepoId: entry.noteRepoId ?? null, openAgent, onConnectionError });
+  latest.current = { onEscape, callRpc, paseo, agentId: effectiveAgentId, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, noteProjectId: entry.noteProjectId ?? null, noteRepoId: entry.noteRepoId ?? null, openAgent, onConnectionError };
 
   const api = useMemo<CanvasApi>(() => ({
     listDesigns: () => latest.current.callRpc(listDesigns, { workspaceId }),
@@ -297,7 +300,7 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
       fontSizes: undefined,
       initialSlug: entry.slug,
       onSlugChange: () => undefined,
-      sendDisabledReason: entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent"),
+      sendDisabledReason: effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent"),
       ...(onEscape ? { onEscape: () => latest.current.onEscape?.() } : {}),
     });
     handleRef.current = handle;
@@ -317,8 +320,8 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
   if (Platform.OS !== "web" || compact) {
     return <MobileCanvasPanel key={`${workspaceId}:${entry.slug}`} theme={theme} workspaceId={workspaceId} initialSlug={entry.slug}
       readOnly={readOnly}
-      agentId={entry.agentId ?? null}
-      sendDisabledReason={entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
+      agentId={effectiveAgentId}
+      sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
       openAgent={openAgent} onClose={onClose} t={translate} rpc={callRpc} onStartImplementation={api.startImplementation}
       onSwitchDesign={onSwitchDesign} onRenameDesign={onRenameDesign} onOpenStorage={onOpenStorage}
       {...(initialReportId ? { initialReportId } : {})}
@@ -326,7 +329,7 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
   }
   return <DesktopWorkspace key={`${workspaceId}:${entry.slug}`} theme={theme} workspaceId={workspaceId} entry={entry} callRpc={callRpc} translate={translate} hostRef={hostRef}
     readOnly={readOnly}
-    agentId={entry.agentId ?? null} sendDisabledReason={entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
+    agentId={effectiveAgentId} sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
     openAgent={openAgent} onClose={onClose} onStartImplementation={api.startImplementation}
     onRenameDesign={onRenameDesign} onOpenStorage={onOpenStorage}
     {...(initialReportId ? { initialReportId } : {})}

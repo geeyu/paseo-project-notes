@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { usePaseo } from "@getpaseo/plugin/client";
 import { copyText, HtmlFrameHandle, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Linking, SafeAreaView, Text, View } from "react-native";
+import { Linking, Pressable, SafeAreaView, Text, View } from "react-native";
 import {
   type Anchor,
   type Comment,
@@ -120,6 +120,13 @@ function MobileCanvasPanelBody({
   const size = font;
   const paseo = usePaseo();
   const toast = useToast();
+  const [inlineNotice, setInlineNotice] = useState<{ variant: "success" | "warning" | "error"; message: string } | null>(null);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const notify = useCallback((variant: "success" | "warning" | "error", message: string) => {
+    setInlineNotice({ variant, message });
+    clearTimeout(noticeTimer.current ?? undefined);
+    noticeTimer.current = setTimeout(() => setInlineNotice(null), 3000);
+  }, []);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -176,6 +183,7 @@ function MobileCanvasPanelBody({
   } = useMobileDesign({ callRpc, workspaceId, initialSlug, initialReportId, initialArtboardId });
 
   useEffect(() => () => clearTimeout(annotateOffTimer.current ?? undefined), []);
+  useEffect(() => () => { clearTimeout(noticeTimer.current ?? undefined); }, []);
 
   function toggleAnnotate() {
     clearTimeout(annotateOffTimer.current ?? undefined);
@@ -531,7 +539,9 @@ function MobileCanvasPanelBody({
     if (!batch.length || !activeSlug || !current || sendingComments) return;
     const slug = activeSlug;
     if (!agentId || sendDisabledReason) {
-      setCommentsError(sendDisabledReason ?? t("mobileNoAgent"));
+      const message = sendDisabledReason ?? t("mobileNoAgent");
+      setCommentsError(message);
+      notify("warning", message);
       return;
     }
     setSendingComments(true);
@@ -542,9 +552,15 @@ function MobileCanvasPanelBody({
       if (activeSlugRef.current !== slug) return;
       await loadDesign(slug);
       setCommentsOpen(false);
-      toast.show(t("sent", { count: batch.length }), { variant: "success" });
+      const message = t("sent", { count: batch.length });
+      toast.show(message, { variant: "success" });
+      notify("success", message);
     } catch (failure) {
-      if (activeSlugRef.current === slug) setCommentsError(describeError(failure));
+      if (activeSlugRef.current === slug) {
+        const message = describeError(failure);
+        setCommentsError(message);
+        notify("error", message);
+      }
     } finally {
       setSendingComments(false);
     }
@@ -569,9 +585,14 @@ function MobileCanvasPanelBody({
       const result = await approveDesignRpc(callRpc, { workspaceId, slug: activeSlug, acceptRecommendedDefaults: acceptRecommended });
       applyWorkflow(activeSlug, result.workflow);
       setConfirm(null);
-      toast.show(t("approvedToast", { version: result.baseline.version }), { variant: "success" });
+      const message = t("approvedToast", { version: result.baseline.version });
+      toast.show(message, { variant: "success" });
+      notify("success", message);
     } catch (failure) {
-      setConfirmError(describeError(failure));
+      const message = describeError(failure);
+      setConfirmError(message);
+      toast.error(t("actionFailed", { error: message }));
+      notify("error", t("actionFailed", { error: message }));
     } finally {
       setConfirmBusy(false);
     }
@@ -583,9 +604,13 @@ function MobileCanvasPanelBody({
     try {
       const next = await startRevisionRpc(callRpc, { workspaceId, slug: activeSlug });
       applyWorkflow(activeSlug, next);
-      toast.show(t("revisionStartedToast", { version: next.workingVersion }), { variant: "success" });
+      const message = t("revisionStartedToast", { version: next.workingVersion });
+      toast.show(message, { variant: "success" });
+      notify("success", message);
     } catch (failure) {
-      toast.error(t("actionFailed", { error: describeError(failure) }));
+      const message = t("actionFailed", { error: describeError(failure) });
+      toast.error(message);
+      notify("error", message);
     } finally {
       setActionBusy(null);
     }
@@ -599,9 +624,15 @@ function MobileCanvasPanelBody({
       const next = await discardRevisionRpc(callRpc, { workspaceId, slug: activeSlug });
       applyWorkflow(activeSlug, next);
       setConfirm(null);
-      toast.show(t("discardedToast"), { variant: "success" });
+      const message = t("discardedToast");
+      toast.show(message, { variant: "success" });
+      notify("success", message);
     } catch (failure) {
-      setConfirmError(describeError(failure));
+      const message = describeError(failure);
+      setConfirmError(message);
+      const full = t("actionFailed", { error: message });
+      toast.error(full);
+      notify("error", full);
     } finally {
       setConfirmBusy(false);
     }
@@ -630,9 +661,15 @@ function MobileCanvasPanelBody({
           : previous,
       );
       setConfirm(null);
-      toast.show(t("syncedToast"), { variant: "success" });
+      const message = t("syncedToast");
+      toast.show(message, { variant: "success" });
+      notify("success", message);
     } catch (failure) {
-      setConfirmError(describeError(failure));
+      const message = describeError(failure);
+      setConfirmError(message);
+      const full = t("actionFailed", { error: message });
+      toast.error(full);
+      notify("error", full);
     } finally {
       setConfirmBusy(false);
     }
@@ -642,14 +679,18 @@ function MobileCanvasPanelBody({
     if (!activeSlug || !current?.manifest || actionBusy) return;
     if (!agentId || sendDisabledReason) {
       toast.show(t("starterNoAgent"), { variant: "warning" });
+      notify("warning", t("starterNoAgent"));
       return;
     }
     setActionBusy("draft");
     try {
       await paseo.agents.ref(agentId).send(starterDraftPrompt(current.manifest.title, activeSlug));
       toast.show(t("starterDraftSent"), { variant: "success" });
+      notify("success", t("starterDraftSent"));
     } catch (failure) {
-      toast.show(t("starterDraftFailed", { error: describeError(failure) }), { variant: "error" });
+      const message = t("starterDraftFailed", { error: describeError(failure) });
+      toast.show(message, { variant: "error" });
+      notify("error", message);
     } finally {
       setActionBusy(null);
     }
@@ -659,6 +700,7 @@ function MobileCanvasPanelBody({
     if (!activeSlug || !current?.manifest || actionBusy) return;
     if (!onStartImplementation) {
       toast.error(t("startImplementationUnavailable"));
+      notify("error", t("startImplementationUnavailable"));
       return;
     }
     setActionBusy("start");
@@ -667,13 +709,17 @@ function MobileCanvasPanelBody({
       const via = await onStartImplementation({ slug: activeSlug, title: current.manifest.title, prompt });
       if (via === "chat") {
         toast.show(t("implementationChatStartedToast"), { variant: "success" });
+        notify("success", t("implementationChatStartedToast"));
         if (onClose) onClose();
         else if (openAgent && agentId) openAgent(agentId);
       } else {
         toast.show(t("implementationStartedToast"), { variant: "success" });
+        notify("success", t("implementationStartedToast"));
       }
     } catch (failure) {
-      toast.error(t("startImplementationFailed", { error: describeError(failure) }));
+      const message = t("startImplementationFailed", { error: describeError(failure) });
+      toast.error(message);
+      notify("error", message);
     } finally {
       setActionBusy(null);
     }
@@ -892,7 +938,7 @@ function MobileCanvasPanelBody({
   }
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.surface0 }}>
+    <View style={{ flex: 1, backgroundColor: colors.surface0, position: "relative" }}>
       {topBar}
       <MobilePublishedBanner
         theme={theme}
@@ -1065,6 +1111,19 @@ function MobileCanvasPanelBody({
         onAddAnother={addAnotherComment}
         onSend={() => void sendPendingComments()}
       />
+      {inlineNotice ? (
+        <View pointerEvents="box-none" style={{ position: "absolute", left: 12, right: 12, bottom: 96, zIndex: 90, elevation: 12 }}>
+          <Pressable accessibilityRole="button" accessibilityLabel="inlineNotice" onPress={() => setInlineNotice(null)}
+            style={{
+              flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10,
+              borderWidth: 1, borderColor: inlineNotice.variant === "error" ? colors.statusDanger : inlineNotice.variant === "warning" ? colors.statusWarning : colors.statusSuccess,
+              backgroundColor: colors.surface2, shadowColor: "#000", shadowOpacity: 0.18, shadowRadius: 8, shadowOffset: { width: 0, height: 2 },
+            }}>
+            <Text style={{ flex: 1, color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>{inlineNotice.message}</Text>
+            <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>{t("close")}</Text>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }

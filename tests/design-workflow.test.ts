@@ -174,6 +174,18 @@ describe("workflow store state machine", () => {
     await expect(store.submitReview(root, "checkout")).rejects.toThrow(/INVALID_STATE/);
   });
 
+  it("locks the first approval to v1.0 when drafting numbered the working version as v0.x", async () => {
+    const root = await tempDir();
+    const dir = await seedDesign(root);
+    await writeFile(path.join(dir, "workflow.json"), JSON.stringify({
+      version: 1, state: "in_review", activeBaseline: null, workingVersion: "v0.1", pendingChanges: [], baselines: [],
+      decisions: [], updatedAt: "2026-12-19T00:00:00.000Z",
+    }));
+    const approved = await store.approveDesign(root, "checkout", { requestId: "r-v0" }, "2026-12-19T04:00:00.000Z", async () => ({ commit: "abcdef1234567" }));
+    expect(approved.baseline.version).toBe("v1.0");
+    expect(approved.workflow).toMatchObject({ state: "approved", activeBaseline: "v1.0", workingVersion: "v1.0" });
+  });
+
   it("blocks open blocking decisions unless recommended defaults are accepted", async () => {
     const root = await tempDir();
     await seedDesign(root);

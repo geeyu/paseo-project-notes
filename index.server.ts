@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { appendFile, mkdir } from "node:fs/promises";
 import path, { join } from "node:path";
 import { createLocaleService } from "./server/i18n-server";
@@ -23,7 +24,7 @@ import { analyzeRpc } from "./shared/analyze";
 import { noteLaunchInput, notesCliPath, orchestrationInput, resolveNoteRepoId } from "./server/orchestrate";
 import { TaskLifecycle } from "./server/lifecycle";
 import { lifecycleSettings } from "./shared/lifecycle";
-import { bindableWorkspacesRpc, bindNewNoteRpc, bindWorkspaceRpc, cancelQueuedRpc, designStatusRpc, launchesRpc, spaceDraftRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc, workspaceNoteRpc } from "./shared/launch";
+import { bindableWorkspacesRpc, bindNewNoteRpc, bindWorkspaceRpc, cancelQueuedRpc, designStatusRpc, launchesRpc, spaceDraftRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc, workspaceNoteRpc, type OrchestrateInput } from "./shared/launch";
 import { WorkflowStore } from "./server/workflows";
 import { SpacesService } from "./server/spaces";
 import { workflowsReadRpc } from "./shared/workflows";
@@ -38,8 +39,9 @@ import { daemonHome, readSendCapabilities } from "./server/steerable-providers";
 import { QuickPrompts } from "./server/quick";
 import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
-import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, reportExportRpc, reportListRpc, reportStopRpc } from "./shared/report-rpc";
-import { cleanDesign, createLibraryDesign, readArtboardDocument, renameLibraryDesign, resolveDesignFolder, updateDesignFolder } from "./server/design-library";
+import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc, reportExportRpc, reportListRpc, reportStopRpc } from "./shared/report-rpc";
+import { cleanDesign, createLibraryDesign, readArtboardDocument, renameLibraryDesign, resolveDesignFolder, updateDesignFolder, updateDesignMeta } from "./server/design-library";
+import { launchSuffix } from "./server/spaces";
 import { listExportRecords, reportRoot, stopExport } from "./server/report";
 import { registerHandlers as registerCanvasHandlers } from "./server/canvas/handlers";
 import { designKeyFor, isInitializedForWorkspace } from "./server/canvas/paths";
@@ -156,7 +158,7 @@ export default function contribute(server: PluginServerContext) {
       ...(input.poolName !== undefined ? {} : { poolName: pool?.name }),
     }, paseo);
   });
-  handle(orchestrateRpc, async (input, { paseo }) => {
+  const orchestrateNote = async (input: OrchestrateInput, paseo: PluginHandlerContext["paseo"]) => {
     const board = await store.read(input.sourceProjectId);
     const note = board.items.find(item => item.id === input.itemId && !item.deletedAt);
     if (!note) throw new Error(t("serverLaunch.noteMissing"));
@@ -179,7 +181,21 @@ export default function contribute(server: PluginServerContext) {
     return launches.start(note.kind === "task"
       ? orchestrationInput(input, note, options, await notesCliPath(paseo), parent, config, { pool: pool?.name, poolId: pool?.id })
       : noteLaunchInput(input, note, options), paseo);
-  });
+  };
+  handle(orchestrateRpc, (input, { paseo }) => orchestrateNote(input, paseo));
+  const waitForLaunch = async (launchId: string, paseo: PluginHandlerContext["paseo"]) => {
+    const deadline = Date.now() + 25_000;
+    let receipt = await launches.status(launchId, paseo);
+    while (receipt && !["started", "queued", "rejected", "uncertain"].includes(receipt.stage) && Date.now() < deadline) {
+      await new Promise<void>(resolve => setTimeout(resolve, 25));
+      receipt = await launches.status(launchId, paseo);
+    }
+    if (!receipt) throw new Error(`设计启动失败：${launchId}`); // i18n-ignore
+    if (!["started", "queued", "rejected", "uncertain"].includes(receipt.stage)) {
+      throw new Error("启动设计超时，请稍后在任务中查看"); // i18n-ignore
+    }
+    return receipt;
+  };
   handle(launchStatusRpc, async (input, { paseo }) => {
     await launches.reclaimQueued(paseo).catch(() => undefined);
     return launches.status(input.launchId, paseo);
@@ -199,7 +215,17 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const, entry };
   });
   handle(designStatusRpc, ({ itemIds }) => designs.status(itemIds));
-  handle(designLibraryListRpc, async ({ filter }) => buildDesignLibraryView({ readBoards: () => store.readAll(), readLaunchRecords: () => launches.records() }, filter));
+  handle(designLibraryListRpc, async ({ filter }, { paseo }) => buildDesignLibraryView({
+    readBoards: () => store.readAll(),
+    readLaunchRecords: () => launches.records(),
+    listActiveAgentIds: async () => {
+      try {
+        const result = await paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } });
+        return new Set(result.entries.filter(entry => !entry.agent.archivedAt).map(entry => entry.agent.id));
+      } catch { return null; }
+    },
+    readPools: async () => (await taxonomy.read()).pools.map(pool => ({ id: pool.id, name: pool.name })),
+  }, filter));
   handle(designLibraryArtboardRpc, async ({ key, slug, file }) => {
     const folder = await resolveDesignFolder(key, slug);
     if (!folder) throw new Error(t("reportExport.errorDesignNotFound", { design: `${key}/${slug}` }));
@@ -212,6 +238,74 @@ export default function contribute(server: PluginServerContext) {
   }));
   handle(designLibraryRenameRpc, async ({ key, slug, title }) => renameLibraryDesign(key, slug, title));
   handle(designLibraryCreateRpc, async ({ folderKey, title }) => createLibraryDesign(folderKey, title));
+  handle(designLibraryUpdateMetaRpc, async ({ key, slug, poolId, noteId, title }) => {
+    const renamed = title !== undefined ? await renameLibraryDesign(key, slug, title) : null;
+    const meta = await updateDesignMeta(key, slug, {
+      ...(poolId !== undefined ? { poolId } : {}),
+      ...(noteId !== undefined ? { noteId } : {}),
+    });
+    return { key, slug, ...(renamed ? { title: renamed.title } : {}), ...meta };
+  });
+  handle(designLibraryStartDesignRpc, async ({ brief, poolId, noteId, profileId }, { paseo }) => {
+    const launchId = `design-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+    if (noteId) {
+      const boards = await store.readAll();
+      const note = boards.flatMap(board => board.items).find(item => item.id === noteId && !item.deletedAt);
+      if (!note) throw new Error(t("serverLaunch.noteMissing"));
+      const accepted = await orchestrateNote({
+        launchId, sourceProjectId: note.projectId, itemId: note.id, projectId: note.projectId,
+        ...(profileId ? { profileId } : {}), workflow: "design-first", brief,
+      }, paseo);
+      const settled = await waitForLaunch(launchId, paseo);
+      if (settled.stage === "rejected" || settled.stage === "uncertain") throw new Error(settled.error ?? `设计启动失败：${settled.stage}`); // i18n-ignore
+      return { agentId: settled.agentId ?? accepted.agentId ?? null, workspaceId: settled.workspaceId ?? accepted.workspaceId ?? null, noteId: note.id };
+    }
+    const listed = await projects.list(paseo).catch(() => []);
+    const valid = new Set(listed.map(project => project.projectId));
+    const library = await taxonomy.read().catch(() => null);
+    const pool = poolId ? library?.pools.find(value => value.id === poolId) : undefined;
+    const repoId = resolveNoteRepoId({
+      poolRepoIds: pool?.repoIds ?? [], firstProjectId: listed[0]?.projectId,
+    }, valid);
+    if (!repoId) throw new Error("没有可用的代码仓库，无法开始新设计"); // i18n-ignore
+    const options = await loadLaunchOptions(paseo, repoId, async () => listed);
+    const project = options.project;
+    if (!project) throw new Error("没有可用的代码仓库，无法开始新设计"); // i18n-ignore
+    const explicit = profileId ? options.agents.find(agent => agent.id === profileId) : undefined;
+    const providerReady = (agent: { provider: string }) => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0);
+    if (profileId && (!explicit || !providerReady(explicit))) throw new Error(`Agent 配置不可用或未就绪：${profileId}`); // i18n-ignore
+    const preset = explicit ?? options.agents.find(providerReady) ?? null;
+    if (!preset) throw new Error("没有就绪的 Agent 配置，无法开始新设计"); // i18n-ignore
+    const provider = options.providers.find(value => value.id === preset.provider && value.status === "ready" && value.models.length > 0);
+    if (!provider) throw new Error("没有就绪的 Agent 配置，无法开始新设计"); // i18n-ignore
+    const model = provider.models.find(value => value.id === preset.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
+    const modeId = preset.modeId ?? provider.defaultModeId;
+    const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset.thinkingOptionId) ? preset.thinkingOptionId : model.defaultThinkingOptionId;
+    const presetMeta = await agentPresets(paseo).then(list => list.find(agent => agent.id === preset.id)).catch(() => undefined);
+    const suffix = launchSuffix(launchId);
+    const title = `设计：${brief.trim().slice(0, 40)}`; // i18n-ignore
+    const workspace = await paseo.workspaces.create({
+      idempotencyKey: `project-notes:${launchId}:workspace`,
+      title,
+      source: project.kind === "git"
+        ? { kind: "worktree", projectId: project.id, cwd: project.path, action: "branch-off", branchName: `design/${suffix}`, worktreeSlug: `design-${suffix}` }
+        : { kind: "directory", projectId: project.id, path: project.path },
+    });
+    const agent = await paseo.workspaces.ref(workspace.id).agents.create({
+      idempotencyKey: `project-notes:${launchId}:agent`,
+      config: {
+        provider: `${provider.id}/${model.id}`,
+        ...(modeId ? { modeId } : {}),
+        ...(thinkingOptionId ? { thinkingOptionId } : {}),
+        ...(presetMeta?.featureValues ? { featureValues: presetMeta.featureValues } : {}),
+      },
+      title,
+      autoArchive: false,
+      labels: { [ENABLED_LABEL]: "true" },
+      prompt: `请使用设计画布工具（design_create 等）完成以下新设计，并调用 design_check 检查：\n\n${brief.trim()}`, // i18n-ignore
+    });
+    return { agentId: agent.id, workspaceId: workspace.id };
+  });
   handle(designLibraryCleanRpc, async ({ key, slug }) => {
     const result = await cleanDesign(key, slug);
     if (result.removed.length) {
@@ -274,6 +368,7 @@ export default function contribute(server: PluginServerContext) {
     stopCanvasHook();
     for (const off of stopHooks.splice(0)) { try { off(); } catch { /* already released */ } }
     wake.stop();
+    await locales.ready.catch(() => undefined);
     locales.dispose(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop();
   };
 }

@@ -534,6 +534,16 @@ export const designArtboardRefSchema = z.object({
 });
 export type DesignArtboardRef = z.infer<typeof designArtboardRefSchema>;
 
+export const designCoverArtboardSchema = z.object({
+  id: z.string().min(1).max(128),
+  title: z.string().min(1).max(200),
+  file: z.string().min(1).max(512),
+  kind: z.enum(["html", "image"]).optional(),
+  width: z.number().int().positive().optional(),
+  height: z.number().int().positive().optional(),
+});
+export type DesignCoverArtboard = z.infer<typeof designCoverArtboardSchema>;
+
 export const designLibraryEntrySchema = z.object({
   key: z.string().min(1).max(128),
   /** "report" for a report in the separate report library; absent for a design. */
@@ -550,11 +560,17 @@ export const designLibraryEntrySchema = z.object({
   noteId: z.string().max(160).optional(),
   noteTitle: z.string().max(200).nullable().optional(),
   poolId: z.string().max(512).nullable().optional(),
+  poolName: z.string().max(200).optional(),
   taskStatus: statusSchema.optional(),
   /** Artboard titles from design.json; empty when the manifest is missing or unreadable. */
   artboards: z.array(z.string().max(200)),
   /** Artboard references for the design slideshow; live designs not yet snapshotted have `live: true`. */
   artboardRefs: z.array(designArtboardRefSchema).default([]),
+  /** Chapter titles from design.json, in manifest order. */
+  stageTitles: z.array(z.string().max(200)).optional(),
+  /** First artboard of the design, for library cards. */
+  coverArtboard: designCoverArtboardSchema.optional(),
+  artboardCount: z.number().int().nonnegative().optional(),
   live: z.boolean().optional(),
   /** The agent that generated this design (the note's newest launch), when one still exists; null otherwise. */
   agentId: z.string().max(160).nullable().optional(),
@@ -798,3 +814,29 @@ export const designLibraryCreateInputSchema = z.object({
   title: z.string().min(1).max(200),
 });
 export const designLibraryCreateOutputSchema = z.object({ key: z.string(), slug: z.string(), title: z.string() });
+export const designLibraryUpdateMetaInputSchema = z.object({
+  key: z.string().min(1).max(128),
+  slug: z.string().min(1).max(128),
+  poolId: z.string().max(512).nullable().optional(),
+  noteId: z.string().max(160).nullable().optional(),
+  title: z.string().trim().min(1).max(200).optional(),
+});
+export const designLibraryUpdateMetaOutputSchema = z.object({
+  key: z.string(),
+  slug: z.string(),
+  title: z.string().optional(),
+  poolId: z.string().max(512).nullable().optional(),
+  noteId: z.string().max(160).nullable().optional(),
+  updatedAt: z.string().optional(),
+});
+export const designLibraryStartDesignInputSchema = z.object({
+  brief: z.string().trim().min(1).max(4000),
+  poolId: z.string().max(512).nullable().optional(),
+  noteId: z.string().max(160).nullable().optional(),
+  profileId: z.string().max(512).nullable().optional(),
+});
+export const designLibraryStartDesignOutputSchema = z.object({
+  agentId: z.string().nullable(),
+  workspaceId: z.string().nullable(),
+  noteId: z.string().optional(),
+});

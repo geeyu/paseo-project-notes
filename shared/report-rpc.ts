@@ -12,6 +12,10 @@ import {
   designLibraryFolderOutputSchema,
   designLibraryRenameInputSchema,
   designLibraryRenameOutputSchema,
+  designLibraryStartDesignInputSchema,
+  designLibraryStartDesignOutputSchema,
+  designLibraryUpdateMetaInputSchema,
+  designLibraryUpdateMetaOutputSchema,
   exportRecordSchema,
   reportExportRpcInputSchema,
   reportExportRpcOutputSchema,
@@ -77,4 +81,16 @@ export const designLibraryCreateRpc = defineRpc({
   name: "project-notes.design-library.create",
   input: designLibraryCreateInputSchema,
   output: designLibraryCreateOutputSchema,
+});
+
+export const designLibraryUpdateMetaRpc = defineRpc({
+  name: "project-notes.design-library.update-meta",
+  input: designLibraryUpdateMetaInputSchema,
+  output: designLibraryUpdateMetaOutputSchema,
+});
+
+export const designLibraryStartDesignRpc = defineRpc({
+  name: "project-notes.design-library.start-design",
+  input: designLibraryStartDesignInputSchema,
+  output: designLibraryStartDesignOutputSchema,
 });

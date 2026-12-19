@@ -469,6 +469,27 @@ describe("mobile canvas flow", () => {
     expect(onStartImplementation).toHaveBeenCalledWith({ slug: "demo", title: "项目插件重设计", prompt: "按设计实现首页" });
     expect(host.toasts).toContain("success:implementationChatStartedToast");
     expect(onClose).toHaveBeenCalledTimes(1);
+    const notice = renderer.root.findAll((node) => node.props.accessibilityLabel === "inlineNotice")[0];
+    expect(notice).toBeTruthy();
+    expect(treeText(renderer)).toContain("implementationChatStartedToast");
+    await act(async () => renderer.unmount());
+  });
+
+  it("shows an inline notice inside the mobile panel when starting implementation fails", async () => {
+    current = makeDesign({
+      workflow: {
+        state: "approved",
+        activeBaseline: "v1.0",
+        workingVersion: "v1.0",
+        baselines: [{ version: "v1.0", commit: "abc1234", approvedAt: "2026-12-19T00:00:00.000Z", changes: [], syncedAgentIds: [] }],
+      },
+    });
+    const onStartImplementation = vi.fn(async () => { throw new Error("agent gone"); });
+    const { renderer } = await mountPanel({ onStartImplementation });
+    await pressLabel(renderer, "actionStartImplementation");
+    expect(renderer.root.findAll((node) => node.props.accessibilityLabel === "inlineNotice")).toHaveLength(1);
+    expect(treeText(renderer)).toContain("startImplementationFailed");
+    expect(treeText(renderer)).toContain("agent gone");
     await act(async () => renderer.unmount());
   });
 

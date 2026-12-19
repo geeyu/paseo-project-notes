@@ -629,6 +629,69 @@ export async function updateDesignFolder(folderKey: string, patch: { title?: str
   return next;
 }
 
+/** Per-design ownership metadata (project pool + optional task binding), keyed `${key}/${slug}`. */
+export interface DesignMeta {
+  poolId?: string | null;
+  noteId?: string | null;
+  updatedAt?: string;
+}
+
+export function designMetaFile(env: Record<string, string | undefined> = process.env): string {
+  return path.join(paseoHome(env), "plugin-data", "project-notes", "design-meta.json");
+}
+
+export async function readDesignMeta(env: Record<string, string | undefined> = process.env): Promise<Record<string, DesignMeta>> {
+  try {
+    const raw: unknown = JSON.parse(await readFile(designMetaFile(env), "utf8"));
+    if (!raw || typeof raw !== "object") return {};
+    const out: Record<string, DesignMeta> = {};
+    for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+      const parts = id.split("/");
+      if (parts.length !== 2 || !SEGMENT.test(parts[0]!) || !SEGMENT.test(parts[1]!) || !value || typeof value !== "object") continue;
+      const record = value as Record<string, unknown>;
+      const poolId = record.poolId === null ? null : typeof record.poolId === "string" && record.poolId.trim() ? record.poolId.trim().slice(0, 512) : undefined;
+      const noteId = record.noteId === null ? null : typeof record.noteId === "string" && record.noteId.trim() ? record.noteId.trim().slice(0, 160) : undefined;
+      out[id] = {
+        ...(poolId !== undefined ? { poolId } : {}),
+        ...(noteId !== undefined ? { noteId } : {}),
+        ...(typeof record.updatedAt === "string" ? { updatedAt: record.updatedAt } : {}),
+      };
+    }
+    return out;
+  } catch { return {}; }
+}
+
+/** Merges a patch into one design's metadata; `null` explicitly unbinds the pool or task. */
+export async function updateDesignMeta(
+  key: string,
+  slug: string,
+  patch: { poolId?: string | null; noteId?: string | null },
+  env: Record<string, string | undefined> = process.env,
+): Promise<DesignMeta> {
+  assertSafeSegment(key, "设计库 key"); // i18n-ignore
+  assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+  const all = await readDesignMeta(env);
+  const id = `${key}/${slug}`;
+  const previous = all[id] ?? {};
+  const normalize = (value: string | null | undefined, max: number): string | null | undefined =>
+    value === undefined ? undefined : (value?.trim() ? value.trim().slice(0, max) : null);
+  const poolId = normalize(patch.poolId, 512);
+  const noteId = normalize(patch.noteId, 160);
+  const next: DesignMeta = {
+    ...previous,
+    ...(poolId !== undefined ? { poolId } : {}),
+    ...(noteId !== undefined ? { noteId } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  all[id] = next;
+  const file = designMetaFile(env);
+  await mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${randomUUID().slice(0, 8)}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(all, null, 2)}\n`, "utf8");
+  await rename(temporary, file);
+  return next;
+}
+
 /** Renames one design's title in its design.json; the folder name stays technical. */
 export async function renameLibraryDesign(key: string, slug: string, title: string, env: Record<string, string | undefined> = process.env): Promise<{ title: string }> {
   assertSafeSegment(key, "设计库 key"); // i18n-ignore

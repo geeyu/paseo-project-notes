@@ -15,6 +15,7 @@ const host = vi.hoisted(() => ({
   },
   openAgent: null as null | ((agentId: string) => void),
   send: null as null | ((text: string) => Promise<void>),
+  refIds: [] as string[],
   createAgent: null as null | ((input: unknown) => Promise<{ id: string }>),
 }));
 
@@ -39,7 +40,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
     return contract.output.parseAsync(await handler(parsed));
   },
   usePaseo: () => ({
-    agents: { list: async () => ({ entries: [] }), ref: () => ({ send: (text: string) => host.send?.(text) ?? Promise.resolve() }) },
+    agents: { list: async () => ({ entries: [] }), ref: (agentId: string) => { host.refIds.push(agentId); return { send: (text: string) => host.send?.(text) ?? Promise.resolve() }; } },
     workspaces: { ref: () => ({ agents: { create: (input: unknown) => host.createAgent?.(input) ?? Promise.resolve({ id: "direct-agent" }) } }) },
   }),
   useAgent: () => ({ status: "idle" }),
@@ -78,15 +79,16 @@ beforeEach(() => {
   host.handlers.clear();
   host.api = null;
   host.openAgent = vi.fn();
+  host.refIds.length = 0;
   host.send = vi.fn(async () => undefined);
   host.createAgent = vi.fn(async () => ({ id: "direct-agent" }));
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 });
 
-async function mount(props: { rpc?: unknown; entry?: DesignLibraryEntryView; onClose?: () => void } = {}) {
+async function mount(props: { rpc?: unknown; entry?: DesignLibraryEntryView; onClose?: () => void; currentAgentId?: string | null } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const element = createElement(QueryClientProvider, { client },
-    createElement(DesignCanvasView, { theme, entry: props.entry ?? entry, openAgent: host.openAgent!, ...(props.onClose ? { onClose: props.onClose } : {}), ...(props.rpc ? { rpc: props.rpc } : {}) } as never)) as ReactNode;
+    createElement(DesignCanvasView, { theme, entry: props.entry ?? entry, openAgent: host.openAgent!, ...(props.currentAgentId !== undefined ? { currentAgentId: props.currentAgentId } : {}), ...(props.onClose ? { onClose: props.onClose } : {}), ...(props.rpc ? { rpc: props.rpc } : {}) } as never)) as ReactNode;
   const renderer = await act(async () => create(element as never, { createNodeMock: () => ({}) }));
   if (!host.api) throw new Error("canvas did not mount");
   return renderer;
@@ -98,6 +100,17 @@ describe("DesignCanvasView implementation handoff", () => {
     let via: "agent" | "chat" = "agent";
     await act(async () => { via = await host.api!.startImplementation({ slug: "home", title: "首页", prompt: "实现首页" }); });
     expect(via).toBe("chat");
+    expect(host.send).toHaveBeenCalledWith("实现首页");
+    expect(host.calls.some(call => call.name === "project-notes.orchestrate")).toBe(false);
+    expect(host.createAgent).not.toHaveBeenCalled();
+  });
+
+  it("prefers the active conversation currentAgentId over a stale library agentId", async () => {
+    await mount({ entry: { ...entry, agentId: "agent-deleted" }, currentAgentId: "agent-current" });
+    let via: "agent" | "chat" = "agent";
+    await act(async () => { via = await host.api!.startImplementation({ slug: "home", title: "首页", prompt: "实现首页" }); });
+    expect(via).toBe("chat");
+    expect(host.refIds).toEqual(["agent-current"]);
     expect(host.send).toHaveBeenCalledWith("实现首页");
     expect(host.calls.some(call => call.name === "project-notes.orchestrate")).toBe(false);
     expect(host.createAgent).not.toHaveBeenCalled();

@@ -352,7 +352,9 @@ export function approveDesign(
       ? current.workingVersion && current.workingVersion !== current.activeBaseline
         ? current.workingVersion
         : nextMinorVersion(current.activeBaseline)
-      : current.workingVersion || "v1.0";
+      : current.baselines.length === 0 && (!current.workingVersion || /^v0(?:\.|$)/.test(current.workingVersion))
+        ? "v1.0"
+        : current.workingVersion || "v1.0";
     const snap = await snapshot(version);
     if (!snap?.commit) throw new Error("设计库快照未返回 commit"); // i18n-ignore
     const baseline = {
