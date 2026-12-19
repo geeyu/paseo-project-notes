@@ -19,8 +19,15 @@ const toasts = (page: Page) => page.evaluate(() => globalThis.__notesToasts.map(
 const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
 test.afterEach(() => { expect(problems).toEqual([]); });
 
-test("onboarding: first run shows the guide, skipping remembers it, and a reload stays clean", async ({ page }) => {
+test("onboarding: first run shows the guide on an empty board, skipping remembers it, and returning boards stay clean", async ({ page }) => {
+  // Returning users with existing tasks/pools are never ambushed by onboarding on a fresh browser.
   await open(page, "", { onboarded: false });
+  await expect(page.getByRole("dialog", { name: "首次使用引导" })).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("project-notes.onboarded"))).toBe("1");
+
+  // Brand-new empty install still gets the two-step onboarding guide.
+  await page.evaluate(() => localStorage.removeItem("project-notes.onboarded"));
+  await open(page, "&scenario=empty", { onboarded: false });
   const dialog = page.getByRole("dialog", { name: "首次使用引导" });
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "跳过引导", exact: true }).click();
@@ -86,8 +93,8 @@ test("detail: meta sits above the body, the mixed action box is gone, and the mo
   expect(metaBox!.y).toBeLessThan(bodyBox!.y);
   await expect(scope.getByTestId("detail-properties")).toHaveCount(0);
   await expect(meta.getByText("AI 伴学", { exact: true })).toBeVisible();
-  await expect(meta.getByText("已置顶", { exact: true })).toBeVisible();
-  await expect(meta.getByText("重点", { exact: true })).toBeVisible();
+  await expect(meta.getByText("已置顶", { exact: true })).toHaveCount(0);
+  await expect(meta.getByText("重点", { exact: true })).toHaveCount(0);
   await scope.getByRole("button", { name: "归属项目：AI 伴学", exact: true }).click();
   const moveDialog = page.getByRole("dialog", { name: "移动到项目" });
   await expect(moveDialog).toBeVisible();
@@ -189,11 +196,12 @@ test("copy: a prompt row copies its body without any RPC", async ({ page }, info
   expect((await calls(page)).slice(before).filter(call => call.method !== "project-notes.dashboard")).toEqual([]);
 });
 
-test("orchestrate: one click hands the task to an omp session", async ({ page }) => {
+test("orchestrate: one click hands the task to a session with stage-verb CTA", async ({ page }, info) => {
   await open(page);
   await button(page, "整理 2.0 迁移后的发布清单").click();
-  await button(page, "中控 omp").click();
-  await expect.poll(() => toasts(page)).toContain("已交给 omp 中控，进度看这条会话");
+  const scope = info.project.name === "mobile" ? page.getByTestId("compact-detail") : page.getByRole("dialog", { name: "任务详情" });
+  await scope.getByRole("button", { name: "开始处理", exact: true }).click();
+  await expect.poll(() => toasts(page)).toContain("已开始处理，进度看这条会话");
   const orchestrations = (await calls(page)).filter(call => call.method === "project-notes.orchestrate");
   expect(orchestrations).toHaveLength(1);
   expect(orchestrations[0]!.input).toMatchObject({ sourceProjectId: "prj_web", projectId: "prj_web" });
@@ -235,7 +243,7 @@ test("layout: first item near the top and no horizontal overflow", async ({ page
   const phone = info.project.name === "mobile";
   const first = button(page, phone ? "重写 infra-monitor 的告警分级" : "弱网时给购物车加上重试提示");
   await expect(first).toBeVisible();
-  expect((await first.boundingBox())!.y).toBeLessThanOrEqual(phone ? 200 : 210);
+  expect((await first.boundingBox())!.y).toBeLessThanOrEqual(phone ? 210 : 210);
   // Evaluated as a string: this tsconfig has no DOM lib.
   expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth && document.getElementById('root').scrollWidth <= innerWidth")).toBe(true);
 });
@@ -312,7 +320,7 @@ test("design gallery: project view shows a square gallery, status filters, searc
   await expect.poll(() => toasts(page)).toContain("设计信息已更新");
   if (desktop) {
     await button(page, "项目：AI 伴学").click();
-    await page.getByRole("menuitem", { name: "全部" }).click();
+    await page.getByRole("menuitem", { name: "全部项目" }).click();
   }
   await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
 });

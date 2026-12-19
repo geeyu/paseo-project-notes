@@ -122,6 +122,7 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const accentText = toneColor(theme, "accent", "text");
   const accentMark = toneColor(theme, "accent", "mark");
   const fontSize = (theme as SizedTheme).fontSize;
+  const small = Math.max(12, fontSize?.sm ?? 12), base = Math.max(13, fontSize?.base ?? 13);
   if (!workspaceId) return null;
   const row = { flexDirection: "row" as const, alignItems: "center" as const, gap: 7, minHeight: 30, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 };
   const shell = { paddingHorizontal: 12, paddingBottom: 6 };
@@ -135,10 +136,10 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
     <View style={shell}>
       <View style={row}>
         <Icon name="NotebookPen" size={13} color={colors.foregroundMuted} />
-        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: fontSize?.base ?? 13, color: colors.foregroundMuted }}>{t("boot.chatFooterUnbound")}</Text>
+        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: base, color: colors.foregroundMuted }}>{t("boot.chatFooterUnbound")}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterBind")} onPress={() => setPicker(true)}
           style={state => ({ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
-          <Text style={{ fontSize: fontSize?.sm ?? 11, fontWeight: "600", color: accentText }}>{t("boot.chatFooterBind")}</Text>
+          <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>{t("boot.chatFooterBind")}</Text>
         </Pressable>
       </View>
     </View>
@@ -166,16 +167,16 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
       onPress={() => openTaskDialog(note.itemId, agentId)}
       style={state => ({ ...row, opacity: state.pressed ? 0.7 : 1 })}>
       <Icon name="NotebookPen" size={13} color={colors.foregroundMuted} />
-      <Text style={{ fontSize: fontSize?.sm ?? 11, fontWeight: "600", color: typeColor }}>{t(TYPE_LABEL[type])}</Text>
-      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: fontSize?.base ?? 13, color: colors.foreground }}>{note.title}</Text>
+      <Text style={{ fontSize: small, fontWeight: "600", color: typeColor }}>{t(TYPE_LABEL[type])}</Text>
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: base, color: colors.foreground }}>{note.title}</Text>
       {designPill ? <Pressable accessibilityRole="button" accessibilityLabel={designPill}
         onPress={event => { event?.stopPropagation?.(); openDesignDialog(note.itemId, agentId); }}
         style={state => ({ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
         <Icon name="Palette" size={11} color={accentMark} />
-        <Text style={{ fontSize: fontSize?.sm ?? 11, fontWeight: "600", color: accentText }}>{designPill}</Text>
+        <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>{designPill}</Text>
       </Pressable> : null}
       <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: status }} />
-      <Text style={{ fontSize: fontSize?.sm ?? 11, color: colors.foregroundMuted }}>{t(STATUS_LABEL[note.status])}</Text>
+      <Text style={{ fontSize: small, color: colors.foregroundMuted }}>{t(STATUS_LABEL[note.status])}</Text>
     </Pressable>
     {dialogView}
   </View>;
@@ -192,7 +193,7 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
   useI18n({ full: open });
   const { colors } = theme;
   const fontSize = (theme as SizedTheme).fontSize;
-  const small = fontSize?.sm ?? 11, base = fontSize?.base ?? 13;
+  const small = Math.max(12, fontSize?.sm ?? 12), base = Math.max(13, fontSize?.base ?? 13);
   const [items, setItems] = useState<BoardItem[] | null>(null), [search, setSearch] = useState("");
   const [pools, setPools] = useState<Pool[]>([]);
   const [poolId, setPoolId] = useState<string | null>(null), [workType, setWorkType] = useState<WorkType>("requirement");

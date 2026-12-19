@@ -116,16 +116,7 @@ export function MobileBottomBar({
     else if (activeBoard && activeBoard.kind !== "image" && !isReadOnly) onToggleAnnotate();
   };
 
-  const sendPendingToAi = !isReadOnly && openTotal > 0 && agentId !== null && !sendDisabledReason && Boolean(current?.manifest);
   const primary = (() => {
-    if (sendPendingToAi) {
-      return {
-        key: "send-pending-ai",
-        label: t("actionSendPending", { count: openTotal }),
-        disabled: sendingComments || actionBusy !== null,
-        onPress: () => onSendPendingComments(),
-      };
-    }
     if (isReadOnly || !current?.manifest) {
       return { key: "share", label: t("actionShare"), disabled: publishing, onPress: () => onDeliver() };
     }
@@ -195,11 +186,10 @@ export function MobileBottomBar({
             accessibilityLabel={t("artboardPrev")}
             accessibilityState={{ disabled: atFirst }}
             disabled={atFirst}
-            hitSlop={10}
             onPress={() => { const target = orderedArtboards[activeOrder - 1]; if (target) onOpenArtboard(target.id); }}
-            style={{ width: 30, minHeight: 44, alignItems: "center", justifyContent: "center", opacity: atFirst ? 0.35 : 1 }}
+            style={{ width: 44, height: 44, minHeight: 44, alignItems: "center", justifyContent: "center", opacity: atFirst ? 0.35 : 1 }}
           >
-            <Text style={{ color: colors.foreground, fontSize: 18, fontWeight: "600" }}>{"<"}</Text>
+            <Icon name="ChevronLeft" size={18} color={colors.foreground} />
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -216,11 +206,10 @@ export function MobileBottomBar({
             accessibilityLabel={t("artboardNext")}
             accessibilityState={{ disabled: atLast }}
             disabled={atLast}
-            hitSlop={10}
             onPress={() => { const target = orderedArtboards[activeOrder + 1]; if (target) onOpenArtboard(target.id); }}
-            style={{ width: 30, minHeight: 44, alignItems: "center", justifyContent: "center", opacity: atLast ? 0.35 : 1 }}
+            style={{ width: 44, height: 44, minHeight: 44, alignItems: "center", justifyContent: "center", opacity: atLast ? 0.35 : 1 }}
           >
-            <Text style={{ color: colors.foreground, fontSize: 18, fontWeight: "600" }}>{">"}</Text>
+            <Icon name="ChevronRight" size={18} color={colors.foreground} />
           </Pressable>
         </View>
       ) : (
@@ -247,6 +236,29 @@ export function MobileBottomBar({
           <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>▴</Text>
         </Pressable>
       )}
+
+      {hasPending && mode?.kind === "artboard" && activeBoard && activeBoard.kind !== "image" && !isReadOnly ? (
+        <Pressable
+          testID="canvas-annotate-toggle"
+          accessibilityRole="button"
+          accessibilityLabel={annotate ? t("annotateDone") : t("annotate")}
+          accessibilityState={{ selected: annotate }}
+          onPress={onToggleAnnotate}
+          style={({ pressed }) => ({
+            width: 44,
+            minWidth: 44,
+            height: 44,
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: radius.md,
+            borderWidth: 1,
+            borderColor: annotate ? colors.accent : colors.border,
+            backgroundColor: annotate ? colors.accent : pressed ? colors.surface2 : colors.surface1,
+          })}
+        >
+          <Icon name={annotate ? "Check" : "PenLine"} size={16} color={annotate ? colors.accentForeground : colors.foreground} />
+        </Pressable>
+      ) : null}
 
       <Pressable
         testID="canvas-annotate"

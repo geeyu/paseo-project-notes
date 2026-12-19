@@ -20,7 +20,9 @@ export function useEscape(close: () => void, enabled = true) {
   useEffect(() => {
     if (!enabled || Platform.OS !== "web" || typeof window === "undefined") return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      // Let inner confirmation overlays handle Escape first without closing the outer modal.
+      if (typeof document !== "undefined" && document.querySelector?.('[data-testid="confirm-backdrop"]')) return;
       // Closing the dialog must not reach Paseo's global Esc handler (which interrupts the running task).
       event.preventDefault();
       event.stopPropagation();

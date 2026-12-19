@@ -120,6 +120,8 @@ export interface CanvasOptions {
   onEscape?(): void;
   /** Embedded in a workspace that already renders the design title and switcher in its own top bar. */
   embedded?: boolean;
+  /** Embedded in the three-column desktop workbench: its right review panel replaces the canvas toolbar and DOM review side. */
+  embeddedWorkspace?: boolean;
 }
 
 export interface CanvasHandle {
@@ -129,6 +131,10 @@ export interface CanvasHandle {
   select(slug: string): void;
   /** Shows the next design that appears beside `known`, as after asking the agent for one. */
   expectNew(known: readonly string[]): void;
+  /** Centers the viewport on one artboard using the canvas transform (never DOM scrollIntoView). */
+  focusBoard?(artboardId: string): void;
+  /** Centers the viewport on one comment pin and opens its popover. */
+  revealComment?(commentId: string): void;
   destroy(): void;
 }
 
@@ -250,20 +256,21 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   // One toolbar button opens and closes the review stream.
   const panelButton = button(t("panel"), "sliders", () => togglePanel(), "dc-btn dc-icon");
   panelButton.dataset.testid = "design-canvas-panel";
-  if (!options.embedded) toolbar.append(picker, el("span", "dc-sep"));
+  if (!options.embedded && !options.embeddedWorkspace) toolbar.append(picker, el("span", "dc-sep"));
   toolbar.append(
     ...tools.map(([, node]) => node),
     el("span", "dc-sep"),
     zoomOut,
     zoomLabel,
     zoomIn,
+    fitButton,
     readableButton,
     overviewButton,
     guidesButton,
-    deliverButton,
+    ...(options.embeddedWorkspace ? [] : [deliverButton]),
     el("span", "dc-spacer"),
     status,
-    panelButton,
+    ...(options.embeddedWorkspace ? [] : [panelButton]),
     shortcutsButton,
   );
 
@@ -321,6 +328,11 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   side.append(sideHead, stream, sideFoot);
   body.append(viewport, side);
   root.append(toolbar, body);
+  if (options.embeddedWorkspace) {
+    root.classList.add("dc-embedded-workspace");
+    // Keep the stage view controls (preview, zoom, fit, guides, shortcuts), hide only the duplicate review drawer.
+    side.hidden = true;
+  }
   host.append(root);
 
   // ---- State -------------------------------------------------------------------------------
@@ -1566,6 +1578,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   }
 
   function setSide(open: boolean): void {
+    if (options.embeddedWorkspace) { side.hidden = true; return; }
     side.hidden = !open;
     panelButton.classList.toggle("dc-on", open);
     sendTweakScan();
@@ -3092,7 +3105,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   setMode("comment");
   // Focus the canvas so its shortcuts work right away; the chat keeps its own focus when shown beside it.
   if (!doc.activeElement || doc.activeElement === doc.body) root.focus({ preventScroll: true });
-  setSide(host.clientWidth >= 900);
+  if (!options.embeddedWorkspace) setSide(host.clientWidth >= 900);
   renderSide();
   applyView();
   listFeed();
@@ -3135,6 +3148,12 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     expectNew(known) {
       expectingNew = new Set(known);
       void loadList().catch(() => {});
+    },
+    focusBoard(artboardId) {
+      focusBoard(artboardId);
+    },
+    revealComment(commentId) {
+      revealComment(commentId);
     },
     destroy() {
       destroyed = true;

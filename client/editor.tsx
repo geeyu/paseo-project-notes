@@ -14,8 +14,6 @@ import { basename, fileLinkMarkdown, filePathFromLink } from "../shared/files";
 import { canPickFiles, pathOfFile, pickFiles } from "./desktop";
 import { MediaPicture, useMediaImagesDirect, usePasteImages } from "./media";
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
-import { analyzeRpc } from "../shared/analyze";
-import type { InferResult } from "../shared/infer";
 import { launchOptionsRpc } from "../shared/launch";
 import { FieldLabel, FormField, MARK_HUES, StatusSegmented } from "./ui";
 import { AgentPickerList } from "./agent-picker";
@@ -31,22 +29,18 @@ const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.tas
  * New / edit form for a bounded sheet body (Modal.Content scrollable={false}): the fields scroll on their own and
  * 保存 stays pinned — above the keyboard on phones, in the footer on desktop. The project is fixed after creation.
  */
-export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null, busy, compact, error, changedElsewhere, pools = [], repos = [], knownTags = [], parentOptions = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCreateNew, onCopyDraft, onLoadLatest }: {
+export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null, busy, compact, error, changedElsewhere, pools = [], repos = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCopyDraft, onLoadLatest }: {
   theme: PluginTheme; hostId: string; editor: Editor; poolName?: string; busy: boolean; compact: boolean; error: string | null; changedElsewhere: boolean;
   /** The card this draft is a subtask of, shown above the fields; null for a root card. */
   parentTitle?: string | null;
-  /** Selectable parent tasks from the board (`allItems`), excluding the note itself. */
-  parentOptions?: readonly { id: string; title: string }[];
   /** The library: a task is filed under one pool; the Paseo project only matters at launch. */
   pools?: readonly { id: string; name: string; repoIds?: readonly string[] }[];
   /** The repositories this note may start in: the pool's bound list, or the one fallback when it has none. */
   repos?: readonly { id: string; name: string }[];
-  /** Tags already in use, offered to the inferrer so a body mention reuses an existing tag. */
-  knownTags?: readonly string[];
   onFiling?: (poolId: string) => void; onManage?: () => void;
   /** The repository a pool starts in when the person files the note under it. */
   defaultRepo?: (poolId: string) => string | null;
-  onCancel: () => void; onSave: (fields: NoteFields) => void; onStart?: (fields: NoteFields, workflowId?: string, profileId?: string) => void; onCreateNew?: (fields: NoteFields) => void; onCopyDraft: (fields: NoteFields) => void; onLoadLatest: () => void;
+  onCancel: () => void; onSave: (fields: NoteFields) => void; onStart?: (fields: NoteFields, workflowId?: string, profileId?: string) => void; onCopyDraft: (fields: NoteFields) => void; onLoadLatest: () => void;
 }) {
   const [filingOpen, setFilingOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
@@ -55,11 +49,6 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
   const probe = useRpc(promptEnvironmentRpc);
   const [enhancing, setEnhancing] = useState(false);
   const [enhanceNotice, setEnhanceNotice] = useState<string | null>(null);
-  const analyze = useRpc(analyzeRpc);
-  const [analyzing, setAnalyzing] = useState(false);
-  const [analyzeNotice, setAnalyzeNotice] = useState<{ message: string; tone: "info" | "warning" } | null>(null);
-  const [analysis, setAnalysis] = useState<{ original: string; suggestion: InferResult; source: "local" | "ai" } | null>(null);
-  const [parentOpen, setParentOpen] = useState(false);
   const [repoOpen, setRepoOpen] = useState(false);
   const [designFirst, setDesignFirst] = useState(false);
   const [pasting, setPasting] = useState(false);
@@ -169,48 +158,6 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
     } catch (error) { if (mounted.current) setEnhanceNotice(error instanceof Error ? error.message : t("editor.templateFailed")); }
     finally { if (mounted.current) setEnhancing(false); }
   }
-  /** Ask for a suggestion and show it beside the original text; nothing is written until the person accepts. */
-  async function organize() {
-    if (analyzing || busy) return;
-    const draft = latest.current;
-    setAnalyzing(true); setAnalyzeNotice(null);
-    try {
-      const result = await analyze({
-        projectId: draft.projectId, body: draft.fields.body, ...(draft.fields.title.trim() ? { title: draft.fields.title } : {}),
-        kind: draft.fields.kind, pools: [...pools], knownTags: [...knownTags],
-      });
-      if (!mounted.current) return;
-      if (result.error) console.warn("[project-notes] analyze fell back", result.error);
-      if (result.suggestion) {
-        setAnalysis({ original: draft.fields.body.trim() || draft.fields.title, suggestion: result.suggestion, source: result.source });
-      }
-      setAnalyzeNotice(result.error ? { message: t("editor.aiFallback"), tone: "info" } : { message: result.source === "ai" ? t("editor.aiDone") : t("editor.aiLocal"), tone: "info" });
-    } catch (error) {
-      console.warn("[project-notes] analyze failed", error);
-      if (mounted.current) setAnalyzeNotice({ message: t("editor.aiFailed"), tone: "warning" });
-    } finally { if (mounted.current) setAnalyzing(false); }
-  }
-  const applySuggestion = (suggestion: InferResult, target = latest.current.fields) => {
-    const task = target.kind === "task";
-    return {
-      ...target, title: suggestion.title || target.title, workType: suggestion.workType, priority: suggestion.priority, tags: suggestion.tags,
-      ...(task && suggestion.poolId ? { poolId: suggestion.poolId } : {}),
-    };
-  };
-  const applyToCurrent = () => {
-    if (!analysis || busy) return;
-    update(applySuggestion(analysis.suggestion));
-    setAnalysis(null);
-    setAnalyzeNotice({ message: t("editor.aiApplied"), tone: "info" });
-  };
-  const acceptAsNewTask = () => {
-    if (!analysis || busy) return;
-    const next: NoteFields = { ...applySuggestion(analysis.suggestion), kind: "task", status: "todo" };
-    setAnalysis(null);
-    if (creating) { onSave(next); return; }
-    if (onCreateNew) { onCreateNew(next); return; }
-    setAnalyzeNotice({ message: t("editor.aiNewUnavailable"), tone: "warning" });
-  };
   const { colors } = theme;
   const resolvedPoolId = fields.poolId ?? pools.find(value => fields.repoId && value.repoIds?.includes(fields.repoId))?.id ?? editor.projectId;
   const pool = pools.find(value => value.id === resolvedPoolId) ?? null;
@@ -230,7 +177,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
       <IconButton theme={theme} icon="Trash2" size="sm" label={t("editor.imageRemove")} onPress={() => { if (!busy) removeImage(ref); }} />
     </View>)}
   </View> : null;
-  const canSave = !busy && !enhancing && !analyzing && !changedElsewhere && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
+  const canSave = !busy && !enhancing && !changedElsewhere && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
   const startLabel = t(designFirst ? "editor.createAndStartDesign" : "editor.createAndStart");
   const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={startLabel} icon="Play" variant="primary" busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields, designFirst ? "design-first" : undefined, profileId)} /> : null;
   const save = <Button theme={theme} label={t(creating ? "editor.create" : "editor.save")} variant={start ? "secondary" : "primary"} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
@@ -246,8 +193,6 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
     below={imageStrip}
     footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : compact ? null : { text: t("editor.imageHint") }}
     corner={canPickFiles() ? <IconButton theme={theme} icon="Plus" label={t("editor.attach")} disabled={busy || pasting} onPress={() => void attach()} /> : undefined} />;
-  const parentCandidates = parentOptions.filter(option => option.id !== editor.original?.id);
-  const parentLabel = fields.parentId ? (parentOptions.find(option => option.id === fields.parentId)?.title ?? parentTitle) : null;
   return <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
     {compact && banners ? <View style={[bar, { borderBottomWidth: hairline }]}>{banners}</View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: compact ? space.sm + 2 : space.lg, padding: compact ? space.md : space.xl }}>
@@ -255,6 +200,24 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
         <Icon name="Layers" size={14} color={colors.foregroundMuted} />
         <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("editor.childOf", { title: parentTitle })}</Text>
       </View> : null}
+      {creating && fields.kind === "task" ? <View style={{ gap: space.xs }}>
+        <View style={{ flexDirection: "row", padding: 3, gap: space.xxs, alignSelf: "stretch", borderRadius: radius.md, backgroundColor: colors.surface2 }}>
+          {([
+            { key: "direct", label: t("editor.launchModeDirect"), active: !designFirst },
+            { key: "design", label: t("editor.launchModeDesign"), active: designFirst },
+          ] as const).map(option => <Pressable key={option.key} accessibilityRole="tab" accessibilityState={{ selected: option.active }} aria-selected={option.active}
+            testID={option.key === "design" ? "editor-design-first" : undefined}
+            onPress={() => { if (!busy) setDesignFirst(option.key === "design"); }}
+            style={({ pressed }) => ({ flex: 1, minHeight: 34, alignItems: "center", justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm,
+              backgroundColor: option.active ? colors.surface0 : pressed ? colors.surface1 : "transparent", borderWidth: option.active ? hairline : 0, borderColor: colors.border })}>
+            <Text numberOfLines={1} style={{ color: option.active ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: option.active ? "600" : "400" }}>{option.label}</Text>
+          </Pressable>)}
+        </View>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{t(designFirst ? "editor.designFirstHint" : "editor.directStartHint")}</Text>
+      </View> : null}
+      {creating && fields.kind !== "task"
+        ? <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={t("editor.optionalTitlePlaceholder")} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />
+        : null}
       {creating ? null
         : <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />}
       {bodyField}
@@ -335,12 +298,11 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
         <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
           {fields.kind === "prompt" ? <Button theme={theme} label={t("editor.generateTemplate")} icon="WandSparkles" size="sm" busy={enhancing} disabled={busy || changedElsewhere} onPress={() => { void enhance(); }} /> : null}
         </View>
-        {analyzeNotice ? <Banner theme={theme} tone={analyzeNotice.tone} message={analyzeNotice.message} /> : null}
         {enhanceNotice ? <Banner theme={theme} tone="info" message={enhanceNotice} /> : null}
 
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.lg }}>
-        {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
+        {fields.kind === "task" && !creating ? <View style={{ gap: space.xs + 2 }}>
           <FieldLabel theme={theme}>{t("editor.status")}</FieldLabel>
           <StatusSegmented theme={theme} value={fields.status} onChange={status => { if (!busy) update({ status }); }} />
         </View> : null}
@@ -352,21 +314,6 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
           </View>
         </View>
       </View>
-      {creating && fields.kind === "task" ? <View style={{ gap: space.xs }}>
-        <View style={{ flexDirection: "row", padding: 3, gap: space.xxs, alignSelf: "stretch", borderRadius: radius.md, backgroundColor: colors.surface2 }}>
-          {([
-            { key: "direct", label: t("editor.launchModeDirect"), active: !designFirst },
-            { key: "design", label: t("editor.launchModeDesign"), active: designFirst },
-          ] as const).map(option => <Pressable key={option.key} accessibilityRole="tab" accessibilityState={{ selected: option.active }} aria-selected={option.active}
-            testID={option.key === "design" ? "editor-design-first" : undefined}
-            onPress={() => { if (!busy) setDesignFirst(option.key === "design"); }}
-            style={({ pressed }) => ({ flex: 1, minHeight: 34, alignItems: "center", justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm,
-              backgroundColor: option.active ? colors.surface0 : pressed ? colors.surface1 : "transparent", borderWidth: option.active ? hairline : 0, borderColor: colors.border })}>
-            <Text numberOfLines={1} style={{ color: option.active ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: option.active ? "600" : "400" }}>{option.label}</Text>
-          </Pressable>)}
-        </View>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{t(designFirst ? "editor.designFirstHint" : "editor.directStartHint")}</Text>
-      </View> : null}
       {compact && creating && fields.kind !== "task" ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>{copyDraft}</View> : null}
     </ScrollView>
     {compact ? <View style={[bar, { borderTopWidth: hairline, paddingHorizontal: space.lg, paddingVertical: space.sm }]}>

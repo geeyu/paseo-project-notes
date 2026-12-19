@@ -9,7 +9,7 @@ import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-nat
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { Banner, Button, Chip, EmptyState, aria, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
 import { AgentPickerList } from "./agent-picker";
-import { STATUS_LABELS, StatusGlyph, StatusSegmented, type NoteActions } from "./ui";
+import { STATUS_LABELS, StatusGlyph, StatusSegmented, readableBody, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignListCard, designStatusList } from "./design";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
@@ -98,7 +98,7 @@ export function resolveDetailActions(input: DetailActionInput): DetailActionReso
   const legacyImplement = needImplement && !design?.lifecycleState;
   const blockedStart = busy || blocked;
   const startLabel = item.kind === "task" && item.projectId !== INBOX_PROJECT_ID
-    ? (designOpens ? t("detailUi.developFromDesign") : legacyImplement ? t("detailUi.implementDesign") : startDesign ? t("detail.startDesign") : t("detail.orchestrate"))
+    ? (designOpens ? t("detailUi.developFromDesign") : legacyImplement ? t("detailUi.implementDesign") : startDesign ? t("detail.startDesign") : t("detail.start"))
     : (legacyImplement ? t("detailUi.implementDesign") : t("detail.start"));
   const designMainLabel = design?.lifecycleState === "in_review" ? t("detailUi.reviewDesign")
     : design?.lifecycleState === "revising" ? t("detailUi.viewRevision")
@@ -194,7 +194,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   /** The board may own the tab so the phone footer can hide task controls while 设计稿 is showing. */
   tab?: "overview" | "designs"; onTabChange?: (tab: "overview" | "designs") => void;
 }) {
-  const { colors } = theme, trashed = item.deletedAt !== null, grow = compact, high = item.priority === "high";
+  const { colors } = theme, trashed = item.deletedAt !== null, grow = compact;
   const [historyOpen, setHistoryOpen] = useState(false);
   const [previewRevision, setPreviewRevision] = useState<number | null>(null);
   const [repairRevision, setRepairRevision] = useState<number | null>(null);
@@ -247,7 +247,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   });
   const { waiting, failed } = resolution;
   const queuedLaunchId = resolution.queuedLaunchId;
-  const showAgentPicker = resolution.actions.some(action => action.id === "start") && onStart !== undefined;
+  const showAgentPicker = resolution.actions.some(action => action.id === "start" || action.id === "wake") && onStart !== undefined;
   const agentOptions = useQuery({
     queryKey: ["project-notes", "launch-options", currentLanguage(), "detail"],
     queryFn: () => loadLaunchOptions({}),
@@ -325,7 +325,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     edit: () => actions.edit(item),
     session: openSession,
     designMain: onOpenDesign ? () => onOpenDesign() : undefined,
-    wake: () => actions.start(item),
+    wake: () => onStart ? onStart(selectedProfileId ?? undefined) : actions.start(item),
     reopen: () => actions.status(item, "todo"),
     delete: () => actions.remove(item),
     queued: () => undefined,
@@ -344,8 +344,8 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       continue;
     }
     rowEntries.push({ key: action.id, node: <Button key={action.id} theme={theme} label={action.label} icon={action.icon} variant={action.variant} tone={action.tone} grow={grow} busy={action.busy} disabled={action.disabled}
-      onPress={action.id === "start" && onStart ? () => onStart(selectedProfileId ?? undefined) : actionPress[action.id] ?? (() => undefined)} /> });
-    if (action.id === "start" && showAgentPicker && !rowHasChoose) rowEntries.push({ key: "agent", node: agentTrigger, custom: true });
+      onPress={(action.id === "start" || action.id === "wake") && onStart ? () => onStart(selectedProfileId ?? undefined) : actionPress[action.id] ?? (() => undefined)} /> });
+    if ((action.id === "start" || action.id === "wake") && showAgentPicker && !rowHasChoose) rowEntries.push({ key: "agent", node: agentTrigger, custom: true });
   }
   // The phone has its own sticky primary bar and header pencil; an inline row would only leave copy and push the body down.
   const inlineActions = !(compact && hideStart && hideEdit && !trashed);
@@ -382,14 +382,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
                 <Icon name="Folder" size={13} color={colors.foregroundMuted} />
                 <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{projectLabel}</Text>
               </View>}
-          {!trashed && item.pinned ? <View style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 7, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, borderColor: colors.border }}>
-            <Icon name="Pin" size={11} color={toneColor(theme, "warning", "mark")} />
-            <Text style={{ color: toneColor(theme, "warning", "mark"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.pinned")}</Text>
-          </View> : null}
-          {!trashed && high ? <View style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingHorizontal: 7, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, borderColor: colors.border }}>
-            <Icon name="Flag" size={11} color={toneColor(theme, "danger", "mark")} />
-            <Text style={{ color: toneColor(theme, "danger", "mark"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.priority")}</Text>
-          </View> : null}
           <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
             {trashed ? t("ui.deletedAt", { time: relativeTime(item.deletedAt) })
               : item.kind === "task" && item.status === "done" ? t("ui.completedAt", { time: relativeTime(item.completedAt ?? item.updatedAt) })
@@ -414,7 +406,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         })}
       </View> : null}
       {!trashed && item.kind === "task" && waiting ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-        <Chip theme={theme} label={t("detailUi.waitingConfirm")} tone="warning" selected onPress={() => undefined} />
+        <Chip theme={theme} label={t("detailUi.waitingConfirm")} tone="warning" selected />
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("detailUi.waitingHint")}</Text>
       </View> : null}
       {!trashed && failed && primary?.error ? <Banner theme={theme} tone="danger" message={primary.error} /> : null}
@@ -469,7 +461,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         </View>}
     </View> : null}
     <View style={{ gap: space.sm }}>
-      {item.body ? <NoteBody theme={theme} body={item.body} hostId={hostId} onOpenImage={setImagePreview} />
+      {item.body ? <NoteBody theme={theme} body={readableBody(item.body)} hostId={hostId} onOpenImage={setImagePreview} />
         : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.noBody")}</Text>}
       <NoteFiles theme={theme} body={item.body} hostId={hostId} />
     </View>

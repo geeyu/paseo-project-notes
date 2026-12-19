@@ -5,6 +5,7 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type StyleProp, type ViewStyle } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus } from "../shared/board";
 import { workTypeOf } from "../shared/organize";
+import { basename, filePathFromLink } from "../shared/files";
 import { Button, Chip, IconButton, ProjectMark, Spacer, StatusDot, Tabs, control, fontSize, hairline, hue, radius, relativeTime, space, toneColor, useOwnedText, type Hue, type Tone } from "./kit";
 import { LaunchChip, type LaunchLinks } from "./launch-ui";
 import { DesignLine } from "./design";
@@ -45,6 +46,8 @@ export function excerpt(body: string) {
 }
 export const itemKey = (item: Pick<BoardItem, "projectId" | "id">) => `${item.projectId}:${item.id}`;
 
+export { readableBody } from "./readable-body";
+
 type Interaction = { pressed: boolean; hovered?: boolean };
 /** Compiled, not inline: react-native-web only polyfills box-none / none for StyleSheet styles. */
 export const touch = StyleSheet.create({ through: { pointerEvents: "box-none" }, ignore: { pointerEvents: "none" } });
@@ -64,7 +67,7 @@ export const WORK_TYPE_LABELS = { get requirement() { return t("workType.require
 export function WorkTypeBadge({ theme, type }: { theme: PluginTheme; type: (typeof WORK_TYPES)[number] }) {
   const tone = WORK_TYPE_TONES[type];
   return <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 5, borderWidth: hairline, borderColor: toneColor(theme, tone, "line"), backgroundColor: toneColor(theme, tone, "soft") }}>
-    <Text style={{ color: toneColor(theme, tone, "mark"), fontSize: 10.5, fontWeight: "600" }}>{WORK_TYPE_LABELS[type]}</Text>
+    <Text style={{ color: toneColor(theme, tone, "mark"), fontSize: fontSize.meta, fontWeight: "600" }}>{WORK_TYPE_LABELS[type]}</Text>
   </View>;
 }
 

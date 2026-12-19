@@ -59,7 +59,7 @@ const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 // The library tree. Pool ids equal legacy board ids, which is exactly how a real board becomes a pool.
 const taxonomy = {
   revision: 1,
-  pools: [
+  pools: scenario === "empty" ? [] : [
     { id: "prj_web", repoIds: ["prj_web"], name: "AI 伴学", color: "blue", order: 0, createdAt: new Date(NOW).toISOString() },
     { id: "prj_checkout", repoIds: ["prj_checkout"], name: "教研云", color: "violet", order: 1, createdAt: new Date(NOW).toISOString() },
     { id: "prj_monitor", repoIds: ["prj_monitor"], name: "监控", color: "green", order: 2, createdAt: new Date(NOW).toISOString() },

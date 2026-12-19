@@ -17,7 +17,7 @@ import { readTaxonomyRpc, writeTaxonomyRpc } from "./shared/taxonomy";
 import { TaxonomyStore, applyTaxonomyOperation } from "./server/taxonomy";
 import { t } from "./shared/text";
 import { DashboardService, ProjectDirectory, boardProjects } from "./server/dashboard";
-import { INBOX_PROJECT_ID, projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaPathRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
+import { INBOX_PROJECT_ID, projectsRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaPathRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
 import { LaunchService, agentPresets, loadLaunchOptions } from "./server/launch";
 import { AnalyzeService, resolveAnalysisAgent } from "./server/analyze";
 import { AutoOrganizer, type OrganizeScope } from "./server/auto-organize";
@@ -40,13 +40,12 @@ import { daemonHome, readSendCapabilities } from "./server/steerable-providers";
 import { QuickPrompts } from "./server/quick";
 import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
-import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc, reportExportRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "./shared/report-rpc";
-import { cleanDesign, createLibraryDesign, readArtboardDocument, renameLibraryDesign, resolveDesignFolder, updateDesignFolder, updateDesignKeyMeta, updateDesignMeta } from "./server/design-library";
-import { launchSuffix } from "./server/spaces";
+import { designLibraryCleanRpc, designLibraryListRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc, reportExportRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "./shared/report-rpc";
+import { cleanDesign, renameLibraryDesign, updateDesignMeta } from "./server/design-library";
 import { listExportRecords, reportRoot, stopExport } from "./server/report";
 import { listShareHostCandidates, readReportServerState, readShareConfig, rebindHubForConfig, stopHubProcess, writeShareConfig } from "./server/report-server";
 import { registerHandlers as registerCanvasHandlers } from "./server/canvas/handlers";
-import { designKeyFor, isInitializedForWorkspace, keyFromDirectory } from "./server/canvas/paths";
+import { designKeyFor, isInitializedForWorkspace } from "./server/canvas/paths";
 import { designKeyFromLabels } from "./server/canvas/repo";
 import { createDesignTools } from "./server/canvas/tools";
 import { ENABLED_LABEL } from "./shared/canvas/prompts";
@@ -84,7 +83,7 @@ export default function contribute(server: PluginServerContext) {
   const taxonomy = new TaxonomyStore();
   const workflows = new WorkflowStore();
   const spaces = new SpacesService();
-  const launches = new LaunchService(store, projects, undefined, { workflows, spaces });
+  const launches = new LaunchService(store, projects, undefined, { workflows, spaces, taxonomy });
   const designs = new DesignStatusService({ noteLaunchRecords: async () => (await launches.records()).records });
   const lifecycleState = typeof server.registerSettings === "function" ? server.registerSettings(lifecycleSettings) : null;
   const lifecycle = new TaskLifecycle(launches, async () => {
@@ -271,18 +270,6 @@ export default function contribute(server: PluginServerContext) {
     listActiveAgentIds: () => listActiveAgentIds(paseo),
     readPools: async () => (await taxonomy.read()).pools.map(pool => ({ id: pool.id, name: pool.name })),
   }, filter));
-  handle(designLibraryArtboardRpc, async ({ key, slug, file }) => {
-    const folder = await resolveDesignFolder(key, slug);
-    if (!folder) throw new Error(t("reportExport.errorDesignNotFound", { design: `${key}/${slug}` }));
-    const { html, artboard } = await readArtboardDocument(folder.dir, file);
-    return { html, artboardId: artboard.id, title: artboard.title,
-      ...(artboard.width ? { width: artboard.width } : {}), ...(artboard.height ? { height: artboard.height } : {}) };
-  });
-  handle(designLibraryFolderRpc, async ({ folderKey, title, note }) => updateDesignFolder(folderKey, {
-    ...(title !== undefined ? { title } : {}), ...(note !== undefined ? { note } : {}),
-  }));
-  handle(designLibraryRenameRpc, async ({ key, slug, title }) => renameLibraryDesign(key, slug, title));
-  handle(designLibraryCreateRpc, async ({ folderKey, title }) => createLibraryDesign(folderKey, title));
   handle(designLibraryUpdateMetaRpc, async ({ key, slug, poolId, noteId, title }) => {
     const renamed = title !== undefined ? await renameLibraryDesign(key, slug, title) : null;
     const meta = await updateDesignMeta(key, slug, {
@@ -305,57 +292,7 @@ export default function contribute(server: PluginServerContext) {
       if (settled.stage === "rejected" || settled.stage === "uncertain") throw new Error(settled.error ?? `设计启动失败：${settled.stage}`); // i18n-ignore
       return { agentId: settled.agentId ?? accepted.agentId ?? null, workspaceId: settled.workspaceId ?? accepted.workspaceId ?? null, noteId: note.id };
     }
-    const listed = await projects.list(paseo).catch(() => []);
-    const valid = new Set(listed.map(project => project.projectId));
-    const library = await taxonomy.read().catch(() => null);
-    const pool = poolId ? library?.pools.find(value => value.id === poolId) : undefined;
-    const repoId = resolveNoteRepoId({
-      poolRepoIds: pool?.repoIds ?? [], firstProjectId: listed[0]?.projectId,
-    }, valid);
-    if (!repoId) throw new Error("没有可用的代码仓库，无法开始新设计"); // i18n-ignore
-    const options = await loadLaunchOptions(paseo, repoId, async () => listed);
-    const project = options.project;
-    if (!project) throw new Error("没有可用的代码仓库，无法开始新设计"); // i18n-ignore
-    const explicit = profileId ? options.agents.find(agent => agent.id === profileId) : undefined;
-    const providerReady = (agent: { provider: string }) => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0);
-    if (profileId && (!explicit || !providerReady(explicit))) throw new Error(`Agent 配置不可用或未就绪：${profileId}`); // i18n-ignore
-    const preset = explicit ?? options.agents.find(providerReady) ?? null;
-    if (!preset) throw new Error("没有就绪的 Agent 配置，无法开始新设计"); // i18n-ignore
-    const provider = options.providers.find(value => value.id === preset.provider && value.status === "ready" && value.models.length > 0);
-    if (!provider) throw new Error("没有就绪的 Agent 配置，无法开始新设计"); // i18n-ignore
-    const model = provider.models.find(value => value.id === preset.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
-    const modeId = preset.modeId ?? provider.defaultModeId;
-    const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset.thinkingOptionId) ? preset.thinkingOptionId : model.defaultThinkingOptionId;
-    const presetMeta = await agentPresets(paseo).then(list => list.find(agent => agent.id === preset.id)).catch(() => undefined);
-    const suffix = launchSuffix(launchId);
-    const title = `设计：${brief.trim().slice(0, 40)}`; // i18n-ignore
-    const workspace = await paseo.workspaces.create({
-      idempotencyKey: `project-notes:${launchId}:workspace`,
-      title,
-      source: project.kind === "git"
-        ? { kind: "worktree", projectId: project.id, cwd: project.path, action: "branch-off", branchName: `design/${suffix}`, worktreeSlug: `design-${suffix}` }
-        : { kind: "directory", projectId: project.id, path: project.path },
-    });
-    if (poolId) {
-      // The design folder for this workspace is keyed by its directory; record the pool there before the agent creates any slug.
-      const directory = workspace.directory ?? workspace.current()?.workspaceDirectory ?? null;
-      if (directory) await updateDesignKeyMeta(keyFromDirectory(directory), { poolId });
-      await workspace.setMetadata({ "project-notes.poolId": poolId }).catch(() => undefined);
-    }
-    const agent = await paseo.workspaces.ref(workspace.id).agents.create({
-      idempotencyKey: `project-notes:${launchId}:agent`,
-      config: {
-        provider: `${provider.id}/${model.id}`,
-        ...(modeId ? { modeId } : {}),
-        ...(thinkingOptionId ? { thinkingOptionId } : {}),
-        ...(presetMeta?.featureValues ? { featureValues: presetMeta.featureValues } : {}),
-      },
-      title,
-      autoArchive: false,
-      labels: { [ENABLED_LABEL]: "true" },
-      prompt: `请使用设计画布工具（design_create 等）完成以下新设计，并调用 design_check 检查：\n\n${brief.trim()}`, // i18n-ignore
-    });
-    return { agentId: agent.id, workspaceId: workspace.id };
+    return launches.startStandaloneDesign({ launchId, brief, ...(poolId ? { poolId } : {}), ...(profileId ? { profileId } : {}) }, paseo);
   });
   handle(designLibraryCleanRpc, async ({ key, slug }) => {
     const result = await cleanDesign(key, slug);
@@ -401,7 +338,6 @@ export default function contribute(server: PluginServerContext) {
     return !itemId && revision === result.revision ? { unchanged: true as const, revision } : result;
   });
   handle(projectsRpc, async (_input, { paseo }) => ({ projects: boardProjects(await projects.list(paseo)) }));
-  handle(readBoardRpc, async ({ projectId }) => store.read(projectId));
   handle(uploadMediaRpc, async ({ mime, data }) => ({ ref: await saveMedia(defaultStorageRoot(), mime, data) }));
   handle(uploadMediaPathRpc, async ({ path: file }) => ({ ref: await saveMediaFromPath(defaultStorageRoot(), file) }));
   handle(readMediaRpc, async ({ refs }) => ({ images: await readMediaList(defaultStorageRoot(), refs) }));

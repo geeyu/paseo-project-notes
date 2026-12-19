@@ -15,6 +15,16 @@ await build({
   absWorkingDir: root, entryPoints: ["preview/index.jsx"], bundle: true, outfile: join(output, "app.js"), platform: "browser", format: "iife", target: ["es2020"], jsx: "automatic", logLevel: "warning",
   alias: { "react-native": "react-native-web", "@getpaseo/plugin/client/ui": "./preview/adapter.jsx", "@getpaseo/plugin/client/react-native": "./preview/adapter.jsx", "@getpaseo/plugin/client": "./preview/adapter.jsx" },
   define: { "process.env.NODE_ENV": '"development"', __DEV__: "true" },
+  plugins: [{
+    // The fixture serves no chunk RPCs: hand the desktop canvas directly to the chunk loader seam.
+    name: "preview-canvas-chunk-seam",
+    setup(builder) {
+      builder.onLoad({ filter: /preview[\\/]index\.jsx$/ }, async args => ({
+        contents: `${await readFile(args.path, "utf8")}\nimport { mountCanvas as __previewMountCanvas } from ${JSON.stringify(join(root, "client", "canvas", "canvas.ts"))};\nglobalThis.__paseoCanvasChunkV1 = { mountCanvas: __previewMountCanvas };\n`,
+        loader: "jsx",
+      }));
+    },
+  }],
 });
 await writeFile(join(output, "index.html"), await readFile(join(root, "preview", "index.html")));
 console.log("拾页 fixture preview built (synthetic data, in-memory RPCs).");

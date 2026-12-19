@@ -1,10 +1,10 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
+import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Linking, Platform, Text, TextInput, View } from "react-native";
+import { Linking, Platform, Pressable, Text, TextInput, View } from "react-native";
 import {
   defaultShareHostConfig, formatShareUrl, isShareHostUsable, toReportExportRpcInput,
   type ExportRecord, type ReportExportResult, type ShareHostCandidate, type ShareHostConfig,
@@ -14,7 +14,7 @@ import { Banner, Button, Chip, EmptyState, Segmented, Skeleton, fontSize, hairli
 
 type ShareMode = "lan" | "static";
 const SHARE_MODES: readonly ShareMode[] = ["lan", "static"];
-type ReportListData = { exports: ExportRecord[]; shareConfig: ShareHostConfig; hostCandidates: ShareHostCandidate[] };
+type ReportListData = { exports: ExportRecord[]; shareConfig: ShareHostConfig; hostCandidates: ShareHostCandidate[]; hubBindHost?: string | null };
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
@@ -54,6 +54,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
   const [stopBusy, setStopBusy] = useState<string | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
   const [showCustom, setShowCustom] = useState(false);
+  const [showAddressConfig, setShowAddressConfig] = useState(false);
   const [customDraft, setCustomDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<ReportExportResult | null>(null);
@@ -65,6 +66,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
     setBusy(false);
     setStopBusy(null);
     setShowCustom(false);
+    setShowAddressConfig(false);
     setCustomDraft("");
   }, [open, single?.key, single?.slug]);
   const reportsQuery = useQuery({
@@ -96,8 +98,22 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
     setError(null);
     try {
       const origin = next.customOrigin?.trim();
-      const saved = await saveShareConfigRpc({ mode: next.mode, ...(origin ? { customOrigin: origin } : {}) });
-      queryClient.setQueryData<ReportListData>(["project-notes", "report", "exports"], current => current ? { ...current, shareConfig: saved } : current);
+      const saved = await saveShareConfigRpc({
+        mode: next.mode,
+        ...(origin ? { customOrigin: origin } : {}),
+        ...(next.allowAllInterfaces !== undefined ? { allowAllInterfaces: next.allowAllInterfaces } : {}),
+      });
+      queryClient.setQueryData<ReportListData>(["project-notes", "report", "exports"], current => {
+        if (!current) return current;
+        const nextBind = current.hubBindHost === null || current.hubBindHost === undefined
+          ? current.hubBindHost
+          : saved.mode === "local"
+            ? "127.0.0.1"
+            : saved.allowAllInterfaces
+              ? "0.0.0.0"
+              : (current.hostCandidates.find(c => c.kind === "lan")?.address ?? current.hubBindHost);
+        return { ...current, shareConfig: saved, ...(nextBind !== undefined ? { hubBindHost: nextBind } : {}) };
+      });
       if (saved.mode === "custom") {
         setShowCustom(true);
         setCustomDraft(saved.customOrigin ?? "");
@@ -171,24 +187,35 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
 
   const lanCandidate = hostCandidates.find(candidate => candidate.kind === "lan") ?? hostCandidates.find(candidate => candidate.kind !== "local");
   const otherCandidates = hostCandidates.filter(candidate => candidate.kind !== "local" && candidate.address !== lanCandidate?.address);
+  const hubBindHost = reportsQuery.data?.hubBindHost ?? null;
+  const allowAllInterfaces = shareConfig.allowAllInterfaces === true;
   const configBar = reportsQuery.data ? <View style={{ gap: space.xs, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.lg, backgroundColor: colors.surface1, padding: space.md }}>
     <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("reportExport.shareAddressLabel")}</Text>
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>
+      {t("reportExport.hubBindHost", { host: hubBindHost ?? t("reportExport.hubBindHostNone") })}
+    </Text>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
       <Chip theme={theme} label={lanCandidate ? t("reportExport.shareModeLan", { address: lanCandidate.address }) : t("reportExport.shareModeLanUnavailable")}
-        selected={!showCustom && shareConfig.mode === "lan"} onPress={() => void persistShareConfig({ mode: "lan" })} />
+        selected={!showCustom && shareConfig.mode === "lan"} onPress={() => void persistShareConfig({ ...shareConfig, mode: "lan" })} />
       <Chip theme={theme} label={t("reportExport.shareModeLocal")}
-        selected={!showCustom && shareConfig.mode === "local"} onPress={() => void persistShareConfig({ mode: "local" })} />
+        selected={!showCustom && shareConfig.mode === "local"} onPress={() => void persistShareConfig({ ...shareConfig, mode: "local" })} />
       {otherCandidates.map(candidate => <Chip key={candidate.address} theme={theme} label={candidate.address}
         selected={!showCustom && shareConfig.mode === "custom" && shareConfig.customOrigin === candidate.address}
-        onPress={() => void persistShareConfig({ mode: "custom", customOrigin: candidate.address })} />)}
+        onPress={() => void persistShareConfig({ ...shareConfig, mode: "custom", customOrigin: candidate.address })} />)}
       <Chip theme={theme} label={t("reportExport.shareModeCustom")} selected={showCustom || shareConfig.mode === "custom"} onPress={() => setShowCustom(true)} />
     </View>
+    <Pressable accessibilityRole="checkbox" accessibilityLabel={t("reportExport.allowAllInterfaces")} accessibilityState={{ checked: allowAllInterfaces }}
+      disabled={savingConfig} onPress={() => void persistShareConfig({ ...shareConfig, allowAllInterfaces: !allowAllInterfaces })}
+      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 34, opacity: savingConfig ? 0.6 : pressed ? 0.8 : 1 })}>
+      <Icon name={allowAllInterfaces ? "SquareCheck" : "Square"} size={16} color={allowAllInterfaces ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
+      <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: allowAllInterfaces ? "600" : "400" }}>{t("reportExport.allowAllInterfaces")}</Text>
+    </Pressable>
     {showCustom ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
       <TextInput value={customDraft} onChangeText={setCustomDraft} placeholder={t("reportExport.customOriginPlaceholder")}
         accessibilityLabel={t("reportExport.customOriginLabel")} autoCapitalize="none" autoCorrect={false}
         style={{ flex: 1, minWidth: 0, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: fontSize.small }} />
       <Button theme={theme} label={savingConfig ? t("reportExport.saving") : t("reportExport.saveShareAddress")} size="sm" variant="primary"
-        busy={savingConfig} disabled={savingConfig || !customDraft.trim()} onPress={() => void persistShareConfig({ mode: "custom", customOrigin: customDraft.trim() })} />
+        busy={savingConfig} disabled={savingConfig || !customDraft.trim()} onPress={() => void persistShareConfig({ ...shareConfig, mode: "custom", customOrigin: customDraft.trim() })} />
     </View> : null}
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("reportExport.shareAddressHint")}</Text>
   </View> : null;
@@ -239,13 +266,23 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, textAlign: "center", lineHeight: 17 }}>{t("reportExport.footerHint")}</Text>
         </>;
 
+  const addressSettings = reportsQuery.data && single ? <View style={{ gap: space.xs }}>
+    <Pressable accessibilityRole="button" accessibilityLabel={t("reportExport.shareAddressSettings")} accessibilityState={{ expanded: showAddressConfig }}
+      onPress={() => setShowAddressConfig(value => !value)}
+      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 40, paddingHorizontal: space.md, borderRadius: radius.md,
+        borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
+      <Icon name="Settings2" size={15} color={colors.foregroundMuted} />
+      <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("reportExport.shareAddressSettings")}</Text>
+      <Icon name={showAddressConfig ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
+    </Pressable>
+    {showAddressConfig ? configBar : null}
+  </View> : null;
   return <Modal title={single ? t("reportExport.singleTitle") : t("reportExport.title")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
-      <View style={{ flex: 1, minHeight: 0 }}>
+      <View style={{ maxHeight: "85vh" as never }}>
         {error ? <View style={{ paddingHorizontal: space.lg, paddingTop: space.lg }}><Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /></View> : null}
-        <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-          {configBar}
-          {single ? singleBody : activeBody}
+        <ScrollView style={{ flexGrow: 0, flexShrink: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+          {single ? <>{singleBody}{addressSettings}</> : <>{configBar}{activeBody}</>}
         </ScrollView>
       </View>
     </Modal.Content>

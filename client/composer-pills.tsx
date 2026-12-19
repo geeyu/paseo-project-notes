@@ -13,7 +13,7 @@ import { composerSearchRpc } from "../shared/composer";
 import { composerCapabilitiesRpc } from "../shared/composer-boot";
 import { quickRef, type QuickEntry } from "../shared/quick";
 import type { QuickActions } from "./quick-send";
-import { openDesignDialog, openLatestDesignDialog } from "./design-popover";
+import { openLatestDesignDialog } from "./design-popover";
 
 /** Pick the light or the dark shade of a mark for the composer's ground, by the same contrast rule as the kit. */
 function markColor(surface: string, light: string, dark: string): string {
@@ -25,7 +25,7 @@ function markColor(surface: string, light: string, dark: string): string {
   return 1.05 / (luminance + 0.05) > (luminance + 0.05) / 0.05 ? dark : light;
 }
 /** The kit's violet (prompts), amber (waits for something) and blue (the notes screen) marks. */
-const VIOLET: [string, string] = ["#8B5CF6", "#A78BFA"], AMBER: [string, string] = ["#D97706", "#FBBF24"], BLUE: [string, string] = ["#2563EB", "#60A5FA"], GREEN: [string, string] = ["#059669", "#34D399"];
+const VIOLET: [string, string] = ["#8B5CF6", "#A78BFA"], AMBER: [string, string] = ["#D97706", "#FBBF24"], GREEN: [string, string] = ["#059669", "#34D399"];
 const mark = (name: string, colors: [string, string]) => function PillMark({ theme, size }: PluginButtonIconProps) {
   return <Icon name={name} color={markColor(theme.colors.surface0, colors[0], colors[1])} size={size} />;
 };
@@ -46,9 +46,6 @@ const promptProbes = new WeakMap<object, PromptProbe>();
 export function contributePromptPills(client: PluginClientContext, PromptPopover: ComponentType<PluginButtonContentProps & { quick?: QuickEntry }>, services: { directory: AgentDirectory; quick: QuickStore }, actions: () => Promise<QuickActions>) {
   if (typeof client.addComposerPill !== "function") return { stop: () => undefined, setPromptCount: () => undefined };
   const { directory, quick: store } = services;
-  function NotesIcon({ theme, size }: PluginButtonIconProps) {
-    return <Icon name="NotebookPen" color={markColor(theme.colors.surface0, BLUE[0], BLUE[1])} size={size} />;
-  }
   function DesignIcon({ theme, size }: PluginButtonIconProps) {
     return <Icon name="Palette" color={markColor(theme.colors.surface0, GREEN[0], GREEN[1])} size={size} />;
   }
@@ -89,39 +86,21 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   const library = new Map<string, { workspaceId: string; registration: PluginButtonRegistration }>();
   // Every agent seen, with its workspace, so heads and old pills can be reconciled even while the library pill is hidden.
   const places = new Map<string, string>();
-  // Agents started from a task carry its id: a second pill returns to that task's note, so the workspace never traps you.
-  const back = new Map<string, { workspaceId: string; itemId: string; registration: PluginButtonRegistration }>();
-  const designs = new Map<string, { workspaceId: string; itemId: string; registration: PluginButtonRegistration }>();
-  // One header palette per Space: the latest design is one tap away, even before the note is linked.
-  const headers = new Map<string, { agentId?: string; itemId?: string; registration: PluginButtonRegistration }>();
-  const ensureHeader = (workspaceId: string, agentId: string, itemId?: string) => {
+  // One header palette per Space: the latest design is one tap away, even before the note is linked. It is a
+  // Space-level shortcut (opened by workspaceId), never bound to whichever agent happened to register last.
+  const headers = new Map<string, { registration: PluginButtonRegistration }>();
+  const ensureHeader = (workspaceId: string) => {
     if (typeof client.addHeaderButton !== "function") return;
-    const existing = headers.get(workspaceId);
-    if (existing) { existing.agentId = agentId; if (itemId) existing.itemId = itemId; return; }
-    const entry: { agentId?: string; itemId?: string; registration: PluginButtonRegistration } = { agentId, ...(itemId ? { itemId } : {}) } as { agentId?: string; itemId?: string; registration: PluginButtonRegistration };
-    entry.registration = client.addHeaderButton({ id: "note-latest-design", workspaceId,
-      button: { title: t("boot.latestDesignTitle"), icon: DesignIcon, behavior: { kind: "action", onPress: () => openLatestDesignDialog(workspaceId, entry.agentId, entry.itemId) } } });
-    headers.set(workspaceId, entry);
+    if (headers.has(workspaceId)) return;
+    const registration = client.addHeaderButton({ id: "note-latest-design", workspaceId,
+      button: { title: t("boot.latestDesignTitle"), icon: DesignIcon, behavior: { kind: "action", onPress: () => openLatestDesignDialog(workspaceId) } } });
+    headers.set(workspaceId, { registration });
   };
   const pruneHeaders = () => {
     if (typeof client.addHeaderButton !== "function") return;
     for (const [workspaceId, entry] of [...headers]) {
-      const agents = [...places.entries()].filter(([, workspace]) => workspace === workspaceId).map(([id]) => id);
-      if (agents.length === 0) { entry.registration.remove(); headers.delete(workspaceId); continue; }
-      if (!entry.agentId || !agents.includes(entry.agentId)) {
-        const next = agents[0]!;
-        entry.agentId = next;
-        entry.itemId = back.get(next)?.itemId ?? designs.get(next)?.itemId;
-      }
+      if (![...places.values()].some(workspace => workspace === workspaceId)) { entry.registration.remove(); headers.delete(workspaceId); }
     }
-  };
-  const openNotes = (itemId: string) => {
-    if (typeof client.openScreen === "function") client.openScreen({ screenId: "notes", params: { itemId } });
-    else if (typeof client.openSurface === "function") client.openSurface("notes");
-  };
-  const openDesign = (itemId: string) => {
-    if (typeof client.openScreen === "function") client.openScreen({ screenId: "notes", params: { itemId, view: "design" } });
-    else if (typeof client.openSurface === "function") client.openSurface("notes");
   };
   let stopped = false, capabilities: "none" | "loading" | "loaded" = "none";
   const probeKey = client as unknown as object;
@@ -163,9 +142,9 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     capabilities = "loading";
     client.rpc(composerCapabilitiesRpc, {}).then(result => { if (stopped) return; capabilities = "loaded"; quick.setSteerable(result.steerableProviders); }, () => { capabilities = "none"; });
   };
-  function dropPills(id: string) { library.get(id)?.registration.remove(); library.delete(id); back.get(id)?.registration.remove(); back.delete(id); designs.get(id)?.registration.remove(); designs.delete(id); quick.removeAgent(id); }
+  function dropPills(id: string) { library.get(id)?.registration.remove(); library.delete(id); quick.removeAgent(id); }
   function remove(id: string) { dropPills(id); places.delete(id); pruneHeaders(); }
-  // The library pill exists only while prompts exist: it appears before the task/quick pills and leaves when the last prompt goes.
+  // The library pill exists only while prompts exist: it appears before the quick pills and leaves when the last prompt goes.
   function reconcileLibrary() {
     if (stopped) return;
     const wanted = probe.count > 0 || store.entries().length > 0;
@@ -190,22 +169,8 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
       existingLibrary?.registration.remove();
       library.set(agent.id, { workspaceId: agent.workspaceId, registration: client.addComposerPill({ id: "note-prompts", workspaceId: agent.workspaceId, agentId: agent.id, button: { title: t("boot.pillTitle"), label: t("boot.pillLabel"), icon: PromptIcon, behavior: { kind: "popover", Content: PromptPopover } } }) });
     }
-    ensureHeader(agent.workspaceId, agent.id, agent.itemId ?? undefined);
-    const known = back.get(agent.id);
-    if (agent.itemId) {
-      if (known?.workspaceId !== agent.workspaceId || known?.itemId !== agent.itemId) {
-        known?.registration.remove();
-        back.set(agent.id, { workspaceId: agent.workspaceId, itemId: agent.itemId, registration: client.addComposerPill({ id: "note-task", workspaceId: agent.workspaceId, agentId: agent.id,
-          button: { title: t("boot.backToNotes"), label: t("boot.backToNotesLabel"), icon: NotesIcon, behavior: { kind: "action", onPress: () => openNotes(agent.itemId!) } } }) });
-      }
-      const design = designs.get(agent.id);
-      if (design?.workspaceId !== agent.workspaceId || design?.itemId !== agent.itemId) {
-        design?.registration.remove();
-        designs.set(agent.id, { workspaceId: agent.workspaceId, itemId: agent.itemId, registration: client.addComposerPill({ id: "note-design", workspaceId: agent.workspaceId, agentId: agent.id,
-          button: { title: t("boot.designTitle"), label: t("boot.designLabel"), icon: DesignIcon, behavior: { kind: "action", onPress: () => openDesignDialog(agent.itemId!, agent.id) } } }) });
-      }
-    } else { if (known) { known.registration.remove(); back.delete(agent.id); } const design = designs.get(agent.id); if (design) { design.registration.remove(); designs.delete(agent.id); } }
-    // After the library and task pills: registration order is display order.
+    ensureHeader(agent.workspaceId);
+    // After the library pill: registration order is display order. Task and design live in the chat footer only.
     quick.setAgent(agent);
   }
   const stopDirectory = directory.subscribe(changed => {
@@ -227,8 +192,6 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   const stopText = onTextChange(() => {
     // Presentation only (no behavior): an open library popover stays open.
     for (const pill of library.values()) pill.registration.update({ title: t("boot.pillTitle"), label: t("boot.pillLabel") });
-    for (const pill of back.values()) pill.registration.update({ title: t("boot.backToNotes"), label: t("boot.backToNotesLabel") });
-    for (const pill of designs.values()) pill.registration.update({ title: t("boot.designTitle"), label: t("boot.designLabel") });
     for (const header of headers.values()) header.registration.update({ title: t("boot.latestDesignTitle") });
     quick.refreshText();
   });
@@ -240,8 +203,6 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
       stopText(); stopStore(); stopDirectory(); resized?.remove();
       quick.removeAll();
       for (const id of [...library.keys()]) remove(id);
-      for (const id of [...back.keys()]) remove(id);
-      for (const id of [...designs.keys()]) remove(id);
       for (const entry of headers.values()) entry.registration.remove();
       headers.clear();
     },

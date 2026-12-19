@@ -28,7 +28,14 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, navigation
   const [repoId, setRepoId] = useState<string | null>(null);
   const [launching, setLaunching] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { if (open) setError(null); }, [open]);
+  // Each task gets a clean form: switching rows in the board or reopening starts from the defaults.
+  useEffect(() => {
+    setProfileId(null);
+    setDesignFirst(false);
+    setRepoId(null);
+    setError(null);
+    setLaunching(false);
+  }, [open, item.id]);
   const showModes = item.kind === "task";
   const options = useQuery({
     queryKey: ["project-notes", "launch-options", host.id, currentLanguage(), ""],

@@ -540,12 +540,12 @@ describe("one-click orchestration", () => {
     host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-9", error: null, replayed: false }));
     const root = await mount();
     await press(root, "上线检查");
-    await press(root, "中控 omp");
+    await press(root, "开始处理");
     await advance(0);
     const calls = host.calls.filter(call => call.method === "project-notes.orchestrate");
     expect(calls).toHaveLength(1);
     expect(calls[0]!.input).toMatchObject({ sourceProjectId: "prj_git", itemId, projectId: "prj_git" });
-    expect(host.toasts).toContain("已交给 omp 中控，进度看这条会话");
+    expect(host.toasts).toContain("已开始处理，进度看这条会话");
     // The created conversation opens at once, so a launch that happened in the background is visible.
     expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-9", serverId: "srv-1" });
     expect(host.calls.some(call => call.method === "project-notes.launch")).toBe(false);
@@ -579,7 +579,7 @@ describe("manual Agent pick", () => {
     host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-9", error: null, replayed: false }));
     const root = await mount();
     await press(root, "上线检查");
-    await press(root, "中控 omp");
+    await press(root, "开始处理");
     await advance(0);
     const call = host.calls.filter(entry => entry.method === "project-notes.orchestrate")[0];
     expect(call!.input).not.toHaveProperty("profileId");
@@ -609,7 +609,7 @@ describe("manual Agent pick", () => {
     await advance(0);
     expect(texts(root)).toContain("审查");
     expect(root.findAll(node => is(node, "Modal") && node.props.title === "选择执行 Agent")).toHaveLength(0);
-    await press(root, "中控 omp");
+    await press(root, "开始处理");
     await advance(0);
     const call = host.calls.filter(entry => entry.method === "project-notes.orchestrate")[0];
     expect(call!.input).toMatchObject({ profileId: "review" });
@@ -683,7 +683,7 @@ describe("desktop primary actions", () => {
     const row = root.find(node => is(node, "View") && node.props.testID === "detail-action-row");
     expect(row.props.style).toMatchObject({ flexDirection: "row", alignItems: "stretch", minHeight: 42 });
     const rowLabels = row.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
-    expect(rowLabels).toEqual(["中控 omp", "选 Agent"]);
+    expect(rowLabels).toEqual(["开始处理", "选 Agent"]);
     const chooseIcon = pressables(root, "选 Agent")[0]!.findAll(node => is(node, "Icon")).map(node => node.props.name);
     expect(chooseIcon).toContain("Bot");
   });
@@ -808,5 +808,40 @@ describe("pool name input", () => {
     await act(async () => { await Promise.resolve(); });
     const write = host.calls.filter(call => call.method === "project-notes.taxonomy.write").at(-1)!;
     expect(write.input).toMatchObject({ expectedRevision: 1, operation: { type: "pool.create", name: "中文项目" } });
+  });
+});
+
+describe("project scope and quick filters", () => {
+  it("shows 全部项目 in design and non-task views and syncs the filter panel project scope", async () => {
+    const root = await mount();
+    await press(root, "设计");
+    await advance(0);
+    const scope = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("项目："))[0]!;
+    expect(scope.props.accessibilityLabel).toBe("项目：全部项目");
+    await act(async () => scope.props.onPress());
+    await press(root, "Git 项目");
+    await press(root, "任务");
+    await advance(0);
+    expect(root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "项目：Git 项目").length).toBeGreaterThan(0);
+    await press(root, "筛选");
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git").props.accessibilityState).toMatchObject({ selected: true });
+    await press(root, "全部");
+    await act(async () => { await Promise.resolve(); });
+    const scopeAfter = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("项目："))[0]!;
+    expect(scopeAfter.props.accessibilityLabel).toBe("项目：全部任务");
+  });
+
+  it("shows the project scope entry and 需要处理 / 缺陷 quick chips on phones", async () => {
+    const root = await mount(true);
+    expect(root.findAll(node => node.props.testID === "project-scope").length).toBeGreaterThan(0);
+    const needs = root.find(node => node.props.testID === "quick-needs");
+    const bugs = root.find(node => node.props.testID === "quick-bugs");
+    expect(needs).toBeDefined();
+    expect(bugs).toBeDefined();
+    await act(async () => needs.props.onPress());
+    expect(texts(root).join("\n")).not.toContain("上线检查");
+    await act(async () => bugs.props.onPress());
+    await act(async () => { await Promise.resolve(); });
+    expect(texts(root).join("\n")).not.toContain("上线检查");
   });
 });

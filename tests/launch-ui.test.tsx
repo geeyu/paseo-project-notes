@@ -146,7 +146,27 @@ describe("minimal execution Agent picker", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it("resets design-first, repository and agent state when the task switches", async () => {
+    await mount();
+    await press("审查");
+    await press("先出设计稿");
+    await press("另一个仓库");
+    expect(texts()).toContain("开始设计");
+    item = { ...item, id: `00000000-0000-4000-8000-${(++sequence).toString().padStart(12, "0")}`, repoId: null };
+    await act(async () => { renderer.update(element()); });
+    await advance(0);
+    expect(texts()).toContain("开始处理");
+    expect(texts()).not.toContain("开始设计");
+    await press("开始处理");
+    await advance(0);
+    const call = orchestrations().at(-1)!.input;
+    expect(call).toMatchObject({ itemId: item.id, repoId: project.id });
+    expect(call).not.toHaveProperty("profileId");
+    expect(call).not.toHaveProperty("workflow");
+  });
+
   it("shows an error when the launch receipt is rejected", async () => {
+    await mount();
     host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "rejected", workspaceId: null, agentId: null, error: "所选 Agent 不可用", replayed: false }));
     await mount();
     await press("开始处理");
