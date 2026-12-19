@@ -2,10 +2,6 @@
  * Calendar days for notes, as `YYYY-MM-DD` strings in the reader's local time. A note is due on a day, not at an
  * instant, so no time zone is stored: the string compares and sorts as text.
  */
-export type DueFilter = "all" | "today" | "overdue" | "week";
-export const DUE_FILTERS: DueFilter[] = ["all", "today", "overdue", "week"];
-
-const DAY_MS = 24 * 60 * 60 * 1000;
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /** `YYYY-MM-DD` for a Date, in local time. */
@@ -28,29 +24,11 @@ export function addDays(day: string, delta: number): string {
   return localDay(new Date(date.getFullYear(), date.getMonth(), date.getDate() + delta));
 }
 
-/** Monday..Sunday around the given day, both ends included. */
-export function weekBounds(day: string): { start: string; end: string } {
-  const date = toDate(day) ?? new Date();
-  const sinceMonday = (date.getDay() + 6) % 7;
-  const dayMs = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const start = localDay(new Date(dayMs - sinceMonday * DAY_MS));
-  return { start, end: addDays(start, 6) };
-}
-
 /** How a deadline reads today: done notes are never late, and a hidden deadline is neither. */
 export function dueState(due: string | null | undefined, today: string = localDay(), status?: string): "overdue" | "today" | null {
   if (!due) return null;
   if (due === today) return "today";
   return due < today && status !== "done" ? "overdue" : null;
-}
-
-export function matchesDue(due: string | null | undefined, filter: DueFilter, today: string = localDay()): boolean {
-  if (filter === "all") return true;
-  if (!due) return false;
-  if (filter === "today") return due === today;
-  if (filter === "overdue") return due < today;
-  const { start, end } = weekBounds(today);
-  return due >= start && due <= end;
 }
 
 /** Tags are case-insensitive for comparison but keep the spelling they were typed with. */
@@ -86,25 +64,11 @@ export function collectTags(items: readonly { tags?: readonly string[] }[]): { t
   return [...counts.values()].sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
 }
 
-/** Groups hierarchical tags (`ddd/xxxx`) under their parent; a parent tag itself stays selectable. */
-export function groupTags(tags: readonly string[]): { parent: string; children: string[] }[] {
-  const flat: string[] = [];
-  const grouped = new Map<string, { parent: string; children: string[] }>();
-  for (const tag of tags) {
-    const slash = tag.indexOf("/");
-    if (slash < 0) { flat.push(tag); continue; }
-    const parent = tag.slice(0, slash);
-    let entry = grouped.get(parent);
-    if (!entry) { entry = { parent, children: [] }; grouped.set(parent, entry); }
-    entry.children.push(tag);
-  }
-  return [...(flat.length ? [{ parent: "", children: flat }] : []), ...grouped.values()];
-}
-
-/** A selected tag matches itself and every child under it (`ddd` matches `ddd/xxxx`). */
-export function tagMatches(tag: string, selected: string | null): boolean {
-  if (selected === null) return false;
-  const wanted = tagKey(selected);
-  const key = tagKey(tag);
-  return key === wanted || key.startsWith(`${wanted}/`);
+/** A task's work type, with notes written before types existed read from their tags. */
+export type WorkType = "requirement" | "bug" | "chore";
+export function workTypeOf(item: { workType?: WorkType | null; tags?: readonly string[] }): WorkType {
+  if (item.workType) return item.workType;
+  if (item.tags?.some(tag => /缺陷|bug/i.test(tag))) return "bug";
+  if (item.tags?.some(tag => /杂项|chore/i.test(tag))) return "chore";
+  return "requirement";
 }

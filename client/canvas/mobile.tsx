@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { usePaseo, useRpc } from "@getpaseo/plugin/client";
+import { usePaseo } from "@getpaseo/plugin/client";
 import { copyText, HtmlFrame, type HtmlFrameHandle, Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Image, Linking, Pressable, SafeAreaView, Text, TextInput, View } from "react-native";
@@ -29,9 +29,9 @@ import {
   syncRevisionToDev,
 } from "../../shared/canvas/rpc";
 import { commentsPrompt, newDesignPrompt } from "../../shared/canvas/prompts";
-import { isStarterPlaceholderDesign, starterDraftPrompt } from "../../shared/canvas/view";
+import { COMPARE_OPACITIES, isStarterPlaceholderDesign, starterDraftPrompt } from "../../shared/canvas/view";
 import { HOST_CAPS, PROTOCOL_MARK, RUNTIME_REV, type RuntimeCommand } from "../../shared/canvas/runtime-protocol";
-import type { CallRpc } from "../design-canvas-view";
+
 import { ImageStage, type ImageStageHandle } from "./image-stage";
 import { MobileMoreMenu, MobileNavDrawer, MobileOverlay, type MobileMoreAction } from "./mobile-drawer";
 import {
@@ -44,6 +44,7 @@ import {
 import { MobileOverview } from "./mobile-overview";
 import { MobileReport } from "./mobile-report";
 import { fitScale, parseRuntimeMessage, previewHtml } from "./preview";
+import { describeError, type CallRpc } from "./types";
 
 /** The phone's zoom pill drives the page through this handle, since only the page owns its fit. */
 interface PageCanvasControl {
@@ -54,16 +55,9 @@ interface PageCanvasControl {
 type ViewMode = "desktop" | "phone";
 type ConfirmKind = "approve" | "sync" | "discard";
 
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /** The pin colours the desktop runtime uses, so a comment looks the same on both. */
 const PIN_COLORS: Record<CommentStatus, string> = { pending: "#d97757", sent: "#3b82f6", resolved: "#16a34a" };
 const STATUS_LABELS = { pending: "status_pending", sent: "status_sent", resolved: "status_resolved" } as const;
-/** The comparison overlay cycles off, 50%, 30%, 70% and back off. */
-const COMPARE_OPACITIES = [0, 0.5, 0.3, 0.7] as const;
-const compareOpacity = (step: number): number => COMPARE_OPACITIES[step] ?? 0;
 
 const space = { xs: 4, sm: 8, md: 12, lg: 16 } as const;
 const font = { meta: 12, small: 13, body: 14, title: 16, lg: 20 } as const;
@@ -94,8 +88,8 @@ export interface MobileCanvasPanelProps {
   openAgent?(agentId: string): void;
   /** Closes the container (the top-left button); without it the button returns to the overview. */
   onClose?(): void;
-  /** RPC caller supplied by surfaces outside a contributed plugin surface (e.g. the chat footer). */
-  rpc?: CallRpc;
+  /** RPC caller supplied by the host. */
+  rpc: CallRpc;
   /** Starts an implementation page for a confirmed design (wired to the host canvas handoff). */
   onStartImplementation?(input: { slug: string; title: string; prompt: string }): Promise<"agent" | "chat">;
   /** Opens the design library from the overflow menu when the host supports it. */
@@ -110,61 +104,7 @@ export interface MobileCanvasPanelProps {
 }
 
 export function MobileCanvasPanel(props: MobileCanvasPanelProps) {
-  if (props.rpc) return <MobileCanvasPanelBody {...props} callRpc={props.rpc} />;
-  return <MobileCanvasPanelWithHostRpc {...props} />;
-}
-
-function MobileCanvasPanelWithHostRpc(props: MobileCanvasPanelProps) {
-  const callListDesigns = useRpc(listDesigns);
-  const callGetDesign = useRpc(getDesign);
-  const callGetDesignVersion = useRpc(getDesignVersion);
-  const callPublishDesign = useRpc(publishDesign);
-  const callAddComment = useRpc(addComment);
-  const callMarkCommentsSent = useRpc(markCommentsSent);
-  const callHandoffDesign = useRpc(handoffDesign);
-  const callApproveDesign = useRpc(approveDesign);
-  const callStartRevision = useRpc(startRevision);
-  const callDiscardRevision = useRpc(discardRevision);
-  const callResolveDecision = useRpc(resolveDecision);
-  const callSyncRevisionToDev = useRpc(syncRevisionToDev);
-  const callGetReport = useRpc(getReport);
-  const callRpc = useMemo<CallRpc>(() => {
-    const calls = new Map<unknown, (input: never) => Promise<unknown>>([
-      [listDesigns, callListDesigns],
-      [getDesign, callGetDesign],
-      [getDesignVersion, callGetDesignVersion],
-      [publishDesign, callPublishDesign],
-      [addComment, callAddComment],
-      [markCommentsSent, callMarkCommentsSent],
-      [handoffDesign, callHandoffDesign],
-      [approveDesign, callApproveDesign],
-      [startRevision, callStartRevision],
-      [discardRevision, callDiscardRevision],
-      [resolveDecision, callResolveDecision],
-      [syncRevisionToDev, callSyncRevisionToDev],
-      [getReport, callGetReport],
-    ]);
-    return ((contract: { name: string }, input: unknown) => {
-      const handler = calls.get(contract);
-      if (!handler) return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
-      return handler(input as never);
-    }) as CallRpc;
-  }, [
-    callListDesigns,
-    callGetDesign,
-    callGetDesignVersion,
-    callPublishDesign,
-    callAddComment,
-    callMarkCommentsSent,
-    callHandoffDesign,
-    callApproveDesign,
-    callStartRevision,
-    callDiscardRevision,
-    callResolveDecision,
-    callSyncRevisionToDev,
-    callGetReport,
-  ]);
-  return <MobileCanvasPanelBody {...props} callRpc={callRpc} />;
+  return <MobileCanvasPanelBody {...props} callRpc={props.rpc} />;
 }
 
 function MobileCanvasPanelBody({
@@ -265,7 +205,7 @@ function MobileCanvasPanelBody({
       setDesigns(result.designs);
       return result.designs;
     } catch (failure) {
-      setListError(describe(failure));
+      setListError(describeError(failure));
       return null;
     }
   }, [callRpc, workspaceId]);
@@ -285,7 +225,7 @@ function MobileCanvasPanelBody({
         if (token !== request.current || activeSlugRef.current !== slug) return;
         setView({ slug, view: next });
       } catch (failure) {
-        if (token === request.current && activeSlugRef.current === slug) setDesignError(describe(failure));
+        if (token === request.current && activeSlugRef.current === slug) setDesignError(describeError(failure));
       }
     },
     [callRpc, workspaceId],
@@ -666,7 +606,7 @@ function MobileCanvasPanelBody({
       });
       await copyLink(report.url);
     } catch (failure) {
-      const message = describe(failure);
+      const message = describeError(failure);
       const text = /report-hub was not found/.test(message) ? t("hubUnavailable") : t("publishFailed", { error: message });
       setPublishError(text);
       toast.error(text);
@@ -696,7 +636,7 @@ function MobileCanvasPanelBody({
       // The new comment changed the design's version, so this reads the design back with its pins.
       await loadDesign(slug);
     } catch (failure) {
-      if (activeSlugRef.current === slug) setDraftError(describe(failure));
+      if (activeSlugRef.current === slug) setDraftError(describeError(failure));
     } finally {
       setSavingDraft(false);
     }
@@ -713,7 +653,7 @@ function MobileCanvasPanelBody({
       setBrief("");
       setSent(true);
     } catch (failure) {
-      setSendError(describe(failure));
+      setSendError(describeError(failure));
     } finally {
       setSending(false);
     }
@@ -753,7 +693,7 @@ function MobileCanvasPanelBody({
       setCommentsOpen(false);
       toast.show(t("sent", { count: batch.length }), { variant: "success" });
     } catch (failure) {
-      if (activeSlugRef.current === slug) setCommentsError(describe(failure));
+      if (activeSlugRef.current === slug) setCommentsError(describeError(failure));
     } finally {
       setSendingComments(false);
     }
@@ -789,7 +729,7 @@ function MobileCanvasPanelBody({
       setConfirm(null);
       toast.show(t("approvedToast", { version: result.baseline.version }), { variant: "success" });
     } catch (failure) {
-      setConfirmError(describe(failure));
+      setConfirmError(describeError(failure));
     } finally {
       setConfirmBusy(false);
     }
@@ -803,7 +743,7 @@ function MobileCanvasPanelBody({
       applyWorkflow(activeSlug, result.workflow);
       toast.show(t("revisionStartedToast", { version: result.workflow.workingVersion }), { variant: "success" });
     } catch (failure) {
-      toast.error(t("actionFailed", { error: describe(failure) }));
+      toast.error(t("actionFailed", { error: describeError(failure) }));
     } finally {
       setActionBusy(null);
     }
@@ -824,7 +764,7 @@ function MobileCanvasPanelBody({
       setConfirm(null);
       toast.show(t("discardedToast"), { variant: "success" });
     } catch (failure) {
-      setConfirmError(describe(failure));
+      setConfirmError(describeError(failure));
     } finally {
       setConfirmBusy(false);
     }
@@ -860,7 +800,7 @@ function MobileCanvasPanelBody({
       setConfirm(null);
       toast.show(t("syncedToast"), { variant: "success" });
     } catch (failure) {
-      setConfirmError(describe(failure));
+      setConfirmError(describeError(failure));
     } finally {
       setConfirmBusy(false);
     }
@@ -877,7 +817,7 @@ function MobileCanvasPanelBody({
       await paseo.agents.ref(agentId).send(starterDraftPrompt(current.manifest.title, activeSlug));
       toast.show(t("starterDraftSent"), { variant: "success" });
     } catch (failure) {
-      toast.show(t("starterDraftFailed", { error: describe(failure) }), { variant: "error" });
+      toast.show(t("starterDraftFailed", { error: describeError(failure) }), { variant: "error" });
     } finally {
       setActionBusy(null);
     }
@@ -901,7 +841,7 @@ function MobileCanvasPanelBody({
         toast.show(t("implementationStartedToast"), { variant: "success" });
       }
     } catch (failure) {
-      toast.error(t("startImplementationFailed", { error: describe(failure) }));
+      toast.error(t("startImplementationFailed", { error: describeError(failure) }));
     } finally {
       setActionBusy(null);
     }
@@ -989,7 +929,7 @@ function MobileCanvasPanelBody({
               annotate={annotate && artboard.kind !== "image"}
               pins={boardComments}
               compare={
-                compareBoard?.image ? { source: compareBoard.image, opacity: compareOpacity(compareStep) } : null
+                compareBoard?.image ? { source: compareBoard.image, opacity: COMPARE_OPACITIES[compareStep] ?? 0 } : null
               }
               onOpenComment={setOpenComment}
               fit={fitFor(artboard)}

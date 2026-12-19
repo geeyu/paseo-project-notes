@@ -208,9 +208,8 @@ describe("configured workflow stages", () => {
 
   it("loads a stored workflow config and validates revisions", async () => {
     const dir = await mkdtemp(join(tmpdir(), "notes-workflow-store-")); roots.push(dir);
-    const store = new WorkflowStore(dir);
-    await store.write(0, { workflows: { default: "direct", items: { direct: { name: "改名", stages: [{ id: "run", agent: "implementation" }] } } } });
-    const config = (await store.read()).config;
+    await writeFile(join(dir, "workflows.json"), JSON.stringify({ revision: 1, workflows: { default: "direct", items: { direct: { name: "改名", stages: [{ id: "run", agent: "implementation" }] } } } }));
+    const config = (await new WorkflowStore(dir).read()).config;
     expect(orchestrationInput(input, item(childId, "任务", "正文"), options, null, null, config)).toMatchObject({ profileId: "implementation" });
   });
 });

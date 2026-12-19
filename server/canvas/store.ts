@@ -215,12 +215,6 @@ async function writeWorkflowFile(dir: string, workflow: DesignWorkflowFile): Pro
   await writeFileAtomic(path.join(dir, WORKFLOW_FILE), `${JSON.stringify(designWorkflowFileSchema.parse(workflow), null, 2)}\n`);
 }
 
-export async function writeWorkflow(root: string, slug: string, workflow: DesignWorkflowFile, designKey?: string): Promise<void> {
-  const dir = designDir(root, slug, designKey);
-  await ensureDesignExists(dir, slug);
-  await writeWorkflowFile(dir, workflow);
-}
-
 /** Reads, changes and writes workflow.json under the same per-design lock as comments. */
 export function updateWorkflow<T>(
   root: string,
@@ -598,12 +592,6 @@ export function readReports(root: string, slug: string, designKey?: string): Pro
   return readReportsFromDir(designDir(root, slug, designKey));
 }
 
-export async function writeReports(root: string, slug: string, file: ReportsFile, designKey?: string): Promise<void> {
-  const dir = designDir(root, slug, designKey);
-  await ensureDesignExists(dir, slug);
-  await writeFileAtomic(path.join(dir, REPORTS_FILE), `${JSON.stringify(reportsFileSchema.parse(file), null, 2)}\n`);
-}
-
 export interface AddReportInput {
   id: string;
   title: string;
@@ -962,33 +950,6 @@ async function designVersionFromDir(dir: string): Promise<string> {
   return hash(await Promise.all(files.map(statKey)));
 }
 
-/** When a file of the design last changed, in ms since the epoch; 0 when none could be read. */
-export async function designUpdatedAt(root: string, slug: string, designKey?: string): Promise<number> {
-  const files: string[] = [];
-  await walk(designDir(root, slug, designKey), files);
-  const times = await Promise.all(
-    files.map((file) =>
-      stat(file).then(
-        (info) => info.mtimeMs,
-        () => 0,
-      ),
-    ),
-  );
-  return Math.round(Math.max(0, ...times));
-}
-
-/** The agent that created each design, by slug. */
-export async function readDesignAgents(root: string, designKey?: string): Promise<Record<string, string>> {
-  try {
-    const parsed = canvasFileSchema.safeParse(
-      JSON.parse(await readFile(path.join(designRoot(root, designKey), CANVAS_FILE), "utf8")),
-    );
-    return parsed.success ? (parsed.data.agents ?? {}) : {};
-  } catch {
-    return {};
-  }
-}
-
 /** Remembers which agent created a design in the key folder's canvas.json. */
 export function rememberDesignAgent(root: string, slug: string, agentId: string, designKey?: string): Promise<void> {
   const file = path.join(designRoot(root, designKey), CANVAS_FILE);
@@ -1160,13 +1121,6 @@ export async function importDesign(root: string, zip: Buffer, designKey?: string
 function slugify(title: string): string {
   const slug = title.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   return slug || "design";
-}
-
-/** The design's first artboard, as a preview of it. */
-export async function coverView(root: string, slug: string, designKey?: string): Promise<ArtboardView | null> {
-  const read = await readManifest(root, slug, designKey);
-  const first = read.manifest?.artboards[0];
-  return first ? renderArtboard(root, slug, first, designKey) : null;
 }
 
 export async function listVersion(root: string, designKey?: string): Promise<string> {

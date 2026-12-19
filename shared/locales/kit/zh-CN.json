@@ -141,32 +141,5 @@
     "tooManyForAgent": "给这个 Agent 排队的消息太多了，请先处理掉一些。",
     "movedOnScheduled": "这是定时消息：到点时发现排队之后会话里又有了新消息，还要发吗？",
     "unsureScheduled": "这是定时消息：到点时发现排队之后会话有了变化，分不清是不是别人发的消息，还要发吗？"
-  },
-  "kitLanguage": {
-    "title": "语言",
-    "label": "界面语言",
-    "hint": "这个插件界面里的文字。跟随系统时按设备语言选择，没有这种语言就用英文。",
-    "auto": "跟随系统（{name}）",
-    "custom": "{name}（自定义，{percent}%）",
-    "customOverride": "{name}（含你的修改）",
-    "folderLabel": "添加其他语言",
-    "folderHint": "把翻译文件放进 {folder}，文件名用语言代码，如 ko.json。可以从 templates/en.json 或 templates/zh-CN.json 复制一份再翻译；没翻译的条目显示英文。",
-    "rescanLabel": "改过语言文件后",
-    "rescan": "重新读取",
-    "issuesLabel": "{file} 里有问题",
-    "loading": "正在读取可用的语言…",
-    "loadFailed": "读不到可用的语言：{error}",
-    "saveFailed": "没能保存：{error}",
-    "issueNotObject": "文件内容不是 JSON 对象。",
-    "issueNotSection": "「{id}」不是一组文案。",
-    "issueUnknownMessage": "「{id}」不是这个插件的文案（已忽略）。",
-    "issueBadShape": "「{id}」必须是文字，或带 \"other\" 的单复数形式。",
-    "issueTooLong": "「{id}」太长，或含有控制字符。",
-    "issueBadPlaceholder": "「{id}」用了 {detail}，这条文案没有这些占位符。",
-    "issueLink": "这个文件是链接，请把文件本身放进来。",
-    "issueOpen": "打不开这个文件（{detail}）。",
-    "issueNotFile": "这不是普通文件。",
-    "issueTooBig": "文件超过 2 MB。",
-    "issueBadJson": "不是有效的 JSON：{detail}"
   }
 }

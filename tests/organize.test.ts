@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, collectTags, dueState, localDay, matchesDue, normalizeTags, tagKey, weekBounds } from "../shared/organize";
+import { addDays, collectTags, dueState, localDay, normalizeTags, tagKey, workTypeOf } from "../shared/organize";
 
 describe("calendar days", () => {
   it("builds and shifts local days across month, year and DST boundaries", () => {
@@ -11,11 +11,6 @@ describe("calendar days", () => {
     expect(addDays("nonsense", 1)).toBe("nonsense");
   });
 
-  it("spans Monday to Sunday", () => {
-    expect(weekBounds("2026-11-16")).toEqual({ start: "2026-11-16", end: "2026-11-22" });
-    expect(weekBounds("2026-11-22")).toEqual({ start: "2026-11-16", end: "2026-11-22" });
-    expect(weekBounds("2026-11-18")).toEqual({ start: "2026-11-16", end: "2026-11-22" });
-  });
 });
 
 describe("deadline filters", () => {
@@ -28,15 +23,14 @@ describe("deadline filters", () => {
     expect(dueState(null, today, "todo")).toBeNull();
   });
 
-  it("matches today, overweight and this week", () => {
-    expect(matchesDue("2026-11-15", "overdue", today)).toBe(true);
-    expect(matchesDue(today, "overdue", today)).toBe(false);
-    expect(matchesDue(today, "today", today)).toBe(true);
-    expect(matchesDue(null, "today", today)).toBe(false);
-    expect(matchesDue("2026-11-16", "week", today)).toBe(true);
-    expect(matchesDue("2026-11-22", "week", today)).toBe(true);
-    expect(matchesDue("2026-11-23", "week", today)).toBe(false);
-    expect(matchesDue(null, "all", today)).toBe(true);
+});
+
+describe("work types", () => {
+  it("uses the stored type, else infers from legacy tags", () => {
+    expect(workTypeOf({ workType: "chore", tags: ["bug"] })).toBe("chore");
+    expect(workTypeOf({ workType: null, tags: ["缺陷修复"] })).toBe("bug");
+    expect(workTypeOf({ workType: null, tags: ["杂项"] })).toBe("chore");
+    expect(workTypeOf({ workType: null, tags: ["需求"] })).toBe("requirement");
   });
 });
 

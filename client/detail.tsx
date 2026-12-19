@@ -8,7 +8,7 @@ import { Modal, Icon, TextInput, useToast } from "@getpaseo/plugin/client/react-
 import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { Banner, Button, Chip, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
-import { MARK_HUES, NoteMeta, StatusSegmented, type NoteActions, type SpaceSectionInfo } from "./ui";
+import { MARK_HUES, NoteMeta, StatusSegmented, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignListCard, designStatusList } from "./design";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
@@ -140,7 +140,7 @@ export function resolveDetailActions(input: DetailActionInput): DetailActionReso
  * Order follows the board design: title/meta → state-driven actions → this task's pages → its Space → body → the rest
  * (filing, children, deadline, tags, pin/priority/delete, snapshots) → launch records last.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onManage, spaceInfo = null, spacePages, concurrent, onOpenSpace, primaryFooter = false, tab: controlledTab, onTabChange }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onManage, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, tab: controlledTab, onTabChange }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
@@ -165,7 +165,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   /** Opens 项目管理 from a blocked start (missing role / skills). */
   onManage?: () => void;
   /** The Space this task belongs to and the pages the Space panel knows of it. */
-  spaceInfo?: SpaceSectionInfo | null; spacePages?: readonly SpacePage[]; concurrent?: number; onOpenSpace?: (workspaceId?: string) => void;
+  spaceInfo?: { workspaceId: string } | null; spacePages?: readonly SpacePage[]; onOpenSpace?: (workspaceId?: string) => void;
   /** Phone detail renders outside the board modal and keeps its own pinned primary bar; desktop renders inline. */
   primaryFooter?: boolean;
   /** The board may own the tab so the phone footer can hide task controls while 设计稿 is showing. */

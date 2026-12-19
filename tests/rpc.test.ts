@@ -12,7 +12,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import contribute from "../index.server";
 import { INBOX_DESCRIPTION, projectsRpc, readBoardRpc, readDashboardRpc, writeBoardRpc, type NoteFields } from "../shared/board";
 import { bindNewNoteRpc, launchesRpc, launchOptionsRpc, spaceDraftRpc, launchRpc, launchStatusRpc, orchestrateRpc, workspaceNoteRpc, type LaunchInput } from "../shared/launch";
-import { workflowsReadRpc, workflowsWriteRpc } from "../shared/workflows";
+import { workflowsReadRpc } from "../shared/workflows";
 import { closeSpaceRpc, spacePanelRpc } from "../shared/spaces";
 import { designLibraryCleanRpc, designLibraryListRpc, reportListRpc, reportStopRpc } from "../shared/report-rpc";
 import { readTaxonomyRpc, writeTaxonomyRpc } from "../shared/taxonomy";
@@ -111,12 +111,13 @@ function host(paseo: FakePaseo) {
 let home = "";
 beforeEach(async () => { home = await mkdtemp(join(tmpdir(), "project-notes-rpc-")); process.env.PASEO_HOME = home; await mkdir(join(home, "plugin-data/project-notes"), { recursive: true }); await writeFile(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" })); });
 afterEach(async () => { await rm(home, { recursive: true, force: true }); });
+async function writeWorkflows(patch: Record<string, unknown>, revision = 1) { await writeFile(join(home, "plugin-data", "project-notes", "workflows.json"), JSON.stringify({ revision, ...patch })); }
 
 describe("board RPCs", () => {
   it("registers every contract and serves dashboard deltas through validated RPCs", async () => {
     const paseo = fakePaseo();
     const { call, handlers, cleanup } = host(paseo);
-    expect([...handlers.keys()].sort()).toEqual(["project-notes.analyze", "project-notes.bind-new-note", "project-notes.bind-workspace", "project-notes.bindable-workspaces", "project-notes.canvas.add_comment", "project-notes.canvas.approve_design", "project-notes.canvas.delete_comment", "project-notes.canvas.delete_design", "project-notes.canvas.design_repo_status", "project-notes.canvas.design_repo_sync", "project-notes.canvas.discard_revision", "project-notes.canvas.edit_text", "project-notes.canvas.export_design", "project-notes.canvas.get_cover", "project-notes.canvas.get_design", "project-notes.canvas.get_design_version", "project-notes.canvas.get_report", "project-notes.canvas.handoff_design", "project-notes.canvas.import_design", "project-notes.canvas.init_canvas", "project-notes.canvas.list_designs", "project-notes.canvas.list_home", "project-notes.canvas.mark_comments_sent", "project-notes.canvas.move_artboard", "project-notes.canvas.move_element", "project-notes.canvas.publish_design", "project-notes.canvas.rename_design", "project-notes.canvas.resolve_decision", "project-notes.canvas.save_tweaks", "project-notes.canvas.start_revision", "project-notes.canvas.submit_review", "project-notes.canvas.sync_revision_to_dev", "project-notes.canvas.update_comment", "project-notes.canvas.uses_canvas", "project-notes.canvas.watch_design", "project-notes.canvas.watch_home", "project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.design-library.artboard", "project-notes.design-library.clean", "project-notes.design-library.create", "project-notes.design-library.folder", "project-notes.design-library.list", "project-notes.design-library.rename", "project-notes.design-status", "project-notes.file.read", "project-notes.history", "project-notes.launch", "project-notes.launch-cancel-queued", "project-notes.launch-options", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.media.upload-path", "project-notes.orchestrate", "project-notes.projects", "project-notes.prompt.environment", "project-notes.quick.note", "project-notes.quick.send", "project-notes.read", "project-notes.report.export", "project-notes.report.list", "project-notes.report.stop", "project-notes.space-close", "project-notes.space-draft", "project-notes.space-panel", "project-notes.taxonomy.read", "project-notes.taxonomy.write", "project-notes.unbind-workspace", "project-notes.workflows.read", "project-notes.workflows.write", "project-notes.workspace-note", "project-notes.write"]);
+    expect([...handlers.keys()].sort()).toEqual(["project-notes.analyze", "project-notes.bind-new-note", "project-notes.bind-workspace", "project-notes.bindable-workspaces", "project-notes.canvas.add_comment", "project-notes.canvas.approve_design", "project-notes.canvas.delete_comment", "project-notes.canvas.delete_design", "project-notes.canvas.discard_revision", "project-notes.canvas.edit_text", "project-notes.canvas.export_design", "project-notes.canvas.get_design", "project-notes.canvas.get_design_version", "project-notes.canvas.get_report", "project-notes.canvas.handoff_design", "project-notes.canvas.import_design", "project-notes.canvas.list_designs", "project-notes.canvas.mark_comments_sent", "project-notes.canvas.move_artboard", "project-notes.canvas.move_element", "project-notes.canvas.publish_design", "project-notes.canvas.rename_design", "project-notes.canvas.resolve_decision", "project-notes.canvas.save_tweaks", "project-notes.canvas.start_revision", "project-notes.canvas.submit_review", "project-notes.canvas.sync_revision_to_dev", "project-notes.canvas.update_comment", "project-notes.canvas.watch_design", "project-notes.client-chunk.get", "project-notes.composer.attachments", "project-notes.composer.capabilities", "project-notes.composer.search", "project-notes.dashboard", "project-notes.deferred.cancel", "project-notes.deferred.enqueue", "project-notes.deferred.list", "project-notes.deferred.resume", "project-notes.deferred.send", "project-notes.design-library.artboard", "project-notes.design-library.clean", "project-notes.design-library.create", "project-notes.design-library.folder", "project-notes.design-library.list", "project-notes.design-library.rename", "project-notes.design-status", "project-notes.file.read", "project-notes.history", "project-notes.launch", "project-notes.launch-cancel-queued", "project-notes.launch-options", "project-notes.launch-status", "project-notes.launches", "project-notes.media.read", "project-notes.media.upload", "project-notes.media.upload-path", "project-notes.orchestrate", "project-notes.projects", "project-notes.prompt.environment", "project-notes.quick.note", "project-notes.quick.send", "project-notes.read", "project-notes.report.export", "project-notes.report.list", "project-notes.report.stop", "project-notes.space-close", "project-notes.space-draft", "project-notes.space-panel", "project-notes.taxonomy.read", "project-notes.taxonomy.write", "project-notes.unbind-workspace", "project-notes.workflows.read", "project-notes.workspace-note", "project-notes.write"]);
     const empty = await call(readDashboardRpc, {});
     if (empty.unchanged) throw new Error("expected data");
     expect(empty.boards).toEqual([]);
@@ -163,17 +164,17 @@ describe("board RPCs", () => {
 });
 
 describe("configuration RPCs", () => {
-  it("reads and writes workflows with a revision check and merges the shipped defaults", async () => {
+  it("reads the user overlay merged over the shipped workflow defaults", async () => {
     const { call } = host(fakePaseo());
     const initial = await call(workflowsReadRpc, {});
     expect(initial.revision).toBe(0);
     expect(initial.config.space).toMatchObject({ mode: "per-task", isolation: "worktree", concurrent: 1 });
     expect(initial.defaults.workflows.items.direct).toBeTruthy();
-    const written = await call(workflowsWriteRpc, { expectedRevision: 0, config: { space: { concurrent: 2 }, workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator", skills: [] }] } } } } });
+    await writeWorkflows({ space: { concurrent: 2 }, workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator", skills: [] }] } } } });
+    const written = await call(workflowsReadRpc, {});
     expect(written.revision).toBe(1);
     expect(written.config.space.concurrent).toBe(2);
     expect(written.config.templates.task).toBe(initial.defaults.templates.task);
-    await expect(call(workflowsWriteRpc, { expectedRevision: 0, config: { space: { concurrent: 3 } } })).rejects.toThrow(/另一处修改/);
   });
 
   it("validates a pool's repository bindings against the current projects", async () => {
@@ -239,7 +240,7 @@ describe("Space cleanup on pool changes", () => {
   it("drops a repo Space when its pool unbound that repository, and logs repo-unbound", async () => {
     const paseo = fakePaseo();
     const { call } = host(paseo);
-    await call(workflowsWriteRpc, { expectedRevision: 0, config: { space: { mode: "per-repo" } } });
+    await writeWorkflows({ space: { mode: "per-repo" } });
     const base = await call(readTaxonomyRpc, {});
     const withPool = await call(writeTaxonomyRpc, { expectedRevision: base.revision, operation: { type: "pool.create", name: "多仓库池" } });
     const poolId = withPool.pools.find(pool => pool.name === "多仓库池")!.id;
@@ -255,7 +256,7 @@ describe("Space cleanup on pool changes", () => {
   it("keeps a repo Space while an active task still belongs to that repository", async () => {
     const paseo = fakePaseo();
     const { call } = host(paseo);
-    await call(workflowsWriteRpc, { expectedRevision: 0, config: { space: { mode: "per-repo" } } });
+    await writeWorkflows({ space: { mode: "per-repo" } });
     const base = await call(readTaxonomyRpc, {});
     const withPool = await call(writeTaxonomyRpc, { expectedRevision: base.revision, operation: { type: "pool.create", name: "多仓库池" } });
     const poolId = withPool.pools.find(pool => pool.name === "多仓库池")!.id;
@@ -471,7 +472,7 @@ describe("launch RPCs", () => {
   it("shows the reusable Space panel and closes it by hand without touching tasks", async () => {
     const paseo = fakePaseo();
     const { call } = host(paseo);
-    await call(workflowsWriteRpc, { expectedRevision: 0, config: { space: { mode: "per-pool", isolation: "local" } } });
+    await writeWorkflows({ space: { mode: "per-pool", isolation: "local" } });
     const itemId = await seed(call);
     await call(launchRpc, launchInput(itemId, { launchId: "launch-space-panel" }));
     expect(await settle(call, "launch-space-panel")).toMatchObject({ stage: "started", workspaceId: "wks_0000000000000001", spaceId: "wks_0000000000000001" });
@@ -511,7 +512,7 @@ describe("launch RPCs", () => {
   it("refuses orchestration when a role explicitly maps to a provider that is not ready", async () => {
     const paseo = fakePaseo();
     const { call } = host(paseo);
-    await call(workflowsWriteRpc, { expectedRevision: 0, config: { roles: { orchestrator: "implementation", designer: "implementation" } } });
+    await writeWorkflows({ roles: { orchestrator: "implementation", designer: "implementation" } });
     const created = await call(writeBoardRpc, { projectId: "prj_git", requestId: "orchestrate-no-omp", operation: { type: "create", fields } });
     await expect(call(orchestrateRpc, { launchId: "launch-orchestrate-02", sourceProjectId: "prj_git", itemId: created.itemId, projectId: "prj_git" })).rejects.toThrow(/omp/);
     expect(paseo.log.workspaces).toHaveLength(0);

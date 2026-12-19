@@ -2,7 +2,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DesignStatusService, designLibraryDir } from "../server/design-status";
+import { DesignStatusService } from "../server/design-status";
+import { designLibraryRoot } from "../server/design-library";
 
 const homes: string[] = [];
 afterEach(async () => { await Promise.all(homes.splice(0).map(home => rm(home, { recursive: true, force: true }))); });
@@ -147,7 +148,7 @@ describe("design status", () => {
 
   it("resolves the default library from PASEO_HOME", async () => {
     const root = await home();
-    const designsRoot = designLibraryDir(root);
+    const designsRoot = designLibraryRoot({ PASEO_HOME: root });
     await mkdir(join(designsRoot, key, "checkout"), { recursive: true });
     await writeFile(join(designsRoot, key, "checkout", "design.json"), JSON.stringify(manifest));
     const previous = process.env.PASEO_HOME;

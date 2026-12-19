@@ -3,7 +3,7 @@ import { act, createElement, forwardRef, useImperativeHandle, type ReactNode } f
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import type { PluginRpcContract } from "@getpaseo/plugin";
 import type { DesignView } from "../shared/canvas/rpc";
-import type { CallRpc } from "../client/design-canvas-view";
+import type { CallRpc } from "../client/canvas/types";
 
 const host = vi.hoisted(() => ({
   calls: [] as Array<{ name: string; input: unknown }>,

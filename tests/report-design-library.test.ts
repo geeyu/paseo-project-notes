@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { DesignLibrary, cleanDesign, createLibraryDesign, listActiveDesigns, readDesignFolders, renameLibraryDesign, restoreDesignSnapshot, snapshotDesign, updateDesignFolder } from "../server/design-library";
+import { DesignLibrary, cleanDesign, createLibraryDesign, listDesigns, readDesignFolders, renameLibraryDesign, restoreDesignSnapshot, snapshotDesign, updateDesignFolder } from "../server/design-library";
 
 const directories: string[] = [];
 
@@ -188,7 +188,7 @@ describe("DesignLibrary", () => {
     await renameLibraryDesign(created.key, created.slug, "改名后的设计稿", env);
     expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).title).toBe("改名后的设计稿");
     expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).artboards).toHaveLength(1);
-    expect((await listActiveDesigns(env)).map(item => `${item.key}/${item.slug}`)).toContain(`${created.key}/${created.slug}`);
+    expect((await listDesigns({ env })).map(item => `${item.key}/${item.slug}`)).toContain(`${created.key}/${created.slug}`);
 
     const cleaned = await cleanDesign(created.key, created.slug, { env });
     expect(cleaned.removed).toEqual([`${created.key}/${created.slug}`]);

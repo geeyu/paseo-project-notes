@@ -1,5 +1,4 @@
-import type { QuickSendResult } from "../shared/quick-send";
-import type { QuickConsent } from "./quick-pills";
+import type { QuickConsent, QuickSendResult } from "../shared/quick-send";
 
 /** One press of a one-tap pill: which prompt to which agent, and what the user agreed to (「等…再发」 is `wait`). */
 export type QuickRequest = { agentId: string; projectId: string; itemId: string; wait?: boolean; consent?: QuickConsent };

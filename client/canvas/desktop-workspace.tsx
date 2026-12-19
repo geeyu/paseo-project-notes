@@ -29,7 +29,7 @@ import {
   starterDraftPrompt,
 } from "../../shared/canvas/view";
 import type { DesignLibraryEntryView } from "../../shared/report";
-import type { CallRpc } from "../design-canvas-view";
+import { describeError, type CallRpc } from "./types";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 type TranslateMessages = (key: string, values?: Record<string, string>) => string;
@@ -56,10 +56,6 @@ export interface DesktopWorkspaceProps {
   onStartImplementation?(input: { slug: string; title: string; prompt: string }): Promise<"agent" | "chat">;
   onRenameDesign?(): void;
   onOpenStorage?(): void;
-}
-
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 function requestId(kind: string): string {
@@ -202,7 +198,7 @@ export function DesktopWorkspace({
       await work();
       refreshCaches();
     } catch (failure) {
-      setActionError(t("actionFailed", { error: describe(failure) }));
+      setActionError(t("actionFailed", { error: describeError(failure) }));
     } finally {
       setActionBusy(null);
     }
@@ -297,7 +293,7 @@ export function DesktopWorkspace({
       await paseo.agents.ref(entry.agentId).send(starterDraftPrompt(manifest.title, entry.slug));
       setNotice(t("starterDraftSent"));
     } catch (failure) {
-      setActionError(t("starterDraftFailed", { error: describe(failure) }));
+      setActionError(t("starterDraftFailed", { error: describeError(failure) }));
     } finally {
       setActionBusy(null);
     }
@@ -564,7 +560,7 @@ export function DesktopWorkspace({
             <View style={{ flex: 1, minHeight: 0, alignItems: "center" }}>
               <View style={{ width: "100%", maxWidth: 860, flex: 1, minHeight: 0, overflow: "scroll" as never }}>
                 {!displayedView ? <View style={{ padding: 24 }}><Text style={{ color: baselineQuery.isError ? danger : muted, fontSize: FONT.small }}>
-                  {baselineQuery.isError ? t("desktopBaselineLoadFailed", { error: describe(baselineQuery.error) }) : query.isError ? t("error", { error: describe(query.error) }) : query.isPending || baselineQuery.isPending ? t("loading") : t("desktopNoDesign")}
+                  {baselineQuery.isError ? t("desktopBaselineLoadFailed", { error: describeError(baselineQuery.error) }) : query.isError ? t("error", { error: describeError(query.error) }) : query.isPending || baselineQuery.isPending ? t("loading") : t("desktopNoDesign")}
                 </Text></View>
                   : view && mode.kind === "report" && selectedReport && !baselineVersion
                     ? <DesktopReport theme={theme} meta={selectedReport} artboards={view.artboards} load={() => callRpc(getReport, { workspaceId, slug: entry.slug, reportId: selectedReport.id }) as Promise<ReportContent>} t={t} />
@@ -660,7 +656,7 @@ function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onResolve }: 
   const submit = async () => {
     if (busy || readOnly) return;
     setError(null);
-    try { await onResolve(decision.id, selected); } catch (failure) { setError(describe(failure)); }
+    try { await onResolve(decision.id, selected); } catch (failure) { setError(describeError(failure)); }
   };
   return <View style={{ padding: 10, gap: 6, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -897,7 +893,7 @@ function DesktopReport({ theme, meta, artboards, load, t }: {
     let live = true;
     setLoading(true);
     setError(null);
-    load().then(next => { if (!live) return; setContent(next); setLoading(false); }, (failure: unknown) => { if (!live) return; setError(describe(failure)); setLoading(false); });
+    load().then(next => { if (!live) return; setContent(next); setLoading(false); }, (failure: unknown) => { if (!live) return; setError(describeError(failure)); setLoading(false); });
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [meta.id, meta.updatedAt, attempt]);

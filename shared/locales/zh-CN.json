@@ -92,8 +92,6 @@
     "collapseTitle": "收起 {title}",
     "expandTitle": "展开 {title}",
     "metaSeparator": "·",
-    "overdue": "逾期",
-    "dueToday": "今天到期",
     "clearPriority": "取消重点：{title}",
     "markPriority": "标记重点：{title}",
     "unpin": "取消置顶：{title}",
@@ -637,13 +635,6 @@
     "badRef": "不支持的图片引用：{ref}",
     "notFile": "不是文件：{ref}"
   },
-  "projectPicker": {
-    "search": "搜索项目",
-    "searchHint": "搜索项目或路径",
-    "unavailable": "不可用",
-    "loading": "正在读取项目…",
-    "noMatches": "没有匹配的项目"
-  },
   "enhance": {
     "goalHeading": "目标",
     "scopeHeading": "范围",
@@ -817,7 +808,6 @@
     "statusDone": "已完成"
   },
   "workflows": {
-    "revision": "工作流配置已被另一处修改，请刷新后重新保存。",
     "templateInvalid": "模板变量 {name} 不受支持。",
     "roleUnmapped": "角色 {role} 未配置对应的 Agent 配置。",
     "stageAgentMissing": "阶段 {stage} 未指定角色或 Agent 配置。",
@@ -840,10 +830,6 @@
     "keyMissing": "无法确定任务所属的 Space。",
     "spaceClosed": "Space 已关闭，排队中的启动已取消。",
     "queuedCancelled": "已取消排队。"
-  },
-  "workflowSettings": {
-    "levelError": "错误",
-    "levelWarning": "警告"
   },
   "designLibrary": {
     "title": "设计稿",
@@ -1051,14 +1037,9 @@
     "emptyPoolBody": "启动任务需要一个仓库来确定 Space。绑定后，首次启动会创建 Space 并复用。"
   },
   "taskPages": {
-    "title": "本任务的页面",
-    "empty": "还没有页面。启动后会出现在这里。",
     "stageDesign": "设计",
     "stageImplement": "实现",
     "stageReview": "评审",
-    "stagePage": "页面",
-    "openDesign": "打开设计",
-    "openSession": "会话",
     "statusRunning": "运行中",
     "statusQueued": "排队中",
     "queuedPosition": "排队中 #{position}",
@@ -1069,15 +1050,6 @@
     "statusIdle": "空闲",
     "statusDone": "已完成",
     "statusArchived": "已归档"
-  },
-  "spaceSection": {
-    "title": "Space",
-    "none": "还没有绑定 Space，启动任务时会按策略创建。",
-    "isolationLocal": "本地目录",
-    "isolationWorktree": "工作树",
-    "running": "{running} / {limit} 运行中",
-    "queuedCount": "排队 {count}",
-    "open": "打开 Space"
   },
   "archive": {
     "tabDone": "已完成",
@@ -1095,20 +1067,6 @@
     "groupWorkType": "类型",
     "groupPriority": "优先级",
     "all": "全部"
-  },
-  "guide": {
-    "title": "欢迎使用项目",
-    "subtitle": "完成准备，不绑定仓库也能先看板和建任务。",
-    "step1Title": "项目管理",
-    "step1Body": "在项目管理里给项目绑定代码仓库；新建任务时默认使用该仓库。",
-    "step1Action": "打开项目管理",
-    "step2Title": "新建第一条任务",
-    "step2Body": "写下任务或想法，之后可以随时启动、排队和查看页面。",
-    "step2Action": "新建任务",
-    "step3Title": "跟进任务页面",
-    "step3Body": "开始处理后，可在任务详情或 Space 面板查看页面状态。",
-    "step3Action": "新建任务",
-    "later": "稍后再说"
   },
   "boardShell": {
     "viewLabel": "视图切换",

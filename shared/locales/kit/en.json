@@ -147,32 +147,5 @@
     "tooManyForAgent": "Too many messages are queued for this agent. Clear some first.",
     "movedOnScheduled": "This scheduled message is due, but new messages arrived in the session after it was queued. Still send it?",
     "unsureScheduled": "This scheduled message is due, but the session changed after it was queued, and it is unclear whether someone else sent a message. Still send it?"
-  },
-  "kitLanguage": {
-    "title": "Language",
-    "label": "Display language",
-    "hint": "The text in this plugin. Follow system uses the device's language, or English when that language is not available.",
-    "auto": "Follow system ({name})",
-    "custom": "{name} (custom, {percent}%)",
-    "customOverride": "{name} (with your changes)",
-    "folderLabel": "Add a language",
-    "folderHint": "Put a translation in {folder}, named by its language code, such as ko.json. Copy templates/en.json or templates/zh-CN.json and translate it; entries you leave out show in English.",
-    "rescanLabel": "After editing a language file",
-    "rescan": "Reload",
-    "issuesLabel": "Problems in {file}",
-    "loading": "Loading languages…",
-    "loadFailed": "Could not load the languages: {error}",
-    "saveFailed": "Could not save: {error}",
-    "issueNotObject": "The file is not a JSON object.",
-    "issueNotSection": "\"{id}\" is not a group of messages.",
-    "issueUnknownMessage": "\"{id}\" is not a message of this plugin (ignored).",
-    "issueBadShape": "\"{id}\" must be text or plural forms with \"other\".",
-    "issueTooLong": "\"{id}\" is too long or contains control characters.",
-    "issueBadPlaceholder": "\"{id}\" uses {detail}, which this message does not have.",
-    "issueLink": "The file is a link; put the file itself here.",
-    "issueOpen": "Cannot open the file ({detail}).",
-    "issueNotFile": "Not a regular file.",
-    "issueTooBig": "The file is larger than 2 MB.",
-    "issueBadJson": "Not valid JSON: {detail}"
   }
 }

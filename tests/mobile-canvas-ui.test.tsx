@@ -79,11 +79,18 @@ const isPressable = (node: { type: unknown }) => node.type === "Pressable";
 const isType = (node: { type: unknown }, type: string) => node.type === type;
 const labels = (renderer: ReactTestRenderer): string[] => renderer.root.findAll((node) => typeof node.props.accessibilityLabel === "string" && isPressable(node)).map(node => node.props.accessibilityLabel as string);
 
+const rpc = (async (contract: { name: string }, input: unknown) => {
+  host.calls.push({ name: contract.name, input });
+  const handler = handlers[contract.name];
+  if (!handler) throw new Error(`unexpected ${contract.name}`);
+  return handler(input);
+}) as never;
+
 async function mount(overrides: Record<string, unknown>) {
   host.calls.length = 0;
   let renderer!: ReactTestRenderer;
   await act(async () => {
-    renderer = create(createElement(MobileCanvasPanel, { theme, workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001", initialSlug: "result-page", agentId: "agent-1", sendDisabledReason: null, t, ...overrides } as never), { unstable_isConcurrent: true } as never);
+    renderer = create(createElement(MobileCanvasPanel, { theme, workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001", initialSlug: "result-page", agentId: "agent-1", sendDisabledReason: null, t, rpc, ...overrides } as never), { unstable_isConcurrent: true } as never);
   });
   await act(async () => { await Promise.resolve(); });
   return renderer;

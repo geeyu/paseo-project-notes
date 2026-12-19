@@ -1,13 +1,12 @@
-import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { readFile, rename } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import defaultsJson from "../shared/workflows.defaults.json";
 import { t } from "../shared/text";
 import {
-  diffWorkflowConfig, expandSkillRoot, mergeWorkflowConfig, validateWorkflowConfig, workflowConfigPatchSchema, workflowsConfigSchema,
+  expandSkillRoot, mergeWorkflowConfig, validateWorkflowConfig, workflowConfigPatchSchema, workflowsConfigSchema,
   WorkflowError, type WorkflowConfig, type WorkflowConfigPatch, type WorkflowIssue, type WorkflowStage,
 } from "../shared/workflows";
 import { paseoHome } from "./store";
@@ -35,7 +34,6 @@ const JSON_EXT = ".json";
 
 /** Reads and writes `plugin-data/project-notes/workflows.json`; the merged view falls back to the shipped defaults. */
 export class WorkflowStore {
-  private queue: Promise<unknown> = Promise.resolve();
   constructor(private readonly root = join(paseoHome(), "plugin-data", "project-notes")) {}
 
   get file() { return join(this.root, "workflows" + JSON_EXT); }
@@ -57,23 +55,6 @@ export class WorkflowStore {
   async read(): Promise<{ revision: number; config: WorkflowConfig; defaults: WorkflowConfig }> {
     const { patch, revision } = await this.load();
     return { revision, config: mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, patch), defaults: DEFAULT_WORKFLOW_CONFIG };
-  }
-
-  write(expectedRevision: number, config: WorkflowConfigPatch): Promise<{ revision: number; config: WorkflowConfig; defaults: WorkflowConfig }> {
-    const run = this.queue.catch(() => undefined).then(async () => {
-      const { revision } = await this.load();
-      if (revision !== expectedRevision) throw new Error(t("workflows.revision"));
-      const merged = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, workflowConfigPatchSchema.parse(config));
-      const patch = diffWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, merged);
-      const next = revision + 1;
-      await mkdir(this.root, { recursive: true });
-      const temp = `${this.file}.${randomUUID()}.tmp`;
-      await writeFile(temp, `${JSON.stringify({ revision: next, ...patch }, null, 2)}\n`, "utf8");
-      await rename(temp, this.file);
-      return { revision: next, config: merged, defaults: DEFAULT_WORKFLOW_CONFIG };
-    });
-    this.queue = run;
-    return run;
   }
 
   /** Static validation plus skill-file existence and (when given) Paseo Agent 配置 existence. */

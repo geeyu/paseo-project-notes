@@ -42,6 +42,8 @@ import {
 } from "./layout";
 import { buildSrcdoc } from "./runtime";
 import { applyTheme, CANVAS_CSS, type PluginFontSizes, type ThemeColors } from "./styles";
+import { COMPARE_OPACITIES } from "../../shared/canvas/view";
+import { describeError } from "./types";
 
 export type Translate = (key: string, values?: Record<string, string>) => string;
 export type AgentStatus = "initializing" | "idle" | "running" | "error" | "closed" | null;
@@ -51,8 +53,6 @@ type FeedKind = "list" | "design";
 /** How long a failed feed waits before it is rebuilt, and the ceiling that wait doubles up to. */
 const FEED_RETRY_MIN = 1000;
 const FEED_RETRY_MAX = 30_000;
-/** Closed, then the implementation image over the page at 50%, 30% and 70%. */
-const COMPARE_OPACITIES = [0, 0.5, 0.3, 0.7] as const;
 
 export interface DesignList {
   initialized: boolean;
@@ -170,10 +170,6 @@ type UndoEntry =
 type Popover =
   | { kind: "new"; boardId: string; picked: Picked; viewport: { x: number; y: number; width: number; height: number } }
   | { kind: "existing"; id: string; boardId: string; viewport: { x: number; y: number; width: number; height: number }; editing: boolean };
-
-function describe(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const { host, t, api } = options;
@@ -403,7 +399,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   }
 
   function fail(error: unknown): void {
-    toast(t("error", { error: describe(error) }));
+    toast(t("error", { error: describeError(error) }));
   }
 
   function post(board: Board, message: RuntimeCommand): void {
@@ -1115,7 +1111,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       toast(t("published", { url: next.url }));
     } catch (error) {
       if (destroyed || slug !== wanted || token !== publishToken) return;
-      const message = describe(error);
+      const message = describeError(error);
       // The one failure worth its own words: nothing is installed to publish with.
       publishingError = t(/report-hub was not found/.test(message) ? "hubUnavailable" : "publishFailed", { error: message });
     } finally {
@@ -1143,7 +1139,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       toast(t(via === "agent" ? "implementationStarted" : "implementationSent"));
     } catch (error) {
       if (destroyed || slug !== wanted || token !== handoffToken) return;
-      toast(t("handoffFailed", { error: describe(error) }));
+      toast(t("handoffFailed", { error: describeError(error) }));
     } finally {
       if (token === handoffToken) {
         handingOff = false;
@@ -1759,10 +1755,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
 
   // ---- Moving ------------------------------------------------------------------------------
 
-  function describeError(error: unknown): string {
-    return error instanceof Error ? error.message : String(error);
-  }
-
   /**
    * Runs one write to a page after earlier writes to it, keeping the page's source hash current.
    * On failure it puts the page back with `revert` and reloads the design.
@@ -2171,7 +2163,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         }
         return true;
       } catch (error) {
-        toast(t("tweaksSaveFailed", { error: describe(error) }));
+        toast(t("tweaksSaveFailed", { error: describeError(error) }));
         return false;
       } finally {
         tweaksInFlight--;
@@ -2635,7 +2627,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       sendTweaks();
       sendTweakScan();
     } catch (error) {
-      if (slug === wanted) showBanner(describe(error));
+      if (slug === wanted) showBanner(describeError(error));
     }
   }
 

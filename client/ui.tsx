@@ -1,23 +1,15 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, TextInput } from "@getpaseo/plugin/client/react-native";
-import { useQuery } from "@tanstack/react-query";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type StyleProp, type ViewStyle } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus } from "../shared/board";
-import { dueState, localDay } from "../shared/organize";
-import { Button, Chip, IconButton, ProjectMark, SearchField, Sheet, Spacer, StatusDot, Tabs, control, fontSize, hairline, hue, radius, relativeTime, space, toneColor, useOwnedText, type Hue, type Tone } from "./kit";
-import { LaunchChip, useItemLaunches, type LaunchLinks } from "./launch-ui";
-import { byRecent, launchPending } from "./launch-status";
+import { workTypeOf } from "../shared/organize";
+import { Button, Chip, IconButton, ProjectMark, Spacer, StatusDot, Tabs, control, fontSize, hairline, hue, radius, relativeTime, space, toneColor, useOwnedText, type Hue, type Tone } from "./kit";
+import { LaunchChip, type LaunchLinks } from "./launch-ui";
 import { DesignLine } from "./design";
-import { launchesRpc, type DesignStatus, type LaunchRecord } from "../shared/launch";
-import type { SpacePage } from "../shared/spaces";
-import type { WorkflowConfig } from "../shared/workflows";
+import type { DesignStatus } from "../shared/launch";
 import { PAGE_PILL_TONES, hasActiveFilters, pagePillState, useNotesFilters, type NotesFilters, type PagePillState } from "./store";
-import { useForeground } from "./use-foreground";
-
-export const KINDS: NoteKind[] = ["task", "prompt", "idea"];
 export const KIND_LABELS: Record<NoteKind, string> = { get task() { return t("ui.task"); }, get prompt() { return t("ui.prompt"); }, get idea() { return t("ui.idea"); } };
 export const KIND_ICONS: Record<NoteKind, string> = { task: "SquareCheck", prompt: "MessageSquareText", idea: "Lightbulb" };
 /** Fixed category colors: the same in tabs, the editor, list marks and empty states. */
@@ -68,14 +60,6 @@ export interface NoteActions {
 export const WORK_TYPES = ["requirement", "bug", "chore"] as const;
 export const WORK_TYPE_TONES: Record<(typeof WORK_TYPES)[number], Tone> = { requirement: "info", bug: "warning", chore: "neutral" };
 export const WORK_TYPE_LABELS = { get requirement() { return t("workType.requirement"); }, get bug() { return t("workType.bug"); }, get chore() { return t("workType.chore"); } };
-/** A task's type, with notes written before types existed read from their tags. */
-export function workTypeOf(item: Pick<BoardItem, "workType" | "tags">): (typeof WORK_TYPES)[number] {
-  if (item.workType) return item.workType;
-  if (item.tags?.some(tag => /缺陷|bug/i.test(tag))) return "bug";
-  if (item.tags?.some(tag => /杂项|chore/i.test(tag))) return "chore";
-  return "requirement";
-}
-
 /** 需求 / 缺陷 / 杂项: what the work is, not where it lives. */
 export function WorkTypeBadge({ theme, type }: { theme: PluginTheme; type: (typeof WORK_TYPES)[number] }) {
   const tone = WORK_TYPE_TONES[type];
@@ -148,22 +132,6 @@ export function StatusToggle({ theme, item, onPress, disabled = false }: { theme
 
 const metaText = (theme: PluginTheme) => ({ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 });
 /** "📌 🚩重点 · ▣ 项目 · 2 小时前": pin and flag in their colors, the project's mark before its name. */
-/** `MM/DD` for a stored `YYYY-MM-DD`: short enough for a meta line and stable on every platform. */
-export function shortDay(due: string): string { return due.slice(5).replace("-", "/"); }
-
-/** A deadline chip. Late notes read red, today amber, later days muted; completed notes go quiet. */
-export function DueBadge({ theme, item, today = localDay() }: { theme: PluginTheme; item: BoardItem; today?: string }) {
-  const due = item.due ?? null;
-  if (!due) return null;
-  const state = dueState(due, today, item.status), done = item.status === "done";
-  const tone = state === "overdue" ? "danger" : state === "today" ? "warning" : null;
-  const color = tone ? toneColor(theme, tone, "text") : theme.colors.foregroundMuted;
-  const label = state === "overdue" ? t("ui.overdue") : state === "today" ? t("ui.dueToday") : shortDay(due);
-  return <View style={{ flexDirection: "row", alignItems: "center", gap: 3, opacity: done ? 0.6 : 1 }}>
-    <Icon name={state === "overdue" ? "TriangleAlert" : "CalendarClock"} size={12} color={color} />
-    <Text style={{ color, fontSize: fontSize.meta, fontWeight: tone ? "600" : "400", fontVariant: ["tabular-nums"] }}>{label}</Text>
-  </View>;
-}
 
 export function NoteMeta({ theme, item, project }: { theme: PluginTheme; item: BoardItem; project?: ScopeProject | null }) {
   const trashed = item.deletedAt !== null, high = item.priority === "high" && !trashed, text = metaText(theme);
@@ -175,7 +143,6 @@ export function NoteMeta({ theme, item, project }: { theme: PluginTheme; item: B
       <Text style={[text, { color: hue(theme, MARK_HUES.high, "text"), fontWeight: "500" }]}>{t("ui.priority")}</Text>
     </View> : null}
     {high ? dot : null}
-    {!trashed && item.due ? <><DueBadge theme={theme} item={item} />{dot}</> : null}
     {project ? <>
       <ScopeMark theme={theme} project={project} size={14} />
       <Text numberOfLines={1} style={[text, { flexShrink: 1 }]}>{project.name}</Text>
@@ -418,112 +385,6 @@ export function PagePill({ theme, stage, status, queuedPosition }: { theme: Plug
 }
 
 
-/** Which stage a launch belongs to and whether it is a design page. */
-export function launchStage(entry: { launchId: string | null }, records: readonly LaunchRecord[], config: WorkflowConfig | null): { label: string; design: boolean } {
-  const record = entry.launchId ? records.find(value => value.launchId === entry.launchId) : undefined;
-  const stageId = record?.workflowStage ?? null;
-  let stageRole: string | null = null, stageName: string | null = null;
-  if (stageId && config) {
-    for (const workflow of Object.values(config.workflows.items)) {
-      const stage = workflow.stages.find(value => value.id === stageId);
-      if (stage) { stageRole = stage.role ?? null; stageName = stage.id; break; }
-    }
-  }
-  if (!stageName && stageId) stageName = stageId;
-  const design = stageRole === "designer" || stageRole === "design" || stageName === "design";
-  if (design) return { label: t("taskPages.stageDesign"), design: true };
-  if (stageRole === "orchestrator" || stageRole === "implement" || stageName === "implement") return { label: t("taskPages.stageImplement"), design: false };
-  if (stageRole === "reviewer" || stageRole === "review" || stageName === "review") return { label: t("taskPages.stageReview"), design: false };
-  return { label: stageName ?? t("taskPages.stagePage"), design: false };
-}
-
-export interface TaskPagesProps {
-  theme: PluginTheme;
-  hostId: string;
-  item: Pick<BoardItem, "id" | "projectId" | "title"> | null;
-  launches?: LaunchLinks;
-  design?: DesignStatus | null;
-  onOpenDesign?: (itemId: string) => void;
-  onOpenSession?: (agentId: string) => void;
-  /** Pages of the note as the Space panel lists them; used for queue positions when present. */
-  pages?: readonly SpacePage[];
-  config?: WorkflowConfig | null;
-}
-
-function TaskPagesBody({ theme, hostId, item, launches, design, onOpenDesign, onOpenSession, pages, config }: TaskPagesProps & { item: NonNullable<TaskPagesProps["item"]>; launches: LaunchLinks }) {
-  const { colors } = theme, load = useRpc(launchesRpc), foreground = useForeground();
-  const query = useQuery({
-    queryKey: ["project-notes", "launches", hostId, "task-pages", item.id],
-    queryFn: () => load({ itemId: item.id }),
-    enabled: foreground, retry: false, staleTime: 5_000, refetchOnWindowFocus: false,
-    refetchInterval: current => { const data = current.state.data; return foreground && data && !data.unchanged && data.records.some(launchPending) ? 4_000 : false; },
-  });
-  const data = query.data && !query.data.unchanged ? query.data : undefined;
-  const records = data?.records ?? launches.records(item.id) ?? [];
-  const entries = useItemLaunches(launches.directory, item.id, records, data?.agents);
-  const open = onOpenSession ?? launches.open;
-  const queued = pages?.length
-    ? [...pages].filter(page => page.stage === "queued").sort((a, b) => a.at.localeCompare(b.at)).map(page => page.launchId)
-    : entries.filter(entry => entry.phase === "queued").sort((a, b) => (a.at ?? "").localeCompare(b.at ?? "")).map(entry => entry.launchId ?? "");
-  const position = new Map(queued.map((launchId, index) => [launchId, index + 1]));
-  return <View testID="task-pages" style={{ gap: space.xs }}>
-    <FieldLabel theme={theme}>{t("taskPages.title")}</FieldLabel>
-    {entries.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("taskPages.empty")}</Text> : null}
-    {[...entries].sort(byRecent).map(entry => {
-      const stage = launchStage(entry, records, config ?? null);
-      const session = entry.agentId && open ? () => open(entry.agentId!) : null;
-      return <View key={entry.key} testID="task-pages-row" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm, paddingVertical: space.xs }}>
-        <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500", minWidth: 40 }}>{stage.label}</Text>
-        <Text numberOfLines={1} style={{ flexGrow: 1, flexShrink: 1, minWidth: 80, color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-          {[entry.title || entry.provider, entry.at ? relativeTime(entry.at) : null].filter(Boolean).join(t("ui.metaSeparator"))}
-        </Text>
-        <PagePill theme={theme} stage="" status={entry.phase} queuedPosition={entry.launchId ? position.get(entry.launchId) : undefined} />
-        {stage.design && design && onOpenDesign ? <Button theme={theme} label={t("taskPages.openDesign")} icon="Palette" size="sm" onPress={() => onOpenDesign(item.id)} /> : null}
-        {session ? <Button theme={theme} label={t("taskPages.openSession")} icon="ArrowUpRight" size="sm" variant="ghost" onPress={session} /> : null}
-      </View>;
-    })}
-  </View>;
-}
-
-/** 本任务的页面: every page this note started, with its stage, time, state and the actions that open it. */
-export function TaskPages(props: TaskPagesProps) {
-  if (!props.item || !props.launches) return <View testID="task-pages" style={{ gap: space.xs }}>
-    <FieldLabel theme={props.theme}>{t("taskPages.title")}</FieldLabel>
-    <Text style={{ color: props.theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("taskPages.empty")}</Text>
-  </View>;
-  return <TaskPagesBody {...props} item={props.item} launches={props.launches} />;
-}
-
-export interface SpaceSectionInfo {
-  title: string;
-  workspaceId: string;
-  isolation: string;
-  running?: number;
-  queued?: number;
-  pages?: readonly unknown[];
-}
-
-/** The Space block in a task's detail: its name, concurrency and the button that opens the Space. */
-export function SpaceSection({ theme, space: info, concurrent, onOpenSpace }: { theme: PluginTheme; space: SpaceSectionInfo | null; concurrent?: number; onOpenSpace?: (workspaceId?: string) => void }) {
-  const { colors } = theme;
-  if (!info) return <View testID="space-section" style={{ gap: space.xs }}>
-    <FieldLabel theme={theme}>{t("spaceSection.title")}</FieldLabel>
-    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("spaceSection.none")}</Text>
-  </View>;
-  const isolation = info.isolation === "worktree" ? t("spaceSection.isolationWorktree") : t("spaceSection.isolationLocal");
-  const limit = concurrent && concurrent > 0 ? concurrent : 1;
-  return <View testID="space-section" style={{ gap: space.xs }}>
-    <FieldLabel theme={theme}>{t("spaceSection.title")}</FieldLabel>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-      <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{info.title || info.workspaceId}</Text>
-      <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{isolation}</Text>
-      <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("spaceSection.running", { running: info.running ?? 0, limit })}</Text>
-      {(info.queued ?? 0) > 0 ? <Text style={{ color: toneColor(theme, "warning", "text"), fontSize: fontSize.meta }}>{t("spaceSection.queuedCount", { count: info.queued ?? 0 })}</Text> : null}
-      {onOpenSpace ? <Button theme={theme} label={t("spaceSection.open")} icon="ArrowUpRight" size="sm" variant="ghost" onPress={() => onOpenSpace(info.workspaceId)} /> : null}
-    </View>
-  </View>;
-}
-
 export type ArchiveTab = "done" | "trash" | "log";
 
 /** 已完成 / 回收站 / Space 归档记录 tabs of the archive view. */
@@ -575,38 +436,6 @@ export function FilterPanel({ theme, pools = [], onManagePools }: { theme: Plugi
       <Chip theme={theme} label={t("ui.priority")} tone="danger" selected={filters.priority === "high"} onPress={() => setFilters({ priority: "high" })} testID="filter-priority-high" /></>)}
     {hasActiveFilters(filters) ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("filters.activeCount", { count: activeFilterList(filters, pools).length })}</Text> : null}
   </View>;
-}
-
-/** First-run guide: three steps, skippable. Actions are optional so the caller wires whatever entries exist. */
-export function WelcomeGuide({ theme, open, onClose, onOpenLibrary, onOpenRoles, onNewTask }: {
-  theme: PluginTheme; open: boolean; onClose(): void;
-  onOpenLibrary?: () => void; onOpenRoles?: () => void; onNewTask?: () => void;
-}) {
-  const { colors } = theme;
-  const step = (number: number, title: string, body: string, actions: ReactNode) => <View key={number} testID={`guide-step-${number}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
-    <View style={{ width: 22, height: 22, borderRadius: radius.full, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, "info", "soft") }}>
-      <Text style={{ color: toneColor(theme, "info", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{number}</Text>
-    </View>
-    <View style={{ flex: 1, minWidth: 0, gap: space.xs }}>
-      <Text style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "500" }}>{title}</Text>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{body}</Text>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>{actions}</View>
-    </View>
-  </View>;
-  return <Sheet title={t("guide.title")} open={open} onClose={onClose}>
-    <View testID="welcome-guide" style={{ gap: space.md }}>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{t("guide.subtitle")}</Text>
-      {step(1, t("guide.step1Title"), t("guide.step1Body"),
-        onOpenLibrary ? <Button theme={theme} label={t("guide.step1Action")} size="sm" onPress={onOpenLibrary} /> : null)}
-      {step(2, t("guide.step2Title"), t("guide.step2Body"),
-        onOpenRoles ? <Button theme={theme} label={t("guide.step2Action")} size="sm" onPress={onOpenRoles} /> : null)}
-      {step(3, t("guide.step3Title"), t("guide.step3Body"),
-        onNewTask ? <Button theme={theme} label={t("guide.step3Action")} icon="Plus" size="sm" variant="primary" onPress={onNewTask} /> : null)}
-      <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
-        <Button theme={theme} label={t("guide.later")} onPress={onClose} />
-      </View>
-    </View>
-  </Sheet>;
 }
 
 /** The global Space panel lives in its own file; re-exported here so every slice imports it from ui.tsx. */

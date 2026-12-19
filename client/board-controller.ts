@@ -12,7 +12,8 @@ import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from
 import { collectTags } from "../shared/organize";
 import type { Editor } from "./editor";
 import { editorFor, newFields } from "./editor";
-import { KIND_LABELS, STATUS_LABELS, workTypeOf, itemKey, type ArchiveTab, type NoteActions } from "./ui";
+import { KIND_LABELS, STATUS_LABELS, itemKey, type ArchiveTab, type NoteActions } from "./ui";
+import { workTypeOf } from "../shared/organize";
 import { useForeground } from "./visibility";
 import { searchText } from "./search";
 import type { AgentDirectory } from "./agent-directory";
@@ -812,7 +813,7 @@ export function useBoardController({ host, navigation, services, params, default
     boardView, mobileBoard, showPool,
     projects, repos, projectOf, projectName, poolOf, poolById, poolLabel, asProject, repoIdsFor, reposFor, defaultRepoFor, knownTags,
     search, setSearch, needle, settledSearch, clearFilters, filterPanelOpen, setFilterPanelOpen,
-    spaceEntries, spaceMode, spaceConfig, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel,
+    spaceEntries, spaceMode, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel,
     designs, designIds, designsOpen, setDesignsOpen, designFocusNote, setDesignFocusNote, designFocusSlug, setDesignFocusSlug, designFocusReport, setDesignFocusReport, designFocusArtboard, setDesignFocusArtboard, openDesign, openDesignArtboard, openDesignReport,
     exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen, manageOpen, setManageOpen, openMenu,
     closedSections, openSection, toggleSection,

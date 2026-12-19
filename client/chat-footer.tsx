@@ -12,7 +12,7 @@ import { t } from "../shared/text";
 import type { AgentDirectory } from "./agent-directory";
 import { useI18n } from "./i18n-client";
 import { InlineInput } from "./kit";
-import type { CallRpc } from "./design-canvas-view";
+import type { CallRpc } from "./canvas/types";
 import { DesignDialog, TaskDialog, closeOwnerDialog, openDesignDialog, openTaskDialog, useSpaceDialog } from "./design-popover";
 
 /**

@@ -7,7 +7,8 @@ import { Icon } from "@getpaseo/plugin/client/react-native";
 import { t } from "../shared/text";
 import { designLibraryListRpc } from "../shared/report-rpc";
 import { readDashboardRpc, writeBoardRpc, type BoardItem } from "../shared/board";
-import { DesignCanvasView, type CallRpc } from "./design-canvas-view";
+import { DesignCanvasView } from "./design-canvas-view";
+import type { CallRpc } from "./canvas/types";
 import { useI18n } from "./i18n-client";
 import { Banner, Button, fontSize, hairline, radius, space } from "./kit";
 

@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { auditCatalogs, findMessageIds, findUntranslated, sourceFiles } from "../server/i18n-audit";
+import { auditCatalogs, findMessageIds, findUntranslated, sourceFiles } from "./i18n-audit";
 import { bindTranslator, catalogIds, createTranslator } from "../shared/i18n";
 import { createLocaleService } from "../server/i18n-server";
 import { BUILTIN_CATALOGS } from "../server/locales";

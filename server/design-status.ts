@@ -4,7 +4,7 @@ import { manifestSchema, normalizeStages, type AttachedReportKind, type Manifest
 import { stageIdOf } from "../shared/canvas/view";
 import type { DesignStatus } from "../shared/launch";
 import { daemonHome } from "./steerable-providers";
-import { isImplementationLaunch, listDesigns, needsDevSyncFor, readDesignState } from "./design-library";
+import { isImplementationLaunch, designLibraryRoot, listDesigns, needsDevSyncFor, readDesignState } from "./design-library";
 
 const MAX_ITEMS = 100;
 const MAX_STAGE_ARTBOARDS = 24;
@@ -25,11 +25,6 @@ export interface LaunchAgentRecordLite {
   archivedAt?: string | null;
   stage?: string | null;
   bound?: boolean | null;
-}
-
-/** `$PASEO_HOME/plugin-data/project-notes/designs` — the single flat design library. */
-export function designLibraryDir(home = daemonHome()): string {
-  return join(home, "plugin-data", "project-notes", "designs");
 }
 
 async function defaultNoteLaunchRecords(): Promise<LaunchAgentRecordLite[]> {
@@ -54,7 +49,7 @@ async function defaultNoteLaunchRecords(): Promise<LaunchAgentRecordLite[]> {
 }
 
 export interface DesignStatusServiceOptions {
-  /** Designs library root; defaults to `$PASEO_HOME/plugin-data/project-notes/designs`. */
+  /** Designs library root; defaults to the flat library under `$PASEO_HOME`. */
   root?: () => string;
   noteLaunchRecords?: () => Promise<LaunchAgentRecordLite[]>;
 }
@@ -68,7 +63,7 @@ export class DesignStatusService {
   private readonly noteLaunchRecords: () => Promise<LaunchAgentRecordLite[]>;
 
   constructor(options: DesignStatusServiceOptions = {}) {
-    this.root = options.root ?? (() => designLibraryDir());
+    this.root = options.root ?? (() => designLibraryRoot());
     this.noteLaunchRecords = options.noteLaunchRecords ?? defaultNoteLaunchRecords;
   }
 

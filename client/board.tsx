@@ -93,7 +93,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     selection, setSelection, selectionPool, stats, needsCount, boardLayout, setBoardLayout, kind, kindCounts, activeItems, trashedItems,
     allItems, visibleItems, scoped, byStatus, boardView, mobileBoard, showPool, projects, repos, projectOf, projectName, poolById,
     poolLabel, asProject, reposFor, defaultRepoFor, knownTags, search, setSearch, needle, clearFilters, filterPanelOpen, setFilterPanelOpen,
-    spaceEntries, spaceConfig, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel, designs, designsOpen, setDesignsOpen,
+    spaceEntries, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel, designs, designsOpen, setDesignsOpen,
     designFocusNote, setDesignFocusNote, designFocusSlug, setDesignFocusSlug, designFocusReport, setDesignFocusReport, designFocusArtboard, setDesignFocusArtboard, openDesign, openDesignArtboard, openDesignReport, exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen,
     manageOpen, setManageOpen, openMenu, closedSections, toggleSection, sheet, setSheet, sheetItem, editor, editorParent, editorRepos,
     editorChangedElsewhere, latestEditorItem, detailTree, detailChildren, detailOnOpenSpace, openCreate, cancelEditor, backFromDetail,
@@ -173,7 +173,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     : sheet.editor.fields.kind === "task" && createHere ? t("editor.newIn", { name: createHere }) : t("board.create", { kind: kindNoun(sheet.editor.fields.kind) }))
     : sheetItem ? (sheetItem.deletedAt ? t("board.trashDetail", { kind: KIND_LABELS[sheetItem.kind] }) : t("board.detail", { kind: KIND_LABELS[sheetItem.kind] })) : "";
   const sheetSpace = sheetItem ? spaceOf(sheetItem) : undefined;
-  const detailSpace = sheetSpace ? { title: sheetSpace.entry.title || sheetSpace.entry.key, workspaceId: sheetSpace.entry.workspaceId, isolation: sheetSpace.entry.isolation, running: sheetSpace.running, queued: sheetSpace.queued } : null;
+  const detailSpace = sheetSpace ? { workspaceId: sheetSpace.entry.workspaceId } : null;
   const detailSpacePages = sheetSpace && sheetItem ? sheetSpace.pages.filter(page => page.itemId === sheetItem.id) : [];
   const compactLaunch = sheetItem ? detailLaunchInfo(launches, sheetItem.id) : null;
   const compactActions = sheetItem && compact && sheet?.mode === "detail" ? resolveDetailActions({
@@ -434,7 +434,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
         onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
         onOpenItem={target => openDetail(target, true)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}
-        onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} /> : null}
+        onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} onOpenSpace={detailOnOpenSpace} /> : null}
     </WideSheet>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
     <ActionMenu theme={theme} title={t("board.sectionViewType")} open={kindMenuOpen} onClose={() => setKindMenuOpen(false)} actions={kindActions} />
@@ -471,7 +471,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
           parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
           onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
           onOpenItem={target => openDetail(target, true)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}
-          onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} />
+          onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} onOpenSpace={detailOnOpenSpace} />
       </ScrollView>
       {!compactTaskControlsHidden && compactPrimary ? <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
         <Button theme={theme} label={compactPrimary.label} icon={compactPrimary.icon} variant={compactPrimary.variant} tone={compactPrimary.tone} grow busy={compactPrimary.busy} disabled={compactPrimary.disabled} onPress={compactActionPress(compactPrimary.id) ?? (() => undefined)} />

@@ -5,11 +5,10 @@ import { t } from "../shared/text";
 import type { PluginButton, PluginButtonContentProps, PluginButtonIcon, PluginButtonMenuEntry, PluginButtonRegistration, PluginComposerPillContribution } from "@getpaseo/plugin/client";
 import type { ComponentType } from "react";
 import { QUICK_PILL_LIMIT, pillLabel, quickRef, type QuickEntry } from "../shared/quick";
+import type { QuickConsent } from "../shared/quick-send";
 import type { AgentLite } from "./agent-directory";
 import type { QuickSend } from "./quick-send";
 
-/** What the user agrees to with 「中断并发送」 / 「仍然发送」 (the ledger's consent). */
-export type QuickConsent = { interrupt: boolean; approvals: string[]; turn: string | null };
 /** Why a pill asks first: the turn cannot take a message (interrupt), or approvals would be cancelled. */
 export type QuickAsk = { approvals: boolean; consent: QuickConsent };
 

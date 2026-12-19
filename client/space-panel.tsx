@@ -10,7 +10,7 @@ import { cancelQueuedRpc } from "../shared/launch";
 import { projectsRpc } from "../shared/board";
 import { readTaxonomyRpc } from "../shared/taxonomy";
 import { closeSpaceRpc, spacePanelRpc, type SpaceEntry, type SpaceLogEntry, type SpacePage, type SpacePanelSpace } from "../shared/spaces";
-import { workflowsReadRpc, type SpaceConfig } from "../shared/workflows";
+import { stageKind, workflowsReadRpc, type SpaceConfig } from "../shared/workflows";
 import { Banner, Button, Chip, Divider, Spacer, fontSize, hairline, radius, relativeTime, space, toneColor, type Tone } from "./kit";
 
 export interface SpacePanelTarget { key?: string; workspaceId?: string }
@@ -76,10 +76,8 @@ const PHASE_TONE: Record<PagePhase, Tone> = { running: "info", queued: "warning"
 /** The page's role: design stages are the ones that read / write the design canvas. */
 export function pageRole(page: Pick<SpacePage, "workflowStage" | "defId" | "bound">): "design" | "implement" | "page" {
   if (page.bound) return "page";
-  const label = `${page.workflowStage ?? ""} ${page.defId ?? ""}`.toLowerCase();
-  if (label.includes("design")) return "design";
-  if (label.includes("implement") || label.includes("run") || label.includes("direct")) return "implement";
-  return "page";
+  const kind = stageKind(page.workflowStage, undefined, page.defId);
+  return kind === "design" || kind === "implement" ? kind : "page";
 }
 export function pageRoleLabel(page: Pick<SpacePage, "workflowStage" | "defId" | "bound">): string {
   const role = pageRole(page);

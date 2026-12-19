@@ -2,6 +2,9 @@ import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 import { ConsentSchema } from "./deferred-rpc";
 
+/** What the user agrees to with 「中断并发送」 / 「仍然发送」 (the ledger's consent). */
+export type QuickConsent = { interrupt: boolean; approvals: string[]; turn: string | null };
+
 /**
  * Send a one-tap prompt through the plugin's send ledger. The server reads the note again and sends its text like the
  * prompt picker: steered into a turn that takes it, sent to an idle agent, otherwise answered "confirm" (with the

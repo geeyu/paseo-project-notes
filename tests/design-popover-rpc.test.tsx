@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider, environmentManager, notifyManager } f
 import type { PluginRpcContract } from "@getpaseo/plugin";
 import { listDesigns } from "../shared/canvas/rpc";
 import { setTextSource, translator } from "../shared/i18n";
-import type { CallRpc } from "../client/design-canvas-view";
+import type { CallRpc } from "../client/canvas/types";
 
 type ProbeDesign = { key: string; slug: string; title: string; kind: string; live: boolean; archived: boolean; artboards: string[]; artboardRefs: string[]; workspaceId?: string; folderKey?: string; noteId?: string; updatedAt?: string; createdAt?: string };
 const defaultDesigns: ProbeDesign[] = [{ key: "note-task-1", slug: "home", title: "首页", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [] }];

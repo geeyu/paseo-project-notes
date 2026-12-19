@@ -120,13 +120,6 @@ export const watchDesign = defineSubscription({
   event: versionEventSchema,
 });
 
-/** Pushes the version of every visible workspace's designs, for the home screen. */
-export const watchHome = defineSubscription({
-  name: "project-notes.canvas.watch_home",
-  input: z.object({}),
-  event: versionEventSchema,
-});
-
 export const addComment = defineRpc({
   name: "project-notes.canvas.add_comment",
   input: designInput.extend({ body: z.string().trim().min(1).max(4000), anchor: anchorSchema }),
@@ -154,17 +147,6 @@ export const markCommentsSent = defineRpc({
   name: "project-notes.canvas.mark_comments_sent",
   input: designInput.extend({ ids: z.array(z.string()).min(1) }),
   output: z.object({}),
-});
-
-/** Points the workspace at its design folder in the design repository and writes the guide there. */
-export const initCanvas = defineRpc({
-  name: "project-notes.canvas.init_canvas",
-  input: workspaceInput,
-  output: z.object({
-    created: z.boolean(),
-    /** The absolute folder holding this workspace's designs. */
-    directory: z.string(),
-  }),
 });
 
 /** Writes a dragged element's new position into its page, if the page is still the one the canvas showed. */
@@ -230,40 +212,6 @@ export const saveTweaks = defineRpc({
   }),
 });
 
-export const homeDesignSchema = designSummarySchema.extend({
-  /** When a file of the design last changed, in ms since the epoch. */
-  updatedAt: z.number(),
-  /** The agent that created the design, when the canvas knows it. */
-  agentId: z.string().nullable(),
-});
-export type HomeDesign = z.infer<typeof homeDesignSchema>;
-
-export const homeProjectSchema = z.object({
-  workspaceId: z.string(),
-  /** The workspace's folder; other workspaces on the same folder share its designs. */
-  directory: z.string(),
-  /** The project's name, e.g. the repository. */
-  project: z.string(),
-  /** The workspace's name, e.g. its branch; the same as `project` for a plain checkout. */
-  workspace: z.string(),
-  designs: z.array(homeDesignSchema),
-});
-export type HomeProject = z.infer<typeof homeProjectSchema>;
-
-/** Every workspace on this host, with the designs of those that use the canvas. */
-export const listHome = defineRpc({
-  name: "project-notes.canvas.list_home",
-  input: z.object({}),
-  output: z.object({ projects: z.array(homeProjectSchema) }),
-});
-
-/** A design's first artboard, for its card on the home screen. */
-export const getCover = defineRpc({
-  name: "project-notes.canvas.get_cover",
-  input: designInput,
-  output: z.object({ cover: artboardViewSchema.nullable() }),
-});
-
 /** The design as a zip to share: its folder, laid out as under design/. */
 export const exportDesign = defineRpc({
   name: "project-notes.canvas.export_design",
@@ -281,13 +229,6 @@ export const importDesign = defineRpc({
     /** Shared files the workspace already had with other contents, left as they were. */
     kept: z.array(z.string()),
   }),
-});
-
-/** Whether the workspace uses the canvas (a registry entry, or the older design/canvas.json). */
-export const usesCanvas = defineRpc({
-  name: "project-notes.canvas.uses_canvas",
-  input: workspaceInput,
-  output: z.object({ initialized: z.boolean() }),
 });
 
 /** A link the canvas puts on an anchor: only http(s), so a `javascript:` URL cannot run from a hub reply. */
@@ -330,47 +271,6 @@ export const publishDesign = defineRpc({
   name: "project-notes.canvas.publish_design",
   input: designInput.extend({ title: z.string().trim().min(1).max(200).optional() }),
   output: publishedReportSchema,
-});
-
-/** One design key's folder in the repository, and whether it is still there. */
-export const designSyncEntrySchema = z.object({
-  designKey: z.string(),
-  /** Relative to the repository root. */
-  dir: z.string(),
-  exists: z.boolean(),
-  /** The last commit this plugin made for the key. */
-  lastCommit: z.string().nullable(),
-});
-export type DesignSyncEntry = z.infer<typeof designSyncEntrySchema>;
-
-/** Where the design repository stands: its commit, uncommitted work and any push still owed. */
-export const designSyncStatusSchema = z.object({
-  repo: z.string(),
-  branch: z.string().nullable(),
-  /** Whether `designs/` has uncommitted changes. */
-  dirty: z.boolean(),
-  /** The repository's current commit. */
-  lastCommit: z.string().nullable(),
-  /** A commit is waiting to be pushed; the next flush retries it with backoff. */
-  pendingPush: z.boolean(),
-  /** A push could not be reconciled with the remote and needs a person. */
-  needsManual: z.boolean(),
-  designs: z.array(designSyncEntrySchema),
-});
-export type DesignSyncStatus = z.infer<typeof designSyncStatusSchema>;
-
-/** The design repository's state, for a workspace's design folder. */
-export const designRepoStatus = defineRpc({
-  name: "project-notes.canvas.design_repo_status",
-  input: workspaceInput.extend({ slug: slugSchema.optional() }),
-  output: designSyncStatusSchema,
-});
-
-/** Commits the workspace's design folder now instead of waiting for the quiet period. */
-export const designRepoSync = defineRpc({
-  name: "project-notes.canvas.design_repo_sync",
-  input: workspaceInput,
-  output: designSyncStatusSchema,
 });
 
 /** The message that hands the design to an agent implementing it in the app; nothing is sent. */

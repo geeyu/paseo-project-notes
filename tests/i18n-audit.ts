@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { catalogIds, isPluralForms, lookup, META_SECTION, placeholdersOf, splitId, type Catalog } from "../shared/i18n";
 
 /**
- * Test helper for a plugin's text (never bundled: no entry imports it). Copied to `<plugin>/server/i18n-audit.ts`.
+ * Test helper for a plugin's text (lives with the tests; no entry imports it, so it is never bundled).
  * - `auditCatalogs`: zh-CN and en have the same messages with the same placeholders, English has no CJK, every other
  *   built-in language is a usable subset.
  * - `findUntranslated`: CJK text left in string literals, template text or JSX text of the plugin's source. Comments and

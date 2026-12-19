@@ -29,7 +29,7 @@ import { lifecycleSettings } from "./shared/lifecycle";
 import { bindableWorkspacesRpc, bindNewNoteRpc, bindWorkspaceRpc, cancelQueuedRpc, designStatusRpc, launchesRpc, spaceDraftRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc, workspaceNoteRpc } from "./shared/launch";
 import { WorkflowStore } from "./server/workflows";
 import { SpacesService } from "./server/spaces";
-import { workflowsReadRpc, workflowsWriteRpc } from "./shared/workflows";
+import { workflowsReadRpc } from "./shared/workflows";
 import { closeSpaceRpc, spacePanelRpc, type SpaceEntry } from "./shared/spaces";
 import { DesignStatusService } from "./server/design-status";
 import { ComposerLibrary } from "./server/composer";
@@ -176,10 +176,6 @@ export default function contribute(server: PluginServerContext) {
   handle(workflowsReadRpc, async (_input, { paseo }) => {
     const read = await workflows.read();
     return { ...read, issues: await workflows.validate(read.config, { availableProfiles: await availableProfiles(paseo) }) };
-  });
-  handle(workflowsWriteRpc, async ({ expectedRevision, config }, { paseo }) => {
-    const written = await workflows.write(expectedRevision, config);
-    return { ...written, issues: await workflows.validate(written.config, { availableProfiles: await availableProfiles(paseo) }) };
   });
   handle(promptEnvironmentRpc, ({ projectId }, { paseo }) => probeProject(projectId, paseo, projects));
   handle(composerSearchRpc, (input, { paseo }) => composer.search(paseo, input.query, input.promptsOnly));

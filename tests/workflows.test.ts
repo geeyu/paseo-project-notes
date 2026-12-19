@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { designDocTemplate, diffWorkflowConfig, issuesForWorkflow, mergeWorkflowConfig, PROMPT_LIMIT, promptWithDesignDoc, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, WorkflowError, validateWorkflowConfig } from "../shared/workflows";
+import { designDocTemplate, issuesForWorkflow, mergeWorkflowConfig, PROMPT_LIMIT, promptWithDesignDoc, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, WorkflowError, validateWorkflowConfig } from "../shared/workflows";
 import { DEFAULT_WORKFLOW_CONFIG, WorkflowStore, resolveSkill } from "../server/workflows";
 
 const roots: string[] = [];
@@ -23,22 +23,6 @@ describe("workflow templates", () => {
     expect(merged.templates.task).toBe("任务：{title}");
     expect(merged.templates.analyze).toBe(DEFAULT_WORKFLOW_CONFIG.templates.analyze);
     expect(merged.workflows.items.direct?.name).toBe("通用直接实现");
-  });
-
-  it("diffs only what changed from defaults and round-trips through merge, including deletions", () => {
-    const next = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
-      space: { concurrent: 3 },
-      roles: { reviewer: "implementation" },
-      workflows: { default: "design-first", items: { direct: null } },
-    });
-    const patch = diffWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, next);
-    expect(patch).toEqual({
-      space: { concurrent: 3 },
-      roles: { reviewer: "implementation" },
-      workflows: { default: "design-first", items: { direct: null } },
-    });
-    expect(mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, patch)).toEqual(next);
-    expect(diffWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, DEFAULT_WORKFLOW_CONFIG)).toEqual({});
   });
 
   it("ships only generic defaults: no private skill or prompt text", () => {
@@ -172,25 +156,13 @@ describe("workflow store", () => {
     expect(issues.filter(issue => issue.code === "profile.missing" || issue.code === "role.unmapped")).toEqual([]);
   });
 
-  it("persists the user overlay atomically and rejects an outdated revision", async () => {
-    const dir = await temp(), store = new WorkflowStore(dir);
-    const initial = await store.read();
-    expect(initial.revision).toBe(0);
-    expect(initial.config.space.mode).toBe("per-task");
-    expect(initial.config.space.isolation).toBe("worktree");
-    const written = await store.write(0, { space: { concurrent: 2 } });
-    expect(written.revision).toBe(1);
-    expect(written.config.space.concurrent).toBe(2);
-    expect(written.config.space.mode).toBe("per-task");
-    await expect(store.write(0, { space: { concurrent: 4 } })).rejects.toThrow(/另一处修改/);
-    const disk = JSON.parse(await readFile(join(dir, "workflows.json"), "utf8"));
-    expect(disk).toMatchObject({ revision: 1, space: { concurrent: 2 } });
-    // Saving the full merged config stores only the difference from the shipped defaults.
-    const full = (await store.read()).config;
-    const saved = await store.write(1, { ...full, space: { ...full.space, concurrent: 5 } });
-    expect(saved.config.space.concurrent).toBe(5);
-    const incremental = JSON.parse(await readFile(join(dir, "workflows.json"), "utf8"));
-    expect(incremental).toEqual({ revision: 2, space: { concurrent: 5 } });
-    expect((await new WorkflowStore(dir).read()).config.space.concurrent).toBe(5);
+  it("merges the user overlay file over the shipped defaults key by key", async () => {
+    const dir = await temp();
+    await writeFile(join(dir, "workflows.json"), JSON.stringify({ revision: 2, space: { concurrent: 2 } }));
+    const read = await new WorkflowStore(dir).read();
+    expect(read.revision).toBe(2);
+    expect(read.config.space.concurrent).toBe(2);
+    expect(read.config.space.mode).toBe("per-task");
+    expect(read.config.space.isolation).toBe("worktree");
   });
 });

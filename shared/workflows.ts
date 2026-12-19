@@ -93,17 +93,6 @@ export const workflowsReadRpc = defineRpc({
     issues: z.array(workflowIssueSchema),
   }),
 });
-export const workflowsWriteRpc = defineRpc({
-  name: "project-notes.workflows.write",
-  input: z.object({ expectedRevision: z.number().int().nonnegative(), config: workflowConfigPatchSchema }),
-  output: z.object({
-    revision: z.number().int().nonnegative(),
-    config: workflowsConfigSchema,
-    defaults: workflowsConfigSchema,
-    issues: z.array(workflowIssueSchema),
-  }),
-});
-
 export interface WorkflowRead { revision: number; config: WorkflowConfig; defaults: WorkflowConfig }
 
 export class WorkflowError extends Error {
@@ -132,27 +121,6 @@ export function deepMerge<T>(base: T, overlay: unknown): T {
 export function mergeWorkflowConfig(defaults: WorkflowConfig, patch: WorkflowConfigPatch | undefined): WorkflowConfig {
   const parsed = workflowConfigPatchSchema.parse(patch ?? {});
   return workflowsConfigSchema.parse(deepMerge(defaults, parsed));
-}
-
-/**
- * The smallest patch that turns `defaults` into `next` under `mergeWorkflowConfig`. Unchanged keys are omitted and
- * keys dropped from defaults become `null`, so the user's file only stores what actually differs.
- */
-export function diffWorkflowConfig(defaults: WorkflowConfig, next: WorkflowConfig): WorkflowConfigPatch {
-  const diff = (base: unknown, value: unknown): unknown => {
-    if (value === undefined) return undefined;
-    if (isPlainObject(base) && isPlainObject(value)) {
-      const result: Record<string, unknown> = {};
-      for (const key of Object.keys(base)) if (!(key in value)) result[key] = null;
-      for (const [key, entry] of Object.entries(value)) {
-        const change = key in base ? diff(base[key], entry) : entry;
-        if (change !== undefined) result[key] = change;
-      }
-      return Object.keys(result).length ? result : undefined;
-    }
-    return JSON.stringify(base) === JSON.stringify(value) ? undefined : value;
-  };
-  return workflowConfigPatchSchema.parse(diff(defaults, next) ?? {});
 }
 
 const TOKEN = /\{\{\s*([a-zA-Z][\w.]*)\s*\}\}|\{([a-zA-Z][\w.]*)\}/g;
@@ -235,6 +203,18 @@ export function stageRole(stage: WorkflowStage): string | undefined {
   if (stage.role) return stage.role;
   if (stage.agent?.startsWith("role:")) return stage.agent.slice("role:".length);
   return undefined;
+}
+
+export type StageKind = "design" | "implement" | "review" | "page";
+
+/** Which page role a stage plays, from its id, logical role and (for a page without a stage) workflow id. */
+export function stageKind(stageId: string | null | undefined, role?: string | null, workflowId?: string | null): StageKind {
+  const roleName = (role ?? "").toLowerCase();
+  const text = `${stageId ?? ""} ${workflowId ?? ""}`.toLowerCase();
+  if (roleName === "designer" || roleName === "design" || text.includes("design")) return "design";
+  if (roleName === "orchestrator" || roleName === "implement" || text.includes("implement") || text.includes("run") || text.includes("direct")) return "implement";
+  if (roleName === "reviewer" || roleName === "review" || text.includes("review")) return "review";
+  return "page";
 }
 
 /**

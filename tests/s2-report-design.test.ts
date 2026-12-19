@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { publishToHub } from "../server/canvas/publish";
 import { designDir } from "../server/canvas/paths";
-import { designLibraryRoot, listActiveDesigns, resolveDesignFolder } from "../server/design-library";
+import { designLibraryRoot, listDesigns, resolveDesignFolder } from "../server/design-library";
 import { buildExport, listExportRecords, reportRoot } from "../server/report";
 
 const directories: string[] = [];
@@ -29,7 +29,7 @@ describe("self-contained design data paths", () => {
     await mkdir(path.dirname(external), { recursive: true });
     await writeFile(external, JSON.stringify({ version: 1, repo: path.join(root, "repo"), entries: { [key]: { designKey: key, workspaceIds: ["wks_1"] } } }), "utf8");
     const env = { PASEO_HOME: home };
-    expect(await listActiveDesigns(env)).toEqual([]);
+    expect(await listDesigns({ env })).toEqual([]);
     expect(await resolveDesignFolder(key, "demo", env)).toBeNull();
   });
 
@@ -56,7 +56,7 @@ describe("self-contained design data paths", () => {
     process.env.PASEO_HOME = hostHome;
     try {
       const env = { PASEO_HOME: isoHome };
-      expect((await listActiveDesigns(env)).map(entry => `${entry.key}/${entry.slug}`)).toEqual([`${isoKey}/iso-demo`]);
+      expect((await listDesigns({ env })).map(entry => `${entry.key}/${entry.slug}`)).toEqual([`${isoKey}/iso-demo`]);
       expect(await resolveDesignFolder(hostKey, "host-demo", env)).toBeNull();
       expect(await listExportRecords({ env })).toEqual([]);
 

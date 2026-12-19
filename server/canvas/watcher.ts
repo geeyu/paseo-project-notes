@@ -200,13 +200,3 @@ export function watchVersions(spec: WatchSpec, subscriber: WatchSubscriber): () 
   };
 }
 
-/** Test seam: what the registry holds, so a test can prove releases leave nothing behind. */
-export function watchStats(): { entries: number; watchers: number; timers: number } {
-  let watchers = 0;
-  let timers = 0;
-  for (const entry of registry.values()) {
-    watchers += entry.watchers.length;
-    timers += (entry.debounce ? 1 : 0) + (entry.recheck ? 1 : 0);
-  }
-  return { entries: registry.size, watchers, timers };
-}

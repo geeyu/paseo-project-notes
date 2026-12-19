@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/react-native";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type LayoutChangeEvent, type StyleProp, type TextInput as NativeTextInput, type ViewStyle } from "react-native";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type StyleProp, type TextInput as NativeTextInput, type ViewStyle } from "react-native";
 import { addDefaults, t } from "../shared/i18n";
 import { kitTime, kitUi } from "../shared/locales/kit/zh-CN.json";
 
@@ -116,12 +116,6 @@ export function toneColor(theme: PluginTheme, tone: Tone, use: "text" | "mark" |
 
 type Interaction = { pressed: boolean; hovered?: boolean };
 const hoverable = (state: unknown) => state as Interaction;
-
-/** Compact layout below 760 px of available width or whenever the host says so. */
-export function useCompactLayout(hostCompact: boolean, breakpoint = 760): { compact: boolean; width: number; onLayout: (event: LayoutChangeEvent) => void } {
-  const [width, setWidth] = useState(0);
-  return { compact: hostCompact || (width > 0 && width < breakpoint), width, onLayout: event => setWidth(event.nativeEvent.layout.width) };
-}
 
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 /** `grow` fills the free space of a row from the label's own width; a basis of 0 would collapse it inside a column on native. */
@@ -248,10 +242,6 @@ export function StatusDot({ theme, tone, size = 8 }: { theme: PluginTheme; tone:
   return <View accessibilityElementsHidden importantForAccessibility="no" style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: tone === "neutral" ? theme.colors.foregroundMuted : toneColor(theme, tone, "mark"), opacity: tone === "neutral" ? 0.6 : 1 }} />;
 }
 
-/** A dot in any palette hue (legends, categories, project colors). */
-export function HueDot({ theme, hue: name, size = 8 }: { theme: PluginTheme; hue: Hue; size?: number }) {
-  return <View accessibilityElementsHidden importantForAccessibility="no" style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: hue(theme, name) }} />;
-}
 /** Colored initial for a project / repository / workspace; the color is stable per name (`hueFor`). */
 export function ProjectMark({ theme, name, size = 18 }: { theme: PluginTheme; name: string; size?: number }) {
   const initial = Array.from(name.trim().replace(/^[^\p{L}\p{N}]+/u, ""))[0]?.toUpperCase() ?? "#";
@@ -457,20 +447,6 @@ export function ActionMenu({ theme, title, open, onClose, actions }: { theme: Pl
   </Modal>;
 }
 
-/** Thumb-reach action bar pinned to the bottom of compact detail views. */
-export function BottomBar({ theme, children }: { theme: PluginTheme; children: ReactNode }) {
-  return <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.md, borderTopWidth: hairline, borderTopColor: theme.colors.border, backgroundColor: theme.colors.surface0 }}>{children}</View>;
-}
-
-/** List | detail on wide layouts; one pane at a time on compact ones. */
-export function SplitView({ theme, compact, showDetail, list, detail, listWidth = 360 }: { theme: PluginTheme; compact: boolean; showDetail: boolean; list: ReactNode; detail: ReactNode; listWidth?: number }) {
-  if (compact) return <View style={{ flex: 1, minHeight: 0 }}>{showDetail ? detail : list}</View>;
-  return <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
-    <View style={{ width: listWidth, minWidth: 280, minHeight: 0, borderRightWidth: hairline, borderRightColor: theme.colors.border }}>{list}</View>
-    <View style={{ flex: 1, minWidth: 0, minHeight: 0 }}>{detail}</View>
-  </View>;
-}
-
 /** just now / 5 minutes ago / 3 hours ago / yesterday 14:20 / Sep 20 / Sep 20, 2025 (刚刚 / 5 分钟前 / … in Chinese) */
 export function relativeTime(value: string | number | Date | null | undefined, now = Date.now()): string {
   if (value === null || value === undefined || value === "") return "";
@@ -491,22 +467,3 @@ export function relativeTime(value: string | number | Date | null | undefined, n
     : t("kitTime.yearMonthDay", { year: date.getFullYear(), month, day: date.getDate() });
 }
 
-/** 42s / 3m 20s / 2h 5m (42 秒 / 3 分 20 秒 / 2 小时 5 分 in Chinese) */
-export function formatDuration(milliseconds: number): string {
-  if (!Number.isFinite(milliseconds) || milliseconds < 0) return "";
-  const seconds = Math.round(milliseconds / 1000);
-  if (seconds < 60) return t("kitTime.seconds", { count: seconds });
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return seconds % 60 ? t("kitTime.minutesSeconds", { minutes, seconds: seconds % 60 }) : t("kitTime.minutes", { count: minutes });
-  const hours = Math.floor(minutes / 60);
-  return minutes % 60 ? t("kitTime.hoursMinutes", { hours, minutes: minutes % 60 }) : t("kitTime.hours", { count: hours });
-}
-
-/** 980 / 12.3k / 4.5M */
-export function compactNumber(value: number): string {
-  if (!Number.isFinite(value)) return "";
-  const abs = Math.abs(value);
-  if (abs < 1000) return String(Math.round(value));
-  if (abs < 1_000_000) return `${(value / 1000).toFixed(abs < 10_000 ? 1 : 0).replace(/\.0$/, "")}k`;
-  return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
-}

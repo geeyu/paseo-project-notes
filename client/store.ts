@@ -1,4 +1,5 @@
 import { createContext, createElement, useCallback, useContext, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { workTypeOf } from "../shared/organize";
 import type { BoardItem, NoteKind } from "../shared/schema";
 import type { WorkflowConfig } from "../shared/workflows";
 
@@ -68,14 +69,6 @@ export function pagePillState(status: string): PagePillState {
   }
 }
 
-/** Mirrors `workTypeOf` in ui.tsx without pulling React Native into pure helpers. */
-function workTypeFor(item: Pick<BoardItem, "workType" | "tags">): WorkType {
-  if (item.workType) return item.workType;
-  if (item.tags?.some(tag => /缺陷|bug/i.test(tag))) return "bug";
-  if (item.tags?.some(tag => /杂项|chore/i.test(tag))) return "chore";
-  return "requirement";
-}
-
 export interface FilterMatchOptions {
   /** The note's pool on the board; defaults to its pool or the board it lives in. */
   poolId?: string | null;
@@ -85,7 +78,7 @@ export interface FilterMatchOptions {
 export function matchesFilters(item: BoardItem, filters: NotesFilters, options: FilterMatchOptions = {}): boolean {
   if (!filters.includeTrash && item.deletedAt !== null) return false;
   if (filters.kind !== "all" && item.kind !== filters.kind) return false;
-  if (filters.workType !== "all" && (item.kind !== "task" || workTypeFor(item) !== filters.workType)) return false;
+  if (filters.workType !== "all" && (item.kind !== "task" || workTypeOf(item) !== filters.workType)) return false;
   if (filters.priority === "high" && item.priority !== "high") return false;
   if (filters.poolId !== null) {
     const pool = options.poolId !== undefined ? options.poolId : item.poolId ?? item.projectId;
@@ -195,6 +188,3 @@ export function agentRoles(config: WorkflowConfig | null): Record<string, AgentR
   return roles;
 }
 
-export function useAgentRoles(config: WorkflowConfig | null): Record<string, AgentRole> {
-  return useMemo(() => agentRoles(config), [config]);
-}

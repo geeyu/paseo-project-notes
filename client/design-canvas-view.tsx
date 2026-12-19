@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useAgent, usePaseo, useRpc, type PluginClientContext } from "@getpaseo/plugin/client";
+import { useAgent, usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef } from "react";
 import { Platform, View } from "react-native";
@@ -38,10 +38,12 @@ import { currentLanguage } from "../shared/i18n";
 import { readDashboardRpc } from "../shared/board";
 import { orchestrateRpc, type LaunchReceipt } from "../shared/launch";
 import { newDesignPrompt } from "../shared/canvas/prompts";
-import { stageRole, workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
+import { workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
+import { implementStage } from "./workflow-form";
 import { MobileCanvasPanel } from "./canvas/mobile";
 import { DesktopWorkspace } from "./canvas/desktop-workspace";
 import type { DashboardData } from "./sync";
+import type { CallRpc } from "./canvas/types";
 
 const MESSAGES: Record<string, string> = zhCN as Record<string, string>;
 const MESSAGES_EN: Record<string, string> = en as Record<string, string>;
@@ -54,23 +56,10 @@ function translate(key: string, values?: Record<string, string>): string {
   return raw.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, name: string) => values[name] ?? "");
 }
 
-/** An RPC caller bound to a contract, matching the one the host puts in a contributed surface. */
-export type CallRpc = PluginClientContext["rpc"];
 
 /** The synthetic workspace id the canvas server resolves to this design's folder (live repository or snapshot library). */
 export function canvasWorkspaceId(entry: Pick<DesignLibraryEntryView, "key" | "live">): string {
   return `${entry.live ? "pn:key" : "pn:snap"}:${entry.key}`;
-}
-
-/** A workflow's stage that hands the note to implementation, preferring the design-first flow a design belongs to. */
-function implementStage(config: WorkflowConfig): { workflow: string; stage: string } | null {
-  const items = config.workflows.items;
-  const order = ["design-first", config.workflows.default, ...Object.keys(items)].filter((id, index, list) => items[id] && list.indexOf(id) === index);
-  for (const workflowId of order) {
-    const stage = items[workflowId]!.stages.find(candidate => candidate.id.toLowerCase().includes("implement") || stageRole(candidate) === "orchestrator");
-    if (stage) return { workflow: workflowId, stage: stage.id };
-  }
-  return null;
 }
 
 /** New implementation agents get the setup of the agent the user started last (same rule as design-canvas). */

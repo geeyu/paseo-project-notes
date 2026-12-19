@@ -8,8 +8,6 @@ import {
   approveDesign,
   deleteComment,
   deleteDesign,
-  designRepoStatus,
-  designRepoSync,
   discardRevision,
   editText,
   exportDesign,
@@ -23,11 +21,7 @@ import {
   submitReview,
   syncRevisionToDev,
   getDesign,
-  getCover,
   getDesignVersion,
-  initCanvas,
-  listHome,
-  usesCanvas,
   listDesigns,
   markCommentsSent,
   moveArtboard,
@@ -35,15 +29,13 @@ import {
   saveTweaks,
   updateComment,
   watchDesign,
-  watchHome,
 } from "../../shared/canvas/rpc";
 import { assertSafeSegment, designLibraryRoot, restoreDesignSnapshot, snapshotDesign } from "../design-library";
 import { paseoHome } from "../store";
 import { designDir, designKeyFor, designRoot } from "./paths";
 import * as store from "./store";
-import * as sync from "./sync";
 import { watchVersions } from "./watcher";
-import { listWorkspaces, workspaceRoot } from "./workspace";
+import { workspaceRoot } from "./workspace";
 import { publishToHub } from "./publish";
 
 const ITEM_LABEL = "project-notes.item-id";
@@ -144,11 +136,6 @@ function buildSyncMessage(
   }
   return lines.join("\n");
 }
-
-/** The home screen shows this many visible workspaces; the recheck still catches the rest. */
-const HOME_VERSION_WORKSPACES = 20;
-/** Watched live for the home screen: the active workspace and the five most recent. */
-const HOME_LIVE_WORKSPACES = 6;
 
 type VersionEvent = { type: "changed"; version: string } | { type: "error"; message: string };
 
@@ -268,26 +255,6 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     else signal.addEventListener("abort", () => stop(), { once: true });
   });
 
-  server.handle(watchHome, async (_input, { paseo, push, signal }) => {
-    const workspaces = (await listWorkspaces(paseo)).slice(0, HOME_VERSION_WORKSPACES);
-    const roots = workspaces.map((workspace) => workspace.directory);
-    const live: string[] = [];
-    for (const workspace of workspaces.slice(0, HOME_LIVE_WORKSPACES)) {
-      if (!(await store.isInitialized(workspace.directory))) continue;
-      live.push(designRoot(workspace.directory));
-    }
-    const feed = changeFeed(push);
-    const stop = watchVersions(
-      { dirs: live, key: `home:${roots.join("\n")}`, version: () => store.workspacesVersion(roots) },
-      {
-        onVersion: feed.onVersion,
-        onError: feed.onError,
-      },
-    );
-    if (signal.aborted) stop();
-    else signal.addEventListener("abort", () => stop(), { once: true });
-  });
-
   server.handle(getDesignVersion, async ({ workspaceId, slug }, { paseo }) => ({
     version: await store.designVersion(await workspaceRoot(paseo, workspaceId), slug),
   }));
@@ -377,61 +344,9 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     return result;
   });
 
-  server.handle(listHome, async (_input, { paseo }) => {
-    const workspaces = await listWorkspaces(paseo);
-    const projects = await Promise.all(
-      workspaces.map(async (workspace) => {
-        const root = workspace.directory;
-        const initialized = await store.isInitialized(root);
-        // An older plugin's guide is rewritten once per workspace, whether a design is opened or not.
-        if (initialized && !guided.has(root)) {
-          guided.add(root);
-          await store.refreshGuide(root).catch(() => {});
-        }
-        const [slugs, agents]: [string[], Record<string, string>] = initialized
-          ? await Promise.all([store.listSlugs(root), store.readDesignAgents(root)])
-          : [[], {}];
-        const designs = await Promise.all(
-          slugs.map(async (slug) => ({
-            ...(await store.summarize(root, slug)),
-            updatedAt: await store.designUpdatedAt(root, slug),
-            agentId: agents[slug] ?? null,
-          })),
-        );
-        return { workspaceId: workspace.id, directory: root, project: workspace.project, workspace: workspace.name, designs };
-      }),
-    );
-    return { projects };
-  });
-
-  server.handle(getCover, async ({ workspaceId, slug }, { paseo }) => ({
-    cover: await store.coverView(await workspaceRoot(paseo, workspaceId), slug),
-  }));
-
-  server.handle(usesCanvas, async ({ workspaceId }, { paseo }) => ({
-    initialized: await store.isInitialized(await workspaceRoot(paseo, workspaceId)),
-  }));
-
-  server.handle(initCanvas, async ({ workspaceId }, { paseo }) => {
-    const root = await workspaceRoot(paseo, workspaceId);
-    const design = await store.initCanvas(root, { paseo, workspaceId });
-
-    return { created: design.created, directory: design.directory };
-  });
-
   server.handle(publishDesign, async ({ workspaceId, slug, title }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     return publishToHub(root, slug, title, () => paseo.config.get());
-  });
-
-  server.handle(designRepoStatus, async ({ workspaceId }, { paseo }) => {
-    const root = await workspaceRoot(paseo, workspaceId);
-    return sync.status(designKeyFor(root) ?? undefined);
-  });
-
-  server.handle(designRepoSync, async ({ workspaceId }, { paseo }) => {
-    const root = await workspaceRoot(paseo, workspaceId);
-    return sync.status(designKeyFor(root) ?? undefined);
   });
 
   server.handle(handoffDesign, async ({ workspaceId, slug, reportUrl }, { paseo }) => {

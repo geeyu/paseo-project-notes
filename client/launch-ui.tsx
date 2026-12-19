@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "r
 import { Pressable, Text, View } from "react-native";
 import { bindWorkspaceRpc, bindableWorkspacesRpc, cancelQueuedRpc, launchesRpc, type BindableWorkspace, type LaunchAgent, type LaunchRecord } from "../shared/launch";
 import { spacePanelRpc } from "../shared/spaces";
-import { workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
+import { stageKind, workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
 import type { AgentDirectory } from "./agent-directory";
 import { agentsOfItem, subAgents } from "./directory-index";
 import { Badge, Banner, Button, SearchField, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
@@ -282,12 +282,10 @@ export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBi
       const stage = stageName ? workflow.stages.find(value => value.id === stageName) : undefined;
       if (stage) { stageRole = stage.role ?? null; break; }
     }
-    const role = stageRole === "designer" || stageName === "design"
-      ? t("taskPages.stageDesign")
-      : stageRole === "orchestrator" || stageRole === "implement" || stageName === "implement"
-        ? t("taskPages.stageImplement")
-        : stageRole === "reviewer" || stageRole === "review" || stageName === "review"
-          ? t("taskPages.stageReview")
+    const kind = stageKind(stageName, stageRole);
+    const role = kind === "design" ? t("taskPages.stageDesign")
+      : kind === "implement" ? t("taskPages.stageImplement")
+        : kind === "review" ? t("taskPages.stageReview")
           : stageName ?? t("launchStatus.pageFallback");
     return t("launchStatus.roleWorkflow", { role, workflow: workflowName });
   };

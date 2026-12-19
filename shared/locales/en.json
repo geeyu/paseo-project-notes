@@ -92,8 +92,6 @@
     "collapseTitle": "Collapse {title}",
     "expandTitle": "Expand {title}",
     "metaSeparator": "·",
-    "overdue": "Overdue",
-    "dueToday": "Due today",
     "clearPriority": "Clear important: {title}",
     "markPriority": "Mark important: {title}",
     "unpin": "Unpin: {title}",
@@ -667,13 +665,6 @@
     "badRef": "Unsupported image reference: {ref}",
     "notFile": "Not a file: {ref}"
   },
-  "projectPicker": {
-    "search": "Search projects",
-    "searchHint": "Search projects or paths",
-    "unavailable": "Unavailable",
-    "loading": "Loading projects…",
-    "noMatches": "No matching projects"
-  },
   "enhance": {
     "goalHeading": "Goal",
     "scopeHeading": "Scope",
@@ -853,7 +844,6 @@
     "statusDone": "Done"
   },
   "workflows": {
-    "revision": "The workflow configuration changed elsewhere. Refresh and save again.",
     "templateInvalid": "Template variable {name} is not supported.",
     "roleUnmapped": "Role {role} has no Paseo Agent profile configured.",
     "stageAgentMissing": "Stage {stage} has neither a role nor an Agent profile.",
@@ -876,10 +866,6 @@
     "keyMissing": "Could not determine which Space the task belongs to.",
     "spaceClosed": "The Space was closed, so queued launches were cancelled.",
     "queuedCancelled": "Queued launch cancelled."
-  },
-  "workflowSettings": {
-    "levelError": "Error",
-    "levelWarning": "Warning"
   },
   "designLibrary": {
     "title": "Designs",
@@ -1087,14 +1073,9 @@
     "emptyPoolBody": "Launching a task needs a repository to resolve the Space. Once bound, the first launch creates and reuses a Space."
   },
   "taskPages": {
-    "title": "Pages of this task",
-    "empty": "No pages yet. Started pages appear here.",
     "stageDesign": "Design",
     "stageImplement": "Implement",
     "stageReview": "Review",
-    "stagePage": "Page",
-    "openDesign": "Open design",
-    "openSession": "Session",
     "statusRunning": "Running",
     "statusQueued": "Queued",
     "queuedPosition": "Queued #{position}",
@@ -1105,15 +1086,6 @@
     "statusIdle": "Idle",
     "statusDone": "Done",
     "statusArchived": "Archived"
-  },
-  "spaceSection": {
-    "title": "Space",
-    "none": "No Space bound yet; one is created by policy when a task starts.",
-    "isolationLocal": "Local folder",
-    "isolationWorktree": "Worktree",
-    "running": "{running} / {limit} running",
-    "queuedCount": "Queued {count}",
-    "open": "Open Space"
   },
   "archive": {
     "tabDone": "Done",
@@ -1134,20 +1106,6 @@
     "groupWorkType": "Type",
     "groupPriority": "Priority",
     "all": "All"
-  },
-  "guide": {
-    "title": "Welcome to Project Notes",
-    "subtitle": "Finish the setup; you can browse boards and add tasks without binding a repository first.",
-    "step1Title": "Project management",
-    "step1Body": "Bind code repositories to projects in Project management; new tasks use that repository by default.",
-    "step1Action": "Open project management",
-    "step2Title": "Create your first task",
-    "step2Body": "Write down a task or an idea; start, queue and inspect pages anytime.",
-    "step2Action": "New task",
-    "step3Title": "Follow task pages",
-    "step3Body": "After starting, check page status in the task details or the Space panel.",
-    "step3Action": "New task",
-    "later": "Later"
   },
   "boardShell": {
     "viewLabel": "Switch view",

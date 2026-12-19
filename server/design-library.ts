@@ -35,19 +35,6 @@ export interface DesignArtboardMeta {
   stageId?: string;
 }
 
-export interface ActiveDesignSource {
-  key: string;
-  slug: string;
-  title: string;
-  /** "report" when the design.json says kind: "report". */
-  kind?: "design" | "report";
-  description?: string;
-  noteId?: string;
-  dir: string;
-  artboards: DesignArtboardMeta[];
-  updatedAt?: string;
-}
-
 function isSafeRelative(file: string): boolean {
   if (!file || file.startsWith("/") || file.includes("\\")) return false;
   const parts = file.split("/");
@@ -89,36 +76,6 @@ export async function readDesignFolderManifest(dir: string): Promise<{ title: st
 
 /** Reports keep their reserved key folder inside the same library root: designs/reports/<slug>/ */
 export const REPORT_LIBRARY_KEY = "reports";
-
-export async function listActiveDesigns(env: Record<string, string | undefined> = process.env): Promise<ActiveDesignSource[]> {
-  const root = designLibraryRoot(env);
-  const keyEntries = await readdir(root, { withFileTypes: true }).catch(() => []);
-  const sources: ActiveDesignSource[] = [];
-  for (const keyEntry of keyEntries) {
-    if (!keyEntry.isDirectory() || keyEntry.name.startsWith(".")) continue;
-    const keyPath = path.join(root, keyEntry.name);
-    const slugEntries = await readdir(keyPath, { withFileTypes: true }).catch(() => []);
-    for (const slugEntry of slugEntries) {
-      if (!slugEntry.isDirectory() || slugEntry.name.startsWith(".")) continue;
-      const dir = path.join(keyPath, slugEntry.name);
-      const manifest = await readDesignFolderManifest(dir);
-      if (!manifest) continue;
-      const info = await stat(path.join(dir, "design.json")).catch(() => null);
-      sources.push({
-        key: keyEntry.name,
-        slug: slugEntry.name,
-        title: manifest.title || slugEntry.name,
-        ...(manifest.kind === "report" ? { kind: "report" as const } : {}),
-        ...(manifest.description ? { description: manifest.description } : {}),
-        ...(keyEntry.name.startsWith("note-") ? { noteId: keyEntry.name.slice("note-".length) } : {}),
-        dir,
-        artboards: manifest.artboards,
-        ...(info ? { updatedAt: info.mtime.toISOString() } : {}),
-      });
-    }
-  }
-  return sources;
-}
 
 /** Resolves a design folder by key + slug inside the single flat library. */
 export async function resolveDesignFolder(key: string, slug: string, env: Record<string, string | undefined> = process.env): Promise<{ dir: string; live: boolean; kind?: "report" } | null> {
