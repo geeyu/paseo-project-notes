@@ -100,7 +100,7 @@ describe("composer library", () => {
     await store.write({ projectId: "p1", requestId: "create-idea", operation: { type: "create", fields: { ...fields, kind: "idea", title: "随手想法", body: "稍后处理" } } });
     const payload = composerAttachmentsRpc.output.parse(await library.attachments(paseo, ""));
     expect(payload.items).toHaveLength(2);
-    expect(payload.items.every(item => item.text.startsWith("来源：手记 #") && item.url.startsWith("paseo-notes://note/"))).toBe(true);
+    expect(payload.items.every(item => item.text.startsWith("来源：记录 #") && item.url.startsWith("paseo-notes://note/"))).toBe(true);
     expect(payload.items.find(item => item.title === "发布检查")!.subtitle).toContain("含模板变量");
     expect((await library.search(paseo, "", true)).items).toHaveLength(1);
   });
@@ -117,7 +117,7 @@ describe("composer library", () => {
     const hangingPaseo = { projects: { list: vi.fn(() => new Promise(() => {})), subscribe: () => () => {} } } as unknown as PaseoApi;
     const inboxOnly = await library.search(hangingPaseo, "", true);
     expect(inboxOnly.items.map(item => item.title)).toEqual(["随手指令"]);
-    expect(inboxOnly.items[0]!.projectName).toBe("随手记");
+    expect(inboxOnly.items[0]!.projectName).toBe("未分类");
 
     // Once project names have been cached once, an invalidation refreshes in the background without stalling search.
     await store.write({ projectId: "p1", requestId: "proj-prompt-1", operation: { type: "create", fields: { ...fields, title: "项目指令" } } });

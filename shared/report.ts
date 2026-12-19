@@ -300,7 +300,7 @@ const L = {
   openDirect: "直接打开", // i18n-ignore
   snapshot: "快照 ", // i18n-ignore
   noArtboards: "无画板", // i18n-ignore
-  emptyNotes: "没有导出的手记。", // i18n-ignore
+  emptyNotes: "没有导出的记录。", // i18n-ignore
   emptyDesigns: "没有导出的设计稿。", // i18n-ignore
   spacePages: "Space 页面清单", // i18n-ignore
   launches: "启动记录", // i18n-ignore
@@ -308,10 +308,10 @@ const L = {
   snapshotAt: "快照时间：", // i18n-ignore
   exportId: "导出 ID：", // i18n-ignore
   readonly: "只读", // i18n-ignore
-  filterPlaceholder: "筛选手记标题、正文或标签", // i18n-ignore
-  filterLabel: "筛选手记", // i18n-ignore
+  filterPlaceholder: "筛选记录标题、正文或标签", // i18n-ignore
+  filterLabel: "筛选记录", // i18n-ignore
   designs: "设计稿", // i18n-ignore
-  notes: "手记", // i18n-ignore
+  notes: "记录", // i18n-ignore
   footer: "由 Project Notes 导出；此页面离线可用，所有资源均为本地文件。分享链接中的页面只读，不能编辑看板或触发生成。", // i18n-ignore
   playerTitle: "设计稿播放器", // i18n-ignore
   designTitle: "设计稿", // i18n-ignore

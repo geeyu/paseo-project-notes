@@ -192,7 +192,7 @@ describe("prompt picker", () => {
   it("sends through the server with the prompt's key and source, and no consent where nothing needs one", async () => {
     await ready();
     await press("发送给当前 Agent"); await settle();
-    expect(sends()).toEqual([{ agentId: "agent-1", text: expect.stringContaining(`来源：手记 #${note.id}`), messageId: expect.stringMatching(/^[0-9a-f-]{36}$/), key: promptKey(noteContext(note as never, "请检查 示例应用 的实现")), source: "指令「评审方案」", what: "指令", consent: null }]);
+    expect(sends()).toEqual([{ agentId: "agent-1", text: expect.stringContaining(`来源：记录 #${note.id}`), messageId: expect.stringMatching(/^[0-9a-f-]{36}$/), key: promptKey(noteContext(note as never, "请检查 示例应用 的实现")), source: "指令「评审方案」", what: "指令", consent: null }]);
     expect(host.send).not.toHaveBeenCalled();
     expect(host.toasts).toContain("指令已发送");
     expect(json()).toContain("指令已发送。");
@@ -204,7 +204,7 @@ describe("prompt picker", () => {
     expect(sends()).toEqual([]);
     await press("中断并发送"); await settle();
     expect(sends()).toHaveLength(1);
-    expect(sends()[0]).toMatchObject({ text: expect.stringContaining(`来源：手记 #${note.id}`), consent: { interrupt: true, approvals: [] } });
+    expect(sends()[0]).toMatchObject({ text: expect.stringContaining(`来源：记录 #${note.id}`), consent: { interrupt: true, approvals: [] } });
   });
   it("serializes repeated sends while status is being read", async () => {
     let resolve!: (value: unknown) => void;
@@ -312,7 +312,7 @@ describe("prompt picker", () => {
       expect(sends()).toEqual([]);
       const enqueue = calls.find(call => call.name === "enqueue")!.input;
       expect(enqueue).toMatchObject({ agentId: "agent-1", source: "指令「评审方案」", key: promptKey(noteContext(note as never, "请检查 示例应用 的实现")) });
-      expect(enqueue.text).toContain(`来源：手记 #${note.id}`);
+      expect(enqueue.text).toContain(`来源：记录 #${note.id}`);
       expect(enqueue.messageId).toMatch(/^[0-9a-f-]{36}$/);
       expect(host.toasts).toContain("已排队，这一轮结束后自动发送");
       expect(json()).toContain("已排队，等 Agent 这一轮结束");

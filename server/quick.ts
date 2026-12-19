@@ -19,7 +19,7 @@ type QuickSendInput = { agentId: string; projectId: string; itemId: string; mess
  */
 export function notePromptKey(note: Pick<BoardItem, "id" | "title">, body: string): string {
   // i18n-ignore: Legacy persisted-key encoding, never displayed or sent; changing it would bypass duplicate protection.
-  return contentKey(["notes", `来源：手记 #${note.id}\n${note.title}${body ? `\n\n${body}` : ""}`]);
+  return contentKey(["notes", `来源：记录 #${note.id}\n${note.title}${body ? `\n\n${body}` : ""}`]);
 }
 
 /**

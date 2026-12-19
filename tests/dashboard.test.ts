@@ -102,7 +102,7 @@ describe("DashboardService revisions", () => {
     expect(dashboardUpdateSchema.parse(full)).toEqual(full);
     if (full.unchanged) throw new Error("expected data");
     expect(full.revision).toMatch(/^[a-f0-9]{24}$/);
-    expect(full.projects!.map(p => p.name)).toEqual(["随手记", "Alpha", "Beta"]);
+    expect(full.projects!.map(p => p.name)).toEqual(["未分类", "Alpha", "Beta"]);
     expect(full.boards.map(b => b.projectId)).toEqual(["prj_a"]);
     const again = await dashboard.read(api, full.revision);
     expect(again).toEqual({ unchanged: true, revision: full.revision });

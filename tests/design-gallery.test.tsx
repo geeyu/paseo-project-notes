@@ -122,7 +122,7 @@ describe("DesignGallery", () => {
     expect(labels(renderer)).toContain("打开设计白板：拍照诊断核心链路架构");
     expect(labels(renderer)).not.toContain("打开设计白板：已归档设计");
     expect(labels(renderer)).not.toContain("打开设计白板：历史报告");
-    expect(JSON.stringify(renderer.toJSON())).toContain("随手记");
+    expect(JSON.stringify(renderer.toJSON())).toContain("未分类");
 
     await press(renderer, "待确认 1");
     expect(labels(renderer)).toContain("打开设计白板：首页改版");

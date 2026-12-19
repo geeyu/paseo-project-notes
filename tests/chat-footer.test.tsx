@@ -120,6 +120,9 @@ describe("chat footer", () => {
     await act(async () => { await Promise.resolve(); });
     await press(tree, "绑定任务");
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    // Real user pools render directly without a synthetic "随手记" / "未分类" option.
+    expect(text(tree)).not.toContain("随手记");
+    expect(text(tree)).not.toContain("未分类");
     // Defaults directly to 「从对话新建」 with extracted title, body and locally inferred work type.
     const title = tree.root.findAll(node => node.props.accessibilityLabel === "任务标题").at(-1)!;
     expect(title.props.defaultValue).toBe("登录页点不动了");

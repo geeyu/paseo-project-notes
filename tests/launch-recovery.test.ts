@@ -161,7 +161,7 @@ describe("explicit launch intent", () => {
     expect(request.title).toBe(input.title);
     if (isolation === "worktree") expect(request.source).toMatchObject({ branchName: `notes/${slugFor(input.launchId).slice(6)}`, worktreeSlug: slugFor(input.launchId) });
     expect(h.createAgent).toHaveBeenCalledWith(expect.objectContaining({
-      prompt: expect.stringContaining(`来源：手记 #${note.id}\n项目：示例项目\n标题：${note.title}\n状态：进行中\n重点：是`),
+      prompt: expect.stringContaining(`来源：记录 #${note.id}\n项目：示例项目\n标题：${note.title}\n状态：进行中\n重点：是`),
       clientMessageId: `project-notes-${input.launchId}`,
     }));
     expect(h.send).not.toHaveBeenCalled();

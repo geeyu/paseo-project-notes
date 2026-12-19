@@ -250,7 +250,13 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
     }).finally(() => {
       if (live) setLoadingItems(false);
     });
-    client.rpc(readTaxonomyRpc, {}).then(value => { if (live) setPools(value.pools); }, () => undefined);
+    client.rpc(readTaxonomyRpc, {}).then(value => {
+      if (!live) return;
+      setPools(value.pools);
+      if (!dirtyRef.current.pool && value.pools.length) {
+        setPoolId(current => current && value.pools.some(pool => pool.id === current) ? current : value.pools[0]!.id);
+      }
+    }, () => undefined);
     return () => { live = false; };
   }, [client, open]);
 
@@ -266,7 +272,7 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
       if (!dirtyRef.current.type) setWorkType(value.workType);
       if (!dirtyRef.current.title) setDraftTitle(value.title);
       if (!dirtyRef.current.body) setDraftBody(value.body);
-      if (!dirtyRef.current.pool) setPoolId(value.poolId ?? null);
+      if (!dirtyRef.current.pool && value.poolId) setPoolId(value.poolId);
     };
     client.rpc(spaceDraftRpc, { agentId, refine: false }).then(fast => {
       if (!live) return;
@@ -288,7 +294,10 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
   }, [client, open, agentId]);
 
   const poolNames = useMemo(() => new Map(pools.map(pool => [pool.id, pool.name])), [pools]);
-  const selectedPoolName = poolId ? poolNames.get(poolId) ?? t("boot.chatFooterInbox") : t("boot.chatFooterInbox");
+  const poolOptions = useMemo(() => pools.length
+    ? pools.map(pool => ({ id: pool.id as string | null, name: pool.name }))
+    : [{ id: null as string | null, name: t("boot.chatFooterInbox") }], [pools]);
+  const selectedPoolName = (poolId ? poolNames.get(poolId) : null) ?? poolOptions[0]?.name ?? t("boot.chatFooterInbox");
   const needle = search.trim().toLowerCase();
   const rows = useMemo(() => (items ?? []).filter(item => {
     if (!needle) return true;
@@ -312,9 +321,10 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
     if (!title || busy) return;
     setBusy(true); setError(null);
     try {
+      const targetPoolId = poolId ?? poolOptions[0]?.id ?? undefined;
       const record = await client.rpc(bindNewNoteRpc, {
         workspaceId, title, body: draftBody, workType,
-        poolId: poolId ?? undefined,
+        poolId: targetPoolId,
       });
       if (!record.itemId) throw new Error(t("launchUi.requestFailed"));
       onBound({ projectId: INBOX_PROJECT_ID, itemId: record.itemId, title, status: "todo", workType });
@@ -395,8 +405,8 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
                 <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, textAlign: "right", color: colors.foreground, fontSize: meta, fontWeight: "600" }}>{selectedPoolName}</Text>
               </View>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ flexDirection: "row", gap: 6 }}>
-                {([{ id: null, name: t("boot.chatFooterInbox") }, ...pools.map(pool => ({ id: pool.id, name: pool.name }))] as const).map(option => {
-                  const selected = poolId === option.id;
+                {poolOptions.map(option => {
+                  const selected = poolId === option.id || (poolId === null && option.id === poolOptions[0]?.id);
                   return <Pressable key={option.id ?? "__inbox__"} accessibilityRole="button" accessibilityLabel={option.name} accessibilityState={{ selected }}
                     onPress={() => { dirtyRef.current.pool = true; setPoolId(option.id); }}
                     style={({ pressed }) => ({
