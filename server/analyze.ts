@@ -65,6 +65,8 @@ export interface AnalyzeDeps {
   prepare?(): Promise<void>;
   /** The configured `templates.analyze` text; defaults to the shipped template. */
   template?: string;
+  /** Overall budget for creating the helper agent and waiting for its answer; defaults to TIMEOUT_MS. */
+  timeoutMs?: number;
 }
 
 function promptFor(input: AnalyzeInput, template: string): string {
@@ -109,6 +111,7 @@ export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): P
   // A title can stand in for an empty body: it is what the person wrote and what the card is called.
   const content = input.body.trim() || input.title?.trim() || "";
   if (!input.agent || content.length < MIN_BODY_LENGTH) return { suggestion: local, source: "local" };
+  const timeoutMs = deps.timeoutMs ?? TIMEOUT_MS;
 
   try {
     await deps.prepare?.();
@@ -123,11 +126,11 @@ export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): P
       },
       outputSchema: OUTPUT_SCHEMA,
       prompt: promptFor(input, deps.template ?? DEFAULT_WORKFLOW_CONFIG.templates.analyze),
-    }), TIMEOUT_MS);
+    }), timeoutMs);
     // No usable agent: the local answer is already complete.
     if (!handle) return { suggestion: local, source: "local" };
 
-    const outcome = await handle.waitForFinish(TIMEOUT_MS);
+    const outcome = await handle.waitForFinish(timeoutMs);
     if (outcome.status === "timeout") throw new Error(t("analyze.timeout"));
     if (outcome.status === "error" || outcome.status === "permission") throw new Error(outcome.error || t("analyze.failed"));
     if (!outcome.lastMessage) throw new Error(t("analyze.empty"));
@@ -164,13 +167,14 @@ export class AnalyzeService {
     this.cwd = cwd;
   }
 
-  async analyze(input: AnalyzeInput): Promise<AnalyzeResult> {
+  async analyze(input: AnalyzeInput, timeoutMs?: number): Promise<AnalyzeResult> {
     // An explicit preset wins; otherwise the caller's project picks the first ready Agent profile.
     const agent = input.agent ?? await this.resolveAgent?.().catch(() => null);
     const template = await this.resolveTemplate?.().catch(() => undefined) ?? DEFAULT_WORKFLOW_CONFIG.templates.analyze;
     return analyzeWithDeps({ ...input, ...(agent ? { agent } : {}) }, {
       cwd: this.cwd,
       template,
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       prepare: async () => { await mkdir(this.cwd, { recursive: true }); },
       createAgent: request => this.paseo.agents.create(request),
     });

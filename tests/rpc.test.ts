@@ -634,9 +634,10 @@ describe("launch RPCs", () => {
     ] })) } })) as never;
     const { call } = host(paseo);
     expect(await call(spaceDraftRpc, { agentId: "agent-space" })).toEqual({
-      title: "登录页点不动了，一直转圈",
+      title: "登录页点不动了",
       body: "登录页点不动了，一直转圈\n\n补一句：只在 Safari 复现",
       workType: "bug",
+      poolId: null,
     });
   });
 

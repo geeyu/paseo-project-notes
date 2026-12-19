@@ -8,6 +8,7 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { PaseoWorkspaceHandle } from "@getpaseo/client";
 import { launchInputSchema, launchReceiptSchema, type BindableWorkspace, type ChatNote, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchReceipt, type LaunchRecord } from "../shared/launch";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
+import type { AnalyzeInput, AnalyzeResult } from "../shared/analyze";
 import { fileReferences } from "../shared/files";
 import { inferFields } from "../shared/infer";
 import { fileMeta } from "./files";
@@ -72,6 +73,61 @@ const MAX_LISTED_RECORDS = 500;
 const JOURNAL_FILE = /^[a-zA-Z0-9_-]{8,100}\.json$/;
 
 const PENDING_STAGES = new Set<LaunchReceipt["stage"]>(["prepared", "creating_workspace", "workspace_ready", "creating_agent", "agent_ready", "sending"]);
+const SPACE_DRAFT_TITLE_MAX = 20;
+const PLACEHOLDER_TITLES = /^(?:新对话|new chat|未命名(?:对话)?|untitled)(?:\s*\d+)?$/i;
+
+/** A real conversation title, never a placeholder the app assigns to an empty chat. */
+function usableAgentTitle(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const title = raw.trim();
+  return title && !PLACEHOLDER_TITLES.test(title) ? title : null;
+}
+
+/** Reads the agent's own Paseo title; a missing reader or a failed lookup is simply "no title". */
+async function readAgentTitle(paseo: Paseo, agentId: string): Promise<string | null> {
+  const pick = (value: unknown): string | null => {
+    if (!value || typeof value !== "object") return null;
+    if ("title" in value) {
+      const direct = usableAgentTitle(value.title);
+      if (direct) return direct;
+    }
+    if ("agent" in value && value.agent && typeof value.agent === "object" && "title" in value.agent) {
+      return usableAgentTitle(value.agent.title);
+    }
+    return null;
+  };
+  try {
+    const ref: unknown = paseo.agents.ref(agentId);
+    if (ref && typeof ref === "object") {
+      const read = "get" in ref && typeof ref.get === "function" ? ref.get
+        : "refresh" in ref && typeof ref.refresh === "function" ? ref.refresh
+        : null;
+      if (read) {
+        const title = pick(await withTimeout(Promise.resolve(read.call(ref)), 1_500, t("serverLaunch.timelineTimeout")));
+        if (title) return title;
+      }
+    }
+  } catch { /* try the directory next */ }
+  try {
+    const listed = await withTimeout(paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } }), 1_500, t("serverLaunch.timelineTimeout"));
+    const entry = listed.entries?.find(candidate => candidate?.agent?.id === agentId);
+    return entry ? pick(entry.agent) : null;
+  } catch { return null; }
+}
+
+/** One concise line from what the user said: filler lead-ins stripped, first clause, capped so it never reads as a transcript. */
+function conciseDraftTitle(said: readonly string[]): string {
+  const first = said[0] ?? "";
+  let text = first.replace(/\s+/g, " ").trim();
+  const lead = /^(?:请你|请|你|帮我|麻烦你|麻烦|能不能|可以|现在|先|查一查|看一下|看看|分析一下|整理一下|总结一下|处理一下|一下)[，,、:：\s]*/u;
+  for (let i = 0; i < 4; i += 1) {
+    const next = text.replace(lead, "").trim();
+    if (next === text) break;
+    text = next;
+  }
+  const clause = text.split(/[，,。；;！!？?\n]/).map(part => part.trim()).find(part => part.length > 0) ?? text;
+  return Array.from(clause).slice(0, SPACE_DRAFT_TITLE_MAX).join("").trim();
+}
 /** The labels `start()` puts on the agent it creates. */
 export const LAUNCH_LABEL = "project-notes.launch-id", ITEM_LABEL = "project-notes.item-id";
 const terminal = (stage: LaunchReceipt["stage"]) => stage === "started" || stage === "rejected" || stage === "uncertain";
@@ -789,21 +845,55 @@ export class LaunchService {
   }
 
   /**
-   * The conversation so far as a starting draft: every user message in order, and a title from the first one. Local
-   * rules only decide the type; the person edits and files the note in the footer form before anything is written.
+   * The conversation so far as a starting draft: deduplicated user messages, an AI-refined title/type/pool with the
+   * agent's own title as the fast fallback. The person still edits and files the note before anything is written.
    */
-  async draftFromAgent(agentId: string, paseo: Paseo): Promise<{ title: string; body: string; workType: "requirement" | "bug" | "chore" }> {
+  async draftFromAgent(
+    agentId: string,
+    paseo: Paseo,
+    options: { pools?: ReadonlyArray<{ id: string; name: string }>; analyze?: (input: AnalyzeInput) => Promise<AnalyzeResult> } = {},
+  ): Promise<{ title: string; body: string; workType: "requirement" | "bug" | "chore"; poolId: string | null }> {
     const page = await withTimeout(paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 60, projection: "projected" }), 8_000, t("serverLaunch.timelineTimeout")) as
       { entries?: unknown[]; rows?: unknown[] } | null;
     const said: string[] = [];
+    const seen = new Set<string>();
     for (const row of page?.entries ?? page?.rows ?? []) {
       const item = (row as { item?: { type?: unknown; text?: unknown } } | null)?.item;
-      if (item?.type === "user_message" && typeof item.text === "string" && item.text.trim()) said.push(item.text.trim());
+      if (item?.type !== "user_message" || typeof item.text !== "string") continue;
+      const text = item.text.trim();
+      // Repeated user messages (same text twice) add nothing to the draft.
+      if (!text || seen.has(text)) continue;
+      seen.add(text);
+      said.push(text);
     }
     const body = said.join("\n\n").slice(0, 32000);
-    const firstLine = said[0]?.split("\n").map(line => line.replace(/^[#>*\-\s]+/, "").trim()).find(line => line.length > 0) ?? "";
-    const title = Array.from(firstLine).slice(0, 60).join("").trim() || t("serverLaunch.newNoteTitle");
-    return { title, body, workType: inferFields({ title, body, kind: "task", pools: [], knownTags: [], modules: [] } as unknown as Parameters<typeof inferFields>[0]).workType ?? "requirement" };
+    const pools = options.pools ?? [];
+    const agentTitle = await readAgentTitle(paseo, agentId);
+    const localTitle = conciseDraftTitle(said);
+    const fallbackTitle = agentTitle || localTitle || t("serverLaunch.newNoteTitle");
+    const local = inferFields({ title: fallbackTitle, body, kind: "task", pools, knownTags: [] });
+    let title = fallbackTitle;
+    let workType = local.workType;
+    let poolId = local.poolId;
+    if (options.analyze && body.trim()) {
+      try {
+        const result = await options.analyze({
+          projectId: INBOX_PROJECT_ID,
+          title: agentTitle ?? localTitle,
+          body,
+          kind: "task",
+          pools: [...pools],
+          knownTags: [],
+        });
+        if (result.source === "ai" && result.suggestion) {
+          const refined = Array.from(result.suggestion.title.trim()).slice(0, SPACE_DRAFT_TITLE_MAX).join("").trim();
+          if (refined) title = refined;
+          workType = local.workType === "bug" ? "bug" : result.suggestion.workType;
+          if (result.suggestion.poolId) poolId = result.suggestion.poolId;
+        }
+      } catch { /* fall back to the agent title or cleaned summary */ }
+    }
+    return { title, body, workType, poolId };
   }
 
   /** Types a note in the Space itself: it is created in 收集箱 and linked in one step, so the Space is never left half bound. */

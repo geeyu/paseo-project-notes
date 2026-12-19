@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { DesignDecision } from "../../shared/canvas/design";
 import type { DesignView } from "../../shared/canvas/rpc";
-import { changeKindKey, changeMarkKey, groupArtboardsByStage, needsDevSyncOf, openDecisionsOf, pendingChangeOf } from "../../shared/canvas/view";
+import { changeKindKey, changeMarkKey, groupArtboardsByStage, needsDevSyncOf, openDecisionsOf, overviewContentOf, pendingChangeOf } from "../../shared/canvas/view";
 import { FONT, reportKindKey, type Translate } from "./desktop-report";
 import { describeError } from "./types";
 
@@ -24,7 +24,7 @@ export function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onReso
   };
   return <View style={{ padding: 10, gap: 6, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-      <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{`${decision.id} · ${decision.title}`}</Text>
+      <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{decision.title}</Text>
       <Text style={{ color: resolved ? (colors.statusSuccess ?? colors.accent) : colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{resolved ? t("overviewDecisionResolved") : t("overviewDecisionOpen")}</Text>
     </View>
     {decision.blocking && !resolved ? <Text style={{ color: colors.statusWarning ?? colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewDecisionBlocking")}</Text> : null}
@@ -66,11 +66,7 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOp
     if (comment.status === "resolved") continue;
     openByArtboard.set(comment.anchor.artboardId, (openByArtboard.get(comment.anchor.artboardId) ?? 0) + 1);
   }
-  const overview = manifest?.overview;
-  const goal = overview?.goal ?? manifest?.description ?? "";
-  const audience = overview?.audience ?? "";
-  const inScope = overview?.inScope ?? [];
-  const outOfScope = overview?.outOfScope ?? [];
+  const { goal, audience, inScope, outOfScope } = overviewContentOf(manifest);
   const baseline = workflow.activeBaseline;
   const version = workflow.workingVersion;
   const section = { borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, padding: 14, gap: 8 } as const;

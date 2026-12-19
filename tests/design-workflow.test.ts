@@ -15,6 +15,7 @@ import {
   type DesignDecision,
   type Manifest,
 } from "../shared/canvas/design";
+import { overviewContentOf } from "../shared/canvas/view";
 import {
   approveDesign as approveDesignRpc,
   discardRevision as discardRevisionRpc,
@@ -30,7 +31,7 @@ import contribute from "../index.server";
 import { registerHandlers } from "../server/canvas/handlers";
 import * as store from "../server/canvas/store";
 import { createDesignTools } from "../server/canvas/tools";
-import { DesignLibrary, designLibraryRoot, restoreDesignSnapshot } from "../server/design-library";
+import { DesignLibrary, designLibraryRoot, needsDevSyncFor, restoreDesignSnapshot } from "../server/design-library";
 import { DesignStatusService } from "../server/design-status";
 import { designDir, designRoot } from "../server/canvas/paths";
 const PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>首页</title></head><body><main data-dc-id="main"><h1 data-dc-id="title">首页标题</h1></main></body></html>`;
@@ -137,6 +138,19 @@ describe("design data model and pure helpers", () => {
       baselines: [],
       decisions: [],
     });
+  });
+
+  it("keeps legacy overview summary/goals/nonGoals aliases instead of stripping them", () => {
+    const parsed = manifestSchema.parse({
+      version: 1,
+      title: "别名设计",
+      kind: "prototype",
+      overview: { summary: "把总览页补全", goals: ["目标一"], nonGoals: ["暂不做暗色"] },
+      artboards: [{ id: "a1", title: "首页", file: "a1.html", width: 1440 }],
+    });
+    expect(parsed.overview).toEqual({ summary: "把总览页补全", goals: ["目标一"], nonGoals: ["暂不做暗色"] });
+    expect(overviewContentOf(parsed)).toEqual({ goal: "把总览页补全", audience: "", inScope: ["目标一"], outOfScope: ["暂不做暗色"] });
+    expect(overviewContentOf({ description: "描述回退" })).toEqual({ goal: "描述回退", audience: "", inScope: [], outOfScope: [] });
   });
 
   it("validates artboard fields and rejects unknown stageId when stages are declared", () => {
@@ -628,6 +642,31 @@ describe("server RPC handlers and library integration", () => {
     expect(served.markdown).toContain("通过");
     const view = await call<{ reports: Array<{ id: string }> }>(getDesign, { workspaceId, slug });
     expect(view.reports.map((item) => item.id)).toEqual(["r-loop001"]);
+  });
+
+  it("records the active conversation as synced on approve and sends an explicit sync target only to it", async () => {
+    const slug = "chat-loop";
+    await writeSyntheticDesign(slug, manifestOf({ artboards: [{ id: "home", title: "首页", file: "home.html", width: 1440 }] }));
+    const agents = [
+      { agent: { id: "agent-dev", title: "旧实现页", status: "idle", labels: { "project-notes.item-id": itemId } } },
+    ];
+    const sent: string[] = [];
+    const { call } = harness({ agents, sent });
+    const workspaceId = `pn:key:${key}`;
+    await call(submitReviewRpc, { workspaceId, slug });
+    const approved = await call<{ workflow: { baselines: Array<{ version: string; syncedAgentIds: string[] }> }; baseline: { syncedAgentIds: string[] } }>(approveDesignRpc, {
+      workspaceId, slug, requestId: "rpc-approve-chat", syncedAgentId: "agent-chat-1",
+    });
+    expect(approved.baseline.syncedAgentIds).toEqual(["agent-chat-1"]);
+    expect(approved.workflow.baselines[0]!.syncedAgentIds).toEqual(["agent-chat-1"]);
+    expect(needsDevSyncFor(approved.workflow as never, ["agent-chat-1"])).toBe(false);
+    const synced = await call<{ syncedAgentId: string; workflow: { baselines: Array<{ syncedAgentIds: string[] }> } }>(syncRevisionToDevRpc, {
+      workspaceId, slug, baselineVersion: "v1.0", requestId: "rpc-sync-chat", targetAgentId: "agent-chat-1",
+    });
+    expect(synced.syncedAgentId).toBe("agent-chat-1");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("agent-chat-1:设计稿");
+    expect(synced.workflow.baselines[0]!.syncedAgentIds).toContain("agent-chat-1");
   });
 
   it("discards a revision by restoring the baseline files from the snapshot library", async () => {

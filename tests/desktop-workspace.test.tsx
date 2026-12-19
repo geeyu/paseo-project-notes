@@ -194,6 +194,7 @@ describe("desktop three-column design workspace", () => {
   it("shows 确认设计 for an in-review design and locks the baseline through approve", async () => {
     const reviewView = makeView({ workflow: { ...workflowBase, state: "in_review", activeBaseline: null, workingVersion: "v1.0", baselines: [], decisions: [] }, devAgents: [] });
     host.handlers.set("project-notes.canvas.get_design", async () => reviewView);
+    host.handlers.set("project-notes.canvas.handoff_design", async () => ({ prompt: "按设计实现" }));
     host.handlers.set("project-notes.canvas.approve_design", async input => {
       expect(input).toMatchObject({ slug: entry.slug });
       return {

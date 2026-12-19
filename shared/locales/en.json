@@ -61,6 +61,8 @@
     "chatFooterBindEmpty": "No notes to link",
     "chatFooterBindTo": "Link {title}",
     "chatFooterNewHint": "Drafted from this conversation: edit the title, body and filing, then create and link.",
+    "chatFooterNewDrafting": "Drafting title and filing…",
+    "chatFooterInbox": "Inbox",
     "chatFooterNewPlaceholder": "Note title",
     "chatFooterNewBody": "Body",
     "chatFooterNewAction": "Create and link",
@@ -785,9 +787,6 @@
     "requirement": "Requirement",
     "bug": "Bug",
     "chore": "Chore"
-  },
-  "checklist": {
-    "ungrouped": "Unsorted"
   },
   "library": {
     "all": "All tasks",

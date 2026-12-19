@@ -15,6 +15,70 @@ beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "notes-bind-")); st
 afterEach(async () => { await rm(root, { recursive: true, force: true }); });
 
 describe.sequential("linking an existing workspace", () => {
+  it("deduplicates conversation messages and lets AI refine the draft title, type and pool", async () => {
+    const raw = "你查一查线上昨天和今天的数据，现在分析一下，看看现在是什么情况。";
+    const seen: Array<{ title?: string; body: string; pools: unknown }> = [];
+    const fake = {
+      agents: {
+        ref: () => ({
+          refresh: async () => ({ title: "分析线上昨日与今日数据现状" }),
+          timeline: { refetch: async () => ({ entries: [
+            { item: { type: "user_message", text: raw } },
+            { item: { type: "user_message", text: raw } },
+            { item: { type: "user_message", text: "补充：看下成功率" } },
+            { item: { type: "assistant_message", text: "好的" } },
+          ] }) },
+        }),
+        list: async () => ({ entries: [] }),
+      },
+    } as never;
+    const draft = await launches.draftFromAgent("agent-space", fake, {
+      pools: [{ id: "pool-online", name: "线上问题" }],
+      analyze: async (input) => {
+        seen.push({ title: input.title, body: input.body, pools: input.pools });
+        return { source: "ai", suggestion: { title: "分析线上昨日与今日数据现状", workType: "requirement", priority: "normal", tags: [], poolId: "pool-online" } };
+      },
+    });
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ title: "分析线上昨日与今日数据现状", pools: [{ id: "pool-online", name: "线上问题" }] });
+    expect(seen[0]!.body).toBe(`${raw}\n\n补充：看下成功率`);
+    expect(draft).toEqual({
+      title: "分析线上昨日与今日数据现状",
+      body: `${raw}\n\n补充：看下成功率`,
+      workType: "requirement",
+      poolId: "pool-online",
+    });
+  });
+
+  it("falls back to a usable agent title instead of truncating the raw message when AI fails", async () => {
+    const raw = "你查一查线上昨天和今天的数据，现在分析一下，看看现在是什么情况。";
+    const fake = {
+      agents: {
+        ref: () => ({
+          refresh: async () => ({ title: "分析线上昨日与今日数据现状" }),
+          timeline: { refetch: async () => ({ entries: [{ item: { type: "user_message", text: raw } }] }) },
+        }),
+        list: async () => ({ entries: [] }),
+      },
+    } as never;
+    const draft = await launches.draftFromAgent("agent-space", fake, {
+      pools: [], analyze: async () => { throw new Error("AI timeout"); },
+    });
+    expect(draft.title).toBe("分析线上昨日与今日数据现状");
+
+    const placeholder = {
+      agents: {
+        ref: () => ({
+          refresh: async () => ({ title: "新对话" }),
+          timeline: { refetch: async () => ({ entries: [{ item: { type: "user_message", text: raw } }] }) },
+        }),
+        list: async () => ({ entries: [] }),
+      },
+    } as never;
+    const cleaned = await launches.draftFromAgent("agent-space", placeholder, { pools: [] });
+    expect(cleaned.title).toBe("线上昨天和今天的数据");
+    expect(cleaned.title).not.toBe(raw);
+  });
   it("writes one bound record, lists it for the note and removes it on unbind", async () => {
     const created = await store.write({ projectId: "__inbox__", requestId: "create-0001", operation: { type: "create", fields } });
     const record = await launches.bind({ itemId: created.itemId, sourceProjectId: "__inbox__", workspaceId: workspace.id }, paseo);

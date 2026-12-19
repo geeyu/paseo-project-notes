@@ -579,12 +579,33 @@ function MobileCanvasPanelBody({
     setConfirmBusy(true);
     setConfirmError(null);
     try {
-      const result = await approveDesignRpc(callRpc, { workspaceId, slug: activeSlug, acceptRecommendedDefaults: acceptRecommended });
+      // The active conversation receives the handoff right below, so the baseline is recorded as synced with it
+      // in the same approval — no second sync call and no duplicate message.
+      const chatAgentId = agentId;
+      const result = await approveDesignRpc(callRpc, {
+        workspaceId,
+        slug: activeSlug,
+        acceptRecommendedDefaults: acceptRecommended,
+        ...(chatAgentId ? { syncedAgentId: chatAgentId } : {}),
+      });
       applyWorkflow(activeSlug, result.workflow);
       setConfirm(null);
       const message = t("approvedToast", { version: result.baseline.version });
       toast.show(message, { variant: "success" });
       notify("success", message);
+      if (chatAgentId) {
+        const prompt = await handoffDesignRpc(callRpc, { workspaceId, slug: activeSlug });
+        const via = onStartImplementation
+          ? await onStartImplementation({ slug: activeSlug, title: current?.manifest?.title ?? activeSlug, prompt })
+          : (await paseo.agents.ref(chatAgentId).send(prompt), "chat" as const);
+        const sent = t("implementationChatStartedToast");
+        toast.show(sent, { variant: "success" });
+        notify("success", sent);
+        if (via === "chat") {
+          if (onClose) onClose();
+          else if (openAgent) openAgent(chatAgentId);
+        }
+      }
     } catch (failure) {
       const message = describeError(failure);
       setConfirmError(message);
@@ -642,7 +663,12 @@ function MobileCanvasPanelBody({
     setConfirmBusy(true);
     setConfirmError(null);
     try {
-      const result = await syncRevisionToDevRpc(callRpc, { workspaceId, slug: activeSlug, baselineVersion });
+      const result = await syncRevisionToDevRpc(callRpc, {
+        workspaceId,
+        slug: activeSlug,
+        baselineVersion,
+        ...(agentId ? { targetAgentId: agentId } : {}),
+      });
       setView((previous) =>
         previous && previous.slug === activeSlug
           ? {
@@ -661,6 +687,7 @@ function MobileCanvasPanelBody({
       const message = t("syncedToast");
       toast.show(message, { variant: "success" });
       notify("success", message);
+      if (onClose) onClose();
     } catch (failure) {
       const message = describeError(failure);
       setConfirmError(message);

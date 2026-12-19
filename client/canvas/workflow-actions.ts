@@ -13,12 +13,13 @@ export function createRequestId(kind: string): string {
   return `${kind}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export async function approveDesignRpc(callRpc: CallRpc, input: WorkflowTarget & { acceptRecommendedDefaults?: boolean }): Promise<{ workflow: DesignWorkflowFile; baseline: DesignBaseline }> {
+export async function approveDesignRpc(callRpc: CallRpc, input: WorkflowTarget & { acceptRecommendedDefaults?: boolean; syncedAgentId?: string }): Promise<{ workflow: DesignWorkflowFile; baseline: DesignBaseline }> {
   return callRpc(approveDesign, {
     workspaceId: input.workspaceId,
     slug: input.slug,
     requestId: createRequestId("approve"),
     ...(input.acceptRecommendedDefaults ? { acceptRecommendedDefaults: true } : {}),
+    ...(input.syncedAgentId ? { syncedAgentId: input.syncedAgentId } : {}),
   });
 }
 

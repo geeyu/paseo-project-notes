@@ -287,6 +287,8 @@ export interface ApproveDesignInput {
   note?: string;
   acceptRecommendedDefaults?: boolean;
   requestId: string;
+  /** Already notified by the caller when the baseline is locked (the active conversation). */
+  syncedAgentId?: string;
 }
 
 export interface ApproveDesignResult {
@@ -363,7 +365,7 @@ export function approveDesign(
       approvedAt: nowIso,
       ...(input.note ? { note: input.note } : {}),
       changes: current.pendingChanges,
-      syncedAgentIds: [],
+      syncedAgentIds: input.syncedAgentId ? [input.syncedAgentId] : [],
     };
     const baselineChecked = designBaselineSchema.parse(baseline);
     const next: DesignWorkflowFile = {

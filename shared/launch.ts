@@ -162,7 +162,7 @@ export const bindNewNoteRpc = defineRpc({
 export const spaceDraftRpc = defineRpc({
   name: "project-notes.space-draft",
   input: z.object({ agentId: z.string().min(1).max(512) }),
-  output: z.object({ title: z.string(), body: z.string(), workType: workTypeSchema }),
+  output: z.object({ title: z.string(), body: z.string(), workType: workTypeSchema, poolId: z.string().nullable() }),
 });
 export type BindableWorkspace = z.infer<typeof bindableWorkspaceSchema>;
 

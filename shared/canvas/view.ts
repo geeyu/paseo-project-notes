@@ -3,10 +3,27 @@ import type {
   ArtboardChangeKind,
   DesignDecision,
   DesignWorkflowFile,
+  Manifest,
   RevisionChangeItem,
   Stage,
 } from "./design";
 import type { ArtboardView, DevAgent } from "./rpc";
+
+/** The overview page's content, accepting the legacy summary/goals/nonGoals aliases and description fallback. */
+export function overviewContentOf(manifest: Pick<Manifest, "description" | "overview"> | null | undefined): {
+  goal: string;
+  audience: string;
+  inScope: string[];
+  outOfScope: string[];
+} {
+  const overview = manifest?.overview;
+  return {
+    goal: overview?.goal || overview?.summary || manifest?.description || "",
+    audience: overview?.audience ?? "",
+    inScope: overview?.inScope ?? overview?.goals ?? [],
+    outOfScope: overview?.outOfScope ?? overview?.nonGoals ?? [],
+  };
+}
 
 /** Closed, then the implementation image over the page at 50%, 30% and 70%. */
 export const COMPARE_OPACITIES = [0, 0.5, 0.3, 0.7] as const;

@@ -170,7 +170,7 @@ const handlers: Record<string, (input: never) => unknown> = {
     return { decision, workflow: current.workflow };
   },
   "project-notes.canvas.approve_design": (rawInput) => {
-    const input = rawInput as unknown as { acceptRecommendedDefaults?: boolean; requestId: string };
+    const input = rawInput as unknown as { acceptRecommendedDefaults?: boolean; requestId: string; syncedAgentId?: string };
     const wf = current.workflow;
     const version = wf.state === "revising" ? wf.workingVersion : wf.workingVersion || "v1.0";
     const decisions = wf.decisions.map((decision) =>
@@ -183,7 +183,7 @@ const handlers: Record<string, (input: never) => unknown> = {
       commit: "abcdef1234567890",
       approvedAt: "2026-12-19T01:00:00.000Z",
       changes: wf.pendingChanges,
-      syncedAgentIds: [],
+      syncedAgentIds: input.syncedAgentId ? [input.syncedAgentId] : [],
     };
     current = {
       ...current,
@@ -192,12 +192,13 @@ const handlers: Record<string, (input: never) => unknown> = {
     return { workflow: current.workflow, baseline, snapshotCommit: baseline.commit };
   },
   "project-notes.canvas.sync_revision_to_dev": (rawInput) => {
-    const input = rawInput as unknown as { baselineVersion: string; requestId: string };
+    const input = rawInput as unknown as { baselineVersion: string; requestId: string; targetAgentId?: string };
+    const target = input.targetAgentId ?? "dev-1";
     const baselines = current.workflow.baselines.map((baseline) =>
-      baseline.version === input.baselineVersion ? { ...baseline, syncedAgentIds: [...new Set([...baseline.syncedAgentIds, "dev-1"])] } : baseline,
+      baseline.version === input.baselineVersion ? { ...baseline, syncedAgentIds: [...new Set([...baseline.syncedAgentIds, target])] } : baseline,
     );
     current = { ...current, workflow: { ...current.workflow, baselines } };
-    return { syncedAgentId: "dev-1", sentMessagePreview: "已更新到 v1.1", workflow: current.workflow };
+    return { syncedAgentId: target, sentMessagePreview: "已更新到 v1.1", workflow: current.workflow };
   },
   "project-notes.canvas.start_revision": () => {
     current = { ...current, workflow: { ...current.workflow, state: "revising", workingVersion: "v1.1" } };
@@ -317,6 +318,8 @@ describe("mobile canvas flow", () => {
       },
     });
     const { renderer } = await mountPanel();
+    expect(treeText(renderer)).not.toContain("d-aaaa · ");
+    expect(treeText(renderer)).toContain("手机端首屏默认落点");
     await pressLabel(renderer, "方案 B");
     await pressLabel(renderer, "overviewResolveDecision");
     const resolvedCall = host.calls.find((call) => call.name === "project-notes.canvas.resolve_decision");
@@ -493,6 +496,45 @@ describe("mobile canvas flow", () => {
     await act(async () => renderer.unmount());
   });
 
+  it("approves from the active conversation, sends the handoff once to it, and closes the dialog", async () => {
+    current = makeDesign({ workflow: { state: "in_review", workingVersion: "v1.0" } });
+    const onClose = vi.fn();
+    const onStartImplementation = vi.fn(async () => "chat" as const);
+    const { renderer } = await mountPanel({ agentId: "agent-chat-1", onClose, onStartImplementation });
+    await pressLabel(renderer, "actionConfirmDesign");
+    await pressLabel(renderer, "confirm");
+    const approve = host.calls.find((call) => call.name === "project-notes.canvas.approve_design");
+    expect(approve?.input).toMatchObject({ slug: "demo", syncedAgentId: "agent-chat-1" });
+    expect(host.calls.filter((call) => call.name === "project-notes.canvas.handoff_design")).toHaveLength(1);
+    expect(onStartImplementation).toHaveBeenCalledTimes(1);
+    expect(onStartImplementation).toHaveBeenCalledWith({ slug: "demo", title: "项目插件重设计", prompt: "按设计实现首页" });
+    expect(host.calls.some((call) => call.name === "project-notes.canvas.sync_revision_to_dev")).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(host.toasts).toContain("success:implementationChatStartedToast");
+  });
+
+  it("syncs the baseline explicitly to the active conversation and closes the dialog", async () => {
+    current = makeDesign({
+      workflow: {
+        state: "approved",
+        activeBaseline: "v1.1",
+        workingVersion: "v1.1",
+        baselines: [
+          { version: "v1.0", commit: "abc1234", approvedAt: "2026-12-18T00:00:00.000Z", changes: [], syncedAgentIds: ["agent-chat-1"] },
+          { version: "v1.1", commit: "def5678", approvedAt: "2026-12-19T00:00:00.000Z", changes: [{ artboardId: "a2", kind: "modified", summary: "调整主流程步骤" }], syncedAgentIds: [] },
+        ],
+      },
+      devAgents: [{ agentId: "dev-1", title: "旧开发页", status: "idle", syncedVersion: "v1.0" }],
+    });
+    const onClose = vi.fn();
+    const { renderer } = await mountPanel({ agentId: "agent-chat-1", onClose });
+    await pressLabel(renderer, "actionSyncToDev");
+    await pressLabel(renderer, "syncConfirm");
+    const sync = host.calls.find((call) => call.name === "project-notes.canvas.sync_revision_to_dev");
+    expect(sync?.input).toMatchObject({ slug: "demo", baselineVersion: "v1.1", targetAgentId: "agent-chat-1" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("syncs a confirmed revision to the development page and then switches the primary action to opening it", async () => {
     current = makeDesign({
       workflow: {
@@ -506,7 +548,7 @@ describe("mobile canvas flow", () => {
       },
       devAgents: [{ agentId: "dev-1", title: "实现", status: "idle", syncedVersion: "v1.0" }],
     });
-    const { renderer, openAgent } = await mountPanel();
+    const { renderer, openAgent } = await mountPanel({ agentId: null });
     expect(labels(renderer)).toContain("actionSyncToDev");
     await pressLabel(renderer, "actionSyncToDev");
     expect(treeText(renderer)).toContain("syncTitle");

@@ -10,7 +10,7 @@ export type MobileCanvasMode =
   | { kind: "artboard"; id: string }
   | { kind: "report"; id: string };
 
-import { changeKindKey, changeMarkKey, groupArtboardsByStage, needsDevSyncOf, openDecisionsOf, pendingChangeOf } from "../../shared/canvas/view";
+import { changeKindKey, changeMarkKey, groupArtboardsByStage, needsDevSyncOf, openDecisionsOf, overviewContentOf, pendingChangeOf } from "../../shared/canvas/view";
 import type { StageGroup } from "../../shared/canvas/view";
 export { blockingOpenDecisions, changeKindKey, changeMarkKey, groupArtboardsByStage, needsDevSyncOf, openDecisionsOf, pendingChangeOf, stageIdOf, type StageGroup } from "../../shared/canvas/view";
 
@@ -57,11 +57,7 @@ export function MobileOverview({
     if (comment.status === "resolved") continue;
     openByArtboard.set(comment.anchor.artboardId, (openByArtboard.get(comment.anchor.artboardId) ?? 0) + 1);
   }
-  const overview = manifest?.overview;
-  const goal = overview?.goal ?? manifest?.description ?? "";
-  const audience = overview?.audience ?? "";
-  const inScope = overview?.inScope ?? [];
-  const outOfScope = overview?.outOfScope ?? [];
+  const { goal, audience, inScope, outOfScope } = overviewContentOf(manifest);
   const baseline = workflow.activeBaseline;
   const version = workflow.workingVersion;
 
@@ -449,7 +445,7 @@ function DecisionCard({
   return (
     <View style={{ borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, padding: space.md, gap: space.sm }}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
-        <Text style={{ color: colors.foreground, fontSize: font.body, fontWeight: "600", flex: 1 }}>{`${decision.id} · ${decision.title}`}</Text>
+        <Text style={{ color: colors.foreground, fontSize: font.body, fontWeight: "600", flex: 1 }}>{decision.title}</Text>
         <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.full, backgroundColor: colors.surface2 }}>
           <Text style={{ color: resolved ? colors.statusSuccess : colors.foregroundMuted, fontSize: font.meta, fontWeight: "600" }}>
             {resolved ? t("overviewDecisionResolved") : t("overviewDecisionOpen")}

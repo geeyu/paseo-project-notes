@@ -16,7 +16,7 @@ import { readTaxonomyRpc, writeTaxonomyRpc } from "./shared/taxonomy";
 import { TaxonomyStore, applyTaxonomyOperation } from "./server/taxonomy";
 import { t } from "./shared/text";
 import { DashboardService, ProjectDirectory, boardProjects } from "./server/dashboard";
-import { projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaPathRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
+import { INBOX_PROJECT_ID, projectsRpc, readBoardRpc, readDashboardRpc, readHistoryRpc, readMediaRpc, uploadMediaPathRpc, uploadMediaRpc, writeBoardRpc } from "./shared/board";
 import { LaunchService, agentPresets, loadLaunchOptions } from "./server/launch";
 import { AnalyzeService, resolveAnalysisAgent } from "./server/analyze";
 import { AutoOrganizer, type OrganizeScope } from "./server/auto-organize";
@@ -327,7 +327,14 @@ export default function contribute(server: PluginServerContext) {
   handle(bindableWorkspacesRpc, async (_input, { paseo }) => ({ workspaces: await launches.bindableWorkspaces(paseo) }));
   handle(bindWorkspaceRpc, (input, { paseo }) => launches.bind(input, paseo));
   handle(bindNewNoteRpc, (input, { paseo }) => launches.bindNew(input, paseo));
-  handle(spaceDraftRpc, ({ agentId }, { paseo }) => launches.draftFromAgent(agentId, paseo));
+  handle(spaceDraftRpc, async ({ agentId }, { paseo }) => {
+    const library = await taxonomy.read(await legacyPools(paseo)).catch(() => null);
+    const pools = library?.pools.map(({ id, name }) => ({ id, name })) ?? [];
+    return launches.draftFromAgent(agentId, paseo, {
+      pools,
+      analyze: input => new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, INBOX_PROJECT_ID), analysisPrompt).analyze(input, 6_000),
+    });
+  });
   handle(unbindWorkspaceRpc, async ({ launchId }) => { await launches.unbind(launchId); return { ok: true as const }; });
   handle(launchesRpc, async ({ revision, itemId }, { paseo }) => {
     await launches.reclaimQueued(paseo).catch(() => undefined);

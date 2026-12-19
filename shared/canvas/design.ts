@@ -58,6 +58,10 @@ export const designOverviewSchema = z.object({
   audience: z.string().max(400).optional(),
   inScope: z.array(z.string().max(240)).max(20).optional(),
   outOfScope: z.array(z.string().max(240)).max(20).optional(),
+  /** Agent-written aliases for the same overview fields; kept so an older manifest shape is not stripped. */
+  summary: z.string().max(1000).optional(),
+  goals: z.array(z.string().max(240)).max(20).optional(),
+  nonGoals: z.array(z.string().max(240)).max(20).optional(),
 });
 export type DesignOverview = z.infer<typeof designOverviewSchema>;
 

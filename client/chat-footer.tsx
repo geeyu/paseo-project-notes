@@ -195,6 +195,7 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
   const [pools, setPools] = useState<Pool[]>([]);
   const [poolId, setPoolId] = useState<string | null>(null), [workType, setWorkType] = useState<WorkType>("requirement");
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const [drafting, setDrafting] = useState(false);
   useEffect(() => {
     if (!open || items) return;
     let live = true;
@@ -203,11 +204,13 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
       setItems(result.boards.flatMap(board => board.items).filter(item => item.kind === "task" && item.deletedAt === null).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
     }, failure => { if (live) setError(failure instanceof Error ? failure.message : String(failure)); });
     client.rpc(readTaxonomyRpc, {}).then(value => { if (live) setPools(value.pools); }, () => undefined);
+    setDrafting(true);
     client.rpc(spaceDraftRpc, { agentId }).then(value => {
       if (!live) return;
       setWorkType(value.workType);
       setDraftTitle(value.title); setDraftBody(value.body);
-    }, () => undefined);
+      setPoolId(value.poolId ?? null);
+    }, () => undefined).finally(() => { if (live) setDrafting(false); });
     return () => { live = false; };
   }, [client, open, items, agentId]);
   const [draftTitle, setDraftTitle] = useState(""), [draftBody, setDraftBody] = useState("");
@@ -245,6 +248,7 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
     <Modal.Content>
       <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={Platform?.OS === "web" ? undefined : { flex: 1 }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: small, lineHeight: 16 }}>{t("boot.chatFooterNewHint")}</Text>
+      {drafting ? <Text style={{ color: colors.foregroundMuted, fontSize: small }}>{t("boot.chatFooterNewDrafting")}</Text> : null}
       <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("editor.title")}</Text>
       <InlineInput theme={theme} value={draftTitle} onChangeText={setDraftTitle} accessibilityLabel={t("boot.chatFooterNewPlaceholder")} placeholder={t("boot.chatFooterNewPlaceholder")} style={input} />
       <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("editor.body")}</Text>
@@ -252,8 +256,8 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
         placeholder={t("boot.chatFooterNewPlaceholder")} style={input} />
       <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("editor.filing")}</Text>
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ flexDirection: "row", gap: 6 }}>
-        <Pressable accessibilityRole="button" accessibilityLabel={t("checklist.ungrouped")} onPress={() => setPoolId(null)} style={chip(poolId === null)}>
-          <Text style={{ fontSize: small, color: poolId === null ? colors.foreground : colors.foregroundMuted }}>{t("checklist.ungrouped")}</Text>
+        <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterInbox")} onPress={() => setPoolId(null)} style={chip(poolId === null)}>
+          <Text style={{ fontSize: small, color: poolId === null ? colors.foreground : colors.foregroundMuted }}>{t("boot.chatFooterInbox")}</Text>
         </Pressable>
         {pools.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} onPress={() => setPoolId(pool.id)} style={chip(poolId === pool.id)}>
           <Text style={{ fontSize: small, color: poolId === pool.id ? colors.foreground : colors.foregroundMuted }}>{pool.name}</Text>

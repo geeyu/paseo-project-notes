@@ -61,6 +61,8 @@
     "chatFooterBindEmpty": "没有可绑定的任务",
     "chatFooterBindTo": "绑定：{title}",
     "chatFooterNewHint": "从这段对话提取了草稿：改好标题、正文和归类，再创建并绑定。",
+    "chatFooterNewDrafting": "正在提炼标题与归类…",
+    "chatFooterInbox": "随手记",
     "chatFooterNewPlaceholder": "任务标题",
     "chatFooterNewBody": "正文",
     "chatFooterNewAction": "创建并绑定",
@@ -749,9 +751,6 @@
     "requirement": "需求",
     "bug": "缺陷",
     "chore": "杂项"
-  },
-  "checklist": {
-    "ungrouped": "未分组"
   },
   "library": {
     "all": "全部任务",

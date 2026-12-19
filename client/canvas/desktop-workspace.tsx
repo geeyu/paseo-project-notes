@@ -56,6 +56,7 @@ export function DesktopWorkspace({
   translate,
   hostRef,
   readOnly,
+  agentId,
   sendDisabledReason,
   openAgent,
   onClose,
@@ -197,17 +198,39 @@ export function DesktopWorkspace({
   const approveAction = useCallback(async (acceptRecommended: boolean) => {
     if (!entry.slug) return;
     await runAction("approve", async () => {
-      const result = await approveDesignRpc(callRpc, { workspaceId, slug: entry.slug, acceptRecommendedDefaults: acceptRecommended });
+      const chatAgentId = agentId;
+      const result = await approveDesignRpc(callRpc, {
+        workspaceId,
+        slug: entry.slug,
+        acceptRecommendedDefaults: acceptRecommended,
+        ...(chatAgentId ? { syncedAgentId: chatAgentId } : {}),
+      });
       updateCachedWorkflow(entry.slug, result.workflow);
       setConfirm(null);
       setNotice(t("approvedToast", { version: result.baseline.version }));
+      if (chatAgentId) {
+        const prompt = await handoffDesignRpc(callRpc, { workspaceId, slug: entry.slug });
+        const via = onStartImplementation
+          ? await onStartImplementation({ slug: entry.slug, title: manifest?.title ?? entry.slug, prompt })
+          : (await paseo.agents.ref(chatAgentId).send(prompt), "chat" as const);
+        setNotice(t("implementationChatStartedToast"));
+        if (via === "chat") {
+          if (onClose) onClose();
+          else if (openAgent) openAgent(chatAgentId);
+        }
+      }
     });
-  }, [callRpc, entry.slug, updateCachedWorkflow, workspaceId, runAction, t]);
+  }, [agentId, callRpc, entry.slug, manifest?.title, onClose, onStartImplementation, openAgent, paseo, updateCachedWorkflow, workspaceId, runAction, t]);
 
   const syncToDevAction = useCallback(async () => {
     if (!entry.slug || !activeBaseline) return;
     await runAction("sync", async () => {
-      const result = await syncRevisionToDevRpc(callRpc, { workspaceId, slug: entry.slug, baselineVersion: activeBaseline });
+      const result = await syncRevisionToDevRpc(callRpc, {
+        workspaceId,
+        slug: entry.slug,
+        baselineVersion: activeBaseline,
+        ...(agentId ? { targetAgentId: agentId } : {}),
+      });
       queryClient.setQueryData<DesignView>([...designKey], previous => previous && previous.slug === entry.slug ? {
         ...previous,
         workflow: result.workflow,
@@ -215,8 +238,9 @@ export function DesktopWorkspace({
       } : previous);
       setConfirm(null);
       setNotice(t("syncedToast"));
+      if (onClose) onClose();
     });
-  }, [activeBaseline, callRpc, designKey, entry.slug, queryClient, runAction, t, updateCachedWorkflow, workspaceId]);
+  }, [activeBaseline, agentId, callRpc, designKey, entry.slug, onClose, queryClient, runAction, t, updateCachedWorkflow, workspaceId]);
 
   const startRevisionAction = useCallback(async () => {
     if (!entry.slug) return;
@@ -258,8 +282,12 @@ export function DesktopWorkspace({
       const prompt = await handoffDesignRpc(callRpc, { workspaceId, slug: entry.slug });
       const via = await onStartImplementation({ slug: entry.slug, title: manifest.title, prompt });
       setNotice(t(via === "chat" ? "implementationChatStartedToast" : "implementationStartedToast"));
+      if (via === "chat") {
+        if (onClose) onClose();
+        else if (openAgent && agentId) openAgent(agentId);
+      }
     });
-  }, [callRpc, entry.slug, manifest, onStartImplementation, runAction, t, workspaceId]);
+  }, [agentId, callRpc, entry.slug, manifest, onClose, onStartImplementation, openAgent, runAction, t, workspaceId]);
 
   const askAgentDraft = useCallback(async () => {
     if (!entry.slug || !manifest || actionBusy) return;

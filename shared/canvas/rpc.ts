@@ -296,6 +296,8 @@ export const approveDesign = defineRpc({
     note: z.string().max(1000).optional(),
     acceptRecommendedDefaults: z.boolean().optional(),
     requestId: z.string().min(1).max(160),
+    /** The conversation the caller immediately hands the confirmed design to; marking it here avoids a second sync. */
+    syncedAgentId: z.string().min(1).max(160).optional(),
   }),
   output: z.object({
     workflow: designWorkflowFileSchema,

@@ -376,7 +376,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     return { workflow };
   });
 
-  server.handle(approveDesign, async ({ workspaceId, slug, note, acceptRecommendedDefaults, requestId }, { paseo }) => {
+  server.handle(approveDesign, async ({ workspaceId, slug, note, acceptRecommendedDefaults, requestId, syncedAgentId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const read = await store.readManifest(root, slug);
     if (!read.manifest) throw new Error(read.error);
@@ -385,7 +385,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const result = await store.approveDesign(
       root,
       slug,
-      { ...(note ? { note } : {}), ...(acceptRecommendedDefaults !== undefined ? { acceptRecommendedDefaults } : {}), requestId },
+      { ...(note ? { note } : {}), ...(acceptRecommendedDefaults !== undefined ? { acceptRecommendedDefaults } : {}), requestId, ...(syncedAgentId ? { syncedAgentId } : {}) },
       new Date(now()).toISOString(),
       async (version) => {
         const snapshot = await snapshotDesign({
@@ -459,27 +459,26 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         workflow,
       };
     }
-    const bound = itemId ? await boundAgentIds(itemId) : new Set<string>();
-    const agents = itemId ? implementationAgents(await taskAgents(paseo, itemId)).filter((entry) => !bound.has(entry.agent.id)) : [];
-    const target = targetAgentId
-      ? agents.find((entry) => entry.agent.id === targetAgentId)
-      : agents[0];
-    if (!target) {
-      throw new store.DesignWorkflowError(
-        targetAgentId ? "TARGET_AGENT_NOT_FOUND" : "NO_DEV_AGENT",
-        targetAgentId ? `找不到活跃实现 Agent ${targetAgentId}` : "当前任务没有活跃的实现 Agent", // i18n-ignore
-      );
+    // An explicit target is authoritative: send only to that conversation, never to a historical dev agent.
+    let targetId = targetAgentId;
+    if (!targetId) {
+      const bound = itemId ? await boundAgentIds(itemId) : new Set<string>();
+      const agents = itemId ? implementationAgents(await taskAgents(paseo, itemId)).filter((entry) => !bound.has(entry.agent.id)) : [];
+      targetId = agents[0]?.agent.id;
     }
-    const agentRef = (paseo as { agents: { ref: (id: string) => { send: (text: string) => Promise<void> } } }).agents.ref(target.agent.id);
+    if (!targetId) {
+      throw new store.DesignWorkflowError("NO_DEV_AGENT", "当前任务没有活跃的实现 Agent"); // i18n-ignore
+    }
+    const agentRef = (paseo as { agents: { ref: (id: string) => { send: (text: string) => Promise<void> } } }).agents.ref(targetId);
     await agentRef.send(message);
     const next = await store.markRevisionSynced(
       root,
       slug,
-      { baselineVersion, agentId: target.agent.id, requestId },
+      { baselineVersion, agentId: targetId, requestId },
       new Date(now()).toISOString(),
     );
 
-    return { syncedAgentId: target.agent.id, sentMessagePreview: message, workflow: next };
+    return { syncedAgentId: targetId, sentMessagePreview: message, workflow: next };
   });
 
   server.handle(getReport, async ({ workspaceId, slug, reportId }, { paseo }) => {
