@@ -8,7 +8,7 @@ import type { BoardItem } from "../shared/board";
 import type { AgentDirectory } from "../client/agent-directory";
 
 vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
-  Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, ActivityIndicator: "ActivityIndicator" }));
+  Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, ActivityIndicator: "ActivityIndicator", AppState: undefined }));
 vi.mock("@getpaseo/plugin/client/react-native", () => {
   const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: unknown }) => open ? createElement("Modal", { title }, children as never) : null,
     { Content: ({ children }: { children: unknown }) => children as never });
@@ -187,6 +187,29 @@ describe("chat footer", () => {
     const after = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
     expect(after).toBeGreaterThan(before);
     expect(text(tree)).toContain("设计 · 待确认");
+  });
+
+  it("polls the design pill on a timer and refreshes when the app returns to foreground", async () => {
+    vi.useFakeTimers();
+    try {
+      let ready = false;
+      const { tree, rpc } = mount({
+        designStatus: () => ready
+          ? { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0" }
+          : { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "in_review", workingVersion: "v1.0", openDecisions: 1 },
+      });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      expect(text(tree)).toContain("设计 · 待确认");
+      const before = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
+      ready = true;
+      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
+      const after = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
+      expect(after).toBeGreaterThan(before);
+      expect(text(tree)).toContain("设计 · v1.0");
+      await act(async () => tree.unmount());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("refreshes the design pill when the design dialog closes", async () => {

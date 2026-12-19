@@ -4,7 +4,7 @@ import { manifestSchema, normalizeStages, type AttachedReportKind, type Manifest
 import { stageIdOf } from "../shared/canvas/view";
 import type { DesignStatus } from "../shared/launch";
 import { daemonHome } from "./steerable-providers";
-import { isImplementationLaunch, designLibraryRoot, listDesigns, needsDevSyncFor, readDesignState } from "./design-library";
+import { isImplementationLaunch, designLibraryRoot, listDesigns, needsDevSyncFor, readDesignMeta, readDesignState } from "./design-library";
 
 const MAX_ITEMS = 100;
 const MAX_STAGE_ARTBOARDS = 24;
@@ -54,8 +54,13 @@ export interface DesignStatusServiceOptions {
   noteLaunchRecords?: () => Promise<LaunchAgentRecordLite[]>;
 }
 
+export interface DesignStatusOptions {
+  /** Live non-archived agent ids; null/undefined trusts launch records as-is. */
+  activeAgentIds?: ReadonlySet<string> | null;
+}
+
 /**
- * Design status per note, read straight from the flat library folder `designs/note-<itemId>/`.
+ * Design status per note, read straight from the flat library and its ownership metadata.
  * Anything unavailable — no folder, no slug, unreadable manifest — is null, never an error.
  */
 export class DesignStatusService {
@@ -67,17 +72,25 @@ export class DesignStatusService {
     this.noteLaunchRecords = options.noteLaunchRecords ?? defaultNoteLaunchRecords;
   }
 
-  async status(itemIds: readonly string[]): Promise<Record<string, DesignStatus | null>> {
+  async status(itemIds: readonly string[], options: DesignStatusOptions = {}): Promise<Record<string, DesignStatus | null>> {
     const ids = [...new Set(itemIds.filter(id => typeof id === "string" && id.length > 0))].slice(0, MAX_ITEMS);
     const result: Record<string, DesignStatus | null> = {};
     for (const id of ids) result[id] = null;
     if (!ids.length) return result;
     const root = this.root();
-    const entries = await listDesigns({ root }).catch(() => []);
+    const [entries, meta] = await Promise.all([
+      listDesigns({ root }).catch(() => []),
+      readDesignMeta().catch(() => ({} as Record<string, { noteId?: string | null }>)),
+    ]);
+    const activeAgentIds = options.activeAgentIds ?? null;
+    const noteIdOf = (entry: { key: string; slug: string }): string | null => {
+      const explicit = meta[`${entry.key}/${entry.slug}`]?.noteId;
+      if (explicit !== undefined) return explicit;
+      return /^note-(.+)$/.exec(entry.key)?.[1] ?? null;
+    };
     let launchRecords: LaunchAgentRecordLite[] | null = null;
     for (const id of ids) {
-      const key = `note-${id}`;
-      const owned = entries.filter(candidate => candidate.key === key);
+      const owned = entries.filter(candidate => noteIdOf(candidate) === id);
       if (!owned.length) continue;
       const records = async () => {
         launchRecords ??= await this.noteLaunchRecords().catch(() => []);
@@ -114,6 +127,7 @@ export class DesignStatusService {
             ...new Set(
               (await records())
                 .filter(record => record.itemId === id && isImplementationLaunch(record))
+                .filter(record => activeAgentIds === null || activeAgentIds.has(record.agentId!))
                 .map(record => record.agentId!),
             ),
           ];

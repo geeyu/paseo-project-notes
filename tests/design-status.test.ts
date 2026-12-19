@@ -133,6 +133,39 @@ describe("design status", () => {
     expect((await service.status([itemId]))[itemId]!.needsDevSync).toBe(false);
   });
 
+  it("ignores implementation records whose agent no longer exists", async () => {
+    const root = await home();
+    await seedDesign(root);
+    const service = new DesignStatusService({
+      root: () => root,
+      noteLaunchRecords: async () => [{ itemId, agentId: "agent-zombie", workflowStage: "implement", stage: "started", archivedAt: null }],
+    });
+    expect((await service.status([itemId], { activeAgentIds: new Set(["agent-other"]) }))[itemId]!.needsDevSync).toBe(false);
+    expect((await service.status([itemId], { activeAgentIds: new Set(["agent-zombie"]) }))[itemId]!.needsDevSync).toBe(true);
+  });
+
+  it("follows design-meta.json explicit rebinding and unbinding of noteId", async () => {
+    const root = await home();
+    await seedDesign(root);
+    const metaFile = join(root, "plugin-data", "project-notes", "design-meta.json");
+    await mkdir(join(root, "plugin-data", "project-notes"), { recursive: true });
+    const previous = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = root;
+    try {
+      await writeFile(metaFile, JSON.stringify({ [`${key}/checkout`]: { noteId: otherId } }));
+      const service = new DesignStatusService({ root: () => root });
+      const rebound = await service.status([itemId, otherId]);
+      expect(rebound[itemId]).toBeNull();
+      expect(rebound[otherId]).toMatchObject({ key, slug: "checkout" });
+      await writeFile(metaFile, JSON.stringify({ [`${key}/checkout`]: { noteId: null } }));
+      const unbound = await service.status([itemId, otherId]);
+      expect(unbound[itemId]).toBeNull();
+      expect(unbound[otherId]).toBeNull();
+    } finally {
+      if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
+    }
+  });
+
   it("does not count a manually bound conversation as a development page needing sync", async () => {
     const root = await home();
     await seedDesign(root);

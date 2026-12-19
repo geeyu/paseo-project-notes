@@ -3,6 +3,7 @@ import type { PluginClientContext, PluginHostProps, PluginOpenScreenInput } from
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import * as ReactNative from "react-native";
 import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readDashboardRpc, type BoardItem } from "../shared/board";
 import { bindNewNoteRpc, bindWorkspaceRpc, designStatusRpc, spaceDraftRpc, workspaceNoteRpc, type ChatNote, type DesignStatus } from "../shared/launch";
@@ -83,14 +84,38 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   }, [client, workspaceId, itemId]);
 
   useEffect(() => {
+    const bump = () => setDesignRefresh(value => value + 1);
+    let appState: unknown;
+    try { appState = ReactNative.AppState; } catch { /* hosts and test doubles may omit AppState */ }
+    const subscription = appState && typeof appState === "object" && "addEventListener" in appState && typeof appState.addEventListener === "function"
+      ? appState.addEventListener("change", (state: unknown) => { if (state === "active") bump(); })
+      : undefined;
+    const onFocus = () => bump();
+    const onVisibility = () => { if (typeof document !== "undefined" && document.visibilityState === "visible") bump(); };
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") window.addEventListener("focus", onFocus);
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      if (subscription && typeof subscription === "object" && "remove" in subscription && typeof subscription.remove === "function") subscription.remove();
+      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") window.removeEventListener("focus", onFocus);
+      if (typeof document !== "undefined" && typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, []);
+  useEffect(() => {
     const noteId = note?.itemId;
     if (!noteId) { setDesignStatus(null); return; }
     let live = true;
-    client.rpc(designStatusRpc, { itemIds: [noteId] }).then(
-      result => { if (live) setDesignStatus(result[noteId] ?? null); },
-      () => { if (live) setDesignStatus(null); },
-    );
-    return () => { live = false; };
+    let inFlight = false;
+    const refresh = () => {
+      if (!live || inFlight) return;
+      inFlight = true;
+      client.rpc(designStatusRpc, { itemIds: [noteId] }).then(
+        result => { if (live) setDesignStatus(result[noteId] ?? null); },
+        () => { if (live) setDesignStatus(null); },
+      ).finally(() => { inFlight = false; });
+    };
+    refresh();
+    const timer = setInterval(refresh, agentStatus === "running" ? 5000 : 15000);
+    return () => { live = false; clearInterval(timer); };
   }, [client, note?.itemId, agentStatus, designRefresh]);
 
   const { colors } = theme;

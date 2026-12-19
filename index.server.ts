@@ -145,6 +145,12 @@ export default function contribute(server: PluginServerContext) {
   handle(workspaceNoteRpc, async ({ workspaceId }) => ({ note: await launches.noteForWorkspace(workspaceId) }));
   // 自动整理: local inference answers at once; a background agent may refine it and is archived after one turn.
   const analysisAgent = (paseo: PluginHandlerContext["paseo"], projectId: string) => resolveAnalysisAgent(paseo, () => projects.list(paseo), projectId);
+  const listActiveAgentIds = async (paseo: PluginHandlerContext["paseo"]): Promise<Set<string> | null> => {
+    try {
+      const result = await paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } });
+      return new Set(result.entries.filter(entry => !entry.agent.archivedAt).map(entry => entry.agent.id));
+    } catch { return null; }
+  };
   const analysisPrompt = async () => (await workflows.read()).config.templates.analyze;
   handle(analyzeRpc, (input, { paseo }) => new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId), analysisPrompt).analyze(input));
   handle(launchRpc, async (input, { paseo }) => {
@@ -214,16 +220,11 @@ export default function contribute(server: PluginServerContext) {
     await launches.cancelQueuedInWorkspace(entry.workspaceId);
     return { ok: true as const, entry };
   });
-  handle(designStatusRpc, ({ itemIds }) => designs.status(itemIds));
+  handle(designStatusRpc, async ({ itemIds }, { paseo }) => designs.status(itemIds, { activeAgentIds: await listActiveAgentIds(paseo) }));
   handle(designLibraryListRpc, async ({ filter }, { paseo }) => buildDesignLibraryView({
     readBoards: () => store.readAll(),
     readLaunchRecords: () => launches.records(),
-    listActiveAgentIds: async () => {
-      try {
-        const result = await paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } });
-        return new Set(result.entries.filter(entry => !entry.agent.archivedAt).map(entry => entry.agent.id));
-      } catch { return null; }
-    },
+    listActiveAgentIds: () => listActiveAgentIds(paseo),
     readPools: async () => (await taxonomy.read()).pools.map(pool => ({ id: pool.id, name: pool.name })),
   }, filter));
   handle(designLibraryArtboardRpc, async ({ key, slug, file }) => {
