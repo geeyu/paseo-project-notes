@@ -2,16 +2,20 @@ import type { PluginHostProps, PluginOpenScreenInput } from "@getpaseo/plugin/cl
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ActivityIndicator, Animated, Modal as RNModal, PanResponder, Platform, Pressable, SafeAreaView, ScrollView, Text, View, useWindowDimensions } from "react-native";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { ActivityIndicator, Animated, Modal as RNModal, PanResponder, Platform, Pressable, SafeAreaView, Text, View, useWindowDimensions } from "react-native";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { t } from "../shared/text";
 import { designLibraryListRpc } from "../shared/report-rpc";
 import { readDashboardRpc, writeBoardRpc, type BoardItem } from "../shared/board";
+import { fileReferences } from "../shared/files";
+import { NoteFiles } from "./files";
+import { NoteBody } from "./media";
 import { DesignCanvasView } from "./design-canvas-view";
 import { DesktopDesignModalShell, portal } from "./design-modal-shell";
 import type { CallRpc } from "./canvas/types";
 import { useI18n } from "./i18n-client";
 import { Banner, Button, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { readableBody } from "./readable-body";
 
 /** One big dialog for the current Space: composer pill and chat footer ask this dialog to open a design or a task. */
 type DialogRequest =
@@ -315,7 +319,7 @@ function TaskDialogBody({ theme, host, layout, itemId, openScreen, callRpc }: Ta
   </View>;
   const body = query.isPending ? <View style={{ height: 160, alignItems: "center", justifyContent: "center" }}><ActivityIndicator color={colors.foregroundMuted} /></View>
     : !item ? <View style={{ padding: space.lg }}><Text style={{ color: colors.foregroundMuted }}>{t("board.readFailed")}</Text></View>
-    : <View>
+    : <View style={{ paddingBottom: space.lg }}>
       <View style={{ paddingHorizontal: space.lg, paddingTop: native ? space.sm : space.md, paddingBottom: space.md, gap: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
         <Text selectable style={{ color: colors.foreground, fontSize: 18, lineHeight: 25, fontWeight: "600" }}>{item.title}</Text>
         <View style={{ flexDirection: "row", gap: space.xs }}>
@@ -325,11 +329,13 @@ function TaskDialogBody({ theme, host, layout, itemId, openScreen, callRpc }: Ta
           {openScreen ? <Button theme={theme} label={t("boot.backToNotesLabel")} icon="ArrowUpRight" size="sm" onPress={() => { closeDesignDialog(); openScreen({ screenId: "notes", params: { itemId } }); }} /> : null}
         </View>
       </View>
-      <View style={{ padding: space.lg }}>
-        <Text selectable style={{ color: colors.foreground, fontSize: fontSize.body, lineHeight: 22 }}>{item.body || t("detail.noBody")}</Text>
+      <View style={{ padding: space.lg, gap: space.md }}>
+        {item.body ? <NoteBody theme={theme} body={readableBody(item.body)} hostId={host.id} /> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body, lineHeight: 22 }}>{t("detail.noBody")}</Text>}
+        {fileReferences(item.body).length ? <NoteFiles theme={theme} body={item.body} hostId={host.id} /> : null}
       </View>
     </View>;
-  const panel = <View style={{ width: "80vw" as never, maxWidth: 980, height: "88vh" as never, minHeight: 420, overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>{header}{body}</View>;
+  const scrollBody = native ? body : <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ flexGrow: 1 }}>{body}</ScrollView>;
+  const panel = <View style={{ width: "80vw" as never, maxWidth: 980, height: "88vh" as never, minHeight: 420, overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>{header}{scrollBody}</View>;
   if (Platform.OS === "web") return portal(<View style={{ position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 2147483000, alignItems: "center", justifyContent: "center", padding: 12 }}>
     <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={closeDesignDialog} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.55)" }} />
     {panel}

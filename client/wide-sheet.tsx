@@ -15,9 +15,16 @@ export function WideSheet({ theme, title, open, onClose, onMore, moreLabel, acti
   const { colors } = theme;
   useEffect(() => {
     if (!open || Platform.OS !== "web" || typeof window === "undefined") return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      // Capture phase so one Escape closes only this sheet, never a modal stacked underneath it.
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => { if (typeof window !== "undefined") window.removeEventListener("keydown", onKey, true); };
   }, [open, onClose]);
   if (!open) return null;
   return <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 40, alignItems: "center", justifyContent: "center", padding: space.lg }}>

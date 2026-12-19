@@ -3,7 +3,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { readDashboardRpc } from "../shared/board";
 import { readTaxonomyRpc } from "../shared/taxonomy";
@@ -85,6 +85,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask }: {
   const { colors } = theme;
   const [open, setOpen] = useState(() => !readOnboarded());
   const dismiss = () => { markOnboarded(); setOpen(false); };
+  const manage = () => { dismiss(); onManage?.(); };
   const readDashboard = useRpc(readDashboardRpc);
   const readTaxonomy = useRpc(readTaxonomyRpc);
   const dashboardQuery = useQuery({
@@ -106,11 +107,18 @@ export function OnboardingGuide({ theme, onManage, onNewTask }: {
   const dashboard = dashboardQuery.data;
   const hasTasks = Boolean(dashboard && "boards" in dashboard && dashboard.boards?.some(board => board.items.some(item => item.kind === "task" && item.deletedAt === null)));
   const hasBoundPool = Boolean(taxonomyQuery.data?.pools.some(pool => pool.repoIds.length > 0));
+  const loaded = dashboardQuery.isSuccess && taxonomyQuery.isSuccess;
+  const visible = open && loaded && !hasTasks && !hasBoundPool;
+  // A returning user on a new device already has board data: remember the choice silently and never block them.
+  useEffect(() => {
+    if (open && loaded && (hasTasks || hasBoundPool)) dismiss();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a completed lookup decides to retire the guide
+  }, [open, loaded, hasTasks, hasBoundPool]);
   const steps: Array<{ title: string; body: string; actions: Array<{ label: string; onPress(): void }> }> = [
     {
       title: t("onboarding.step1Title"),
       body: t("onboarding.step1Body"),
-      actions: [{ label: t("onboarding.step1Action"), onPress: () => onManage?.() }],
+      actions: [{ label: t("onboarding.step1Action"), onPress: manage }],
     },
     {
       title: t("onboarding.step3Title"),
@@ -118,7 +126,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask }: {
       actions: [{ label: t("onboarding.step3Action"), onPress: () => { dismiss(); onNewTask?.(); } }],
     },
   ];
-  return <Modal title={t("onboarding.title")} open={open} onOpenChange={value => { if (!value) dismiss(); }}>
+  return <Modal title={t("onboarding.title")} open={visible} onOpenChange={value => { if (!value) dismiss(); }}>
     <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{t("onboarding.subtitle")}</Text>
       <View style={{ gap: space.xs }}>
@@ -135,7 +143,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask }: {
           </View>
         </View>)}
       </View>
-      <ConfigChecklist theme={theme} {...(onManage ? { onManage } : {})} />
+      <ConfigChecklist theme={theme} {...(onManage ? { onManage: manage } : {})} />
       {!hasTasks ? <View style={{ borderWidth: hairline, borderStyle: "dashed", borderColor: colors.border, borderRadius: radius.md, padding: space.md, gap: space.xs }}>
         <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("onboarding.emptyBoardTitle")}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("onboarding.emptyBoardBody")}</Text>
@@ -147,7 +155,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask }: {
         <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("onboarding.emptyPoolTitle")}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("onboarding.emptyPoolBody")}</Text>
         {onManage ? <View style={{ flexDirection: "row", gap: space.xs, marginTop: space.xs }}>
-          <Button theme={theme} size="sm" label={t("onboarding.checkPoolsAction")} onPress={onManage} />
+          <Button theme={theme} size="sm" label={t("onboarding.checkPoolsAction")} onPress={manage} />
         </View> : null}
       </View> : null}
       <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap" }}>

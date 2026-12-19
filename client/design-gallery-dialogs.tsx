@@ -4,7 +4,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
-import { KeyboardAvoidingView, Platform, Pressable, SafeAreaView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { Platform, Pressable, SafeAreaView, Text, View, useWindowDimensions } from "react-native";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { designLibraryCleanRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import { launchOptionsRpc } from "../shared/launch";
@@ -15,8 +15,6 @@ import { AgentPickerList } from "./agent-picker";
 import { DesignCanvasView } from "./design-canvas-view";
 import { DesktopDesignModalShell } from "./design-modal-shell";
 import type { DesignFocusRequest } from "./board-controller";
-
-const overlay = StyleSheet.create({ through: { pointerEvents: "box-none" } });
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
@@ -190,22 +188,11 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
   const [agentOpen, setAgentOpen] = useState(false);
   const [taskPickerOpen, setTaskPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const { width } = useWindowDimensions();
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
     setBrief(""); setPoolId(defaultPoolId); setNoteId(null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setBusy(false); setError(null);
   }, [open, defaultPoolId]);
-  useEffect(() => {
-    if (!open || Platform?.OS !== "web" || typeof window === "undefined") return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || busy) return;
-      event.preventDefault();
-      onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, busy, onClose]);
   const repoId = useMemo(() => {
     const selected = poolId ? pools.find(pool => pool.id === poolId) : undefined;
     return selected?.repoIds?.[0] ?? pools.find(pool => pool.repoIds?.length)?.repoIds?.[0] ?? "";
@@ -241,9 +228,6 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
       borderColor: selected ? colors.accent : colors.border, backgroundColor: selected ? toneColor(theme, "accent", "soft") : colors.surface1 }}>
     <Text style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{label}</Text>
   </Pressable>;
-  const narrow = width > 0 && width < 600;
-  // Phones dock near the top so the virtual keyboard never covers the brief; wide web windows center the dialog.
-  const phoneDock = narrow || Platform?.OS !== "web";
   const dialogButton = (key: string, label: string, primary: boolean, disabled: boolean, onPress: () => void) => <Pressable key={key}
     accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, busy }} disabled={disabled} onPress={onPress}
     style={({ pressed }) => ({ flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: space.md, borderRadius: radius.md,
@@ -251,75 +235,57 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
       opacity: disabled ? 0.45 : pressed ? 0.8 : 1 })}>
     <Text numberOfLines={1} style={{ color: primary ? colors.accentForeground : colors.foreground, fontSize: fontSize.body, fontWeight: primary ? "600" : "400" }}>{label}</Text>
   </Pressable>;
-  if (!open) return null;
-  const rootStyle = Platform?.OS === "web"
-    ? { position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 70 }
-    : { position: "absolute" as const, top: 0, right: 0, bottom: 0, left: 0, zIndex: 70 };
-  return <View style={rootStyle}>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("designLibrary.close")} onPress={() => { if (!busy) onClose(); }}
-      style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.42)" }} />
-    <SafeAreaView style={[overlay.through, { flex: 1 }]}>
-      <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={[overlay.through, { flex: 1, alignItems: "center", paddingHorizontal: phoneDock ? space.md : space.xl,
-          ...(phoneDock ? { justifyContent: "flex-start", paddingTop: 48 } : { justifyContent: "center", paddingTop: 0, paddingBottom: space.xl }) }]}>
-        <View {...({ role: "dialog", "aria-label": t("designGallery.newDesignTitle") } as object)}
-          style={{ width: "100%", maxWidth: 560, maxHeight: "92%", borderRadius: 16, borderWidth: hairline, borderColor: colors.border,
-            backgroundColor: colors.surface0, overflow: "hidden", boxShadow: "0px 12px 32px rgba(15, 23, 42, 0.22)" } as object}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.title, fontWeight: "700" }}>{t("designGallery.newDesignTitle")}</Text>
-            <IconButton theme={theme} icon="X" label={t("designLibrary.close")} disabled={busy} onPress={onClose} />
+  return <Modal title={t("designGallery.newDesignTitle")} open={open} onOpenChange={value => { if (!value && !busy) onClose(); }}>
+    <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: space.xl }}>
+        {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
+        <TextField theme={theme} label={t("designGallery.briefLabel")} value={brief} onChangeText={setBrief} placeholder={t("designGallery.briefPlaceholder")} multiline minHeight={96} autoFocus />
+        <View style={{ gap: space.xs }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.projectLabel")}</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+            {chip("pool:none", t("designGallery.unassigned"), poolId === null, () => setPoolId(null))}
+            {pools.map(pool => chip(`pool:${pool.id}`, pool.name, poolId === pool.id, () => setPoolId(pool.id)))}
           </View>
-          <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: space.xl }}>
-            {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
-            <TextField theme={theme} label={t("designGallery.briefLabel")} value={brief} onChangeText={setBrief} placeholder={t("designGallery.briefPlaceholder")} multiline minHeight={96} autoFocus />
-            <View style={{ gap: space.xs }}>
-              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.projectLabel")}</Text>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-                {chip("pool:none", t("designGallery.unassigned"), poolId === null, () => setPoolId(null))}
-                {pools.map(pool => chip(`pool:${pool.id}`, pool.name, poolId === pool.id, () => setPoolId(pool.id)))}
-              </View>
-            </View>
-            <View style={{ gap: space.xs }}>
-              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.taskLabel")}</Text>
-              <Pressable accessibilityRole="button" accessibilityLabel={t("designGallery.taskPickerLabel")} onPress={() => setTaskPickerOpen(value => !value)}
-                style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingHorizontal: space.md, borderRadius: radius.md,
-                  borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface2 }}>
-                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>{selectedTask?.title ?? t("designGallery.noTaskHint")}</Text>
-                <Icon name={taskPickerOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
-              </Pressable>
-              {taskPickerOpen ? <ScrollView nestedScrollEnabled style={{ maxHeight: 180 }} contentContainerStyle={{ gap: space.xs }}>
-                {[{ id: null as string | null, title: t("designGallery.noTaskHint") }, ...sortTasks.map(task => ({ id: task.id, title: task.title }))].map(item =>
-                  <Pressable key={item.id ?? "none"} accessibilityRole="button" accessibilityLabel={item.title} onPress={() => { setNoteId(item.id); setTaskPickerOpen(false); }}
-                    style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingHorizontal: space.md, borderRadius: radius.md,
-                      borderWidth: hairline, borderColor: noteId === item.id ? colors.accent : colors.border, backgroundColor: noteId === item.id ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1 })}>
-                    <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>{item.title}</Text>
-                    {noteId === item.id ? <Icon name="Check" size={14} color={toneColor(theme, "accent", "mark")} /> : null}
-                  </Pressable>)}
-              </ScrollView> : null}
-            </View>
-            <View style={{ gap: space.xs }}>
-              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.agentLabel")}</Text>
-              <Pressable accessibilityRole="button" accessibilityLabel={t("designGallery.agentLabel")} aria-expanded={agentOpen} onPress={() => setAgentOpen(value => !value)}
-                style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingHorizontal: space.md, borderRadius: radius.md,
-                  borderWidth: hairline, borderColor: agentOpen ? colors.accent : colors.border, backgroundColor: agentOpen ? toneColor(theme, "accent", "soft") : colors.surface2 }}>
-                <Icon name="Bot" size={15} color={colors.foregroundMuted} />
-                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{selectedAgent?.name || t("designGallery.agentDefault")}</Text>
-                <Icon name={agentOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
-              </Pressable>
-              {agentOpen ? <AgentPickerList theme={theme} agents={agents} selectedId={profileId}
-                onSelect={id => { setProfileId(id); setAgentOpen(false); }}
-                loading={options.isPending} error={options.isError ? errorMessage(options.error, t("launchUi.requestFailed")) : null}
-                onRetry={() => void options.refetch()} disabled={busy} maxHeight={280} /> : null}
-            </View>
-            <View style={{ flexDirection: "row", gap: space.sm }}>
-              {dialogButton("cancel", t("designGallery.newDesignCancel"), false, busy, onClose)}
-              {dialogButton("submit", t("designGallery.newDesignSubmit"), true, busy || !brief.trim(), () => void submit())}
-            </View>
-          </ScrollView>
         </View>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
-  </View>;
+        <View style={{ gap: space.xs }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.taskLabel")}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={t("designGallery.taskPickerLabel")} onPress={() => setTaskPickerOpen(value => !value)}
+            style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingHorizontal: space.md, borderRadius: radius.md,
+              borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface2 }}>
+            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>{selectedTask?.title ?? t("designGallery.noTaskHint")}</Text>
+            <Icon name={taskPickerOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
+          </Pressable>
+          {taskPickerOpen ? <ScrollView nestedScrollEnabled style={{ maxHeight: 180 }} contentContainerStyle={{ gap: space.xs }}>
+            {[{ id: null as string | null, title: t("designGallery.noTaskHint") }, ...sortTasks.map(task => ({ id: task.id, title: task.title }))].map(item =>
+              <Pressable key={item.id ?? "none"} accessibilityRole="button" accessibilityLabel={item.title} onPress={() => { setNoteId(item.id); setTaskPickerOpen(false); }}
+                style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingHorizontal: space.md, borderRadius: radius.md,
+                  borderWidth: hairline, borderColor: noteId === item.id ? colors.accent : colors.border, backgroundColor: noteId === item.id ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1 })}>
+                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>{item.title}</Text>
+                {noteId === item.id ? <Icon name="Check" size={14} color={toneColor(theme, "accent", "mark")} /> : null}
+              </Pressable>)}
+          </ScrollView> : null}
+        </View>
+        <View style={{ gap: space.xs }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.agentLabel")}</Text>
+          <Pressable accessibilityRole="button" accessibilityLabel={t("designGallery.agentLabel")} aria-expanded={agentOpen} onPress={() => setAgentOpen(value => !value)}
+            style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingHorizontal: space.md, borderRadius: radius.md,
+              borderWidth: hairline, borderColor: agentOpen ? colors.accent : colors.border, backgroundColor: agentOpen ? toneColor(theme, "accent", "soft") : colors.surface2 }}>
+            <Icon name="Bot" size={15} color={colors.foregroundMuted} />
+            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{selectedAgent?.name || t("designGallery.agentDefault")}</Text>
+            <Icon name={agentOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
+          </Pressable>
+          {agentOpen ? <AgentPickerList theme={theme} agents={agents} selectedId={profileId}
+            onSelect={id => { setProfileId(id); setAgentOpen(false); }}
+            loading={options.isPending} error={options.isError ? errorMessage(options.error, t("launchUi.requestFailed")) : null}
+            onRetry={() => void options.refetch()} disabled={busy} maxHeight={280} /> : null}
+        </View>
+        <View style={{ flexDirection: "row", gap: space.sm }}>
+          {dialogButton("cancel", t("designGallery.newDesignCancel"), false, busy, onClose)}
+          {dialogButton("submit", t("designGallery.newDesignSubmit"), true, busy || !brief.trim(), () => void submit())}
+        </View>
+      </ScrollView>
+    </Modal.Content>
+  </Modal>;
 }
 
 function resolveDesign(focus: DesignFocusRequest, designs: readonly DesignLibraryEntryView[]): DesignLibraryEntryView | null {

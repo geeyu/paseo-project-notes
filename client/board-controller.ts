@@ -480,11 +480,12 @@ export function useBoardController({ host, navigation, services, params, default
     }
     if (designView) {
       const projectId = filters.poolId;
-      if (compact) { setSelection({ kind: "all" }); setFilters({ kind: next, poolId: projectId }); }
-      else { setSelection(projectId ? { kind: "pool", poolId: projectId } : { kind: "all" }); setFilters({ kind: next, poolId: null }); }
+      setSelection(projectId ? { kind: "pool", poolId: projectId } : { kind: "all" });
+      setFilters({ kind: next, poolId: projectId });
     } else {
-      setFilters({ kind: next });
-      setSelection({ kind: "all" });
+      const projectId = selection.kind === "pool" ? selection.poolId : filters.poolId;
+      setFilters({ kind: next, poolId: projectId });
+      setSelection(projectId ? { kind: "pool", poolId: projectId } : { kind: "all" });
     }
     setDesignView(false);
   };

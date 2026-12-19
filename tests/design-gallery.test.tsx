@@ -37,7 +37,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
   },
 }));
 vi.mock("@getpaseo/plugin/client/react-native", () => {
-  const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: ReactNode }) => open ? createElement("Modal", { title }, children) : null,
+  const Modal = Object.assign(({ open, title, children, onOpenChange }: { open: boolean; title: string; children: ReactNode; onOpenChange?: (open: boolean) => void }) => open ? createElement("Modal", { title, onOpenChange }, children) : null,
     { Content: ({ children }: { children: ReactNode }) => children });
   return {
     Icon: "Icon", Modal, TextInput: "TextInput", ScrollView: "ScrollView",
@@ -245,26 +245,18 @@ describe("DesignCardMenu", () => {
 });
 
 describe("NewDesignDialog", () => {
-  it("centers on wide web and docks near the top on phones and native", async () => {
+  it("uses the standard Modal shell, forwards dismiss and keeps no hand-written fixed overlay", async () => {
     host.handlers.set("project-notes.launch-options", async () => ({ projects: [], project: null, providers: [], agents: [] }));
-    const layoutOf = (renderer: ReactTestRenderer) => {
-      const node = renderer.root.findAll(candidate => is(candidate, "KeyboardAvoidingView"))[0]!;
-      return Object.assign({}, ...[node.props.style].flat(Infinity).filter(Boolean));
-    };
-    const props = { theme, open: true, defaultPoolId: null, pools: [], tasks: [], onClose: () => undefined };
-    const desktop = await render(createElement(NewDesignDialog, props));
-    expect(layoutOf(desktop)).toMatchObject({ justifyContent: "center", paddingTop: 0 });
-    await act(async () => desktop.unmount());
-
-    host.width = 390;
-    const phone = await render(createElement(NewDesignDialog, props));
-    expect(layoutOf(phone)).toMatchObject({ justifyContent: "flex-start", paddingTop: 48 });
-    await act(async () => phone.unmount());
-
-    host.width = 1200; host.os = "ios";
-    const native = await render(createElement(NewDesignDialog, props));
-    expect(layoutOf(native)).toMatchObject({ justifyContent: "flex-start", paddingTop: 48 });
-    await act(async () => native.unmount());
+    const onClose = vi.fn();
+    const renderer = await render(createElement(NewDesignDialog, { theme, open: true, defaultPoolId: null, pools: [], tasks: [], onClose }));
+    const modals = renderer.root.findAll(node => is(node, "Modal"));
+    expect(modals).toHaveLength(1);
+    expect(modals[0]!.props.title).toBe("新建设计");
+    expect(renderer.root.findAll(node => is(node, "KeyboardAvoidingView"))).toHaveLength(0);
+    expect(JSON.stringify(renderer.toJSON())).not.toContain('"position":"fixed"');
+    await act(async () => { modals[0]!.props.onOpenChange(false); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async () => renderer.unmount());
   });
 
   it("submits the brief with ownership, optional task and agent profile, then opens the started chat", async () => {

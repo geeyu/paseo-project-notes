@@ -20,7 +20,9 @@ vi.mock("../client/lazy-chunk", () => ({
 }));
 vi.mock("../client/board", () => ({ NotesSurface: () => null, NotesWorkspacePanel: () => null }));
 vi.mock("../client/composer", () => ({ PromptScreen: () => null, PromptPopover: () => null }));
-vi.mock("../client/kit", () => ({ hue: () => "#8833dd" }));
+vi.mock("../client/kit", () => ({ hue: () => "#8833dd", fontSize: { meta: 12 }, toneColor: () => "#888888" }));
+const designDialogs = vi.hoisted(() => ({ openLatestDesignDialog: vi.fn() }));
+vi.mock("../client/design-popover", () => designDialogs);
 vi.mock("@getpaseo/plugin/client/ui", () => ({ SidebarRow: () => null }));
 // The window: wide unless a test turns it into a phone; `turn` stands for rotation or a resized window.
 const screen = vi.hoisted(() => ({ width: 1280, listeners: new Set<() => void>(), turn(width: number) { screen.width = width; for (const listener of screen.listeners) listener(); } }));
@@ -136,6 +138,10 @@ describe("composer contributions", () => {
     // A second agent in the same Space shares the one header button.
     h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-2", workspaceId: "workspace-1" } } });
     expect(h.headerButtons).toHaveLength(1);
+    // The shared palette is a Space-level shortcut: it opens the latest design by workspace, never by one agent.
+    h.headerButtons[0].button.behavior.onPress();
+    expect(designDialogs.openLatestDesignDialog).toHaveBeenCalledWith("workspace-1");
+    expect(designDialogs.openLatestDesignDialog).toHaveBeenCalledTimes(1);
     // The button survives while one agent remains, then disappears with the last one.
     h.observer().update({ type: "agent_update", payload: { kind: "remove", agentId: "agent-1" } });
     expect(h.headerButtons[0].registration.remove).not.toHaveBeenCalled();
@@ -185,17 +191,29 @@ describe("composer contributions", () => {
     stop(); shared.directory.dispose(); shared.quick.dispose();
   });
 
-  it("adds a back-to-task pill for agents started from a note", async () => {
+  it("keeps task and design out of composer pills so the chat footer stays their one anchor", async () => {
+    const h = host();
+    h.client.rpc.mockImplementation(async (contract: unknown) => (contract as { name: string }).name === "project-notes.composer.search"
+      ? { items: [{ id: "p1" }], truncated: false, unavailable: 0 } : {});
+    const shared = services(h), { stop } = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
+    await Promise.resolve();
+    h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-1", workspaceId: "workspace-1", labels: { "project-notes.item-id": "task-1" } } } });
+    const ids = h.pills.filter(pill => !pill.registration.remove.mock.calls.length).map(pill => pill.id);
+    expect(ids).toContain("note-prompts");
+    expect(ids).not.toContain("note-task");
+    expect(ids).not.toContain("note-design");
+    stop(); shared.directory.dispose(); shared.quick.dispose();
+  });
+  it("does not let a later agent in the same Space hijack the header palette", async () => {
     const h = host(), shared = services(h), { stop } = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
     await Promise.resolve();
     h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-1", workspaceId: "workspace-1", labels: { "project-notes.item-id": "task-1" } } } });
-    const pill = h.pills.find(entry => entry.id === "note-task");
-    expect(pill).toBeDefined();
-    expect(pill.button.behavior.kind).toBe("action");
-    pill.button.behavior.onPress();
-    expect(h.client.openScreen).toHaveBeenCalledWith({ screenId: "notes", params: { itemId: "task-1" } });
-    h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-1", workspaceId: "workspace-1" } } });
-    expect(pill.registration.remove).toHaveBeenCalledTimes(1);
+    h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-2", workspaceId: "workspace-1", labels: { "project-notes.item-id": "task-2" } } } });
+    expect(h.headerButtons).toHaveLength(1);
+    designDialogs.openLatestDesignDialog.mockClear();
+    h.headerButtons[0].button.behavior.onPress();
+    expect(designDialogs.openLatestDesignDialog).toHaveBeenCalledWith("workspace-1");
+    expect(designDialogs.openLatestDesignDialog.mock.calls[0]).toHaveLength(1);
     stop(); shared.directory.dispose(); shared.quick.dispose();
   });
   it("reads subsequent metadata pages and preserves an update that arrives during pagination", async () => {

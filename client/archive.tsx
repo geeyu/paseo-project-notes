@@ -74,7 +74,7 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
         <Pressable accessibilityRole="button" accessibilityLabel={item.title} style={{ flex: 1, minWidth: 0 }} onPress={() => onOpenItem?.(item)}>
           <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{item.title}</Text>
         </Pressable>
-        <Chip theme={theme} label={t("ui.done")} tone="success" selected onPress={() => undefined} />
+        <Chip theme={theme} label={t("ui.done")} tone="success" selected />
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{poolLabel(item)}</Text>
@@ -82,7 +82,7 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{item.completedAt ? new Date(item.completedAt).toLocaleString(currentLanguage()) : relativeTime(item.updatedAt)}</Text>
         {bound ? <>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("ui.metaSeparator")}</Text>
-          <Chip theme={theme} label={bound.entry.title || bound.entry.key} tone={bound.entry.state === "active" ? "success" : "neutral"} onPress={() => undefined} />
+          <Chip theme={theme} label={bound.entry.title || bound.entry.key} tone={bound.entry.state === "active" ? "success" : "neutral"} />
         </> : null}
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("ui.metaSeparator")}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{linkage(item, bound)}</Text>
