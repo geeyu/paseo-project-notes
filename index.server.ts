@@ -24,7 +24,7 @@ import { analyzeRpc } from "./shared/analyze";
 import { noteLaunchInput, notesCliPath, orchestrationInput, resolveNoteRepoId } from "./server/orchestrate";
 import { TaskLifecycle } from "./server/lifecycle";
 import { lifecycleSettings } from "./shared/lifecycle";
-import { bindableWorkspacesRpc, bindNewNoteRpc, bindWorkspaceRpc, cancelQueuedRpc, designStatusRpc, launchesRpc, spaceDraftRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc, workspaceNoteRpc, type OrchestrateInput } from "./shared/launch";
+import { bindableWorkspacesRpc, bindNewNoteRpc, bindWorkspaceRpc, cancelQueuedRpc, designStatusRpc, launchesRpc, restoreLaunchRpc, spaceDraftRpc, launchOptionsRpc, launchRpc, launchStatusRpc, orchestrateRpc, unbindWorkspaceRpc, workspaceNoteRpc, type OrchestrateInput } from "./shared/launch";
 import { WorkflowStore } from "./server/workflows";
 import { SpacesService } from "./server/spaces";
 import { workflowsReadRpc } from "./shared/workflows";
@@ -205,6 +205,20 @@ export default function contribute(server: PluginServerContext) {
   handle(launchStatusRpc, async (input, { paseo }) => {
     await launches.reclaimQueued(paseo).catch(() => undefined);
     return launches.status(input.launchId, paseo);
+  });
+  handle(restoreLaunchRpc, async (input, { paseo }) => {
+    const restored = await launches.restoreArchived(input);
+    if (restored.restored) return { mode: "restored" as const, agentId: restored.agentId, workspaceId: restored.workspaceId };
+    // The old session cannot be unarchived here: clear its stale archive flag and continue with a fresh session.
+    if (input.launchId) await launches.markArchived(input.launchId, false).catch(() => undefined);
+    const launchId = `restart-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+    await orchestrateNote({
+      launchId, sourceProjectId: input.sourceProjectId, itemId: input.itemId, projectId: input.projectId,
+      ...(input.repoId ? { repoId: input.repoId } : {}),
+    }, paseo);
+    const settled = await waitForLaunch(launchId, paseo);
+    if (settled.stage === "rejected" || settled.stage === "uncertain") throw new Error(settled.error ?? t("serverLaunch.operationFailed"));
+    return { mode: "restarted" as const, agentId: settled.agentId ?? null, workspaceId: settled.workspaceId ?? null };
   });
   handle(cancelQueuedRpc, async ({ launchId }) => { await launches.cancelQueued(launchId); return { ok: true as const }; });
   handle(spacePanelRpc, async (input, { paseo }) => {

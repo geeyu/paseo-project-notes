@@ -103,6 +103,7 @@ const launchRecords = scenario === "empty" ? [] : [
   { launchId: "launch-preview-3", itemId: uuid(7), stage: "started", workspaceId: "wks_agent_93be10", agentId: "agent_93be10", error: null, at: new Date(NOW - 4 * 1440 * 60_000).toISOString() },
   { launchId: "launch-preview-4", itemId: uuid(1), stage: "started", workspaceId: "wks_archived", agentId: "agent_archived", error: null, at: new Date(NOW - 26 * 60 * 60_000).toISOString() },
   { launchId: "launch-preview-5", itemId: uuid(3), stage: "rejected", workspaceId: null, agentId: null, error: "所选 provider 当前不可用，请刷新模型列表。尚未创建工作区或代理。", at: new Date(NOW - 3 * 1440 * 60_000).toISOString() },
+  { launchId: "launch-preview-6", itemId: uuid(2), stage: "started", workspaceId: "wks_ended", agentId: "agent_ended", error: null, at: new Date(NOW - 28 * 60 * 60_000).toISOString() },
 ];
 const snapshot = value => structuredClone({ projectId: value.projectId, revision: value.revision, items: value.items });
 const receipts = new Map();
@@ -143,20 +144,26 @@ function progress(launch) {
 
 // Design gallery fixtures: real, archived (filtered out) and report entries, covering all four lifecycle badges.
 const previewDesigns = [
-  { key: "note-preview-1", slug: "result-page", title: "拍照诊断结果页改版", description: "结果页诊断结论与操作按钮布局调整", commit: "a1b2c3d4e5f6", createdAt: new Date(NOW - 30 * 60_000).toISOString(), updatedAt: new Date(NOW - 30 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "note-preview-1", noteTitle: "拍照诊断结果页文案调整", poolId: "prj_web", poolName: "AI 伴学", taskStatus: "doing", lifecycleState: "in_review", workingVersion: "v1.0", reportCount: 1, stageTitles: ["结果页总览", "异常状态"], artboardCount: 2, artboards: ["结果页 · 默认", "结果页 · 有诊断"], artboardRefs: [
+  { key: "note-preview-1", slug: "result-page", title: "拍照诊断结果页改版", description: "结果页诊断结论与操作按钮布局调整", summary: "结果页展示诊断结论与下一步操作，补齐异常状态提示。", commit: "a1b2c3d4e5f6", createdAt: new Date(NOW - 30 * 60_000).toISOString(), updatedAt: new Date(NOW - 30 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "note-preview-1", noteTitle: "拍照诊断结果页文案调整", poolId: "prj_web", poolName: "AI 伴学", taskStatus: "doing", lifecycleState: "in_review", workingVersion: "v1.0", reportCount: 1, stageTitles: ["结果页总览", "异常状态"], artboardCount: 2, artboards: ["结果页 · 默认", "结果页 · 有诊断"], artboardRefs: [
     { id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 },
     { id: "diagnosed", title: "结果页 · 有诊断", file: "diagnosed.html", width: 1440 },
   ] },
-  { key: "note-preview-2", slug: "login", title: "统一登录失败提示", description: "登录失败提示文案与重试入口", commit: "d4e5f6a7b8c9", createdAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), archived: true, noteId: "note-preview-2", noteTitle: "统一登录失败提示", poolId: "prj_checkout", poolName: "教研云", taskStatus: "done", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", artboardCount: 1, artboards: ["登录 · 失败"], artboardRefs: [{ id: "login-error", title: "登录 · 失败", file: "login.html", width: 1440 }] },
-  { key: "note-preview-3", slug: "flow", title: "拍照诊断核心链路架构", description: "输入、识别、诊断到报告的全链路", commit: "b2c3d4e5f6a7", createdAt: new Date(NOW - 2 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 2 * 60 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "note-preview-3", noteTitle: "拍照诊断接口重构", poolId: "prj_web", poolName: "AI 伴学", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", reportCount: 2, stageTitles: ["业务流程图", "数据模型", "状态机", "降级策略"], artboardCount: 4, artboards: ["业务流程图", "数据模型", "状态机", "降级策略"], artboardRefs: [
+  { key: "note-preview-2", slug: "login", title: "统一登录失败提示", description: "登录失败提示文案与重试入口", summary: "统一登录失败提示文案，提供重试入口与验证码过期状态。", commit: "d4e5f6a7b8c9", createdAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), archived: true, noteId: "note-preview-2", noteTitle: "统一登录失败提示", poolId: "prj_checkout", poolName: "教研云", taskStatus: "done", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", artboardCount: 1, artboards: ["登录 · 失败"], artboardRefs: [{ id: "login-error", title: "登录 · 失败", file: "login.html", width: 1440 }] },
+  { key: "note-preview-3", slug: "flow", title: "拍照诊断核心链路架构", description: "输入、识别、诊断到报告的全链路", summary: "梳理拍照识题、错因分析与结果页状态机，约定超时降级策略。", commit: "b2c3d4e5f6a7", createdAt: new Date(NOW - 2 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 2 * 60 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "note-preview-3", noteTitle: "拍照诊断接口重构", poolId: "prj_web", poolName: "AI 伴学", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", reportCount: 2, stageTitles: ["业务流程图", "数据模型", "状态机", "降级策略"], artboardCount: 4, artboards: ["业务流程图", "数据模型", "状态机", "降级策略"], artboardRefs: [
     { id: "flow", title: "业务流程图", file: "default.html", width: 1440 },
     { id: "model", title: "数据模型", file: "diagnosed.html", width: 1440 },
   ] },
-  { key: "ws-preview-4", slug: "plugin-rework", title: "项目插件全端体验重构", description: "移动端与桌面端统一的交互体验", commit: "c3d4e5f6a7b8", createdAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), archived: false, live: true, agentId: null, poolId: "prj_docs", poolName: "设计文档", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", reportCount: 0, stageTitles: ["画布底栏", "批注输入", "卡片重排", "导出重构"], artboardCount: 7, artboards: ["画布底栏", "批注输入", "卡片重排", "导出重构"], artboardRefs: [{ id: "rework", title: "画布底栏", file: "default.html", width: 1440 }] },
-  { key: "note-preview-5", slug: "motion", title: "题目卡片动效权重梳理", description: "首屏、翻转与完成反馈的动效节奏", commit: "d4e5f6a7b8c9", createdAt: new Date(NOW - 27 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 27 * 60 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "note-preview-5", noteTitle: "动效出现位置与权重", poolId: "prj_checkout", poolName: "教研云", lifecycleState: "revising", workingVersion: "v1.1", reportCount: 0, stageTitles: ["首屏入场", "卡片翻转", "完成反馈"], artboardCount: 3, artboards: ["首屏入场", "卡片翻转", "完成反馈"], artboardRefs: [{ id: "motion", title: "首屏入场", file: "default.html", width: 1440 }] },
-  { key: "ws-preview-6", slug: "hello", title: "Hello World 演示卡片", description: "单页演示", commit: "e5f6a7b8c9d0", createdAt: new Date(NOW - 2 * 1440 * 60_000).toISOString(), updatedAt: new Date(NOW - 2 * 1440 * 60_000).toISOString(), archived: false, live: true, agentId: null, poolId: "prj_monitor", poolName: "监控", lifecycleState: "drafting", workingVersion: "v0.1", reportCount: 0, stageTitles: ["Hello World"], artboardCount: 1, artboards: ["Hello World"], artboardRefs: [{ id: "hello", title: "Hello World", file: "default.html", width: 390, height: 844 }] },
-  { key: "ws-preview-7", slug: "export-panel", title: "导出面板独立探索", description: "未归类设计稿", commit: "f6a7b8c9d0e1", createdAt: new Date(NOW - 3 * 1440 * 60_000).toISOString(), updatedAt: new Date(NOW - 3 * 1440 * 60_000).toISOString(), archived: false, live: true, agentId: null, poolId: null, lifecycleState: "drafting", workingVersion: "v0.1", reportCount: 0, stageTitles: ["导出流程"], artboardCount: 2, artboards: ["导出流程", "分享结果"], artboardRefs: [{ id: "export", title: "导出流程", file: "default.html", width: 1440 }] },
+  { key: "ws-preview-4", slug: "plugin-rework", title: "项目插件全端体验重构", description: "移动端与桌面端统一的交互体验", summary: "移动端与桌面端统一设计横条卡、任务详情与会话管理体验。", commit: "c3d4e5f6a7b8", createdAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), archived: false, live: true, agentId: null, poolId: "prj_docs", poolName: "设计文档", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", reportCount: 0, stageTitles: ["画布底栏", "批注输入", "卡片重排", "导出重构"], artboardCount: 7, artboards: ["画布底栏", "批注输入", "卡片重排", "导出重构"], artboardRefs: [{ id: "rework", title: "画布底栏", file: "default.html", width: 1440 }] },
+  { key: "note-preview-5", slug: "motion", title: "题目卡片动效权重梳理", description: "首屏、翻转与完成反馈的动效节奏", summary: "梳理题目卡片首屏入场、翻转与完成反馈的动效节奏。", commit: "d4e5f6a7b8c9", createdAt: new Date(NOW - 27 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 27 * 60 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "note-preview-5", noteTitle: "动效出现位置与权重", poolId: "prj_checkout", poolName: "教研云", lifecycleState: "revising", workingVersion: "v1.1", reportCount: 0, stageTitles: ["首屏入场", "卡片翻转", "完成反馈"], artboardCount: 3, artboards: ["首屏入场", "卡片翻转", "完成反馈"], artboardRefs: [{ id: "motion", title: "首屏入场", file: "default.html", width: 1440 }] },
+  { key: "ws-preview-6", slug: "hello", title: "Hello World 演示卡片", description: "单页演示", summary: "验证手机端画布标注与最小交互演示。", commit: "e5f6a7b8c9d0", createdAt: new Date(NOW - 2 * 1440 * 60_000).toISOString(), updatedAt: new Date(NOW - 2 * 1440 * 60_000).toISOString(), archived: false, live: true, agentId: null, poolId: "prj_monitor", poolName: "监控", lifecycleState: "drafting", workingVersion: "v0.1", reportCount: 0, stageTitles: ["Hello World"], artboardCount: 1, artboards: ["Hello World"], artboardRefs: [{ id: "hello", title: "Hello World", file: "default.html", width: 390, height: 844 }] },
+  { key: "ws-preview-7", slug: "export-panel", title: "导出面板独立探索", description: "未归类设计稿", summary: "独立探索分享管理与导出面板的极简流程。", commit: "f6a7b8c9d0e1", createdAt: new Date(NOW - 3 * 1440 * 60_000).toISOString(), updatedAt: new Date(NOW - 3 * 1440 * 60_000).toISOString(), archived: false, live: true, agentId: null, poolId: null, lifecycleState: "drafting", workingVersion: "v0.1", reportCount: 0, stageTitles: ["导出流程"], artboardCount: 2, artboards: ["导出流程", "分享结果"], artboardRefs: [{ id: "export", title: "导出流程", file: "default.html", width: 1440 }] },
 ];
+
+const previewExports = [
+  { id: "exp-preview-1", url: "http://10.92.35.247:18788/s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/", dir: "/tmp/export", title: "拍照诊断核心链路架构", scope: "design", designKey: "note-preview-3", designSlug: "flow", createdAt: new Date(NOW - 12 * 60_000).toISOString(), snapshotAt: new Date(NOW - 12 * 60_000).toISOString(), shareId: "a".repeat(32), host: "10.92.35.247", port: 18788, status: "serving" },
+  { id: "exp-preview-2", url: "http://10.92.35.247:18788/s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/", dir: "/tmp/export", title: "旧导出记录", scope: "board", createdAt: new Date(NOW - 2 * 1440 * 60_000).toISOString(), snapshotAt: new Date(NOW - 2 * 1440 * 60_000).toISOString(), shareId: "b".repeat(32), host: "10.92.35.247", port: 18788, status: "stopped" },
+];
+let exportSequence = 2;
 
 export async function call(method, input) {
   globalThis.__notesCalls.push({ method, input: structuredClone(input) });
@@ -283,6 +290,32 @@ export async function call(method, input) {
       if (input.itemId) return { revision: "launches-1", records: launchRecords.filter(record => record.itemId === input.itemId),
         agents: input.itemId === uuid(1) ? [{ agentId: "agent_archived", launchId: "launch-preview-4", workspaceId: "wks_archived", title: "弱网重试提示", provider: "claude", status: "idle", archivedAt: new Date(NOW - 20 * 60 * 60_000).toISOString(), createdAt: launchRecords[3].at, updatedAt: launchRecords[3].at }] : [] };
       return input.revision === "launches-1" ? { unchanged: true, revision: "launches-1" } : { revision: "launches-1", records: launchRecords };
+    }
+    case "project-notes.launch-restore": {
+      const record = launchRecords.find(entry => entry.launchId === input.launchId);
+      if (record) { record.archivedAt = null; }
+      return { mode: "restored", agentId: input.agentId ?? record?.agentId ?? null, workspaceId: input.workspaceId ?? record?.workspaceId ?? null };
+    }
+    case "project-notes.report.list": return { exports: structuredClone(previewExports) };
+    case "project-notes.report.export": {
+      const id = `exp-preview-${++exportSequence}`;
+      const isStatic = input.mode === "static";
+      const shareId = String(exportSequence).padStart(32, "a");
+      const design = input.scope?.kind === "design" ? previewDesigns.find(entry => entry.slug === input.scope.slug && (!input.scope.key || entry.key === input.scope.key)) : null;
+      const title = input.title || design?.title || "设计分享";
+      const now = new Date(NOW).toISOString();
+      const record = {
+        id, url: isStatic ? `file:///Users/demo/exports/${id}/index.html` : `http://10.92.35.247:18788/s/${shareId}/`, dir: `/tmp/export/${id}`, title,
+        ...(input.scope?.kind === "design" ? { scope: "design", designKey: input.scope.key ?? design?.key, designSlug: input.scope.slug } : { scope: "board" }),
+        createdAt: now, snapshotAt: now, shareId, host: isStatic ? "" : "10.92.35.247", port: isStatic ? 0 : 18788, status: isStatic ? "exported" : "serving",
+      };
+      if (!isStatic) previewExports.push(record);
+      return record;
+    }
+    case "project-notes.report.stop": {
+      const target = previewExports.find(entry => entry.id === input.id);
+      if (target) target.status = "stopped";
+      return { id: input.id, status: "stopped", serverStopped: true };
     }
     case "settings.quick-prompts.read": return { status: "ready", values: { prompts: quickState.prompts }, revision: quickState.revision };
     case "settings.quick-prompts.write": {

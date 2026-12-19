@@ -197,7 +197,9 @@ describe("board card design pill and detail design list", () => {
     expect(overview).not.toContain("概念图");
     expect(overview).not.toContain("截止");
     expect(overview).not.toContain("没有标签");
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["复制", "置顶", "标为重点", "删除"]));
+    // The old mixed action box is gone: ownership and time sit in the meta line, secondary actions live in the board's ⋯ menu.
+    expect(renderer.root.findAll(node => node.props.testID === "detail-properties")).toHaveLength(0);
+    expect(textOf(renderer)).toContain("项目");
 
     await press(renderer, "设计 (1)");
     expect(textOf(renderer)).toContain("本任务设计 · 1 份");

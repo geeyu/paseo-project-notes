@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DesignLibrary, cleanDesign, createLibraryDesign, listDesigns, readDesignFolders, readDesignMeta, renameLibraryDesign, restoreDesignSnapshot, snapshotDesign, updateDesignFolder, updateDesignMeta } from "../server/design-library";
+import { buildDesignLibraryView } from "../server/design-library-view";
 
 const directories: string[] = [];
 
@@ -193,6 +194,33 @@ describe("DesignLibrary", () => {
     const cleaned = await cleanDesign(created.key, created.slug, { env });
     expect(cleaned.removed).toEqual([`${created.key}/${created.slug}`]);
     expect(await stat(dir).catch(() => null)).toBeNull();
+  });
+
+  it("derives one-line summaries in goal/summary/description/stage priority with clean artboard titles", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-design-summary-"));
+    directories.push(root);
+    const previous = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = root;
+    try {
+      const designs = path.join(root, "plugin-data", "project-notes", "designs");
+      const writeDesign = async (key: string, slug: string, manifest: Record<string, unknown>) => {
+        const dir = path.join(designs, key, slug);
+        await mkdir(dir, { recursive: true });
+        await writeFile(path.join(dir, "design.json"), JSON.stringify(manifest), "utf8");
+      };
+      await writeDesign("note-1", "goal", { version: 1, title: "目标优先", kind: "prototype", overview: { goal: "目标一句话\n第二行", summary: "备用总结" }, description: "描述", stages: [{ id: "s", title: "阶段", summary: "阶段总结" }], artboards: [{ id: "a", title: "画板一", file: "a.html" }, { id: "b", title: "画板二", file: "b.html" }] });
+      await writeDesign("note-2", "summary", { version: 1, title: "总结优先", kind: "prototype", overview: { summary: "总结一句话" }, description: "描述", stages: [{ summary: "阶段总结" }], artboards: [{ id: "a", title: "画板", file: "a.html" }] });
+      await writeDesign("note-3", "desc", { version: 1, title: "描述优先", kind: "prototype", description: "描述一句话", stages: [{ summary: "阶段总结" }], artboards: [{ id: "a", title: "画板", file: "a.html" }] });
+      await writeDesign("note-4", "stage", { version: 1, title: "阶段优先", kind: "prototype", stages: [{ summary: "阶段总结" }], artboards: [{ id: "a", title: "画板", file: "a.html" }] });
+      const view = await buildDesignLibraryView({ readBoards: async () => [], readLaunchRecords: async () => ({ records: [] }) });
+      const bySlug = new Map(view.designs.map(design => [design.slug, design]));
+      expect(bySlug.get("goal")).toMatchObject({ summary: "目标一句话 第二行", artboards: ["画板一", "画板二"], artboardCount: 2 });
+      expect(bySlug.get("summary")?.summary).toBe("总结一句话");
+      expect(bySlug.get("desc")?.summary).toBe("描述一句话");
+      expect(bySlug.get("stage")?.summary).toBe("阶段总结");
+    } finally {
+      if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
+    }
   });
 
   it("persists per-design ownership metadata and keeps explicit null as an unbind", async () => {

@@ -9,8 +9,8 @@ import { Platform, Pressable, Text, View } from "react-native";
  * Wide centered dialog for long-form surfaces (task detail) that need more room than the host's 520px Modal.
  * Renders inside the plugin surface with a backdrop, header close button and Esc handling.
  */
-export function WideSheet({ theme, title, open, onClose, maxWidth = 860, scroll = true, children }: {
-  theme: PluginTheme; title: string; open: boolean; onClose(): void; maxWidth?: number; scroll?: boolean; children: ReactNode;
+export function WideSheet({ theme, title, open, onClose, onMore, moreLabel, maxWidth = 860, scroll = true, children }: {
+  theme: PluginTheme; title: string; open: boolean; onClose(): void; onMore?: () => void; moreLabel?: string; maxWidth?: number; scroll?: boolean; children: ReactNode;
 }) {
   const { colors } = theme;
   useEffect(() => {
@@ -29,6 +29,7 @@ export function WideSheet({ theme, title, open, onClose, maxWidth = 860, scroll 
         borderBottomWidth: hairline, borderBottomColor: colors.border }}>
         <Text numberOfLines={1} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title}</Text>
         <Spacer />
+        {onMore ? <IconButton theme={theme} icon="Ellipsis" label={moreLabel ?? t("detail.more")} onPress={onMore} /> : null}
         <IconButton theme={theme} icon="X" label={t("spacePanelUi.close")} onPress={onClose} />
       </View>
       {scroll ? <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ padding: space.xl, gap: space.lg }}>

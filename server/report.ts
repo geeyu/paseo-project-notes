@@ -230,6 +230,12 @@ const artboardManifestSchema = z.looseObject({
 const stageManifestSchema = z.looseObject({
   id: z.string().optional(),
   title: z.string().optional(),
+  summary: z.string().optional(),
+});
+
+const overviewManifestSchema = z.looseObject({
+  goal: z.string().optional(),
+  summary: z.string().optional(),
 });
 
 const manifestSchema = z.looseObject({
@@ -237,14 +243,26 @@ const manifestSchema = z.looseObject({
   title: z.string().min(1),
   kind: z.string().optional(),
   description: z.string().optional(),
+  overview: overviewManifestSchema.optional(),
   stages: z.array(stageManifestSchema).optional(),
   artboards: z.array(artboardManifestSchema).default([]),
 });
+
+const SUMMARY_MAX_CHARS = 240;
+
+/** The first readable one-line summary of a design: goal, overview summary, description, then its first stage. */
+function manifestSummary(manifest: z.infer<typeof manifestSchema>): string | undefined {
+  const raw = manifest.overview?.goal || manifest.overview?.summary || manifest.description || manifest.stages?.[0]?.summary || "";
+  const text = raw.replace(/\s+/g, " ").trim();
+  if (!text) return undefined;
+  return text.length > SUMMARY_MAX_CHARS ? `${text.slice(0, SUMMARY_MAX_CHARS).trimEnd()}…` : text;
+}
 
 export interface DesignManifestData {
   title: string;
   kind?: string;
   description?: string;
+  summary?: string;
   stageTitles?: string[];
   artboards: ReportArtboard[];
 }
@@ -272,10 +290,12 @@ export async function readDesignManifest(designDir: string): Promise<DesignManif
   const stageTitles = (result.data.stages ?? [])
     .map(stage => stage.title?.trim() ?? "")
     .filter(Boolean);
+  const summary = manifestSummary(result.data);
   return {
     title: result.data.title,
     ...(result.data.kind ? { kind: result.data.kind } : {}),
     ...(result.data.description ? { description: result.data.description } : {}),
+    ...(summary ? { summary } : {}),
     ...(stageTitles.length ? { stageTitles } : {}),
     artboards,
   };

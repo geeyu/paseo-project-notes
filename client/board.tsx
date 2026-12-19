@@ -182,7 +182,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const detailSpacePages = sheetSpace && sheetItem ? sheetSpace.pages.filter(page => page.itemId === sheetItem.id) : [];
   const compactLaunch = sheetItem ? detailLaunchInfo(launches, sheetItem.id) : null;
   const compactActions = sheetItem && compact && sheet?.mode === "detail" ? resolveDetailActions({
-    item: sheetItem, phase: compactLaunch?.phase ?? null, launchId: compactLaunch?.launchId ?? null, pages: detailSpacePages,
+    item: sheetItem, phase: compactLaunch?.phase === "ended" ? null : compactLaunch?.phase ?? null, launchId: compactLaunch?.launchId ?? null, pages: detailSpacePages,
     design: designs[sheetItem.id] ?? null, busy: pendingKey === itemKey(sheetItem) || quickBusy, cancelling: cancellingDetail,
     hasSession: Boolean(compactLaunch?.agentId && openAgent), hasChooseAgent: !sheetItem.deletedAt && Boolean(chooseAgentFromDetail),
     hasDesignAction: Boolean(openDesign),
@@ -301,7 +301,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
     { key: "manage-pools", section: t("board.sectionTools"), label: t("board.managePools"), icon: "FolderTree", onPress: () => { setMenuOpen(false); setManageOpen(true); } },
     ...(view === "design" ? [] : [{ key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => { setMenuOpen(false); setSelectedIds(current => current ? null : new Set()); } }]),
-    { key: "export", section: t("board.sectionTools"), label: t("board.export"), icon: "Share2", onPress: () => { setMenuOpen(false); openExportPlain(); } },
+    { key: "export", section: t("board.sectionTools"), label: t("board.shareManager"), icon: "Share2", onPress: () => { setMenuOpen(false); openExportPlain(); } },
   ];
 
   // ── Content ────────────────────────────────────────────────────────────────────────────────────────────
@@ -373,7 +373,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   let content: ReactNode;
   if (view === "design") content = <DesignGallery theme={theme} designs={rawDesigns} poolFilterId={filters.poolId} needle={needle} searchText={search} width={width}
     loading={designLibrary.isPending} error={designLibrary.isError ? errorText(designLibrary.error) : null} onRetry={() => void designLibrary.refetch()}
-    poolNameOf={designPoolName} onOpen={openDesignEntry} onMore={setDesignCardMenu} onCreate={openDesignCreate} onClearFilters={clearDesignFilters} />;
+    poolNameOf={designPoolName} onOpen={openDesignEntry} onMore={setDesignCardMenu} onShare={openDesignExport} onCreate={openDesignCreate} onClearFilters={clearDesignFilters} />;
   else if (board.isPending) content = boardView ? <View style={{ flex: 1, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: 50 }}>{STATUSES.map(status => <View key={status} style={{ flex: 1 }}><Skeleton theme={theme} rows={3} /></View>)}</View> : <Skeleton theme={theme} rows={6} />;
   else if (!board.data) content = <EmptyState theme={theme} icon="CloudOff" tone="danger" title={t("board.readFailed")} message={errorText(board.error)} action={{ label: t("board.retry"), icon: "RefreshCw", onPress: () => void refresh() }} />;
   else if (mobileBoard) content = mobilePager;
@@ -455,9 +455,9 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
     
         </WideSheet>) : null}
-    <WideSheet theme={theme} title={sheetTitle} open={sheet?.mode === "detail" && sheetItem !== null && !compact} onClose={dismissSheet}>
+    <WideSheet theme={theme} title={sheetTitle} open={sheet?.mode === "detail" && sheetItem !== null && !compact} onClose={dismissSheet} onMore={sheetItem ? () => setDetailMenuOpen(true) : undefined} moreLabel={t("detail.more")}>
       {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
-      {sheet?.mode === "detail" && sheetItem ? <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setPurgeItem(sheetItem); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={slug => openDesign(sheetItem.id, null, slug ?? null)} onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(sheetItem.id, artboardId, slug ?? null)} onOpenDesignReport={(reportId, slug) => openDesignReport(sheetItem.id, reportId, slug ?? null)} {...filing(sheetItem)}
+      {sheet?.mode === "detail" && sheetItem ? <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={slug => openDesign(sheetItem.id, null, slug ?? null)} onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(sheetItem.id, artboardId, slug ?? null)} onOpenDesignReport={(reportId, slug) => openDesignReport(sheetItem.id, reportId, slug ?? null)} {...filing(sheetItem)}
         onManage={() => setManageOpen(true)}
         parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
         onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
@@ -496,7 +496,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       </View>
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, paddingBottom: 120 }}>
         {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
-        <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); void actionPurge(sheetItem); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact primaryFooter
+        <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact primaryFooter
           onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={slug => openDesign(sheetItem.id, null, slug ?? null)} onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(sheetItem.id, artboardId, slug ?? null)} onOpenDesignReport={(reportId, slug) => openDesignReport(sheetItem.id, reportId, slug ?? null)} hideStart hideEdit {...filing(sheetItem)}
           tab={detailTab} onTabChange={setDetailTab} onManage={() => setManageOpen(true)}
           parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
@@ -512,9 +512,16 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       </View> : null}
     </View> : null}
     <ActionMenu theme={theme} title={t("detail.more")} open={detailMenuOpen && sheetItem !== null} onClose={() => setDetailMenuOpen(false)} actions={sheetItem ? [
-      { key: "copy", label: t("detail.copy"), icon: "Copy", onPress: () => { setDetailMenuOpen(false); actions.copy(sheetItem); } },
-      { key: "delete", label: sheetItem.deletedAt ? t("detail.restore") : t("detail.delete"), icon: sheetItem.deletedAt ? "RotateCcw" : "Trash2", tone: sheetItem.deletedAt ? undefined : "danger" as const,
-        onPress: () => { setDetailMenuOpen(false); if (sheetItem.deletedAt) actions.restore(sheetItem); else actions.remove(sheetItem); } },
+      { key: "copy", label: t("detail.copyContent"), icon: "Copy", onPress: () => actions.copy(sheetItem) },
+      ...(sheetItem.deletedAt !== null ? [
+        { key: "restore", label: t("detail.restore"), icon: "RotateCcw", onPress: () => actions.restore(sheetItem) },
+        { key: "purge", label: t("detail.purge"), icon: "Trash2", tone: "danger" as const, divider: true, onPress: () => setPurgeItem(sheetItem) },
+      ] : [
+        ...(pools.length ? [{ key: "move", label: t("detail.move"), icon: "FolderInput", onPress: () => setMoving([sheetItem]) }] : []),
+        { key: "pin", label: sheetItem.pinned ? t("detail.unpin") : t("detail.pin"), icon: "Pin", onPress: () => actions.update(sheetItem, { pinned: !sheetItem.pinned }) },
+        { key: "priority", label: sheetItem.priority === "high" ? t("detail.unmarkPriority") : t("detail.markPriority"), icon: "Flag", onPress: () => actions.update(sheetItem, { priority: sheetItem.priority === "high" ? "normal" : "high" }) },
+        { key: "delete", label: t("detail.moveToTrash"), icon: "Trash2", tone: "danger" as const, divider: true, onPress: () => actions.remove(sheetItem) },
+      ]),
     ] : []} />
     <Modal title={t("board.purgeNote")} open={purgeItem !== null} onOpenChange={open => { if (!open && !purging) setPurgeItem(null); }}>
       <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.lg }}>

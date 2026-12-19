@@ -83,6 +83,20 @@ export const launchStatusRpc = defineRpc({
   name: "project-notes.launch-status", input: z.object({ launchId: z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/) }),
   output: launchReceiptSchema.nullable(),
 });
+/** Restores an archived session/workspace, or restarts a new session for the task when the host cannot restore it. */
+export const restoreLaunchRpc = defineRpc({
+  name: "project-notes.launch-restore",
+  input: z.object({
+    launchId: z.string().regex(/^[a-zA-Z0-9_-]{8,100}$/).optional(),
+    agentId: z.string().min(1).max(200).optional(),
+    workspaceId: z.string().min(1).max(200).optional(),
+    sourceProjectId: z.string().min(1).max(512),
+    itemId: z.string().uuid(),
+    projectId: z.string().min(1).max(512),
+    repoId: z.string().max(512).optional(),
+  }),
+  output: z.object({ mode: z.enum(["restored", "restarted"]), agentId: z.string().nullable(), workspaceId: z.string().nullable() }),
+});
 /** Cancel a launch still waiting for a free concurrent slot in its Space. */
 export const cancelQueuedRpc = defineRpc({
   name: "project-notes.launch-cancel-queued",

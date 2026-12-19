@@ -186,7 +186,7 @@ describe("task cards follow the agents their notes started", () => {
     await press(root, "修复登录超时");
     await advance(0);
     expect(calls("project-notes.launches")).toContainEqual({ itemId: taskId });
-    expect(texts(root)).toContain("启动记录 · 1");
+    expect(texts(root)).toContain("会话记录 · 1");
     await press(root, "打开 Agent（运行中）");
     expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
   });

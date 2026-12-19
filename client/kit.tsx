@@ -421,7 +421,7 @@ export function Sheet({ title, open, onClose, children, scrollable = true }: { t
   </Modal>;
 }
 
-export type MenuAction = { key: string; label: string; icon?: string; onPress: () => void; tone?: Tone; disabled?: boolean; hint?: string; section?: string };
+export type MenuAction = { key: string; label: string; icon?: string; onPress: () => void; tone?: Tone; disabled?: boolean; hint?: string; section?: string; divider?: boolean };
 /** Overflow ("···") actions. Keep frequent actions out of here — they belong in the toolbar. */
 export function ActionMenu({ theme, title, open, onClose, actions }: { theme: PluginTheme; title: string; open: boolean; onClose: () => void; actions: readonly MenuAction[] }) {
   const { colors } = theme;
@@ -434,7 +434,8 @@ export function ActionMenu({ theme, title, open, onClose, actions }: { theme: Pl
           marginTop: index === 0 ? 0 : space.xs, borderTopWidth: index === 0 ? 0 : hairline, borderTopColor: colors.border }}>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{action.section}</Text>
         </View> : null;
-        return <View key={action.key}>{heading}<Pressable accessibilityRole="button" accessibilityLabel={action.label} accessibilityState={{ disabled: !!action.disabled }} disabled={action.disabled} onPress={() => { onClose(); action.onPress(); }}
+        const divider = action.divider && index > 0 ? <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} /> : null;
+        return <View key={action.key}>{divider}{heading}<Pressable accessibilityRole="button" accessibilityLabel={action.label} accessibilityState={{ disabled: !!action.disabled }} disabled={action.disabled} onPress={() => { onClose(); action.onPress(); }}
           style={state => ({ flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md, backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface1 : "transparent", opacity: action.disabled ? 0.45 : 1 })}>
           {action.icon ? <Icon name={action.icon} size={16} color={action.tone && action.tone !== "neutral" ? toneColor(theme, action.tone, "mark") : colors.foregroundMuted} /> : null}
           <View style={{ flex: 1, gap: 2 }}>

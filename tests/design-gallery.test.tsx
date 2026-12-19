@@ -70,9 +70,39 @@ async function render(element: ReactNode) {
 beforeEach(() => {
   host.handlers.clear(); host.calls.length = 0; host.toasts.length = 0; host.canvas.length = 0;
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  host.handlers.set("project-notes.report.list", async () => ({ exports: [] }));
 });
 
 describe("DesignGallery", () => {
+  it("renders full-width row cards with the real summary, readable artboard pills, report badge and sharing state", async () => {
+    const onShare = vi.fn();
+    host.handlers.set("project-notes.report.list", async () => ({ exports: [
+      { id: "exp-1", url: "http://192.168.1.2:18788/s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", title: "首页改版", scope: "design", designKey: "note-task-1", designSlug: "home",
+        dir: "/tmp/e", createdAt: "2026-12-18T00:00:00.000Z", snapshotAt: "2026-12-18T00:00:00.000Z", shareId: "a".repeat(32), host: "192.168.1.2", port: 18788, status: "serving" },
+      { id: "exp-2", url: "http://192.168.1.2:18788/s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", title: "首页改版", scope: "design", designKey: "note-task-1", designSlug: "home",
+        dir: "/tmp/e", createdAt: "2026-12-18T00:00:00.000Z", snapshotAt: "2026-12-18T00:00:00.000Z", shareId: "b".repeat(32), host: "192.168.1.2", port: 18788, status: "stopped" },
+    ] }));
+    const entry = design({ title: "首页改版", summary: "梳理首页信息层级与核心操作入口", reportCount: 2,
+      artboards: ["首页 · 默认", "首页 · 异常", "筛选抽屉", "结果页", "设置页"], artboardRefs: [] });
+    const renderer = await render(createElement(DesignGallery, { theme, designs: [entry], poolFilterId: null, needle: "", searchText: "", width: 390, poolNameOf,
+      onOpen: () => undefined, onMore: () => undefined, onShare, onCreate: () => undefined, onClearFilters: () => undefined }));
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); for (let i = 0; i < 8; i += 1) await Promise.resolve(); });
+    const tree = JSON.stringify(renderer.toJSON());
+    expect(tree).toContain("梳理首页信息层级与核心操作入口");
+    expect(tree).toContain("首页 · 默认");
+    expect(tree).toContain("筛选抽屉");
+    expect(tree).toContain("结果页");
+    expect(tree).toContain("+1 页");
+    expect(tree).toContain("含报告");
+    expect(tree).toContain("分享中");
+    expect(tree).not.toContain("设置页");
+    const share = renderer.root.findAll(node => is(node, "Pressable") && node.props.testID === "design-share-note-task-1-home")[0]!;
+    expect(share.props.accessibilityLabel).toBe("分享中：首页改版");
+    await act(async () => { share.props.onPress(); });
+    expect(onShare).toHaveBeenCalledWith(entry);
+    expect(designMatchesSearch(entry, "信息层级", "AI 伴学")).toBe(true);
+    await act(async () => renderer.unmount());
+  });
   it("filters by status and project with live counts and opens the canvas in one tap", async () => {
     const opened: string[] = [];
     const designs = [
@@ -82,7 +112,7 @@ describe("DesignGallery", () => {
       design({ key: "reports", slug: "legacy", title: "历史报告", kind: "report" }),
       design({ key: "ws-7", slug: "solo", title: "独立探索", lifecycleState: "drafting", poolId: null, poolName: undefined, artboards: [], artboardRefs: [] }),
     ];
-    const props = { theme, designs, poolFilterId: null, needle: "", searchText: "", width: 390, poolNameOf, onOpen: (entry: { slug: string }) => opened.push(entry.slug), onMore: () => undefined, onCreate: () => undefined, onClearFilters: () => undefined };
+    const props = { theme, designs, poolFilterId: null, needle: "", searchText: "", width: 390, poolNameOf, onOpen: (entry: { slug: string }) => opened.push(entry.slug), onMore: () => undefined, onShare: () => undefined, onCreate: () => undefined, onClearFilters: () => undefined };
     const renderer = await render(createElement(DesignGallery, props));
     expect(labels(renderer)).toEqual(expect.arrayContaining(["全部 3", "待确认 1", "已确认 1", "修订中 0", "草稿 1"]));
     expect(labels(renderer)).toContain("打开设计白板：首页改版");
@@ -109,10 +139,11 @@ describe("DesignGallery", () => {
     const cleared = vi.fn();
     const designs = [design({ title: "首页改版", noteTitle: "拍照诊断接口重构", stageTitles: ["业务流程图"] })];
     expect(designMatchesSearch(designs[0] as never, "业务流程图", "AI 伴学")).toBe(true);
+    expect(designMatchesSearch(design({ summary: "一句话真实概要" }) as never, "一句话", "AI 伴学")).toBe(true);
     expect(designMatchesSearch(designs[0] as never, "拍照诊断接口重构", "AI 伴学")).toBe(true);
     expect(designMatchesSearch(designs[0] as never, "支付", "AI 伴学")).toBe(false);
     const renderer = await render(createElement(DesignGallery, { theme, designs, poolFilterId: null, needle: "支付", searchText: "支付", width: 390, poolNameOf,
-      onOpen: () => undefined, onMore: () => undefined, onCreate: () => undefined, onClearFilters: cleared }));
+      onOpen: () => undefined, onMore: () => undefined, onShare: () => undefined, onCreate: () => undefined, onClearFilters: cleared }));
     expect(JSON.stringify(renderer.toJSON())).toContain("没有匹配「支付」的设计");
     await press(renderer, "清空搜索与筛选");
     expect(cleared).toHaveBeenCalledTimes(1);
@@ -123,14 +154,14 @@ describe("DesignGallery", () => {
     const more = vi.fn();
     const create = vi.fn();
     const renderer = await render(createElement(DesignGallery, { theme, designs: [], poolFilterId: null, needle: "", searchText: "", width: 390, poolNameOf,
-      onOpen: () => undefined, onMore: more, onCreate: create, onClearFilters: () => undefined }));
+      onOpen: () => undefined, onMore: more, onShare: () => undefined, onCreate: create, onClearFilters: () => undefined }));
     expect(JSON.stringify(renderer.toJSON())).toContain("当前项目还没有设计");
     await press(renderer, "+ 新建第一份设计");
     expect(create).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());
 
     const second = await render(createElement(DesignGallery, { theme, designs: [design({ title: "首页改版" })], poolFilterId: null, needle: "", searchText: "", width: 390, poolNameOf,
-      onOpen: () => undefined, onMore: more, onCreate: create, onClearFilters: () => undefined }));
+      onOpen: () => undefined, onMore: more, onShare: () => undefined, onCreate: create, onClearFilters: () => undefined }));
     await press(second, "更多操作：首页改版");
     expect(more).toHaveBeenCalledTimes(1);
     await act(async () => second.unmount());

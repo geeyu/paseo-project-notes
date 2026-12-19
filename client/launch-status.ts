@@ -57,6 +57,8 @@ export interface LaunchEntry {
   error: string | null;
   /** Linked to an existing workspace rather than launched from this note. */
   bound?: boolean;
+  /** The session or workspace is archived; the detail offers restore instead of restart. */
+  archived?: boolean;
   /** Workflow metadata kept on the record for labels and the records list. */
   itemId?: string | null;
   spaceId?: string | null;
@@ -74,7 +76,10 @@ function liveEntry(directory: Directory, agent: AgentLite, record?: LaunchRecord
 }
 /** The record's workflow/Space metadata; absent fields stay undefined for the record-less live-only entry. */
 function recordMeta(record: LaunchRecord | undefined) {
-  return record ? { itemId: record.itemId, spaceId: record.spaceId ?? record.workspaceId, defId: record.defId ?? null, workflowStage: record.workflowStage ?? null } : {};
+  return record ? {
+    itemId: record.itemId, spaceId: record.spaceId ?? record.workspaceId, defId: record.defId ?? null, workflowStage: record.workflowStage ?? null,
+    ...(record.archivedAt ? { archived: true } : {}),
+  } : {};
 }
 
 /**
@@ -114,10 +119,10 @@ export function launchEntries(directory: Directory, itemId: string, records: rea
   }
   for (const agent of agents) {
     const known = entries.get(agent.agentId) ?? (agent.launchId ? entries.get(launches.get(agent.launchId) ?? "") : undefined);
-    if (known) { known.title ??= agent.title; known.provider ??= agent.provider; continue; }
+    if (known) { known.title ??= agent.title; known.provider ??= agent.provider; if (agent.archivedAt) known.archived = true; continue; }
     if (!ready || directory.get(agent.agentId)) continue;
     entries.set(agent.agentId, { key: agent.agentId, phase: "ended", agentId: agent.agentId, workspaceId: agent.workspaceId, launchId: agent.launchId, title: agent.title, provider: agent.provider,
-      at: agent.archivedAt ?? agent.updatedAt, children: 0, childrenRunning: 0, error: null, ...recordMeta(agent.launchId ? byLaunch.get(agent.launchId) : undefined) });
+      at: agent.archivedAt ?? agent.updatedAt, children: 0, childrenRunning: 0, error: null, ...recordMeta(agent.launchId ? byLaunch.get(agent.launchId) : undefined), ...(agent.archivedAt ? { archived: true } : {}) });
   }
   return [...entries.values()];
 }

@@ -322,7 +322,7 @@ describe("NotesSurface actions", () => {
     applyWrites();
     const root = await mount();
     await press(root, "上线检查");
-    await press(root, "删除");
+    await press(root, "更多"); await press(root, "移入回收站");
     expect(writes().at(-1)!.input.operation).toEqual({ type: "delete", id: itemId, expectedRevision: 1 });
     expect(host.toasts).toEqual(["已移到回收站"]);
     expect(pressables(root, "删除")).toHaveLength(0);
@@ -394,7 +394,7 @@ describe("NotesSurface actions", () => {
   it("requires explicit confirmation for permanent deletion and clearing the recycle bin", async () => {
     applyWrites();
     const root = await mount();
-    await press(root, "上线检查"); await press(root, "删除");
+    await press(root, "上线检查"); await press(root, "更多"); await press(root, "移入回收站");
     await press(root, "已完成"); await pressPrefix(root, "回收站");
     await press(root, "彻底删除");
     expect(writes()).toHaveLength(1);
@@ -500,13 +500,16 @@ describe("NotesSurface actions", () => {
     expect(host.copies).toEqual(["只看正确性"]);
     expect(host.toasts).toEqual(["已复制"]);
     await press(root, "评审提示词");
-    // Non-task details keep the same minimal property controls as tasks (copy, pin, priority, delete).
-    const properties = root.find(node => node.props.testID === "detail-properties");
-    const labels = properties.findAll(node => node.props.accessibilityLabel).map(node => node.props.accessibilityLabel);
-    expect(labels).toEqual(expect.arrayContaining(["复制", "置顶", "标为重点", "删除"]));
-    const cardText = properties.findAll(node => is(node, "Text")).map(node => node.props.children).flat().join(" ");
-    expect(cardText).not.toContain("截止");
-    expect(cardText).not.toContain("标签");
+    // The detail has no mixed action box; ownership, metadata and the quick toggle sit in the meta line.
+    expect(root.findAll(node => node.props.testID === "detail-properties")).toHaveLength(0);
+    const meta = root.find(node => node.props.testID === "detail-meta");
+    const metaText = meta.findAll(node => is(node, "Text")).map(node => node.props.children).flat().join(" ");
+    expect(metaText).toContain("Git 项目");
+    expect(metaText).not.toContain("截止");
+    expect(metaText).not.toContain("标签");
+    await press(root, "更多");
+    const menuLabels = root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel).map(node => node.props.accessibilityLabel);
+    expect(menuLabels).toEqual(expect.arrayContaining(["复制内容", "移动到项目", "置顶", "标为重点", "移入回收站"]));
     // The design line reads on its own while the board shows; the presses here must add no read or write.
     expect(host.calls.slice(before).map(call => call.method).filter(method => method !== "project-notes.design-status")).toEqual([]);
   });
@@ -655,7 +658,7 @@ describe("minimal settings and filter entry points", () => {
     expect(menu).toContain("工具");
     expect(menu).toContain("项目管理");
     expect(menu).toContain("多选");
-    expect(menu).toContain("导出与分享");
+    expect(menu).toContain("分享管理");
     expect(menu).not.toContain("归属项目管理");
     expect(menu).not.toContain("工具与设置");
     expect(menu).not.toContain("视图类型");

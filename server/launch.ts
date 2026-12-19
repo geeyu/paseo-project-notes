@@ -6,6 +6,7 @@ import path from "node:path";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { PaseoWorkspaceHandle } from "@getpaseo/client";
+import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
 import { launchInputSchema, launchReceiptSchema, type BindableWorkspace, type ChatNote, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchReceipt, type LaunchRecord } from "../shared/launch";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import type { AnalyzeInput, AnalyzeResult } from "../shared/analyze";
@@ -912,9 +913,28 @@ export class LaunchService {
 
   async unbind(launchId: string): Promise<void> {
     const record = await this.read(launchId);
-    if (!record?.bound) throw new Error(t("serverLaunch.notBound"));
+    if (!record) throw new Error(t("serverLaunch.notBound"));
     await unlink(this.file(launchId)).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
     this.scanned.delete(`${launchId}.json`);
+  }
+
+  /** Tries to unarchive the session/workspace; false means the caller should restart a new session for the note. */
+  async restoreArchived(input: { launchId?: string; agentId?: string | null; workspaceId?: string | null }): Promise<{ restored: boolean; agentId: string | null; workspaceId: string | null }> {
+    const record = input.launchId ? await this.read(input.launchId).catch(() => null) : null;
+    const workspaceId = record?.workspaceId ?? input.workspaceId ?? null;
+    const agentId = record?.agentId ?? input.agentId ?? null;
+    let workspaceBack = false, agentBack = false;
+    if (workspaceId) {
+      try { await restoreWorkspace(workspaceId); workspaceBack = true; } catch { /* shared Spaces restore their page agent instead */ }
+    }
+    if (agentId) {
+      try { await unarchiveAgent(agentId); agentBack = true; } catch { /* reported below */ }
+    }
+    if (agentId ? agentBack : workspaceBack) {
+      if (record) await this.markArchived(record.launchId, false).catch(() => undefined);
+      return { restored: true, agentId, workspaceId };
+    }
+    return { restored: false, agentId, workspaceId };
   }
 
   async records(options: { itemId?: string; paseo?: Paseo } = {}): Promise<{ revision: string; records: LaunchRecord[]; agents?: LaunchAgent[] }> {

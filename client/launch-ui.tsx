@@ -2,17 +2,16 @@ import { t } from "../shared/text";
 import { currentLanguage } from "../shared/i18n";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal } from "@getpaseo/plugin/client/react-native";
+import { Icon, Modal, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
-import { bindWorkspaceRpc, bindableWorkspacesRpc, cancelQueuedRpc, launchesRpc, type BindableWorkspace, type LaunchAgent, type LaunchRecord } from "../shared/launch";
-import { spacePanelRpc } from "../shared/spaces";
+import { bindWorkspaceRpc, bindableWorkspacesRpc, cancelQueuedRpc, launchesRpc, restoreLaunchRpc, type BindableWorkspace, type LaunchAgent, type LaunchRecord } from "../shared/launch";
 import { stageKind, workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
 import type { AgentDirectory } from "./agent-directory";
 import { agentsOfItem, subAgents } from "./directory-index";
-import { Badge, Banner, Button, SearchField, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
+import { Badge, Banner, Button, SearchField, fontSize, hairline, radius, relativeTime, space, toneColor, type Tone } from "./kit";
 import { LIVE_PHASES, PHASE_TONES, byRecent, launchEntries, launchPending, lastActivity, primaryLaunch, type LaunchEntry, type LaunchPhase } from "./launch-status";
 import { Breathe, Ping } from "./motion";
 import { useForeground } from "./use-foreground";
@@ -229,11 +228,11 @@ export function LaunchChip({ theme, links, itemId }: { theme: PluginTheme; links
  * records and its agents (archived ones too) when the detail opens; again every few seconds only while a launch is
  * still being created and the app is in front.
  */
-export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBind, onUnbind, onRetry, onAbandon, onOpenSpace, designCount = 0, designSlug = null, designBadgeLabel, onOpenDesign }: { theme: PluginTheme; links: LaunchLinks; itemId: string; hostId: string; onNewSession?: () => void; onBind?: () => void; onUnbind?: (launchId: string) => void; onRetry?: (launchId: string) => void; onAbandon?: (launchId: string) => void; onOpenSpace?: () => void; designCount?: number; designSlug?: string | null; designBadgeLabel?: string; onOpenDesign?: (slug?: string | null) => void }) {
-  const load = useRpc(launchesRpc), cancelQueued = useRpc(cancelQueuedRpc), queryClient = useQueryClient(), foreground = useForeground();
-  const readWorkflows = useRpc(workflowsReadRpc), readSpaces = useRpc(spacePanelRpc);
+export function LaunchHistory({ theme, links, itemId, hostId, sourceProjectId, repoId = null, onNewSession, onBind, onUnbind, onRetry, onAbandon, onOpenSpace, designCount = 0, designSlug = null, designBadgeLabel, onOpenDesign }: { theme: PluginTheme; links: LaunchLinks; itemId: string; hostId: string; sourceProjectId: string; repoId?: string | null; onNewSession?: () => void; onBind?: () => void; onUnbind?: (launchId: string) => void; onRetry?: (launchId: string) => void; onAbandon?: (launchId: string) => void; onOpenSpace?: () => void; designCount?: number; designSlug?: string | null; designBadgeLabel?: string; onOpenDesign?: (slug?: string | null) => void }) {
+  const load = useRpc(launchesRpc), cancelQueued = useRpc(cancelQueuedRpc), restoreSession = useRpc(restoreLaunchRpc), queryClient = useQueryClient(), foreground = useForeground();
+  const readWorkflows = useRpc(workflowsReadRpc), toast = useToast();
   const [cancelling, setCancelling] = useState<string | null>(null), [cancelError, setCancelError] = useState<string | null>(null);
-  const [retrying, setRetrying] = useState<string | null>(null), [abandoned, setAbandoned] = useState<ReadonlySet<string>>(new Set());
+  const [retrying, setRetrying] = useState<string | null>(null), [restoring, setRestoring] = useState<string | null>(null), [abandoned, setAbandoned] = useState<ReadonlySet<string>>(new Set());
   const cancel = async (launchId: string) => {
     if (cancelling) return;
     setCancelling(launchId); setCancelError(null);
@@ -254,7 +253,6 @@ export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBi
   const data = query.data && !query.data.unchanged ? query.data : undefined;
   const entries = useItemLaunches(links.directory, itemId, data?.records ?? links.records(itemId), data?.agents);
   const workflows = useQuery({ queryKey: ["project-notes", "workflows", currentLanguage()], queryFn: () => readWorkflows({}), enabled: foreground && entries.length > 0, retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
-  const spaces = useQuery({ queryKey: ["project-notes", "space-panel", hostId, "launches"], queryFn: () => readSpaces({}), enabled: foreground && entries.length > 0, retry: false, staleTime: 10_000, refetchOnWindowFocus: false });
   useMinute(entries.length > 0);
   if (!entries.length && !onBind) return null;
   const { colors } = theme;
@@ -274,26 +272,53 @@ export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBi
     if (onAbandon) { onAbandon(entry.launchId); return; }
     setAbandoned(current => new Set([...current, entry.launchId!]));
   };
-  const labelFor = (entry: LaunchEntry) => {
-    if (!config || (!entry.defId && !entry.workflowStage)) return t("launchStatus.roleWorkflow", { role: entry.title || t("launchStatus.pageFallback"), workflow: entry.defId || t("launchStatus.workflowFallback") });
-    const workflowName = entry.defId ? config.workflows.items[entry.defId]?.name ?? entry.defId : t("launchStatus.workflowFallback");
-    let stageRole: string | null = null, stageName: string | null = entry.workflowStage ?? null;
-    for (const workflow of Object.values(config.workflows.items)) {
-      const stage = stageName ? workflow.stages.find(value => value.id === stageName) : undefined;
-      if (stage) { stageRole = stage.role ?? null; break; }
+  const sessionTitle = (entry: LaunchEntry): string => {
+    const title = entry.title?.trim();
+    if (title) return title;
+    if (config) {
+      const stageName = entry.workflowStage ?? null;
+      let stageRole: string | null = null;
+      if (stageName) {
+        for (const workflow of Object.values(config.workflows.items)) {
+          const stage = workflow.stages.find(value => value.id === stageName);
+          if (stage) { stageRole = stage.role ?? null; break; }
+        }
+      }
+      const kind = stageKind(stageName, stageRole);
+      if (kind === "design") return t("taskPages.stageDesign");
+      if (kind === "implement") return t("taskPages.stageImplement");
+      if (kind === "review") return t("taskPages.stageReview");
+      if (stageName) return stageName;
+      const workflowName = entry.defId ? config.workflows.items[entry.defId]?.name : null;
+      if (workflowName) return workflowName;
     }
-    const kind = stageKind(stageName, stageRole);
-    const role = kind === "design" ? t("taskPages.stageDesign")
-      : kind === "implement" ? t("taskPages.stageImplement")
-        : kind === "review" ? t("taskPages.stageReview")
-          : stageName ?? t("launchStatus.pageFallback");
-    return t("launchStatus.roleWorkflow", { role, workflow: workflowName });
+    return t("launchStatus.sessionFallback");
   };
-  const spaceFor = (entry: LaunchEntry): string => {
-    const id = entry.spaceId ?? entry.workspaceId;
-    if (!id) return "";
-    const found = spaces.data?.spaces.find(space => space.entry.workspaceId === id)?.entry.title;
-    return t("launchStatus.spaceLabel", { name: found || id.slice(0, 8) });
+  const sessionState = (entry: LaunchEntry): { label: string; tone: Tone } => {
+    if (entry.phase === "ended") return { label: entry.archived ? t("launchStatus.sessionArchived") : t("launchStatus.sessionEnded"), tone: "neutral" };
+    if (entry.phase === "failed" || entry.phase === "rejected") return { label: phaseLabel(entry.phase), tone: PHASE_TONES[entry.phase] };
+    if (entry.phase === "running" || entry.phase === "starting" || entry.phase === "launching") return { label: t("launchStatus.sessionRunning"), tone: "info" };
+    return { label: t("launchStatus.sessionWaiting"), tone: entry.phase === "needs" ? "warning" : "neutral" };
+  };
+  const restoreArchived = async (entry: LaunchEntry) => {
+    if (restoring) return;
+    setRestoring(entry.key); setCancelError(null);
+    try {
+      const result = await restoreSession({
+        ...(entry.launchId ? { launchId: entry.launchId } : {}),
+        ...(entry.agentId ? { agentId: entry.agentId } : {}),
+        ...(entry.workspaceId ? { workspaceId: entry.workspaceId } : {}),
+        sourceProjectId, itemId, projectId: sourceProjectId, ...(repoId ? { repoId } : {}),
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId, "item", itemId] }),
+      ]);
+      toast.show(result.mode === "restored" ? t("launchStatus.restoredToast") : t("launchStatus.restartedToast"), { variant: "success" });
+      if (result.agentId) links.open?.(result.agentId);
+    } catch (failure) {
+      setCancelError(t("launchStatus.restoreFailed", { error: failure instanceof Error ? failure.message : String(failure ?? "") }));
+    } finally { setRestoring(null); }
   };
   const queuedEntries = entries.filter(entry => entry.phase === "queued").sort(byRecent);
   const queuePositions = new Map(queuedEntries.map((entry, index) => [entry.launchId ?? entry.key, index + 1]));
@@ -307,32 +332,37 @@ export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBi
     </View>
     {cancelError ? <Text style={{ color: colors.statusDanger, fontSize: fontSize.meta }}>{cancelError}</Text> : null}
     {[...visible].sort(byRecent).map(entry => {
-      const tone = PHASE_TONES[entry.phase], openable = !!(entry.agentId && links.open && entry.phase !== "ended");
-      const queuedPosition = entry.launchId ? queuePositions.get(entry.launchId) : undefined;
       const uncertain = entry.phase === "check";
-      const stateLabel = entry.phase === "queued" && queuedPosition ? t("launchStatus.queuedPosition", { position: queuedPosition }) : phaseLabel(entry.phase);
-      const meta = [spaceFor(entry), entry.bound ? t("launchStatus.bound") : "", entry.provider,
-        entry.children ? t("launchStatus.childrenRunning", { count: entry.children, running: entry.childrenRunning }) : "",
-        entry.at ? relativeTime(entry.at) : ""].filter(Boolean).join(t("ui.metaSeparator"));
-      return <View key={entry.key} style={{ gap: space.xs, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline,
-        borderColor: tone === "neutral" ? colors.border : toneColor(theme, tone, "line"), backgroundColor: tone === "neutral" ? colors.surface1 : toneColor(theme, tone, "soft") }}>
+      const archived = entry.phase === "ended" && Boolean(entry.archived);
+      const ended = entry.phase === "ended" || entry.phase === "failed" || entry.phase === "rejected";
+      const state = sessionState(entry);
+      const openHistory = entry.agentId && links.open ? () => links.open!(entry.agentId!) : undefined;
+      const meta = [entry.at ? relativeTime(entry.at) : "", entry.bound ? t("launchStatus.bound") : "",
+        entry.children ? t("launchStatus.childrenRunning", { count: entry.children, running: entry.childrenRunning }) : ""].filter(Boolean).join(t("ui.metaSeparator"));
+      return <View key={entry.key} style={{ gap: space.xs, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-          <Text numberOfLines={1} style={{ flexGrow: 1, flexShrink: 1, minWidth: 120, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{labelFor(entry)}</Text>
-          <Badge theme={theme} label={stateLabel} tone={tone} />
+          <Text numberOfLines={1} style={{ flexGrow: 1, flexShrink: 1, minWidth: 120, color: colors.foreground, fontSize: fontSize.body, fontWeight: "700" }}>{sessionTitle(entry)}</Text>
+          <Badge theme={theme} label={state.label} tone={state.tone} />
         </View>
-        <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{meta}</Text>
+        {meta ? <Text numberOfLines={2} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{meta}</Text> : null}
         {entry.phase === "queued" ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("launchStatus.waitingIdle")}</Text> : null}
         {entry.error ? <Text selectable numberOfLines={3} style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{entry.error}</Text> : null}
         {uncertain ? <Banner theme={theme} tone="warning" message={t("launchStatus.uncertainHint")} /> : null}
-        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm, paddingTop: space.xs }}>
           {uncertain && entry.launchId ? <Button theme={theme} label={t("launchStatus.uncertainRetry")} icon="RefreshCw" size="sm" variant="primary" busy={retrying === entry.launchId} disabled={retrying !== null} onPress={() => void retryLaunch(entry.launchId!)} /> : null}
           {uncertain ? <Button theme={theme} label={t("launchStatus.uncertainAbandon")} size="sm" onPress={() => abandonLaunch(entry)} /> : null}
-          {entry.phase === "queued" && entry.launchId ? <Button theme={theme} label={t("launchStatus.cancelQueued")} icon="X" size="sm" busy={cancelling === entry.launchId} disabled={cancelling !== null} onPress={() => void cancel(entry.launchId!)} /> : null}
-          {entry.bound && entry.launchId && onUnbind ? <Button theme={theme} label={t("launchStatus.unbind")} size="sm" variant="ghost" onPress={() => onUnbind(entry.launchId!)} /> : null}
+          {!uncertain && entry.phase === "queued" && entry.launchId ? <Button theme={theme} label={t("launchStatus.cancelQueued")} icon="X" size="sm" busy={cancelling === entry.launchId} disabled={cancelling !== null} onPress={() => void cancel(entry.launchId!)} /> : null}
+          {!uncertain && entry.phase !== "queued" ? (archived
+            ? <Button theme={theme} label={restoring === entry.key ? t("launchStatus.restoring") : t("launchStatus.restore")} icon="RotateCcw" size="sm" variant="primary" busy={restoring === entry.key} disabled={restoring !== null} onPress={() => void restoreArchived(entry)} />
+            : ended
+              ? (onNewSession ? <Button theme={theme} label={t("launchStatus.restart")} icon="RotateCcw" size="sm" variant="primary" onPress={onNewSession} /> : null)
+              : (openHistory ? <Button theme={theme} label={t("launchStatus.openSession")} icon="ArrowUpRight" size="sm" variant="primary" accessibilityLabel={t("launchStatus.openAgent", { status: phaseLabel(entry.phase) })} onPress={openHistory} /> : null)) : null}
           {designCount > 0 && onOpenDesign ? <Button theme={theme} label={designBadgeLabel ?? t("launchStatus.design")} icon="Palette" size="sm"
             accessibilityLabel={designCount > 1 ? t("launchStatus.designMultiple", { count: designCount }) : designBadgeLabel ?? t("launchStatus.design")}
             onPress={() => onOpenDesign(designSlug ?? null)} /> : null}
-          {openable ? <Button theme={theme} label={t("launchStatus.open")} icon="ArrowUpRight" size="sm" accessibilityLabel={t("launchStatus.openAgent", { status: phaseLabel(entry.phase) })} onPress={() => links.open!(entry.agentId!)} /> : null}
+          {archived && openHistory ? <Button theme={theme} label={t("launchStatus.view")} icon="ArrowUpRight" size="sm" onPress={openHistory} /> : null}
+          {ended && !archived && openHistory ? <Button theme={theme} label={t("launchStatus.viewConversation")} icon="ArrowUpRight" size="sm" onPress={openHistory} /> : null}
+          {entry.launchId && onUnbind ? <Button theme={theme} label={t("launchStatus.unbind")} size="sm" variant="ghost" onPress={() => onUnbind(entry.launchId!)} /> : null}
         </View>
       </View>;
     })}

@@ -551,6 +551,8 @@ export const designLibraryEntrySchema = z.object({
   slug: z.string().min(1).max(128),
   title: z.string().min(1).max(200),
   description: z.string().max(8000).optional(),
+  /** One-line real summary from the manifest for library cards; absent when the manifest has none. */
+  summary: z.string().max(400).optional(),
   /** Full commit hash of the design snapshot; empty when the library folder was never committed. */
   commit: z.string().max(64),
   createdAt: z.string(),

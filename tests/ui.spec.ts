@@ -76,14 +76,27 @@ test("create: a new card is visible even when a type filter or search would hide
   await expect(button(page, "修复登录页崩溃")).toBeVisible();
 });
 
-test("detail: the body reads before its metadata", async ({ page }, info) => {
+test("detail: meta sits above the body, the mixed action box is gone, and the more menu holds the secondary actions", async ({ page }, info) => {
   await open(page);
   await button(page, "弱网时给购物车加上重试提示").click();
   const scope = info.project.name === "mobile" ? page : page.getByRole("dialog", { name: "任务详情" });
   const body = scope.getByText(/手机网络差时提交偶尔 30 秒超时/).last();
-  const properties = scope.getByTestId("detail-properties");
-  const [bodyBox, propertiesBox] = await Promise.all([body.boundingBox(), properties.boundingBox()]);
-  expect(bodyBox!.y).toBeLessThan(propertiesBox!.y);
+  const meta = scope.getByTestId("detail-meta");
+  const [metaBox, bodyBox] = await Promise.all([meta.boundingBox(), body.boundingBox()]);
+  expect(metaBox!.y).toBeLessThan(bodyBox!.y);
+  await expect(scope.getByTestId("detail-properties")).toHaveCount(0);
+  await expect(meta.getByText("AI 伴学", { exact: true })).toBeVisible();
+  await expect(meta.getByText("已置顶", { exact: true })).toBeVisible();
+  await expect(meta.getByText("重点", { exact: true })).toBeVisible();
+  await scope.getByRole("button", { name: "归属项目：AI 伴学", exact: true }).click();
+  const moveDialog = page.getByRole("dialog", { name: "移动到项目" });
+  await expect(moveDialog).toBeVisible();
+  await moveDialog.getByRole("button", { name: "取消", exact: true }).click();
+  await scope.getByRole("button", { name: "更多", exact: true }).click();
+  const menu = page.getByRole("dialog", { name: "更多" });
+  for (const name of ["复制内容", "移动到项目", "取消置顶", "取消重点", "移入回收站"]) {
+    await expect(menu.getByRole("button", { name, exact: true })).toBeVisible();
+  }
 });
 
 test("create: the form stays minimal on every width with an inline Agent picker", async ({ page }) => {
@@ -141,10 +154,11 @@ test("status: the glyph advances a task with one write and does not open the car
   expect((await writes(page))[1]!.input.operation).toMatchObject({ expectedRevision: 2, fields: { status: "done" } });
 });
 
-test("delete moves the note to 回收站 in one write; 恢复 brings it back", async ({ page }) => {
+test("delete moves the note to 回收站 in one write; 恢复 brings it back", async ({ page }, info) => {
   await open(page);
   await button(page, "复核 checkout-service 压测报告").click();
-  await button(page, "删除").click();
+  await (info.project.name === "mobile" ? page : page.getByRole("dialog", { name: "任务详情" })).getByRole("button", { name: "更多", exact: true }).click();
+  await button(page, "移入回收站").click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(button(page, "复核 checkout-service 压测报告")).toHaveCount(0);
   expect(await toasts(page)).toContain("已移到回收站");
@@ -259,10 +273,10 @@ test("design gallery: project view shows a square gallery, status filters, searc
     await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
     await expect(button(page, "打开设计白板：拍照诊断结果页改版")).toHaveCount(0);
     await page.getByRole("tab", { name: "全部 6", exact: true }).click();
-    await page.getByRole("textbox", { name: "搜索设计、任务、画板" }).fill("链路");
+    await page.getByRole("textbox", { name: "搜索设计、摘要、画板" }).fill("链路");
     await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
     await expect(button(page, "打开设计白板：项目插件全端体验重构")).toHaveCount(0);
-    await page.getByRole("textbox", { name: "搜索设计、任务、画板" }).fill("");
+    await page.getByRole("textbox", { name: "搜索设计、摘要、画板" }).fill("");
     await page.getByRole("button", { name: /项目：/ }).click();
     await page.getByRole("menuitem", { name: "AI 伴学" }).click();
     await expect(page.getByRole("tab", { name: "全部 2", exact: true })).toBeVisible();
@@ -342,8 +356,65 @@ test("sessions: a note's launch history starts a new session", async ({ page }) 
   await button(page, "重写 infra-monitor 的告警分级").click();
   const history = page.getByTestId("launch-history");
   await expect(history).toBeVisible();
+  await expect(history.getByText("会话记录 · 1", { exact: true })).toBeVisible();
   await history.getByRole("button", { name: "新建会话" }).click();
   await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.orchestrate").length).toBe(1);
+});
+
+test("sessions: an ended session offers restart and an archived one restores with feedback", async ({ page }) => {
+  await open(page);
+  await button(page, "整理 2.0 迁移后的发布清单").click();
+  let history = page.getByTestId("launch-history");
+  await expect(history.getByText("已结束", { exact: true })).toBeVisible();
+  await expect(history.getByRole("button", { name: "重启会话", exact: true })).toBeVisible();
+  await expect(history.getByRole("button", { name: "查看对话", exact: true })).toBeVisible();
+  await expect(history.getByRole("button", { name: "解除关联", exact: true })).toBeVisible();
+  await history.getByRole("button", { name: "重启会话", exact: true }).click();
+  await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.orchestrate").length).toBe(1);
+  await open(page);
+  await button(page, "弱网时给购物车加上重试提示").click();
+  history = page.getByTestId("launch-history");
+  await expect(history.getByText("已归档", { exact: true })).toBeVisible();
+  await expect(history.getByRole("button", { name: "恢复归档", exact: true })).toBeVisible();
+  await expect(history.getByRole("button", { name: "查看", exact: true })).toBeVisible();
+  await expect(history.getByRole("button", { name: "解除关联", exact: true })).toBeVisible();
+  await history.getByRole("button", { name: "恢复归档", exact: true }).click();
+  await expect.poll(() => toasts(page)).toContain("已恢复归档会话");
+  expect((await calls(page)).some(call => call.method === "project-notes.launch-restore")).toBe(true);
+});
+
+test("design gallery: row cards show summaries and the active sharing state", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "one layout check is enough");
+  await open(page, "&view=design");
+  await expect(page.getByText("梳理拍照识题、错因分析与结果页状态机，约定超时降级策略。", { exact: true })).toBeVisible();
+  await expect(page.getByTestId("design-share-note-preview-3-flow")).toContainText("分享中");
+  await page.getByTestId("design-share-note-preview-3-flow").click();
+  const dialog = page.getByRole("dialog", { name: "分享设计" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("分享中", { exact: true })).toBeVisible();
+  await expect(dialog.getByText(`http://10.92.35.247:18788/s/${"a".repeat(32)}/`)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "生成分享链接", exact: true })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "停止分享", exact: true }).click();
+  await expect.poll(() => toasts(page)).toContain("已停止分享，链接已失效");
+});
+
+test("share manager: lists only active shares, has no global export form, and stops immediately", async ({ page }, info) => {
+  await open(page);
+  const more = info.project.name === "mobile" ? button(page, "更多操作") : page.getByRole("button", { name: "更多操作" });
+  await more.click();
+  await button(page, "分享管理").click();
+  const dialog = page.getByRole("dialog", { name: "分享管理" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("1 个进行中", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("拍照诊断核心链路架构", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("分享中", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "停止分享", exact: true })).toBeVisible();
+  await expect(dialog.getByText("整个看板", { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText("包含内容", { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText("旧导出记录", { exact: true })).toHaveCount(0);
+  await dialog.getByRole("button", { name: "停止分享", exact: true }).click();
+  await expect(dialog.getByText("当前没有正在分享的设计", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "停止分享", exact: true })).toHaveCount(0);
 });
 
 test("back: closing the editor returns to the detail it came from", async ({ page }, info) => {
@@ -398,10 +469,11 @@ test("bind: a note links an existing workspace and can unlink it", async ({ page
   await expect(dialog.getByText("外部工作区", { exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "关联：外部工作区" }).click();
   await expect(dialog).toBeHidden();
-  await expect(button(page, "解除关联")).toBeVisible();
-  await expect(page.getByText(/已关联/)).toBeVisible();
-  await button(page, "解除关联").click();
-  await expect(button(page, "解除关联")).toHaveCount(0);
+  const scope = page.getByRole("dialog", { name: "任务详情" });
+  await expect(scope.getByRole("button", { name: "解除关联", exact: true })).toHaveCount(2);
+  await expect(scope.getByText(/已关联/)).toBeVisible();
+  await scope.getByRole("button", { name: "解除关联", exact: true }).first().click();
+  await expect(scope.getByRole("button", { name: "解除关联", exact: true })).toHaveCount(1);
 });
 
 test("back: a phone detail steps back to the board", async ({ page }, info) => {

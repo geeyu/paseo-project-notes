@@ -116,6 +116,7 @@ export async function buildDesignLibraryView(deps: DesignLibraryViewDeps, filter
   const allDesigns = await Promise.all(entries.map(async entry => {
     const designDir = path.join(root, entry.key, entry.slug);
     let description: string | undefined;
+    let summary: string | undefined;
     let artboards: string[] = [];
     let artboardRefs: DesignLibraryEntryView["artboardRefs"] = [];
     let stageTitles: string[] | undefined;
@@ -124,6 +125,7 @@ export async function buildDesignLibraryView(deps: DesignLibraryViewDeps, filter
     try {
       const manifest = await readDesignManifest(designDir);
       if (manifest.description) description = manifest.description;
+      if (manifest.summary) summary = manifest.summary;
       if (manifest.kind) manifestKind = manifest.kind;
       if (manifest.stageTitles?.length) stageTitles = manifest.stageTitles;
       artboards = manifest.artboards.map(artboard => artboard.title);
@@ -155,6 +157,7 @@ export async function buildDesignLibraryView(deps: DesignLibraryViewDeps, filter
       slug: entry.slug,
       title: entry.title,
       ...(description ? { description } : {}),
+      ...(summary ? { summary } : {}),
       ...(isReport ? { kind: "report" as const } : {}),
       commit: entry.lastCommit ?? "",
       createdAt: entry.lastCommitAt ?? entry.updatedAt ?? "",
