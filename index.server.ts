@@ -45,7 +45,8 @@ import { cleanDesign, renameLibraryDesign, updateDesignMeta } from "./server/des
 import { listExportRecords, reportRoot, stopExport } from "./server/report";
 import { listShareHostCandidates, readReportServerState, readShareConfig, rebindHubForConfig, stopHubProcess, writeShareConfig } from "./server/report-server";
 import { registerHandlers as registerCanvasHandlers } from "./server/canvas/handlers";
-import { designKeyFor, isInitializedForWorkspace } from "./server/canvas/paths";
+import { designKeyFor, isInitializedForWorkspace, keyFromDirectory } from "./server/canvas/paths";
+import { workspaceRoot } from "./server/canvas/workspace";
 import { designKeyFromLabels } from "./server/canvas/repo";
 import { createDesignTools } from "./server/canvas/tools";
 import { ENABLED_LABEL } from "./shared/canvas/prompts";
@@ -265,12 +266,17 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const, entry };
   });
   handle(designStatusRpc, async ({ itemIds }, { paseo }) => designs.status(itemIds, { activeAgentIds: await listActiveAgentIds(paseo) }));
-  handle(designLibraryListRpc, async ({ filter }, { paseo }) => buildDesignLibraryView({
-    readBoards: () => store.readAll(),
-    readLaunchRecords: () => launches.records(),
-    listActiveAgentIds: () => listActiveAgentIds(paseo),
-    readPools: async () => (await taxonomy.read()).pools.map(pool => ({ id: pool.id, name: pool.name })),
-  }, filter));
+  handle(designLibraryListRpc, async ({ filter, workspaceId }, { paseo }) => {
+    const workspaceDesignKey = workspaceId
+      ? await workspaceRoot(paseo, workspaceId).then(dir => (dir.startsWith("pn:") ? null : keyFromDirectory(dir)), () => null)
+      : undefined;
+    return buildDesignLibraryView({
+      readBoards: () => store.readAll(),
+      readLaunchRecords: () => launches.records(),
+      listActiveAgentIds: () => listActiveAgentIds(paseo),
+      readPools: async () => (await taxonomy.read()).pools.map(pool => ({ id: pool.id, name: pool.name })),
+    }, filter, workspaceDesignKey);
+  });
   handle(designLibraryUpdateMetaRpc, async ({ key, slug, poolId, noteId, title }) => {
     const renamed = title !== undefined ? await renameLibraryDesign(key, slug, title) : null;
     const meta = await updateDesignMeta(key, slug, {

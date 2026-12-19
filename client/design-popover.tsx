@@ -26,7 +26,7 @@ let seq = 0;
 const listeners = new Set<() => void>();
 const emit = () => { for (const listener of listeners) listener(); };
 export function openDesignDialog(itemId: string, agentId?: string) { request = { kind: "design", itemId, ...(agentId ? { agentId } : {}), seq: ++seq }; emit(); }
-/** The header button's one-step path: pick the newest design for this Space, then fall back to the newest library design. */
+/** The header button's one-step path: opens the newest design belonging to this Space or its bound task (never another Space's). */
 export function openLatestDesignDialog(workspaceId: string, agentId?: string, itemId?: string) {
   request = { kind: "latest-design", workspaceId, ...(itemId ? { itemId } : {}), ...(agentId ? { agentId } : {}), seq: ++seq };
   emit();
@@ -49,7 +49,7 @@ export function useSpaceDialog(agentId: string, workspaceId?: string | null): Di
 
 type DesignPopoverProps = PluginHostProps & {
   itemId?: string;
-  /** `latest` picks the newest design (Space/task match first, then the whole library); `design` stays strictly task-anchored. */
+  /** `latest` picks the newest design owned by this Space or its bound task; `design` stays strictly task-anchored. Neither crosses Spaces. */
   mode?: "design" | "latest";
   workspaceId?: string;
   /** The conversation currently open in front of the design dialog; takes precedence over a stale library agentId. */
@@ -81,19 +81,29 @@ function DesignPopoverWithHostRpc(props: DesignPopoverProps) {
 
 function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId, currentAgentId, close, openScreen, openAgent, fill = false, onClose, callRpc, rpc }: DesignPopoverProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
-  const query = useQuery({ queryKey: ["project-notes", "design-library", "list", mode], queryFn: () => callRpc(designLibraryListRpc, mode === "latest" ? { filter: "designs" } : {}), staleTime: 10_000, refetchOnWindowFocus: false, retry: false });
+  const query = useQuery({
+    queryKey: ["project-notes", "design-library", "list", mode, mode === "latest" ? (workspaceId ?? "") : ""],
+    queryFn: () => callRpc(designLibraryListRpc, mode === "latest" ? { filter: "designs", ...(workspaceId ? { workspaceId } : {}) } : {}),
+    staleTime: 10_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
   const [pickedSlug, setPickedSlug] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const all = query.data?.designs ?? [];
+  const workspaceDesignKey = query.data?.workspaceDesignKey ?? null;
   const designOnly = all.filter(design => design.kind !== "report" && design.key !== "reports")
     .sort((a, b) => (b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
+  const matchesTask = (design: (typeof designOnly)[number]) =>
+    Boolean(itemId) && (design.noteId === itemId || design.key === itemId || design.key === `note-${itemId}`);
+  const matchesSpace = (design: (typeof designOnly)[number]) =>
+    (Boolean(workspaceId) && (design.workspaceId === workspaceId || Boolean(design.workspaceIds?.includes(workspaceId!))))
+    || (Boolean(workspaceDesignKey) && design.key === workspaceDesignKey);
   const linked = mode === "latest"
-    ? designOnly
-    : all.filter(design => design.kind !== "report" && (design.noteId === itemId || design.key === itemId || design.key === `note-${itemId}`));
+    ? designOnly.filter(design => matchesTask(design) || matchesSpace(design))
+    : designOnly.filter(matchesTask);
   const matched = mode === "latest"
-    ? (itemId ? designOnly.find(design => design.noteId === itemId || design.key === itemId || design.key === `note-${itemId}`) : undefined)
-      ?? (workspaceId ? designOnly.find(design => design.workspaceId === workspaceId) : undefined)
-      ?? designOnly[0]
+    ? designOnly.find(matchesTask) ?? designOnly.find(matchesSpace)
     : linked[0];
   const picked = pickedSlug ? linked.find(design => `${design.key}/${design.slug}` === pickedSlug) ?? null : null;
   const entry = picked ?? matched ?? null;
@@ -128,8 +138,8 @@ function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId
     {desktopHeader}
     <View style={{ padding: space.lg, gap: space.md, alignItems: "flex-start" }}>
       {dismiss ? <View style={{ alignSelf: "flex-end" }}>{dismiss}</View> : null}
-      <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{t("designLibrary.noTaskDesignTitle")}</Text>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{t("designLibrary.noTaskDesignBody")}</Text>
+      <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{t(mode === "latest" && !itemId ? "designLibrary.noSpaceDesignTitle" : "designLibrary.noTaskDesignTitle")}</Text>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{t(mode === "latest" && !itemId ? "designLibrary.noSpaceDesignBody" : "designLibrary.noTaskDesignBody")}</Text>
       {openScreen ? <Button theme={theme} label={t("designLibrary.openLibrary")} icon="Library" size="sm" onPress={() => { close(); openScreen({ screenId: "notes", params: mode === "latest" ? { view: "design" } : { view: "design", itemId: itemId ?? "" } }); }} /> : null}
     </View>
   </View>;

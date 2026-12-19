@@ -788,6 +788,8 @@
     "loadFailed": "加载设计库失败：{message}",
     "noTaskDesignTitle": "这个任务还没有设计",
     "noTaskDesignBody": "在设计会话里让 Agent 画出画板后，会直接在这里打开；不会显示其他任务的设计。",
+    "noSpaceDesignTitle": "当前 Space 还没有设计",
+    "noSpaceDesignBody": "在这个 Space 里让 Agent 创建设计画板，或先绑定已有任务，设计稿会直接在这里打开；不会混入其他 Space 的设计。",
     "openLibrary": "打开设计库",
     "openWhiteboard": "打开设计白板：{title}",
     "switchDesign": "切换设计"

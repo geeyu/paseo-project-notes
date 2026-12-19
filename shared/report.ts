@@ -635,6 +635,8 @@ export const designLibraryEntrySchema = z.object({
   agentId: z.string().max(160).nullable().optional(),
   /** The Paseo workspace of the note's newest launch, where a separate implementation agent starts; null when archived. */
   workspaceId: z.string().max(160).nullable().optional(),
+  /** All active Paseo workspaces bound to or launched for this note, so older Spaces keep matching the task's designs. */
+  workspaceIds: z.array(z.string().max(160)).optional(),
   /** The board project of the note this design belongs to, so starting implementation needs no dashboard read. */
   noteProjectId: z.string().max(512).optional(),
   /** The repository chosen on the note, when one is set. */
