@@ -200,7 +200,7 @@ test("library: a pool name follows the typed Chinese text and creates the pool",
   test.skip(info.project.name !== "desktop", "the pool manager opens from the desktop scope selector");
   await open(page);
   await page.getByRole("button", { name: /项目：/ }).click();
-  await page.getByRole("dialog", { name: "选择项目" }).getByRole("button", { name: /管理项目/ }).click();
+  await page.getByRole("dialog", { name: "选择项目" }).getByRole("button", { name: /项目管理/ }).click();
   const manager = page.getByRole("dialog", { name: "项目管理" });
   await manager.getByRole("button", { name: "新建项目", exact: true }).click();
   const field = manager.getByRole("textbox", { name: "项目名称" });
