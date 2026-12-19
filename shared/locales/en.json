@@ -485,6 +485,9 @@
     "startDesign": "Start design",
     "startedToast": "Started; follow it in the chat"
   },
+  "agentPicker": {
+    "defaultHint": "Use Paseo's default config"
+  },
   "analyze": {
     "invalidJson": "The AI answer is not JSON",
     "timeout": "AI organization timed out",
@@ -989,6 +992,7 @@
   },
   "detailUi": {
     "openSession": "Open session",
+    "defaultAgent": "Default Agent",
     "wake": "Wake again",
     "reopen": "Reopen",
     "implementDesign": "Implement the design",

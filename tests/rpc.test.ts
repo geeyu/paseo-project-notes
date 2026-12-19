@@ -70,8 +70,8 @@ function fakePaseo() {
     config: { get: vi.fn(async () => ({ requestId: "r", config: {
       plugins: { "project-notes": { source: "directory" as const, path: "/plugin" } },
       daemon: { agentProfiles: [
-        { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max" },
-        { id: "review", name: "审查", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high", featureValues: { fast: true } },
+        { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "  用于写代码、改代码、修 bug  " },
+        { id: "review", name: "审查", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high", description: "用于代码审查与方案复核", featureValues: { fast: true } },
       ] },
     } })) },
     workspaces: {
@@ -298,15 +298,15 @@ describe("launch RPCs", () => {
     expect(none.projects.map(p => p.kind)).toEqual(["git", "non_git"]);
     // Agent 配置 are global Paseo settings: the new-note dialog reads them without a project.
     expect(none.agents).toEqual([
-      { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max" },
-      { id: "review", name: "审查", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high" },
+      { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
+      { id: "review", name: "审查", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high", notes: "用于代码审查与方案复核" },
     ]);
     const options = await call(launchOptionsRpc, { projectId: "prj_git" });
     expect(options.providers.map(p => p.id)).toEqual(["claude", "gemini"]);
     expect(options.providers[0]!.models).toEqual([{ id: "m1", label: "Model 1", isDefault: true, thinkingOptions: [{ id: "high", label: "High" }], defaultThinkingOptionId: "high" }]);
     expect(options.agents).toEqual([
-      { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max" },
-      { id: "review", name: "审查", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high" },
+      { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
+      { id: "review", name: "审查", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high", notes: "用于代码审查与方案复核" },
     ]);
     expect(paseo.providers.waitForReady).not.toHaveBeenCalled();
     // The dialog's open and the launch's validation share one catalogue instead of querying the daemon twice.
@@ -318,6 +318,21 @@ describe("launch RPCs", () => {
     expect(reread.providers.map(p => p.id)).toEqual(["gemini"]);
     expect(paseo.providers.snapshot).toHaveBeenCalledTimes(2);
     expect(paseo.providers.waitForReady).toHaveBeenCalledWith(expect.objectContaining({ cwd: "/repo/git" }));
+  });
+
+  it("passes Agent notes through, falls back to description and trims blanks to null", async () => {
+    const paseo = fakePaseo();
+    paseo.config.get = vi.fn(async () => ({ requestId: "r", config: {
+      plugins: { "project-notes": { source: "directory" as const, path: "/plugin" } },
+      daemon: { agentProfiles: [
+        { id: "a", name: "A", provider: "omp", model: "m", notes: "  写代码  " },
+        { id: "b", name: "B", provider: "omp", model: "m", description: "  审查方案  " },
+        { id: "c", name: "C", provider: "omp", model: "m", notes: "   ", description: "  " },
+      ] },
+    } })) as never;
+    const { call } = host(paseo);
+    const options = await call(launchOptionsRpc, {});
+    expect(options.agents.map(agent => agent.notes)).toEqual(["写代码", "审查方案", null]);
   });
 
   it("reads the catalogue again while a provider is still starting", async () => {

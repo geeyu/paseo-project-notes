@@ -225,7 +225,7 @@ describe("NewDesignDialog", () => {
     const openAgent = vi.fn();
     host.handlers.set("project-notes.launch-options", async () => ({
       projects: [], project: null, providers: [],
-      agents: [{ id: "implementation", name: "实现", provider: "claude", model: "opus-5.5", modeId: null, thinkingOptionId: null }],
+      agents: [{ id: "implementation", name: "实现", provider: "claude", model: "opus-5.5", modeId: null, thinkingOptionId: null, notes: "用于代码实现与问题修复" }],
     }));
     host.handlers.set("project-notes.design-library.start-design", async () => ({ agentId: "agent-1", workspaceId: "wks-1", noteId: "task-1" }));
     const renderer = await render(createElement(NewDesignDialog, { theme, open: true, defaultPoolId: "prj_web", pools: [
@@ -243,6 +243,37 @@ describe("NewDesignDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(openAgent).toHaveBeenCalledWith("agent-1");
     expect(host.toasts).toContain("已启动设计会话，进度看这条会话");
+    await act(async () => renderer.unmount());
+  });
+
+  it("opens the execution Agent list inline, shows model metadata and notes, and submits the picked profile", async () => {
+    const onClose = vi.fn();
+    host.handlers.set("project-notes.launch-options", async () => ({
+      projects: [], project: null, providers: [],
+      agents: [
+        { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
+        { id: "review", name: "审查", provider: "cursor", model: "composer-2.5", modeId: "agent", thinkingOptionId: "high", notes: "用于代码审查与方案复核" },
+      ],
+    }));
+    host.handlers.set("project-notes.design-library.start-design", async () => ({ agentId: "agent-2", workspaceId: "wks-2" }));
+    const renderer = await render(createElement(NewDesignDialog, { theme, open: true, defaultPoolId: null, pools: [], tasks: [], openAgent: vi.fn(), onClose }));
+    const brief = renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "你想让 Agent 设计什么？")[0]!;
+    await act(async () => { brief.props.onChangeText("设计移动端首页"); });
+    const tree = () => JSON.stringify(renderer.toJSON());
+    expect(tree()).toContain("默认 Agent");
+    await press(renderer, "执行 Agent");
+    expect(tree()).toContain("默认（跟随 Paseo）");
+    expect(tree()).toContain("自动使用 Paseo 默认配置");
+    expect(tree()).toContain("deepseek-v4.1-flash · Oh My Pi · Full access · Max");
+    expect(tree()).toContain("用于写代码、改代码、修 bug");
+    expect(tree()).toContain("composer-2.5 · Cursor · Agent · High");
+    await press(renderer, "审查");
+    expect(tree()).toContain("审查");
+    const submit = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "让 Agent 开始设计")[0]!;
+    await act(async () => { await submit.props.onPress(); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(host.calls.find(call => call.name === "project-notes.design-library.start-design")!.input).toMatchObject({ profileId: "review" });
+    expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());
   });
 });

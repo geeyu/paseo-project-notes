@@ -44,8 +44,8 @@ const press = (label: string) => act(async () => { const button = buttons(label)
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const orchestrations = () => host.calls.filter(call => call.method === "project-notes.orchestrate");
 const options = { projects, project, providers: [], agents: [
-  { id: "implementation", name: "实现", provider: "omp", model: "m", modeId: "full", thinkingOptionId: null },
-  { id: "review", name: "审查", provider: "omp", model: "m", modeId: "plan", thinkingOptionId: null },
+  { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
+  { id: "review", name: "审查", provider: "cursor", model: "composer-2.5", modeId: "agent", thinkingOptionId: "high", notes: "用于代码审查与方案复核" },
   { id: "nameless", name: "", provider: "omp", model: "m", modeId: null, thinkingOptionId: null },
 ] };
 const element = () => createElement(QueryClientProvider, { client }, createElement(LaunchDialog, {
@@ -71,7 +71,11 @@ describe("minimal execution Agent picker", () => {
   it("shows the task summary, default option and every configured Paseo agent without the old form", async () => {
     await mount();
     expect(renderer.root.find(node => is(node, "Modal")).props.title).toBe("选择执行 Agent");
-    expect(texts()).toEqual(expect.arrayContaining(["原始标题", "执行 Agent", "默认（跟随 Paseo）", "实现", "审查", "nameless", "直接开始", "先出设计稿", "取消", "开始处理"]));
+    expect(texts()).toEqual(expect.arrayContaining(["原始标题", "执行 Agent", "默认（跟随 Paseo）", "自动使用 Paseo 默认配置", "实现", "审查", "nameless", "直接开始", "先出设计稿", "取消", "开始处理"]));
+    expect(texts()).toContain("deepseek-v4.1-flash · Oh My Pi · Full access · Max");
+    expect(texts()).toContain("用于写代码、改代码、修 bug");
+    expect(texts()).toContain("composer-2.5 · Cursor · Agent · High");
+    expect(texts()).toContain("用于代码审查与方案复核");
     expect(renderer.root.findAll(node => is(node, "TextInput"))).toEqual([]);
     for (const old of ["工作流", "基础分支", "任务说明", "Space", "Provider", "模型"]) expect(texts()).not.toContain(old);
   });

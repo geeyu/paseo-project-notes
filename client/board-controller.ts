@@ -370,9 +370,8 @@ export function useBoardController({ host, navigation, services, params, default
     closeSheet();
   };
   const closeLaunch = (open: boolean) => setLaunchOpen(open);
-  /** Opens 选择执行 Agent for this note to pick the Paseo Agent 配置 before starting. */
+  /** Opens the card menu's 选择执行 Agent dialog to pick the Paseo Agent 配置 before starting. */
   const chooseAgent = (item: BoardItem) => { setLaunchItem(item); setLaunchOpen(true); };
-  const chooseAgentFromDetail = (item: BoardItem) => { setSheet(null); setDetailStack([]); chooseAgent(item); };
   const unbindWorkspaceFrom = async (launchId: string) => {
     try {
       await unbindWorkspace({ launchId });
@@ -574,7 +573,7 @@ export function useBoardController({ host, navigation, services, params, default
     sheet, setSheet, sheetItem, detailStack, editor, editorParent, editorRepos, editorChangedElsewhere, latestEditorItem,
     detailTree, detailChildren, detailOnOpenSpace,
     openCreate, closeSheet, cancelEditor, backFromDetail, dismissSheet, updateDraft, save,
-    launchItem, launchOpen, closeLaunch, chooseAgent, chooseAgentFromDetail,
+    launchItem, launchOpen, closeLaunch, chooseAgent,
     bindItem, setBindItem, purgeItem, setPurgeItem, purging, confirmPurge, actionPurge, actionEmptyTrash,
     operationError, setOperationError, pendingKey, selectedIds, setSelectedIds, selectedItems, toggleSelect,
     moving, setMoving, bulkBusy, bulkChange, bulkDelete, moveSelected, cardMenu, setCardMenu,

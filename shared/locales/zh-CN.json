@@ -455,6 +455,9 @@
     "startDesign": "开始设计",
     "startedToast": "已开始处理，进度看这条会话"
   },
+  "agentPicker": {
+    "defaultHint": "自动使用 Paseo 默认配置"
+  },
   "analyze": {
     "invalidJson": "AI 返回的不是 JSON",
     "timeout": "AI 整理超时",
@@ -950,6 +953,7 @@
   },
   "detailUi": {
     "openSession": "打开会话",
+    "defaultAgent": "默认 Agent",
     "wake": "重新唤醒",
     "reopen": "重新打开",
     "implementDesign": "按设计实现",

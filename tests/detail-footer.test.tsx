@@ -168,6 +168,32 @@ describe("detail action state machine", () => {
 });
 
 describe("phone detail footer", () => {
+  it("picks an Agent inline in the phone detail and starts the task with that profile", async () => {
+    host.handlers.set("project-notes.launch-options", async () => ({ projects: [], project: null, providers: [],
+      agents: [
+        { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
+        { id: "review", name: "审查", provider: "cursor", model: "composer-2.5", modeId: "agent", thinkingOptionId: "high", notes: "用于代码审查与方案复核" },
+      ] }));
+    const root = await mount({ compact: true, services: { directory: fakeDirectory([]), quick: fakeQuick([]) } });
+    await press(root, "修复登录超时");
+    await advance(0);
+    expect(root.findAll(node => is(node, "Modal") && node.props.title === "选择执行 Agent")).toHaveLength(0);
+    await press(root, "选 Agent");
+    await advance(0);
+    expect(texts(root)).toContain("deepseek-v4.1-flash · Oh My Pi · Full access · Max");
+    expect(texts(root)).toContain("用于写代码、改代码、修 bug");
+    expect(texts(root)).toContain("composer-2.5 · Cursor · Agent · High");
+    expect(texts(root)).toContain("用于代码审查与方案复核");
+    await press(root, "审查");
+    await advance(0);
+    expect(texts(root)).toContain("审查");
+    expect(root.findAll(node => is(node, "Modal") && node.props.title === "选择执行 Agent")).toHaveLength(0);
+    await press(root, "中控 omp");
+    await advance(0);
+    const call = calls("project-notes.orchestrate")[0];
+    expect(call).toMatchObject({ profileId: "review" });
+  });
+
   it("exposes pin and priority in the compact detail header and keeps them out of the more menu", async () => {
     host.handlers.set("project-notes.write", async (input: { operation: { type: string; id: string; fields?: Record<string, unknown> } }) => {
       serverBoard = { ...serverBoard, revision: serverBoard.revision + 1,

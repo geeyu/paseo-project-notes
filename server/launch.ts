@@ -142,7 +142,7 @@ const CATALOG_TTL_MS = 5 * 60_000;
 const UNREADY_CATALOG_TTL_MS = 5_000;
 type Catalog = LaunchOptions["providers"];
 /** The Paseo Agent 配置 a launch can pick; featureValues stay server-side. */
-export type AgentPreset = { id: string; name: string; provider: string; model: string | null; modeId: string | null; thinkingOptionId: string | null; featureValues?: Record<string, unknown> };
+export type AgentPreset = { id: string; name: string; provider: string; model: string | null; modeId: string | null; thinkingOptionId: string | null; notes: string | null; featureValues?: Record<string, unknown> };
 const agentsCache = new WeakMap<Paseo, { at: number; value: Promise<AgentPreset[]> }>();
 
 /** Paseo's configured agents, one cache for the dialog and launch validation. */
@@ -151,7 +151,7 @@ export function agentPresets(paseo: Paseo): Promise<AgentPreset[]> {
   if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.value;
   const readProfiles = (raw: unknown) => ((raw as { daemon?: { agentProfiles?: unknown }; agentProfiles?: unknown } | null)?.daemon?.agentProfiles
     ?? (raw as { agentProfiles?: unknown } | null)?.agentProfiles ?? []) as {
-    id: string; name: string; provider: string; model?: string; modeId?: string; thinkingOptionId?: string; featureValues?: Record<string, unknown>;
+    id: string; name: string; provider: string; model?: string; modeId?: string; thinkingOptionId?: string; notes?: string; description?: string; featureValues?: Record<string, unknown>;
   }[];
   const value = paseo.config.get().then(async ({ config }) => {
     let profiles = readProfiles(config);
@@ -165,6 +165,8 @@ export function agentPresets(paseo: Paseo): Promise<AgentPreset[]> {
     return profiles.map(profile => ({
       id: profile.id, name: profile.name, provider: profile.provider, model: profile.model ?? null,
       modeId: profile.modeId ?? null, thinkingOptionId: profile.thinkingOptionId ?? null,
+      notes: typeof profile.notes === "string" && profile.notes.trim() ? profile.notes.trim()
+        : typeof profile.description === "string" && profile.description.trim() ? profile.description.trim() : null,
       ...(profile.featureValues ? { featureValues: profile.featureValues } : {}),
     }));
   });
@@ -229,7 +231,7 @@ export async function loadLaunchOptions(paseo: Paseo, projectId?: string, listPr
     const agents = await agentPresets(paseo).catch(() => []);
     return {
       projects, project: null, providers: [],
-      agents: agents.map(({ id, name, provider, model, modeId, thinkingOptionId }) => ({ id, name, provider, model, modeId, thinkingOptionId })),
+      agents: agents.map(({ id, name, provider, model, modeId, thinkingOptionId, notes }) => ({ id, name, provider, model, modeId, thinkingOptionId, notes })),
     };
   }
   absoluteDirectory(project.path);
@@ -239,7 +241,7 @@ export async function loadLaunchOptions(paseo: Paseo, projectId?: string, listPr
   const providers = catalog.some(provider => provider.status === "loading") ? await providerCatalog(paseo, project.path, budget(24_000), true) : catalog;
   return {
     projects, project, providers,
-    agents: agents.map(({ id, name, provider, model, modeId, thinkingOptionId }) => ({ id, name, provider, model, modeId, thinkingOptionId })),
+    agents: agents.map(({ id, name, provider, model, modeId, thinkingOptionId, notes }) => ({ id, name, provider, model, modeId, thinkingOptionId, notes })),
   };
 }
 

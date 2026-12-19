@@ -7,12 +7,13 @@ import { cloneElement, useEffect, useState, type ReactElement } from "react";
 import { Modal, Icon, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
 import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
-import { Banner, Button, Chip, EmptyState, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
+import { Banner, Button, Chip, EmptyState, aria, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
+import { AgentPickerList } from "./agent-picker";
 import { StatusSegmented, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignListCard, designStatusList } from "./design";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
-import { cancelQueuedRpc, orchestrateRpc, type DesignStatus } from "../shared/launch";
+import { cancelQueuedRpc, launchOptionsRpc, orchestrateRpc, type DesignStatus } from "../shared/launch";
 import { taskDesignPrompt } from "../shared/canvas/prompts";
 import { designWorkflowId, defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import type { SpacePage } from "../shared/spaces";
@@ -161,7 +162,7 @@ export function DetailMarkButtons({ theme, item, busy, size = "md", onUpdate }: 
  * Full text and core actions of one note: title and ownership meta → state-driven actions → task designs → body →
  * revision snapshots → sessions. Secondary and destructive actions live in the detail's top-right menu.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onManage, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, tab: controlledTab, onTabChange }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, tab: controlledTab, onTabChange }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
@@ -179,8 +180,10 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   children?: readonly BoardItem[]; onOpenItem?: (item: BoardItem) => void; onCreateChild?: () => void;
   /** Links an existing Paseo workspace to this note, and unlinks one that was linked. */
   onBindWorkspace?: () => void; onUnbindWorkspace?: (launchId: string) => void;
-  /** Opens 选择执行 Agent to pick the Paseo Agent 配置 before starting. */
-  onChooseAgent?: () => void;
+  /** Starts the note with the picked Paseo Agent 配置 (null/undefined = Paseo default). */
+  onStart?: (profileId?: string) => void;
+  /** Keeps the parent informed of the inline Agent pick while the phone footer owns the start button. */
+  onProfileChange?: (profileId: string | null) => void;
   /** Opens a page's conversation; defaults to the launch link's own navigation. */
   onOpenSession?: (agentId: string) => void;
   /** Opens 项目管理 from a blocked start (missing role / skills). */
@@ -205,10 +208,13 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const [designSending, setDesignSending] = useState(false);
   const [designError, setDesignError] = useState<string | null>(null);
   const [innerTab, setInnerTab] = useState<"overview" | "designs">("overview");
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+  const [agentMenuOpen, setAgentMenuOpen] = useState(false);
   const tab = controlledTab ?? innerTab;
   const setTab = (next: "overview" | "designs") => { if (controlledTab === undefined) setInnerTab(next); onTabChange?.(next); };
   useEffect(() => { setRepairRevision(null); setActionError(null); if (controlledTab === undefined) setInnerTab("overview"); }, [item.id, item.revision, controlledTab]);
-  const loadHistory = useRpc(readHistoryRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), orchestrateDesign = useRpc(orchestrateRpc), queryClient = useQueryClient();
+  useEffect(() => { setSelectedProfileId(null); setAgentMenuOpen(false); onProfileChange?.(null); }, [item.id]);
+  const loadHistory = useRpc(readHistoryRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), orchestrateDesign = useRpc(orchestrateRpc), loadLaunchOptions = useRpc(launchOptionsRpc), queryClient = useQueryClient();
   const paseo = usePaseo(), toast = useToast();
   const readWorkflows = useRpc(workflowsReadRpc);
   const workflows = useQuery({ queryKey: ["project-notes", "workflows", currentLanguage()],
@@ -237,11 +243,33 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const openSession = openSessionId ? () => { const open = onOpenSession ?? launches?.open; if (open) open(openSessionId); } : undefined;
   const resolution = resolveDetailActions({
     item, phase: phase === "ended" ? null : phase, launchId: launch.launchId, pages, design, startDesign, busy, cancelling,
-    hasSession: openSession !== undefined, hasChooseAgent: onChooseAgent !== undefined, hasDesignAction: onOpenDesign !== undefined,
+    hasSession: openSession !== undefined, hasChooseAgent: !trashed && onStart !== undefined, hasDesignAction: onOpenDesign !== undefined,
     blocked: blockers.length > 0,
   });
   const { waiting, failed } = resolution;
   const queuedLaunchId = resolution.queuedLaunchId;
+  const showAgentPicker = resolution.actions.some(action => action.id === "start") && onStart !== undefined;
+  const agentOptions = useQuery({
+    queryKey: ["project-notes", "launch-options", currentLanguage(), "detail"],
+    queryFn: () => loadLaunchOptions({}),
+    enabled: showAgentPicker, retry: false, staleTime: 60_000, refetchOnWindowFocus: false,
+  });
+  const agents = agentOptions.data?.agents ?? [];
+  const selectedAgent = agents.find(agent => agent.id === selectedProfileId);
+  const selectedAgentLabel = selectedAgent ? selectedAgent.name || selectedAgent.id : t("detailUi.defaultAgent");
+  const selectAgent = (id: string | null) => { setSelectedProfileId(id); setAgentMenuOpen(false); onProfileChange?.(id); };
+  const agentPickerError = agentOptions.isError ? (agentOptions.error instanceof Error ? agentOptions.error.message : t("launchUi.requestFailed")) : null;
+  const agentTrigger = <Pressable key="agent" testID="detail-agent-trigger" accessibilityRole="button" accessibilityLabel={t("detail.chooseAgent")}
+    accessibilityState={{ expanded: agentMenuOpen }} {...aria({ expanded: agentMenuOpen })} disabled={busy}
+    onPress={() => { if (!busy) setAgentMenuOpen(value => !value); }}
+    style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 2, minHeight: 36, paddingHorizontal: space.md, borderRadius: radius.md,
+      borderWidth: hairline, borderColor: agentMenuOpen ? colors.accent : colors.border, backgroundColor: agentMenuOpen ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1, opacity: busy ? 0.5 : 1 })}>
+    <Icon name="Bot" size={16} color={colors.foreground} />
+    <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{selectedAgentLabel}</Text>
+    <Icon name={agentMenuOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
+  </Pressable>;
+  const agentPicker = <AgentPickerList theme={theme} agents={agents} selectedId={selectedProfileId} onSelect={selectAgent}
+    loading={agentOptions.isPending} error={agentPickerError} onRetry={() => void agentOptions.refetch()} maxHeight={320} disabled={busy} elevated testID="detail-agent-list" />;
 
   const closeNewDesign = () => {
     if (designSending) return;
@@ -299,7 +327,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const actionPress: Partial<Record<DetailActionId, () => void>> = {
     restore: () => actions.restore(item),
     copy: () => actions.copy(item),
-    choose: onChooseAgent,
     start: () => actions.start(item),
     edit: () => actions.edit(item),
     session: openSession,
@@ -314,13 +341,20 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     ...(hideStart ? { start: true, choose: true, wake: true, queued: true, cancelQueued: true, reopen: true } : {}),
     ...(hideEdit ? { edit: true } : {}),
   };
-  const primaryRow = resolution.actions
-    .filter(action => !hiddenActions[action.id] && !(item.kind === "task" && action.id === "copy"))
-    .map(action => <Button key={action.id} theme={theme} label={action.label} icon={action.icon} variant={action.variant} tone={action.tone} grow={grow} busy={action.busy} disabled={action.disabled} onPress={actionPress[action.id] ?? (() => undefined)} />);
+  const rowActions = resolution.actions.filter(action => !hiddenActions[action.id] && !(item.kind === "task" && action.id === "copy"));
+  const rowHasChoose = rowActions.some(action => action.id === "choose");
+  const rowEntries: { key: string; node: ReactElement; custom?: boolean }[] = [];
+  for (const action of rowActions) {
+    if (action.id === "choose") {
+      if (showAgentPicker) rowEntries.push({ key: "agent", node: agentTrigger, custom: true });
+      continue;
+    }
+    rowEntries.push({ key: action.id, node: <Button key={action.id} theme={theme} label={action.label} icon={action.icon} variant={action.variant} tone={action.tone} grow={grow} busy={action.busy} disabled={action.disabled}
+      onPress={action.id === "start" && onStart ? () => onStart(selectedProfileId ?? undefined) : actionPress[action.id] ?? (() => undefined)} /> });
+    if (action.id === "start" && showAgentPicker && !rowHasChoose) rowEntries.push({ key: "agent", node: agentTrigger, custom: true });
+  }
   // The phone has its own sticky primary bar and header pencil; an inline row would only leave copy and push the body down.
   const inlineActions = !(compact && hideStart && hideEdit && !trashed);
-
-  const [primaryButton, ...secondaryButtons] = primaryRow.filter((button): button is ReactElement => button !== null);
 
   return <View style={{ gap: space.lg }}>
     <View style={{ gap: space.sm }}>
@@ -378,9 +412,16 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       {blockers.length ? <Banner theme={theme} tone="warning" message={blockers[0]!.message}
         action={onManage ? { label: t("board.managePools"), onPress: onManage } : undefined} /> : null}
       {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
-      {tab === "overview" && inlineActions && !primaryFooter ? <View testID="detail-action-row" style={{ flexDirection: "row", alignItems: "stretch", gap: space.sm, minHeight: 42 }}>
-        {primaryButton ? cloneElement(primaryButton as ReactElement<{ grow?: boolean; variant?: string }>, { grow: true }) : null}
-        {secondaryButtons.map(button => cloneElement(button as ReactElement<{ grow?: boolean; variant?: string }>, { grow: false, variant: "secondary" }))}
+      {tab === "overview" && inlineActions && !primaryFooter ? <View style={{ gap: space.sm }}>
+        <View testID="detail-action-row" style={{ flexDirection: "row", alignItems: "stretch", gap: space.sm, minHeight: 42 }}>
+          {rowEntries.map((entry, index) => entry.custom ? entry.node
+            : cloneElement(entry.node as ReactElement<{ grow?: boolean; variant?: string }>, index === 0 ? { grow: true } : { grow: false, variant: "secondary" }))}
+        </View>
+        {showAgentPicker && agentMenuOpen ? agentPicker : null}
+      </View> : null}
+      {tab === "overview" && primaryFooter && showAgentPicker ? <View testID="detail-agent-picker" style={{ gap: space.sm }}>
+        {agentTrigger}
+        {agentMenuOpen ? agentPicker : null}
       </View> : null}
     </View>
     {showTabs && tab === "designs" ? <View testID="detail-designs" style={{ gap: space.sm }}>

@@ -103,8 +103,8 @@ describe("minimal task editor", () => {
     host.handlers.set("project-notes.launch-options", async () => ({
       projects: [], project: null, providers: [],
       agents: [
-        { id: "implementation", name: "实现", provider: "omp", model: "m", modeId: "full", thinkingOptionId: null },
-        { id: "review", name: "审查", provider: "omp", model: "m", modeId: "plan", thinkingOptionId: null },
+        { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
+        { id: "review", name: "审查", provider: "omp", model: "m", modeId: "plan", thinkingOptionId: null, notes: "用于代码审查" },
         { id: "gemini-hydrogen", name: "Gemini 4 Hydrogen", provider: "gemini", model: "m", modeId: null, thinkingOptionId: null },
         { id: "gemini-neon", name: "Gemini 4 Neon", provider: "gemini", model: "m", modeId: null, thinkingOptionId: null },
         { id: "nameless", name: "", provider: "omp", model: "m", modeId: null, thinkingOptionId: null },
@@ -118,6 +118,10 @@ describe("minimal task editor", () => {
     await press(renderer, "执行 Agent");
     const tree = textOf(renderer);
     expect(tree).toContain("默认（跟随 Paseo）");
+    expect(tree).toContain("自动使用 Paseo 默认配置");
+    expect(tree).toContain("deepseek-v4.1-flash · Oh My Pi · Full access · Max");
+    expect(tree).toContain("用于写代码、改代码、修 bug");
+    expect(tree).toContain("用于代码审查");
     for (const name of ["实现", "审查", "Gemini 4 Hydrogen", "Gemini 4 Neon", "nameless"]) expect(tree).toContain(name);
     await act(async () => renderer.unmount());
   });

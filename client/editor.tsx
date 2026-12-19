@@ -18,6 +18,7 @@ import { analyzeRpc } from "../shared/analyze";
 import type { InferResult } from "../shared/infer";
 import { launchOptionsRpc } from "../shared/launch";
 import { FieldLabel, FormField, MARK_HUES, StatusSegmented } from "./ui";
+import { AgentPickerList } from "./agent-picker";
 
 export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
 export function editorFor(item: BoardItem): Editor { return { original: item, projectId: item.projectId, fields: { ...item, parentId: item.parentId ?? null, poolId: item.poolId ?? null } }; }
@@ -323,10 +324,10 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
               </Text>
               <Icon name={agentOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
             </Pressable>
-            {agentOpen ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-              <Chip theme={theme} label={t("editor.agentDefault")} selected={profileId === undefined} onPress={() => { if (!busy) { setProfileId(undefined); setAgentOpen(false); } }} />
-              {agents.map(agent => <Chip key={agent.id} theme={theme} label={agent.name || agent.id} selected={profileId === agent.id} onPress={() => { if (!busy) { setProfileId(agent.id); setAgentOpen(false); } }} />)}
-            </View> : null}
+            {agentOpen ? <AgentPickerList theme={theme} agents={agents} selectedId={profileId ?? null}
+              onSelect={id => { if (!busy) { setProfileId(id ?? undefined); setAgentOpen(false); } }}
+              loading={agentOptions.isPending} error={agentOptions.isError ? (agentOptions.error instanceof Error ? agentOptions.error.message : t("launchUi.requestFailed")) : null}
+              onRetry={() => void agentOptions.refetch()} disabled={busy} maxHeight={300} /> : null}
           </View>
         </> : null}
       </View> : null}

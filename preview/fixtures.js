@@ -114,8 +114,9 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 let dashboardCount = 0;
 
 const agents = [
-  { id: "implementation", name: "实现", provider: "claude", model: "opus-5.5", modeId: "default", thinkingOptionId: "high" },
-  { id: "review", name: "审查", provider: "codex", model: "gpt-5.5", modeId: "auto", thinkingOptionId: null },
+  { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug、跑测试，按任务说明直接开工。" },
+  { id: "review", name: "审查", provider: "cursor", model: "composer-2.5", modeId: "agent", thinkingOptionId: "high", notes: "用于代码审查、方案复核与风险排查，给出可执行的修改意见。" },
+  { id: "gemini-neon", name: "Gemini 4 Neon", provider: "antigravity", model: "gemini-4-neon", modeId: "ask", thinkingOptionId: "medium", notes: "用于架构讨论、资料调研与开放问题分析。" },
 ];
 const providers = [
   { id: "claude", label: "Claude Code", status: "ready", error: null, defaultModeId: "default",

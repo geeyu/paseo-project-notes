@@ -11,6 +11,7 @@ import { launchOptionsRpc } from "../shared/launch";
 import type { BoardItem } from "../shared/board";
 import type { Pool } from "../shared/taxonomy";
 import { Banner, Button, EmptyState, IconButton, TextField, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { AgentPickerList } from "./agent-picker";
 import { DesignCanvasView } from "./design-canvas-view";
 import type { DesignFocusRequest } from "./board-controller";
 
@@ -185,13 +186,14 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
   const [poolId, setPoolId] = useState<string | null>(defaultPoolId);
   const [noteId, setNoteId] = useState<string | null>(null);
   const [profileId, setProfileId] = useState<string | null>(null);
+  const [agentOpen, setAgentOpen] = useState(false);
   const [taskPickerOpen, setTaskPickerOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const { width } = useWindowDimensions();
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
-    setBrief(""); setPoolId(defaultPoolId); setNoteId(null); setProfileId(null); setTaskPickerOpen(false); setBusy(false); setError(null);
+    setBrief(""); setPoolId(defaultPoolId); setNoteId(null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setBusy(false); setError(null);
   }, [open, defaultPoolId]);
   useEffect(() => {
     if (!open || Platform?.OS !== "web" || typeof window === "undefined") return;
@@ -218,6 +220,7 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
   const agents = options.data?.agents ?? [];
   const sortTasks = [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const selectedTask = noteId ? sortTasks.find(task => task.id === noteId) ?? null : null;
+  const selectedAgent = agents.find(agent => agent.id === profileId);
   const submit = async () => {
     if (!brief.trim() || busy) return;
     setBusy(true); setError(null);
@@ -295,10 +298,17 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
             </View>
             <View style={{ gap: space.xs }}>
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.agentLabel")}</Text>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-                {chip("agent:default", t("designGallery.agentDefault"), profileId === null, () => setProfileId(null))}
-                {agents.map(agent => chip(`agent:${agent.id}`, agent.name, profileId === agent.id, () => setProfileId(agent.id)))}
-              </View>
+              <Pressable accessibilityRole="button" accessibilityLabel={t("designGallery.agentLabel")} aria-expanded={agentOpen} onPress={() => setAgentOpen(value => !value)}
+                style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingHorizontal: space.md, borderRadius: radius.md,
+                  borderWidth: hairline, borderColor: agentOpen ? colors.accent : colors.border, backgroundColor: agentOpen ? toneColor(theme, "accent", "soft") : colors.surface2 }}>
+                <Icon name="Bot" size={15} color={colors.foregroundMuted} />
+                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{selectedAgent?.name || t("designGallery.agentDefault")}</Text>
+                <Icon name={agentOpen ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
+              </Pressable>
+              {agentOpen ? <AgentPickerList theme={theme} agents={agents} selectedId={profileId}
+                onSelect={id => { setProfileId(id); setAgentOpen(false); }}
+                loading={options.isPending} error={options.isError ? errorMessage(options.error, t("launchUi.requestFailed")) : null}
+                onRetry={() => void options.refetch()} disabled={busy} maxHeight={280} /> : null}
             </View>
             <View style={{ flexDirection: "row", gap: space.sm }}>
               {dialogButton("cancel", t("designGallery.newDesignCancel"), false, busy, onClose)}

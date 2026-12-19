@@ -10,7 +10,7 @@ const modelSchema = optionSchema.extend({
 /** A Paseo Agent 配置 (`daemon.agentProfiles`): the preset the dialog offers instead of custom provider knobs. */
 const agentSchema = z.object({
   id: z.string(), name: z.string(), provider: z.string(), model: z.string().nullable(),
-  modeId: z.string().nullable(), thinkingOptionId: z.string().nullable(),
+  modeId: z.string().nullable(), thinkingOptionId: z.string().nullable(), notes: z.string().nullable().optional(),
 });
 const providerSchema = z.object({
   id: z.string(), label: z.string(), status: z.string(), error: z.string().nullable(),

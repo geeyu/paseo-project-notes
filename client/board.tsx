@@ -99,11 +99,11 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     openDesign, openDesignArtboard, openDesignReport, view, switchView, exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen,
     manageOpen, setManageOpen, openMenu, closedSections, toggleSection, sheet, setSheet, sheetItem, editor, editorParent, editorRepos,
     editorChangedElsewhere, latestEditorItem, detailTree, detailChildren, detailOnOpenSpace, openCreate, cancelEditor, backFromDetail,
-    dismissSheet, updateDraft, save, launchItem, launchOpen, closeLaunch, chooseAgent, chooseAgentFromDetail, bindItem,
+    dismissSheet, updateDraft, save, launchItem, launchOpen, closeLaunch, chooseAgent, bindItem,
     setBindItem, purgeItem, setPurgeItem, purging, confirmPurge, actionPurge, actionEmptyTrash, operationError, setOperationError, pendingKey,
     selectedIds, setSelectedIds, selectedItems, toggleSelect, moving, setMoving, bulkBusy, bulkChange, bulkDelete, moveSelected, cardMenu, setCardMenu,
     launches, openAgent, openWorkspace, quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, quickNote,
-    changeQuick, quickFor, restoreVersion, repairHistory, unbindWorkspaceFrom, openDetail, actions, filing, unavailable, unavailableText,
+    changeQuick, quickFor, restoreVersion, repairHistory, unbindWorkspaceFrom, openDetail, startNote, actions, filing, unavailable, unavailableText,
   } = c;
 
   // Phones: one status page at a time behind three tabs, swiped or tapped.
@@ -111,6 +111,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const [pagerWidth, setPagerWidth] = useState(0);
   const [detailMenuOpen, setDetailMenuOpen] = useState(false);
   const [detailTab, setDetailTab] = useState<"overview" | "designs">("overview");
+  const [detailProfileId, setDetailProfileId] = useState<string | null>(null);
   const [cancellingDetail, setCancellingDetail] = useState(false);
   const [kindMenuOpen, setKindMenuOpen] = useState(false);
   const [designCardMenu, setDesignCardMenu] = useState<DesignLibraryEntryView | null>(null);
@@ -119,7 +120,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const pagerRef = useRef<ElementRef<typeof ScrollView>>(null);
   const queryClient = useQueryClient();
   const cancelQueuedCall = useRpc(cancelQueuedRpc);
-  useEffect(() => { setDetailTab("overview"); }, [sheetItem?.id, sheetItem?.revision]);
+  useEffect(() => { setDetailTab("overview"); setDetailProfileId(null); }, [sheetItem?.id]);
   // Switching views leaves any selection behind, so task-only actions never apply to another kind.
   useEffect(() => { setSelectedIds(null); }, [view, setSelectedIds]);
 
@@ -184,7 +185,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const compactActions = sheetItem && compact && sheet?.mode === "detail" ? resolveDetailActions({
     item: sheetItem, phase: compactLaunch?.phase === "ended" ? null : compactLaunch?.phase ?? null, launchId: compactLaunch?.launchId ?? null, pages: detailSpacePages,
     design: designs[sheetItem.id] ?? null, busy: pendingKey === itemKey(sheetItem) || quickBusy, cancelling: cancellingDetail,
-    hasSession: Boolean(compactLaunch?.agentId && openAgent), hasChooseAgent: !sheetItem.deletedAt && Boolean(chooseAgentFromDetail),
+    hasSession: Boolean(compactLaunch?.agentId && openAgent), hasChooseAgent: !sheetItem.deletedAt,
     hasDesignAction: Boolean(openDesign),
   }) : null;
   const cancelCompactQueued = async (launchId: string) => {
@@ -205,8 +206,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     switch (id) {
       case "restore": return () => actions.restore(sheetItem);
       case "copy": return () => actions.copy(sheetItem);
-      case "choose": return () => chooseAgentFromDetail(sheetItem);
-      case "start": case "wake": return () => actions.start(sheetItem);
+      case "start": case "wake": return () => { setOperationError(null); void startNote(sheetItem, undefined, detailProfileId ?? undefined); };
       case "edit": return () => actions.edit(sheetItem);
       case "session": return compactLaunch?.agentId ? () => openAgent?.(compactLaunch.agentId!) : undefined;
       case "designMain": return () => openDesign(sheetItem.id, null, designs[sheetItem.id]?.slug ?? null);
@@ -472,7 +472,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         onManage={() => setManageOpen(true)}
         parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
         onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
-        onOpenItem={target => openDetail(target, true)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}
+        onOpenItem={target => openDetail(target, true)} onStart={profileId => { setOperationError(null); void startNote(sheetItem, undefined, profileId); }} onProfileChange={setDetailProfileId}
         onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} onOpenSpace={detailOnOpenSpace} /> : null}
     </WideSheet>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
@@ -513,7 +513,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
           tab={detailTab} onTabChange={setDetailTab} onManage={() => setManageOpen(true)}
           parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
           onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
-          onOpenItem={target => openDetail(target, true)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}
+          onOpenItem={target => openDetail(target, true)} onStart={profileId => { setOperationError(null); void startNote(sheetItem, undefined, profileId); }} onProfileChange={setDetailProfileId}
           onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} onOpenSpace={detailOnOpenSpace} />
       </ScrollView>
       {!compactTaskControlsHidden && compactPrimary ? <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>

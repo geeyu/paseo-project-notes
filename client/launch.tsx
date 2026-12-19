@@ -4,12 +4,13 @@ import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { launchOptionsRpc, orchestrateRpc } from "../shared/launch";
 import { workflowsReadRpc } from "../shared/workflows";
 import { Banner, Button, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { designWorkflowId } from "./workflow-form";
+import { AgentPickerList } from "./agent-picker";
 
 function errorMessage(error: unknown) { return error instanceof Error ? error.message : t("launchUi.requestFailed"); }
 function newLaunchId() { return `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`; }
@@ -92,15 +93,8 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, navigation
           </View>
           <View style={{ gap: space.xs }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("launchUi.agentLabel")}</Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-              {pick("default", t("launchUi.agentDefault"), profileId === null, () => setProfileId(null))}
-              {agents.map(agent => pick(agent.id, agent.name || agent.id, profileId === agent.id, () => setProfileId(agent.id)))}
-            </View>
-            {options.isPending ? <View accessibilityRole="progressbar" accessibilityLabel={t("launchUi.loading")} style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-              <ActivityIndicator size="small" color={colors.foregroundMuted} />
-              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("launchUi.loading")}</Text>
-            </View> : null}
-            {options.isError ? <Banner theme={theme} tone="danger" message={errorMessage(options.error)} action={{ label: t("launchUi.reload"), onPress: () => void options.refetch() }} /> : null}
+            <AgentPickerList theme={theme} agents={agents} selectedId={profileId} onSelect={setProfileId}
+              loading={options.isPending} error={options.isError ? errorMessage(options.error) : null} onRetry={() => void options.refetch()} disabled={launching} maxHeight={280} />
           </View>
           {showModes ? <View accessibilityRole="tablist" style={{ flexDirection: "row", padding: 3, gap: space.xxs, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
             {([
