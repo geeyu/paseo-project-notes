@@ -9,12 +9,15 @@ const host = vi.hoisted(() => ({
   calls: [] as Array<{ name: string; input: unknown }>,
   toasts: [] as string[],
   canvas: [] as Array<Record<string, unknown>>,
+  width: 1200,
+  os: "web",
 }));
 
 vi.mock("react-native", () => ({
-  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator",
+  Platform: { get OS() { return host.os; } },
   SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
-  StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1200, height: 800, scale: 1, fontScale: 1 }),
+  StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: host.width, height: 800, scale: 1, fontScale: 1 }),
 }));
 vi.mock("../client/design-canvas-view", () => ({
   DesignCanvasView: (props: Record<string, unknown>) => {
@@ -68,7 +71,7 @@ async function render(element: ReactNode) {
 }
 
 beforeEach(() => {
-  host.handlers.clear(); host.calls.length = 0; host.toasts.length = 0; host.canvas.length = 0;
+  host.handlers.clear(); host.calls.length = 0; host.toasts.length = 0; host.canvas.length = 0; host.width = 1200; host.os = "web";
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   host.handlers.set("project-notes.report.list", async () => ({ exports: [] }));
 });
@@ -195,6 +198,28 @@ describe("DesignCardMenu", () => {
 });
 
 describe("NewDesignDialog", () => {
+  it("centers on wide web and docks near the top on phones and native", async () => {
+    host.handlers.set("project-notes.launch-options", async () => ({ projects: [], project: null, providers: [], agents: [] }));
+    const layoutOf = (renderer: ReactTestRenderer) => {
+      const node = renderer.root.findAll(candidate => is(candidate, "KeyboardAvoidingView"))[0]!;
+      return Object.assign({}, ...[node.props.style].flat(Infinity).filter(Boolean));
+    };
+    const props = { theme, open: true, defaultPoolId: null, pools: [], tasks: [], onClose: () => undefined };
+    const desktop = await render(createElement(NewDesignDialog, props));
+    expect(layoutOf(desktop)).toMatchObject({ justifyContent: "center", paddingTop: 0 });
+    await act(async () => desktop.unmount());
+
+    host.width = 390;
+    const phone = await render(createElement(NewDesignDialog, props));
+    expect(layoutOf(phone)).toMatchObject({ justifyContent: "flex-start", paddingTop: 48 });
+    await act(async () => phone.unmount());
+
+    host.width = 1200; host.os = "ios";
+    const native = await render(createElement(NewDesignDialog, props));
+    expect(layoutOf(native)).toMatchObject({ justifyContent: "flex-start", paddingTop: 48 });
+    await act(async () => native.unmount());
+  });
+
   it("submits the brief with ownership, optional task and agent profile, then opens the started chat", async () => {
     const onClose = vi.fn();
     const openAgent = vi.fn();

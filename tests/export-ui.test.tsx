@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, createElement, type ReactNode } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -34,7 +34,7 @@ vi.mock("@getpaseo/plugin/client/react-native", () => {
     useToast: () => ({ show: (message: string, options?: { variant?: string }) => { host.toasts.push({ message, ...(options?.variant ? { variant: options.variant } : {}) }); } }) };
 });
 
-const { ExportPanel } = await import("../client/export");
+const { ExportPanel, displayShareUrl } = await import("../client/export");
 
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger"].map(key => [key, "#111111"])) } as never;
 const is = (node: ReactTestInstance, type: string) => (node.type as unknown) === type;
@@ -70,6 +70,8 @@ beforeEach(() => {
   });
 });
 
+afterEach(() => { vi.unstubAllGlobals(); });
+
 async function mount(extra: Record<string, unknown> = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let renderer!: ReactTestRenderer;
@@ -77,6 +79,35 @@ async function mount(extra: Record<string, unknown> = {}) {
   await flush();
   return renderer;
 }
+
+describe("displayShareUrl", () => {
+  const share = `http://192.168.1.2:18788/s/${"a".repeat(32)}/`;
+  it("rewrites to the remote web host and keeps loopback and native links on the LAN address", () => {
+    vi.stubGlobal("location", { hostname: "100.100.1.1" });
+    expect(displayShareUrl(share)).toBe(`http://100.100.1.1:18788/s/${"a".repeat(32)}/`);
+    vi.stubGlobal("location", { hostname: "localhost" });
+    expect(displayShareUrl(share)).toBe(share);
+    vi.stubGlobal("location", { hostname: "127.0.0.1" });
+    expect(displayShareUrl(share)).toBe(share);
+    host.os = "ios";
+    vi.stubGlobal("location", { hostname: "100.100.1.1" });
+    expect(displayShareUrl(share)).toBe(share);
+  });
+
+  it("shows the remote web host in the active share list and the single-design card", async () => {
+    vi.stubGlobal("location", { hostname: "100.100.1.1" });
+    host.handlers.set("project-notes.report.list", async () => ({ exports: [servingRecord()] }));
+    const renderer = await mount();
+    expect(textOf(renderer)).toContain(`http://100.100.1.1:18788/s/${"a".repeat(32)}`);
+    expect(textOf(renderer)).not.toContain("http://192.168.1.2");
+    await act(async () => renderer.unmount());
+
+    const single = await mount({ singleDesign: { key: "note-1", slug: "home", title: "首页改版" } });
+    expect(textOf(single)).toContain(`http://100.100.1.1:18788/s/${"a".repeat(32)}`);
+    expect(textOf(single)).not.toContain("http://192.168.1.2");
+    await act(async () => single.unmount());
+  });
+});
 
 describe("share manager", () => {
   it("lists only active shares, shows the count and stops a share immediately", async () => {

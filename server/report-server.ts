@@ -11,8 +11,9 @@ import { z } from "zod";
 import { exportRecordSchema } from "../shared/report";
 
 /**
- * Read-only LAN report server. It binds one concrete IPv4 address (never 0.0.0.0/::), serves only a share's static
- * export folder under /s/<shareId>/, answers GET/HEAD only and sends no-store/nosniff on every response.
+ * Read-only LAN report server. The display host stays one concrete IPv4 address (never 0.0.0.0/::); the hub listens on
+ * every interface so physical LAN, loopback and virtual overlays all reach it, except an explicit --local loopback run.
+ * It serves only a share's static export folder under /s/<shareId>/, answers GET/HEAD only and sends no-store/nosniff.
  */
 
 const SHARE_ID = /^[a-f0-9]{32}$/;
@@ -250,13 +251,16 @@ export function isPortFree(host: string, port: number): Promise<boolean> {
   });
 }
 
-/** First port in [start, end] free on both loopback and the target LAN address. */
+/** First port in [start, end] free on both loopback and the listen address (all interfaces for LAN shares). */
 export async function findFreeReportPort(host: string, start = DEFAULT_REPORT_PORT, end = REPORT_PORT_MAX): Promise<number> {
   const bindHost = assertBindHost(host);
-  const targets = bindHost === "127.0.0.1" ? ["127.0.0.1"] : ["127.0.0.1", bindHost];
+  const targets = bindHost === "127.0.0.1" ? ["127.0.0.1"] : ["0.0.0.0", "127.0.0.1"];
   for (let port = start; port <= end; port += 1) {
-    const free = await Promise.all(targets.map(target => isPortFree(target, port)));
-    if (free.every(Boolean)) return port;
+    let free = true;
+    for (const target of targets) {
+      if (!(await isPortFree(target, port))) { free = false; break; }
+    }
+    if (free) return port;
   }
   throw new Error(`端口 ${start}-${end} 均已被占用`); // i18n-ignore
 }
@@ -340,7 +344,8 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
   const host = assertBindHost(options.host);
   const port = await resolvePort(host, options.port);
   const server = http.createServer(createRequestHandler(shareId => resolveServingDir(root, shareId)));
-  const actualPort = await listenOn(server, host, port);
+  // --local stays loopback-only; LAN shares listen on every interface so physical LAN, loopback and virtual overlays all reach the hub.
+  const actualPort = await listenOn(server, host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0", port);
   return {
     baseUrl: `http://${host}:${actualPort}`,
     host,
@@ -405,15 +410,15 @@ export function tcpAlive(host: string, port: number, timeoutMs = 800): Promise<b
 }
 
 /** Confirms a listener is this plugin's report server, not another service that took the port. */
-export function verifyReportServer(host: string, port: number, timeoutMs = 800): Promise<boolean> {
-  return new Promise(resolve => {
+export async function verifyReportServer(host: string, port: number, timeoutMs = 800): Promise<boolean> {
+  const probe = (target: string) => new Promise<boolean>(resolve => {
     let settled = false;
     const finish = (value: boolean) => {
       if (settled) return;
       settled = true;
       resolve(value);
     };
-    const req = http.get({ host, port, path: HEALTH_PATH, timeout: timeoutMs }, res => {
+    const req = http.get({ host: target, port, path: HEALTH_PATH, timeout: timeoutMs }, res => {
       const chunks: Buffer[] = [];
       res.on("data", chunk => chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
       res.on("end", () => {
@@ -427,6 +432,9 @@ export function verifyReportServer(host: string, port: number, timeoutMs = 800):
     req.on("timeout", () => { req.destroy(); finish(false); });
     req.on("error", () => finish(false));
   });
+  if (host === "127.0.0.1") return probe("127.0.0.1");
+  // A LAN hub listens on every interface, so loopback answers even when the recorded LAN address is not reachable.
+  return (await probe(host)) || probe("127.0.0.1");
 }
 
 /** Stops the recorded hub process after validating its concrete bind address; never signals this process or pid 1. */

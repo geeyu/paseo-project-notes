@@ -337,7 +337,7 @@ describe("NotesSurface actions", () => {
 
   it("selects tasks and moves them to a pool in one pass", async () => {
     applyWrites(); const root = await mount();
-    await press(root, "更多操作"); await press(root, "多选");
+    await press(root, "多选");
     await press(root, "选择：上线检查");
     expect(texts(root)).toContain("已选 1");
     await press(root, "移动到…");
@@ -353,13 +353,13 @@ describe("NotesSurface actions", () => {
     serverBoard = { projectId: "prj_git", revision: 1, items: [taskItem, { ...taskItem, id: "7a1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", kind: "prompt", title: "常用提示词", body: "内容" }] };
     serverRevision = "rev-1";
     const root = await mount();
-    await press(root, "更多操作"); await press(root, "多选");
+    await press(root, "多选");
     await press(root, "选择：上线检查");
     expect(texts(root)).toContain("已选 1");
     // Switching 任务 → 提示词 leaves multi-select instead of carrying task selection across kinds.
     await press(root, "指令");
     expect(texts(root)).not.toContain("已选 1");
-    await press(root, "更多操作"); await press(root, "多选");
+    await press(root, "多选");
     await press(root, "选择：常用提示词");
     const bar = () => root.findAll(node => is(node, "ScrollView") && node.props.horizontal === true)
       .map(node => node.findAll(child => is(child, "Text")).flatMap(child => child.children).filter((child): child is string => typeof child === "string"))
@@ -494,7 +494,7 @@ describe("NotesSurface actions", () => {
   it("copies a prompt from its row and opens sheets and menus without any RPC", async () => {
     serverBoard = { ...board(1), items: [...board(1).items, { ...board(1).items[0]!, id: "5b2c3d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", kind: "prompt", title: "评审提示词", body: "只看正确性" }] };
     const root = await mount();
-    await press(root, "更多操作"); await press(root, "指令");
+    await press(root, "指令");
     const before = host.calls.length + host.calls.filter(call => call.method === "project-notes.design-status" || call.method === "project-notes.space-panel" || call.method === "project-notes.workflows.read").length;
     await press(root, "复制：评审提示词");
     expect(host.copies).toEqual(["只看正确性"]);
@@ -508,8 +508,11 @@ describe("NotesSurface actions", () => {
     expect(metaText).not.toContain("截止");
     expect(metaText).not.toContain("标签");
     await press(root, "更多");
-    const menuLabels = root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel).map(node => node.props.accessibilityLabel);
-    expect(menuLabels).toEqual(expect.arrayContaining(["复制内容", "移动到项目", "置顶", "标为重点", "移入回收站"]));
+    const modal = root.findAll(node => is(node, "Modal") && node.props.title === "更多").at(-1)!;
+    const menuLabels = modal.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel).map(node => node.props.accessibilityLabel);
+    expect(menuLabels).toEqual(expect.arrayContaining(["复制内容", "移动到项目", "移入回收站"]));
+    expect(menuLabels).not.toContain("置顶");
+    expect(menuLabels).not.toContain("标为重点");
     // The design line reads on its own while the board shows; the presses here must add no read or write.
     expect(host.calls.slice(before).map(call => call.method).filter(method => method !== "project-notes.design-status")).toEqual([]);
   });
@@ -601,6 +604,43 @@ describe("large-board search", () => {
     await advance(160);
     expect(texts(root)).toContain("任务 3999");
     expect(texts(root)).not.toContain("任务 0");
+  });
+});
+
+describe("desktop primary actions", () => {
+  it("exposes pin and priority in the detail header and drops them from the more menu", async () => {
+    applyWrites();
+    const root = await mount();
+    await press(root, "上线检查");
+    await press(root, "置顶");
+    await advance(0);
+    expect(writes().at(-1)!.input.operation).toMatchObject({ type: "update", fields: { pinned: true } });
+    expect(pressables(root, "取消置顶").length).toBeGreaterThan(0);
+    await press(root, "标为重点");
+    await advance(0);
+    expect(writes().at(-1)!.input.operation).toMatchObject({ type: "update", fields: { priority: "high" } });
+    expect(pressables(root, "取消重点").length).toBeGreaterThan(0);
+    await press(root, "更多");
+    const menuNode = root.findAll(node => is(node, "Modal") && node.props.title === "更多").at(-1)!;
+    const menuLabels = menuNode.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
+    expect(menuLabels).toEqual(expect.arrayContaining(["复制内容", "移入回收站"]));
+    expect(menuLabels).not.toContain("取消置顶");
+    expect(menuLabels).not.toContain("取消重点");
+  });
+
+  it("exposes multi-select in the desktop toolbar and keeps only global tools in the desktop more menu", async () => {
+    const root = await mount();
+    expect(pressables(root, "多选")).toHaveLength(1);
+    await press(root, "多选");
+    expect(texts(root)).toContain("已选 0");
+    await press(root, "取消选择");
+    expect(texts(root)).not.toContain("已选 0");
+    await press(root, "更多操作");
+    const menuNode = root.findAll(node => is(node, "Modal") && node.props.title === "更多操作").at(-1)!;
+    const menuLabels = menuNode.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
+    expect(menuLabels).toEqual(["项目管理", "分享管理"]);
+    expect(texts(menuNode).join("\n")).not.toContain("视图类型");
+    expect(texts(menuNode).join("\n")).not.toContain("归档");
   });
 });
 

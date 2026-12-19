@@ -166,6 +166,33 @@ describe("detail action state machine", () => {
 });
 
 describe("phone detail footer", () => {
+  it("exposes pin and priority in the compact detail header and keeps them out of the more menu", async () => {
+    host.handlers.set("project-notes.write", async (input: { operation: { type: string; id: string; fields?: Record<string, unknown> } }) => {
+      serverBoard = { ...serverBoard, revision: serverBoard.revision + 1,
+        items: serverBoard.items.map(item => item.id === input.operation.id ? { ...item, ...(input.operation.fields ?? {}), revision: item.revision + 1 } : item) };
+      return { board: serverBoard, itemId: input.operation.id, replayed: false };
+    });
+    const root = await mount({ compact: true, services: { directory: fakeDirectory([]), quick: fakeQuick([]) } });
+    await press(root, "修复登录超时");
+    await advance(0);
+    const detail = () => root.findAll(node => is(node, "View") && node.props.testID === "compact-detail")[0]!;
+    expect(labels(detail())).toEqual(expect.arrayContaining(["置顶", "标为重点"]));
+    await press(root, "置顶");
+    await advance(0);
+    expect(calls("project-notes.write").at(-1)).toMatchObject({ operation: { type: "update", fields: { pinned: true } } });
+    expect(labels(detail())).toContain("取消置顶");
+    await press(root, "标为重点");
+    await advance(0);
+    expect(calls("project-notes.write").at(-1)).toMatchObject({ operation: { type: "update", fields: { priority: "high" } } });
+    expect(labels(detail())).toContain("取消重点");
+    await press(root, "更多");
+    const modal = root.findAll(node => is(node, "Modal") && node.props.title === "更多").at(-1)!;
+    const menuLabels = modal.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
+    expect(menuLabels).toEqual(expect.arrayContaining(["复制内容", "移入回收站"]));
+    expect(menuLabels).not.toContain("取消置顶");
+    expect(menuLabels).not.toContain("取消重点");
+  });
+
   it("shows 打开会话 for a running task, opens the existing agent and never starts a duplicate session", async () => {
     const root = await mount({ compact: true, services: { directory: fakeDirectory([liveAgent()]), quick: fakeQuick([]) } });
     await press(root, "修复登录超时");

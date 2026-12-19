@@ -238,6 +238,8 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
     <Text style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{label}</Text>
   </Pressable>;
   const narrow = width > 0 && width < 600;
+  // Phones dock near the top so the virtual keyboard never covers the brief; wide web windows center the dialog.
+  const phoneDock = narrow || Platform?.OS !== "web";
   const dialogButton = (key: string, label: string, primary: boolean, disabled: boolean, onPress: () => void) => <Pressable key={key}
     accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, busy }} disabled={disabled} onPress={onPress}
     style={({ pressed }) => ({ flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: space.md, borderRadius: radius.md,
@@ -254,7 +256,8 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
       style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.42)" }} />
     <SafeAreaView style={[overlay.through, { flex: 1 }]}>
       <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={[overlay.through, { flex: 1, alignItems: "center", paddingHorizontal: space.md, paddingTop: narrow ? 48 : space.sm }]}>
+        style={[overlay.through, { flex: 1, alignItems: "center", paddingHorizontal: phoneDock ? space.md : space.xl,
+          ...(phoneDock ? { justifyContent: "flex-start", paddingTop: 48 } : { justifyContent: "center", paddingTop: 0, paddingBottom: space.xl }) }]}>
         <View {...({ role: "dialog", "aria-label": t("designGallery.newDesignTitle") } as object)}
           style={{ width: "100%", maxWidth: 560, maxHeight: "92%", borderRadius: 16, borderWidth: hairline, borderColor: colors.border,
             backgroundColor: colors.surface0, overflow: "hidden", boxShadow: "0px 12px 32px rgba(15, 23, 42, 0.22)" } as object}>

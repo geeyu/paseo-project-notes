@@ -135,6 +135,28 @@ export function resolveDetailActions(input: DetailActionInput): DetailActionReso
   };
 }
 
+/** Exposed pin and priority toggles for the detail header; trashed notes render their own restore/purge actions. */
+export function DetailMarkButtons({ theme, item, busy, size = "md", onUpdate }: {
+  theme: PluginTheme; item: BoardItem; busy: boolean; size?: "sm" | "md";
+  onUpdate(patch: Partial<Pick<BoardItem, "pinned" | "priority">>): void;
+}) {
+  const { colors } = theme;
+  const edge = size === "sm" ? 32 : 36;
+  const button = (key: "pin" | "priority", on: boolean, label: string, icon: string, tone: "warning" | "danger", onPress: () => void) =>
+    <Pressable key={key} testID={`detail-${key}`} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: on, disabled: busy }}
+      disabled={busy} onPress={onPress} hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+      style={({ pressed }) => ({ width: edge, height: edge, alignItems: "center", justifyContent: "center", borderRadius: radius.md,
+        borderWidth: hairline, borderColor: on ? toneColor(theme, tone, "line") : "transparent",
+        backgroundColor: on ? toneColor(theme, tone, "soft") : pressed ? colors.surface2 : "transparent", opacity: busy ? 0.5 : pressed ? 0.8 : 1 })}>
+      <Icon name={icon} size={16} color={on ? toneColor(theme, tone, "mark") : colors.foregroundMuted} />
+    </Pressable>;
+  return <View style={{ flexDirection: "row", alignItems: "center", gap: space.xxs }}>
+    {button("pin", item.pinned, item.pinned ? t("detail.unpin") : t("detail.pin"), "Pin", "warning", () => onUpdate({ pinned: !item.pinned }))}
+    {button("priority", item.priority === "high", item.priority === "high" ? t("detail.unmarkPriority") : t("detail.markPriority"),
+      "Flag", "danger", () => onUpdate({ priority: item.priority === "high" ? "normal" : "high" }))}
+  </View>;
+}
+
 /**
  * Full text and core actions of one note: title and ownership meta → state-driven actions → task designs → body →
  * revision snapshots → sessions. Secondary and destructive actions live in the detail's top-right menu.

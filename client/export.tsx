@@ -16,6 +16,21 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
+/** Cross-machine links reuse the host the board itself is served from; loopback and native keep the LAN address. */
+export function displayShareUrl(rawUrl: string): string {
+  if (Platform?.OS !== "web") return rawUrl;
+  const hostname = globalThis.location?.hostname;
+  if (!hostname || hostname === "localhost" || hostname === "127.0.0.1") return rawUrl;
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return rawUrl;
+    url.hostname = hostname;
+    return url.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
 /** Share manager: active LAN shares in the global entry, or one design's share card. */
 export function ExportPanel({ theme, open, onClose, singleDesign = null }: { theme: PluginTheme; open: boolean; onClose(): void; singleDesign?: { key: string; slug: string; title: string } | null }) {
   const { colors } = theme;
@@ -111,18 +126,19 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
   </View>;
 
   const currentUrl = currentSingle?.url;
+  const currentDisplayUrl = currentUrl ? displayShareUrl(currentUrl) : null;
   const singleBody = single ? <>
     <View style={{ gap: space.xs, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.lg, backgroundColor: colors.surface1, padding: space.md }}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
         <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "700" }}>{single.title || single.slug}</Text>
-        {currentSingle && currentUrl && !currentUrl.startsWith("file://") ? livePill : null}
+        {currentSingle && currentDisplayUrl && !currentUrl?.startsWith("file://") ? livePill : null}
       </View>
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("reportExport.privacyHint")}</Text>
     </View>
-    {currentSingle && currentUrl ? <View style={{ borderWidth: hairline, borderColor: toneColor(theme, "success", "line"), backgroundColor: toneColor(theme, "success", "soft"), borderRadius: radius.lg, padding: space.md, gap: space.sm }}>
-      <Text selectable style={{ color: colors.foreground, fontSize: fontSize.small }}>{currentUrl}</Text>
-      {shareActions(currentUrl, currentSingle.id, currentSingle.status === "serving")}
-      {currentUrl.startsWith("file://") ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("reportExport.resultOfflineHint")}</Text> : null}
+    {currentSingle && currentDisplayUrl ? <View style={{ borderWidth: hairline, borderColor: toneColor(theme, "success", "line"), backgroundColor: toneColor(theme, "success", "soft"), borderRadius: radius.lg, padding: space.md, gap: space.sm }}>
+      <Text selectable style={{ color: colors.foreground, fontSize: fontSize.small }}>{currentDisplayUrl}</Text>
+      {shareActions(currentDisplayUrl, currentSingle.id, currentSingle.status === "serving")}
+      {currentUrl?.startsWith("file://") ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("reportExport.resultOfflineHint")}</Text> : null}
     </View> : <>
       <View style={{ gap: space.xs }}>
         <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("reportExport.modeLabel")}</Text>
@@ -141,14 +157,17 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
       : serving.length === 0 ? <EmptyState theme={theme} icon="Share2" tone="neutral" title={t("reportExport.emptyTitle")} message={t("reportExport.emptyMessage")} />
         : <>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("reportExport.activeCount", { count: serving.length })}</Text>
-          {serving.map(record => <View key={record.id} style={{ borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface1, padding: space.md, gap: space.sm }}>
-            <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
-              <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "700" }}>{record.title}</Text>
-              {livePill}
-            </View>
-            {record.url ? <Text selectable style={{ color: colors.accent, fontSize: fontSize.meta, flexShrink: 1 }}>{record.url}</Text> : null}
-            {record.url ? shareActions(record.url, record.id, true) : null}
-          </View>)}
+          {serving.map(record => {
+            const url = record.url ? displayShareUrl(record.url) : "";
+            return <View key={record.id} style={{ borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface1, padding: space.md, gap: space.sm }}>
+              <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
+                <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "700" }}>{record.title}</Text>
+                {livePill}
+              </View>
+              {url ? <Text selectable style={{ color: colors.accent, fontSize: fontSize.meta, flexShrink: 1 }}>{url}</Text> : null}
+              {url ? shareActions(url, record.id, true) : null}
+            </View>;
+          })}
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, textAlign: "center", lineHeight: 17 }}>{t("reportExport.footerHint")}</Text>
         </>;
 

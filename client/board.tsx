@@ -5,7 +5,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type ReactNode } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot, type NoteKind, type TaskStatus } from "../shared/board";
-import { NoteDetail, detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail";
+import { DetailMarkButtons, NoteDetail, detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail";
 import { WideSheet } from "./wide-sheet";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { EditorForm, editorFor } from "./editor";
@@ -286,6 +286,8 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     {view === "design" ? null : viewSegmented}
     {kindSegmented}
     {filterButton}
+    {view === "design" ? null : <IconButton theme={theme} icon="CheckSquare" label={selectedIds ? t("library.cancelSelect") : t("library.select")}
+      active={selectedIds !== null} onPress={() => setSelectedIds(current => current ? null : new Set())} />}
     <IconButton theme={theme} icon="Archive" label={t("board.completed")} onPress={() => setArchiveTab("done")} />
     {sync}{create}{more}
   </Toolbar>;
@@ -295,12 +297,17 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     { key: "kind-idea", label: `${t("library.ideas")} (${kindCounts.idea})`, icon: KIND_ICONS.idea, onPress: () => { switchView("idea"); setKindMenuOpen(false); } },
     { key: "kind-prompt", label: `${t("library.prompts")} (${kindCounts.prompt})`, icon: KIND_ICONS.prompt, onPress: () => { switchView("prompt"); setKindMenuOpen(false); } },
   ];
-  const menuActions: MenuAction[] = [
-    ...(compact ? [] : kindActions.map(action => ({ ...action, section: t("board.sectionViewType") }))),
+  const archiveMenus: MenuAction[] = compact ? [
     { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: activeItems.filter(item => item.kind === "task" && item.status === "done").length }), onPress: () => { setMenuOpen(false); setArchiveTab("done"); } },
     { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
+  ] : [];
+  const selectMenus: MenuAction[] = compact && view !== "design" ? [
+    { key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => { setMenuOpen(false); setSelectedIds(current => current ? null : new Set()); } },
+  ] : [];
+  const menuActions: MenuAction[] = [
+    ...archiveMenus,
     { key: "manage-pools", section: t("board.sectionTools"), label: t("board.managePools"), icon: "FolderTree", onPress: () => { setMenuOpen(false); setManageOpen(true); } },
-    ...(view === "design" ? [] : [{ key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => { setMenuOpen(false); setSelectedIds(current => current ? null : new Set()); } }]),
+    ...selectMenus,
     { key: "export", section: t("board.sectionTools"), label: t("board.shareManager"), icon: "Share2", onPress: () => { setMenuOpen(false); openExportPlain(); } },
   ];
 
@@ -455,7 +462,8 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
     
         </WideSheet>) : null}
-    <WideSheet theme={theme} title={sheetTitle} open={sheet?.mode === "detail" && sheetItem !== null && !compact} onClose={dismissSheet} onMore={sheetItem ? () => setDetailMenuOpen(true) : undefined} moreLabel={t("detail.more")}>
+    <WideSheet theme={theme} title={sheetTitle} open={sheet?.mode === "detail" && sheetItem !== null && !compact} onClose={dismissSheet} onMore={sheetItem ? () => setDetailMenuOpen(true) : undefined} moreLabel={t("detail.more")}
+      actions={sheetItem && !sheetItem.deletedAt ? <DetailMarkButtons theme={theme} item={sheetItem} busy={pendingKey === itemKey(sheetItem) || quickBusy} onUpdate={patch => actions.update(sheetItem, patch)} /> : undefined}>
       {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
       {sheet?.mode === "detail" && sheetItem ? <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={slug => openDesign(sheetItem.id, null, slug ?? null)} onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(sheetItem.id, artboardId, slug ?? null)} onOpenDesignReport={(reportId, slug) => openDesignReport(sheetItem.id, reportId, slug ?? null)} {...filing(sheetItem)}
         onManage={() => setManageOpen(true)}
@@ -491,6 +499,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.xs, paddingVertical: 2, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
         <IconButton theme={theme} icon="ChevronLeft" size="sm" label={t("board.backToNotes")} onPress={backFromDetail} />
         <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "600" }}>{sheetTitle}</Text>
+        {!sheetItem.deletedAt ? <DetailMarkButtons theme={theme} item={sheetItem} busy={pendingKey === itemKey(sheetItem) || quickBusy} size="sm" onUpdate={patch => actions.update(sheetItem, patch)} /> : null}
         <IconButton theme={theme} icon="Pencil" size="sm" label={t("detail.edit")} disabled={pendingKey === itemKey(sheetItem) || quickBusy} onPress={() => actions.edit(sheetItem)} />
         <IconButton theme={theme} icon="Ellipsis" size="sm" label={t("detail.more")} onPress={() => setDetailMenuOpen(true)} />
       </View>
@@ -518,8 +527,6 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         { key: "purge", label: t("detail.purge"), icon: "Trash2", tone: "danger" as const, divider: true, onPress: () => setPurgeItem(sheetItem) },
       ] : [
         ...(pools.length ? [{ key: "move", label: t("detail.move"), icon: "FolderInput", onPress: () => setMoving([sheetItem]) }] : []),
-        { key: "pin", label: sheetItem.pinned ? t("detail.unpin") : t("detail.pin"), icon: "Pin", onPress: () => actions.update(sheetItem, { pinned: !sheetItem.pinned }) },
-        { key: "priority", label: sheetItem.priority === "high" ? t("detail.unmarkPriority") : t("detail.markPriority"), icon: "Flag", onPress: () => actions.update(sheetItem, { priority: sheetItem.priority === "high" ? "normal" : "high" }) },
         { key: "delete", label: t("detail.moveToTrash"), icon: "Trash2", tone: "danger" as const, divider: true, onPress: () => actions.remove(sheetItem) },
       ]),
     ] : []} />

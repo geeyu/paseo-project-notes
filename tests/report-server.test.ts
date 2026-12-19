@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -17,9 +17,9 @@ afterEach(async () => {
 
 interface Reply { status: number; headers: http.IncomingHttpHeaders; body: string }
 
-function request(port: number, requestPath: string, method = "GET"): Promise<Reply> {
+function request(port: number, requestPath: string, method = "GET", host = "127.0.0.1"): Promise<Reply> {
   return new Promise((resolve, reject) => {
-    const req = http.request({ host: "127.0.0.1", port, path: requestPath, method }, res => {
+    const req = http.request({ host, port, path: requestPath, method }, res => {
       const chunks: Buffer[] = [];
       res.on("data", chunk => chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
       res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString("utf8") }));
@@ -149,6 +149,35 @@ describe("createReportServer", () => {
 });
 
 describe("createReportHubServer", () => {
+  it("listens on every interface for LAN shares and stays loopback-only for --local", async () => {
+    // Pick a physical LAN interface: virtual/tunnel addresses (utun, bridge) are not reachable from this machine as a client.
+    const lanHost = Object.entries(networkInterfaces())
+      .find(([name]) => !/^(utun|tun|tap|ppp|awdl|llw|bridge|vmnet|vboxnet|docker|veth|zt|wg)/i.test(name))?.[1]
+      ?.find(entry => entry && !entry.internal && entry.family === "IPv4" && !entry.address.startsWith("169.254."))?.address;
+    if (!lanHost) return; // no external IPv4 interface in this environment
+    const { root, dir } = await exportFixture();
+    const shareId = randomBytes(16).toString("hex");
+    const record = { id: "exp-1", dir, title: "导出", scope: "design", createdAt: "2026-01-01T00:00:00.000Z", snapshotAt: "2026-01-01T00:00:00.000Z", shareId, host: lanHost, port: 0, status: "serving" };
+    await writeFile(path.join(root, "exports.json"), JSON.stringify({ version: 1, exports: [record] }), "utf8");
+
+    const hub = await createReportHubServer({ root, host: lanHost, port: 0 });
+    try {
+      expect(hub.host).toBe(lanHost);
+      expect((await request(hub.port, `/s/${shareId}/index.html`, "GET", "127.0.0.1")).status).toBe(200);
+      expect((await request(hub.port, `/s/${shareId}/index.html`, "GET", lanHost)).status).toBe(200);
+    } finally {
+      await hub.close();
+    }
+
+    const local = await createReportHubServer({ root, host: "127.0.0.1", port: 0 });
+    try {
+      expect((await request(local.port, `/s/${shareId}/index.html`)).status).toBe(200);
+      await expect(request(local.port, `/s/${shareId}/index.html`, "GET", lanHost)).rejects.toThrow();
+    } finally {
+      await local.close();
+    }
+  });
+
   it("resolves share ids through exports.json and stops serving a record once it is stopped", async () => {
     const { root, dir } = await exportFixture();
     const shareId = randomBytes(16).toString("hex");

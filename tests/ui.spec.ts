@@ -92,11 +92,15 @@ test("detail: meta sits above the body, the mixed action box is gone, and the mo
   const moveDialog = page.getByRole("dialog", { name: "移动到项目" });
   await expect(moveDialog).toBeVisible();
   await moveDialog.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(scope.getByRole("button", { name: "取消置顶", exact: true })).toBeVisible();
+  await expect(scope.getByRole("button", { name: "取消重点", exact: true })).toBeVisible();
   await scope.getByRole("button", { name: "更多", exact: true }).click();
   const menu = page.getByRole("dialog", { name: "更多" });
-  for (const name of ["复制内容", "移动到项目", "取消置顶", "取消重点", "移入回收站"]) {
+  for (const name of ["复制内容", "移动到项目", "移入回收站"]) {
     await expect(menu.getByRole("button", { name, exact: true })).toBeVisible();
   }
+  await expect(menu.getByRole("button", { name: "取消置顶", exact: true })).toHaveCount(0);
+  await expect(menu.getByRole("button", { name: "取消重点", exact: true })).toHaveCount(0);
 });
 
 test("create: the form stays minimal on every width with an inline Agent picker", async ({ page }) => {
