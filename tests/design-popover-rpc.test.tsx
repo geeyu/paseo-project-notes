@@ -17,7 +17,7 @@ const probe = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
-  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", ScrollView: "ScrollView", SafeAreaView: "SafeAreaView",
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", ScrollView: "ScrollView", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
   Platform: { get OS() { return probe.platform; } },
   StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 390, height: 844 }),
   Modal: ({ visible, children }: { visible: boolean; children: ReactNode }) => visible ? createElement("RNModal", null, children) : null,

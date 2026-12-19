@@ -7,6 +7,8 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { cancelQueuedRpc } from "../shared/launch";
+import { projectsRpc } from "../shared/board";
+import { readTaxonomyRpc } from "../shared/taxonomy";
 import { closeSpaceRpc, spacePanelRpc, type SpaceEntry, type SpaceLogEntry, type SpacePage, type SpacePanelSpace } from "../shared/spaces";
 import { workflowsReadRpc, type SpaceConfig } from "../shared/workflows";
 import { Banner, Button, Chip, Divider, Spacer, fontSize, hairline, radius, relativeTime, space, toneColor, type Tone } from "./kit";
@@ -103,8 +105,23 @@ export function spaceLogReason(reason: string): string {
     case "manual-close": return t("spacePanelUi.reasonManualClose");
     case "pool-deleted": return t("spacePanelUi.reasonPoolDeleted");
     case "repo-unbound": return t("spacePanelUi.reasonRepoUnbound");
-    default: return reason;
+    default: return t("spacePanelUi.reasonOther");
   }
+}
+
+/** Space mode labels for the policy (`space.mode`). */
+export function spaceModeLabel(mode: SpaceConfig["mode"] | null | undefined): string {
+  switch (mode) {
+    case "per-pool": return t("spacePanelUi.modePerPool");
+    case "per-repo": return t("spacePanelUi.modePerRepo");
+    case "per-task": return t("spacePanelUi.modePerTask");
+    default: return t("spacePanelUi.modeUnknown");
+  }
+}
+
+/** Isolation labels for a Space entry. */
+export function spaceIsolationLabel(isolation: SpaceEntry["isolation"] | null | undefined): string {
+  return isolation === "worktree" ? t("spacePanelUi.isolationWorktree") : t("spacePanelUi.isolationLocal");
 }
 
 function PageRow({ theme, page, queuedPosition, onOpenSession, onOpenDesign, onCancel }: {
@@ -116,7 +133,7 @@ function PageRow({ theme, page, queuedPosition, onOpenSession, onOpenDesign, onC
   return <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: colors.surface1 }}>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", minWidth: 34 }}>{pageRoleLabel(page)}</Text>
     <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>
-      {[page.workflowStage ?? page.defId ?? null, page.at ? relativeTime(page.at) : null, page.error].filter(Boolean).join(t("ui.metaSeparator"))}
+      {[page.at ? relativeTime(page.at) : null, page.error].filter(Boolean).join(t("ui.metaSeparator"))}
     </Text>
     <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingVertical: 2, borderRadius: radius.full,
       borderWidth: hairline, borderColor: tone === "neutral" ? colors.border : toneColor(theme, tone, "line"), backgroundColor: tone === "neutral" ? colors.surface2 : toneColor(theme, tone, "soft") }}>
@@ -145,6 +162,9 @@ export function SpacePanel({ theme, hostId, open, onClose, initialKey, initialWo
   const target: SpacePanelTarget | undefined = initialKey ? { key: initialKey } : initialWorkspaceId ? { workspaceId: initialWorkspaceId } : undefined;
   const panel = useSpacePanelQuery(hostId ?? "", open, target);
   const config = useSpaceConfig(hostId ?? "", open);
+  const loadTaxonomy = useRpc(readTaxonomyRpc), loadProjects = useRpc(projectsRpc);
+  const taxonomy = useQuery({ queryKey: ["project-notes", "taxonomy", hostId ?? ""], queryFn: () => loadTaxonomy({}), enabled: open, retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
+  const projects = useQuery({ queryKey: ["project-notes", "projects", hostId ?? ""], queryFn: () => loadProjects({}), enabled: open, retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
   const [selectedKey, setSelectedKey] = useState<string | null>(initialKey ?? null);
   const [closing, setClosing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -154,6 +174,20 @@ export function SpacePanel({ theme, hostId, open, onClose, initialKey, initialWo
   const log = panel.data?.log ?? [];
   const selected = spaces.find(space => space.entry.key === selectedKey) ?? spaces[0] ?? null;
   const concurrent = config?.concurrent ?? 1;
+  const poolNames = useMemo(() => new Map((taxonomy.data?.pools ?? []).map(pool => [pool.id, pool.name])), [taxonomy.data]);
+  const projectNames = useMemo(() => new Map((projects.data?.projects ?? []).map(project => [project.id, project.name])), [projects.data]);
+  const targetLabel = (key: string): string => {
+    if (key.startsWith("pool:")) {
+      const id = key.slice("pool:".length);
+      return t("spacePanelUi.keyPool", { name: poolNames.get(id) ?? projectNames.get(id) ?? t("spacePanelUi.unknownPool") });
+    }
+    if (key.startsWith("repo:")) {
+      const id = key.slice("repo:".length);
+      return t("spacePanelUi.keyRepo", { name: projectNames.get(id) ?? t("spacePanelUi.unknownRepo") });
+    }
+    return t("spacePanelUi.keyUnknown");
+  };
+  const spaceTitle = (entry: SpaceEntry) => entry.title || targetLabel(entry.key);
 
   const invalidate = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] }),
@@ -198,17 +232,17 @@ export function SpacePanel({ theme, hostId, open, onClose, initialKey, initialWo
     return { taskRows, queuedIndex, orphanPages, runningCount, queuedCount, archivedPages };
   }, [selected]);
 
-  const logTitle = (entry: SpaceLogEntry) => `${new Date(entry.at).toLocaleString(currentLanguage())} · ${entry.key} · ${spaceLogReason(entry.reason)} · ${t("spacePanelUi.archivedPages", { count: entry.archivedPages })}`;
+  const logTitle = (entry: SpaceLogEntry) => `${new Date(entry.at).toLocaleString(currentLanguage())} · ${targetLabel(entry.key)} · ${spaceLogReason(entry.reason)} · ${t("spacePanelUi.archivedPages", { count: entry.archivedPages })}`;
 
   return <Modal title={t("spacePanelUi.title")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         <Icon name="LayoutGrid" size={16} color={colors.foregroundMuted} />
-        <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{selected ? selected.entry.title : t("spacePanelUi.title")}</Text>
+        <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{selected ? spaceTitle(selected.entry) : t("spacePanelUi.title")}</Text>
         <Button theme={theme} label={t("spacePanelUi.refresh")} icon="RefreshCw" size="sm" variant="ghost" busy={panel.isFetching} onPress={() => void panel.refetch()} />
       </View>
       {spaces.length > 1 && !initialKey && !initialWorkspaceId ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-        {spaces.map(space => <Chip key={space.entry.key} theme={theme} label={space.entry.title || space.entry.key} selected={selected?.entry.key === space.entry.key}
+        {spaces.map(space => <Chip key={space.entry.key} theme={theme} label={spaceTitle(space.entry)} selected={selected?.entry.key === space.entry.key}
           tone={space.entry.state === "active" ? "success" : "neutral"} onPress={() => { setSelectedKey(space.entry.key); setClosing(null); }} />)}
       </View> : null}
       {error ? <Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /> : null}
@@ -220,9 +254,9 @@ export function SpacePanel({ theme, hostId, open, onClose, initialKey, initialWo
       </View> : null}
       {selected && grouped ? <>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
-          <Chip theme={theme} label={selected.entry.key} tone={selected.entry.state === "active" ? "success" : "neutral"} selected onPress={() => undefined} />
+          <Chip theme={theme} label={targetLabel(selected.entry.key)} tone={selected.entry.state === "active" ? "success" : "neutral"} selected onPress={() => undefined} />
           <Text style={{ flexShrink: 1, color: colors.foregroundMuted, fontSize: fontSize.small }}>
-            {[selected.entry.poolId ?? null, selected.entry.isolation === "worktree" ? t("spacePanelUi.isolationWorktree") : t("spacePanelUi.isolationLocal"), t("spacePanelUi.workspace", { id: selected.entry.workspaceId })].filter(Boolean).join(t("ui.metaSeparator"))}
+            {[selected.entry.poolId ? (poolNames.get(selected.entry.poolId) ?? projectNames.get(selected.entry.poolId) ?? t("spacePanelUi.unknownPool")) : null, spaceIsolationLabel(selected.entry.isolation)].filter(Boolean).join(t("ui.metaSeparator"))}
           </Text>
           <Spacer />
           {onOpenSpace ? <Button theme={theme} label={t("spacePanelUi.openSpace")} icon="ArrowUpRight" size="sm" onPress={() => onOpenSpace(selected.entry.workspaceId)} /> : null}
@@ -251,7 +285,7 @@ export function SpacePanel({ theme, hostId, open, onClose, initialKey, initialWo
             </View>
             {rows.map(({ task, pages }) => <View key={task.itemId} style={{ gap: space.xs, padding: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: task.deleted ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{task.title ?? task.itemId}</Text>
+                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: task.deleted ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{task.title || t("spacePanelUi.unknownTask")}</Text>
                 {task.status ? <Chip theme={theme} label={task.status === "todo" ? t("ui.todo") : task.status === "doing" ? t("ui.doing") : t("ui.done")} onPress={() => undefined} /> : null}
                 {task.deleted ? <Chip theme={theme} label={t("spacePanelUi.taskDeleted")} onPress={() => undefined} /> : null}
                 {onOpenTask ? <Button theme={theme} label={t("spacePanelUi.openTask")} size="sm" variant="ghost" disabled={task.deleted} onPress={() => { onOpenTask(task.itemId); onClose(); }} /> : null}
@@ -273,11 +307,11 @@ export function SpacePanel({ theme, hostId, open, onClose, initialKey, initialWo
         <View style={{ gap: space.xs }}>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("spacePanelUi.bindingTitle")}</Text>
           {([
-            [t("spacePanelUi.bindingKey"), selected.entry.key],
-            [t("spacePanelUi.bindingMode"), config?.mode ?? "—"],
-            [t("spacePanelUi.bindingIsolation"), selected.entry.isolation],
+            [t("spacePanelUi.bindingKey"), targetLabel(selected.entry.key)],
+            [t("spacePanelUi.bindingMode"), spaceModeLabel(config?.mode)],
+            [t("spacePanelUi.bindingIsolation"), spaceIsolationLabel(selected.entry.isolation)],
             [t("spacePanelUi.bindingConcurrent"), String(concurrent)],
-            [t("spacePanelUi.bindingWorkspace"), selected.entry.workspaceId],
+            [t("spacePanelUi.bindingWorkspace"), spaceTitle(selected.entry)],
             [t("spacePanelUi.bindingState"), selected.entry.state === "active" ? t("spacePanelUi.stateActive") : t("spacePanelUi.stateArchived")],
           ] as const).map(([k, v]) => <View key={k} style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
             <Text style={{ width: 92, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{k}</Text>
@@ -291,7 +325,7 @@ export function SpacePanel({ theme, hostId, open, onClose, initialKey, initialWo
             {selected.pages.filter(page => pagePhase(page) === "running").map(page => <View key={page.launchId} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, minHeight: 28, borderRadius: radius.sm, backgroundColor: colors.surface1 }}>
               <Text style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600", minWidth: 34 }}>{pageRoleLabel(page)}</Text>
               <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-                {selected.tasks.find(task => task.itemId === page.itemId)?.title ?? page.agentId ?? page.launchId}
+                {selected.tasks.find(task => task.itemId === page.itemId)?.title || t("spacePanelUi.unknownTask")}
               </Text>
             </View>)}
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>

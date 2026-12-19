@@ -16,7 +16,7 @@ import { KIND_LABELS, STATUS_LABELS, workTypeOf, itemKey, type ArchiveTab, type 
 import { useForeground } from "./visibility";
 import { searchText } from "./search";
 import type { AgentDirectory } from "./agent-directory";
-import { launchEntries, primaryLaunch } from "./launch-status";
+import { LIVE_PHASES, launchEntries, primaryLaunch } from "./launch-status";
 import type { QuickStore } from "./quick-store";
 import { useLaunchLinks } from "./launch-ui";
 import { DESIGN_BATCH, useDesignStatus } from "./design";
@@ -718,6 +718,14 @@ export function useBoardController({ host, navigation, services, params, default
   /** One click starts a note in its configured repository with the remembered Agent 配置; 启动设置 can change it. */
   const startNote = async (item: BoardItem, workflow?: string, profileId?: string) => {
     if (starting.current.has(item.id)) return;
+    const entries = launches ? launchEntries(launches.directory, item.id, launches.records(item.id)) : [];
+    const active = entries.find(entry => LIVE_PHASES.has(entry.phase) && entry.agentId);
+    if (active?.agentId) {
+      setOperationError(null);
+      setSheet(null);
+      openAgent?.(active.agentId);
+      return;
+    }
     starting.current.add(item.id);
     setPendingKey(itemKey(item));
     try {

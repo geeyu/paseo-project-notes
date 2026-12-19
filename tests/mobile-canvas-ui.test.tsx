@@ -13,7 +13,7 @@ const host = vi.hoisted(() => {
 
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator",
-  SafeAreaView: "SafeAreaView", Image: "Image", ScrollView: "ScrollView",
+  SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Image: "Image", ScrollView: "ScrollView",
   Platform: { OS: "ios" },
   Linking: { openURL: async () => undefined },
   PanResponder: { create: () => ({ panHandlers: {} }) },
@@ -71,6 +71,7 @@ const handlers: Record<string, (input: unknown) => unknown> = {
 };
 
 const { MobileCanvasPanel } = await import("../client/canvas/mobile");
+const { MobileReport } = await import("../client/canvas/mobile-report");
 const t = (key: string, values?: Record<string, string | number>) => values ? `${key}:${JSON.stringify(values)}` : key;
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusDanger"].map(k => [k, "#111111"])) } as never;
 const textOf = (renderer: ReactTestRenderer): string => JSON.stringify(renderer.toJSON());
@@ -255,6 +256,69 @@ describe("native mobile canvas viewer", () => {
     expect(textOf(renderer)).toContain("1/1");
     expect(textOf(renderer)).toContain("directoryCatalog");
     expect(textOf(renderer)).not.toContain("04 页面 · 1/1");
+  });
+
+  it("folds the bottom safe area into the bottom bar and leaves no empty placeholder", async () => {
+    const renderer = await mount({});
+    const safeAreas = renderer.root.findAll(node => isType(node, "SafeAreaView"));
+    expect(safeAreas).toHaveLength(1);
+    expect(safeAreas[0]!.findAll(node => isPressable(node) && node.props.accessibilityLabel === "catalog").length).toBeGreaterThan(0);
+    await act(async () => renderer.unmount());
+  });
+
+  it("gives the paging arrows a 44px touch target and drops the catalog word on a 390px viewport", async () => {
+    const renderer = await mount({});
+    for (const label of ["artboardPrev", "artboardNext"]) {
+      const arrow = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === label);
+      const hitSlop = typeof arrow.props.hitSlop === "number" ? arrow.props.hitSlop : 0;
+      expect(30 + hitSlop * 2).toBeGreaterThanOrEqual(44);
+    }
+    const layout = renderer.root.find(node => typeof node.props.onLayout === "function");
+    await act(async () => { layout.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 700 } } }); });
+    const tree = textOf(renderer);
+    expect(tree).toContain("1/1");
+    expect(tree).not.toContain("directoryCatalog");
+    await act(async () => renderer.unmount());
+  });
+
+  it("places the annotate-off hint in the layout flow instead of a hardcoded bottom offset", async () => {
+    const original = handlers["project-notes.canvas.get_design"]!;
+    handlers["project-notes.canvas.get_design"] = () => ({ ...DESIGN, comments: [] });
+    try {
+      const renderer = await mount({});
+      await act(async () => { renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "annotate").props.onPress(); });
+      expect(textOf(renderer)).toContain("annotateDone");
+      await act(async () => { renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "annotate").props.onPress(); });
+      expect(textOf(renderer)).toContain("annotateOffHint");
+      const fixedBottom = renderer.root.findAll(node => {
+        const style = node.props?.style;
+        return style !== null && typeof style === "object" && !Array.isArray(style) && style.bottom === 84;
+      });
+      expect(fixedBottom).toHaveLength(0);
+      await act(async () => renderer.unmount());
+    } finally {
+      handlers["project-notes.canvas.get_design"] = original;
+    }
+  });
+
+  it("lets an HTML report scroll instead of clipping it at a fixed height", async () => {
+    const meta = { id: "r-html", title: "HTML 报告", kind: "research", format: "html", file: "reports/a.html", createdBy: "agent", createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z" };
+    let renderer!: ReactTestRenderer;
+    try {
+      await act(async () => {
+        renderer = create(createElement(MobileReport as never, {
+          theme, meta, artboards: [],
+          load: async () => ({ meta, html: "<article><h1>长报告</h1></article>" }),
+          t,
+        }));
+      });
+      await act(async () => { await Promise.resolve(); });
+      const frame = renderer.root.find(node => isType(node, "HtmlFrame"));
+      expect(frame.props.scrollEnabled).not.toBe(false);
+      expect(renderer.root.findAll(node => isType(node, "ScrollView")).length).toBeGreaterThan(0);
+    } finally {
+      if (renderer) await act(async () => renderer.unmount());
+    }
   });
 
   it("keeps comments readable but disables sending for a snapshot design and says why", async () => {

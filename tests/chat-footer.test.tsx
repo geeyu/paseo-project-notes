@@ -7,7 +7,7 @@ import type { ChatNote } from "../shared/launch";
 import type { BoardItem } from "../shared/board";
 import type { AgentDirectory } from "../client/agent-directory";
 
-vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput",
+vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
   Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, ActivityIndicator: "ActivityIndicator" }));
 vi.mock("@getpaseo/plugin/client/react-native", () => {
   const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: unknown }) => open ? createElement("Modal", { title }, children as never) : null,
@@ -92,7 +92,7 @@ describe("chat footer", () => {
     expect(shown).toContain("缺陷");
     expect(shown).toContain("登录页崩溃");
     expect(shown).toContain("进行中");
-    await press(tree, "打开手记：登录页崩溃");
+    await press(tree, "打开任务：登录页崩溃");
     await act(async () => { await vi.waitFor(() => expect(text(tree)).toContain("待办")); });
     expect(client.rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.dashboard" }), {});
     expect(text(tree)).toContain("任务详情");
@@ -145,7 +145,7 @@ describe("chat footer", () => {
     const shown = text(tree);
     expect(shown).toContain("登录页崩溃");
     expect(shown).not.toContain("同一 Space 的另一条任务");
-    await press(tree, "打开手记：登录页崩溃");
+    await press(tree, "打开任务：登录页崩溃");
     await act(async () => { await vi.waitFor(() => expect(text(tree)).toContain("任务详情")); });
     expect(text(tree)).toContain("登录页崩溃");
     expect(text(tree)).not.toContain("同一 Space 的另一条任务");

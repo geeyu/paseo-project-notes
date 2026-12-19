@@ -122,7 +122,7 @@ function Hint({ theme, children, padded = false }: { theme: Theme; children: str
 
 const stageHints = (): Partial<Record<LaunchReceipt["stage"], string>> => ({ uncertain: t("launchUi.uncertainHint"), rejected: t("launchUi.rejectedHint"), started: t("launchUi.startedHint") });
 
-export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, navigation, repoIds, defaultRepoId, onOpenSettings }: PluginSurfaceProps & { item: BoardItem; open: boolean; onOpenChange: (open: boolean) => void; repoIds?: readonly string[]; defaultRepoId?: string | null; onOpenSettings?: () => void }) {
+export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, navigation, repoIds, defaultRepoId }: PluginSurfaceProps & { item: BoardItem; open: boolean; onOpenChange: (open: boolean) => void; repoIds?: readonly string[]; defaultRepoId?: string | null }) {
   const [session] = useState(() => sessionFor(host.id, item, defaultRepoId ?? null));
   const [launchId, setLaunchId] = useState(session.launchId);
   const [form, setForm] = useState<Form>(() => session.form);
@@ -236,25 +236,25 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
   const firstStage = selectedWorkflow?.stages[0];
   const agentRole = firstStage ? stageRole(firstStage) : undefined;
   const validationItems = useMemo(() => {
-    const items = new Map<string, { reason: string; settings: boolean }>();
-    if (workflowConfig && !selectedWorkflowId) items.set("workflow.required", { reason: t("launchUi.checkWorkflowRequired"), settings: false });
+    const items = new Map<string, string>();
+    if (workflowConfig && !selectedWorkflowId) items.set("workflow.required", t("launchUi.checkWorkflowRequired"));
     for (const issue of selectedWorkflowId ? issuesForWorkflow(workflows.data?.issues ?? [], selectedWorkflowId) : []) {
-      if (issueLevel(issue) === "error") items.set(`${issue.code}:${issue.path}`, { reason: issue.message, settings: true });
+      if (issueLevel(issue) === "error") items.set(`${issue.code}:${issue.path}`, issue.message);
     }
     if (workflowConfig && selectedWorkflow && firstStage) {
       const role = stageRole(firstStage);
-      if (role && !workflowConfig.roles[role]) items.set(`role.unmapped:${role}`, { reason: t("launchUi.checkRoleMissing", { role }), settings: true });
-      if (!role && !firstStage.agent) items.set(`stage.agent_missing:${firstStage.id}`, { reason: t("launchUi.checkStageMissing", { stage: firstStage.id }), settings: true });
+      if (role && !workflowConfig.roles[role]) items.set(`role.unmapped:${role}`, t("launchUi.checkRoleMissing", { role }));
+      if (!role && !firstStage.agent) items.set(`stage.agent_missing:${firstStage.id}`, t("launchUi.checkStageMissing", { stage: firstStage.id }));
       const profileId = role ? workflowConfig.roles[role] : firstStage.agent;
       const agents = options.data?.agents ?? [];
       // Role presets that no longer exist fall back to the first ready agent; only a literal stage agent is required.
-      if (!role && profileId && agents.length > 0 && !agents.some(agent => agent.id === profileId)) items.set(`profile.missing:${profileId}`, { reason: t("launchUi.checkProfileMissing", { profile: profileId }), settings: true });
+      if (!role && profileId && agents.length > 0 && !agents.some(agent => agent.id === profileId)) items.set(`profile.missing:${profileId}`, t("launchUi.checkProfileMissing", { profile: profileId }));
     }
-    if (selectedProject && worktree && selectedProject.kind !== "git") items.set("project.worktree", { reason: t("launchUi.worktreeUnsupported"), settings: true });
+    if (selectedProject && worktree && selectedProject.kind !== "git") items.set("project.worktree", t("launchUi.worktreeUnsupported"));
     if (options.data && (!selectedProject || !selectedProvider || !selectedModel || !modeAvailable || !thinkingAvailable || (selectedProvider && ["error", "unavailable", "disabled"].includes(selectedProvider.status)))) {
-      items.set("provider.missing", { reason: t("launchUi.checkProviderMissing"), settings: false });
+      items.set("provider.missing", t("launchUi.checkProviderMissing"));
     }
-    return [...items.entries()].map(([key, value]) => ({ key, ...value }));
+    return [...items.entries()].map(([key, reason]) => ({ key, reason }));
   }, [workflows.data?.issues, selectedWorkflowId, workflowConfig, selectedWorkflow, firstStage, options.data, selectedProject, selectedProvider, selectedModel, modeAvailable, thinkingAvailable, worktree]);
   const canLaunch = Boolean(session.catalogProjectId === optionsProjectId && !options.isFetching && selectedProject && selectedProvider && selectedModel && modeAvailable && thinkingAvailable && form.title.trim() && form.prompt.trim() && !["error", "unavailable", "disabled"].includes(selectedProvider.status) && validationItems.length === 0);
   const submit = async () => {
@@ -406,7 +406,6 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
               <FieldLabel theme={theme}>{t("launchUi.checklistTitle")}</FieldLabel>
               {validationItems.map(item => <View key={item.key} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.xs, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: toneColor(theme, "warning", "line"), backgroundColor: toneColor(theme, "warning", "soft") }}>
                 <Text style={{ flex: 1, minWidth: 0, color: theme.colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{item.reason}</Text>
-                {item.settings ? <Button theme={theme} label={t("launchUi.goSettings")} size="sm" variant="ghost" onPress={() => { if (onOpenSettings) onOpenSettings(); else setNotice(t("launchUi.openSettingsHint")); }} /> : null}
               </View>)}
             </View> : null}
           </> : null}

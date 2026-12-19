@@ -30,9 +30,9 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
 }) {
   const { colors } = theme;
   const [tab, setTab] = useState<ArchiveTab>(initialTab);
-  useEffect(() => { if (open) setTab(initialTab); }, [open, initialTab]);
   const [purgeTarget, setPurgeTarget] = useState<BoardItem | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
+  useEffect(() => { if (open) { setTab(initialTab); setConfirmEmpty(false); setPurgeTarget(null); } }, [open, initialTab]);
   const spacePanel = useSpacePanelQuery(hostId ?? "", open);
   const spaceConfig = useSpaceConfig(hostId ?? "", open);
   const spaces = spacePanel.data?.spaces ?? [];
@@ -117,10 +117,19 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
   };
 
   const logRows = useMemo(() => [...log].map((entry, index) => ({ entry, index })).reverse(), [log]);
+  const inlineConfirm = (message: string, hint: string | null, onConfirm: () => void, onCancel: () => void) =>
+    <View style={{ gap: space.xs, padding: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+      <Banner theme={theme} tone="danger" message={message} />
+      {hint ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{hint}</Text> : null}
+      <View style={{ flexDirection: "row", gap: space.sm }}>
+        <Button theme={theme} label={t("board.cancel")} size="sm" onPress={onCancel} />
+        <Button theme={theme} label={t("board.confirmPurge")} tone="danger" size="sm" onPress={onConfirm} />
+      </View>
+    </View>;
 
   return <Modal title={t("archivePage.title")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-      <ArchiveTabs theme={theme} value={tab} onChange={setTab} counts={{ done: doneItems.length, trash: trashItems.length, log: log.length }} />
+      <ArchiveTabs theme={theme} value={tab} onChange={value => { setTab(value); setConfirmEmpty(false); setPurgeTarget(null); }} counts={{ done: doneItems.length, trash: trashItems.length, log: log.length }} />
       {spacePanel.isError ? <Banner theme={theme} tone="warning" message={t("archivePage.spacePanelUnavailable", { error: spacePanel.error.message })} action={{ label: t("board.retry"), onPress: () => void spacePanel.refetch() }} /> : null}
       {tab === "done" ? <>
         {doneItems.length ? doneItems.slice(0, 100).map(doneRow) : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, paddingVertical: space.md }}>{t("archivePage.doneEmpty")}</Text>}
@@ -131,13 +140,10 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
             <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("archivePage.trashHint")}</Text>
             {onEmptyTrash ? <Button theme={theme} label={t("board.emptyTrash")} icon="Trash2" tone="danger" size="sm" disabled={!trashItems.length} onPress={() => setConfirmEmpty(true)} /> : null}
           </View>
-          {confirmEmpty ? <View style={{ gap: space.xs, padding: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-            <Banner theme={theme} tone="danger" message={t("board.emptyTrashWarning", { count: trashItems.length })} />
-            <View style={{ flexDirection: "row", gap: space.sm }}>
-              <Button theme={theme} label={t("board.cancel")} size="sm" onPress={() => setConfirmEmpty(false)} />
-              <Button theme={theme} label={t("board.confirmPurge")} tone="danger" size="sm" onPress={() => { setConfirmEmpty(false); onEmptyTrash?.(); }} />
-            </View>
-          </View> : null}
+          {confirmEmpty ? inlineConfirm(t("board.emptyTrashWarning", { count: trashItems.length }), null,
+            () => { setConfirmEmpty(false); onEmptyTrash?.(); }, () => setConfirmEmpty(false)) : null}
+          {purgeTarget ? inlineConfirm(t("board.purgeWarning", { title: purgeTarget.title }), t("archivePage.purgeHint"),
+            () => { const target = purgeTarget; setPurgeTarget(null); if (target) onPurge?.(target); }, () => setPurgeTarget(null)) : null}
           {trashItems.slice(0, 100).map(trashRow)}
         </> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, paddingVertical: space.md }}>{t("board.trashEmpty")}</Text>}
       </> : null}
@@ -169,15 +175,5 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
       <Spacer />
       <Button theme={theme} label={t("spacePanelUi.close")} onPress={onClose} />
     </Modal.Content>
-    <Modal title={t("archivePage.purgeConfirmTitle")} open={purgeTarget !== null} onOpenChange={value => { if (!value) setPurgeTarget(null); }}>
-      <Modal.Content contentContainerStyle={{ padding: space.xl, gap: space.md }}>
-        <Banner theme={theme} tone="danger" message={purgeTarget ? t("board.purgeWarning", { title: purgeTarget.title }) : ""} />
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("archivePage.purgeHint")}</Text>
-        <View style={{ flexDirection: "row", gap: space.md }}>
-          <Button theme={theme} label={t("board.cancel")} grow onPress={() => setPurgeTarget(null)} />
-          <Button theme={theme} label={t("board.confirmPurge")} icon="Trash2" tone="danger" variant="secondary" grow onPress={() => { const target = purgeTarget; setPurgeTarget(null); if (target) onPurge?.(target); }} />
-        </View>
-      </Modal.Content>
-    </Modal>
   </Modal>;
 }

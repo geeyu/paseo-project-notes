@@ -4,8 +4,8 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc, type PluginScreenProps } from "@getpaseo/plugin/client";
 import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { QueryClient, QueryClientProvider, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import { Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { KeyboardAvoidingView, Platform, Pressable, SafeAreaView, Text, View, useWindowDimensions } from "react-native";
 import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, reportExportRpc, reportListRpc, reportStopRpc } from "../shared/report-rpc";
 import type { AttachedReportSummary, DesignArtboardRef, DesignLibraryEntryView, ExportRecord, ReportExportScopeInput } from "../shared/report";
 import { readTaxonomyRpc } from "../shared/taxonomy";
@@ -647,16 +647,19 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, focusSl
       </View>
     </Modal.Content>
   </Modal>;
+  const avoidKeyboard = (content: ReactNode) => Platform.OS === "web"
+    ? content
+    : <KeyboardAvoidingView behavior={Platform.OS === "ios" ? "padding" : "height"}>{content}</KeyboardAvoidingView>;
   const renameModal = <Modal title={t("designLibrary.renameDesign")} open={renameTarget !== null} onOpenChange={value => { if (!value && !busy) setRenameTarget(null); }}>
     <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-      {renameTarget ? <>
+      {renameTarget ? avoidKeyboard(<>
         {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
         <TextField theme={theme} label={t("designLibrary.renameDesign")} value={renameTarget.title} onChangeText={title => setRenameTarget({ ...renameTarget, title })} placeholder={t("designLibrary.renameDesign")} />
         <View style={{ flexDirection: "row", gap: space.sm }}>
           <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy !== null} onPress={() => setRenameTarget(null)} />
           <Button theme={theme} label={t("designLibrary.save")} grow variant="primary" busy={busy === "rename"} disabled={busy !== null} onPress={() => void saveRename()} />
         </View>
-      </> : null}
+      </>) : null}
     </Modal.Content>
   </Modal>;
 
@@ -666,13 +669,15 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, focusSl
       : { position: (fullScreen && Platform?.OS === "web" ? "fixed" : "absolute") as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: fullScreen ? 100 : 60 };
     return <>
       <View style={{ ...selectedRoot, backgroundColor: colors.surface0, ...(fullScreen ? { boxShadow: "0 0 0 100vmax rgba(0,0,0,0.45)" } : {}) }}>
-        <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-          <DesignCanvasView theme={theme} entry={selected} openAgent={openAgent} compact={narrow}
-            initialReportId={selectedReportId} initialArtboardId={selectedArtboardId}
-            onClose={closeSelected}
-            {...(selected.kind === "report" ? {} : { onRenameDesign: () => { setError(null); setRenameTarget({ design: selected, title: selected.title }); } })}
-            onOpenStorage={() => setStorageOpen(true)} />
-        </View>
+        <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>
+          <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+            <DesignCanvasView theme={theme} entry={selected} openAgent={openAgent} compact={narrow}
+              initialReportId={selectedReportId} initialArtboardId={selectedArtboardId}
+              onClose={closeSelected}
+              {...(selected.kind === "report" ? {} : { onRenameDesign: () => { setError(null); setRenameTarget({ design: selected, title: selected.title }); } })}
+              onOpenStorage={() => setStorageOpen(true)} />
+          </View>
+        </SafeAreaView>
       </View>
       {storageModal}
       {renameModal}
@@ -801,7 +806,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, focusSl
     </Modal>
     <Modal title={t("designLibrary.editFolder")} open={folderEdit !== null} onOpenChange={value => { if (!value && !busy) setFolderEdit(null); }}>
       <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-        {folderEdit ? <>
+        {folderEdit ? avoidKeyboard(<>
           {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
           <TextField theme={theme} label={t("designLibrary.folderTitle")} value={folderEdit.title} onChangeText={title => setFolderEdit({ ...folderEdit, title })} placeholder={t("designLibrary.folderTitle")} />
           <TextField theme={theme} label={t("designLibrary.folderNote")} value={folderEdit.note} onChangeText={note => setFolderEdit({ ...folderEdit, note })} placeholder={t("designLibrary.folderNote")} multiline minHeight={96} />
@@ -809,12 +814,12 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, focusSl
             <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy !== null} onPress={() => setFolderEdit(null)} />
             <Button theme={theme} label={t("designLibrary.save")} grow variant="primary" busy={busy === "folder"} disabled={busy !== null} onPress={() => void saveFolder()} />
           </View>
-        </> : null}
+        </>) : null}
       </Modal.Content>
     </Modal>
     <Modal title={t("designLibrary.newFolder")} open={newFolder !== null} onOpenChange={value => { if (!value && !busy) setNewFolder(null); }}>
       <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-        {newFolder ? <>
+        {newFolder ? avoidKeyboard(<>
           {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
           <TextField theme={theme} label={t("designLibrary.folderTitle")} value={newFolder.title} onChangeText={title => setNewFolder({ ...newFolder, title })} placeholder={t("designLibrary.nameRequired")} />
           <TextField theme={theme} label={t("designLibrary.folderNote")} value={newFolder.note} onChangeText={note => setNewFolder({ ...newFolder, note })} placeholder={t("designLibrary.folderNote")} multiline minHeight={80} />
@@ -822,20 +827,20 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, focusSl
             <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy !== null} onPress={() => setNewFolder(null)} />
             <Button theme={theme} label={t("designLibrary.newFolder")} icon="FolderPlus" grow variant="primary" busy={busy === "folder-create"} disabled={busy !== null} onPress={() => void saveNewFolder()} />
           </View>
-        </> : null}
+        </>) : null}
       </Modal.Content>
     </Modal>
     {renameModal}
     <Modal title={t("designLibrary.newDesign")} open={createTarget !== null} onOpenChange={value => { if (!value && !busy) setCreateTarget(null); }}>
       <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-        {createTarget ? <>
+        {createTarget ? avoidKeyboard(<>
           {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
           <TextField theme={theme} label={t("designLibrary.folderTitle")} value={createTarget.title} onChangeText={title => setCreateTarget({ ...createTarget, title })} placeholder={t("designLibrary.nameRequired")} />
           <View style={{ flexDirection: "row", gap: space.sm }}>
             <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy !== null} onPress={() => setCreateTarget(null)} />
             <Button theme={theme} label={t("designLibrary.newDesign")} icon="Plus" grow variant="primary" busy={busy === "create"} disabled={busy !== null} onPress={() => void saveCreate()} />
           </View>
-        </> : null}
+        </>) : null}
       </Modal.Content>
     </Modal>
   </>;

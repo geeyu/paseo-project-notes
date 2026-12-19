@@ -9,6 +9,7 @@ import type { PluginRpcContract } from "@getpaseo/plugin";
 const host = vi.hoisted(() => ({ handlers: new Map<string, (input: unknown) => Promise<unknown>>(), canvasProps: [] as Array<Record<string, unknown>> }));
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
+  SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1200, height: 800, scale: 1, fontScale: 1 }),
 }));
 vi.mock("../client/design-canvas-view", () => ({
@@ -96,6 +97,7 @@ describe("DesignsPanel folders", () => {
     const tree = JSON.stringify(renderer.toJSON());
     expect(tree).not.toContain("存储与保留");
     expect(tree).not.toContain("返回看板");
+    expect(renderer.root.findAll(node => String(node.type) === "SafeAreaView")).toHaveLength(1);
     const props = host.canvasProps.at(-1)!;
     expect(typeof props.onClose).toBe("function");
     expect(typeof props.onRenameDesign).toBe("function");

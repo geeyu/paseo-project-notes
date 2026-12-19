@@ -157,7 +157,7 @@ describe("DashboardService revisions", () => {
     await create(store, "prj_gone_1234abcd", "dash-gone-1");
     const full = await dashboard.read(api);
     if (full.unchanged) throw new Error("expected data");
-    expect(full.projects!.at(-1)).toEqual({ id: "prj_gone_1234abcd", name: "历史项目 · 1234abcd", path: "项目已移除，手记仍保留" });
+    expect(full.projects!.at(-1)).toEqual({ id: "prj_gone_1234abcd", name: "历史项目 · 1234abcd", path: "项目已移除，记录仍保留" });
     paseo.set([project("prj_gone_1234abcd", "回来了")]); paseo.emit();
     const back = await dashboard.read(api, full.revision);
     if (back.unchanged) throw new Error("expected a delta");
@@ -185,7 +185,7 @@ describe("DashboardService revisions", () => {
     const next = await dashboard.read(api, full.revision);
     if (next.unchanged) throw new Error("expected a delta");
     expect(next.unavailable).toEqual([{ projectId: "prj_b", bytes: large, reason: "total" }, { projectId: "prj_gone_9a8b7c6d", bytes: 33 * 1024 * 1024, reason: "file" }].sort((x, y) => store.boardFile(x.projectId).localeCompare(store.boardFile(y.projectId))));
-    expect(next.projects!.at(-1)).toEqual({ id: "prj_gone_9a8b7c6d", name: "历史项目 · 9a8b7c6d", path: "项目已移除，手记仍保留" });
+    expect(next.projects!.at(-1)).toEqual({ id: "prj_gone_9a8b7c6d", name: "历史项目 · 9a8b7c6d", path: "项目已移除，记录仍保留" });
     // The list is part of the revision: once that board is gone, the next delta carries the shorter list.
     await rm(join(root, store.boardFile("prj_gone_9a8b7c6d")));
     const after = await dashboard.read(api, next.revision);

@@ -1,16 +1,16 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/react-native";
+import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { Linking, Platform, Pressable, Text, View } from "react-native";
 import {
   precheckReportExport, toReportExportRpcInput,
   type ExportRecord, type ReportExportResult, type ReportExportScopeInput,
 } from "../shared/report";
 import { designLibraryListRpc, reportExportRpc, reportListRpc, reportStopRpc } from "../shared/report-rpc";
-import { Banner, Button, Chip, EmptyState, IconButton, InlineInput, Segmented, Skeleton, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { Banner, Button, Chip, EmptyState, IconButton, InlineInput, SearchField, Segmented, Skeleton, fontSize, hairline, radius, space, toneColor } from "./kit";
 
 type ScopeKind = "board" | "design";
 type IncludeKey = "notes" | "designs" | "comments";
@@ -34,6 +34,7 @@ export function ExportPanel({ theme, open, onClose }: { theme: PluginTheme; open
   const loadDesigns = useRpc(designLibraryListRpc);
   const [scopeKind, setScopeKind] = useState<ScopeKind>("board");
   const [selectedDesign, setSelectedDesign] = useState<{ key: string; slug: string } | null>(null);
+  const [designQuery, setDesignQuery] = useState("");
   const [include, setInclude] = useState<Record<IncludeKey, boolean>>({ notes: true, designs: true, comments: true });
   const [title, setTitle] = useState("");
   const [mode, setMode] = useState<ShareMode>("lan");
@@ -59,6 +60,10 @@ export function ExportPanel({ theme, open, onClose }: { theme: PluginTheme; open
     queryFn: () => loadDesigns({}),
   });
   const designs = designsQuery.data?.designs ?? [];
+  const filteredDesigns = useMemo(() => {
+    const needle = designQuery.trim().toLowerCase();
+    return needle ? designs.filter(design => design.title.toLowerCase().includes(needle) || design.key.toLowerCase().includes(needle) || design.slug.toLowerCase().includes(needle)) : designs;
+  }, [designs, designQuery]);
   const records = reportsQuery.data?.exports ?? [];
   const scopeInput: ReportExportScopeInput = useMemo(() => scopeKind === "design"
     ? { kind: "design", ...(selectedDesign ? { key: selectedDesign.key, slug: selectedDesign.slug } : {}) }
@@ -140,13 +145,20 @@ export function ExportPanel({ theme, open, onClose }: { theme: PluginTheme; open
     }
   };
 
-  const openInBrowser = (url: string) => {
-    if (Platform?.OS !== "web" || typeof window === "undefined") return;
-    window.open(url, "_blank", "noopener,noreferrer");
+  const openInBrowser = async (url: string) => {
+    if (Platform?.OS === "web") {
+      if (typeof window !== "undefined") window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    try {
+      await Linking.openURL(url);
+    } catch (failure) {
+      toast.show(t("launchUi.openFailed", { error: errorMessage(failure, "") }), { variant: "error" });
+    }
   };
 
   const scopeOptions: readonly { value: ScopeKind; label: string }[] = [
-    { value: "board", label: t("reportExport.scopeBoard") },
+    { value: "board", label: t("reportExport.scopeBoardLabel") },
     { value: "design", label: t("reportExport.scopeDesign") },
   ];
   const includeLabels: Record<IncludeKey, string> = {
@@ -162,9 +174,10 @@ export function ExportPanel({ theme, open, onClose }: { theme: PluginTheme; open
   const sectionTitle = (label: string) => <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{label}</Text>;
 
   return <Modal title={t("reportExport.title")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
-    <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-      {error ? <Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /> : null}
-
+    <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+      <View style={{ flex: 1, minHeight: 0 }}>
+        {error ? <View style={{ paddingHorizontal: space.lg, paddingTop: space.lg }}><Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /></View> : null}
+        <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md }}>
       <View style={{ gap: space.xs }}>
         {sectionTitle(t("reportExport.scopeLabel"))}
         <Segmented theme={theme} value={scopeKind} accessibilityLabel={t("reportExport.scopeLabel")} options={scopeOptions}
@@ -177,18 +190,22 @@ export function ExportPanel({ theme, open, onClose }: { theme: PluginTheme; open
           message={t("reportExport.designLoadFailed", { message: errorMessage(designsQuery.error, "") })}
           action={{ label: t("reportExport.retry"), onPress: () => void designsQuery.refetch() }} />
           : designs.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("reportExport.designPickerEmpty")}</Text>
-            : <View style={{ gap: 6 }}>
-              {designs.map(design => {
-                const selected = selectedDesign?.key === design.key && selectedDesign.slug === design.slug;
-                return <Pressable key={`${design.key}/${design.slug}`} accessibilityRole="button" accessibilityLabel={design.title} accessibilityState={{ selected }} aria-selected={selected}
-                  onPress={() => setSelectedDesign({ key: design.key, slug: design.slug })}
-                  style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 40, paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: hairline,
-                    borderColor: selected ? colors.accent : colors.border, backgroundColor: selected ? colors.surface2 : colors.surface1 }}>
-                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{design.title}</Text>
-                  {selected ? <Icon name="Check" size={14} color={colors.accent} /> : null}
-                </Pressable>;
-              })}
-            </View>}
+            : <>
+              <SearchField theme={theme} value={designQuery} onChangeText={setDesignQuery} placeholder={t("designLibrary.searchPlaceholder")} accessibilityLabel={t("designLibrary.searchPlaceholder")} />
+              {filteredDesigns.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designLibrary.emptyFilteredTitle")}</Text>
+                : <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" style={{ maxHeight: 220 }} contentContainerStyle={{ gap: 6 }}>
+                  {filteredDesigns.map(design => {
+                    const selected = selectedDesign?.key === design.key && selectedDesign.slug === design.slug;
+                    return <Pressable key={`${design.key}/${design.slug}`} accessibilityRole="button" accessibilityLabel={design.title} accessibilityState={{ selected }} aria-selected={selected}
+                      onPress={() => setSelectedDesign({ key: design.key, slug: design.slug })}
+                      style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 40, paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: hairline,
+                        borderColor: selected ? colors.accent : colors.border, backgroundColor: selected ? colors.surface2 : colors.surface1 }}>
+                      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{design.title}</Text>
+                      {selected ? <Icon name="Check" size={14} color={colors.accent} /> : null}
+                    </Pressable>;
+                  })}
+                </ScrollView>}
+            </>}
       </View> : <View style={{ gap: space.xs }}>
         {sectionTitle(t("reportExport.includeLabel"))}
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -228,7 +245,7 @@ export function ExportPanel({ theme, open, onClose }: { theme: PluginTheme; open
         <Text selectable style={{ color: colors.foreground, fontSize: fontSize.small }}>{result.url}</Text>
         <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap", marginTop: space.xs }}>
           <Button theme={theme} label={t("reportExport.copy")} icon="Copy" size="sm" onPress={() => { void copyText(result.url); toast.show(t("reportExport.copied"), { variant: "success" }); }} />
-          <Button theme={theme} label={t("reportExport.openInBrowser")} icon="ExternalLink" size="sm" onPress={() => openInBrowser(result.url)} />
+          <Button theme={theme} label={t("reportExport.openInBrowser")} icon="ExternalLink" size="sm" onPress={() => void openInBrowser(result.url)} />
           {result.status !== "stopped" ? <Button theme={theme} label={stopBusy === result.id ? t("reportExport.stopping") : t("reportExport.stop")} icon="Square" size="sm"
             busy={stopBusy === result.id} disabled={stopBusy !== null} onPress={() => void stopOne(result.id)} /> : null}
         </View>
@@ -262,6 +279,8 @@ export function ExportPanel({ theme, open, onClose }: { theme: PluginTheme; open
                 </View>
               </View>;
             })}
+      </View>
+        </ScrollView>
       </View>
     </Modal.Content>
   </Modal>;

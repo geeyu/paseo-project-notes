@@ -7,7 +7,6 @@ import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { readDashboardRpc } from "../shared/board";
 import { readTaxonomyRpc } from "../shared/taxonomy";
-import { workflowsReadRpc } from "../shared/workflows";
 import { Banner, Button, Skeleton, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { readPref, writePref } from "./prefs";
 
@@ -33,11 +32,10 @@ interface CheckLine {
   action?: { label: string; onPress(): void };
 }
 
-/** Configuration checklist shared by the first-run guide and settings: every missing item names its reason and entry. */
-export function ConfigChecklist({ theme, onOpenSettings }: { theme: PluginTheme; onOpenSettings?(): void }) {
+/** Repository binding checklist in the first-run guide: every missing item names its reason and entry. */
+export function ConfigChecklist({ theme, onManage }: { theme: PluginTheme; onManage?(): void }) {
   const { colors } = theme;
   const readTaxonomy = useRpc(readTaxonomyRpc);
-  const readWorkflows = useRpc(workflowsReadRpc);
   const taxonomyQuery = useQuery({
     queryKey: ["project-notes", "onboarding", "taxonomy"],
     retry: false,
@@ -45,50 +43,24 @@ export function ConfigChecklist({ theme, onOpenSettings }: { theme: PluginTheme;
     refetchOnWindowFocus: false,
     queryFn: () => readTaxonomy({}),
   });
-  const workflowsQuery = useQuery({
-    queryKey: ["project-notes", "onboarding", "workflows"],
-    retry: false,
-    staleTime: 30_000,
-    refetchOnWindowFocus: false,
-    queryFn: () => readWorkflows({}),
-  });
-  const pending = taxonomyQuery.isPending || workflowsQuery.isPending;
-  const failed = taxonomyQuery.isError || workflowsQuery.isError;
+  const pending = taxonomyQuery.isPending;
+  const failed = taxonomyQuery.isError;
   const lines = useMemo<CheckLine[]>(() => {
-    if (!taxonomyQuery.data || !workflowsQuery.data) return [];
-    const { config, issues } = workflowsQuery.data;
+    if (!taxonomyQuery.data) return [];
     const boundPools = taxonomyQuery.data.pools.filter(pool => pool.repoIds.length > 0).length;
-    const roleIssues = issues.filter(issue => issue.code === "role.unmapped" || issue.code === "profile.missing");
-    const missingRoles = [...new Set(roleIssues.map(issue => /role[^A-Za-z0-9]*([A-Za-z0-9_-]+)/.exec(issue.message)?.[1] ?? issue.message))];
-    const skillIssues = issues.filter(issue => issue.code.startsWith("skill."));
-    const workflowIssues = issues.filter(issue => issue.code.startsWith("workflow.") || issue.code === "stage.agent_missing" || issue.code === "stage.duplicate" || issue.code === "stage.after_missing");
-    const templateIssues = issues.filter(issue => issue.code.startsWith("template."));
     return [
-      { ok: true, text: t("onboarding.checkSpace", { mode: config.space.mode, isolation: config.space.isolation, concurrent: config.space.concurrent }) },
       boundPools > 0
         ? { ok: true, text: t("onboarding.checkPoolsOk", { count: boundPools }) }
-        : { ok: false, text: t("onboarding.checkPoolsMissing"), ...(onOpenSettings ? { action: { label: t("onboarding.checkPoolsAction"), onPress: onOpenSettings } } : {}) },
-      roleIssues.length === 0
-        ? { ok: true, text: t("onboarding.checkRolesOk") }
-        : { ok: false, text: t("onboarding.checkRolesMissing", { roles: missingRoles.join("、") }), ...(onOpenSettings ? { action: { label: t("onboarding.checkRolesAction"), onPress: onOpenSettings } } : {}) },
-      skillIssues.length === 0
-        ? { ok: true, text: t("onboarding.checkSkillsOk") }
-        : { ok: false, text: t("onboarding.checkSkillsMissing", { count: skillIssues.length }), ...(onOpenSettings ? { action: { label: t("onboarding.checkSkillsAction"), onPress: onOpenSettings } } : {}) },
-      workflowIssues.length === 0
-        ? { ok: true, text: t("onboarding.checkWorkflowsOk", { workflow: config.workflows.default }) }
-        : { ok: false, text: t("onboarding.checkWorkflowsMissing", { count: workflowIssues.length }), ...(onOpenSettings ? { action: { label: t("onboarding.checkWorkflowsAction"), onPress: onOpenSettings } } : {}) },
-      templateIssues.length === 0
-        ? { ok: true, text: t("onboarding.checkTemplatesOk") }
-        : { ok: false, text: t("onboarding.checkTemplatesMissing", { count: templateIssues.length }), ...(onOpenSettings ? { action: { label: t("onboarding.checkTemplatesAction"), onPress: onOpenSettings } } : {}) },
+        : { ok: false, text: t("onboarding.checkPoolsMissing"), ...(onManage ? { action: { label: t("onboarding.checkPoolsAction"), onPress: onManage } } : {}) },
     ];
-  }, [taxonomyQuery.data, workflowsQuery.data, onOpenSettings]);
+  }, [taxonomyQuery.data, onManage]);
 
   return <View style={{ gap: space.xs }}>
     <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("onboarding.checklistTitle")}</Text>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("onboarding.checklistSubtitle")}</Text>
     {pending ? <Skeleton theme={theme} rows={3} /> : failed ? <Banner theme={theme} tone="danger"
-      message={t("onboarding.loadFailed", { message: errorMessage(taxonomyQuery.error ?? workflowsQuery.error, "") })}
-      action={{ label: t("onboarding.retry"), onPress: () => { void taxonomyQuery.refetch(); void workflowsQuery.refetch(); } }} />
+      message={t("onboarding.loadFailed", { message: errorMessage(taxonomyQuery.error, "") })}
+      action={{ label: t("onboarding.retry"), onPress: () => { void taxonomyQuery.refetch(); } }} />
       : lines.map(line => <View key={line.text} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.xs, paddingHorizontal: space.sm,
         borderRadius: radius.md, borderWidth: hairline, borderColor: line.ok ? toneColor(theme, "success", "line") : toneColor(theme, "warning", "line"),
         backgroundColor: line.ok ? toneColor(theme, "success", "soft") : toneColor(theme, "warning", "soft") }}>
@@ -102,12 +74,12 @@ export function ConfigChecklist({ theme, onOpenSettings }: { theme: PluginTheme;
 }
 
 /**
- * Three-step first-run guide (pools & repositories → role agents → first task) with the config checklist.
+ * Two-step first-run guide (project management with repository binding → first task) with the repository checklist.
  * Shows once on a fresh install; "skip" remembers the choice under `project-notes.onboarded`.
  */
-export function OnboardingGuide({ theme, onOpenSettings, onNewTask }: {
+export function OnboardingGuide({ theme, onManage, onNewTask }: {
   theme: PluginTheme;
-  onOpenSettings?(): void;
+  onManage?(): void;
   onNewTask?(): void;
 }) {
   const { colors } = theme;
@@ -138,15 +110,7 @@ export function OnboardingGuide({ theme, onOpenSettings, onNewTask }: {
     {
       title: t("onboarding.step1Title"),
       body: t("onboarding.step1Body"),
-      actions: [{ label: t("onboarding.step1Action"), onPress: () => onOpenSettings?.() }],
-    },
-    {
-      title: t("onboarding.step2Title"),
-      body: t("onboarding.step2Body"),
-      actions: [
-        { label: t("onboarding.step2Action"), onPress: () => onOpenSettings?.() },
-        { label: t("onboarding.step2Later"), onPress: dismiss },
-      ],
+      actions: [{ label: t("onboarding.step1Action"), onPress: () => onManage?.() }],
     },
     {
       title: t("onboarding.step3Title"),
@@ -171,7 +135,7 @@ export function OnboardingGuide({ theme, onOpenSettings, onNewTask }: {
           </View>
         </View>)}
       </View>
-      <ConfigChecklist theme={theme} {...(onOpenSettings ? { onOpenSettings } : {})} />
+      <ConfigChecklist theme={theme} {...(onManage ? { onManage } : {})} />
       {!hasTasks ? <View style={{ borderWidth: hairline, borderStyle: "dashed", borderColor: colors.border, borderRadius: radius.md, padding: space.md, gap: space.xs }}>
         <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("onboarding.emptyBoardTitle")}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("onboarding.emptyBoardBody")}</Text>
@@ -182,8 +146,8 @@ export function OnboardingGuide({ theme, onOpenSettings, onNewTask }: {
       {taxonomyQuery.data && !hasBoundPool ? <View style={{ borderWidth: hairline, borderStyle: "dashed", borderColor: colors.border, borderRadius: radius.md, padding: space.md, gap: space.xs }}>
         <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("onboarding.emptyPoolTitle")}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("onboarding.emptyPoolBody")}</Text>
-        {onOpenSettings ? <View style={{ flexDirection: "row", gap: space.xs, marginTop: space.xs }}>
-          <Button theme={theme} size="sm" label={t("onboarding.checkPoolsAction")} onPress={onOpenSettings} />
+        {onManage ? <View style={{ flexDirection: "row", gap: space.xs, marginTop: space.xs }}>
+          <Button theme={theme} size="sm" label={t("onboarding.checkPoolsAction")} onPress={onManage} />
         </View> : null}
       </View> : null}
       <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap" }}>

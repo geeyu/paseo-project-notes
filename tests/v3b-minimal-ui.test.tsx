@@ -8,7 +8,7 @@ import type { BoardItem } from "../shared/board";
 const host = vi.hoisted(() => ({ handlers: new Map<string, (input: unknown) => Promise<unknown>>(), calls: [] as { name: string; input: unknown }[] }));
 
 vi.mock("react-native", () => ({
-  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: { OS: "web" },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 900, height: 700, scale: 1, fontScale: 1 }),
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
 }));

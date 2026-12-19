@@ -204,12 +204,12 @@ test("library: a pool name follows the typed Chinese text and creates the pool",
   const manager = page.getByRole("dialog", { name: "项目管理" });
   await manager.getByRole("button", { name: "新建项目", exact: true }).click();
   const field = manager.getByRole("textbox", { name: "项目名称" });
-  await field.pressSequentially("中文需求池");
-  await expect(field).toHaveValue("中文需求池");
+  await field.pressSequentially("中文项目");
+  await expect(field).toHaveValue("中文项目");
   await manager.getByRole("button", { name: "创建项目", exact: true }).click();
-  await expect(manager.getByText("中文需求池", { exact: true }).first()).toBeVisible();
+  await expect(manager.getByText("中文项目", { exact: true }).first()).toBeVisible();
   const writes = (await calls(page)).filter(call => call.method === "project-notes.taxonomy.write");
-  expect(writes.at(-1)!.input).toMatchObject({ operation: { type: "pool.create", name: "中文需求池" } });
+  expect(writes.at(-1)!.input).toMatchObject({ operation: { type: "pool.create", name: "中文项目" } });
 });
 
 test("layout: first item near the top and no horizontal overflow", async ({ page }, info) => {
@@ -291,7 +291,7 @@ test("launch settings: only bound repositories, Agent before repository, primary
   await button(page, "更多操作：弱网时给购物车加上重试提示").click();
   await button(page, "启动设置").click();
   const dialog = page.getByRole("dialog", { name: "开始处理" });
-  const agent = dialog.getByRole("button", { name: "智能体" });
+  const agent = dialog.getByRole("button", { name: "Agent" });
   const project = dialog.getByRole("button", { name: "代码仓库" });
   await expect(agent).toContainText("实现");
   await expect(project).toContainText("web-app");
@@ -327,7 +327,7 @@ test("back: a phone detail steps back to the board", async ({ page }, info) => {
   await page.getByRole("tab", { name: /^待办/ }).click();
   await button(page, "整理 2.0 迁移后的发布清单").click();
   await expect(page.getByText("任务详情", { exact: true })).toBeVisible();
-  await button(page, "返回手记").click();
+  await button(page, "返回看板").click();
   await expect(button(page, "整理 2.0 迁移后的发布清单")).toBeVisible();
 });
 
@@ -336,7 +336,7 @@ test("states: skeleton while loading, a retry when the host is unreachable", asy
   await expect(page.getByRole("progressbar", { name: "加载中" }).first()).toBeVisible();
   await expect(button(page, "新建任务")).toBeDisabled();
   await open(page, "&scenario=error");
-  await expect(page.getByText("暂时无法读取手记")).toBeVisible();
+  await expect(page.getByText("暂时无法读取记录")).toBeVisible();
   await button(page, "重试").click();
   await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.dashboard").length).toBeGreaterThanOrEqual(2);
 });

@@ -1,11 +1,11 @@
 import { t } from "../shared/text";
-import { useWorkspace, type PluginScreenProps, type PluginSurfaceProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
+import { useRpc, useWorkspace, type PluginScreenProps, type PluginSurfaceProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { FlatList, Icon, Modal, ScrollView } from "@getpaseo/plugin/client/react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type ReactNode } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot, type NoteKind, type TaskStatus } from "../shared/board";
-import { NoteDetail } from "./detail";
+import { NoteDetail, detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail";
 import { WideSheet } from "./wide-sheet";
 import { EditorForm, editorFor } from "./editor";
 import { ActionMenu, Banner, Button, Chip, ChipBar, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, space, toneColor, withAlpha, type MenuAction } from "./kit";
@@ -15,6 +15,7 @@ import { useForeground } from "./visibility";
 import { WorkspaceBinder } from "./launch-ui";
 import { QuickManager, QuickStrip, quickChanges } from "./quick-ui";
 import { quickRef } from "../shared/quick";
+import { cancelQueuedRpc } from "../shared/launch";
 import { type Pool } from "../shared/taxonomy";
 import { DesignsPanel } from "./designs";
 import { OnboardingGuide } from "./onboarding";
@@ -25,7 +26,7 @@ import { ArchivePanel } from "./archive";
 import { SpacePanel, notePagePill } from "./space-panel";
 import { BOARD_MIN_WIDTH, COMPACT_BELOW, useBoardController, useBoardDashboard, type HostProps, type NotesServices } from "./board-controller";
 import type { DashboardData } from "./sync";
-import type { UseQueryResult } from "@tanstack/react-query";
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 
 export type { NotesServices };
 export { compareItems } from "./board-controller";
@@ -36,10 +37,7 @@ type Section = { key: string; title: string; items: BoardItem[]; collapsible: bo
 const COMPACT_ORDER: TaskStatus[] = ["doing", "todo", "done"];
 
 export function NotesSurface(props: PluginSurfaceProps & { services?: NotesServices; params?: PluginScreenProps["params"] }) {
-  return <>
-    <NotesApp key={props.host.id} {...props} />
-    {props.theme ? <OnboardingGuide theme={props.theme} /> : null}
-  </>;
+  return <NotesApp key={props.host.id} {...props} />;
 }
 
 export function NotesWorkspacePanel(props: PluginWorkspacePanelProps & { services?: NotesServices }) {
@@ -110,8 +108,13 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const [mobileStatus, setMobileStatus] = useState<TaskStatus>("doing");
   const [pagerWidth, setPagerWidth] = useState(0);
   const [detailMenuOpen, setDetailMenuOpen] = useState(false);
+  const [detailTab, setDetailTab] = useState<"overview" | "designs">("overview");
+  const [cancellingDetail, setCancellingDetail] = useState(false);
   const [kindMenuOpen, setKindMenuOpen] = useState(false);
   const pagerRef = useRef<ElementRef<typeof ScrollView>>(null);
+  const queryClient = useQueryClient();
+  const cancelQueuedCall = useRpc(cancelQueuedRpc);
+  useEffect(() => { setDetailTab("overview"); }, [sheetItem?.id, sheetItem?.revision]);
   // Switching between 任务 / 想法 / 提示词 leaves any selection behind, so task-only actions never apply to another kind.
   useEffect(() => { setSelectedIds(null); }, [kind, setSelectedIds]);
 
@@ -140,7 +143,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const mobilePage = (status: TaskStatus) => <View key={status} style={{ width: pagerWidth, flexGrow: 1, minHeight: 0, paddingHorizontal: space.sm, paddingTop: space.xxs, paddingBottom: space.sm }}>
     <View style={{ flex: 1, minHeight: 0, borderRadius: radius.lg, borderWidth: hairline, borderColor: status === "todo" ? colors.border : withAlpha(statusColor(theme, status), dark ? 0.28 : 0.22),
       backgroundColor: statusWash(status, dark ? 0.07 : 0.04), overflow: "hidden" }}>
-      <FlatList data={byStatus[status]} keyExtractor={itemKey} initialNumToRender={10} maxToRenderPerBatch={10} windowSize={5}
+      <FlatList data={byStatus[status]} keyExtractor={itemKey} initialNumToRender={10} maxToRenderPerBatch={10} windowSize={5} nestedScrollEnabled
         style={{ flex: 1 }} contentContainerStyle={{ padding: space.sm, paddingBottom: space.xl, flexGrow: 1 }} ItemSeparatorComponent={() => <View style={{ height: space.sm }} />}
         renderItem={({ item }) => card(item)}
         ListEmptyComponent={<View style={{ flexGrow: 1, minHeight: 120, alignItems: "center", justifyContent: "center", gap: space.sm, borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: toneColor(theme, STATUS_TONES[status], "line") }}>
@@ -151,7 +154,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   </View>;
   // pagingEnabled snaps on web and native; scroll events keep the tab bar in step while the finger moves.
   const mobilePager = <View style={{ flex: 1, minHeight: 0 }} onLayout={event => { const next = Math.round(event.nativeEvent.layout.width); if (next !== pagerWidth) setPagerWidth(next); }}>
-    {pagerWidth > 0 ? <ScrollView testID="status-pager" ref={pagerRef} horizontal pagingEnabled snapToInterval={pagerWidth} decelerationRate="fast" showsHorizontalScrollIndicator={false}
+    {pagerWidth > 0 ? <ScrollView testID="status-pager" ref={pagerRef} horizontal pagingEnabled snapToInterval={pagerWidth} decelerationRate="fast" showsHorizontalScrollIndicator={false} nestedScrollEnabled directionalLockEnabled
       onScroll={event => { const status = COMPACT_ORDER[Math.round(event.nativeEvent.contentOffset.x / pagerWidth)]; if (status && status !== mobileStatus) setMobileStatus(status); }} scrollEventThrottle={16}
       style={{ flex: 1 }} contentContainerStyle={{ flexDirection: "row" }}>{COMPACT_ORDER.map(mobilePage)}</ScrollView> : null}
   </View>;
@@ -172,6 +175,42 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const sheetSpace = sheetItem ? spaceOf(sheetItem) : undefined;
   const detailSpace = sheetSpace ? { title: sheetSpace.entry.title || sheetSpace.entry.key, workspaceId: sheetSpace.entry.workspaceId, isolation: sheetSpace.entry.isolation, running: sheetSpace.running, queued: sheetSpace.queued } : null;
   const detailSpacePages = sheetSpace && sheetItem ? sheetSpace.pages.filter(page => page.itemId === sheetItem.id) : [];
+  const compactLaunch = sheetItem ? detailLaunchInfo(launches, sheetItem.id) : null;
+  const compactActions = sheetItem && compact && sheet?.mode === "detail" ? resolveDetailActions({
+    item: sheetItem, phase: compactLaunch?.phase ?? null, launchId: compactLaunch?.launchId ?? null, pages: detailSpacePages,
+    design: designs[sheetItem.id] ?? null, busy: pendingKey === itemKey(sheetItem) || quickBusy, cancelling: cancellingDetail,
+    hasSession: Boolean(compactLaunch?.agentId && openAgent), hasChooseAgent: !sheetItem.deletedAt && Boolean(chooseAgentFromDetail),
+    hasDesignAction: Boolean(openDesign),
+  }) : null;
+  const cancelCompactQueued = async (launchId: string) => {
+    if (cancellingDetail) return;
+    setCancellingDetail(true);
+    try {
+      await cancelQueuedCall({ launchId });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", host.id] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", host.id, "item", sheetItem?.id] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] }),
+      ]);
+    } catch (error) { setOperationError(error instanceof Error ? error.message : t("board.operationFailed")); }
+    finally { setCancellingDetail(false); }
+  };
+  const compactActionPress = (id: DetailActionId): (() => void) | undefined => {
+    if (!sheetItem) return undefined;
+    switch (id) {
+      case "restore": return () => actions.restore(sheetItem);
+      case "copy": return () => actions.copy(sheetItem);
+      case "choose": return () => chooseAgentFromDetail(sheetItem);
+      case "start": case "wake": return () => actions.start(sheetItem);
+      case "edit": return () => actions.edit(sheetItem);
+      case "session": return compactLaunch?.agentId ? () => openAgent?.(compactLaunch.agentId!) : undefined;
+      case "designMain": return () => openDesign(sheetItem.id, null, designs[sheetItem.id]?.slug ?? null);
+      case "reopen": return () => actions.status(sheetItem, "todo");
+      case "delete": return () => actions.remove(sheetItem);
+      case "cancelQueued": return compactActions?.queuedLaunchId ? () => void cancelCompactQueued(compactActions.queuedLaunchId!) : undefined;
+      default: return undefined;
+    }
+  };
   const activeFilters = activeFilterList(filters, pools);
   const createLabel = t("board.create", { kind: kindNoun(kind) });
   const searchPlaceholder = filters.includeTrash ? t("board.searchTrash") : t("board.search", { kind: kindNoun(kind) });
@@ -300,6 +339,12 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("board.none")}</Text>
       </View>} />
   </View>;
+  const compactFooterActions = compactActions?.actions ?? [];
+  const compactPrimary = compactFooterActions.filter(action =>
+    action.id !== "edit" && action.id !== "copy" && action.id !== "choose" && action.id !== "delete"
+    && !(action.id === "queued" && compactFooterActions.some(entry => entry.id === "cancelQueued")))[0] ?? compactFooterActions[0];
+  const compactSession = compactPrimary?.id === "session" ? undefined : compactFooterActions.find(action => action.id === "session");
+  const compactTaskControlsHidden = Boolean(sheetItem && sheetItem.kind === "task" && !sheetItem.deletedAt && detailTab === "designs");
   let content: ReactNode;
   if (board.isPending) content = boardView ? <View style={{ flex: 1, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: 50 }}>{STATUSES.map(status => <View key={status} style={{ flex: 1 }}><Skeleton theme={theme} rows={3} /></View>)}</View> : <Skeleton theme={theme} rows={6} />;
   else if (!board.data) content = <EmptyState theme={theme} icon="CloudOff" tone="danger" title={t("board.readFailed")} message={errorText(board.error)} action={{ label: t("board.retry"), icon: "RefreshCw", onPress: () => void refresh() }} />;
@@ -316,28 +361,45 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       <Chip theme={theme} label={t("filters.clearAll")} onPress={clearFilters} testID="quick-clear" />
     </ChipBar> : null}
     {filterPanelOpen ? <Modal title={t("library.filters")} open onOpenChange={open => { if (!open) setFilterPanelOpen(false); }}>
-      <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
-        <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={{ padding: space.md, gap: space.md }}>
+      <Modal.Content scrollable={false} contentContainerStyle={{ flex: 1, minHeight: 0, padding: 0, gap: 0 }}>
+        <ScrollView style={{ flex: 1, minHeight: 0 }} nestedScrollEnabled contentContainerStyle={{ padding: space.md, gap: space.md }}>
           <FilterPanel theme={theme} pools={pools} onManagePools={() => { setFilterPanelOpen(false); setManageOpen(true); }} />
         </ScrollView>
-        <View style={{ flexDirection: "row", gap: space.sm, padding: space.md, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface1 }}>
+        <View style={{ flexDirection: "row", flexShrink: 0, gap: space.sm, padding: space.md, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface1 }}>
           <Button theme={theme} label={t("filters.reset")} grow onPress={clearFilters} testID="filter-reset" />
           <Button theme={theme} label={t("filters.apply")} variant="primary" grow onPress={() => setFilterPanelOpen(false)} testID="filter-apply" />
         </View>
       </Modal.Content>
     </Modal> : null}
-    {selectedIds ? <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 48, flexGrow: 0, flexShrink: 0, borderTopWidth: hairline, borderBottomWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}
-      contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md }}>
-      <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("library.selectedCount", { count: selectedItems.length })}</Text>
-      <Button theme={theme} label={t("library.selectAll")} size="sm" variant="ghost" onPress={() => setSelectedIds(new Set(visibleItems.map(item => item.id)))} />
-      {kind === "task" ? <>
-        <Button theme={theme} label={t("library.moveToShort")} icon="FolderInput" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => setMoving(selectedItems)} />
-        {(["todo", "doing"] as const).map(status => <Button key={status} theme={theme} label={STATUS_LABELS[status]} size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkChange(() => ({ status }))} />)}
-        <Button theme={theme} label={t("library.archiveDone")} icon="Check" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkChange(() => ({ status: "done" }))} />
-      </> : null}
-      <Button theme={theme} label={t("detail.delete")} icon="Trash2" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkDelete()} />
-      <Button theme={theme} label={t("library.cancelSelect")} size="sm" variant="ghost" onPress={() => setSelectedIds(null)} />
-    </ScrollView> : null}
+    {selectedIds ? (compact
+      ? <View style={{ flexGrow: 0, flexShrink: 0, borderTopWidth: hairline, borderBottomWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.md, paddingVertical: space.xs }}>
+            <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("library.selectedCount", { count: selectedItems.length })}</Text>
+            <Button theme={theme} label={t("detail.delete")} icon="Trash2" size="sm" tone="danger" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkDelete()} />
+            <Button theme={theme} label={t("library.cancelSelect")} size="sm" variant="ghost" onPress={() => setSelectedIds(null)} />
+          </View>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} nestedScrollEnabled directionalLockEnabled style={{ flexGrow: 0, flexShrink: 0 }}
+            contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.md, paddingBottom: space.xs }}>
+            <Button theme={theme} label={t("library.selectAll")} size="sm" variant="ghost" onPress={() => setSelectedIds(new Set(visibleItems.map(item => item.id)))} />
+            {kind === "task" ? <>
+              <Button theme={theme} label={t("library.moveToShort")} icon="FolderInput" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => setMoving(selectedItems)} />
+              {(["todo", "doing"] as const).map(status => <Button key={status} theme={theme} label={STATUS_LABELS[status]} size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkChange(() => ({ status }))} />)}
+              <Button theme={theme} label={t("library.archiveDone")} icon="Check" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkChange(() => ({ status: "done" }))} />
+            </> : null}
+          </ScrollView>
+        </View>
+      : <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ height: 48, flexGrow: 0, flexShrink: 0, borderTopWidth: hairline, borderBottomWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}
+        contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md }}>
+        <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("library.selectedCount", { count: selectedItems.length })}</Text>
+        <Button theme={theme} label={t("library.selectAll")} size="sm" variant="ghost" onPress={() => setSelectedIds(new Set(visibleItems.map(item => item.id)))} />
+        {kind === "task" ? <>
+          <Button theme={theme} label={t("library.moveToShort")} icon="FolderInput" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => setMoving(selectedItems)} />
+          {(["todo", "doing"] as const).map(status => <Button key={status} theme={theme} label={STATUS_LABELS[status]} size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkChange(() => ({ status }))} />)}
+          <Button theme={theme} label={t("library.archiveDone")} icon="Check" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkChange(() => ({ status: "done" }))} />
+        </> : null}
+        <Button theme={theme} label={t("detail.delete")} icon="Trash2" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkDelete()} />
+        <Button theme={theme} label={t("library.cancelSelect")} size="sm" variant="ghost" onPress={() => setSelectedIds(null)} />
+      </ScrollView>) : null}
     {operationError && !sheet ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /></View> : null}
     {board.isError && board.data ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="warning" message={t("board.syncInterrupted")} action={{ label: t("board.retry"), onPress: () => void refresh() }} /></View> : null}
     {unavailable.length > 0 ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="warning" message={unavailableText(unavailable, projectName)} /></View> : null}
@@ -368,6 +430,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     <WideSheet theme={theme} title={sheetTitle} open={sheet?.mode === "detail" && sheetItem !== null && !compact} onClose={dismissSheet}>
       {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
       {sheet?.mode === "detail" && sheetItem ? <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); setPurgeItem(sheetItem); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={slug => openDesign(sheetItem.id, null, slug ?? null)} onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(sheetItem.id, artboardId, slug ?? null)} onOpenDesignReport={(reportId, slug) => openDesignReport(sheetItem.id, reportId, slug ?? null)} {...filing(sheetItem)}
+        onManage={() => setManageOpen(true)}
         parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
         onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
         onOpenItem={target => openDetail(target, true)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}
@@ -386,12 +449,14 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       onOpenDesign={openDesign} onPurge={item => void actionPurge(item)} onOpenItem={item => openDetail(item)} onEmptyTrash={() => void actionEmptyTrash()} />
     <TaxonomyManager theme={theme} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} repos={repos} stats={stats} apply={applyTaxonomy}
       error={operationError} onDismiss={() => setOperationError(null)} />
+    <OnboardingGuide theme={theme} onManage={() => setManageOpen(true)} onNewTask={() => openCreate()} />
     {services ? <QuickManager theme={theme} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} find={quickNote} busy={quickBusy} error={quickError}
-      onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))} /> : null}
+      onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))}
+      onEdit={(_, item) => { setQuickOpen(false); setQuickError(null); setSheet({ mode: "editor", editor: editorFor(item), returnTo: null }); }} /> : null}
     {launchItem ? <LaunchDialog key={`${host.id}:${itemKey(launchItem)}`} theme={theme} host={host} layout={{ ...layout, compact }} navigation={navigation}
       repoIds={reposFor(launchItem.poolId ?? launchItem.projectId).map(repo => repo.id)} defaultRepoId={launchItem.repoId ?? defaultRepoFor(launchItem.poolId ?? launchItem.projectId)}
       item={allItems.find(item => itemKey(item) === itemKey(launchItem)) ?? launchItem} open={launchOpen} onOpenChange={closeLaunch} /> : null}
-    {compact && sheet?.mode === "detail" && sheetItem ? <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 30, backgroundColor: colors.surface0 }}>
+    {compact && sheet?.mode === "detail" && sheetItem ? <View testID="compact-detail" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 30, backgroundColor: colors.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.xs, paddingVertical: 2, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
         <IconButton theme={theme} icon="ChevronLeft" size="sm" label={t("board.backToNotes")} onPress={backFromDetail} />
         <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "600" }}>{sheetTitle}</Text>
@@ -402,18 +467,18 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
         <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} onPurge={() => { setOperationError(null); void actionPurge(sheetItem); }} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact primaryFooter
           onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={slug => openDesign(sheetItem.id, null, slug ?? null)} onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(sheetItem.id, artboardId, slug ?? null)} onOpenDesignReport={(reportId, slug) => openDesignReport(sheetItem.id, reportId, slug ?? null)} hideStart hideEdit {...filing(sheetItem)}
+          tab={detailTab} onTabChange={setDetailTab} onManage={() => setManageOpen(true)}
           parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
           onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
           onOpenItem={target => openDetail(target, true)} onChooseAgent={sheetItem.deletedAt ? undefined : () => chooseAgentFromDetail(sheetItem)}
           onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} />
       </ScrollView>
-      <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
-        {sheetItem.deletedAt ? <Button theme={theme} label={t("detail.restore")} icon="RotateCcw" grow onPress={() => actions.restore(sheetItem)} />
-          : sheetItem.kind === "task" ? <Button theme={theme} variant="primary" icon={sheetItem.status === "done" ? "RotateCcw" : "Check"} label={sheetItem.status === "done" ? t("library.doing") : STATUS_LABELS.done} grow busy={pendingKey === itemKey(sheetItem) || quickBusy}
-            onPress={() => actions.status(sheetItem, sheetItem.status === "done" ? "todo" : "done")} /> : null}
-        {!sheetItem.deletedAt ? <Button theme={theme} label={sheetItem.kind === "task" && sheetItem.projectId !== INBOX_PROJECT_ID ? t("detail.orchestrate") : t("detail.start")}
-          icon="Play" variant={sheetItem.kind === "task" ? "secondary" : "primary"} grow busy={pendingKey === itemKey(sheetItem)} onPress={() => actions.start(sheetItem)} /> : null}
-      </View>
+      {!compactTaskControlsHidden && compactPrimary ? <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>
+        <Button theme={theme} label={compactPrimary.label} icon={compactPrimary.icon} variant={compactPrimary.variant} tone={compactPrimary.tone} grow busy={compactPrimary.busy} disabled={compactPrimary.disabled} onPress={compactActionPress(compactPrimary.id) ?? (() => undefined)} />
+        {sheetItem.kind === "task" && !sheetItem.deletedAt && sheetItem.status !== "done" ? <Button theme={theme} label={t("library.archiveDone")} icon="Check" disabled={pendingKey === itemKey(sheetItem) || quickBusy}
+          onPress={() => actions.status(sheetItem, "done")} /> : null}
+        {compactSession ? <Button theme={theme} label={compactSession.label} icon={compactSession.icon} onPress={compactActionPress(compactSession.id) ?? (() => undefined)} /> : null}
+      </View> : null}
     </View> : null}
     <ActionMenu theme={theme} title={t("detail.more")} open={detailMenuOpen && sheetItem !== null} onClose={() => setDetailMenuOpen(false)} actions={sheetItem ? [
       { key: "copy", label: t("detail.copy"), icon: "Copy", onPress: () => { setDetailMenuOpen(false); actions.copy(sheetItem); } },

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const platform = vi.hoisted(() => ({ OS: "web" }));
-vi.mock("react-native", () => ({ Platform: platform }));
+vi.mock("react-native", () => ({ SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: platform }));
 import { findComposerDraft } from "../client/web";
 
 class NativeTextarea {

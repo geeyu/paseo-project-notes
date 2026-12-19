@@ -1135,7 +1135,7 @@ function MobileCanvasPanelBody({
   const activeOrder = activeBoard ? orderedArtboards.findIndex((artboard) => artboard.id === activeBoard.id) : -1;
   const pagePosition = activeBoard ? `${Math.max(0, activeOrder) + 1}/${Math.max(1, orderedArtboards.length)}` : null;
   const directoryTitle = mode?.kind === "report" ? t("directoryReport") : mode?.kind === "artboard" && pagePosition ? pagePosition : t("directoryOverview");
-  const showCatalogWord = canvasWidth <= 0 || canvasWidth >= 340;
+  const showCatalogWord = canvasWidth <= 0 || canvasWidth >= 440;
 
   const topBar = (
     <View
@@ -1342,6 +1342,7 @@ function MobileCanvasPanelBody({
               accessibilityLabel={t("artboardPrev")}
               accessibilityState={{ disabled: atFirst }}
               disabled={atFirst}
+              hitSlop={10}
               onPress={() => { const target = orderedArtboards[activeOrder - 1]; if (target) openArtboard(target.id); }}
               style={{ width: 30, minHeight: 44, alignItems: "center", justifyContent: "center", opacity: atFirst ? 0.35 : 1 }}
             >
@@ -1362,6 +1363,7 @@ function MobileCanvasPanelBody({
               accessibilityLabel={t("artboardNext")}
               accessibilityState={{ disabled: atLast }}
               disabled={atLast}
+              hitSlop={10}
               onPress={() => { const target = orderedArtboards[activeOrder + 1]; if (target) openArtboard(target.id); }}
               style={{ width: 30, minHeight: 44, alignItems: "center", justifyContent: "center", opacity: atLast ? 0.35 : 1 }}
             >
@@ -1740,11 +1742,10 @@ function MobileCanvasPanelBody({
         <View
           pointerEvents="none"
           style={{
-            position: "absolute",
-            left: 16,
-            right: 16,
-            bottom: 84,
             alignItems: "center",
+            paddingHorizontal: 16,
+            paddingVertical: 8,
+            backgroundColor: colors.surface0,
           }}
         >
           <View
@@ -1761,8 +1762,9 @@ function MobileCanvasPanelBody({
           </View>
         </View>
       ) : null}
-      {showChrome ? bottomBar() : null}
-      <SafeAreaView style={{ backgroundColor: colors.surface0 }} />
+      {showChrome && workflow ? (
+        <SafeAreaView style={{ backgroundColor: colors.surface0 }}>{bottomBar()}</SafeAreaView>
+      ) : null}
 
       {showChrome && current ? (
         <>

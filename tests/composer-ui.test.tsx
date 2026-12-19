@@ -7,7 +7,7 @@ import { create, type ReactTestInstance, type ReactTestRenderer } from "react-te
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { PluginRpcContract } from "@getpaseo/plugin";
 const host = vi.hoisted(() => ({ copies: [] as string[], toasts: [] as string[], send: vi.fn(async (..._args: unknown[]) => {}), refresh: vi.fn(), rpc: new Map<string, (input: any) => Promise<any>>(), draft: null as null | { read(): string | null; fill(text: string, previous: string, mode: string): unknown } }));
-vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressable", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" }, StyleSheet: { create: <T,>(value: T) => value, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 390, height: 844 }), AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) } }));
+vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressable", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: { OS: "web" }, StyleSheet: { create: <T,>(value: T) => value, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 390, height: 844 }), AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) } }));
 vi.mock("@getpaseo/plugin/client", () => ({ usePaseo: () => ({ agents: { ref: () => ({ refresh: host.refresh, send: host.send }) } }), useRpc: (rpc: PluginRpcContract) => host.rpc.get(rpc.name) }));
 vi.mock("@getpaseo/plugin/client/react-native", () => ({ Icon: "Icon", ScrollView: "ScrollView", Modal: "Modal", TextInput: "TextInput", copyText: async (text: string) => { host.copies.push(text); }, useToast: () => ({ show: (message: string) => host.toasts.push(message) }) }));
 vi.mock("../client/web", () => ({ findComposerDraft: () => host.draft }));
@@ -19,6 +19,8 @@ import { noteContext } from "../shared/composer";
 
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground"].map(key => [key, "#222222"])) } as never;
 const note = { id: "3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", projectId: "example", projectName: "示例项目", revision: 1, kind: "prompt", title: "评审方案", body: "请检查 {{项目}} 的实现", status: "todo", priority: "normal", pinned: false, createdAt: "2026-10-01", updatedAt: "2026-10-01", deletedAt: null };
+const plainNote = { ...note, id: "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", title: "每日站会", body: "请总结今天的进展" };
+const plainText = noteContext(plainNote as never, plainNote.body);
 let renderer: ReactTestRenderer;
 const is = (node: ReactTestInstance, type: string) => (node.type as unknown) === type;
 async function press(label: string) { await act(async () => renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === label).props.onPress()); }
@@ -73,6 +75,92 @@ describe("prompt picker", () => {
   const running = { agent: { id: "agent-1", provider: "example-provider", status: "running", pendingPermissions: [], archivedAt: null } };
   async function ready(presentation: "screen" | "popover" = "screen") { await mount(presentation); await press("选择提示词：评审方案"); await fill("变量：项目", "示例应用"); }
   async function confirm() { await ready(); await press("发送给当前 Agent"); }
+
+  it("keeps the picker and quick-fill containers flexible, with sticky single-line actions", async () => {
+    await mount("popover");
+    const root = renderer.root.find(node => is(node, "View") && node.props.testID === "prompt-picker");
+    expect(root.props.style.height).toBeUndefined();
+    expect(root.props.style).toMatchObject({ flex: 1, minHeight: 0, maxHeight: "100%" });
+    const scroll = renderer.root.find(node => is(node, "ScrollView") && node.props.testID === "prompt-picker-scroll");
+    expect(scroll.props.style).toMatchObject({ flex: 1, flexBasis: 0, minHeight: 0 });
+    await press("选择提示词：评审方案");
+    const actions = renderer.root.find(node => is(node, "View") && node.props.testID === "prompt-picker-actions");
+    expect(actions.props.style.flexShrink).toBe(0);
+    expect(actions.props.style.flexWrap).toBe("nowrap");
+    host.rpc.set("project-notes.quick.note", async () => null);
+    await act(async () => renderer.unmount());
+    await act(async () => { renderer = create(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(PromptPopover, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, context: "agent", workspaceId: "ws-1", agentId: "agent-1", close: () => {}, quick: { projectId: plainNote.projectId, itemId: plainNote.id } } as never))); });
+    await settle();
+    const quick = renderer.root.find(node => is(node, "View") && node.props.testID === "quick-fill");
+    expect(quick.props.style.height).toBeUndefined();
+    expect(quick.props.style).toMatchObject({ flex: 1, minHeight: 0, maxHeight: "100%" });
+  });
+
+  it("plain prompts copy and send straight from the list, once", async () => {
+    host.rpc.set("project-notes.composer.search", async () => ({ items: [plainNote], unavailable: 0, truncated: false }));
+    await mount();
+    expect(labels()).not.toContain("变量：项目");
+    await press("复制到剪贴板");
+    expect(host.copies).toEqual([plainText]);
+    await press("发送给当前 Agent"); await settle();
+    expect(sends()).toHaveLength(1);
+    expect(sends()[0]).toMatchObject({ agentId: "agent-1", text: plainText, key: promptKey(plainText), source: "提示词「每日站会」", consent: null });
+    expect(host.toasts).toContain("提示词已发送");
+    const button = renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "发送给当前 Agent");
+    expect(button.props.disabled).toBe(true);
+    await act(async () => button.props.onPress());
+    await settle();
+    expect(sends()).toHaveLength(1);
+  });
+
+  it("a plain prompt on its way in the ledger locks its list row", async () => {
+    queue = [{ messageId: "queued-1", agentId: "agent-1", key: promptKey(plainText), source: "提示词「每日站会」", preview: "来源：手记", createdAt: Date.now(), at: Date.now(), state: "queued", note: "已排队" }];
+    host.rpc.set("project-notes.composer.search", async () => ({ items: [plainNote], unavailable: 0, truncated: false }));
+    await mount(); await settle();
+    expect(labels()).toContain("已排队");
+    expect(labels()).not.toContain("发送给当前 Agent");
+    expect(renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "已排队").props.disabled).toBe(true);
+    await act(async () => renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "已排队").props.onPress());
+    await settle();
+    expect(sends()).toEqual([]);
+    expect(calls.filter(call => call.name === "enqueue")).toEqual([]);
+  });
+
+  it("a plain prompt sent while the agent is busy opens confirmation, and waiting queues through defer", async () => {
+    host.refresh.mockResolvedValue(running);
+    host.rpc.set("project-notes.composer.search", async () => ({ items: [plainNote], unavailable: 0, truncated: false }));
+    await mount();
+    await press("发送给当前 Agent"); await settle();
+    expect(sends()).toEqual([]);
+    expect(labels()).toContain("等这一轮结束再发");
+    expect(labels()).toContain("重新选择");
+    await press("等这一轮结束再发"); await settle();
+    expect(sends()).toEqual([]);
+    expect(calls.find(call => call.name === "enqueue")!.input).toMatchObject({ agentId: "agent-1", text: plainText, key: promptKey(plainText), source: "提示词「每日站会」" });
+  });
+
+  it("variable prompts have no list shortcuts and open the preview to fill them in", async () => {
+    await mount();
+    expect(labels()).not.toContain("复制到剪贴板");
+    expect(labels()).not.toContain("发送给当前 Agent");
+    await press("选择提示词：评审方案");
+    expect(renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "变量：项目")).toHaveLength(1);
+    expect(renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "复制到剪贴板").props.disabled).toBe(true);
+    await fill("变量：项目", "示例应用");
+    expect(renderer.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "复制到剪贴板").props.disabled).toBe(false);
+  });
+
+  it("preview shows only back and title, without the preview badge, instructions, or source IDs", async () => {
+    await mount();
+    await press("选择提示词：评审方案");
+    expect(json()).toContain("评审方案");
+    expect(labels()).toContain("重新选择");
+    expect(json()).not.toContain("预览提示词");
+    expect(json()).not.toContain("附件菜单可附加");
+    expect(json()).not.toContain("/notes");
+    expect(json()).not.toContain("来源手记");
+    expect(json()).not.toContain(note.id.slice(0, 8));
+  });
 
   it("selects and previews without sending, requires variables, and copies resolved text", async () => {
     await mount(); await press("选择提示词：评审方案");

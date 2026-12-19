@@ -4,10 +4,18 @@ import { create, type ReactTestInstance, type ReactTestRenderer } from "react-te
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { PluginRpcContract } from "@getpaseo/plugin";
 
-const host = vi.hoisted(() => ({ handlers: new Map<string, (input: unknown) => Promise<unknown>>(), calls: [] as { name: string; input: unknown }[] }));
+const host = vi.hoisted(() => ({
+  handlers: new Map<string, (input: unknown) => Promise<unknown>>(),
+  calls: [] as { name: string; input: unknown }[],
+  os: "web",
+  openURL: (async (_url: string) => undefined) as (url: string) => Promise<void>,
+  toasts: [] as { message: string; variant?: string }[],
+}));
 
 vi.mock("react-native", () => ({
-  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
+  Platform: { get OS() { return host.os; } },
+  Linking: { openURL: (url: string) => host.openURL(url) },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 900, height: 700, scale: 1, fontScale: 1 }),
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
 }));
@@ -22,7 +30,8 @@ vi.mock("@getpaseo/plugin/client", () => ({
 }));
 vi.mock("@getpaseo/plugin/client/react-native", () => {
   const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: ReactNode }) => open ? createElement("Modal", { title }, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
-  return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async () => undefined, useToast: () => ({ show: () => undefined }) };
+  return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async () => undefined,
+    useToast: () => ({ show: (message: string, options?: { variant?: string }) => { host.toasts.push({ message, ...(options?.variant ? { variant: options.variant } : {}) }); } }) };
 });
 
 const { ExportPanel } = await import("../client/export");
@@ -44,7 +53,7 @@ const flush = async () => {
 };
 
 beforeEach(() => {
-  host.handlers.clear(); host.calls.length = 0;
+  host.handlers.clear(); host.calls.length = 0; host.os = "web"; host.openURL = async () => undefined; host.toasts.length = 0;
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   host.handlers.set("project-notes.report.list", async () => ({ exports: [] }));
   host.handlers.set("project-notes.design-library.list", async () => ({ designs: [] }));
@@ -70,7 +79,7 @@ describe("export and share panel", () => {
     const renderer = await mount();
     const tree = textOf(renderer);
     expect(tree).toContain("导出与分享");
-    expect(tree).toContain("当前列表");
+    expect(tree).toContain("整个看板");
     expect(tree).toContain("单个设计稿");
     expect(tree).toContain("任务");
     expect(tree).toContain("设计稿");
@@ -110,6 +119,64 @@ describe("export and share panel", () => {
     const submit = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "生成分享链接" && node.props.accessibilityRole === "button")[0];
     expect(submit!.props.disabled).toBe(true);
     expect(texts(renderer)).toContain("请先选择一个设计稿。");
+    await act(async () => renderer.unmount());
+  });
+
+  it("opens a share link with Linking.openURL on native and toasts when it fails", async () => {
+    const renderer = await mount();
+    const submit = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "生成分享链接" && node.props.accessibilityRole === "button")[0];
+    await act(async () => { await submit!.props.onPress(); });
+    await flush();
+    const opened: string[] = [];
+    host.os = "ios";
+    host.openURL = async url => { opened.push(url); };
+    await press(renderer, "在浏览器打开", "button");
+    await flush();
+    expect(opened).toEqual([`http://192.168.1.2:8788/s/${"a".repeat(32)}`]);
+    host.openURL = async () => { throw new Error("denied"); };
+    await press(renderer, "在浏览器打开", "button");
+    await flush();
+    expect(host.toasts.at(-1)).toEqual({ message: "打开结果失败：denied", variant: "error" });
+    await act(async () => renderer.unmount());
+  });
+
+  it("filters designs with a search field and caps the design list height", async () => {
+    host.handlers.set("project-notes.design-library.list", async () => ({
+      designs: [
+        { key: "design-a", slug: "home", title: "首页设计", commit: "", createdAt: "2026-12-19T00:00:00.000Z", archived: false, artboards: [] },
+        { key: "design-b", slug: "settings", title: "设置页设计", commit: "", createdAt: "2026-12-19T00:00:00.000Z", archived: false, artboards: [] },
+      ],
+    }));
+    const renderer = await mount();
+    await press(renderer, "单个设计稿", "tab");
+    await flush();
+    expect(textOf(renderer)).toContain("首页设计");
+    expect(textOf(renderer)).toContain("设置页设计");
+    const search = renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "搜索任务标题、Space、设计稿描述…")[0];
+    expect(search).toBeDefined();
+    await act(async () => { search!.props.onChangeText("设置"); });
+    expect(textOf(renderer)).toContain("设置页设计");
+    expect(textOf(renderer)).not.toContain("首页设计");
+    const scrolls = renderer.root.findAll(node => is(node, "ScrollView") && typeof (node.props.style as { maxHeight?: unknown } | undefined)?.maxHeight === "number");
+    expect(scrolls.length).toBeGreaterThan(0);
+    await act(async () => renderer.unmount());
+  });
+
+  it("keeps the error banner outside the scrolling body", async () => {
+    host.handlers.set("project-notes.report.export", async () => { throw new Error("boom"); });
+    const renderer = await mount();
+    const submit = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "生成分享链接" && node.props.accessibilityRole === "button")[0];
+    await act(async () => { await submit!.props.onPress(); });
+    await flush();
+    const alert = renderer.root.findAll(node => is(node, "View") && node.props.accessibilityRole === "alert")[0];
+    expect(alert).toBeDefined();
+    expect(textOf(renderer)).toContain("boom");
+    let ancestor: ReactTestInstance | null = alert ?? null;
+    while (ancestor) {
+      expect(ancestor.type).not.toBe("ScrollView");
+      ancestor = ancestor.parent;
+    }
+    expect(renderer.root.findAll(node => is(node, "ScrollView")).length).toBeGreaterThan(0);
     await act(async () => renderer.unmount());
   });
 });

@@ -13,7 +13,7 @@ const host = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator",
-  SafeAreaView: "SafeAreaView", Image: "Image", ScrollView: "ScrollView",
+  SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Image: "Image", ScrollView: "ScrollView",
   Platform: { OS: "ios" },
   Linking: { openURL: async () => undefined },
   PanResponder: { create: () => ({ panHandlers: {} }) },

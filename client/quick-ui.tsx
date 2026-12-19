@@ -143,13 +143,11 @@ function entryNotes(entry: QuickEntry, item: BoardItem | null | undefined): { la
  * The list in pill order: move up or down, take off. Notes in the trash keep their place without a pill; one deleted
  * for good (as far as this board knows) is marked so it can be taken off.
  */
-export function QuickManager({ theme, open, onClose, entries, find, busy, error, onMove, onRemove, onSendToSpace, onEdit }: {
+export function QuickManager({ theme, open, onClose, entries, find, busy, error, onMove, onRemove, onEdit }: {
   theme: PluginTheme; open: boolean; onClose: () => void; entries: readonly QuickEntry[];
   /** The board's copy of an entry's note: undefined when its board is not loaded, null when the board lacks it. */
   find: (entry: QuickEntry) => BoardItem | null | undefined;
   busy: boolean; error: string | null; onMove: (entry: QuickEntry, delta: number) => void; onRemove: (entry: QuickEntry) => void;
-  /** Opens a new page in the item's current Space; the board owns the launch and queue rules. */
-  onSendToSpace?: (entry: QuickEntry, item: BoardItem) => void;
   /** Opens the underlying prompt note in the editor. */
   onEdit?: (entry: QuickEntry, item: BoardItem) => void;
 }) {
@@ -166,10 +164,6 @@ export function QuickManager({ theme, open, onClose, entries, find, busy, error,
       {notice ? <Banner theme={theme} tone="warning" message={notice} onDismiss={() => setNotice(null)} /> : null}
       {entries.length ? <View testID="quick-manager-list" style={{ gap: space.sm }}>{entries.map((entry, index) => {
         const item = find(entry), notes = entryNotes(entry, item), title = entry.label || t("quick.untitled");
-        const send = () => {
-          if (!item || !onSendToSpace) { setNotice(t("quick.sendUnavailable")); return; }
-          setNotice(null); onSendToSpace(entry, item);
-        };
         const edit = () => {
           if (!item || !onEdit) { setNotice(t("quick.editUnavailable")); return; }
           setNotice(null); onEdit(entry, item);
@@ -187,8 +181,7 @@ export function QuickManager({ theme, open, onClose, entries, find, busy, error,
             <IconButton theme={theme} icon="ArrowDown" size="sm" label={t("quick.moveDown", { title })} disabled={busy || index === entries.length - 1} onPress={() => onMove(entry, 1)} />
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, paddingLeft: 18 + space.sm }}>
-            <Button theme={theme} label={t("quick.sendToSpace")} icon="Send" size="sm" variant="primary" disabled={busy || entry.hidden} onPress={send} />
-            <Button theme={theme} label={t("quick.edit")} icon="Pencil" size="sm" disabled={busy || entry.hidden} onPress={edit} />
+            <Button theme={theme} label={t("quick.edit")} icon="Pencil" size="sm" variant="primary" disabled={busy || entry.hidden} onPress={edit} />
             <Button theme={theme} label={t("quick.delete")} accessibilityLabel={t("quick.deleteTitle", { title })} icon="Trash2" size="sm" tone="danger" disabled={busy} onPress={() => onRemove(entry)} />
           </View>
         </View>;

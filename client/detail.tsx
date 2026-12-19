@@ -3,9 +3,9 @@ import { currentLanguage } from "../shared/i18n";
 import { usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { cloneElement, useEffect, useMemo, useState, type ReactElement } from "react";
+import { cloneElement, useEffect, useState, type ReactElement } from "react";
 import { Modal, Icon, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
-import { Pressable, Text, View } from "react-native";
+import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { Banner, Button, Chip, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { MARK_HUES, NoteMeta, StatusSegmented, type NoteActions, type SpaceSectionInfo } from "./ui";
@@ -18,20 +18,129 @@ import { designWorkflowId, defaultWorkflowStartsDesign, issueLevel } from "./wor
 import type { SpacePage } from "../shared/spaces";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
 import { NoteFiles } from "./files";
-import { launchEntries, primaryLaunch } from "./launch-status";
+import { launchEntries, primaryLaunch, type LaunchEntry, type LaunchPhase } from "./launch-status";
 import { pagePhase, pageRole } from "./space-panel";
 
 export interface QuickToggle { on: boolean; template: boolean; toggle(): void }
 
-const IDLE_PHASES = new Set(["idle", "unread", "needs", "ended"]);
+const AvoidView = KeyboardAvoidingView ?? View;
 const FAILED_PHASES = new Set(["failed", "rejected", "check"]);
+
+/** A note's launches from the shared directory and records; the detail and the phone footer read the same phase. */
+export function detailLaunchInfo(launches: LaunchLinks | undefined, itemId: string): { entries: LaunchEntry[]; primary: LaunchEntry | null; phase: LaunchPhase | null; launchId: string | null; agentId: string | null } {
+  const entries = launches ? launchEntries(launches.directory, itemId, launches.records(itemId)) : [];
+  const primary = primaryLaunch(entries);
+  return { entries, primary, phase: primary?.phase ?? null, launchId: primary?.launchId ?? null, agentId: primary?.agentId ?? null };
+}
+
+export type DetailActionId = "restore" | "copy" | "choose" | "start" | "edit" | "session" | "designMain" | "wake" | "reopen" | "delete" | "queued" | "cancelQueued";
+
+export interface DetailActionSpec {
+  id: DetailActionId;
+  label: string;
+  icon: string;
+  variant: "primary" | "secondary";
+  tone?: "info" | "danger";
+  disabled: boolean;
+  busy: boolean;
+}
+
+export interface DetailActionInput {
+  item: BoardItem;
+  phase: LaunchPhase | null;
+  launchId?: string | null;
+  pages?: readonly SpacePage[];
+  design?: DesignStatus | null;
+  startDesign?: boolean;
+  busy?: boolean;
+  cancelling?: boolean;
+  hasSession?: boolean;
+  hasChooseAgent?: boolean;
+  hasDesignAction?: boolean;
+  blocked?: boolean;
+}
+
+export interface DetailActionResolution {
+  isQueued: boolean;
+  isRunning: boolean;
+  waiting: boolean;
+  failed: boolean;
+  needImplement: boolean;
+  designNeedsAttention: boolean;
+  designOpens: boolean;
+  queuedLaunchId: string | null;
+  queuedPosition: number | undefined;
+  actions: DetailActionSpec[];
+}
+
+/**
+ * One state machine for a note's primary actions: the desktop inline row and the phone's sticky footer both read it,
+ * so running always opens the session, queued cancels its queue entry and done reopens.
+ */
+export function resolveDetailActions(input: DetailActionInput): DetailActionResolution {
+  const { item, phase, launchId = null, pages = [], design = null, startDesign = false, busy = false, cancelling = false,
+    hasSession = false, hasChooseAgent = false, hasDesignAction = false, blocked = false } = input;
+  const trashed = item.deletedAt !== null;
+  const queuedPages = pages.filter(page => pagePhase(page) === "queued").sort((a, b) => a.at.localeCompare(b.at));
+  const queuedPage = queuedPages.find(page => page.launchId === launchId) ?? queuedPages[0];
+  const queuedPosition = queuedPage ? queuedPages.indexOf(queuedPage) + 1 : undefined;
+  const queuedLaunchId = queuedPage?.launchId ?? (phase === "queued" ? launchId : null);
+  const isQueued = phase === "queued" || (queuedPages.length > 0 && phase !== "running" && phase !== "starting" && phase !== "launching");
+  const isRunning = phase === "running" || phase === "starting" || phase === "launching" || pages.some(page => pagePhase(page) === "running");
+  const designDone = pages.some(page => pageRole(page) === "design" && ["idle", "archived", "ended"].includes(pagePhase(page)));
+  const hasImplementPage = pages.some(page => pageRole(page) === "implement");
+  const needImplement = designDone && !hasImplementPage && pages.some(page => pageRole(page) === "design");
+  const waiting = phase === "needs" || phase === "unread";
+  const failed = phase !== null && FAILED_PHASES.has(phase);
+  const designApproved = design?.lifecycleState === "approved";
+  const designNeedsAttention = design?.lifecycleState === "in_review" || design?.lifecycleState === "revising" || (designApproved && Boolean(design?.needsDevSync));
+  const designOpens = designApproved && !design?.needsDevSync && !hasImplementPage;
+  const legacyImplement = needImplement && !design?.lifecycleState;
+  const blockedStart = busy || blocked;
+  const startLabel = item.kind === "task" && item.projectId !== INBOX_PROJECT_ID
+    ? (designOpens ? t("detailUi.developFromDesign") : legacyImplement ? t("detailUi.implementDesign") : startDesign ? t("detail.startDesign") : t("detail.orchestrate"))
+    : (legacyImplement ? t("detailUi.implementDesign") : t("detail.start"));
+  const designMainLabel = design?.lifecycleState === "in_review" ? t("detailUi.reviewDesign")
+    : design?.lifecycleState === "revising" ? t("detailUi.viewRevision")
+      : t("detailUi.syncDev");
+  const spec = (id: DetailActionId, label: string, icon: string, variant: DetailActionSpec["variant"], extra: Partial<DetailActionSpec> = {}): DetailActionSpec =>
+    ({ id, label, icon, variant, disabled: false, busy: false, ...extra });
+  const copy = spec("copy", t("detail.copy"), "Copy", item.kind === "prompt" && !trashed ? "primary" : "secondary");
+  const edit = spec("edit", t("detail.edit"), "Pencil", "secondary", { disabled: busy, busy });
+  const start = spec("start", startLabel, "Play", item.kind === "prompt" ? "secondary" : "primary", { tone: item.kind === "prompt" ? "info" : undefined, disabled: blockedStart, busy });
+  const choose = hasChooseAgent ? spec("choose", t("detail.chooseAgent"), "Settings2", "secondary", { disabled: busy }) : null;
+  const session = hasSession ? spec("session", t("detailUi.openSession"), "ArrowUpRight", "primary") : null;
+  const designMain = hasDesignAction ? spec("designMain", designMainLabel, "Palette", "primary") : null;
+  const wake = spec("wake", t("detailUi.wake"), "RotateCcw", session ? "secondary" : "primary", { disabled: blockedStart, busy });
+  const reopen = spec("reopen", t("detailUi.reopen"), "RotateCcw", "primary", { busy });
+  const remove = spec("delete", t("detail.delete"), "Trash2", "secondary", { tone: "danger", disabled: busy });
+  const queued = spec("queued", queuedPosition ? t("detailUi.queuedPosition", { position: queuedPosition }) : t("detailUi.queued"), "Clock", "primary", { disabled: true });
+  const cancelQueued = queuedLaunchId ? spec("cancelQueued", t("detailUi.cancelQueued"), "X", "secondary", { busy: cancelling, disabled: busy }) : null;
+  let actions: (DetailActionSpec | null)[];
+  if (trashed) actions = [spec("restore", t("detail.restore"), "RotateCcw", "primary", { busy }), copy];
+  else if (item.kind !== "task") actions = [copy, choose, start, edit];
+  else if (item.status === "done") actions = [reopen, session, copy, edit];
+  else if (isQueued) actions = [queued, cancelQueued, edit];
+  else if (designNeedsAttention && designMain) actions = [designMain, session, edit, copy];
+  else if (designOpens) actions = [start, session, edit, copy];
+  else if (isRunning) actions = [session ?? wake, edit, copy];
+  else if (needImplement) actions = [start, session, edit, copy];
+  else if (waiting) actions = [session ?? wake, edit, copy];
+  else if (failed) actions = [wake, session, edit, copy];
+  else if (phase) actions = [session ?? wake, copy, edit];
+  else actions = [start, choose, edit, copy];
+  return {
+    isQueued, isRunning, waiting, failed, needImplement, designNeedsAttention, designOpens, queuedLaunchId, queuedPosition,
+    actions: actions.filter((action): action is DetailActionSpec => action !== null),
+  };
+}
 
 /**
  * Full text and every action of one note: the detail sheet on the board and phones, the right pane of list views.
  * Order follows the board design: title/meta → state-driven actions → this task's pages → its Space → body → the rest
  * (filing, children, deadline, tags, pin/priority/delete, snapshots) → launch records last.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onOpenSettings, spaceInfo = null, spacePages, concurrent, onOpenSpace, primaryFooter = false }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onManage, spaceInfo = null, spacePages, concurrent, onOpenSpace, primaryFooter = false, tab: controlledTab, onTabChange }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
@@ -53,12 +162,14 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   onChooseAgent?: () => void;
   /** Opens a page's conversation; defaults to the launch link's own navigation. */
   onOpenSession?: (agentId: string) => void;
-  /** Opens 项目设置 from a blocked start (missing role / skills). */
-  onOpenSettings?: () => void;
+  /** Opens 项目管理 from a blocked start (missing role / skills). */
+  onManage?: () => void;
   /** The Space this task belongs to and the pages the Space panel knows of it. */
   spaceInfo?: SpaceSectionInfo | null; spacePages?: readonly SpacePage[]; concurrent?: number; onOpenSpace?: (workspaceId?: string) => void;
   /** Phone detail renders outside the board modal and keeps its own pinned primary bar; desktop renders inline. */
   primaryFooter?: boolean;
+  /** The board may own the tab so the phone footer can hide task controls while 设计稿 is showing. */
+  tab?: "overview" | "designs"; onTabChange?: (tab: "overview" | "designs") => void;
 }) {
   const { colors } = theme, trashed = item.deletedAt !== null, grow = compact, high = item.priority === "high";
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -72,8 +183,10 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const [newDesignBrief, setNewDesignBrief] = useState("");
   const [designSending, setDesignSending] = useState(false);
   const [designError, setDesignError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"overview" | "designs">("overview");
-  useEffect(() => { setRepairRevision(null); setActionError(null); setTab("overview"); }, [item.id, item.revision]);
+  const [innerTab, setInnerTab] = useState<"overview" | "designs">("overview");
+  const tab = controlledTab ?? innerTab;
+  const setTab = (next: "overview" | "designs") => { if (controlledTab === undefined) setInnerTab(next); onTabChange?.(next); };
+  useEffect(() => { setRepairRevision(null); setActionError(null); if (controlledTab === undefined) setInnerTab("overview"); }, [item.id, item.revision, controlledTab]);
   const loadHistory = useRpc(readHistoryRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), orchestrateDesign = useRpc(orchestrateRpc), queryClient = useQueryClient();
   const paseo = usePaseo(), toast = useToast();
   const readWorkflows = useRpc(workflowsReadRpc);
@@ -95,22 +208,17 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const showTabs = item.kind === "task" && !trashed;
 
   const pages = spacePages ?? [];
-  const entries = launches ? launchEntries(launches.directory, item.id, launches.records(item.id)) : [];
-  const primary = primaryLaunch(entries);
-  const phase = primary?.phase ?? null;
-  const queuedPages = pages.filter(page => pagePhase(page) === "queued").sort((a, b) => a.at.localeCompare(b.at));
-  const queuedPage = queuedPages.find(page => page.launchId === primary?.launchId) ?? queuedPages[0];
-  const queuedPosition = queuedPage ? queuedPages.indexOf(queuedPage) + 1 : undefined;
-  const queuedLaunchId = queuedPage?.launchId ?? (phase === "queued" ? primary?.launchId ?? null : null);
-  const isQueued = phase === "queued" || queuedPages.length > 0 && phase !== "running" && phase !== "starting" && phase !== "launching";
-  const isRunning = phase === "running" || phase === "starting" || phase === "launching" || pages.some(page => pagePhase(page) === "running");
-  const designDone = pages.some(page => pageRole(page) === "design" && ["idle", "archived", "ended"].includes(pagePhase(page)));
-  const hasImplementPage = pages.some(page => pageRole(page) === "implement");
-  const needImplement = designDone && !hasImplementPage && pages.some(page => pageRole(page) === "design");
-  const waiting = phase === "needs" || phase === "unread";
-  const failed = phase !== null && FAILED_PHASES.has(phase);
-  const openSessionId = primary?.agentId ?? null;
+  const launch = detailLaunchInfo(launches, item.id);
+  const primary = launch.primary, phase = launch.phase;
+  const openSessionId = launch.agentId;
   const openSession = openSessionId ? () => { const open = onOpenSession ?? launches?.open; if (open) open(openSessionId); } : undefined;
+  const resolution = resolveDetailActions({
+    item, phase, launchId: launch.launchId, pages, design, startDesign, busy, cancelling,
+    hasSession: openSession !== undefined, hasChooseAgent: onChooseAgent !== undefined, hasDesignAction: onOpenDesign !== undefined,
+    blocked: blockers.length > 0,
+  });
+  const { waiting, failed } = resolution;
+  const queuedLaunchId = resolution.queuedLaunchId;
 
   const closeNewDesign = () => {
     if (designSending) return;
@@ -165,44 +273,26 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     finally { setCancelling(false); }
   };
 
-  const designApproved = design?.lifecycleState === "approved";
-  const designNeedsAttention = design?.lifecycleState === "in_review" || design?.lifecycleState === "revising" || (designApproved && Boolean(design?.needsDevSync));
-  const designOpens = designApproved && !design?.needsDevSync && !hasImplementPage;
-  const legacyImplement = needImplement && !design?.lifecycleState;
-  const startLabel = item.kind === "task" && item.projectId !== INBOX_PROJECT_ID
-    ? (designOpens ? t("detailUi.developFromDesign") : legacyImplement ? t("detailUi.implementDesign") : startDesign ? t("detail.startDesign") : t("detail.orchestrate"))
-    : (legacyImplement ? t("detailUi.implementDesign") : t("detail.start"));
-  const startBlocked = busy || blockers.length > 0;
-  const start = <Button key="start" theme={theme} label={startLabel} icon="Play" variant={item.kind === "prompt" ? "secondary" : "primary"} tone={item.kind === "prompt" ? "info" : undefined} grow={grow} busy={busy} disabled={startBlocked} onPress={() => actions.start(item)} />;
-  const copy = <Button key="copy" theme={theme} label={t("detail.copy")} icon="Copy" variant={item.kind === "prompt" && !trashed ? "primary" : "secondary"} grow={grow} onPress={() => actions.copy(item)} />;
-  const edit = <Button key="edit" theme={theme} label={t("detail.edit")} icon="Pencil" grow={grow} disabled={busy} onPress={() => actions.edit(item)} />;
-  const choose = onChooseAgent ? <Button key="choose" theme={theme} label={t("detail.chooseAgent")} icon="Settings2" grow={grow} disabled={busy} onPress={onChooseAgent} /> : null;
-  const session = openSession ? <Button key="session" theme={theme} label={t("detailUi.openSession")} icon="ArrowUpRight" variant="primary" grow={grow} onPress={openSession} /> : null;
-  const designMainLabel = design?.lifecycleState === "in_review" ? t("detailUi.reviewDesign")
-    : design?.lifecycleState === "revising" ? t("detailUi.viewRevision")
-      : t("detailUi.syncDev");
-  const designMain = onOpenDesign ? <Button key="design-main" theme={theme} label={designMainLabel} icon="Palette" variant="primary" grow={grow} onPress={onOpenDesign} /> : null;
-  const wake = <Button key="wake" theme={theme} label={t("detailUi.wake")} icon="RotateCcw" variant={session ? "secondary" : "primary"} grow={grow} busy={busy} disabled={startBlocked} onPress={() => actions.start(item)} />;
-  const reopen = <Button key="reopen" theme={theme} label={t("detailUi.reopen")} icon="RotateCcw" variant="primary" grow={grow} busy={busy} onPress={() => actions.status(item, "todo")} />;
-  const remove = <Button key="remove" theme={theme} label={t("detail.delete")} icon="Trash2" tone="danger" grow={grow} disabled={busy} onPress={() => actions.remove(item)} />;
-  const queuedButton = <Button key="queued" theme={theme} label={queuedPosition ? t("detailUi.queuedPosition", { position: queuedPosition }) : t("detailUi.queued")} icon="Clock" variant="primary" grow={grow} disabled onPress={() => undefined} />;
-  const cancelButton = queuedLaunchId ? <Button key="cancel-queued" theme={theme} label={t("detailUi.cancelQueued")} icon="X" grow={grow} busy={cancelling} disabled={busy} onPress={() => void cancelQueued()} /> : null;
-
-  let primaryRow: (ReactElement | null)[];
-  if (trashed) primaryRow = [<Button key="restore" theme={theme} label={t("detail.restore")} icon="RotateCcw" variant="primary" grow={grow} busy={busy} onPress={() => actions.restore(item)} />, copy];
-  else if (item.kind !== "task") primaryRow = [copy, choose, start, edit];
-  else if (item.status === "done") primaryRow = [reopen, session, copy, edit];
-  else if (isQueued) primaryRow = [queuedButton, cancelButton, edit];
-  else if (designNeedsAttention && designMain) primaryRow = [designMain, session, edit, copy];
-  else if (designOpens) primaryRow = [start, session, edit, copy];
-  else if (isRunning) primaryRow = [session ?? wake, edit, copy];
-  else if (needImplement) primaryRow = [start, session, edit, copy];
-  else if (waiting) primaryRow = [session ?? wake, edit, copy];
-  else if (failed) primaryRow = [wake, session, edit, copy];
-  else if (phase) primaryRow = [session ?? wake, copy, edit];
-  else primaryRow = [start, choose, edit, copy];
-  primaryRow = primaryRow.filter(button =>
-    button !== null && !(hideStart && (button.key === "start" || button.key === "choose" || button.key === "wake" || button.key === "queued" || button.key === "cancel-queued" || button.key === "reopen")) && !(hideEdit && button.key === "edit"));
+  const actionPress: Partial<Record<DetailActionId, () => void>> = {
+    restore: () => actions.restore(item),
+    copy: () => actions.copy(item),
+    choose: onChooseAgent,
+    start: () => actions.start(item),
+    edit: () => actions.edit(item),
+    session: openSession,
+    designMain: onOpenDesign ? () => onOpenDesign() : undefined,
+    wake: () => actions.start(item),
+    reopen: () => actions.status(item, "todo"),
+    delete: () => actions.remove(item),
+    queued: () => undefined,
+    cancelQueued: () => void cancelQueued(),
+  };
+  const hiddenActions: Partial<Record<DetailActionId, true>> = {
+    ...(hideStart ? { start: true, choose: true, wake: true, queued: true, cancelQueued: true, reopen: true } : {}),
+    ...(hideEdit ? { edit: true } : {}),
+  };
+  const primaryRow = resolution.actions.filter(action => !hiddenActions[action.id]).map(action =>
+    <Button key={action.id} theme={theme} label={action.label} icon={action.icon} variant={action.variant} tone={action.tone} grow={grow} busy={action.busy} disabled={action.disabled} onPress={actionPress[action.id] ?? (() => undefined)} />);
   // The phone has its own sticky primary bar and header pencil; an inline row would only leave copy and push the body down.
   const inlineActions = !(compact && hideStart && hideEdit && !trashed);
 
@@ -238,7 +328,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       </View> : null}
       {!trashed && failed && primary?.error ? <Banner theme={theme} tone="danger" message={primary.error} /> : null}
       {blockers.length ? <Banner theme={theme} tone="warning" message={blockers[0]!.message}
-        action={onOpenSettings ? { label: t("detailUi.goSettings"), onPress: onOpenSettings } : undefined} /> : null}
+        action={onManage ? { label: t("board.managePools"), onPress: onManage } : undefined} /> : null}
       {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
       {tab === "overview" && inlineActions && !primaryFooter ? <View style={{ gap: space.sm }}>
         {primaryButton ? <View style={{ flexDirection: "row" }}>{cloneElement(primaryButton as ReactElement<{ grow?: boolean; variant?: string }>, { grow: true })}</View> : null}
@@ -330,22 +420,24 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     </Modal>
     <Modal title={t("detail.newDesignTitle")} open={newDesignOpen} onOpenChange={open => { if (!open) closeNewDesign(); }}>
       <Modal.Content contentContainerStyle={{ padding: space.md, gap: space.md }}>
-        <TextInput
-          testID="new-design-brief"
-          accessibilityLabel={t("detail.newDesignTitle")}
-          value={newDesignBrief}
-          onChangeText={setNewDesignBrief}
-          multiline
-          autoFocus
-          placeholder={t("detail.newDesignPlaceholder")}
-          placeholderTextColor={colors.foregroundMuted}
-          style={{ minHeight: 96, maxHeight: 180, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, color: colors.foreground, fontSize: fontSize.body, textAlignVertical: "top" }}
-        />
-        {designError ? <Banner theme={theme} tone="danger" message={designError} /> : null}
-        <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-          <Button theme={theme} label={t("detail.cancel")} disabled={designSending} onPress={closeNewDesign} />
-          <Button theme={theme} label={t("detail.newDesignStart")} icon="Play" variant="primary" busy={designSending} disabled={designSending || !newDesignBrief.trim()} onPress={() => void submitNewDesign()} />
-        </View>
+        <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ gap: space.md }}>
+          <TextInput
+            testID="new-design-brief"
+            accessibilityLabel={t("detail.newDesignTitle")}
+            value={newDesignBrief}
+            onChangeText={setNewDesignBrief}
+            multiline
+            autoFocus
+            placeholder={t("detail.newDesignPlaceholder")}
+            placeholderTextColor={colors.foregroundMuted}
+            style={{ minHeight: 96, maxHeight: 180, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, color: colors.foreground, fontSize: fontSize.body, textAlignVertical: "top" }}
+          />
+          {designError ? <Banner theme={theme} tone="danger" message={designError} /> : null}
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+            <Button theme={theme} label={t("detail.cancel")} disabled={designSending} onPress={closeNewDesign} />
+            <Button theme={theme} label={t("detail.newDesignStart")} icon="Play" variant="primary" busy={designSending} disabled={designSending || !newDesignBrief.trim()} onPress={() => void submitNewDesign()} />
+          </View>
+        </AvoidView>
       </Modal.Content>
     </Modal>
   </View>;

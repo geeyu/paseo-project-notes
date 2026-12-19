@@ -17,7 +17,7 @@ const host = vi.hoisted(() => ({
   calls: [] as { method: string; input: any }[], copies: [] as string[], toasts: [] as string[], refresh: vi.fn(),
 }));
 vi.mock("react-native", () => ({
-  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: { OS: "web" },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
   useWindowDimensions: () => ({ width: 1120, height: 760 }),
@@ -112,7 +112,7 @@ describe("English views", () => {
     expect(texts()).toContain("Prompt library");
     expect(texts()).toContain("用户项目 · 1 variable");
     await press("Choose prompt: Review plan");
-    expect(texts()).toContain("Preview prompt");
+    expect(texts()).toContain("Review plan");
     const copy = () => renderer!.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "Copy to clipboard");
     expect(copy().props.disabled).toBe(true);
     await fill("Variable: 项目", "示例应用");

@@ -5,7 +5,7 @@ import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
+import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import type { BoardItem, NoteFields, NoteKind } from "../shared/board";
 import { Banner, Button, Chip, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { bodyMediaRefs, removeMediaRef } from "../shared/media";
@@ -26,6 +26,7 @@ export function newFields(kind: NoteKind, status: NoteFields["status"] = "todo",
 }
 export function editorFor(item: BoardItem): Editor { return { original: item, projectId: item.projectId, fields: { ...item, parentId: item.parentId ?? null, poolId: item.poolId ?? null } }; }
 
+const AvoidView = (KeyboardAvoidingView ?? View) as typeof KeyboardAvoidingView;
 const TITLE_HINTS: Record<NoteKind, string> = { get task() { return t("editor.taskTitleHint"); }, get prompt() { return t("editor.promptTitleHint"); }, get idea() { return t("editor.ideaTitleHint"); } };
 const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.taskBodyHint"); }, get prompt() { return t("editor.promptBodyHint"); }, get idea() { return t("editor.ideaBodyHint"); } };
 
@@ -250,7 +251,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
     corner={canPickFiles() ? <IconButton theme={theme} icon="Plus" label={t("editor.attach")} disabled={busy || pasting} onPress={() => void attach()} /> : undefined} />;
   const parentCandidates = parentOptions.filter(option => option.id !== editor.original?.id);
   const parentLabel = fields.parentId ? (parentOptions.find(option => option.id === fields.parentId)?.title ?? parentTitle) : null;
-  return <View style={{ flex: 1, minHeight: 0 }}>
+  return <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
     {compact && banners ? <View style={[bar, { borderBottomWidth: hairline }]}>{banners}</View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: compact ? space.md : space.lg, padding: compact ? space.lg : space.xl }}>
       {parentTitle ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 24 }}>
@@ -382,5 +383,5 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
       {banners}
       <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm, rowGap: space.sm }}>{copyDraft}<Spacer />{cancel}{save}{start}</View>
     </View>}
-  </View>;
+  </AvoidView>;
 }

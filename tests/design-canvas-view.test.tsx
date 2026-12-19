@@ -9,14 +9,17 @@ import type { DesignLibraryEntryView } from "../shared/report";
 const host = vi.hoisted(() => ({
   calls: [] as Array<{ name: string; input: unknown }>,
   handlers: new Map<string, (input: unknown) => Promise<unknown>>(),
-  api: null as null | { startImplementation: (input: { slug: string; title: string; prompt: string }) => Promise<"agent" | "chat"> },
+  api: null as null | {
+    startImplementation: (input: { slug: string; title: string; prompt: string }) => Promise<"agent" | "chat">;
+    startDesign: (brief: string) => Promise<void>;
+  },
   openAgent: null as null | ((agentId: string) => void),
   send: null as null | ((text: string) => Promise<void>),
   createAgent: null as null | ((input: unknown) => Promise<{ id: string }>),
 }));
 
 vi.mock("react-native", () => ({
-  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator",
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
   Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1200, height: 800 }),
 }));
 vi.mock("../client/canvas/canvas", () => ({
@@ -80,10 +83,10 @@ beforeEach(() => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 });
 
-async function mount(props: { rpc?: unknown; entry?: DesignLibraryEntryView } = {}) {
+async function mount(props: { rpc?: unknown; entry?: DesignLibraryEntryView; onClose?: () => void } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const element = createElement(QueryClientProvider, { client },
-    createElement(DesignCanvasView, { theme, entry: props.entry ?? entry, openAgent: host.openAgent!, ...(props.rpc ? { rpc: props.rpc } : {}) } as never)) as ReactNode;
+    createElement(DesignCanvasView, { theme, entry: props.entry ?? entry, openAgent: host.openAgent!, ...(props.onClose ? { onClose: props.onClose } : {}), ...(props.rpc ? { rpc: props.rpc } : {}) } as never)) as ReactNode;
   const renderer = await act(async () => create(element as never, { createNodeMock: () => ({}) }));
   if (!host.api) throw new Error("canvas did not mount");
   return renderer;
@@ -268,6 +271,32 @@ describe("DesignCanvasView implementation handoff", () => {
     expect((error as Error).message).toContain("交接失败");
     expect((error as Error).message).not.toMatch(/unchanged|Cannot read/);
     expect(host.createAgent).not.toHaveBeenCalled();
+  });
+
+  it("passes onClose to the desktop workspace and closes the design from its top bar", async () => {
+    const onClose = vi.fn();
+    const renderer = await mount({ entry: { ...entry, agentId: "agent-1" }, onClose });
+    const closeButtons = renderer.root.findAll(node => (node.type as unknown) === "Pressable" && node.props.accessibilityLabel === "关闭");
+    expect(closeButtons.length).toBeGreaterThan(0);
+    await act(async () => { closeButtons[0]!.props.onPress(); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a desktop empty-state brief to the active conversation instead of throwing", async () => {
+    await mount({ entry: { ...entry, agentId: "agent-1" } });
+    await act(async () => { await host.api!.startDesign("做一个登录页"); });
+    expect(host.send).toHaveBeenCalledTimes(1);
+    expect(host.send).toHaveBeenCalledWith(expect.stringContaining("做一个登录页"));
+    expect(host.send).toHaveBeenCalledWith(expect.stringContaining("Create a new design"));
+  });
+
+  it("explains why a desktop empty-state brief cannot start without an active conversation", async () => {
+    await mount({ entry: { ...entry, agentId: null } });
+    let error: unknown;
+    await act(async () => { try { await host.api!.startDesign("做一个登录页"); } catch (caught) { error = caught; } });
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("还没有可用于这个设计任务的 Agent 会话。");
+    expect(host.send).not.toHaveBeenCalled();
   });
 
   it("keeps the direct agent fallback for a design without a note", async () => {

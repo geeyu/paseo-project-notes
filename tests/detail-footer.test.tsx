@@ -1,0 +1,259 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, createElement, type ReactNode } from "react";
+import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
+import { QueryClient, QueryClientProvider, environmentManager, notifyManager } from "@tanstack/react-query";
+import type { PluginRpcContract } from "@getpaseo/plugin";
+import type { BoardItem, BoardSnapshot, DashboardUpdate } from "../shared/board";
+import type { QuickEntry } from "../shared/quick";
+import { liteAgent, type AgentDirectory, type AgentLite } from "../client/agent-directory";
+import type { QuickStore } from "../client/quick-store";
+
+const host = vi.hoisted(() => ({
+  handlers: new Map<string, (input: any) => Promise<unknown>>(),
+  calls: [] as { method: string; input: any }[],
+  toasts: [] as string[],
+}));
+
+vi.mock("react-native", () => ({
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator",
+  SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: { OS: "web" },
+  StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
+  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+  useWindowDimensions: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 }),
+}));
+vi.mock("../client/motion", () => ({ Ping: () => null, Breathe: ({ children }: { children: unknown }) => children, Flash: () => null, useChangeCount: () => 0 }));
+vi.mock("@getpaseo/plugin/client", () => {
+  const cache = new Map<string, unknown>();
+  return {
+    usePaseo: () => ({ agents: { ref: () => ({ send: async () => undefined }) } }),
+    useWorkspace: () => null,
+    useAgent: () => null,
+    useRpc: (contract: PluginRpcContract) => {
+      if (!cache.has(contract.name)) cache.set(contract.name, async (input: unknown) => {
+        const parsed = await contract.input.parseAsync(input);
+        host.calls.push({ method: contract.name, input: parsed });
+        const handler = host.handlers.get(contract.name); if (!handler) throw new Error(`unexpected ${contract.name}`);
+        return contract.output.parseAsync(await handler(parsed));
+      });
+      return cache.get(contract.name);
+    },
+  };
+});
+vi.mock("@getpaseo/plugin/client/react-native", async () => {
+  const { createElement: h } = await import("react");
+  const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: ReactNode }) => open ? h("Modal", { title }, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
+  const FlatList = ({ data, renderItem, ListEmptyComponent, ...props }: any) => h("FlatList", props, data.length ? data.slice(0, props.initialNumToRender ?? data.length).map((item: any, index: number) => h("Row", { key: index }, renderItem({ item, index }))) : ListEmptyComponent);
+  return { Icon: "Icon", Modal, FlatList, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async () => undefined, useToast: () => ({ show: (message: string) => host.toasts.push(message), error: (message: string) => host.toasts.push(message) }) };
+});
+
+const { NotesSurface } = await import("../client/board");
+const { resolveDetailActions } = await import("../client/detail");
+
+const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger"].map(key => [key, "#000000"])) } as never;
+const now = "2026-10-15T08:00:00.000Z";
+const taskId = "3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", promptId = "7a1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+const projects = [{ id: "__inbox__", name: "随手记", path: "暂不归入项目的想法" }, { id: "prj_git", name: "Git 项目", path: "/repo/git" }];
+const task = (patch: Partial<BoardItem> = {}): BoardItem => ({
+  id: taskId, projectId: "prj_git", revision: 1, kind: "task", title: "修复登录超时", body: "", status: "doing", priority: "normal", pinned: false,
+  createdAt: now, updatedAt: now, deletedAt: null, ...patch,
+});
+let serverBoard: BoardSnapshot;
+function dashboard(input: { revision?: string }): DashboardUpdate {
+  const revision = `rev-${serverBoard.revision}`;
+  return input.revision === revision ? { unchanged: true, revision } : { revision, projects, boards: [serverBoard] };
+}
+function fakeDirectory(initial: AgentLite[]) {
+  const agents = new Map(initial.map(agent => [agent.id, agent]));
+  const directory: AgentDirectory = {
+    ready: () => true, get: id => agents.get(id), list: () => [...agents.values()], version: () => 0, dispose() {},
+    subscribe: () => () => undefined,
+  };
+  return directory;
+}
+function fakeQuick(initial: QuickEntry[]): QuickStore {
+  let entries = initial, revision = "rev-q1";
+  return {
+    entries: () => entries, revision: () => revision, ready: () => true, version: () => 0, refresh: async () => {}, dispose() {}, subscribe: () => () => undefined,
+    adopt(values, next) { entries = (values as { prompts: QuickEntry[] }).prompts; revision = next; },
+  };
+}
+const liveAgent = (patch: Record<string, unknown> = {}) => liteAgent({
+  id: "agent-1", workspaceId: "ws-1", provider: "omp", status: "running", pendingPermissions: [], title: "修复登录超时",
+  createdAt: now, updatedAt: now, labels: { "project-notes.item-id": taskId, "project-notes.launch-id": "launch-0001" }, ...patch,
+} as never)!;
+const launchesHandler = async (input: { itemId?: string; revision?: string }) => {
+  if (input.itemId) return { revision: "r-item", records: [{ launchId: "launch-0001", itemId: taskId, stage: "started", workspaceId: "ws-1", agentId: "agent-1", error: null, at: now }], agents: [] };
+  return input.revision === "r-1" ? { unchanged: true, revision: "r-1" } : { revision: "r-1", records: [{ launchId: "launch-0001", itemId: taskId, stage: "started", workspaceId: "ws-1", agentId: "agent-1", error: null, at: now }] };
+};
+const workflowConfig = { version: 1, space: { mode: "per-pool", isolation: "local", concurrent: 1, title: "{{pool.name}}" }, roles: {}, skills: { roots: [], default: [] }, workflows: { default: "direct", items: { direct: { name: "direct", stages: [{ id: "implement", role: "orchestrator", skills: [], syncNote: true }] } } }, templates: { task: "{title}", syncNote: "", analyze: "" } };
+
+let renderer: ReactTestRenderer;
+const navigation = { openAgent: vi.fn(), openWorkspace: vi.fn() };
+const is = (node: ReactTestInstance, type: string) => (node.type as unknown) === type;
+const texts = (root: ReactTestInstance) => root.findAll(node => is(node, "Text")).flatMap(node => node.children).filter((child): child is string => typeof child === "string");
+const labels = (root: ReactTestInstance) => root.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
+const press = (root: ReactTestInstance, label: string) => act(async () => {
+  const target = root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === label)[0];
+  if (!target) throw new Error(`No Pressable labelled ${label}`);
+  target.props.onPress();
+});
+const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const calls = (method: string) => host.calls.filter(call => call.method === method).map(call => call.input);
+async function mount(options: { compact?: boolean; services?: { directory: AgentDirectory; quick: QuickStore }; params?: Record<string, string> } = {}) {
+  await act(async () => {
+    renderer = create(createElement(QueryClientProvider, { client: new QueryClient() },
+      createElement(NotesSurface, { theme, host: { id: "srv-1", label: "测试主机" }, layout: { compact: Boolean(options.compact), platform: "web" }, navigation, ...(options.services ? { services: options.services } : {}), ...(options.params ? { params: options.params } : {}) } as never)), { unstable_isConcurrent: true } as never);
+  });
+  await advance(0);
+  const root = renderer.root;
+  if (options.compact) {
+    const layoutNodes = root.findAll(node => is(node, "View") && typeof node.props.onLayout === "function");
+    await act(async () => { for (const node of layoutNodes) node.props.onLayout({ nativeEvent: { layout: { width: 390, height: 844, x: 0, y: 0 } } }); });
+    const lateLayoutNodes = root.findAll(node => is(node, "View") && typeof node.props.onLayout === "function");
+    await act(async () => { for (const node of lateLayoutNodes) node.props.onLayout({ nativeEvent: { layout: { width: 390, height: 844, x: 0, y: 0 } } }); });
+    await advance(0);
+  }
+  return root;
+}
+
+environmentManager.setIsServer(() => false);
+notifyManager.setScheduler(queueMicrotask);
+beforeEach(() => {
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  (globalThis as Record<string, unknown>).IS_REACT_NATIVE_TEST_ENVIRONMENT = true;
+  vi.useFakeTimers({ now: Date.parse("2026-10-15T08:33:00.000Z") });
+  host.calls.length = 0; host.handlers.clear(); host.toasts.length = 0; navigation.openAgent.mockReset(); navigation.openWorkspace.mockReset();
+  serverBoard = { projectId: "prj_git", revision: 1, items: [task()] };
+  host.handlers.set("project-notes.dashboard", async input => dashboard(input));
+  host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [{ id: "prj_git", name: "Git 项目", color: "blue", order: 0, createdAt: now, repoIds: ["prj_git"] }], filters: [] }));
+  host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config: workflowConfig, defaults: workflowConfig, issues: [] }));
+  host.handlers.set("project-notes.design-status", async (input: { itemIds: string[] }) => Object.fromEntries(input.itemIds.map(id => [id, null])));
+  host.handlers.set("project-notes.space-panel", async () => ({ spaces: [], log: [] }));
+  host.handlers.set("project-notes.launches", launchesHandler);
+  host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "started", workspaceId: "ws-1", agentId: "agent-new", error: null, replayed: false }));
+  host.handlers.set("project-notes.launch-cancel-queued", async () => ({ ok: true }));
+});
+afterEach(async () => {
+  await act(async () => renderer?.unmount());
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("detail action state machine", () => {
+  it("opens the session while running instead of starting another one, and handles queued, done and failed states", () => {
+    const running = resolveDetailActions({ item: task(), phase: "running", hasSession: true, hasChooseAgent: true, hasDesignAction: true });
+    expect(running.actions[0]).toMatchObject({ id: "session", label: "打开会话", variant: "primary" });
+    expect(running.actions.some(action => action.id === "start")).toBe(false);
+
+    const queued = resolveDetailActions({
+      item: task(), phase: "queued", launchId: "launch-q1",
+      pages: [{ launchId: "launch-q1", stage: "queued", itemId: taskId, at: now } as never],
+    });
+    expect(queued.actions.map(action => action.id)).toEqual(["queued", "cancelQueued", "edit"]);
+    expect(queued.actions[0]!.label).toContain("#1");
+
+    const done = resolveDetailActions({ item: task({ status: "done" }), phase: "idle", hasSession: true });
+    expect(done.actions[0]).toMatchObject({ id: "reopen", label: "重新打开" });
+
+    for (const phase of ["failed", "rejected"] as const) {
+      const failed = resolveDetailActions({ item: task(), phase });
+      expect(failed.actions[0]).toMatchObject({ id: "wake", label: "重新唤醒" });
+    }
+
+    const idle = resolveDetailActions({ item: task(), phase: "idle", hasSession: true });
+    expect(idle.actions[0]).toMatchObject({ id: "session", label: "打开会话" });
+  });
+});
+
+describe("phone detail footer", () => {
+  it("shows 打开会话 for a running task, opens the existing agent and never starts a duplicate session", async () => {
+    const root = await mount({ compact: true, services: { directory: fakeDirectory([liveAgent()]), quick: fakeQuick([]) } });
+    await press(root, "修复登录超时");
+    await advance(0);
+    const footerLabels = labels(root);
+    expect(footerLabels).toContain("打开会话");
+    expect(footerLabels).not.toContain("中控 omp");
+    expect(footerLabels).not.toContain("开始处理");
+    await press(root, "打开会话");
+    expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
+    expect(calls("project-notes.orchestrate")).toHaveLength(0);
+  });
+
+  it("lets startNote reuse a live session instead of orchestrating again", async () => {
+    const root = await mount({ services: { directory: fakeDirectory([liveAgent()]), quick: fakeQuick([]) } });
+    await press(root, "修复登录超时");
+    await advance(0);
+    await press(root, "新建会话");
+    await advance(0);
+    expect(calls("project-notes.orchestrate")).toHaveLength(0);
+    expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
+  });
+
+  it("hides task launch and complete controls in the phone footer while the designs tab is showing", async () => {
+    host.handlers.set("project-notes.launches", async () => ({ revision: "r-1", records: [] }));
+    const root = await mount({ compact: true, services: { directory: fakeDirectory([]), quick: fakeQuick([]) } });
+    await press(root, "修复登录超时");
+    await advance(0);
+    const detail = root.findAll(node => is(node, "View") && node.props.testID === "compact-detail")[0]!;
+    expect(labels(detail)).toContain("中控 omp");
+    const tab = root.findAll(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "设计稿")[0];
+    expect(tab).toBeDefined();
+    await act(async () => { tab!.props.onPress(); });
+    const footerLabels = labels(root.findAll(node => is(node, "View") && node.props.testID === "compact-detail")[0]!);
+    expect(footerLabels).not.toContain("中控 omp");
+    expect(footerLabels).not.toContain("开始处理");
+    expect(footerLabels).not.toContain("标记完成");
+  });
+
+  it("keeps multi-select delete and exit reachable in the compact layout and opts the pager into nested scrolling", async () => {
+    const root = await mount({ compact: true, services: { directory: fakeDirectory([]), quick: fakeQuick([]) } });
+    const pager = root.find(node => node.props.testID === "status-pager");
+    expect(pager.props.nestedScrollEnabled).toBe(true);
+    expect(pager.props.directionalLockEnabled).toBe(true);
+    expect(root.findAll(node => is(node, "FlatList")).some(node => node.props.nestedScrollEnabled === true)).toBe(true);
+    await press(root, "更多操作");
+    await press(root, "多选");
+    await press(root, "选择：修复登录超时");
+    expect(labels(root)).toEqual(expect.arrayContaining(["删除", "取消选择"]));
+    const selectionBar = root.findAll(node => is(node, "View")).find(node => node.findAll(child => is(child, "Text") && child.children.includes("已选 1")).length > 0);
+    expect(selectionBar).toBeDefined();
+    expect(selectionBar!.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "删除")).toHaveLength(1);
+    expect(selectionBar!.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "取消选择")).toHaveLength(1);
+  });
+});
+
+describe("quick manager edit wiring", () => {
+  it("opens the prompt editor from 编辑 and has no dead send-to-space button", async () => {
+    const prompt = task({ id: promptId, kind: "prompt", title: "跑测试并修复", body: "运行全部测试，修好失败的用例。", status: "todo" });
+    serverBoard = { projectId: "prj_git", revision: 1, items: [prompt] };
+    const entry: QuickEntry = { projectId: "prj_git", itemId: promptId, label: prompt.title, template: false, hidden: false, revision: 1 };
+    const root = await mount({ services: { directory: fakeDirectory([]), quick: fakeQuick([entry]) }, params: { view: "quick" } });
+    expect(texts(root)).toContain("跑测试并修复");
+    expect(labels(root)).not.toContain("发送到当前 Space");
+    await press(root, "编辑");
+    await advance(0);
+    expect(root.findAll(node => node.props.testID === "quick-manager-list")).toHaveLength(0);
+    const title = root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "标题");
+    const body = root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文");
+    expect(title.props.defaultValue).toBe("跑测试并修复");
+    expect(body.props.defaultValue).toBe("运行全部测试，修好失败的用例。");
+  });
+});
+
+describe("first-run onboarding", () => {
+  it("shows the two real steps and opens project management from the repository step", async () => {
+    const data = new Map<string, string>();
+    const storage = { getItem: (key: string) => data.get(key) ?? null, setItem: (key: string, value: string) => { data.set(key, value); } };
+    vi.stubGlobal("window", { localStorage: storage, addEventListener() {}, removeEventListener() {} });
+    const root = await mount();
+    expect(root.findAll(node => is(node, "Modal") && node.props.title === "首次使用引导").length).toBeGreaterThan(0);
+    expect(texts(root)).toEqual(expect.arrayContaining(["项目管理", "新建第一条任务"]));
+    const dialogText = texts(root).join("\n");
+    expect(dialogText).not.toContain("角色");
+    expect(dialogText).not.toContain("技能：");
+    expect(dialogText).not.toContain("工作流");
+    expect(dialogText).not.toContain("模板");
+    await press(root, "打开项目管理");
+    expect(texts(root)).toContain("为任务分类归属，并配置默认关联的代码仓库。");
+  });
+});

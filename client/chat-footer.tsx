@@ -3,7 +3,7 @@ import type { PluginClientContext, PluginHostProps, PluginOpenScreenInput } from
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Pressable, Text, View } from "react-native";
+import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readDashboardRpc, type BoardItem } from "../shared/board";
 import { bindNewNoteRpc, bindWorkspaceRpc, designStatusRpc, spaceDraftRpc, workspaceNoteRpc, type ChatNote, type DesignStatus } from "../shared/launch";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
@@ -30,6 +30,7 @@ type WorkType = (typeof workTypeSchema.options)[number];
 const TYPE_LABEL = { requirement: "boot.chatFooterRequirement", bug: "boot.chatFooterBug", chore: "boot.chatFooterChore" } as const;
 const STATUS_LABEL = { todo: "boot.chatFooterTodo", doing: "boot.chatFooterDoing", done: "boot.chatFooterDone" } as const;
 const CANDIDATES = 200;
+const AvoidView = (KeyboardAvoidingView ?? View) as typeof KeyboardAvoidingView;
 
 /** A board item narrowed to what the footer shows; the active item is always kept, not just the latest launch. */
 function chatNote(item: BoardItem): ChatNote {
@@ -217,6 +218,7 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
     borderColor: selected ? colors.accent : colors.border, backgroundColor: selected ? colors.surface2 : colors.surface1, opacity: state.pressed ? 0.7 : 1 });
   return <Modal open={open} title={t("boot.chatFooterBindTitle")} onOpenChange={onOpenChange}>
     <Modal.Content>
+      <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={Platform?.OS === "web" ? undefined : { flex: 1 }}>
       <Text style={{ color: colors.foregroundMuted, fontSize: small, lineHeight: 16 }}>{t("boot.chatFooterNewHint")}</Text>
       <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("editor.title")}</Text>
       <InlineInput theme={theme} value={draftTitle} onChangeText={setDraftTitle} accessibilityLabel={t("boot.chatFooterNewPlaceholder")} placeholder={t("boot.chatFooterNewPlaceholder")} style={input} />
@@ -253,6 +255,7 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
           <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: base }}>{item.title}</Text>
         </Pressable>)}
       </ScrollView>
+      </AvoidView>
     </Modal.Content>
   </Modal>;
 }

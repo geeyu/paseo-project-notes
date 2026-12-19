@@ -12,6 +12,7 @@ const host = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
+  SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1200, height: 800, scale: 1, fontScale: 1 }),
 }));
 vi.mock("../client/design-canvas-view", () => ({

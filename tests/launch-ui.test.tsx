@@ -9,7 +9,7 @@ import { DEFAULT_WORKFLOW_CONFIG } from "../server/workflows";
 
 const host = vi.hoisted(() => ({ handlers: new Map<string, (input: any) => Promise<unknown>>(), calls: [] as { method: string; input: any }[] }));
 vi.mock("react-native", () => ({
-  View: "View", Text: "Text", Pressable: "Pressable", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
+  View: "View", Text: "Text", Pressable: "Pressable", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: { OS: "web" },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
 }));
@@ -142,7 +142,7 @@ describe("launch request recovery", () => {
 
   it("explains which metadata accompanies the edited initial task", async () => {
     await mount();
-    expect(texts()).toContain("选择工作流与智能体，确认后新建会话开始处理；原手记保持不变。");
+    expect(texts()).toContain("选择工作流与 Agent，确认后新建会话开始处理；原任务保持不变。");
   });
 });
 
@@ -153,18 +153,18 @@ describe("launch source draft protection", () => {
     // The native field keeps the typed text; the launch uses the session draft, not the remote note.
     await press("创建工作区并开始"); await advance(0);
     expect(launches()[0]!.input).toMatchObject({ title: "原始标题", prompt: "本地补充要求" });
-    expect(buttons("载入最新手记")).toHaveLength(0);
+    expect(buttons("载入最新任务")).toHaveLength(0);
   });
 
   it("keeps local drafts across remote body changes and close/reopen until explicitly loaded", async () => {
     await mount(); await change("任务说明", "保留这个任务");
     item = { ...item, revision: 2, title: "远端标题", body: "远端任务" }; await update();
-    expect(texts()).toContain("手记已更新，当前任务说明草稿已保留。载入最新会替换为手记正文。");
+    expect(texts()).toContain("任务已更新，当前任务说明草稿已保留。载入最新会替换为任务正文。");
     await update(false); await update(true);
     await remount();
     await press("创建工作区并开始"); await advance(0);
     expect(launches()[0]!.input).toMatchObject({ title: "原始标题", prompt: "保留这个任务" });
-    expect(buttons("载入最新手记")).toHaveLength(0);
+    expect(buttons("载入最新任务")).toHaveLength(0);
   });
 });
 

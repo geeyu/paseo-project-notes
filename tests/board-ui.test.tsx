@@ -19,7 +19,7 @@ const host = vi.hoisted(() => {
   return { appState, handlers: new Map<string, (input: any) => Promise<unknown>>(), calls: [] as { method: string; input: any }[], toasts, copies, toast: { show: (message: string) => { toasts.push(message); }, error: (message: string) => { toasts.push(message); } } };
 });
 vi.mock("react-native", () => ({
-  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: { OS: "web" },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, AppState: host.appState,
   useWindowDimensions: () => ({ width: 1024, height: 768, scale: 1, fontScale: 1 }),
 }));
@@ -246,7 +246,7 @@ describe("unavailable boards", () => {
       : { revision: "rev-big", projects: [...projects, big], boards: [serverBoard], unavailable: [{ projectId: "prj_big", bytes: 40 * 1024 * 1024, reason: "file" }] });
     const root = await mount();
     expect(texts(root)).toContain("上线检查");
-    expect(texts(root)).toContain("「大项目」的手记暂时无法显示：手记文件超过 32 MB。其余项目照常显示；请先备份，再精简这些手记。");
+    expect(texts(root)).toContain("「大项目」的记录暂时无法显示：记录文件超过 32 MB。其余项目照常显示；请先备份，再精简这些记录。");
     expect(texts(root)).not.toContain("还没有任务");
   });
 });
@@ -364,7 +364,7 @@ describe("NotesSurface actions", () => {
       .map(node => node.findAll(child => is(child, "Text")).flatMap(child => child.children).filter((child): child is string => typeof child === "string"))
       .find(list => list.some(text => text.startsWith("已选"))) ?? [];
     expect(bar()).toEqual(expect.arrayContaining(["已选 1", "全选", "删除", "取消选择"]));
-    for (const taskOnly of ["移动到…", "待办", "进行中", "完成并归档"]) expect(bar()).not.toContain(taskOnly);
+    for (const taskOnly of ["移动到…", "待办", "进行中", "标记完成"]) expect(bar()).not.toContain(taskOnly);
     await press(root, "删除");
     await advance(0);
     expect(writes().at(-1)!.input.operation).toEqual({ type: "delete", id: "7a1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", expectedRevision: 1 });
@@ -417,7 +417,7 @@ describe("NotesSurface actions", () => {
     applyWrites(); const root = await mount();
     await press(root, "已完成"); await pressPrefix(root, "回收站");
     await press(root, "清空回收站");
-    expect(texts(root).some(text => text.includes("全部 2 条手记（含搜索未显示的）"))).toBe(true);
+    expect(texts(root).some(text => text.includes("全部 2 条记录（含搜索未显示的）"))).toBe(true);
     expect(writes()).toHaveLength(0);
     await press(root, "取消"); expect(serverBoard.items).toHaveLength(2);
     await press(root, "清空回收站"); await press(root, "确认彻底删除"); await advance(0);
@@ -671,10 +671,10 @@ describe("pool name input", () => {
     expect(field().props.value).toBeUndefined();
     expect(field().props.defaultValue).toBe("");
     await act(async () => field().props.onChangeText("中文"));
-    await act(async () => field().props.onChangeText("中文需求池"));
+    await act(async () => field().props.onChangeText("中文项目"));
     await press(root, "创建项目");
     await act(async () => { await Promise.resolve(); });
     const write = host.calls.filter(call => call.method === "project-notes.taxonomy.write").at(-1)!;
-    expect(write.input).toMatchObject({ expectedRevision: 1, operation: { type: "pool.create", name: "中文需求池" } });
+    expect(write.input).toMatchObject({ expectedRevision: 1, operation: { type: "pool.create", name: "中文项目" } });
   });
 });

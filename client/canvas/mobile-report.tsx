@@ -195,9 +195,9 @@ export function MobileReport({ theme, meta, artboards, load, t }: MobileReportPr
           <Icon name="ShieldCheck" size={14} color={colors.foregroundMuted} />
           <Text style={{ color: colors.foregroundMuted, fontSize: font.meta }}>{t("reportHtmlHint")}</Text>
         </View>
-        <View style={{ flex: 1 }}>
-          <HtmlFrame html={content.html} autoHeight={{ min: 240, max: 12000 }} scrollEnabled={false} />
-        </View>
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 24 }}>
+          <HtmlFrame html={content.html} autoHeight={{ min: 240, max: 12000 }} scrollEnabled />
+        </ScrollView>
       </View>
     );
   }

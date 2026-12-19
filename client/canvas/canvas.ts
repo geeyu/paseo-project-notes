@@ -2421,6 +2421,14 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     const card = el("div", "dc-card");
     card.dataset.testid = "design-canvas-new";
     card.append(el("h2", "", t(inModal ? "newDesignTitle" : "emptyTitle")));
+    if (sendDisabledReason) {
+      card.append(el("p", "", sendDisabledReason));
+      const row = el("div", "dc-row");
+      if (inModal) row.append(button(t("cancel"), null, closeModal));
+      else row.append(el("span", "dc-hint", t("submitHint")), button(t("importDesign"), "upload", () => void importFromFile()));
+      card.append(row);
+      return card;
+    }
     const area = el("textarea", "dc-textarea");
     const row = el("div", "dc-row");
     const submit = button(t("startDesign"), "sparkles", () => void go(), "dc-btn dc-primary");

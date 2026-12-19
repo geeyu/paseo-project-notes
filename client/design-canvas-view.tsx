@@ -37,6 +37,7 @@ import type { DesignLibraryEntryView } from "../shared/report";
 import { currentLanguage } from "../shared/i18n";
 import { readDashboardRpc } from "../shared/board";
 import { orchestrateRpc, type LaunchReceipt } from "../shared/launch";
+import { newDesignPrompt } from "../shared/canvas/prompts";
 import { stageRole, workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
 import { MobileCanvasPanel } from "./canvas/mobile";
 import { DesktopWorkspace } from "./canvas/desktop-workspace";
@@ -214,8 +215,10 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
       if (!agentId) throw new Error(translate(live ? "noAgent" : "snapshotNoAgent"));
       await latest.current.paseo.agents.ref(agentId).send(text);
     },
-    startDesign: async () => {
-      throw new Error(translate("startDesignNeedsTask"));
+    startDesign: async (brief) => {
+      const { agentId, live, paseo: current } = latest.current;
+      if (!agentId) throw new Error(translate(live ? "noAgent" : "snapshotNoAgent"));
+      await current.agents.ref(agentId).send(newDesignPrompt(brief, ""));
     },
     startImplementation: async ({ title, prompt }) => {
       const { workspaceId, agentId, noteId, noteProjectId, noteRepoId, paseo: current, callRpc: rpc } = latest.current;
