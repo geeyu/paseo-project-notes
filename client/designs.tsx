@@ -624,19 +624,54 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
 
   if (!open) return null;
 
+  const storageModal = <Modal title={t("designLibrary.storageTitle")} open={storageOpen} onOpenChange={setStorageOpen}>
+    <Modal.Content scrollable contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+      <View style={{ gap: space.xs }}>
+        {sideRows.map(([label, value]) => <View key={label} style={{ flexDirection: "row", justifyContent: "space-between", gap: space.sm, paddingVertical: 5, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{label}</Text>
+          <Text style={{ flexShrink: 1, textAlign: "right", color: colors.foreground, fontSize: fontSize.meta }}>{value}</Text>
+        </View>)}
+      </View>
+      {sideNotes.map(note => <View key={note.title} style={{ borderWidth: hairline, borderColor: note.tone ? toneColor(theme, note.tone, "line") : colors.border,
+        backgroundColor: note.tone ? toneColor(theme, note.tone, "soft") : colors.surface2, borderRadius: radius.md, padding: space.sm, gap: space.xxs }}>
+        <Text style={{ color: note.tone ? toneColor(theme, note.tone, "mark") : colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{note.title}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{note.body}</Text>
+      </View>)}
+      <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
+        <Button theme={theme} label={t("designLibrary.close")} size="sm" onPress={() => setStorageOpen(false)} />
+      </View>
+    </Modal.Content>
+  </Modal>;
+  const renameModal = <Modal title={t("designLibrary.renameDesign")} open={renameTarget !== null} onOpenChange={value => { if (!value && !busy) setRenameTarget(null); }}>
+    <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+      {renameTarget ? <>
+        {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
+        <TextField theme={theme} label={t("designLibrary.renameDesign")} value={renameTarget.title} onChangeText={title => setRenameTarget({ ...renameTarget, title })} placeholder={t("designLibrary.renameDesign")} />
+        <View style={{ flexDirection: "row", gap: space.sm }}>
+          <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy !== null} onPress={() => setRenameTarget(null)} />
+          <Button theme={theme} label={t("designLibrary.save")} grow variant="primary" busy={busy === "rename"} disabled={busy !== null} onPress={() => void saveRename()} />
+        </View>
+      </> : null}
+    </Modal.Content>
+  </Modal>;
+
   if (selected !== null) {
     const selectedRoot = screen && !fullScreen
       ? { flex: 1, minHeight: 0 }
       : { position: (fullScreen && Platform?.OS === "web" ? "fixed" : "absolute") as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: fullScreen ? 100 : 60 };
-    return <View style={{ ...selectedRoot, backgroundColor: colors.surface0, ...(fullScreen ? { boxShadow: "0 0 0 100vmax rgba(0,0,0,0.45)" } : {}) }}>
-      <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-        <DesignCanvasView theme={theme} entry={selected} openAgent={openAgent} compact={narrow}
-          initialReportId={selectedReportId} initialArtboardId={selectedArtboardId}
-          onClose={closeSelected}
-          {...(selected.kind === "report" ? {} : { onRenameDesign: () => { setError(null); setRenameTarget({ design: selected, title: selected.title }); } })}
-          onOpenStorage={() => setStorageOpen(true)} />
+    return <>
+      <View style={{ ...selectedRoot, backgroundColor: colors.surface0, ...(fullScreen ? { boxShadow: "0 0 0 100vmax rgba(0,0,0,0.45)" } : {}) }}>
+        <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+          <DesignCanvasView theme={theme} entry={selected} openAgent={openAgent} compact={narrow}
+            initialReportId={selectedReportId} initialArtboardId={selectedArtboardId}
+            onClose={closeSelected}
+            {...(selected.kind === "report" ? {} : { onRenameDesign: () => { setError(null); setRenameTarget({ design: selected, title: selected.title }); } })}
+            onOpenStorage={() => setStorageOpen(true)} />
+        </View>
       </View>
-    </View>;
+      {storageModal}
+      {renameModal}
+    </>;
   }
 
   const title = tab === "reports" ? t("designLibrary.reportsTitle") : currentFolder ? currentFolder.title : t("designLibrary.title");
@@ -724,24 +759,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
         </View>
       </View>
     </View>
-    <Modal title={t("designLibrary.storageTitle")} open={storageOpen} onOpenChange={setStorageOpen}>
-      <Modal.Content scrollable contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-        <View style={{ gap: space.xs }}>
-          {sideRows.map(([label, value]) => <View key={label} style={{ flexDirection: "row", justifyContent: "space-between", gap: space.sm, paddingVertical: 5, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{label}</Text>
-            <Text style={{ flexShrink: 1, textAlign: "right", color: colors.foreground, fontSize: fontSize.meta }}>{value}</Text>
-          </View>)}
-        </View>
-        {sideNotes.map(note => <View key={note.title} style={{ borderWidth: hairline, borderColor: note.tone ? toneColor(theme, note.tone, "line") : colors.border,
-          backgroundColor: note.tone ? toneColor(theme, note.tone, "soft") : colors.surface2, borderRadius: radius.md, padding: space.sm, gap: space.xxs }}>
-          <Text style={{ color: note.tone ? toneColor(theme, note.tone, "mark") : colors.foreground, fontSize: fontSize.meta, fontWeight: "600" }}>{note.title}</Text>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{note.body}</Text>
-        </View>)}
-        <View style={{ flexDirection: "row", justifyContent: "flex-end" }}>
-          <Button theme={theme} label={t("designLibrary.close")} size="sm" onPress={() => setStorageOpen(false)} />
-        </View>
-      </Modal.Content>
-    </Modal>
+    {storageModal}
     <Modal title={t("designLibrary.cleanConfirmTitle")} open={pendingClean !== null} onOpenChange={value => { if (!value && !busy) setPendingClean(null); }}>
       <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
         {pendingClean ? <>
@@ -802,18 +820,7 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
         </> : null}
       </Modal.Content>
     </Modal>
-    <Modal title={t("designLibrary.renameDesign")} open={renameTarget !== null} onOpenChange={value => { if (!value && !busy) setRenameTarget(null); }}>
-      <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-        {renameTarget ? <>
-          {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
-          <TextField theme={theme} label={t("designLibrary.renameDesign")} value={renameTarget.title} onChangeText={title => setRenameTarget({ ...renameTarget, title })} placeholder={t("designLibrary.renameDesign")} />
-          <View style={{ flexDirection: "row", gap: space.sm }}>
-            <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy !== null} onPress={() => setRenameTarget(null)} />
-            <Button theme={theme} label={t("designLibrary.save")} grow variant="primary" busy={busy === "rename"} disabled={busy !== null} onPress={() => void saveRename()} />
-          </View>
-        </> : null}
-      </Modal.Content>
-    </Modal>
+    {renameModal}
     <Modal title={t("designLibrary.newDesign")} open={createTarget !== null} onOpenChange={value => { if (!value && !busy) setCreateTarget(null); }}>
       <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
         {createTarget ? <>
