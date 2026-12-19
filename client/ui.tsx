@@ -7,7 +7,7 @@ import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type StyleProp, type ViewStyle } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus } from "../shared/board";
 import { dueState, localDay } from "../shared/organize";
-import { Button, Chip, IconButton, ProjectMark, SearchField, Sheet, StatusDot, Tabs, control, fontSize, hairline, hue, radius, relativeTime, space, toneColor, useOwnedText, type Hue, type Tone } from "./kit";
+import { Button, Chip, IconButton, ProjectMark, SearchField, Sheet, Spacer, StatusDot, Tabs, control, fontSize, hairline, hue, radius, relativeTime, space, toneColor, useOwnedText, type Hue, type Tone } from "./kit";
 import { LaunchChip, useItemLaunches, type LaunchLinks } from "./launch-ui";
 import { byRecent, launchPending } from "./launch-status";
 import { DesignLine } from "./design";
@@ -560,17 +560,22 @@ export function activeFilterList(filters: NotesFilters, pools: readonly { id: st
 }
 
 /** Filter options shared by the board, list and search results; all state lives in the notes store. */
-export function FilterPanel({ theme, pools = [] }: { theme: PluginTheme; pools?: readonly { id: string; name: string }[] }) {
+export function FilterPanel({ theme, pools = [], onManagePools }: { theme: PluginTheme; pools?: readonly { id: string; name: string }[]; onManagePools?: () => void }) {
   const { filters, setFilters } = useNotesFilters();
   const { colors } = theme;
-  const group = (title: string, children: ReactNode) => <View style={{ gap: space.xs }}>
-    <FieldLabel theme={theme}>{title}</FieldLabel>
+  const group = (title: string, children: ReactNode, accessory?: ReactNode) => <View style={{ gap: space.xs }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+      <FieldLabel theme={theme}>{title}</FieldLabel>
+      {accessory ? <Spacer /> : null}
+      {accessory}
+    </View>
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>{children}</View>
   </View>;
   return <View testID="filter-panel" style={{ gap: space.md }}>
     {group(t("filters.groupPool"),
       <><Chip theme={theme} label={t("filters.all")} selected={filters.poolId === null} onPress={() => setFilters({ poolId: null })} testID="filter-pool-all" />
-      {pools.map(pool => <Chip key={pool.id} theme={theme} label={pool.name} selected={filters.poolId === pool.id} onPress={() => setFilters({ poolId: pool.id })} testID={`filter-pool-${pool.id}`} />)}</>)}
+      {pools.map(pool => <Chip key={pool.id} theme={theme} label={pool.name} selected={filters.poolId === pool.id} onPress={() => setFilters({ poolId: pool.id })} testID={`filter-pool-${pool.id}`} />)}</>,
+      onManagePools ? <Button theme={theme} label={t("filters.managePools")} size="sm" variant="ghost" onPress={onManagePools} /> : undefined)}
     {group(t("filters.groupWorkType"),
       <><Chip theme={theme} label={t("filters.all")} selected={filters.workType === "all"} onPress={() => setFilters({ workType: "all" })} testID="filter-worktype-all" />
       {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={filters.workType === type} onPress={() => setFilters({ workType: type })} testID={`filter-worktype-${type}`} />)}</>)}

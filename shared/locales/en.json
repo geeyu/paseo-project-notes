@@ -135,6 +135,7 @@
     "imageMissing": "Image missing",
     "filing": "Filed under",
     "changeFiling": "Change",
+    "managePools": "New / manage pools",
     "newIn": "New task in {name}",
     "childOf": "Subtask of: {title}",
     "aiDone": "Organized with AI",
@@ -286,7 +287,8 @@
     "completed": "Completed tasks",
     "sectionView": "View",
     "sectionViewType": "View type",
-    "sectionTools": "Tools & settings"
+    "sectionTools": "Tools & settings",
+    "managePools": "Manage pools"
   },
   "composer": {
     "operationFailed": "The action did not finish. Try again.",
@@ -1199,6 +1201,7 @@
     },
     "chipLabel": "{name}: {value}",
     "groupPool": "Project",
+    "managePools": "Manage",
     "groupWorkType": "Type",
     "groupPriority": "Priority",
     "all": "All"

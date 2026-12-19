@@ -192,7 +192,7 @@ export function TaxonomyManager({ theme, hostId, open, onClose, pools, repos, st
       {message ? <Banner theme={theme} tone="danger" message={message} onDismiss={() => { setLocalError(null); onDismiss?.(); }} /> : null}
 
       <View style={card}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
           {sectionTitle(t("taxonomyUi.poolsTitle"), pools.length)}
           <Spacer />
           {selectedPool ? <>
@@ -201,8 +201,8 @@ export function TaxonomyManager({ theme, hostId, open, onClose, pools, repos, st
           </> : null}
           <Button theme={theme} label={t("library.newPool")} icon="Plus" size="sm" variant="ghost" onPress={() => setAddingPool(value => !value)} />
         </View>
-        {selectedPool && renamingPool === selectedPool.id ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <InlineInput theme={theme} value={poolRename} onChangeText={setPoolRename} autoFocus minHeight={36} style={{ flex: 1, backgroundColor: colors.surface0 }} />
+        {selectedPool && renamingPool === selectedPool.id ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
+          <InlineInput theme={theme} value={poolRename} onChangeText={setPoolRename} autoFocus minHeight={36} style={{ flexGrow: 1, flexShrink: 1, minWidth: 140, backgroundColor: colors.surface0 }} />
           <Button theme={theme} label={t("editor.save")} size="sm" disabled={!poolRename.trim() || busy}
             onPress={() => void apply({ type: "pool.update", id: selectedPool.id, name: poolRename.trim() }).then(ok => { if (ok) setRenamingPool(null); })} />
           <Button theme={theme} label={t("board.cancel")} size="sm" variant="ghost" onPress={() => setRenamingPool(null)} />
@@ -228,8 +228,8 @@ export function TaxonomyManager({ theme, hostId, open, onClose, pools, repos, st
           })}
         </View>
         {!pools.length ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.emptyPools")}</Text> : null}
-        {addingPool ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <InlineInput theme={theme} value={poolName} onChangeText={setPoolName} autoFocus placeholder={t("library.poolName")} onSubmitEditing={() => void submitPool()} minHeight={36} style={{ flex: 1, backgroundColor: colors.surface0 }} />
+        {addingPool ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
+          <InlineInput theme={theme} value={poolName} onChangeText={setPoolName} autoFocus placeholder={t("library.poolName")} onSubmitEditing={() => void submitPool()} minHeight={36} style={{ flexGrow: 1, flexShrink: 1, minWidth: 140, backgroundColor: colors.surface0 }} />
           <Button theme={theme} label={t("taxonomyUi.createPool")} icon="Plus" size="sm" disabled={!poolName.trim() || busy} onPress={() => void submitPool()} />
           <Button theme={theme} label={t("board.cancel")} size="sm" variant="ghost" onPress={() => { setAddingPool(false); setPoolName(""); }} />
         </View> : null}

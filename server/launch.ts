@@ -168,7 +168,13 @@ async function providerCatalog(paseo: Paseo, cwd: string, left: (maxMs: number) 
 export async function loadLaunchOptions(paseo: Paseo, projectId?: string, listProjects: ListProjects = async () => (await paseo.projects.list()).projects): Promise<LaunchOptions> {
   const projects = (await listProjects()).map(p => ({ id: p.projectId, name: p.projectDisplayName, path: p.projectRootPath, kind: p.projectKind }));
   const project = projects.find(p => p.id === projectId) ?? null;
-  if (!project) return { projects, project: null, providers: [], agents: [] };
+  if (!project) {
+    const agents = await agentPresets(paseo).catch(() => []);
+    return {
+      projects, project: null, providers: [],
+      agents: agents.map(({ id, name, provider, model, modeId, thinkingOptionId }) => ({ id, name, provider, model, modeId, thinkingOptionId })),
+    };
+  }
   absoluteDirectory(project.path);
   const [catalog, agents] = await Promise.all([providerCatalog(paseo, project.path, budget(24_000)), agentPresets(paseo)]);
   // Paseo starts providers lazily. A catalogue read while one was starting hides it for the whole TTL, and every

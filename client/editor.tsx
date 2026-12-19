@@ -268,17 +268,15 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
             <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
               {poolLabel}
             </Text>
-            <Button theme={theme} label={t("editor.changeFiling")} icon="FolderInput" size="sm" variant="ghost" disabled={busy || !pools.length} onPress={() => setFilingOpen(value => !value)} />
+            <Button theme={theme} label={t("editor.changeFiling")} icon="FolderInput" size="sm" variant="ghost" disabled={busy} onPress={() => setFilingOpen(value => !value)} />
           </View>
-          {!pools.length ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.emptyPools")}</Text>
-            {onManage ? <Button theme={theme} label={t("library.manage")} size="sm" variant="ghost" onPress={onManage} /> : null}
-          </View> : null}
+          {!pools.length ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("library.emptyPools")}</Text> : null}
           {filingOpen ? <View style={{ gap: 2, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, padding: space.xs }}>
             {pools.map(value => <Pressable key={value.id} accessibilityRole="button" accessibilityLabel={value.name} onPress={() => { onFiling?.(value.id); update({ poolId: value.id, repoId: defaultRepo?.(value.id) ?? null }); setFilingOpen(false); }}
               style={{ paddingVertical: space.xs + 2, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: value.id === fields.poolId ? toneColor(theme, "info", "soft") : "transparent" }}>
               <Text style={{ color: colors.foreground, fontSize: fontSize.small }}>{value.name}</Text>
             </Pressable>)}
+            {onManage ? <Button theme={theme} label={t("editor.managePools")} icon="Plus" size="sm" variant="ghost" onPress={onManage} /> : null}
           </View> : null}
         </View>
         <View style={{ height: hairline, backgroundColor: colors.border }} />
@@ -330,7 +328,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
             </Pressable>
             {agentOpen ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
               <Chip theme={theme} label={t("editor.agentDefault")} selected={profileId === undefined} onPress={() => { if (!busy) { setProfileId(undefined); setAgentOpen(false); } }} />
-              {agents.map(agent => <Chip key={agent.id} theme={theme} label={agent.name} selected={profileId === agent.id} onPress={() => { if (!busy) { setProfileId(agent.id); setAgentOpen(false); } }} />)}
+              {agents.map(agent => <Chip key={agent.id} theme={theme} label={agent.name || agent.id} selected={profileId === agent.id} onPress={() => { if (!busy) { setProfileId(agent.id); setAgentOpen(false); } }} />)}
             </View> : null}
           </View>
         </> : null}

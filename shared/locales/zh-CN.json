@@ -135,6 +135,7 @@
     "imageMissing": "图片缺失",
     "filing": "归属",
     "changeFiling": "更改",
+    "managePools": "新建 / 管理归属项目",
     "newIn": "在「{name}」新建任务",
     "childOf": "子任务：{title}",
     "aiDone": "已用 AI 整理",
@@ -271,7 +272,8 @@
     "completed": "已完成任务",
     "sectionView": "视图",
     "sectionViewType": "视图类型",
-    "sectionTools": "工具与设置"
+    "sectionTools": "工具与设置",
+    "managePools": "归属项目管理"
   },
   "composer": {
     "operationFailed": "操作未完成，请重试。",
@@ -1157,6 +1159,7 @@
     "activeCount": "{count} 项筛选",
     "chipLabel": "{name}：{value}",
     "groupPool": "归属项目",
+    "managePools": "管理",
     "groupWorkType": "类型",
     "groupPriority": "优先级",
     "all": "全部"

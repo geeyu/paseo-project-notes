@@ -295,6 +295,11 @@ describe("launch RPCs", () => {
     const none = await call(launchOptionsRpc, {});
     expect(none).toMatchObject({ project: null, providers: [] });
     expect(none.projects.map(p => p.kind)).toEqual(["git", "non_git"]);
+    // Agent 配置 are global Paseo settings: the new-note dialog reads them without a project.
+    expect(none.agents).toEqual([
+      { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max" },
+      { id: "review", name: "审查", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high" },
+    ]);
     const options = await call(launchOptionsRpc, { projectId: "prj_git" });
     expect(options.providers.map(p => p.id)).toEqual(["claude", "gemini"]);
     expect(options.providers[0]!.models).toEqual([{ id: "m1", label: "Model 1", isDefault: true, thinkingOptions: [{ id: "high", label: "High" }], defaultThinkingOptionId: "high" }]);

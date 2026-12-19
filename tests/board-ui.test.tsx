@@ -573,6 +573,20 @@ describe("minimal settings and filter entry points", () => {
     await press(root, "应用筛选");
     expect(root.findAll(node => node.props.testID === "filter-panel")).toHaveLength(0);
   });
+
+  it("exposes pool management from the more menu and from the filter panel on phones", async () => {
+    const root = await mount();
+    await press(root, "更多操作");
+    await press(root, "归属项目管理");
+    expect(texts(root)).toContain("需求池与模块决定任务归类和默认仓库；仓库逐个手动绑定。");
+
+    await press(root, "关闭");
+    await press(root, "筛选");
+    expect(root.findAll(node => node.props.testID === "filter-panel")).toHaveLength(1);
+    await press(root, "管理");
+    expect(root.findAll(node => node.props.testID === "filter-panel")).toHaveLength(0);
+    expect(texts(root)).toContain("需求池与模块决定任务归类和默认仓库；仓库逐个手动绑定。");
+  });
 });
 
 describe("pool name input", () => {

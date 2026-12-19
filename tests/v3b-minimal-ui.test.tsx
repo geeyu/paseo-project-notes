@@ -99,6 +99,45 @@ describe("minimal task editor", () => {
     await act(async () => renderer.unmount());
   });
 
+  it("lists every Paseo agent profile in the execution agent picker and falls back to the id when unnamed", async () => {
+    host.handlers.set("project-notes.launch-options", async () => ({
+      projects: [], project: null, providers: [],
+      agents: [
+        { id: "implementation", name: "实现", provider: "omp", model: "m", modeId: "full", thinkingOptionId: null },
+        { id: "review", name: "审查", provider: "omp", model: "m", modeId: "plan", thinkingOptionId: null },
+        { id: "gemini-hydrogen", name: "Gemini 4 Hydrogen", provider: "gemini", model: "m", modeId: null, thinkingOptionId: null },
+        { id: "gemini-neon", name: "Gemini 4 Neon", provider: "gemini", model: "m", modeId: null, thinkingOptionId: null },
+        { id: "nameless", name: "", provider: "omp", model: "m", modeId: null, thinkingOptionId: null },
+      ],
+    }));
+    const renderer = await mount(createElement(EditorForm, {
+      theme, hostId: "host-1", compact: true, busy: false, error: null, changedElsewhere: false,
+      editor: { original: null, projectId: "pool_a", fields: { kind: "task", title: "", body: "", status: "todo", priority: "normal", pinned: false, parentId: null, poolId: "pool_a", workType: "requirement", repoId: "repo_1" } },
+      pools, repos, onCancel: vi.fn(), onSave: vi.fn(), onStart: vi.fn(), onCopyDraft: vi.fn(), onLoadLatest: vi.fn(),
+    } as never));
+    await press(renderer, "执行 Agent");
+    const tree = textOf(renderer);
+    expect(tree).toContain("默认（跟随 Paseo）");
+    for (const name of ["实现", "审查", "Gemini 4 Hydrogen", "Gemini 4 Neon", "nameless"]) expect(tree).toContain(name);
+    await act(async () => renderer.unmount());
+  });
+
+  it("offers pool management at the bottom of the filing list for both filled and empty pools", async () => {
+    for (const list of [pools, []]) {
+      const onManage = vi.fn();
+      const renderer = await mount(createElement(EditorForm, {
+        theme, hostId: "host-1", compact: true, busy: false, error: null, changedElsewhere: false,
+        editor: { original: null, projectId: "pool_a", fields: { kind: "task", title: "", body: "", status: "todo", priority: "normal", pinned: false, parentId: null, poolId: "pool_a", workType: "requirement", repoId: "repo_1" } },
+        pools: list, repos, onManage, onCancel: vi.fn(), onSave: vi.fn(), onStart: vi.fn(), onCopyDraft: vi.fn(), onLoadLatest: vi.fn(),
+      } as never));
+      await press(renderer, "更改");
+      expect(textOf(renderer)).toContain("新建 / 管理归属项目");
+      await press(renderer, "新建 / 管理归属项目");
+      expect(onManage).toHaveBeenCalledTimes(1);
+      await act(async () => renderer.unmount());
+    }
+  });
+
   it("passes no profileId when the default Agent is kept", async () => {
     const onStart = vi.fn();
     const renderer = await mount(createElement(EditorForm, {
@@ -138,7 +177,8 @@ describe("minimal task editor", () => {
 describe("minimal filter panel", () => {
   it("only offers pool, work type and priority — no content, status, Space or tag wall", async () => {
     const store = createNotesUiStore();
-    const renderer = await mount(createElement(NotesUiProvider, { store, children: createElement(FilterPanel, { theme, pools: [{ id: "pool_a", name: "AI伴学" }, { id: "pool_b", name: "web-app" }] }) }));
+    const onManagePools = vi.fn();
+    const renderer = await mount(createElement(NotesUiProvider, { store, children: createElement(FilterPanel, { theme, pools: [{ id: "pool_a", name: "AI伴学" }, { id: "pool_b", name: "web-app" }], onManagePools }) }));
     const tree = textOf(renderer);
     expect(tree).toContain("归属项目");
     expect(tree).toContain("类型");
@@ -159,6 +199,8 @@ describe("minimal filter panel", () => {
     expect(store.getState().filters.workType).toBe("bug");
     await press(renderer, "重点");
     expect(store.getState().filters.priority).toBe("high");
+    await press(renderer, "管理");
+    expect(onManagePools).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());
   });
 });

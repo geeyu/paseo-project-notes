@@ -222,6 +222,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: activeItems.filter(item => item.kind === "task" && item.status === "done").length }), onPress: () => { setMenuOpen(false); setArchiveTab("done"); } },
     { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
     { key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => { setMenuOpen(false); setSelectedIds(current => current ? null : new Set()); } },
+    { key: "manage-pools", section: t("board.sectionTools"), label: t("board.managePools"), icon: "FolderTree", onPress: () => { setMenuOpen(false); setManageOpen(true); } },
     { key: "export", section: t("board.sectionTools"), label: t("board.export"), icon: "Share2", onPress: () => { setMenuOpen(false); setExportOpen(true); } },
   ];
 
@@ -305,7 +306,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     {filterPanelOpen ? <Modal title={t("library.filters")} open onOpenChange={open => { if (!open) setFilterPanelOpen(false); }}>
       <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
         <ScrollView style={{ maxHeight: 420 }} contentContainerStyle={{ padding: space.md, gap: space.md }}>
-          <FilterPanel theme={theme} pools={pools} />
+          <FilterPanel theme={theme} pools={pools} onManagePools={() => { setFilterPanelOpen(false); setManageOpen(true); }} />
         </ScrollView>
         <View style={{ flexDirection: "row", gap: space.sm, padding: space.md, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface1 }}>
           <Button theme={theme} label={t("filters.reset")} grow onPress={clearFilters} testID="filter-reset" />
