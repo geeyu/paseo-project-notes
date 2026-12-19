@@ -101,7 +101,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     editorChangedElsewhere, latestEditorItem, detailTree, detailChildren, detailOnOpenSpace, openCreate, cancelEditor, backFromDetail,
     dismissSheet, updateDraft, save, launchItem, launchOpen, closeLaunch, chooseAgent, chooseAgentFromDetail, bindItem,
     setBindItem, purgeItem, setPurgeItem, purging, confirmPurge, actionPurge, actionEmptyTrash, operationError, setOperationError, pendingKey,
-    selectedIds, setSelectedIds, selectedItems, toggleSelect, moving, setMoving, bulkBusy, bulkChange, moveSelected, cardMenu, setCardMenu,
+    selectedIds, setSelectedIds, selectedItems, toggleSelect, moving, setMoving, bulkBusy, bulkChange, bulkDelete, moveSelected, cardMenu, setCardMenu,
     launches, openAgent, openWorkspace, quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, quickNote,
     changeQuick, quickFor, restoreVersion, repairHistory, unbindWorkspaceFrom, openDetail, actions, filing, unavailable, unavailableText,
   } = c;
@@ -112,6 +112,8 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const [detailMenuOpen, setDetailMenuOpen] = useState(false);
   const [kindMenuOpen, setKindMenuOpen] = useState(false);
   const pagerRef = useRef<ElementRef<typeof ScrollView>>(null);
+  // Switching between 任务 / 想法 / 提示词 leaves any selection behind, so task-only actions never apply to another kind.
+  useEffect(() => { setSelectedIds(null); }, [kind, setSelectedIds]);
 
   // Tabs and pages share one selection: tapping scrolls, swiping moves the highlight.
   const dark = isDarkTheme(theme);
@@ -251,18 +253,16 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       action={{ label: t("filters.clearAll"), onPress: () => { setSearch(""); clearFilters(); } }} />;
     return <EmptyState theme={theme} icon={KIND_ICONS[kind]} tone={KIND_TONES[kind]} title={t("board.noKind", { kind: kindNoun(kind) })} action={{ label: createLabel, icon: "Plus", onPress: () => openCreate() }} />;
   };
-  // One card: page pill (stage · state) + Space tag; pressing the tag opens the Space panel on that Space.
+  // One card: page pill (stage · state) in the card's status row; the Space is opened from the detail.
   const card = (item: BoardItem) => {
     const space = spaceOf(item);
     return <NoteCard theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches} compact={compact} hasLaunch={(launches?.records(item.id)?.length ?? 0) > 0}
       design={designs[item.id] ?? null} onOpenDesign={openDesign} pagePill={notePagePill(space, item.id)}
-      spaceTitle={space ? space.entry.title || space.entry.key : null} onOpenSpace={space ? () => openSpacePanel({ key: space.entry.key }) : undefined}
       selectable={selectedIds !== null} selected={selectedIds?.has(item.id)} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />;
   };
   const row = (item: BoardItem) => {
-    const space = spaceOf(item);
     return <NoteRow key={itemKey(item)} theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches}
-      design={designs[item.id] ?? null} onOpenDesign={openDesign} spaceTitle={space ? space.entry.title || space.entry.key : null} onOpenSpace={space ? () => openSpacePanel({ key: space.entry.key }) : undefined}
+      design={designs[item.id] ?? null} onOpenDesign={openDesign}
       selectable={selectedIds !== null} selected={selectedIds?.has(item.id)} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />;
   };
   type ListEntry = { key: string; item: BoardItem } | { key: string; section: Section; open: boolean } | { key: string; empty: true };
@@ -330,9 +330,12 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md }}>
       <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("library.selectedCount", { count: selectedItems.length })}</Text>
       <Button theme={theme} label={t("library.selectAll")} size="sm" variant="ghost" onPress={() => setSelectedIds(new Set(visibleItems.map(item => item.id)))} />
-      <Button theme={theme} label={t("library.moveToShort")} icon="FolderInput" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => setMoving(selectedItems)} />
-      {(["todo", "doing"] as const).map(status => <Button key={status} theme={theme} label={STATUS_LABELS[status]} size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkChange(() => ({ status }))} />)}
-      <Button theme={theme} label={t("library.archiveDone")} icon="Check" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkChange(() => ({ status: "done" }))} />
+      {kind === "task" ? <>
+        <Button theme={theme} label={t("library.moveToShort")} icon="FolderInput" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => setMoving(selectedItems)} />
+        {(["todo", "doing"] as const).map(status => <Button key={status} theme={theme} label={STATUS_LABELS[status]} size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkChange(() => ({ status }))} />)}
+        <Button theme={theme} label={t("library.archiveDone")} icon="Check" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkChange(() => ({ status: "done" }))} />
+      </> : null}
+      <Button theme={theme} label={t("detail.delete")} icon="Trash2" size="sm" disabled={!selectedItems.length || bulkBusy} onPress={() => void bulkDelete()} />
       <Button theme={theme} label={t("library.cancelSelect")} size="sm" variant="ghost" onPress={() => setSelectedIds(null)} />
     </ScrollView> : null}
     {operationError && !sheet ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /></View> : null}

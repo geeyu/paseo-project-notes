@@ -234,7 +234,7 @@ function SelectBox({ theme, item, selected, onPress }: { theme: PluginTheme; ite
  * Board card: status glyph (the one inline action), title, a short excerpt and the colored meta, then what the agents
  * it started are doing (pressing that opens the agent). Tap elsewhere opens the detail.
  */
-export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, selected = false, onSelect, spaceTitle, onOpenSpace, pagePill, compact = false, hasLaunch = false }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; selected?: boolean; onSelect?: () => void; spaceTitle?: string | null; onOpenSpace?: () => void; pagePill?: { stage: string; status: string; queuedPosition?: number } | null; compact?: boolean; hasLaunch?: boolean }) {
+export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, selected = false, onSelect, pagePill, compact = false, hasLaunch = false }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; selected?: boolean; onSelect?: () => void; pagePill?: { stage: string; status: string; queuedPosition?: number } | null; compact?: boolean; hasLaunch?: boolean }) {
   const { colors } = theme, [hovered, setHovered] = useState(false), trashed = item.deletedAt !== null;
   const toggle = (fields: Partial<NoteFields>) => { if (!busy) actions.update(item, fields); };
   const quick = !trashed && !selectable && (hovered || onMore) ? <View style={{ position: "absolute", top: 6, right: 6, flexDirection: "row", alignItems: "center", gap: 2, borderRadius: radius.sm, backgroundColor: colors.surface1, borderWidth: hairline, borderColor: colors.border }}>
@@ -247,17 +247,14 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
   return <View {...(Platform.OS === "web" ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {})}>
     <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={colors.surface1} hovered={colors.surface2} style={{ borderWidth: 1, borderColor: selected ? toneColor(theme, KIND_TONES[item.kind], "line") : colors.border }}>
       <View style={{ paddingTop: space.md - 2, paddingLeft: space.md - 2 }}>{selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} />}</View>
-      <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: space.md }]}>
+      <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: onMore ? 40 : space.md }]}>
         <NoteText theme={theme} item={item} project={project} previewLines={compact ? 0 : 2} />
-        {!trashed && pagePill ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 }}>
-          <PagePill theme={theme} stage={pagePill.stage} status={pagePill.status} queuedPosition={pagePill.queuedPosition} />
-          {spaceTitle && onOpenSpace ? <SpaceTag theme={theme} title={spaceTitle} onPress={onOpenSpace} /> : null}
-        </View> : null}
-        {!trashed && !pagePill && launches ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
-        {!trashed && !pagePill && spaceTitle && onOpenSpace ? <SpaceTag theme={theme} title={spaceTitle} onPress={onOpenSpace} /> : null}
-        {!trashed ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
-        {compact && !trashed && !selectable && item.kind === "task" && item.status !== "done" && !hasLaunch ? <View style={{ flexDirection: "row" }}>
-          <Button theme={theme} label={t("detail.start")} icon="Play" size="sm" variant="secondary" busy={busy} onPress={() => actions.start(item)} />
+        {!trashed ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+          {pagePill ? <PagePill theme={theme} stage={pagePill.stage} status={pagePill.status} queuedPosition={pagePill.queuedPosition} />
+            : launches ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
+          <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} />
+          {compact && !selectable && item.kind === "task" && item.status !== "done" && !hasLaunch
+            ? <Button theme={theme} label={t("detail.start")} icon="Play" size="sm" variant="secondary" busy={busy} onPress={() => actions.start(item)} /> : null}
         </View> : null}
       </View>
       {quick}
@@ -269,7 +266,7 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
  * List row (kit Row metrics): tasks lead with their status glyph, prompts and ideas with their colored kind icon (and
  * a copy button), the trash with the kind icon and a green 恢复. The selected row is tinted with the kind's color.
  */
-export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, onSelect, spaceTitle, onOpenSpace }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; onSelect?: () => void; spaceTitle?: string | null; onOpenSpace?: () => void }) {
+export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, onSelect }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; onSelect?: () => void }) {
   const { colors } = theme, trashed = item.deletedAt !== null, task = item.kind === "task" && !trashed;
   const leading = selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : task ? <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} /> : <KindIcon theme={theme} kind={item.kind} />;
   const trailing = trashed ? <View style={{ marginVertical: -space.xs }}><Button theme={theme} label={t("ui.restore")} icon="RotateCcw" size="sm" tone="success" disabled={busy} accessibilityLabel={t("ui.restoreTitle", { title: item.title })} onPress={() => actions.restore(item)} /></View>
@@ -281,9 +278,10 @@ export const NoteRow = memo(function NoteRow({ theme, item, project, selected = 
     <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{leading}</View>
     <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2 }]}>
       <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} />
-      {!trashed && launches ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
-      {!trashed && spaceTitle && onOpenSpace ? <SpaceTag theme={theme} title={spaceTitle} onPress={onOpenSpace} /> : null}
-      {!trashed && design ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
+      {!trashed ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+        {launches ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
+        {design ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
+      </View> : null}
     </View>
     {trailing ? <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{trailing}</View> : null}
   </PressableFrame>;
@@ -419,13 +417,6 @@ export function PagePill({ theme, stage, status, queuedPosition }: { theme: Plug
   </View>;
 }
 
-/** The Space's short tag on a card (`W1`); pressing it opens the Space panel. */
-export function SpaceTag({ theme, title, onPress }: { theme: PluginTheme; title: string; onPress(): void }) {
-  return <Pressable testID="space-tag" accessibilityRole="button" accessibilityLabel={t("taskPages.openSpaceTitle", { title })} onPress={onPress} hitSlop={{ top: 6, bottom: 6 }}
-    style={state => ({ alignSelf: "flex-start", minHeight: 20, justifyContent: "center", paddingHorizontal: 6, borderRadius: radius.full, borderWidth: hairline, borderColor: theme.colors.border, backgroundColor: theme.colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
-    <Text numberOfLines={1} style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, fontFamily: Platform.OS === "web" ? "monospace" : undefined }}>{title}</Text>
-  </Pressable>;
-}
 
 /** Which stage a launch belongs to and whether it is a design page. */
 export function launchStage(entry: { launchId: string | null }, records: readonly LaunchRecord[], config: WorkflowConfig | null): { label: string; design: boolean } {

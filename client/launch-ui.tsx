@@ -152,11 +152,6 @@ export function PhaseDot({ theme, phase, size = 8 }: { theme: PluginTheme; phase
   </View>;
 }
 
-function summary(entries: readonly LaunchEntry[], primary: LaunchEntry): string[] {
-  const others = entries.length - 1, children = entries.reduce((sum, entry) => sum + entry.children, 0);
-  return [others > 0 ? t("launchStatus.more", { count: others }) : "", children ? t("launchStatus.children", { count: children }) : "", primary.at ? relativeTime(primary.at) : ""].filter(Boolean);
-}
-
 /**
  * Links a workspace that already exists to this note. The list comes from Paseo's own workspaces; a workspace already
  * linked elsewhere is refused by the server, so picking one cannot steal another note's session.
@@ -213,21 +208,19 @@ export function WorkspaceBinder({ theme, hostId, item, open, onOpenChange }: { t
 export function LaunchChip({ theme, links, itemId }: { theme: PluginTheme; links: LaunchLinks; itemId: string }) {
   const entries = useItemLaunches(links.directory, itemId, links.records(itemId));
   const primary = primaryLaunch(entries);
-  useMinute(!!primary?.at);
   if (!primary) return null;
   const tone = PHASE_TONES[primary.phase], muted = theme.colors.foregroundMuted;
-  const label = phaseLabel(primary.phase), rest = summary(entries, primary), spoken = [label, ...rest].join(t("ui.metaSeparator"));
+  const label = phaseLabel(primary.phase);
   const openable = !!(primary.agentId && links.open && primary.phase !== "ended");
   const body = <>
     <PhaseDot theme={theme} phase={primary.phase} />
     <Text numberOfLines={1} style={{ flexShrink: 0, color: tone === "neutral" ? muted : toneColor(theme, tone), fontSize: fontSize.meta, lineHeight: 16, fontWeight: "600" }}>{label}</Text>
-    {rest.length ? <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: muted, fontSize: fontSize.meta, lineHeight: 16 }}>{rest.join(t("ui.metaSeparator"))}</Text> : null}
     {openable ? <View style={{ flexShrink: 0 }}><Icon name="ArrowUpRight" size={12} color={muted} /></View> : null}
   </>;
-  const frame = { flexDirection: "row" as const, alignItems: "center" as const, gap: space.xs + 2, alignSelf: "flex-start" as const, maxWidth: "100%" as const, minHeight: 22, paddingHorizontal: space.sm, borderRadius: radius.full,
+  const frame = { flexDirection: "row" as const, alignItems: "center" as const, gap: 5, alignSelf: "flex-start" as const, maxWidth: "100%" as const, minHeight: 24, paddingHorizontal: 8, borderRadius: radius.full,
     borderWidth: hairline, borderColor: tone === "neutral" ? theme.colors.border : toneColor(theme, tone, "line"), backgroundColor: tone === "neutral" ? theme.colors.surface2 : toneColor(theme, tone, "soft") };
-  if (!openable) return <View accessible accessibilityLabel={t("launchStatus.chipLabel", { status: spoken })} style={frame}>{body}</View>;
-  return <Pressable accessibilityRole="button" accessibilityLabel={t("launchStatus.openAgent", { status: spoken })} hitSlop={{ top: 6, bottom: 6 }} onPress={() => links.open!(primary.agentId!)}
+  if (!openable) return <View accessible accessibilityLabel={t("launchStatus.chipLabel", { status: label })} style={frame}>{body}</View>;
+  return <Pressable accessibilityRole="button" accessibilityLabel={t("launchStatus.openAgent", { status: label })} hitSlop={{ top: 6, bottom: 6 }} onPress={() => links.open!(primary.agentId!)}
     style={({ pressed }) => [frame, pressed ? { opacity: 0.75 } : null]}>{body}</Pressable>;
 }
 

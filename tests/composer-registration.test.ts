@@ -107,7 +107,7 @@ describe("composer contributions", () => {
     const h = host();
     h.client.rpc.mockImplementation(async (contract: unknown) => (contract as { name: string }).name === "project-notes.composer.search"
       ? { items: [{ id: "p1" }], truncated: false, unavailable: 0 } : {});
-    const shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
+    const shared = services(h), { stop } = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
     await flush();
     expect(h.pills).toHaveLength(1);
     expect(h.pills[0].id).toBe("note-prompts");
@@ -127,7 +127,7 @@ describe("composer contributions", () => {
     expect(h.release).toHaveBeenCalledTimes(1);
   });
   it("registers one latest-design header button per Space and removes it with the last agent", async () => {
-    const h = host(), shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
+    const h = host(), shared = services(h), { stop } = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
     await Promise.resolve();
     h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-1", workspaceId: "workspace-1", labels: { "project-notes.item-id": "task-1" } } } });
     expect(h.headerButtons).toHaveLength(1);
@@ -148,7 +148,7 @@ describe("composer contributions", () => {
     let prompts: unknown[] = [];
     h.client.rpc.mockImplementation(async (contract: unknown) => (contract as { name: string }).name === "project-notes.composer.search"
       ? { items: prompts, truncated: false, unavailable: 0 } : {});
-    const shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
+    const shared = services(h), { stop } = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
     await flush();
     const live = () => h.pills.filter(pill => pill.id === "note-prompts" && !pill.registration.remove.mock.calls.length);
     expect(live()).toHaveLength(0);
@@ -167,8 +167,26 @@ describe("composer contributions", () => {
     stop(); shared.directory.dispose(); shared.quick.dispose();
   });
 
+  it("adds the prompt-library pill immediately when the board reports a live prompt count and removes it when prompts reach zero", async () => {
+    const h = host();
+    h.client.rpc.mockImplementation(async (contract: unknown) => (contract as { name: string }).name === "project-notes.composer.search"
+      ? { items: [], truncated: false, unavailable: 0 } : {});
+    const shared = services(h), { stop, setPromptCount } = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
+    await flush();
+    const live = () => h.pills.filter(pill => pill.id === "note-prompts" && !pill.registration.remove.mock.calls.length);
+    expect(live()).toHaveLength(0);
+    const callsBefore = h.client.rpc.mock.calls.length;
+    setPromptCount(1);
+    expect(live()).toHaveLength(1);
+    // No extra RPC: the board's live count is the signal.
+    expect(h.client.rpc.mock.calls.length).toBe(callsBefore);
+    setPromptCount(0);
+    expect(live()).toHaveLength(0);
+    stop(); shared.directory.dispose(); shared.quick.dispose();
+  });
+
   it("adds a back-to-task pill for agents started from a note", async () => {
-    const h = host(), shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
+    const h = host(), shared = services(h), { stop } = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
     await Promise.resolve();
     h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-1", workspaceId: "workspace-1", labels: { "project-notes.item-id": "task-1" } } } });
     const pill = h.pills.find(entry => entry.id === "note-task");
@@ -187,7 +205,7 @@ describe("composer contributions", () => {
     h.client.paseo.agents.list
       .mockResolvedValueOnce({ entries: [{ agent: { id: "agent-1", workspaceId: "workspace-1" } }], pageInfo: { hasMore: true, nextCursor: "page-2" }, subscription: h.subscription } as never)
       .mockReturnValueOnce(new Promise(resolve => { nextPage = resolve; }) as never);
-    const shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
+    const shared = services(h), { stop } = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
     await Promise.resolve();
     h.observer().update({ type: "agent_update", payload: { kind: "remove", agentId: "agent-1" } });
     nextPage({ entries: [{ agent: { id: "agent-2", workspaceId: "workspace-2" } }], pageInfo: { hasMore: false } });
@@ -209,7 +227,7 @@ describe("composer contributions", () => {
     let loads = 0, broken = true;
     const quickSend = createQuickSender(input => h.client.rpc({ name: "project-notes.quick.send" }, input) as never);
     const actions = async () => { loads++; await Promise.resolve(); if (broken) throw new Error("offline"); return { quickSend, captureNote: async () => undefined }; };
-    const shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, actions);
+    const shared = services(h), { stop } = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, actions);
     for (let i = 0; i < 8; i++) await Promise.resolve();
     const pill = h.pills.find(entry => entry.id === "quick-00000000-0000-4000-8000-000000000001");
     expect(pill?.button.behavior.kind).toBe("action");
@@ -231,7 +249,7 @@ describe("composer contributions", () => {
       return { steerableProviders: [], slashSteerableProviders: [] };
     });
     screen.width = 390;
-    const shared = services(h), stop = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
+    const shared = services(h), { stop } = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
     for (let i = 0; i < 8; i++) await Promise.resolve();
     const live = () => h.pills.filter(pill => !pill.registration.remove.mock.calls.length).map(pill => pill.id);
     // Never two separate pills first: the width is known before the first registration.

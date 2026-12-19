@@ -44,7 +44,7 @@ const promptProbes = new WeakMap<object, PromptProbe>();
  * the send itself (`actions`, the quick chunk) comes with the first press.
  */
 export function contributePromptPills(client: PluginClientContext, PromptPopover: ComponentType<PluginButtonContentProps & { quick?: QuickEntry }>, services: { directory: AgentDirectory; quick: QuickStore }, actions: () => Promise<QuickActions>) {
-  if (typeof client.addComposerPill !== "function") return () => {};
+  if (typeof client.addComposerPill !== "function") return { stop: () => undefined, setPromptCount: () => undefined };
   const { directory, quick: store } = services;
   function NotesIcon({ theme, size }: PluginButtonIconProps) {
     return <Icon name="NotebookPen" color={markColor(theme.colors.surface0, BLUE[0], BLUE[1])} size={size} />;
@@ -128,21 +128,35 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   let cachedProbe = promptProbes.get(probeKey);
   if (!cachedProbe) { cachedProbe = { count: 0, state: "idle", listeners: new Set() }; promptProbes.set(probeKey, cachedProbe); }
   const probe = cachedProbe;
+  let probeSequence = 0;
   // Probe the library once (shared across agents); a reconnect or settings change re-reads it.
   const probePrompts = (force = false) => {
     if (stopped || probe.state === "loading" || (probe.state === "ready" && !force)) return;
     probe.state = "loading";
+    const sequence = ++probeSequence;
     client.rpc(composerSearchRpc, { query: "", promptsOnly: true }).then(result => {
+      if (sequence !== probeSequence) return;
       const items = typeof result === "object" && result !== null && "items" in result && Array.isArray(result.items) ? result.items : [];
       probe.count = items.length;
       probe.state = "ready";
       for (const listener of [...probe.listeners]) listener();
     }, () => {
+      if (sequence !== probeSequence) return;
       probe.count = 0;
       probe.state = "idle";
       for (const listener of [...probe.listeners]) listener();
     });
   };
+  /** The board's live prompt count: 0 → 1 registers the pill on every active agent at once, 1 → 0 removes it. */
+  function setPromptCount(count: number) {
+    if (stopped) return;
+    const next = Math.max(0, Math.floor(count));
+    if (probe.count === next && probe.state === "ready") return;
+    probeSequence++;
+    probe.count = next;
+    probe.state = "ready";
+    reconcileLibrary();
+  }
   // Whether a running agent takes a message mid-turn depends on the daemon's provider config: read it once a prompt shows.
   const loadCapabilities = () => {
     if (capabilities !== "none" || !quick.active()) return;
@@ -218,15 +232,18 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     for (const header of headers.values()) header.registration.update({ title: t("boot.latestDesignTitle") });
     quick.refreshText();
   });
-  return () => {
-    stopped = true;
-    probe.listeners.delete(reconcileLibrary);
-    stopText(); stopStore(); stopDirectory(); resized?.remove();
-    quick.removeAll();
-    for (const id of [...library.keys()]) remove(id);
-    for (const id of [...back.keys()]) remove(id);
-    for (const id of [...designs.keys()]) remove(id);
-    for (const entry of headers.values()) entry.registration.remove();
-    headers.clear();
+  return {
+    setPromptCount,
+    stop: () => {
+      stopped = true;
+      probe.listeners.delete(reconcileLibrary);
+      stopText(); stopStore(); stopDirectory(); resized?.remove();
+      quick.removeAll();
+      for (const id of [...library.keys()]) remove(id);
+      for (const id of [...back.keys()]) remove(id);
+      for (const id of [...designs.keys()]) remove(id);
+      for (const entry of headers.values()) entry.registration.remove();
+      headers.clear();
+    },
   };
 }

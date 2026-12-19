@@ -18,6 +18,7 @@ import type { QuickActions } from "./client/quick-send";
 import { createElement, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
 import { Animated, Easing, Platform, Text, View } from "react-native";
 import type { AgentDirectory } from "./client/agent-directory";
+import type { NotesServices } from "./client/board-controller";
 
 /** A spinner for work that is moving: an arc turning around the state's dot. */
 function SpinningDot({ color }: { color: string }) {
@@ -79,7 +80,7 @@ export default function contribute(client: PluginClientContext) {
   const actions = () => quickChunk.load() as unknown as Promise<QuickActions>;
   // One live copy of the agent directory and of the quick prompt list, shared by the pills and the board (task-card
   // status, the quick prompt manager), which get them as a prop.
-  const services = { directory: createAgentDirectory(client.paseo), quick: createQuickStore(client) };
+  const services: NotesServices = { directory: createAgentDirectory(client.paseo), quick: createQuickStore(client) };
   const withServices = (Lazy: ComponentType<any>) => function NotesView(props: object) {
     return createElement(Lazy, { ...props, services });
   };
@@ -125,13 +126,14 @@ export default function contribute(client: PluginClientContext) {
     else context.openSurface("prompts");
   } })));
   if (typeof client.addAttachmentSource === "function") own(i18n.localized(() => client.addAttachmentSource(notesAttachmentSource())));
-  const stopPills = contributePromptPills(client, lazy("prompt-popover"), services, actions);
+  const pills = contributePromptPills(client, lazy("prompt-popover"), services, actions);
+  services.setPromptCount = pills.setPromptCount;
   let stopped = false;
   return () => {
     if (stopped) return;
     stopped = true;
     const failures: unknown[] = [];
-    for (const remove of [stopPills, ...removers.reverse(), () => services.directory.dispose(), () => services.quick.dispose(), () => i18n.dispose()]) {
+    for (const remove of [pills.stop, ...removers.reverse(), () => services.directory.dispose(), () => services.quick.dispose(), () => i18n.dispose()]) {
       try { remove(); } catch (error) { failures.push(error); }
     }
     if (failures.length) throw new AggregateError(failures, t("boot.unloadFailed"));

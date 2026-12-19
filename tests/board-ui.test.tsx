@@ -346,6 +346,31 @@ describe("NotesSurface actions", () => {
     expect(texts(root)).not.toContain("已选 1");
   });
 
+  it("keeps prompt and idea multi-select to generic actions and exits selection when the kind changes", async () => {
+    applyWrites();
+    const taskItem = board(1).items[0]!;
+    serverBoard = { projectId: "prj_git", revision: 1, items: [taskItem, { ...taskItem, id: "7a1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", kind: "prompt", title: "常用提示词", body: "内容" }] };
+    serverRevision = "rev-1";
+    const root = await mount();
+    await press(root, "更多操作"); await press(root, "多选");
+    await press(root, "选择：上线检查");
+    expect(texts(root)).toContain("已选 1");
+    // Switching 任务 → 提示词 leaves multi-select instead of carrying task selection across kinds.
+    await press(root, "提示词");
+    expect(texts(root)).not.toContain("已选 1");
+    await press(root, "更多操作"); await press(root, "多选");
+    await press(root, "选择：常用提示词");
+    const bar = () => root.findAll(node => is(node, "ScrollView") && node.props.horizontal === true)
+      .map(node => node.findAll(child => is(child, "Text")).flatMap(child => child.children).filter((child): child is string => typeof child === "string"))
+      .find(list => list.some(text => text.startsWith("已选"))) ?? [];
+    expect(bar()).toEqual(expect.arrayContaining(["已选 1", "全选", "删除", "取消选择"]));
+    for (const taskOnly of ["移动到…", "待办", "进行中", "完成并归档"]) expect(bar()).not.toContain(taskOnly);
+    await press(root, "删除");
+    await advance(0);
+    expect(writes().at(-1)!.input.operation).toEqual({ type: "delete", id: "7a1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", expectedRevision: 1 });
+    expect(texts(root)).not.toContain("已选 1");
+  });
+
   it("fetches history only on opening it, retries failures and restores the selected version", async () => {
     serverBoard.items[0]!.historyCount = 1;
     const history = { ...serverBoard.items[0]!, title: "以前的标题", body: "以前的正文", revision: 1 };

@@ -131,7 +131,7 @@ describe("task cards follow the agents their notes started", () => {
     const live = fakeDirectory([lite({}), lite({ id: "child-1", labels: { "paseo.parent-agent-id": "agent-1" } })]);
     const root = await mount({ directory: live.directory, quick: fakeQuick([]) });
     expect(texts(root)).toContain("运行中");
-    expect(texts(root)).toContain("1 个子 Agent·3 分钟前");
+    expect(texts(root)).not.toContain("另");
     // One records read for the board; never a timeline or a per-agent read.
     expect(calls("project-notes.launches")).toEqual([{}]);
     expect(host.calls.map(call => call.method).filter(method => !["project-notes.dashboard", "project-notes.design-status", "project-notes.launches", "project-notes.taxonomy.read", "project-notes.workflows.read", "project-notes.space-panel"].includes(method))).toEqual([]);
@@ -157,6 +157,11 @@ describe("task cards follow the agents their notes started", () => {
     }] }));
     const root = await mount({ directory: live.directory, quick: fakeQuick([]) });
     expect(texts(root)).toContain("设计 · main · 0123456");
+    // The launch chip and the design pill share one horizontal row; no duplicate Space capsule on cards.
+    const launchChip = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("打开 Agent"))[0];
+    const designPill = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("打开设计稿"))[0];
+    expect(launchChip?.parent?.parent).toBe(designPill?.parent?.parent);
+    expect(root.findAll(node => node.props.testID === "space-tag")).toHaveLength(0);
     await press(root, /^打开设计稿/);
     expect(calls("project-notes.design-library.list")).toHaveLength(1);
     expect(texts(root)).toContain("任务设计稿");

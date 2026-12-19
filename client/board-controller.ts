@@ -35,6 +35,8 @@ export interface NotesServices {
   quick: QuickStore;
   /** Opens a Space workspace in Paseo; falls back to `navigation.openWorkspace`. */
   openWorkspace?: (workspaceId: string) => void;
+  /** Keeps the composer's prompt-library pill in step with the board's live prompt count. */
+  setPromptCount?: (count: number) => void;
 }
 
 export type HostProps = PluginSurfaceProps & { services?: NotesServices; params?: PluginScreenProps["params"] };
@@ -459,6 +461,11 @@ export function useBoardController({ host, navigation, services, params, default
     poolId: poolOf(item),
   })), [searched, filters, poolOf]);
   const kindCounts = useMemo(() => { const result: Record<NoteKind, number> = { task: 0, prompt: 0, idea: 0 }; for (const item of activeItems) result[item.kind]++; return result; }, [activeItems]);
+  // The board is the live view of the prompt library: every new or removed prompt updates the composer pill at once.
+  useEffect(() => {
+    if (!board.data) return;
+    services?.setPromptCount?.(kindCounts.prompt);
+  }, [board.data, kindCounts.prompt, services]);
   const boardView = kind === "task" && !filters.includeTrash && !compact && boardLayout && width >= BOARD_MIN_WIDTH;
   // The phone keeps the same three statuses: tabs, swipeable pages, a tinted page per status.
   const mobileBoard = kind === "task" && !filters.includeTrash && compact && boardLayout;
@@ -672,6 +679,18 @@ export function useBoardController({ host, navigation, services, params, default
     setBulkBusy(false);
     if (done) { setSelectedIds(null); toast.show(t("library.updated", { count: done }), { variant: "success" }); }
   };
+  const bulkDelete = async () => {
+    if (bulkBusy || !selectedItems.length) return;
+    setBulkBusy(true);
+    let done = 0;
+    for (const item of selectedItems) {
+      const result = await perform(item.projectId, { type: "delete", id: item.id, expectedRevision: item.revision });
+      if (!result) break;
+      done++;
+    }
+    setBulkBusy(false);
+    if (done) { setSelectedIds(null); toast.show(t("board.trashed"), { variant: "success" }); }
+  };
   const moveSelected = async (poolId: string) => {
     const items = moving;
     setMoving(null);
@@ -795,7 +814,7 @@ export function useBoardController({ host, navigation, services, params, default
     launchItem, launchOpen, closeLaunch, chooseAgent, chooseAgentFromDetail,
     bindItem, setBindItem, purgeItem, setPurgeItem, purging, confirmPurge, actionPurge, actionEmptyTrash,
     operationError, setOperationError, pendingKey, selectedIds, setSelectedIds, selectedItems, toggleSelect,
-    moving, setMoving, bulkBusy, bulkChange, moveSelected, cardMenu, setCardMenu,
+    moving, setMoving, bulkBusy, bulkChange, bulkDelete, moveSelected, cardMenu, setCardMenu,
     launches, openAgent, openWorkspace, quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, quickNote, changeQuick, quickFor,
     restoreVersion, repairHistory, unbindWorkspaceFrom, openDetail, startNote, actions, filing,
     unavailable, unavailableText,
