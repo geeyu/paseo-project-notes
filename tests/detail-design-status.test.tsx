@@ -241,7 +241,7 @@ describe("board card design pill and detail design list", () => {
     await act(async () => renderer.unmount());
   });
 
-  it("sends the design brief to the active conversation instead of creating a blank design folder", async () => {
+  it("routes the design brief through orchestrate even when an open conversation exists, never a raw agent send", async () => {
     const open = vi.fn();
     const onOpenSession = vi.fn();
     const links = {
@@ -256,11 +256,43 @@ describe("board card design pill and detail design list", () => {
     await act(async () => { briefInput.props.onChangeText("改版后的筛选抽屉"); });
     await press(renderer, "让 Agent 开始设计");
     await flush();
-    expect(host.sent).toHaveLength(1);
-    expect(host.sent[0]).toContain("改版后的筛选抽屉");
-    expect(onOpenSession).toHaveBeenCalledWith("agent-1");
-    expect(host.calls.some(call => call.name === "project-notes.orchestrate")).toBe(false);
-    expect(host.calls.some(call => call.name === "project-notes.design-library.create")).toBe(false);
+    expect(host.sent).toHaveLength(0);
+    const call = host.calls.find(entry => entry.name === "project-notes.orchestrate");
+    expect(call?.input).toMatchObject({ itemId: item.id, projectId: item.projectId, workflow: "design-first", brief: "改版后的筛选抽屉" });
+    expect(onOpenSession).toHaveBeenCalledWith("agent-new");
+    expect(host.calls.some(entry => entry.name === "project-notes.design-library.create")).toBe(false);
+    await act(async () => renderer.unmount());
+  });
+
+  it("renders parent breadcrumbs and subtasks, opens them on press and creates a child", async () => {
+    const parent = { ...item, id: "00000000-0000-4000-8000-000000000010", title: "父任务" };
+    const grand = { ...item, id: "00000000-0000-4000-8000-000000000011", title: "总任务" };
+    const childDone = { ...item, id: "00000000-0000-4000-8000-000000000020", title: "子任务甲", status: "done" as const, parentId: item.id };
+    const childDoing = { ...item, id: "00000000-0000-4000-8000-000000000021", title: "子任务乙", status: "doing" as const, priority: "high" as const, parentId: item.id };
+    const onOpenItem = vi.fn(), onCreateChild = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const element = createElement(QueryClientProvider, { client },
+      createElement(NoteDetail, {
+        theme, item, project: { id: "prj_x", name: "项目", path: "/repo" }, actions: actions as never, busy: false, compact: false, hostId: "host-1",
+        parentChain: [parent, grand], children: [childDoing, childDone], onOpenItem, onCreateChild,
+      } as never));
+    let renderer!: ReactTestRenderer;
+    await act(async () => { renderer = create(element as never); });
+    await flush();
+    expect(renderer.root.findAll(node => node.props.testID === "detail-parent-chain")).toHaveLength(1);
+    expect(renderer.root.findAll(node => node.props.testID === "detail-subtasks")).toHaveLength(1);
+    expect(textOf(renderer)).toContain("父任务");
+    expect(textOf(renderer)).toContain("总任务");
+    expect(textOf(renderer)).toContain("已完成 1/2");
+    expect(textOf(renderer)).toContain("子任务甲");
+    expect(textOf(renderer)).toContain("子任务乙");
+    expect(textOf(renderer)).toContain("重点");
+    await press(renderer, "打开父任务：父任务");
+    expect(onOpenItem).toHaveBeenCalledWith(parent);
+    await press(renderer, "打开子任务：子任务乙");
+    expect(onOpenItem).toHaveBeenCalledWith(childDoing);
+    await press(renderer, "新建子任务");
+    expect(onCreateChild).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());
   });
 

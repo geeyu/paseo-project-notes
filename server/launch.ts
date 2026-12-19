@@ -1,7 +1,7 @@
 import { t } from "../shared/text";
 import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import { mkdir, open, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { constants, type BigIntStats } from "node:fs";
+import { mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
@@ -72,6 +72,7 @@ const MAX_JOURNAL_BYTES = 64 * 1024;
 /** The board-wide list carries at most this many records, newest first. */
 const MAX_LISTED_RECORDS = 500;
 const JOURNAL_FILE = /^[a-zA-Z0-9_-]{8,100}\.json$/;
+const statKey = (info: { ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }) => `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
 
 const PENDING_STAGES = new Set<LaunchReceipt["stage"]>(["prepared", "creating_workspace", "workspace_ready", "creating_agent", "agent_ready", "sending"]);
 const SPACE_DRAFT_TITLE_MAX = 20;
@@ -297,9 +298,13 @@ export class LaunchService {
       finally { await h.close(); }
       await owned?.();
       await rename(tmp, target);
+      this.invalidateRecord(`${record.launchId}.json`);
       const directory = await open(this.root, "r");
       try { await directory.sync(); } finally { await directory.close(); }
     } finally { await unlink(tmp).catch(() => {}); }
+  }
+  private invalidateRecord(name: string) {
+    this.scanned.delete(name);
   }
   /** Every journal write (plain save and read-modify-write) holds the same per-record lock. */
   private async save(record: Journal) {
@@ -327,7 +332,6 @@ export class LaunchService {
       const next = change(current);
       if (!next) return current;
       await this.writeRecord(next, owned);
-      this.scanned.delete(`${id}.json`);
       return next;
     });
   }
@@ -917,7 +921,7 @@ export class LaunchService {
     const record = await this.read(launchId);
     if (!record) throw new Error(t("serverLaunch.notBound"));
     await unlink(this.file(launchId)).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
-    this.scanned.delete(`${launchId}.json`);
+    this.invalidateRecord(`${launchId}.json`);
   }
 
   /** Tries to unarchive the session/workspace; false means the caller should restart a new session for the note. */
@@ -952,7 +956,7 @@ export class LaunchService {
   private async scanRecords(): Promise<LaunchRecord[]> {
     let names: string[];
     try { names = (await readdir(this.root)).filter(name => JOURNAL_FILE.test(name)); }
-    catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") names = []; else throw e; }
+    catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") { this.scanned.clear(); return []; } throw e; }
     const seen = new Set(names), records: LaunchRecord[] = [];
     for (const name of [...this.scanned.keys()]) if (!seen.has(name)) this.scanned.delete(name);
     for (const name of names) {
@@ -962,14 +966,27 @@ export class LaunchService {
     return records.sort((a, b) => b.at.localeCompare(a.at) || a.launchId.localeCompare(b.launchId));
   }
   private async scanOne(name: string): Promise<LaunchRecord | null> {
+    const full = path.join(this.root, name);
+    let info: BigIntStats;
+    try {
+      info = await stat(full, { bigint: true });
+    } catch {
+      this.scanned.delete(name);
+      return null;
+    }
+    if (!info.isFile() || info.size > BigInt(MAX_JOURNAL_BYTES)) { this.scanned.delete(name); return null; }
+    const key = statKey(info), cached = this.scanned.get(name);
+    if (cached?.key === key) return cached.record;
     let handle;
-    try { handle = await open(path.join(this.root, name), constants.O_RDONLY | constants.O_NOFOLLOW); }
+    try { handle = await open(full, constants.O_RDONLY | constants.O_NOFOLLOW); }
     catch { this.scanned.delete(name); return null; }
     try {
-      const info = await handle.stat();
-      if (!info.isFile() || info.size > MAX_JOURNAL_BYTES) { this.scanned.delete(name); return null; }
-      const key = `${info.ino}:${info.size}:${info.mtimeMs}`, cached = this.scanned.get(name);
-      if (cached?.key === key) return cached.record;
+      const opened = await handle.stat({ bigint: true });
+      if (!opened.isFile() || statKey(opened) !== key) {
+        // Changed between the cache check and open: let the next scan read the new identity.
+        this.scanned.delete(name);
+        return null;
+      }
       let record: LaunchRecord | null = null, sourceProjectId: string | null = null;
       try {
         const journal = journalSchema.parse(JSON.parse(await handle.readFile("utf8")));

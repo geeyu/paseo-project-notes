@@ -12,7 +12,7 @@ import {
 } from "../shared/report";
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
 import { assertSafeSegment, copyDesignTree, DesignLibrary, readDesignState } from "./design-library";
-import { ensureHubServer, selectReportHost, stopHubProcess } from "./report-server";
+import { ensureHubServer, readShareConfig, selectReportHost, stopHubProcess } from "./report-server";
 import { BoardStore, paseoHome } from "./store";
 
 /** A design file over this size is left out of an export bundle; a single copy will never bloat a share. */
@@ -787,8 +787,10 @@ export interface PublishReportOptions {
   port?: number;
   /** Path to the `notes` CLI entry; passed to the hub spawn (plugin host supplies it from Paseo config). */
   cliPath?: string;
+  /** Opt-in to listen on 0.0.0.0; defaults to the saved share configuration. */
+  allowAllInterfaces?: boolean;
   /** Test seam: start or reuse the LAN hub; defaults to spawning a detached `notes report serve` process. */
-  ensureHub?: (options: { root: string; host: string; port?: number; cliPath?: string }) => Promise<{ host: string; port: number; reused?: boolean }>;
+  ensureHub?: (options: { root: string; host: string; port?: number; allowAllInterfaces?: boolean; cliPath?: string }) => Promise<{ host: string; bindHost?: string; port: number; reused?: boolean }>;
 }
 
 /**
@@ -798,7 +800,9 @@ export interface PublishReportOptions {
 export async function publishReport(options: PublishReportOptions): Promise<PublishedDesignReport> {
   const env = options.env ?? process.env;
   const root = path.resolve(options.root);
-  const host = selectReportHost({ host: options.host, local: options.local });
+  const savedConfig = await readShareConfig(root);
+  const effectiveLocal = options.local ?? (options.host === undefined && savedConfig.mode === "local");
+  const host = selectReportHost({ host: options.host, local: effectiveLocal });
   const port = options.port;
   if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) throw new Error(`端口不合法：${options.port}`); // i18n-ignore
   const result = await buildExport(options.request, {
@@ -812,7 +816,13 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
     host,
     ...(port !== undefined ? { port } : {}),
   });
-  const hub = await (options.ensureHub ?? ensureHubServer)({ root, host, ...(port !== undefined ? { port } : {}), ...(options.cliPath ? { cliPath: options.cliPath } : {}) });
+  const allowAllInterfaces = options.allowAllInterfaces ?? savedConfig.allowAllInterfaces === true;
+  const hub = await (options.ensureHub ?? ensureHubServer)({
+    root, host,
+    ...(port !== undefined ? { port } : {}),
+    ...(allowAllInterfaces ? { allowAllInterfaces: true } : {}),
+    ...(options.cliPath ? { cliPath: options.cliPath } : {}),
+  });
   const url = `http://${hub.host}:${hub.port}/s/${result.record.shareId}/`;
   const updated = await updateExportRecord(result.record.id, { host: hub.host, port: hub.port, url, status: "serving" }, { root });
   if (!updated) throw new Error("导出记录写入失败"); // i18n-ignore

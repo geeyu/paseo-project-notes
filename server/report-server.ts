@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
@@ -117,6 +117,24 @@ function applyBaseHeaders(res: ServerResponse): void {
   res.setHeader("Referrer-Policy", "no-referrer");
 }
 
+/** Offline share pages keep inline styles/scripts and local assets, but never load remote resources. */
+const HTML_CSP_BASE = [
+  "default-src 'none'",
+  "img-src 'self' data: blob:",
+  "style-src 'self' 'unsafe-inline'",
+  "script-src 'self' 'unsafe-inline'",
+  "font-src 'self' data:",
+  "media-src 'self' data: blob:",
+  "connect-src 'none'",
+  "frame-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "object-src 'none'",
+];
+/** Top-level share page cannot be framed by any site; embedded artboard HTML may only be framed same-origin. */
+const HTML_TOP_CSP = [...HTML_CSP_BASE, "frame-ancestors 'none'"].join("; ");
+const HTML_FRAME_CSP = [...HTML_CSP_BASE, "frame-ancestors 'self'"].join("; ");
+
 function sendText(res: ServerResponse, status: number, text: string, extra?: Record<string, string>): void {
   res.statusCode = status;
   res.setHeader("Content-Type", "text/plain; charset=utf-8");
@@ -142,7 +160,7 @@ function createRequestHandler(resolveDir: DirResolver) {
       res.statusCode = 200;
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       if (method === "HEAD") { res.end(); return; }
-      res.end(JSON.stringify({ service: HEALTH_SERVICE }));
+      res.end(JSON.stringify({ service: HEALTH_SERVICE, pid: process.pid }));
       return;
     }
     if (!rawPath.startsWith("/s/")) { sendText(res, 404, "Not Found\n"); return; }
@@ -192,9 +210,14 @@ function createRequestHandler(resolveDir: DirResolver) {
       file = index;
     }
     if (!info?.isFile()) { sendText(res, 404, "Not Found\n"); return; }
+    const type = mimeType(file);
     res.statusCode = 200;
-    res.setHeader("Content-Type", mimeType(file));
+    res.setHeader("Content-Type", type);
     res.setHeader("Content-Length", String(info.size));
+    if (type.startsWith("text/html")) {
+      const topLevel = segments.length === 0 || (segments.length === 1 && segments[0] === "index.html");
+      res.setHeader("Content-Security-Policy", topLevel ? HTML_TOP_CSP : HTML_FRAME_CSP);
+    }
     if (method === "HEAD") { res.end(); return; }
     const stream = createReadStream(file);
     stream.once("error", () => {
@@ -253,10 +276,9 @@ export function isPortFree(host: string, port: number): Promise<boolean> {
   });
 }
 
-/** First port in [start, end] free on both loopback and the listen address (all interfaces for LAN shares). */
-export async function findFreeReportPort(host: string, start = DEFAULT_REPORT_PORT, end = REPORT_PORT_MAX): Promise<number> {
-  const bindHost = assertBindHost(host);
-  const targets = bindHost === "127.0.0.1" ? ["127.0.0.1"] : ["0.0.0.0", "127.0.0.1"];
+/** Port free on the actual bind address and loopback, so the share URL is always reachable locally. */
+async function pickReportPort(bindHost: string, start = DEFAULT_REPORT_PORT, end = REPORT_PORT_MAX): Promise<number> {
+  const targets = [...new Set([bindHost, "127.0.0.1"])];
   for (let port = start; port <= end; port += 1) {
     let free = true;
     for (const target of targets) {
@@ -265,6 +287,22 @@ export async function findFreeReportPort(host: string, start = DEFAULT_REPORT_PO
     if (free) return port;
   }
   throw new Error(`端口 ${start}-${end} 均已被占用`); // i18n-ignore
+}
+
+/** First port in [start, end] free on the concrete host and loopback. */
+export async function findFreeReportPort(host: string, start = DEFAULT_REPORT_PORT, end = REPORT_PORT_MAX): Promise<number> {
+  return pickReportPort(assertBindHost(host), start, end);
+}
+
+/** The concrete interface address a hub actually listens on for an advertised host and opt-in flag. */
+export function desiredHubBindHost(host: string, allowAllInterfaces = false): string {
+  const safe = assertBindHost(host);
+  if (safe === "127.0.0.1") return "127.0.0.1";
+  return allowAllInterfaces ? "0.0.0.0" : safe;
+}
+
+async function resolvePortForBind(bindHost: string, port: number | undefined): Promise<number> {
+  return port === undefined ? pickReportPort(bindHost) : validatePort(port);
 }
 
 async function resolvePort(host: string, port: number | undefined): Promise<number> {
@@ -281,6 +319,7 @@ export interface ReportServerOptions {
 export interface ReportServerHandle {
   url: string;
   host: string;
+  bindHost: string;
   port: number;
   shareId: string;
   dir: string;
@@ -301,6 +340,7 @@ export async function createReportServer(options: ReportServerOptions): Promise<
   return {
     url: `http://${host}:${actualPort}/s/${shareId}/`,
     host,
+    bindHost: host,
     port: actualPort,
     shareId,
     dir,
@@ -329,11 +369,14 @@ export interface ReportHubServerOptions {
   root: string;
   host: string;
   port?: number;
+  /** Opt-in to listen on 0.0.0.0 instead of only the selected LAN address. */
+  allowAllInterfaces?: boolean;
 }
 
 export interface ReportHubServerHandle {
   baseUrl: string;
   host: string;
+  bindHost: string;
   port: number;
   root: string;
   close(): Promise<void>;
@@ -344,13 +387,14 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
   const root = path.resolve(options.root);
   await mkdir(root, { recursive: true });
   const host = assertBindHost(options.host);
-  const port = await resolvePort(host, options.port);
+  const bindHost = desiredHubBindHost(host, options.allowAllInterfaces === true);
+  const port = await resolvePortForBind(bindHost, options.port);
   const server = http.createServer(createRequestHandler(shareId => resolveServingDir(root, shareId)));
-  // --local stays loopback-only; LAN shares listen on every interface so physical LAN, loopback and virtual overlays all reach the hub.
-  const actualPort = await listenOn(server, host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0", port);
+  const actualPort = await listenOn(server, bindHost, port);
   return {
     baseUrl: `http://${host}:${actualPort}`,
     host,
+    bindHost,
     port: actualPort,
     root,
     close: () => closeServer(server),
@@ -368,14 +412,14 @@ export async function readShareConfig(root: string): Promise<ShareHostConfig> {
     const parsed = shareHostConfigSchema.safeParse(JSON.parse(raw));
     if (!parsed.success) return { mode: "lan" };
     const origin = parsed.data.customOrigin?.trim();
-    return { mode: parsed.data.mode, ...(origin ? { customOrigin: origin } : {}) };
+    return { mode: parsed.data.mode, ...(origin ? { customOrigin: origin } : {}), ...(parsed.data.allowAllInterfaces ? { allowAllInterfaces: true } : {}) };
   } catch { return { mode: "lan" }; }
 }
 
 export async function writeShareConfig(root: string, input: ShareHostConfig): Promise<ShareHostConfig> {
   const checked = shareHostConfigSchema.parse(input);
   const origin = checked.customOrigin?.trim();
-  const config: ShareHostConfig = { mode: checked.mode, ...(origin ? { customOrigin: origin } : {}) };
+  const config: ShareHostConfig = { mode: checked.mode, ...(origin ? { customOrigin: origin } : {}), ...(checked.allowAllInterfaces ? { allowAllInterfaces: true } : {}) };
   const file = shareConfigFile(root);
   await mkdir(path.dirname(file), { recursive: true });
   const temp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
@@ -409,6 +453,10 @@ export const reportServerStateSchema = z.object({
   host: z.string().min(1).refine(value => {
     try { return assertBindHost(value) === value.trim(); } catch { return false; }
   }, "host must be a concrete IPv4 address"),
+  /** The concrete address the listener bound (a LAN IP, 127.0.0.1, or 0.0.0.0 when all interfaces were opted in). */
+  bindHost: z.string().min(1).max(64).refine(value => value === "0.0.0.0" || (() => {
+    try { return assertBindHost(value) === value.trim(); } catch { return false; }
+  })(), "bindHost must be a concrete IPv4 address or 0.0.0.0").optional(),
   port: z.number().int().min(1).max(65535),
   startedAt: z.string(),
 });
@@ -430,6 +478,7 @@ export async function readReportServerState(root: string): Promise<ReportServerS
 export async function writeReportServerState(root: string, state: ReportServerState): Promise<void> {
   const checked = reportServerStateSchema.parse(state);
   assertBindHost(checked.host);
+  if (checked.bindHost && checked.bindHost !== "0.0.0.0") assertBindHost(checked.bindHost);
   const file = reportServerStateFile(root);
   await mkdir(path.dirname(file), { recursive: true });
   const temp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
@@ -459,7 +508,12 @@ export function tcpAlive(host: string, port: number, timeoutMs = 800): Promise<b
 }
 
 /** Confirms a listener is this plugin's report server, not another service that took the port. */
-export async function verifyReportServer(host: string, port: number, timeoutMs = 800): Promise<boolean> {
+export async function verifyReportServer(
+  host: string,
+  port: number,
+  timeoutMs = 800,
+  options: { bindHost?: string; expectedPid?: number } = {},
+): Promise<boolean> {
   const probe = (target: string) => new Promise<boolean>(resolve => {
     let settled = false;
     const finish = (value: boolean) => {
@@ -472,8 +526,9 @@ export async function verifyReportServer(host: string, port: number, timeoutMs =
       res.on("data", chunk => chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
       res.on("end", () => {
         try {
-          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { service?: unknown };
-          finish(res.statusCode === 200 && parsed.service === HEALTH_SERVICE);
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { service?: unknown; pid?: unknown };
+          const pidOk = options.expectedPid === undefined || parsed.pid === undefined || parsed.pid === options.expectedPid;
+          finish(res.statusCode === 200 && parsed.service === HEALTH_SERVICE && pidOk);
         } catch { finish(false); }
       });
       res.on("error", () => finish(false));
@@ -482,8 +537,23 @@ export async function verifyReportServer(host: string, port: number, timeoutMs =
     req.on("error", () => finish(false));
   });
   if (host === "127.0.0.1") return probe("127.0.0.1");
-  // A LAN hub listens on every interface, so loopback answers even when the recorded LAN address is not reachable.
-  return (await probe(host)) || probe("127.0.0.1");
+  if (await probe(host)) return true;
+  // Only fall back to loopback when the hub actually bound 0.0.0.0.
+  return options.bindHost === "0.0.0.0" ? probe("127.0.0.1") : false;
+}
+
+function pidAlive(pid: number): boolean {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+/** Fallback identity check when a concrete LAN IP disappeared (e.g. Wi-Fi switch) before hub shutdown. */
+function isRecordedHubProcess(pid: number, root: string): boolean {
+  try {
+    const args = execFileSync("ps", ["-o", "args=", "-p", String(pid)], { encoding: "utf8", timeout: 1000, stdio: ["ignore", "pipe", "ignore"] }).trim();
+    return args.includes("report") && args.includes("serve") && args.includes(path.resolve(root));
+  } catch {
+    return false;
+  }
 }
 
 /** Stops the recorded hub process after validating its concrete bind address; never signals this process or pid 1. */
@@ -495,14 +565,23 @@ export async function stopHubProcess(root: string): Promise<void> {
     await clearReportServerState(root, state.pid);
     return;
   }
-  const alive = await tcpAlive(state.host, state.port, 400);
-  if (alive) {
+  const bindHost = state.bindHost ?? (state.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0");
+  // Never signal a pid unless the listener still answers as this plugin's report server (or ps confirms
+  // it is the same `report serve --root <root>` process when its concrete LAN IP vanished after a network switch).
+  const verifiedHttp = await verifyReportServer(state.host, state.port, 800, { bindHost, expectedPid: state.pid }).catch(() => false);
+  const verifiedProc = !verifiedHttp && isRecordedHubProcess(state.pid, root);
+  if (!verifiedHttp && !verifiedProc) {
+    await clearReportServerState(root, state.pid);
+    return;
+  }
+  const stillUp = () => verifiedHttp ? tcpAlive(state.host, state.port, 150) : Promise.resolve(pidAlive(state.pid));
+  if (await stillUp()) {
     try { process.kill(state.pid, "SIGTERM"); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
     }
     const deadline = Date.now() + 3000;
-    while (Date.now() < deadline && await tcpAlive(state.host, state.port, 150)) await sleep(50);
-    if (await tcpAlive(state.host, state.port, 200)) {
+    while (Date.now() < deadline && await stillUp()) await sleep(50);
+    if (await stillUp()) {
       try { process.kill(state.pid, "SIGKILL"); } catch { /* already gone */ }
     }
   }
@@ -516,6 +595,8 @@ export interface EnsureHubOptions {
   host: string;
   /** Explicit port; omitted means probe [18788, 18830] on 127.0.0.1 and the target LAN address. */
   port?: number;
+  /** Opt-in to listen on 0.0.0.0 instead of only the selected LAN address. */
+  allowAllInterfaces?: boolean;
   /** Path to the `notes` CLI entry (`bin/notes.mjs`); the plugin host passes it from Paseo config. */
   cliPath?: string;
   waitMs?: number;
@@ -523,26 +604,30 @@ export interface EnsureHubOptions {
 
 export interface HubStatus {
   host: string;
+  bindHost: string;
   port: number;
   reused: boolean;
 }
 
-/** Reuses a verified live hub on the same host/port, otherwise spawns a detached `notes report serve` hub and waits for it. */
+/** Reuses a verified live hub bound exactly as configured, otherwise spawns a detached `notes report serve` hub and waits for it. */
 export async function ensureHubServer(options: EnsureHubOptions): Promise<HubStatus> {
   const root = path.resolve(options.root);
   const host = assertBindHost(options.host);
+  const allowAllInterfaces = options.allowAllInterfaces === true;
+  const desiredBind = desiredHubBindHost(host, allowAllInterfaces);
   const port = options.port === undefined ? undefined : validatePort(options.port);
   const existing = await readReportServerState(root);
-  if (existing && existing.host === host && (port === undefined || port === 0 || existing.port === port) && await verifyReportServer(existing.host, existing.port)) {
-    return { host: existing.host, port: existing.port, reused: true };
+  const existingBind = existing ? existing.bindHost ?? (existing.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0") : null;
+  if (existing && existing.host === host && existingBind === desiredBind && (port === undefined || port === 0 || existing.port === port) && await verifyReportServer(existing.host, existing.port, 800, { bindHost: existingBind, expectedPid: existing.pid })) {
+    return { host: existing.host, bindHost: existingBind, port: existing.port, reused: true };
   }
   if (existing) await stopHubProcess(root).catch(() => undefined);
   await mkdir(root, { recursive: true });
   const script = options.cliPath ?? process.argv[1];
   if (!script || !/\.[cm]?[jt]s$/.test(script) || !(await stat(script).then(s => s.isFile(), () => false))) throw new Error("无法定位 notes CLI 入口，不能启动局域网服务"); // i18n-ignore
   const readyFile = path.join(tmpdir(), `pn-report-ready-${randomUUID()}.json`);
-  const hostArgs = host === "127.0.0.1" ? ["--host", host, "--local"] : ["--host", host];
-  const targetPort = port === undefined ? await findFreeReportPort(host) : port;
+  const hostArgs = host === "127.0.0.1" ? ["--host", host, "--local"] : ["--host", host, ...(allowAllInterfaces ? ["--all-interfaces"] : [])];
+  const targetPort = port === undefined ? await pickReportPort(desiredBind) : port;
   const child = spawn(process.execPath, [script, "report", "serve", "--root", root, ...hostArgs, "--port", String(targetPort), "--ready-file", readyFile], {
     detached: true,
     stdio: "ignore",
@@ -567,7 +652,7 @@ export async function ensureHubServer(options: EnsureHubOptions): Promise<HubSta
         if (parsed.success) {
           const host = assertBindHost(parsed.data.host);
           await unlink(readyFile).catch(() => undefined);
-          return { host, port: parsed.data.port, reused: false };
+          return { host, bindHost: desiredBind, port: parsed.data.port, reused: false };
         }
       } catch { /* the child may still be writing; retry next tick */ }
     }
@@ -576,4 +661,36 @@ export async function ensureHubServer(options: EnsureHubOptions): Promise<HubSta
   if (child.pid) { try { process.kill(child.pid, "SIGTERM"); } catch { /* already gone */ } }
   await unlink(readyFile).catch(() => undefined);
   throw new Error("局域网服务启动超时"); // i18n-ignore
+}
+
+export interface RebindHubOptions {
+  cliPath?: string;
+  stopHub?: (root: string) => Promise<void>;
+  ensureHub?: (options: EnsureHubOptions) => Promise<HubStatus>;
+}
+
+/**
+ * Re-binds the running share hub when the saved share mode or allowAllInterfaces no longer matches
+ * its actual bind address; does nothing when no hub is recorded.
+ */
+export async function rebindHubForConfig(root: string, config: ShareHostConfig, options: RebindHubOptions = {}): Promise<{ changed: boolean; bindHost: string | null }> {
+  const state = await readReportServerState(root);
+  if (!state) return { changed: false, bindHost: null };
+  const allowAll = config.allowAllInterfaces === true;
+  let host = state.host;
+  if (config.mode === "local") host = "127.0.0.1";
+  else if (config.mode === "lan") {
+    try { host = selectReportHost({}); } catch { /* keep the recorded host when no LAN address is visible */ }
+  } else if (state.host === "127.0.0.1") {
+    try { host = selectReportHost({}); } catch { /* keep loopback */ }
+  }
+  const desiredBind = desiredHubBindHost(host, allowAll);
+  const currentBind = state.bindHost ?? (state.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0");
+  if (desiredBind === currentBind && host === state.host) return { changed: false, bindHost: currentBind };
+  await (options.stopHub ?? stopHubProcess)(root);
+  const started = await (options.ensureHub ?? ensureHubServer)({
+    root, host, port: state.port, allowAllInterfaces: allowAll,
+    ...(options.cliPath ? { cliPath: options.cliPath } : {}),
+  });
+  return { changed: true, bindHost: started.bindHost };
 }

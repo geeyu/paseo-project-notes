@@ -6,12 +6,13 @@ import { BUILTIN_CATALOGS } from "./server/locales";
 import { registerClientChunks } from "./server/ui-chunk";
 import type { PluginHandlerContext, PluginServerContext, PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import type { PluginRpcContract, PluginSubscriptionContract } from "@getpaseo/plugin";
+import type { PaseoAgentListResult } from "@getpaseo/client";
 import { z } from "zod";
 import { BoardStore } from "./server/store";
 import { defaultStorageRoot } from "./server/store";
 import { readMediaList, saveMedia, saveMediaFromPath } from "./server/media";
 import { readFilePreview } from "./server/files";
-import { readFileRpc } from "./shared/files";
+import { fileReferences, readFileRpc } from "./shared/files";
 import { readTaxonomyRpc, writeTaxonomyRpc } from "./shared/taxonomy";
 import { TaxonomyStore, applyTaxonomyOperation } from "./server/taxonomy";
 import { t } from "./shared/text";
@@ -40,12 +41,12 @@ import { QuickPrompts } from "./server/quick";
 import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
 import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc, reportExportRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "./shared/report-rpc";
-import { cleanDesign, createLibraryDesign, readArtboardDocument, renameLibraryDesign, resolveDesignFolder, updateDesignFolder, updateDesignMeta } from "./server/design-library";
+import { cleanDesign, createLibraryDesign, readArtboardDocument, renameLibraryDesign, resolveDesignFolder, updateDesignFolder, updateDesignKeyMeta, updateDesignMeta } from "./server/design-library";
 import { launchSuffix } from "./server/spaces";
 import { listExportRecords, reportRoot, stopExport } from "./server/report";
-import { listShareHostCandidates, readShareConfig, writeShareConfig } from "./server/report-server";
+import { listShareHostCandidates, readReportServerState, readShareConfig, rebindHubForConfig, stopHubProcess, writeShareConfig } from "./server/report-server";
 import { registerHandlers as registerCanvasHandlers } from "./server/canvas/handlers";
-import { designKeyFor, isInitializedForWorkspace } from "./server/canvas/paths";
+import { designKeyFor, isInitializedForWorkspace, keyFromDirectory } from "./server/canvas/paths";
 import { designKeyFromLabels } from "./server/canvas/repo";
 import { createDesignTools } from "./server/canvas/tools";
 import { ENABLED_LABEL } from "./shared/canvas/prompts";
@@ -54,9 +55,21 @@ import { createTaxonomyHelpers } from "./server/taxonomy-helpers";
 import { runReportExport } from "./server/report-export-service";
 import { createAgentWatcher } from "./server/agent-wake";
 
+/** Stops the recorded share hub after verifying its identity; exported for unload/cleanup tests. */
+export function disposeReportHub(): Promise<void> {
+  return stopHubProcess(reportRoot()).catch(() => undefined);
+}
+
+let beforeExitHooked = false;
+
+function ensureBeforeExitHook(): void {
+  if (beforeExitHooked) return;
+  beforeExitHooked = true;
+  process.once("beforeExit", () => { void disposeReportHub(); });
+}
+
 export default function contribute(server: PluginServerContext) {
   // The design canvas lives in this plugin: its RPCs serve both the design page here and agents' tools.
-  registerCanvasHandlers(server);
   const canvasTools = createDesignTools();
   const stopCanvasHook = typeof server.addHook === "function" ? server.addHook("agent.open.before", async ({ request }) => {
     if (request.purpose !== "interactive") return;
@@ -72,7 +85,7 @@ export default function contribute(server: PluginServerContext) {
   const workflows = new WorkflowStore();
   const spaces = new SpacesService();
   const launches = new LaunchService(store, projects, undefined, { workflows, spaces });
-  const designs = new DesignStatusService();
+  const designs = new DesignStatusService({ noteLaunchRecords: async () => (await launches.records()).records });
   const lifecycleState = typeof server.registerSettings === "function" ? server.registerSettings(lifecycleSettings) : null;
   const lifecycle = new TaskLifecycle(launches, async () => {
     const state = lifecycleState ? await lifecycleState.read() : null;
@@ -84,6 +97,11 @@ export default function contribute(server: PluginServerContext) {
   // no daemon API until a call brings one, so every handler hands it over and delivery resumes with the next board or
   // picker read.
   const deferred = new DeferredSend({ file: join(daemonHome(), "plugin-data", "project-notes", "deferred-send.json"), capabilities: readSendCapabilities });
+  registerCanvasHandlers(server, undefined, {
+    launchRecords: async () => (await launches.records()).records,
+    listActiveAgentIds: paseo => listActiveAgentIds(paseo as PluginHandlerContext["paseo"]),
+    deferredSend: deferred,
+  });
   const organizer = new AutoOrganizer(store);
   const wake = createAgentWatcher(launches);
   const stopHooks = wake.attach(server);
@@ -148,8 +166,19 @@ export default function contribute(server: PluginServerContext) {
   const analysisAgent = (paseo: PluginHandlerContext["paseo"], projectId: string) => resolveAnalysisAgent(paseo, () => projects.list(paseo), projectId);
   const listActiveAgentIds = async (paseo: PluginHandlerContext["paseo"]): Promise<Set<string> | null> => {
     try {
-      const result = await paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } });
-      return new Set(result.entries.filter(entry => !entry.agent.archivedAt).map(entry => entry.agent.id));
+      const ids = new Set<string>();
+      let cursor: string | null = null;
+      for (let page = 0; page < 50; page += 1) {
+        const result: PaseoAgentListResult = await paseo.agents.list({
+          filter: { includeArchived: false },
+          page: { limit: 200, ...(cursor ? { cursor } : {}) },
+        });
+        for (const entry of result.entries) if (!entry.agent.archivedAt) ids.add(entry.agent.id);
+        const next = result.pageInfo?.nextCursor ?? null;
+        if (!next || result.pageInfo?.hasMore === false) break;
+        cursor = next;
+      }
+      return ids;
     } catch { return null; }
   };
   const analysisPrompt = async () => (await workflows.read()).config.templates.analyze;
@@ -307,6 +336,12 @@ export default function contribute(server: PluginServerContext) {
         ? { kind: "worktree", projectId: project.id, cwd: project.path, action: "branch-off", branchName: `design/${suffix}`, worktreeSlug: `design-${suffix}` }
         : { kind: "directory", projectId: project.id, path: project.path },
     });
+    if (poolId) {
+      // The design folder for this workspace is keyed by its directory; record the pool there before the agent creates any slug.
+      const directory = workspace.directory ?? workspace.current()?.workspaceDirectory ?? null;
+      if (directory) await updateDesignKeyMeta(keyFromDirectory(directory), { poolId });
+      await workspace.setMetadata({ "project-notes.poolId": poolId }).catch(() => undefined);
+    }
     const agent = await paseo.workspaces.ref(workspace.id).agents.create({
       idempotencyKey: `project-notes:${launchId}:agent`,
       config: {
@@ -336,10 +371,17 @@ export default function contribute(server: PluginServerContext) {
   handle(reportExportRpc, (input, { paseo }) => runReportExport(input, { paseo, cliPath: notesCliPath }));
   handle(reportListRpc, async () => {
     const root = reportRoot();
-    const [records, shareConfig] = await Promise.all([listExportRecords({ root }), readShareConfig(root)]);
-    return { exports: records.sort((a, b) => b.createdAt.localeCompare(a.createdAt)), shareConfig, hostCandidates: listShareHostCandidates() };
+    const [records, shareConfig, state] = await Promise.all([listExportRecords({ root }), readShareConfig(root), readReportServerState(root)]);
+    const hubBindHost = state ? state.bindHost ?? (state.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0") : null;
+    return { exports: records.sort((a, b) => b.createdAt.localeCompare(a.createdAt)), shareConfig, hostCandidates: listShareHostCandidates(), hubBindHost };
   });
-  handle(reportShareConfigRpc, input => writeShareConfig(reportRoot(), input));
+  handle(reportShareConfigRpc, async (input, { paseo }) => {
+    const root = reportRoot();
+    const written = await writeShareConfig(root, input);
+    const cliPath = (await notesCliPath(paseo).catch(() => null)) ?? undefined;
+    await rebindHubForConfig(root, written, cliPath ? { cliPath } : {}).catch(() => undefined);
+    return written;
+  });
   handle(reportStopRpc, async ({ id }) => stopExport(id, { root: reportRoot() }));
   handle(bindableWorkspacesRpc, async (_input, { paseo }) => ({ workspaces: await launches.bindableWorkspaces(paseo) }));
   handle(bindWorkspaceRpc, (input, { paseo }) => launches.bind(input, paseo));
@@ -363,7 +405,16 @@ export default function contribute(server: PluginServerContext) {
   handle(uploadMediaRpc, async ({ mime, data }) => ({ ref: await saveMedia(defaultStorageRoot(), mime, data) }));
   handle(uploadMediaPathRpc, async ({ path: file }) => ({ ref: await saveMediaFromPath(defaultStorageRoot(), file) }));
   handle(readMediaRpc, async ({ refs }) => ({ images: await readMediaList(defaultStorageRoot(), refs) }));
-  handle(readFileRpc, ({ path }) => readFilePreview(path));
+  handle(readFileRpc, async ({ path: file }, { paseo }) => {
+    const [listed, boards] = await Promise.all([projects.list(paseo).catch(() => []), store.readAll().catch(() => [])]);
+    const explicit = new Set<string>();
+    for (const board of boards) {
+      for (const item of board.items) {
+        for (const reference of fileReferences(item.body)) explicit.add(reference.path);
+      }
+    }
+    return readFilePreview(file, { allowedRoots: listed.map(project => project.projectRootPath), explicitPaths: explicit });
+  });
   handle(readDashboardRpc, (input, { paseo }) => dashboard.read(paseo, input.revision, input.refreshProjectIds));
   handle(readHistoryRpc, input => store.readHistory(input.projectId, input.itemId));
   handle(writeBoardRpc, async (input, { paseo }) => {
@@ -389,11 +440,14 @@ export default function contribute(server: PluginServerContext) {
     }
     return result;
   });
+  ensureBeforeExitHook();
+  const stopReportHub = () => disposeReportHub();
   return async () => {
     stopCanvasHook();
     for (const off of stopHooks.splice(0)) { try { off(); } catch { /* already released */ } }
     wake.stop();
     await locales.ready.catch(() => undefined);
     locales.dispose(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop();
+    await stopReportHub();
   };
 }

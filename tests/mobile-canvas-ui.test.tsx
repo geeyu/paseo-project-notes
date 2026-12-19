@@ -15,6 +15,7 @@ vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator",
   SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Image: "Image", ScrollView: "ScrollView",
   Platform: { OS: "ios" },
+  StyleSheet: { hairlineWidth: 1 },
   Linking: { openURL: async () => undefined },
   PanResponder: { create: () => ({ panHandlers: {} }) },
 }));

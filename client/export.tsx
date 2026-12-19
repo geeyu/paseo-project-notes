@@ -117,7 +117,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
     setBusy(true);
     setError(null);
     try {
-      const result = await exportReport(toReportExportRpcInput({ scope: { kind: "design", key: single.key, slug: single.slug }, mode }));
+      const result = await exportReport(toReportExportRpcInput({ scope: { kind: "design", key: single.key, slug: single.slug }, mode, ...(mode === "lan" && shareConfig.mode === "local" ? { local: true } : {}) }));
       setCreated(result);
       refreshRecords();
       toast.show(t("reportExport.doneToast"), { variant: "success" });
@@ -232,7 +232,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
                 <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "700" }}>{record.title}</Text>
                 {livePill}
               </View>
-              {url ? <Text selectable style={{ color: colors.accent, fontSize: fontSize.meta, flexShrink: 1 }}>{url}</Text> : null}
+              {url ? <Text selectable style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, flexShrink: 1 }}>{url}</Text> : null}
               {url ? shareActions(url, record.id, true) : null}
             </View>;
           })}

@@ -1,14 +1,17 @@
 import { createHash, randomUUID } from "node:crypto";
-import { copyFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import type { BigIntStats, Stats } from "node:fs";
+import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   commentsFileSchema,
   type DesignWorkflowFile,
   defaultWorkflow,
   designWorkflowFileSchema,
+  manifestSchema,
   reportsFileSchema,
   type AttachedReportMeta,
 } from "../shared/canvas/design";
+import { externalLockFile, withPathLock } from "./path-lock";
 import { paseoHome } from "./store";
 
 /**
@@ -20,6 +23,59 @@ import { paseoHome } from "./store";
 
 const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const BASELINES_DIR = "baselines";
+const TRASH_DIR = ".trash";
+
+function statKey(info: BigIntStats): string {
+  return `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+}
+
+interface CachedJsonFile {
+  key: string;
+  value: unknown;
+  mtimeMs: number;
+  mtimeNs: bigint;
+}
+
+/** Parsed metadata JSON keyed by path and stat identity; a metadata read never touches page HTML or images. */
+const jsonCache = new Map<string, CachedJsonFile>();
+
+function clearJsonCache(file: string): void {
+  jsonCache.delete(path.resolve(file));
+}
+
+async function readJsonCached(file: string): Promise<{ value: unknown; mtimeMs: number; mtimeNs: bigint } | null> {
+  const resolved = path.resolve(file);
+  let info: BigIntStats;
+  try {
+    info = await stat(resolved, { bigint: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") jsonCache.delete(resolved);
+    return null;
+  }
+  if (!info.isFile()) { jsonCache.delete(resolved); return null; }
+  const key = statKey(info);
+  const cached = jsonCache.get(resolved);
+  if (cached?.key === key) return { value: cached.value, mtimeMs: cached.mtimeMs, mtimeNs: cached.mtimeNs };
+  let value: unknown = null;
+  try {
+    value = JSON.parse(await readFile(resolved, "utf8"));
+  } catch {
+    value = null;
+  }
+  const mtimeMs = Number(info.mtimeMs);
+  const mtimeNs = info.mtimeNs;
+  jsonCache.set(resolved, { key, value, mtimeMs, mtimeNs });
+  return { value, mtimeMs, mtimeNs };
+}
+
+/** Latest full content fingerprint, kept only for snapshot/approve work; list reads never hash bytes. */
+const fingerprintCache = new Map<string, { commit: string; updatedAt: string | null }>();
+
+function sortEntries(entries: Array<{ entry: DesignLibraryEntry; updatedNs: bigint }>): DesignLibraryEntry[] {
+  return entries
+    .sort((a, b) => (a.updatedNs < b.updatedNs ? 1 : a.updatedNs > b.updatedNs ? -1 : 0) || a.entry.dir.localeCompare(b.entry.dir))
+    .map(item => item.entry);
+}
 
 export function designLibraryRoot(env: Record<string, string | undefined> = process.env): string {
   return path.join(paseoHome(env), "plugin-data", "project-notes", "designs");
@@ -68,10 +124,8 @@ function parseManifestArtboards(raw: unknown): { title: string; description?: st
 
 /** Reads design.json without throwing; missing or malformed manifests return null. */
 export async function readDesignFolderManifest(dir: string): Promise<{ title: string; description?: string; kind?: "report"; artboards: DesignArtboardMeta[] } | null> {
-  try {
-    const raw: unknown = JSON.parse(await readFile(path.join(dir, "design.json"), "utf8"));
-    return parseManifestArtboards(raw);
-  } catch { return null; }
+  const cached = await readJsonCached(path.join(dir, "design.json"));
+  return cached ? parseManifestArtboards(cached.value) : null;
 }
 
 /** Reports keep their reserved key folder inside the same library root: designs/reports/<slug>/ */
@@ -263,19 +317,20 @@ interface LibraryOptions {
 
 export class DesignLibrary {
   readonly root: string;
-  private readonly now: () => Date;
-  private queue: Promise<unknown> = Promise.resolve();
+  private now: () => Date;
 
   constructor(root: string = designLibraryRoot(), options: LibraryOptions = {}) {
     this.root = path.resolve(root);
     this.now = options.now ?? (() => new Date());
   }
 
-  /** Serializes library mutations so two snapshots never race on the same folder. */
+  setNow(now: () => Date): void {
+    this.now = now;
+  }
+
+  /** Serializes library mutations in-process and across processes on the resolved library root. */
   private serialize<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.queue.catch(() => undefined).then(work);
-    this.queue = run.then(() => undefined, () => undefined);
-    return run;
+    return withPathLock(path.join(this.root, ".library.lock"), work);
   }
 
   private targetDir(key: string, slug: string): { key: string; slug: string; dir: string; absolute: string } {
@@ -338,6 +393,7 @@ export class DesignLibrary {
           files = await workingFiles(absolute);
         }
         const fingerprint = await fingerprintDesignDir(absolute);
+        fingerprintCache.set(absolute, { commit: fingerprint.commit, updatedAt: fingerprint.updatedAt });
         return {
           key, slug, dir, commit: fingerprint.commit, previous,
           createdAt, snapshotCreated: true, files, skipped,
@@ -358,11 +414,54 @@ export class DesignLibrary {
         throw error;
       }
       const fingerprint = await fingerprintDesignDir(absolute);
+      fingerprintCache.set(absolute, { commit: fingerprint.commit, updatedAt: fingerprint.updatedAt });
       return {
         key, slug, dir, commit: fingerprint.commit, previous,
         createdAt, snapshotCreated: true, files: copied.files, skipped: copied.skipped,
       };
     });
+  }
+
+  /** One entry from metadata files only: design.json, workflow.json and reports.json. */
+  private async entryFor(key: string, slug: string): Promise<{ entry: DesignLibraryEntry; updatedNs: bigint }> {
+    const absolute = path.join(this.root, key, slug);
+    const manifestFile = await readJsonCached(path.join(absolute, "design.json"));
+    const manifest = manifestFile ? parseManifestArtboards(manifestFile.value) : null;
+    const title = manifest?.title || slug;
+    const workflowFile = await readJsonCached(path.join(absolute, "workflow.json"));
+    let lastCommit: string | null = null;
+    let baselineUpdatedAt: string | null = null;
+    if (workflowFile) {
+      const parsed = designWorkflowFileSchema.safeParse(workflowFile.value);
+      if (parsed.success) {
+        const baseline = parsed.data.baselines.find(candidate => candidate.version === parsed.data.activeBaseline) ?? parsed.data.baselines.at(-1);
+        if (baseline) {
+          lastCommit = baseline.commit;
+          baselineUpdatedAt = baseline.approvedAt ?? null;
+        }
+      }
+    }
+    const reportsFile = await readJsonCached(path.join(absolute, "reports.json"));
+    const cachedFingerprint = fingerprintCache.get(absolute);
+    if (!lastCommit && cachedFingerprint) lastCommit = cachedFingerprint.commit;
+    const timesNs = [manifestFile?.mtimeNs, workflowFile?.mtimeNs, reportsFile?.mtimeNs]
+      .filter((value): value is bigint => typeof value === "bigint" && value > 0n);
+    const updatedNs = timesNs.length ? timesNs.reduce((max, value) => (value > max ? value : max), 0n) : 0n;
+    const updatedAt = updatedNs > 0n
+      ? new Date(Number(updatedNs / 1_000_000n)).toISOString()
+      : baselineUpdatedAt ?? cachedFingerprint?.updatedAt ?? null;
+    return {
+      updatedNs,
+      entry: {
+        key,
+        slug,
+        title,
+        dir: `${key}/${slug}`,
+        lastCommit: lastCommit || null,
+        lastCommitAt: updatedAt,
+        updatedAt,
+      },
+    };
   }
 
   /** Every design folder currently in the library, newest updated first. */
@@ -371,32 +470,29 @@ export class DesignLibrary {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
     });
-    const entries: DesignLibraryEntry[] = [];
+    const entries: Array<{ entry: DesignLibraryEntry; updatedNs: bigint }> = [];
     for (const keyEntry of rootEntries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."))) {
       const keyPath = path.join(this.root, keyEntry.name);
       const slugEntries = await readdir(keyPath, { withFileTypes: true }).catch(() => []);
       for (const slugEntry of slugEntries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."))) {
-        const absolute = path.join(keyPath, slugEntry.name);
-        let title = slugEntry.name;
-        try {
-          const manifest: unknown = JSON.parse(await readFile(path.join(absolute, "design.json"), "utf8"));
-          if (manifest && typeof manifest === "object" && "title" in manifest && typeof manifest.title === "string" && manifest.title.trim()) {
-            title = manifest.title;
-          }
-        } catch { /* a folder without a readable manifest still lists by its slug */ }
-        const fingerprint = await fingerprintDesignDir(absolute).catch(() => ({ commit: "", files: [], updatedAt: null }));
-        entries.push({
-          key: keyEntry.name,
-          slug: slugEntry.name,
-          title,
-          dir: `${keyEntry.name}/${slugEntry.name}`,
-          lastCommit: fingerprint.commit || null,
-          lastCommitAt: fingerprint.updatedAt,
-          updatedAt: fingerprint.updatedAt,
-        });
+        entries.push(await this.entryFor(keyEntry.name, slugEntry.name));
       }
     }
-    return entries.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "") || a.dir.localeCompare(b.dir));
+    return sortEntries(entries);
+  }
+
+  /** Only the named key folders, used by status polling to avoid walking the whole library. */
+  async listDesignsForKeys(keys: readonly string[]): Promise<DesignLibraryEntry[]> {
+    const entries: Array<{ entry: DesignLibraryEntry; updatedNs: bigint }> = [];
+    for (const key of [...new Set(keys)]) {
+      if (!SEGMENT.test(key) || key === "." || key === "..") continue;
+      const keyPath = path.join(this.root, key);
+      const slugEntries = await readdir(keyPath, { withFileTypes: true }).catch(() => []);
+      for (const slugEntry of slugEntries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."))) {
+        entries.push(await this.entryFor(key, slugEntry.name));
+      }
+    }
+    return sortEntries(entries);
   }
 
   /** Explicit deletion only: removes one design or a whole key group from the flat library. */
@@ -412,19 +508,112 @@ export class DesignLibrary {
       const removeOne = async (pathRelative: string, pathAbsolute: string) => {
         if (await exists(pathAbsolute)) { await rm(pathAbsolute, { recursive: true, force: true }); removed.push(pathRelative); }
       };
-      if (slug !== undefined) await removeOne(relative, absolute);
-      else {
-        const slugs = await readdir(absolute, { withFileTypes: true }).catch(error => {
+      if (slug !== undefined) {
+        const absolute = path.resolve(this.root, key, slug);
+        fingerprintCache.delete(absolute);
+        await removeOne(relative, absolute);
+        await removeTrashMatching(this.root, key, slug, removed);
+      } else {
+        const keyPath = path.resolve(this.root, key);
+        const slugs = await readdir(keyPath, { withFileTypes: true }).catch(error => {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
           throw error;
         });
-        for (const entry of slugs) await removeOne(`${relative}/${entry.name}`, path.join(absolute, entry.name));
-        await rm(absolute, { recursive: true, force: true }).catch(() => undefined);
+        for (const entry of slugs) {
+          if (entry.name === TRASH_DIR) continue;
+          await removeOne(`${relative}/${entry.name}`, path.join(keyPath, entry.name));
+          fingerprintCache.delete(path.join(keyPath, entry.name));
+        }
+        await removeTrashMatching(this.root, key, undefined, removed);
+        await rm(keyPath, { recursive: true, force: true }).catch(() => undefined);
         if (removed.length) removed.push(relative);
       }
       return { removed, commit: null };
     });
   }
+
+  /** Moves one design folder into `<root>/<key>/.trash/`, serialized with every other library write. */
+  trashDesign(key: string, slug: string, now: number = Date.now()): Promise<{ trashedTo: string }> {
+    return this.serialize(() => trashLibraryDesignAt(this.root, key, slug, now));
+  }
+}
+
+async function removeTrashMatching(root: string, key: string, slug: string | undefined, removed: string[]): Promise<void> {
+  const trash = path.join(root, key, TRASH_DIR);
+  const entries = await readdir(trash, { withFileTypes: true }).catch(() => []);
+  for (const entry of entries) {
+    if (slug !== undefined && !(entry.name === slug || entry.name.startsWith(`${slug}-`))) continue;
+    await rm(path.join(trash, entry.name), { recursive: true, force: true }).catch(() => undefined);
+    removed.push(`${key}/${TRASH_DIR}/${entry.name}`);
+  }
+  await rm(trash, { recursive: false, force: true }).catch(() => undefined);
+}
+
+async function trashLibraryDesignAt(root: string, key: string, slug: string, nowMs: number): Promise<{ trashedTo: string }> {
+  assertSafeSegment(key, "设计库 key"); // i18n-ignore
+  assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+  const rootAbsolute = path.resolve(root);
+  const keyDir = path.join(rootAbsolute, key);
+  const dir = path.join(keyDir, slug);
+  if (!isInside(rootAbsolute, dir)) throw new Error(`路径越界：${key}/${slug}`); // i18n-ignore
+  let info: Stats;
+  try {
+    info = await lstat(dir);
+  } catch (error) {
+    throw (error as NodeJS.ErrnoException).code === "ENOENT" ? new Error(`No design ${slug}`) : error;
+  }
+  if (!info.isDirectory() && !info.isSymbolicLink()) throw new Error(`No design ${slug}`);
+  const trash = path.join(keyDir, TRASH_DIR);
+  await mkdir(trash, { recursive: true });
+  const stamp = new Date(nowMs).toISOString().replace(/\.\d+Z$/, "Z").replace(/[:]/g, "-");
+  let target = path.join(trash, `${slug}-${stamp}`);
+  for (let n = 2; await exists(target); n += 1) target = path.join(trash, `${slug}-${stamp}-${n}`);
+  await rename(dir, target);
+  fingerprintCache.delete(dir);
+  return { trashedTo: path.relative(keyDir, target) };
+}
+
+/** Moves a library design into the shared `.trash/` folder under its key. */
+export function trashLibraryDesign(key: string, slug: string, now: number = Date.now(), options: DesignLibraryFunctionsOptions = {}): Promise<{ trashedTo: string }> {
+  const root = path.resolve(options.root ?? designLibraryRoot(options.env));
+  return withPathLock(path.join(root, ".library.lock"), () => trashLibraryDesignAt(root, key, slug, now));
+}
+
+export interface TrashedDesignEntry {
+  key: string;
+  name: string;
+  slug: string;
+  dir: string;
+}
+
+/** Designs currently waiting in the library trash; an empty list when there is none. */
+export async function listDesignTrash(key?: string, options: DesignLibraryFunctionsOptions = {}): Promise<TrashedDesignEntry[]> {
+  const root = path.resolve(options.root ?? designLibraryRoot(options.env));
+  const keys = key !== undefined ? [assertSafeSegment(key, "设计库 key")] : (await readdir(root, { withFileTypes: true }).catch(() => [])) // i18n-ignore
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith("."))
+    .map(entry => entry.name);
+  const entries: TrashedDesignEntry[] = [];
+  for (const keyName of keys) {
+    const trash = path.join(root, keyName, TRASH_DIR);
+    const items = await readdir(trash, { withFileTypes: true }).catch(() => []);
+    for (const item of items) {
+      const slug = item.name.replace(/-\d{4}-\d{2}-\d{2}T.*$/, "") || item.name;
+      entries.push({ key: keyName, name: item.name, slug, dir: `${keyName}/${TRASH_DIR}/${item.name}` });
+    }
+  }
+  return entries;
+}
+
+/** Explicitly empties trashed copies (optionally one design slug) without touching live designs. */
+export async function cleanDesignTrash(key: string, slug?: string, options: DesignLibraryFunctionsOptions = {}): Promise<{ removed: string[] }> {
+  const root = path.resolve(options.root ?? designLibraryRoot(options.env));
+  const safeKey = assertSafeSegment(key, "设计库 key"); // i18n-ignore
+  const safeSlug = slug !== undefined ? assertSafeSegment(slug, "设计 slug") : undefined; // i18n-ignore
+  return withPathLock(path.join(root, ".library.lock"), async () => {
+    const removed: string[] = [];
+    await removeTrashMatching(root, safeKey, safeSlug, removed);
+    return { removed };
+  });
 }
 
 async function exists(file: string): Promise<boolean> {
@@ -438,8 +627,18 @@ export interface DesignLibraryFunctionsOptions {
   now?: () => Date;
 }
 
+const libraries = new Map<string, DesignLibrary>();
+
 function libraryFor(options: DesignLibraryFunctionsOptions = {}): DesignLibrary {
-  return new DesignLibrary(options.root ?? designLibraryRoot(options.env), { now: options.now });
+  const root = path.resolve(options.root ?? designLibraryRoot(options.env));
+  let library = libraries.get(root);
+  if (!library) {
+    library = new DesignLibrary(root, { now: options.now });
+    libraries.set(root, library);
+  } else if (options.now) {
+    library.setNow(options.now);
+  }
+  return library;
 }
 
 /** Module-level convenience wrapper: snapshots one design (baseline or external import) into the library. */
@@ -450,6 +649,11 @@ export function snapshotDesign(input: SnapshotDesignInput, options: DesignLibrar
 /** Module-level convenience wrapper: lists designs in the default library. */
 export function listDesigns(options: DesignLibraryFunctionsOptions = {}): Promise<DesignLibraryEntry[]> {
   return libraryFor(options).listDesigns();
+}
+
+/** Lists only the named key folders; status polling never scans the whole library. */
+export function listDesignsForKeys(keys: readonly string[], options: DesignLibraryFunctionsOptions = {}): Promise<DesignLibraryEntry[]> {
+  return libraryFor(options).listDesignsForKeys(keys);
 }
 
 /** Module-level convenience wrapper: explicitly removes one design or key group from the default library. */
@@ -468,18 +672,21 @@ export async function readDesignState(dir: string): Promise<DesignStateSnapshot>
   let workflow = defaultWorkflow();
   let reports: AttachedReportMeta[] = [];
   let openComments = 0;
-  try {
-    const parsed = designWorkflowFileSchema.safeParse(JSON.parse(await readFile(path.join(dir, "workflow.json"), "utf8")));
+  const workflowFile = await readJsonCached(path.join(dir, "workflow.json"));
+  if (workflowFile) {
+    const parsed = designWorkflowFileSchema.safeParse(workflowFile.value);
     if (parsed.success) workflow = parsed.data;
-  } catch { /* no workflow.json yet */ }
-  try {
-    const parsed = reportsFileSchema.safeParse(JSON.parse(await readFile(path.join(dir, "reports.json"), "utf8")));
+  }
+  const reportsFile = await readJsonCached(path.join(dir, "reports.json"));
+  if (reportsFile) {
+    const parsed = reportsFileSchema.safeParse(reportsFile.value);
     if (parsed.success) reports = parsed.data.reports;
-  } catch { /* no attached reports yet */ }
-  try {
-    const parsed = commentsFileSchema.safeParse(JSON.parse(await readFile(path.join(dir, "comments.json"), "utf8")));
+  }
+  const commentsFile = await readJsonCached(path.join(dir, "comments.json"));
+  if (commentsFile) {
+    const parsed = commentsFileSchema.safeParse(commentsFile.value);
     if (parsed.success) openComments = parsed.data.comments.filter((comment) => comment.status !== "resolved").length;
-  } catch { /* no comments yet */ }
+  }
   return { workflow, reports, openComments };
 }
 
@@ -596,7 +803,8 @@ export function designFoldersFile(env: Record<string, string | undefined> = proc
 
 export async function readDesignFolders(env: Record<string, string | undefined> = process.env): Promise<Record<string, DesignFolderMeta>> {
   try {
-    const raw: unknown = JSON.parse(await readFile(designFoldersFile(env), "utf8"));
+    const cached = await readJsonCached(designFoldersFile(env));
+    const raw: unknown = cached?.value ?? null;
     if (!raw || typeof raw !== "object") return {};
     const out: Record<string, DesignFolderMeta> = {};
     for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
@@ -614,19 +822,23 @@ export async function readDesignFolders(env: Record<string, string | undefined> 
 
 export async function updateDesignFolder(folderKey: string, patch: { title?: string; note?: string }, env: Record<string, string | undefined> = process.env): Promise<DesignFolderMeta> {
   assertSafeSegment(folderKey, "文件夹 key"); // i18n-ignore
-  const all = await readDesignFolders(env);
-  const previous = all[folderKey] ?? {};
-  const next: DesignFolderMeta = {
-    ...(patch.title !== undefined ? (patch.title.trim() ? { title: patch.title.trim().slice(0, 120) } : {}) : previous.title ? { title: previous.title } : {}),
-    ...(patch.note !== undefined ? (patch.note.trim() ? { note: patch.note.trim().slice(0, 2000) } : {}) : previous.note ? { note: previous.note } : {}),
-    updatedAt: new Date().toISOString(),
-  };
-  all[folderKey] = next;
-  await mkdir(path.dirname(designFoldersFile(env)), { recursive: true });
-  const temporary = `${designFoldersFile(env)}.${randomUUID().slice(0, 8)}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(all, null, 2)}\n`, "utf8");
-  await rename(temporary, designFoldersFile(env));
-  return next;
+  const file = designFoldersFile(env);
+  return withPathLock(`${file}.lock`, async () => {
+    const all = await readDesignFolders(env);
+    const previous = all[folderKey] ?? {};
+    const next: DesignFolderMeta = {
+      ...(patch.title !== undefined ? (patch.title.trim() ? { title: patch.title.trim().slice(0, 120) } : {}) : previous.title ? { title: previous.title } : {}),
+      ...(patch.note !== undefined ? (patch.note.trim() ? { note: patch.note.trim().slice(0, 2000) } : {}) : previous.note ? { note: previous.note } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    all[folderKey] = next;
+    await mkdir(path.dirname(file), { recursive: true });
+    const temporary = `${file}.${randomUUID().slice(0, 8)}.tmp`;
+    await writeFile(temporary, `${JSON.stringify(all, null, 2)}\n`, "utf8");
+    await rename(temporary, file);
+    clearJsonCache(file);
+    return next;
+  });
 }
 
 /** Per-design ownership metadata (project pool + optional task binding), keyed `${key}/${slug}`. */
@@ -642,12 +854,14 @@ export function designMetaFile(env: Record<string, string | undefined> = process
 
 export async function readDesignMeta(env: Record<string, string | undefined> = process.env): Promise<Record<string, DesignMeta>> {
   try {
-    const raw: unknown = JSON.parse(await readFile(designMetaFile(env), "utf8"));
+    const cached = await readJsonCached(designMetaFile(env));
+    const raw: unknown = cached?.value ?? null;
     if (!raw || typeof raw !== "object") return {};
     const out: Record<string, DesignMeta> = {};
     for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
       const parts = id.split("/");
-      if (parts.length !== 2 || !SEGMENT.test(parts[0]!) || !SEGMENT.test(parts[1]!) || !value || typeof value !== "object") continue;
+      const valid = (parts.length === 1 && SEGMENT.test(parts[0]!)) || (parts.length === 2 && SEGMENT.test(parts[0]!) && SEGMENT.test(parts[1]!));
+      if (!valid || !value || typeof value !== "object") continue;
       const record = value as Record<string, unknown>;
       const poolId = record.poolId === null ? null : typeof record.poolId === "string" && record.poolId.trim() ? record.poolId.trim().slice(0, 512) : undefined;
       const noteId = record.noteId === null ? null : typeof record.noteId === "string" && record.noteId.trim() ? record.noteId.trim().slice(0, 160) : undefined;
@@ -661,6 +875,19 @@ export async function readDesignMeta(env: Record<string, string | undefined> = p
   } catch { return {}; }
 }
 
+function normalizeMetaValue(value: string | null | undefined, max: number): string | null | undefined {
+  return value === undefined ? undefined : (value?.trim() ? value.trim().slice(0, max) : null);
+}
+
+async function writeDesignMetaAll(all: Record<string, DesignMeta>, env: Record<string, string | undefined>): Promise<void> {
+  const file = designMetaFile(env);
+  await mkdir(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${randomUUID().slice(0, 8)}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(all, null, 2)}\n`, "utf8");
+  await rename(temporary, file);
+  clearJsonCache(file);
+}
+
 /** Merges a patch into one design's metadata; `null` explicitly unbinds the pool or task. */
 export async function updateDesignMeta(
   key: string,
@@ -670,29 +897,49 @@ export async function updateDesignMeta(
 ): Promise<DesignMeta> {
   assertSafeSegment(key, "设计库 key"); // i18n-ignore
   assertSafeSegment(slug, "设计 slug"); // i18n-ignore
-  const all = await readDesignMeta(env);
-  const id = `${key}/${slug}`;
-  const previous = all[id] ?? {};
-  const normalize = (value: string | null | undefined, max: number): string | null | undefined =>
-    value === undefined ? undefined : (value?.trim() ? value.trim().slice(0, max) : null);
-  const poolId = normalize(patch.poolId, 512);
-  const noteId = normalize(patch.noteId, 160);
-  const next: DesignMeta = {
-    ...previous,
-    ...(poolId !== undefined ? { poolId } : {}),
-    ...(noteId !== undefined ? { noteId } : {}),
-    updatedAt: new Date().toISOString(),
-  };
-  all[id] = next;
   const file = designMetaFile(env);
-  await mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${randomUUID().slice(0, 8)}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(all, null, 2)}\n`, "utf8");
-  await rename(temporary, file);
-  return next;
+  return withPathLock(`${file}.lock`, async () => {
+    const all = await readDesignMeta(env);
+    const id = `${key}/${slug}`;
+    const previous = all[id] ?? {};
+    const poolId = normalizeMetaValue(patch.poolId, 512);
+    const noteId = normalizeMetaValue(patch.noteId, 160);
+    const next: DesignMeta = {
+      ...previous,
+      ...(poolId !== undefined ? { poolId } : {}),
+      ...(noteId !== undefined ? { noteId } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    all[id] = next;
+    await writeDesignMetaAll(all, env);
+    return next;
+  });
 }
 
-/** Renames one design's title in its design.json; the folder name stays technical. */
+/** Default ownership for every design under one workspace/library key, e.g. a newly started independent design. */
+export async function updateDesignKeyMeta(
+  key: string,
+  patch: { poolId?: string | null },
+  env: Record<string, string | undefined> = process.env,
+): Promise<DesignMeta> {
+  assertSafeSegment(key, "设计库 key"); // i18n-ignore
+  const file = designMetaFile(env);
+  return withPathLock(`${file}.lock`, async () => {
+    const all = await readDesignMeta(env);
+    const previous = all[key] ?? {};
+    const poolId = normalizeMetaValue(patch.poolId, 512);
+    const next: DesignMeta = {
+      ...previous,
+      ...(poolId !== undefined ? { poolId } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    all[key] = next;
+    await writeDesignMetaAll(all, env);
+    return next;
+  });
+}
+
+/** Renames one design's title in its design.json; validated and written atomically under a file lock. */
 export async function renameLibraryDesign(key: string, slug: string, title: string, env: Record<string, string | undefined> = process.env): Promise<{ title: string }> {
   assertSafeSegment(key, "设计库 key"); // i18n-ignore
   assertSafeSegment(slug, "设计 slug"); // i18n-ignore
@@ -700,17 +947,29 @@ export async function renameLibraryDesign(key: string, slug: string, title: stri
   if (!clean) throw new Error("设计稿名称不能为空"); // i18n-ignore
   const dir = path.join(designLibraryRoot(env), key, slug);
   const manifestFile = path.join(dir, "design.json");
-  const manifest = await readDesignFolderManifest(dir);
-  if (!manifest) throw new Error(`设计不存在：${key}/${slug}`); // i18n-ignore
-  const raw: unknown = JSON.parse(await readFile(manifestFile, "utf8"));
-  if (!raw || typeof raw !== "object") throw new Error(`design.json 无法解析：${key}/${slug}`); // i18n-ignore
-  await writeFile(manifestFile, `${JSON.stringify({ ...(raw as Record<string, unknown>), title: clean }, null, 2)}\n`, "utf8");
-  return { title: clean };
+  return withPathLock(externalLockFile(dir, "manifest"), async () => {
+    const raw = await readFile(manifestFile, "utf8").catch(() => null);
+    if (raw === null) throw new Error(`设计不存在：${key}/${slug}`); // i18n-ignore
+    let parsedRaw: unknown;
+    try { parsedRaw = JSON.parse(raw); } catch { throw new Error(`design.json 无法解析：${key}/${slug}`); } // i18n-ignore
+    if (!parsedRaw || typeof parsedRaw !== "object") throw new Error(`design.json 无法解析：${key}/${slug}`); // i18n-ignore
+    const checked = manifestSchema.safeParse({ ...(parsedRaw as Record<string, unknown>), title: clean });
+    if (!checked.success) throw new Error(`design.json 校验失败：${key}/${slug}`); // i18n-ignore
+    const temporary = `${manifestFile}.${randomUUID().slice(0, 8)}.tmp`;
+    await writeFile(temporary, `${JSON.stringify(checked.data, null, 2)}\n`, "utf8");
+    await rename(temporary, manifestFile);
+    clearJsonCache(manifestFile);
+    return { title: checked.data.title };
+  });
 }
 
 /** Creates a new empty design directly inside the flat library under its folder key. */
 export async function createLibraryDesign(folderKey: string, title: string, env: Record<string, string | undefined> = process.env): Promise<{ key: string; slug: string; title: string }> {
   assertSafeSegment(folderKey, "文件夹 key"); // i18n-ignore
+  return withPathLock(path.join(designLibraryRoot(env), ".library.lock"), () => createLibraryDesignUnlocked(folderKey, title, env));
+}
+
+async function createLibraryDesignUnlocked(folderKey: string, title: string, env: Record<string, string | undefined>): Promise<{ key: string; slug: string; title: string }> {
   const clean = title.trim().slice(0, 200);
   if (!clean) throw new Error("设计稿名称不能为空"); // i18n-ignore
   const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 12);

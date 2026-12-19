@@ -67,7 +67,7 @@ export function ConfigChecklist({ theme, onManage }: { theme: PluginTheme; onMan
         <Icon name={line.ok ? "CircleCheck" : "TriangleAlert"} size={15} color={line.ok ? toneColor(theme, "success", "mark") : toneColor(theme, "warning", "mark")} />
         <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{line.text}</Text>
         {line.action ? <Pressable accessibilityRole="button" accessibilityLabel={line.action.label} onPress={line.action.onPress} hitSlop={6}>
-          <Text style={{ color: colors.accent, fontSize: fontSize.meta, fontWeight: "600" }}>{line.action.label}</Text>
+          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{line.action.label}</Text>
         </Pressable> : null}
       </View>)}
   </View>;
@@ -124,7 +124,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask }: {
       <View style={{ gap: space.xs }}>
         {steps.map((step, index) => <View key={step.title} style={{ flexDirection: "row", gap: space.sm, paddingVertical: space.xs, borderTopWidth: index === 0 ? 0 : hairline, borderTopColor: colors.border }}>
           <View style={{ width: 22, height: 22, borderRadius: radius.full, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, "accent", "soft") }}>
-            <Text style={{ color: colors.accent, fontSize: fontSize.meta, fontWeight: "700" }}>{index + 1}</Text>
+            <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "700" }}>{index + 1}</Text>
           </View>
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
             <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{step.title}</Text>

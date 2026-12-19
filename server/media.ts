@@ -57,6 +57,9 @@ export async function saveMediaFromPath(storageRoot: string, file: string): Prom
   const extension = path.extname(file).slice(1).toLowerCase();
   const mime = (Object.entries(MEDIA_MIME_EXTENSION).find(([, value]) => value === extension) ?? [])[0];
   if (!mime) throw new Error(t("media.unsupportedType", { mime: extension }));
+  const info = await stat(file).catch(() => null);
+  if (!info?.isFile()) throw new Error(t("media.notFile", { ref: file }));
+  if (info.size > MEDIA_MAX_BYTES) throw new Error(t("media.tooLarge"));
   const bytes = await readFile(file);
   return saveMedia(storageRoot, mime, bytes.toString("base64"));
 }

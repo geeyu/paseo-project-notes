@@ -2,7 +2,24 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { DesignLibrary, cleanDesign, createLibraryDesign, listDesigns, readDesignFolders, readDesignMeta, renameLibraryDesign, restoreDesignSnapshot, snapshotDesign, updateDesignFolder, updateDesignMeta } from "../server/design-library";
+import {
+  DesignLibrary,
+  cleanDesign,
+  cleanDesignTrash,
+  createLibraryDesign,
+  fingerprintDesignDir,
+  listDesigns,
+  listDesignsForKeys,
+  listDesignTrash,
+  readDesignFolders,
+  readDesignMeta,
+  renameLibraryDesign,
+  restoreDesignSnapshot,
+  snapshotDesign,
+  updateDesignFolder,
+  updateDesignKeyMeta,
+  updateDesignMeta,
+} from "../server/design-library";
 import { buildDesignLibraryView } from "../server/design-library-view";
 import { buildExport } from "../server/report";
 
@@ -311,6 +328,9 @@ describe("single-design share workbench", () => {
     expect(html).toContain("主按钮配色");
     expect(html).toContain("森林绿");
     expect(html).toContain("可用性评审");
+    expect(html).toMatch(/<iframe id="stage-frame"[^>]*sandbox="allow-scripts"/);
+    expect(html).not.toContain("allow-same-origin");
+    expect(html).not.toContain("${L.emptyOverview}");
     expect(html).toContain("<iframe");
     expect(html).toContain('id="stage-frame"');
     expect(html).toContain("./designs/cashier/home.html");
@@ -328,5 +348,115 @@ describe("single-design share workbench", () => {
     expect(html).not.toContain("由 Project Notes 导出");
     expect(html).not.toMatch(/<link\b/i);
     expect(html).not.toMatch(/<script[^>]+src=/i);
+  });
+});
+
+describe("design library hardening", () => {
+  it("lists from metadata caches without hashing page bytes, and only reads targeted keys when asked", async () => {
+    const { source, library } = await designFixture();
+    const first = await library.snapshotDesign({ key: "note-cache", slug: "login", sourceDir: source, title: "登录改造" });
+    await library.snapshotDesign({ key: "note-other", slug: "other", sourceDir: source, title: "其他" });
+    const target = path.join(library.root, "note-cache", "login", "a1.html");
+    await writeFile(target, "<!doctype html><h1>不再被列表读取的大页面</h1>", "utf8");
+    expect((await fingerprintDesignDir(path.join(library.root, "note-cache", "login"))).commit).not.toBe(first.commit);
+
+    const list = await library.listDesigns();
+    expect(list.find(entry => entry.dir === "note-cache/login")?.lastCommit).toBe(first.commit);
+    const targeted = await listDesignsForKeys(["note-other"], { root: library.root });
+    expect(targeted.map(entry => entry.dir)).toEqual(["note-other/other"]);
+    expect(await listDesignsForKeys(["note-missing"], { root: library.root })).toEqual([]);
+  });
+
+  it("serializes concurrent metadata writes across callers sharing one library root", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-design-meta-race-"));
+    directories.push(root);
+    const env = { PASEO_HOME: root };
+    await Promise.all([
+      updateDesignMeta("note-a", "one", { poolId: "pool-a" }, env),
+      updateDesignMeta("note-b", "two", { poolId: "pool-b" }, env),
+      updateDesignFolder("note-a", { title: "甲" }, env),
+      updateDesignFolder("note-b", { note: "乙" }, env),
+    ]);
+    expect(await readDesignMeta(env)).toMatchObject({
+      "note-a/one": { poolId: "pool-a" },
+      "note-b/two": { poolId: "pool-b" },
+    });
+    expect(await readDesignFolders(env)).toMatchObject({
+      "note-a": { title: "甲" },
+      "note-b": { note: "乙" },
+    });
+  });
+
+  it("serializes concurrent module-level snapshots on the shared per-root library", async () => {
+    const { source } = await designFixture();
+    const root = await mkdtemp(path.join(tmpdir(), "pn-design-race-"));
+    directories.push(root);
+    const env = { PASEO_HOME: root };
+    const second = path.join(root, "second-source");
+    await mkdir(second, { recursive: true });
+    await writeFile(path.join(second, "design.json"), JSON.stringify({ version: 1, title: "第二版", kind: "prototype", artboards: [{ id: "a1", title: "首页", file: "a1.html", width: 1440 }] }), "utf8");
+    await writeFile(path.join(second, "a1.html"), "<!doctype html><h1>第二版</h1>", "utf8");
+    const results = await Promise.all([
+      snapshotDesign({ key: "note-race", slug: "same", sourceDir: source, title: "第一版" }, { env }),
+      snapshotDesign({ key: "note-race", slug: "same", sourceDir: second, title: "第二版" }, { env }),
+    ]);
+    expect(results.every(result => /^[0-9a-f]{12}$/.test(result.commit))).toBe(true);
+    const target = path.join(root, "plugin-data", "project-notes", "designs", "note-race", "same");
+    const manifest = JSON.parse(await readFile(path.join(target, "design.json"), "utf8"));
+    const page = await readFile(path.join(target, "a1.html"), "utf8");
+    if (manifest.title === "第二版") expect(page).toContain("第二版");
+    else expect(page).toContain("首页");
+  });
+
+  it("validates manifests when renaming and keeps the design readable afterwards", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-design-rename-"));
+    directories.push(root);
+    const env = { PASEO_HOME: root };
+    const created = await createLibraryDesign("ws-rename", "原名", env);
+    const dir = path.join(root, "plugin-data", "project-notes", "designs", created.key, created.slug);
+    await writeFile(path.join(dir, "design.json"), JSON.stringify({ version: 1, title: "坏数据" }), "utf8");
+    await expect(renameLibraryDesign(created.key, created.slug, "新名", env)).rejects.toThrow(/校验失败/);
+    expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).title).toBe("坏数据");
+  });
+
+  it("moves trashed designs under .trash and removes them when cleaning, leaving no orphan trash", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-design-trash-"));
+    directories.push(root);
+    const env = { PASEO_HOME: root };
+    const created = await createLibraryDesign("ws-trash", "待删设计", env);
+    const library = new DesignLibrary(path.join(root, "plugin-data", "project-notes", "designs"));
+    const trashed = await library.trashDesign(created.key, created.slug, Date.UTC(2026, 0, 2, 3, 4, 5));
+    expect(trashed.trashedTo).toMatch(/^\.trash\//);
+    expect((await library.listDesigns()).filter(entry => entry.key === created.key)).toEqual([]);
+    const trash = await listDesignTrash(created.key, { root: library.root });
+    expect(trash).toHaveLength(1);
+    const cleaned = await library.cleanDesign(created.key, created.slug);
+    expect(cleaned.removed.some(pathName => pathName.includes("/.trash/"))).toBe(true);
+    expect(await listDesignTrash(created.key, { root: library.root })).toEqual([]);
+    expect(await cleanDesignTrash(created.key, created.slug, { root: library.root })).toEqual({ removed: [] });
+  });
+
+  it("stores a workspace-key default pool that applies to every independent design under that key", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-design-key-pool-"));
+    directories.push(root);
+    const previous = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = root;
+    try {
+      await updateDesignKeyMeta("ws-poolkey", { poolId: "pool-design" });
+      const meta = await readDesignMeta();
+      expect(meta["ws-poolkey"]).toMatchObject({ poolId: "pool-design" });
+      const designDir = path.join(root, "plugin-data", "project-notes", "designs", "ws-poolkey", "fresh");
+      await mkdir(designDir, { recursive: true });
+      await writeFile(path.join(designDir, "design.json"), JSON.stringify({ version: 1, title: "新设计", kind: "prototype", artboards: [{ id: "a", title: "页", file: "a.html", width: 390 }] }), "utf8");
+      await writeFile(path.join(designDir, "a.html"), "<!doctype html><h1>页</h1>", "utf8");
+      const view = await buildDesignLibraryView({
+        readBoards: async () => [],
+        readLaunchRecords: async () => ({ records: [] }),
+        readPools: async () => [{ id: "pool-design", name: "设计池" }],
+      });
+      expect(view.designs.find(item => item.slug === "fresh")).toMatchObject({ key: "ws-poolkey", poolId: "pool-design", poolName: "设计池" });
+    } finally {
+      if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
+    }
   });
 });

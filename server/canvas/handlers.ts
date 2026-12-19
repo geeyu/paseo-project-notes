@@ -30,25 +30,30 @@ import {
   updateComment,
   watchDesign,
 } from "../../shared/canvas/rpc";
-import { assertSafeSegment, designLibraryRoot, restoreDesignSnapshot, snapshotDesign } from "../design-library";
+import { assertSafeSegment, designLibraryRoot, restoreDesignSnapshot, snapshotDesign, trashLibraryDesign } from "../design-library";
+import {
+  ITEM_LABEL,
+  resolveTaskDevAgents,
+  type DevAgentLaunchRecord,
+  type TaskAgentEntry,
+} from "../dev-agents";
+import { externalLockFile, withPathLock } from "../path-lock";
+import { DeferredSend } from "../deferred-send";
 import { paseoHome } from "../store";
+import { readSendCapabilities } from "../steerable-providers";
 import { designDir, designKeyFor, designRoot } from "./paths";
 import * as store from "./store";
 import { watchVersions } from "./watcher";
 import { workspaceRoot } from "./workspace";
 import { publishToHub } from "./publish";
 
-const ITEM_LABEL = "project-notes.item-id";
-const DESIGN_AGENT_LABEL = "design-canvas/enabled";
-
-interface TaskAgentEntry {
-  agent: {
-    id: string;
-    title?: string | null;
-    status?: string;
-    archivedAt?: string | null;
-    labels?: Record<string, unknown> | null;
-  };
+export interface CanvasHandlerOptions {
+  /** Cached launch records (LaunchService), so bound/implementation lookups never scan launches/ per call. */
+  launchRecords?: () => Promise<DevAgentLaunchRecord[]>;
+  /** Live agent ids in Paseo; null when lookup is unavailable and records are trusted as-is. */
+  listActiveAgentIds?: (paseo: unknown) => Promise<Set<string> | null>;
+  /** Shared anti-interrupt send ledger; revision syncs go through it. */
+  deferredSend?: Pick<DeferredSend, "enqueue">;
 }
 
 /** Agents labelled with a task, read from the daemon directory; an unavailable directory yields none. */
@@ -66,22 +71,27 @@ async function taskAgents(paseo: unknown, itemId: string): Promise<TaskAgentEntr
   }
 }
 
-function implementationAgents(entries: readonly TaskAgentEntry[]): TaskAgentEntry[] {
-  return entries.filter((entry) => entry.agent.labels?.[DESIGN_AGENT_LABEL] !== "true");
-}
-
-/** Agents of manually bound conversations are linked chats, never development pages to sync baselines into. */
-async function boundAgentIds(itemId: string): Promise<Set<string>> {
+/** Test/standalone fallback when no LaunchService cache was injected. */
+async function scanLaunchRecords(): Promise<DevAgentLaunchRecord[]> {
   const dir = path.join(paseoHome(), "plugin-data", "project-notes", "launches");
   const files = await readdir(dir).catch(() => [] as string[]);
-  const ids = new Set<string>();
+  const records: DevAgentLaunchRecord[] = [];
   await Promise.all(files.filter(name => name.endsWith(".json")).map(async (name) => {
     try {
-      const raw = JSON.parse(await readFile(path.join(dir, name), "utf8")) as { itemId?: unknown; agentId?: unknown; bound?: unknown } | null;
-      if (raw && raw.itemId === itemId && raw.bound === true && typeof raw.agentId === "string" && raw.agentId) ids.add(raw.agentId);
+      const raw = JSON.parse(await readFile(path.join(dir, name), "utf8")) as Record<string, unknown> | null;
+      if (!raw || typeof raw !== "object") return;
+      records.push({
+        itemId: typeof raw.itemId === "string" ? raw.itemId : null,
+        agentId: typeof raw.agentId === "string" ? raw.agentId : null,
+        workflowStage: typeof raw.workflowStage === "string" ? raw.workflowStage : null,
+        archivedAt: typeof raw.archivedAt === "string" ? raw.archivedAt : null,
+        stage: typeof raw.stage === "string" ? raw.stage : null,
+        bound: raw.bound === true,
+        workspaceId: typeof raw.workspaceId === "string" ? raw.workspaceId : null,
+      });
     } catch { /* one unreadable record must not hide the rest */ }
   }));
-  return ids;
+  return records;
 }
 
 function noteIdFromDesignKey(key: string | null): string | null {
@@ -174,9 +184,14 @@ function linksOf(html: string): string[] {
   return found;
 }
 
-export function registerHandlers(server: PluginServerContext, now: () => number = Date.now): void {
+export function registerHandlers(server: PluginServerContext, now: () => number = Date.now, options: CanvasHandlerOptions = {}): void {
   /** Workspaces whose guide has been brought up to date during this plugin run. */
   const guided = new Set<string>();
+  const launchRecords = (): Promise<DevAgentLaunchRecord[]> => (options.launchRecords ? options.launchRecords() : scanLaunchRecords()).catch(() => []);
+  const deferredSend: Pick<DeferredSend, "enqueue"> = options.deferredSend ?? new DeferredSend({
+    file: path.join(paseoHome(), "plugin-data", "project-notes", "deferred-send.json"),
+    capabilities: readSendCapabilities,
+  });
 
   server.handle(listDesigns, async ({ workspaceId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
@@ -226,13 +241,18 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     }
     const view = await store.viewDesign(root, slug);
     const itemId = noteIdFromDesignKey(libraryKeyFor(root, workspaceId));
-    const bound = itemId ? await boundAgentIds(itemId) : new Set<string>();
+    const activeAgentIds = itemId && options.listActiveAgentIds ? await options.listActiveAgentIds(paseo).catch(() => null) : null;
     const devAgents = itemId
-      ? implementationAgents(await taskAgents(paseo, itemId)).filter((entry) => !bound.has(entry.agent.id)).map((entry) => ({
-          agentId: entry.agent.id,
-          title: entry.agent.title?.trim() || entry.agent.id,
-          status: entry.agent.status ?? "unknown",
-          syncedVersion: syncedVersionOf(view.workflow, entry.agent.id),
+      ? resolveTaskDevAgents({
+          itemId,
+          launchRecords: await launchRecords(),
+          taskAgents: await taskAgents(paseo, itemId),
+          activeAgentIds,
+        }).map((agent) => ({
+          agentId: agent.agentId,
+          title: agent.title ?? agent.agentId,
+          status: agent.status ?? "unknown",
+          syncedVersion: syncedVersionOf(view.workflow, agent.agentId),
         }))
       : [];
     return { ...view, devAgents };
@@ -310,9 +330,9 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(deleteDesign, async ({ workspaceId, slug }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const result = await store.trashDesign(root, slug, now());
-
-    return result;
+    const key = libraryKeyFor(root, workspaceId);
+    if (!key) throw new Error("无法确定设计库 key，不能删除设计"); // i18n-ignore
+    return trashLibraryDesign(key, slug, now());
   });
 
   server.handle(exportDesign, async ({ workspaceId, slug }, { paseo }) => {
@@ -444,41 +464,52 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(syncRevisionToDev, async ({ workspaceId, slug, baselineVersion, targetAgentId, requestId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const [workflow, read] = await Promise.all([store.readWorkflow(root, slug), store.readManifest(root, slug)]);
-    if (!workflow.baselines.some((baseline) => baseline.version === baselineVersion)) {
-      throw new store.DesignWorkflowError("BASELINE_NOT_FOUND", `找不到基线 ${baselineVersion}`); // i18n-ignore
-    }
     const key = libraryKeyFor(root, workspaceId);
     const itemId = noteIdFromDesignKey(key);
-    const message = buildSyncMessage(slug, read.manifest?.title ?? slug, baselineVersion, workflow, read.manifest);
-    if ((workflow.processedRequestIds ?? []).includes(requestId)) {
-      const baseline = workflow.baselines.find((candidate) => candidate.version === baselineVersion);
-      return {
-        syncedAgentId: targetAgentId ?? baseline?.syncedAgentIds[0] ?? "",
-        sentMessagePreview: message,
-        workflow,
-      };
-    }
-    // An explicit target is authoritative: send only to that conversation, never to a historical dev agent.
-    let targetId = targetAgentId;
-    if (!targetId) {
-      const bound = itemId ? await boundAgentIds(itemId) : new Set<string>();
-      const agents = itemId ? implementationAgents(await taskAgents(paseo, itemId)).filter((entry) => !bound.has(entry.agent.id)) : [];
-      targetId = agents[0]?.agent.id;
-    }
-    if (!targetId) {
-      throw new store.DesignWorkflowError("NO_DEV_AGENT", "当前任务没有活跃的实现 Agent"); // i18n-ignore
-    }
-    const agentRef = (paseo as { agents: { ref: (id: string) => { send: (text: string) => Promise<void> } } }).agents.ref(targetId);
-    await agentRef.send(message);
-    const next = await store.markRevisionSynced(
-      root,
-      slug,
-      { baselineVersion, agentId: targetId, requestId },
-      new Date(now()).toISOString(),
-    );
-
-    return { syncedAgentId: targetId, sentMessagePreview: message, workflow: next };
+    const lockFile = externalLockFile(designDir(root, slug, key ?? undefined), "revision-sync");
+    return withPathLock(lockFile, async () => {
+      const [workflow, read] = await Promise.all([store.readWorkflow(root, slug), store.readManifest(root, slug)]);
+      if (!workflow.baselines.some((baseline) => baseline.version === baselineVersion)) {
+        throw new store.DesignWorkflowError("BASELINE_NOT_FOUND", `找不到基线 ${baselineVersion}`); // i18n-ignore
+      }
+      const message = buildSyncMessage(slug, read.manifest?.title ?? slug, baselineVersion, workflow, read.manifest);
+      if ((workflow.processedRequestIds ?? []).includes(requestId)) {
+        const baseline = workflow.baselines.find((candidate) => candidate.version === baselineVersion);
+        return {
+          syncedAgentId: targetAgentId ?? baseline?.syncedAgentIds[0] ?? "",
+          sentMessagePreview: message,
+          workflow,
+        };
+      }
+      // An explicit target is authoritative: send only to that conversation, never to a historical dev agent.
+      let targetId = targetAgentId;
+      if (!targetId) {
+        const activeAgentIds = itemId && options.listActiveAgentIds ? await options.listActiveAgentIds(paseo).catch(() => null) : null;
+        const agents = itemId
+          ? resolveTaskDevAgents({ itemId, launchRecords: await launchRecords(), taskAgents: await taskAgents(paseo, itemId), activeAgentIds })
+          : [];
+        targetId = agents[0]?.agentId;
+      }
+      if (!targetId) {
+        throw new store.DesignWorkflowError("NO_DEV_AGENT", "当前任务没有活跃的实现 Agent"); // i18n-ignore
+      }
+      const view = await deferredSend.enqueue({
+        agentId: targetId,
+        text: message,
+        messageId: requestId,
+        source: "设计稿同步", // i18n-ignore
+      }, paseo);
+      if (view.state === "discarded" || view.state === "held") {
+        throw new store.DesignWorkflowError("SYNC_NOT_SENT", view.note || "设计稿同步消息未能发送"); // i18n-ignore
+      }
+      const next = await store.markRevisionSynced(
+        root,
+        slug,
+        { baselineVersion, agentId: targetId, requestId },
+        new Date(now()).toISOString(),
+      );
+      return { syncedAgentId: targetId, sentMessagePreview: message, workflow: next };
+    });
   });
 
   server.handle(getReport, async ({ workspaceId, slug, reportId }, { paseo }) => {

@@ -3,10 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promis
 import http from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  clearReportServerState, createReportHubServer, createReportServer, DEFAULT_REPORT_PORT, ensureHubServer, findFreeReportPort,
-  listShareHostCandidates, readReportServerState, readShareConfig, reportServerStateFile, selectReportHost, shareConfigFile,
+  clearReportServerState, createReportHubServer, createReportServer, DEFAULT_REPORT_PORT, desiredHubBindHost, ensureHubServer, findFreeReportPort,
+  listShareHostCandidates, readReportServerState, readShareConfig, rebindHubForConfig, reportServerStateFile, selectReportHost, shareConfigFile,
   stopHubProcess, verifyReportServer, writeReportServerState, writeShareConfig,
 } from "../server/report-server";
 
@@ -70,11 +70,19 @@ describe("createReportServer", () => {
       expect(home.headers["cache-control"]).toBe("no-store");
       expect(home.headers["x-content-type-options"]).toBe("nosniff");
       expect(home.headers["content-type"]).toContain("text/html");
+      const csp = String(home.headers["content-security-policy"]);
+      expect(csp).toContain("default-src 'none'");
+      expect(csp).toContain("frame-ancestors 'none'");
+      expect(csp).toContain("base-uri 'none'");
+      expect(csp).toContain("form-action 'none'");
+      expect(csp).toContain("object-src 'none'");
+      expect(csp).toContain("connect-src 'none'");
 
       const file = await request(handle.port, `/s/${shareId}/data.json`);
       expect(file.status).toBe(200);
       expect(file.body).toBe("{\"ok\":true}");
       expect(file.headers["content-type"]).toContain("application/json");
+      expect(file.headers["content-security-policy"]).toBeUndefined();
 
       const head = await request(handle.port, `/s/${shareId}/index.html`, "HEAD");
       expect(head.status).toBe(200);
@@ -150,7 +158,7 @@ describe("createReportServer", () => {
 });
 
 describe("createReportHubServer", () => {
-  it("listens on every interface for LAN shares and stays loopback-only for --local", async () => {
+  it("binds only the selected LAN address by default, all interfaces only when opted in, and stays loopback-only for --local", async () => {
     // Pick a physical LAN interface: virtual/tunnel addresses (utun, bridge) are not reachable from this machine as a client.
     const lanHost = Object.entries(networkInterfaces())
       .find(([name]) => !/^(utun|tun|tap|ppp|awdl|llw|bridge|vmnet|vboxnet|docker|veth|zt|wg)/i.test(name))?.[1]
@@ -164,14 +172,25 @@ describe("createReportHubServer", () => {
     const hub = await createReportHubServer({ root, host: lanHost, port: 0 });
     try {
       expect(hub.host).toBe(lanHost);
-      expect((await request(hub.port, `/s/${shareId}/index.html`, "GET", "127.0.0.1")).status).toBe(200);
+      expect(hub.bindHost).toBe(lanHost);
       expect((await request(hub.port, `/s/${shareId}/index.html`, "GET", lanHost)).status).toBe(200);
+      await expect(request(hub.port, `/s/${shareId}/index.html`, "GET", "127.0.0.1")).rejects.toThrow();
     } finally {
       await hub.close();
     }
 
+    const all = await createReportHubServer({ root, host: lanHost, port: 0, allowAllInterfaces: true });
+    try {
+      expect(all.bindHost).toBe("0.0.0.0");
+      expect((await request(all.port, `/s/${shareId}/index.html`, "GET", "127.0.0.1")).status).toBe(200);
+      expect((await request(all.port, `/s/${shareId}/index.html`, "GET", lanHost)).status).toBe(200);
+    } finally {
+      await all.close();
+    }
+
     const local = await createReportHubServer({ root, host: "127.0.0.1", port: 0 });
     try {
+      expect(local.bindHost).toBe("127.0.0.1");
       expect((await request(local.port, `/s/${shareId}/index.html`)).status).toBe(200);
       await expect(request(local.port, `/s/${shareId}/index.html`, "GET", lanHost)).rejects.toThrow();
     } finally {
@@ -190,6 +209,12 @@ describe("createReportHubServer", () => {
       const ok = await request(hub.port, `/s/${shareId}/index.html`);
       expect(ok.status).toBe(200);
       expect(ok.body).toContain("离线首页");
+      expect(ok.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+      await mkdir(path.join(dir, "designs", "demo"), { recursive: true });
+      await writeFile(path.join(dir, "designs", "demo", "page.html"), "<!doctype html><p>board</p>", "utf8");
+      const board = await request(hub.port, `/s/${shareId}/designs/demo/page.html`);
+      expect(board.status).toBe(200);
+      expect(board.headers["content-security-policy"]).toContain("frame-ancestors 'self'");
       expect((await request(hub.port, `/s/${"1".repeat(32)}/index.html`)).status).toBe(404);
 
       await writeFile(recordsFile, JSON.stringify({ version: 1, exports: [{ ...record, status: "stopped" }] }), "utf8");
@@ -266,6 +291,43 @@ describe("report server state safety", () => {
     expect(await readReportServerState(root)).toBeNull();
     await clearReportServerState(root);
   });
+
+  it("refuses to signal a recorded pid unless the port answers as this plugin's report server", async () => {
+    const { root } = await exportFixture();
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      await writeReportServerState(root, { pid: 999_999, host: "127.0.0.1", port: 1, startedAt: "2026-01-01T00:00:00.000Z" });
+      await stopHubProcess(root);
+      expect(kill).not.toHaveBeenCalled();
+      expect(await readReportServerState(root)).toBeNull();
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it("computes the desired bind address and rebinds only when configuration diverges from the running hub", async () => {
+    expect(desiredHubBindHost("192.168.1.20")).toBe("192.168.1.20");
+    expect(desiredHubBindHost("192.168.1.20", true)).toBe("0.0.0.0");
+    expect(desiredHubBindHost("127.0.0.1", true)).toBe("127.0.0.1");
+    const root = await mkdtemp(path.join(tmpdir(), "pn-rebind-"));
+    directories.push(root);
+    expect(await rebindHubForConfig(root, { mode: "local" })).toEqual({ changed: false, bindHost: null });
+    const lanHost = (() => { try { return selectReportHost({}); } catch { return "192.168.1.20"; } })();
+    await writeReportServerState(root, { pid: 4242, host: lanHost, bindHost: lanHost, port: 18788, startedAt: "2026-01-01T00:00:00.000Z" });
+    const stopped: string[] = [];
+    const started: Array<Record<string, unknown>> = [];
+    const deps = {
+      stopHub: async (rootPath: string) => { stopped.push(rootPath); },
+      ensureHub: async (options: { root: string; host: string; port?: number; allowAllInterfaces?: boolean }) => {
+        started.push(options as Record<string, unknown>);
+        return { host: options.host, bindHost: desiredHubBindHost(options.host, options.allowAllInterfaces), port: options.port ?? 18788, reused: false };
+      },
+    };
+    expect(await rebindHubForConfig(root, { mode: "lan" }, deps)).toEqual({ changed: false, bindHost: lanHost });
+    expect(await rebindHubForConfig(root, { mode: "lan", allowAllInterfaces: true }, deps)).toEqual({ changed: true, bindHost: "0.0.0.0" });
+    expect(stopped).toEqual([root]);
+    expect(started).toEqual([{ root, host: lanHost, port: 18788, allowAllInterfaces: true }]);
+  });
 });
 
 describe("share address configuration", () => {
@@ -281,6 +343,8 @@ describe("share address configuration", () => {
     expect(await readShareConfig(root)).toEqual({ mode: "custom", customOrigin: "https://share.example.com" });
     expect(await writeShareConfig(root, { mode: "local" })).toEqual({ mode: "local" });
     expect(await readShareConfig(root)).toEqual({ mode: "local" });
+    expect(await writeShareConfig(root, { mode: "lan", allowAllInterfaces: true })).toEqual({ mode: "lan", allowAllInterfaces: true });
+    expect(await readShareConfig(root)).toEqual({ mode: "lan", allowAllInterfaces: true });
     await writeFile(shareConfigFile(root), "{broken", "utf8");
     expect(await readShareConfig(root)).toEqual({ mode: "lan" });
     await writeFile(shareConfigFile(root), JSON.stringify({ mode: "custom", customOrigin: "has space" }), "utf8");

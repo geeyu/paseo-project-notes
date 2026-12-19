@@ -101,14 +101,16 @@ export function hueFor(key: string): Hue {
 export const toneHues: Record<"info" | "success" | "warning" | "danger", Hue> = { info: "blue", success: "green", warning: "amber", danger: "red" };
 /**
  * Tone → color: info blue, success green, warning amber, danger red from the vivid palette; neutral is muted text.
- * Themes may ship a dark accent (Paseo dark uses #20744A on #181B1A), so accent-toned text and marks fall back
- * to the foreground color whenever they would not be readable.
+ * Themes may ship a dark accent (Paseo dark uses #20744A on #181B1A), so accent-toned text and marks switch to
+ * the theme-adaptive emerald from the vivid palette whenever the host accent is not readable (WCAG AA ≥ 4.5:1 text).
  */
 export function toneColor(theme: PluginTheme, tone: Tone, use: "text" | "mark" | "soft" | "line" = "text"): string {
   const { colors } = theme;
   if (tone === "accent") {
     if (use === "soft" || use === "line") return withAlpha(colors.accent, use === "soft" ? 0.16 : 0.45);
-    return contrast(colors.accent, use === "text" ? colors.surface2 : colors.surface0) >= (use === "text" ? 4.5 : 3.2) ? colors.accent : colors.foreground;
+    const needed = use === "text" ? 4.5 : 3.2;
+    if (contrast(colors.accent, use === "text" ? colors.surface2 : colors.surface0) >= needed) return colors.accent;
+    return hue(theme, "green", use === "mark" ? "solid" : "text");
   }
   if (tone === "neutral") return use === "soft" ? colors.surface2 : use === "line" ? colors.border : colors.foregroundMuted;
   return hue(theme, tone in toneHues ? toneHues[tone as keyof typeof toneHues] : tone as Hue, use === "mark" ? "solid" : use);
@@ -152,7 +154,7 @@ export function IconButton({ theme, icon, label, onPress, active, disabled = fal
       return { width: edge, height: edge, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: on ? colors.surface2 : hovered || pressed ? colors.surface1 : "transparent", opacity: disabled ? 0.4 : pressed ? 0.8 : 1 };
     }}>
     <Icon name={icon} size={size === "sm" ? 14 : 16} color={color} />
-    {badge ? <View style={{ position: "absolute", top: 5, right: 5, width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent, borderWidth: 1.5, borderColor: colors.surface0 }} /> : null}
+    {badge ? <View style={{ position: "absolute", top: 5, right: 5, width: 7, height: 7, borderRadius: 4, backgroundColor: toneColor(theme, "accent", "mark"), borderWidth: 1.5, borderColor: colors.surface0 }} /> : null}
   </Pressable>;
 }
 
@@ -231,8 +233,11 @@ export function Chip({ theme, label, icon, count, tone, selected = false, onPres
 
 /** Small label: state, count or category, on a ground tinted with its tone (`solid` for the loudest ones). */
 export function Badge({ theme, label, tone = "neutral", icon, solid = false }: { theme: PluginTheme; label: string; tone?: Tone; icon?: string; solid?: boolean }) {
-  const loud = solid && tone !== "neutral", color = loud ? "#ffffff" : toneColor(theme, tone);
-  return <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, alignSelf: "flex-start", minHeight: 20, paddingHorizontal: space.xs + 2, borderRadius: radius.sm - 2, backgroundColor: loud ? toneColor(theme, tone, "mark") : toneColor(theme, tone, "soft") }}>
+  const loud = solid && tone !== "neutral";
+  const loudBackground = loud ? toneColor(theme, tone, "mark") : null;
+  const loudForeground = loudBackground ? (contrast("#ffffff", loudBackground) >= contrast("#0B1210", loudBackground) ? "#ffffff" : "#0B1210") : null;
+  const color = loudForeground ?? toneColor(theme, tone);
+  return <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, alignSelf: "flex-start", minHeight: 20, paddingHorizontal: space.xs + 2, borderRadius: radius.sm - 2, backgroundColor: loudBackground ?? toneColor(theme, tone, "soft") }}>
     {icon ? <Icon name={icon} size={12} color={loud ? color : toneColor(theme, tone, "mark")} /> : null}
     <Text numberOfLines={1} style={{ color: tone === "neutral" ? theme.colors.foregroundMuted : color, fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
   </View>;

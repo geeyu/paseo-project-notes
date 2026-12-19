@@ -67,7 +67,8 @@ export function AgentPickerList({ theme, agents, selectedId, onSelect, loading =
   const hint = defaultHint ?? t("agentPicker.defaultHint");
   const rowFrame = { paddingHorizontal: space.md, paddingVertical: 10, gap: 3 };
   const selectedTint = toneColor(theme, "accent", "soft");
-  const check = <Icon name="Check" size={16} color={theme.colors.accent} />;
+  const accentMark = toneColor(theme, "accent", "mark");
+  const check = <Icon name="Check" size={16} color={accentMark} />;
   const row = (key: string, selected: boolean, accessibilityLabel: string, onPress: () => void, content: ReactNode) =>
     <Pressable key={key} accessibilityRole="button" accessibilityLabel={accessibilityLabel} accessibilityState={{ selected, disabled }}
       {...aria({ selected })} disabled={disabled} onPress={onPress}
@@ -79,7 +80,7 @@ export function AgentPickerList({ theme, agents, selectedId, onSelect, loading =
     <ScrollView style={{ maxHeight }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
       {row("default", selectedId === null, label, () => { if (!disabled) onSelect(null); }, <>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-          <Icon name="Bot" size={15} color={selectedId === null ? colors.accent : colors.foregroundMuted} />
+          <Icon name="Bot" size={15} color={selectedId === null ? accentMark : colors.foregroundMuted} />
           <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{label}</Text>
           {selectedId === null ? check : null}
         </View>
@@ -93,7 +94,7 @@ export function AgentPickerList({ theme, agents, selectedId, onSelect, loading =
           <View style={{ height: hairline, backgroundColor: colors.border }} />
           {row(agent.id, selected, agent.name || agent.id, () => { if (!disabled) onSelect(agent.id); }, <>
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-              <Icon name="Bot" size={15} color={selected ? colors.accent : colors.foregroundMuted} />
+              <Icon name="Bot" size={15} color={selected ? accentMark : colors.foregroundMuted} />
               <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{agent.name || agent.id}</Text>
               {selected ? check : null}
             </View>

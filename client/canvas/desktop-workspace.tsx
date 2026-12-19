@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import { Icon } from "@getpaseo/plugin/client/react-native";
 import { Pressable, Text, View } from "react-native";
 import type { AttachedReportMeta, DesignWorkflowFile } from "../../shared/canvas/design";
-import { getDesign, getReport, type DesignView } from "../../shared/canvas/rpc";
+import { getDesign, getDesignVersion, getReport, type DesignView } from "../../shared/canvas/rpc";
 import {
   blockingOpenDecisions,
   changeMarkKey,
@@ -20,6 +20,7 @@ import type { DesignLibraryEntryView } from "../../shared/report";
 import { DesktopDecisionCard, DesktopOverview } from "./desktop-overview";
 import { DesktopReport, FONT } from "./desktop-report";
 import { describeError, type CallRpc } from "./types";
+import { toneColor } from "../kit";
 import { approveDesignRpc, discardRevisionRpc, handoffDesignRpc, publishDesignRpc, resolveDecisionRpc, startRevisionRpc, syncRevisionToDevRpc } from "./workflow-actions";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
@@ -71,9 +72,11 @@ export function DesktopWorkspace({
   const queryClient = useQueryClient();
   const t = useCallback<Translate>((key, values) => translate(key, values ? Object.fromEntries(Object.entries(values).map(([name, value]) => [name, String(value)])) : undefined), [translate]);
   const muted = colors.foregroundMuted;
-  const warning = colors.statusWarning ?? colors.accent;
-  const success = colors.statusSuccess ?? colors.accent;
-  const danger = colors.statusDanger ?? colors.accent;
+  const accentText = toneColor(theme, "accent", "text");
+  const accentMark = toneColor(theme, "accent", "mark");
+  const warning = colors.statusWarning ?? accentText;
+  const success = colors.statusSuccess ?? accentText;
+  const danger = colors.statusDanger ?? accentText;
 
   const [mode, setMode] = useState<Mode>({ kind: "overview" });
   const [selectedArtboard, setSelectedArtboard] = useState<string | null>(null);
@@ -89,15 +92,38 @@ export function DesktopWorkspace({
   const landed = useRef<string | null>(null);
 
   const loadDesign = useCallback((version?: string) => callRpc(getDesign, { workspaceId, slug: entry.slug, ...(version ? { baselineVersion: version } : {}) }) as Promise<DesignView>, [callRpc, workspaceId, entry.slug]);
+  const loadVersion = useCallback(() => callRpc(getDesignVersion, { workspaceId, slug: entry.slug }) as Promise<{ version: string }>, [callRpc, workspaceId, entry.slug]);
   const designKey = ["project-notes", "canvas-design", workspaceId, entry.slug] as const;
   const query = useQuery({
     queryKey: designKey,
     queryFn: () => loadDesign(),
     enabled: Boolean(entry.slug),
     retry: false,
+    refetchOnWindowFocus: false,
+  });
+  // Poll only the cheap version hash; the full design (inlined HTML + base64 images) reloads when it actually changes.
+  const versionQuery = useQuery({
+    queryKey: [...designKey, "version"],
+    queryFn: loadVersion,
+    enabled: Boolean(entry.slug),
+    retry: false,
     refetchInterval: 4000,
     refetchOnWindowFocus: false,
   });
+  const appliedVersion = useRef<string | null>(null);
+  useEffect(() => {
+    if (!entry.slug) return;
+    const remote = versionQuery.data?.version;
+    if (!remote) return;
+    const token = `${workspaceId}:${entry.slug}:${remote}`;
+    if (query.data?.version === remote) { appliedVersion.current = token; return; }
+    if (query.isPending || query.isFetching) return;
+    if (appliedVersion.current === token && !query.isError) return;
+    appliedVersion.current = token;
+    void query.refetch().then(result => {
+      if (result.isError && appliedVersion.current === token) appliedVersion.current = null;
+    });
+  }, [workspaceId, entry.slug, versionQuery.data?.version, versionQuery.dataUpdatedAt, query.data?.version, query.isPending, query.isFetching, query.isError, query.refetch]);
   const baselineQuery = useQuery({
     queryKey: [...designKey, "baseline", baselineVersion],
     queryFn: () => loadDesign(baselineVersion ?? undefined),
@@ -438,20 +464,20 @@ export function DesktopWorkspace({
     ? <View style={{ minWidth: 18, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 9, backgroundColor: colors.surface2 }}><Text style={{ color: tone, fontSize: FONT.meta, fontWeight: "600" }}>{count}</Text></View>
     : null;
   const markBadge = (kind: "added" | "modified" | "deprecated") =>
-    <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 9, backgroundColor: colors.surface2 }}><Text style={{ color: colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{t(changeMarkKey(kind))}</Text></View>;
+    <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 9, backgroundColor: colors.surface2 }}><Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t(changeMarkKey(kind))}</Text></View>;
 
   return (
     <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 50, paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-        <Icon name="Palette" size={16} color={colors.accent} />
+        <Icon name="Palette" size={16} color={accentMark} />
         <Text numberOfLines={1} style={{ maxWidth: 260, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{manifest?.title ?? entry.title ?? t("panelTitle")}</Text>
         {statusLabel ? <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 9, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
-          <Text style={{ color: isReadOnly ? muted : workflow?.state === "in_review" ? warning : workflow?.state === "approved" ? success : colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{statusLabel}</Text>
+          <Text style={{ color: isReadOnly ? muted : workflow?.state === "in_review" ? warning : workflow?.state === "approved" ? success : accentText, fontSize: FONT.meta, fontWeight: "600" }}>{statusLabel}</Text>
         </View> : null}
         {workflow ? <View style={{ position: "relative" as never }}>
           <Pressable accessibilityRole="button" accessibilityLabel={t("desktopBaselinePicker")} onPress={() => setBaselineMenuOpen(value => !value)}
             style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 30, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: baselineVersion ? colors.accent : colors.border, backgroundColor: colors.surface0 }}>
-            <Text numberOfLines={1} style={{ color: baselineVersion ? colors.accent : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{baselineLabel}</Text>
+            <Text numberOfLines={1} style={{ color: baselineVersion ? accentText : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{baselineLabel}</Text>
             <Text style={{ color: muted, fontSize: FONT.meta }}>▾</Text>
           </Pressable>
           {baselineMenuOpen ? <View style={{ position: "absolute" as never, top: 34, left: 0, minWidth: 240, padding: 4, gap: 2, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, zIndex: 30 }}>
@@ -485,7 +511,7 @@ export function DesktopWorkspace({
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={t("desktopShare")} disabled={!manifest || actionBusy !== null} onPress={() => void publishAction()}
           style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, opacity: manifest ? 1 : 0.5 }}>
-          <Text style={{ color: colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopShare")}</Text>
+          <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopShare")}</Text>
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={primary.label} disabled={primary.disabled || !workflow} onPress={primary.onPress}
           style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, backgroundColor: colors.accent, opacity: primary.disabled || !workflow ? 0.5 : 1 }}>
@@ -563,7 +589,7 @@ export function DesktopWorkspace({
           <View ref={hostRef as never} style={{ flex: 1, minHeight: 0, display: showCanvas ? "flex" : "none" }} />
           {!showCanvas ? <View style={{ position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.surface0 }}>
             {baselineVersion ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-              <Text style={{ flex: 1, color: colors.accent, fontSize: FONT.small, fontWeight: "600" }}>{t("desktopBaselineBanner", { version: baselineVersion })}</Text>
+              <Text style={{ flex: 1, color: accentText, fontSize: FONT.small, fontWeight: "600" }}>{t("desktopBaselineBanner", { version: baselineVersion })}</Text>
               <Pressable accessibilityRole="button" accessibilityLabel={t("desktopBackToWorking")} onPress={() => setBaselineVersion(null)}
                 style={{ minHeight: 28, justifyContent: "center", paddingHorizontal: 8, borderRadius: 7, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
                 <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopBackToWorking")}</Text>
@@ -613,7 +639,7 @@ export function DesktopWorkspace({
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                   <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{`#${comment.number ?? "?"}`}</Text>
                   <Text numberOfLines={1} style={{ flex: 1, color: muted, fontSize: FONT.meta }}>{artboard?.title ?? comment.anchor.artboardId}</Text>
-                  <Text style={{ color: comment.status === "resolved" ? success : comment.status === "sent" ? colors.accent : warning, fontSize: FONT.meta }}>{statusText}</Text>
+                  <Text style={{ color: comment.status === "resolved" ? success : comment.status === "sent" ? accentText : warning, fontSize: FONT.meta }}>{statusText}</Text>
                 </View>
                 <Text style={{ color: colors.foreground, fontSize: FONT.small, lineHeight: 18 }}>{comment.body}</Text>
               </View>;
@@ -634,11 +660,11 @@ export function DesktopWorkspace({
                   <View key={baseline.version} style={{ padding: 8, gap: 3, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                       <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{baseline.version}</Text>
-                      {baseline.version === activeBaseline ? <Text style={{ color: colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{t("historyCurrent")}</Text> : null}
+                      {baseline.version === activeBaseline ? <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("historyCurrent")}</Text> : null}
                       <View style={{ flex: 1 }} />
                       <Pressable accessibilityRole="button" accessibilityLabel={t("desktopViewBaseline")} onPress={() => { setBaselineVersion(baseline.version); setMode({ kind: "overview" }); }}
                         style={{ paddingHorizontal: 6, minHeight: 24, justifyContent: "center", borderRadius: 6, borderWidth: 1, borderColor: colors.border }}>
-                        <Text style={{ color: colors.accent, fontSize: FONT.meta }}>{t("desktopViewBaseline")}</Text>
+                        <Text style={{ color: accentText, fontSize: FONT.meta }}>{t("desktopViewBaseline")}</Text>
                       </Pressable>
                     </View>
                     <Text style={{ color: muted, fontSize: FONT.meta }}>{`${new Date(baseline.approvedAt).toLocaleString()} · ${t("desktopCommit", { commit: baseline.commit.slice(0, 7) })}`}</Text>

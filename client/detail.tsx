@@ -1,6 +1,6 @@
 import { t } from "../shared/text";
 import { currentLanguage } from "../shared/i18n";
-import { usePaseo, useRpc } from "@getpaseo/plugin/client";
+import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { cloneElement, useEffect, useState, type ReactElement } from "react";
@@ -9,12 +9,11 @@ import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-nat
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { Banner, Button, Chip, EmptyState, aria, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
 import { AgentPickerList } from "./agent-picker";
-import { StatusSegmented, type NoteActions } from "./ui";
+import { STATUS_LABELS, StatusGlyph, StatusSegmented, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignListCard, designStatusList } from "./design";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
 import { cancelQueuedRpc, launchOptionsRpc, orchestrateRpc, type DesignStatus } from "../shared/launch";
-import { taskDesignPrompt } from "../shared/canvas/prompts";
 import { designWorkflowId, defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import type { SpacePage } from "../shared/spaces";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
@@ -215,7 +214,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   useEffect(() => { setRepairRevision(null); setActionError(null); if (controlledTab === undefined) setInnerTab("overview"); }, [item.id, item.revision, controlledTab]);
   useEffect(() => { setSelectedProfileId(null); setAgentMenuOpen(false); onProfileChange?.(null); }, [item.id]);
   const loadHistory = useRpc(readHistoryRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), orchestrateDesign = useRpc(orchestrateRpc), loadLaunchOptions = useRpc(launchOptionsRpc), queryClient = useQueryClient();
-  const paseo = usePaseo(), toast = useToast();
+  const toast = useToast();
   const readWorkflows = useRpc(workflowsReadRpc);
   const workflows = useQuery({ queryKey: ["project-notes", "workflows", currentLanguage()],
     queryFn: () => readWorkflows({}), enabled: item.kind === "task" && !trashed,
@@ -282,27 +281,22 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     setDesignSending(true);
     setDesignError(null);
     try {
-      if (openSessionId) {
-        await paseo.agents.ref(openSessionId).send(taskDesignPrompt(brief));
-        setNewDesignOpen(false);
-        setNewDesignBrief("");
-        toast.show(t("detail.newDesignSent"), { variant: "success" });
-        openSession?.();
-      } else {
-        const workflow = designWorkflowId(workflows.data?.config);
-        const receipt = await orchestrateDesign({
-          launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
-          sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId,
-          ...(item.repoId ? { repoId: item.repoId } : {}), ...(workflow ? { workflow } : {}), brief,
-        });
-        if (receipt.error) throw new Error(receipt.error);
-        setNewDesignOpen(false);
-        setNewDesignBrief("");
-        toast.show(t("detail.newDesignStarted"), { variant: "success" });
-        void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] });
-        void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] });
-        if (receipt.agentId) (onOpenSession ?? launches?.open)?.(receipt.agentId);
-      }
+      // Always go through orchestrate/DeferredSend so the launch carries the design-canvas tool and never interrupts a turn.
+      const workflow = designWorkflowId(workflows.data?.config);
+      const receipt = await orchestrateDesign({
+        launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
+        sourceProjectId: item.projectId, itemId: item.id, projectId: item.projectId,
+        ...(item.repoId ? { repoId: item.repoId } : {}),
+        ...(selectedProfileId ? { profileId: selectedProfileId } : {}),
+        ...(workflow ? { workflow } : {}), brief,
+      });
+      if (receipt.error) throw new Error(receipt.error);
+      setNewDesignOpen(false);
+      setNewDesignBrief("");
+      toast.show(t("detail.newDesignStarted"), { variant: "success" });
+      void queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] });
+      void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] });
+      if (receipt.agentId) (onOpenSession ?? launches?.open)?.(receipt.agentId);
     } catch (failure) {
       setDesignError(failure instanceof Error ? failure.message : t("board.operationFailed"));
     } finally {
@@ -355,8 +349,23 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   }
   // The phone has its own sticky primary bar and header pencil; an inline row would only leave copy and push the body down.
   const inlineActions = !(compact && hideStart && hideEdit && !trashed);
+  const parentPath = [...parentChain].reverse();
+  const childrenDone = children.filter(child => child.status === "done").length;
+  const showChildren = !trashed && item.kind === "task" && (children.length > 0 || onCreateChild !== undefined);
 
   return <View style={{ gap: space.lg }}>
+    {parentPath.length > 0 || parentMissing ? <View testID="detail-parent-chain" accessibilityLabel={t("detail.parentChainLabel")}
+      style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 }}>
+      {parentMore ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>…</Text> : null}
+      {parentPath.map(parent => <View key={parent.id} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+        <Pressable testID={`detail-parent-${parent.id}`} accessibilityRole="link" accessibilityLabel={t("detail.openParent", { title: parent.title })}
+          onPress={() => onOpenItem?.(parent)} style={({ pressed }) => ({ maxWidth: 180, opacity: pressed ? 0.7 : 1 })}>
+          <Text numberOfLines={1} style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{parent.title}</Text>
+        </Pressable>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>›</Text>
+      </View>)}
+      {parentMissing ? <Text style={{ color: toneColor(theme, "warning", "text"), fontSize: fontSize.meta }}>{t("detail.parentMissing")}</Text> : null}
+    </View> : null}
     <View style={{ gap: space.sm }}>
       <View style={{ gap: space.xs }}>
         <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
@@ -434,6 +443,31 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         : <EmptyState theme={theme} icon="LayoutGrid" tone="accent" title={t("detail.noDesigns")} message={t("detail.noDesignsHint")}
           action={canCreateDesign ? { label: t("detail.newDesign"), icon: "Plus", onPress: () => { setDesignError(null); setNewDesignOpen(true); } } : undefined} />}
     </View> : <>
+    {showChildren ? <View testID="detail-subtasks" style={{ gap: space.sm }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("detail.childrenTitle")}</Text>
+        {children.length > 0 ? <Text testID="detail-subtask-progress" style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
+          {t("detail.childrenProgress", { done: childrenDone, total: children.length })}
+        </Text> : null}
+        {onCreateChild ? <Button theme={theme} label={t("detail.newChild")} icon="Plus" size="sm" onPress={onCreateChild} /> : null}
+      </View>
+      {children.length === 0
+        ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.childrenEmpty")}</Text>
+        : <View style={{ borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, overflow: "hidden" }}>
+          {children.map((child, index) => <Pressable key={child.id} testID={`detail-child-${child.id}`} accessibilityRole="button"
+            accessibilityLabel={t("detail.openChild", { title: child.title })} onPress={() => onOpenItem?.(child)}
+            style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 42, paddingHorizontal: space.md, paddingVertical: space.sm,
+              backgroundColor: pressed ? colors.surface2 : colors.surface1, borderTopWidth: index ? hairline : 0, borderTopColor: colors.border })}>
+            <StatusGlyph theme={theme} status={child.status} size={15} />
+            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: child.status === "done" ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.small, fontWeight: "500",
+              textDecorationLine: child.status === "done" ? "line-through" : undefined }}>{child.title}</Text>
+            {child.priority === "high" ? <Text style={{ flexShrink: 0, color: toneColor(theme, "danger", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.priority")}</Text> : null}
+            <Text style={{ flexShrink: 0, color: child.status === "done" ? colors.foregroundMuted : toneColor(theme, child.status === "doing" ? "info" : "neutral", "text"), fontSize: fontSize.meta, fontWeight: "500" }}>
+              {STATUS_LABELS[child.status]}
+            </Text>
+          </Pressable>)}
+        </View>}
+    </View> : null}
     <View style={{ gap: space.sm }}>
       {item.body ? <NoteBody theme={theme} body={item.body} hostId={hostId} onOpenImage={setImagePreview} />
         : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.noBody")}</Text>}

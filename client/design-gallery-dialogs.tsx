@@ -118,7 +118,7 @@ export function DesignCardMenu({ theme, design, pools, tasks, poolNameOf, onClos
       <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{label}</Text>
       {secondary ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{secondary}</Text> : null}
     </View>
-    {selected ? <Icon name="Check" size={14} color={colors.accent} /> : null}
+    {selected ? <Icon name="Check" size={14} color={toneColor(theme, "accent", "mark")} /> : null}
   </Pressable>;
   const titleText = step === "rename" ? t("designGallery.renameTitle") : step === "project" ? t("designGallery.changeProject")
     : step === "task" ? t("designGallery.linkTask") : step === "delete" ? t("designGallery.deleteTitle") : design.title;
@@ -293,7 +293,7 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
                     style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingHorizontal: space.md, borderRadius: radius.md,
                       borderWidth: hairline, borderColor: noteId === item.id ? colors.accent : colors.border, backgroundColor: noteId === item.id ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1 })}>
                     <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small }}>{item.title}</Text>
-                    {noteId === item.id ? <Icon name="Check" size={14} color={colors.accent} /> : null}
+                    {noteId === item.id ? <Icon name="Check" size={14} color={toneColor(theme, "accent", "mark")} /> : null}
                   </Pressable>)}
               </ScrollView> : null}
             </View>
@@ -372,7 +372,7 @@ export function DesignCanvasOverlayHost({ theme, focus, designs, pending, compac
       return <DesktopDesignModalShell theme={theme} title={t("boot.designTitle")} onClose={onClose}>
         <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 50, paddingHorizontal: 14, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-            <Icon name="Palette" size={16} color={colors.accent} />
+            <Icon name="Palette" size={16} color={toneColor(theme, "accent", "mark")} />
             <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("boot.designTitle")}</Text>
             <IconButton theme={theme} icon="X" label={t("spacePanelUi.close")} onPress={onClose} />
           </View>

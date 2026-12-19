@@ -62,6 +62,8 @@ export const reportListRpc = defineRpc({
     exports: z.array(exportRecordSchema),
     shareConfig: shareHostConfigSchema,
     hostCandidates: z.array(shareHostCandidateSchema),
+    /** Actual address the running share hub listens on; null when no hub is running. */
+    hubBindHost: z.string().nullable().optional(),
   }),
 });
 

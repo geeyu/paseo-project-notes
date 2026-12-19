@@ -725,6 +725,8 @@ export const shareHostConfigSchema = z.object({
   mode: shareHostModeSchema,
   /** Bare IP/host (`100.100.1.1`, `100.100.1.1:18788`) or origin (`https://share.example.com`). */
   customOrigin: z.string().trim().max(500).refine(value => value === "" || !/[\s\u0000-\u001f]/.test(value), "customOrigin 不能包含空白字符").optional(), // i18n-ignore
+  /** Listen on every interface instead of only the selected LAN address; opt-in, default false. */
+  allowAllInterfaces: z.boolean().optional(),
 });
 export type ShareHostConfig = z.infer<typeof shareHostConfigSchema>;
 
