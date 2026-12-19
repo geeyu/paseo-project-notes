@@ -532,6 +532,19 @@ export function isImplementationStage(workflowStage: string | null | undefined):
   return !/(?:^|[-_])(?:design|designer)(?:$|[-_])/i.test(workflowStage);
 }
 
+export interface LaunchRecordLike {
+  stage?: string | null;
+  archivedAt?: string | null;
+  agentId?: string | null;
+  bound?: boolean | null;
+  workflowStage?: string | null;
+}
+
+/** A started, unarchived implementation launch owned by the plugin; manually bound workspaces are not development pages. */
+export function isImplementationLaunch(record: LaunchRecordLike): boolean {
+  return record.stage === "started" && record.archivedAt === null && Boolean(record.agentId) && record.bound !== true && isImplementationStage(record.workflowStage);
+}
+
 /** True when a confirmed baseline exists and an active implementation agent has not synced it. */
 export function needsDevSyncFor(workflow: DesignWorkflowFile, activeImplementationAgentIds: readonly string[]): boolean {
   if (!workflow.activeBaseline || activeImplementationAgentIds.length === 0) return false;
@@ -688,8 +701,12 @@ export async function createLibraryDesign(folderKey: string, title: string, env:
   if ((await stat(absolute).catch(() => null))?.isDirectory()) throw new Error(`design exists: ${key}/${slug}`); // i18n-ignore
   const source = path.join(path.dirname(designLibraryRoot(env)), `.new-${slug}-${randomUUID().slice(0, 6)}`);
   await mkdir(source, { recursive: true });
-  const html = `<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n<title>${clean.replace(/[<>&]/g, "")}</title>\n</head>\n<body style="margin:0;font-family:system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;background:#f6f7f9;color:#1f2328">\n  <div style="text-align:center;max-width:560px;padding:32px">\n    <h1 style="font-size:24px;margin:0 0 12px">${clean.replace(/[<>&]/g, "")}</h1>\n    <p style="color:#6b7280;font-size:14px;line-height:1.6">New design. Ask the agent to draft the first screen, or edit the canvas directly.</p>\n  </div>\n</body>\n</html>\n`;
-  const manifest = { version: 1, title: clean, kind: "prototype", artboards: [{ id: "index", title: "Home", file: "index.html", width: 1440, group: "Main" }] };
+  const html = `<!doctype html>\n<html lang="zh-CN" data-dc-starter="true">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>${clean.replace(/[<>&]/g, "")}</title>\n</head>\n<body style="margin:0;font-family:system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100vh;background:#f6f7f9;color:#1f2328">\n  <div data-dc-starter="true" style="width:100%;max-width:340px;margin:16px;padding:24px;border-radius:16px;background:#fff;border:1px solid #e5e7eb;box-shadow:0 8px 24px rgba(15,23,42,0.06);text-align:center">\n    <div style="width:44px;height:44px;margin:0 auto 14px;border-radius:12px;background:#eef2ff;color:#4f46e5;display:grid;place-items:center;font-size:20px">✦</div>\n    <h1 style="font-size:18px;margin:0 0 8px">${clean.replace(/[<>&]/g, "")}</h1>\n    <p style="margin:0 0 10px;color:#111827;font-size:14px;font-weight:600">已创建空白设计画板 · 尚未绘制具体界面</p>\n    <p style="margin:0;color:#6b7280;font-size:13px;line-height:1.7">点击下方「让 Agent 出稿」即可开始绘制设计稿，也可切回对话直接告诉 Agent 你的想法。</p>\n  </div>\n</body>\n</html>\n`; // i18n-ignore
+  const manifest = {
+    version: 1, title: clean, kind: "prototype",
+    stages: [{ id: "initial", title: "初始", kind: "custom", order: 1 }], // i18n-ignore
+    artboards: [{ id: "starter", title: "空白画板", file: "index.html", width: 390, height: 844, group: "初始", stageId: "initial", layout: "fixed", viewport: "mobile" }], // i18n-ignore
+  };
   try {
     await writeFile(path.join(source, "index.html"), html, "utf8");
     await writeFile(path.join(source, "design.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");

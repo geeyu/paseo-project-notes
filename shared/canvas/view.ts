@@ -58,6 +58,20 @@ export function needsDevSyncOf(workflow: DesignWorkflowFile, devAgents: readonly
   return devAgents.some((agent) => agent.syncedVersion !== workflow.activeBaseline);
 }
 
+/** A freshly created design whose only page is the empty starter placeholder, not a real screen yet. */
+export function isStarterPlaceholderDesign(view: { artboards: readonly Pick<ArtboardView, "id" | "html">[] } | null | undefined): boolean {
+  if (!view || view.artboards.length !== 1) return false;
+  const board = view.artboards[0]!;
+  const html = typeof board.html === "string" ? board.html : "";
+  if (board.id === "starter" && html.includes('data-dc-starter="true"')) return true;
+  return html.includes("Ask the agent to draft the first screen");
+}
+
+/** The instruction sent to the linked agent so it drafts real artboards for a blank starter design. */
+export function starterDraftPrompt(title: string, slug: string): string {
+  return `请为设计稿「${title}」（slug: ${slug}）出稿：当前只有空白占位画板，请按阶段拆分成较小的画板逐个绘制真实设计稿（每个画板对应一个清晰章节），完成后调用 design_submit_review 提交评审。`; // i18n-ignore
+}
+
 export function changeMarkKey(kind: ArtboardChangeKind): string {
   return kind === "added" ? "markAdded" : kind === "deprecated" ? "markDeprecated" : "markModified";
 }

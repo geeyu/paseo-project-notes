@@ -43,7 +43,7 @@ import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
 import { precheckReportExport, type AttachedReportSummary, type DesignLibraryEntryView } from "./shared/report";
 import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, reportExportRpc, reportListRpc, reportStopRpc } from "./shared/report-rpc";
-import { assertSafeSegment, cleanDesign, createLibraryDesign, designLibraryRoot, isImplementationStage, listDesigns, needsDevSyncFor, readArtboardDocument, readDesignFolders, readDesignState, renameLibraryDesign, REPORT_LIBRARY_KEY, resolveDesignFolder, updateDesignFolder, type DesignStateSnapshot } from "./server/design-library";
+import { assertSafeSegment, cleanDesign, createLibraryDesign, designLibraryRoot, isImplementationLaunch, listDesigns, needsDevSyncFor, readArtboardDocument, readDesignFolders, readDesignState, renameLibraryDesign, REPORT_LIBRARY_KEY, resolveDesignFolder, updateDesignFolder, type DesignStateSnapshot } from "./server/design-library";
 import { buildExport, getExportRecord, listExportRecords, publishReport, readDesignComments, readDesignManifest, reportRoot, stopExport } from "./server/report";
 import type { BoardItem } from "./shared/schema";
 import { registerHandlers as registerCanvasHandlers } from "./server/canvas/handlers";
@@ -288,7 +288,7 @@ export default function contribute(server: PluginServerContext) {
     for (const record of [...launchRecords].sort((a, b) => a.at.localeCompare(b.at))) {
       if (record.itemId && record.agentId && !record.archivedAt) {
         agentByNote.set(record.itemId, record.agentId);
-        if (isImplementationStage(record.workflowStage)) {
+        if (isImplementationLaunch(record)) {
           const set = implAgentsByNote.get(record.itemId) ?? new Set<string>();
           set.add(record.agentId);
           implAgentsByNote.set(record.itemId, set);
@@ -307,7 +307,7 @@ export default function contribute(server: PluginServerContext) {
     const viewForNote = (noteId: string | undefined, note: BoardItem | undefined) => ({
       archived: note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false,
       ...(noteId ? { noteId, agentId: agentByNote.get(noteId) ?? null, workspaceId: workspaceByNote.get(noteId) ?? null } : {}),
-      ...(note ? { noteTitle: note.title } : {}),
+      ...(note ? { noteTitle: note.title, noteProjectId: note.projectId, ...(note.repoId ? { noteRepoId: note.repoId } : {}) } : {}),
       ...(note && note.poolId ? { poolId: note.poolId } : {}),
       ...(note && note.kind === "task" ? { taskStatus: note.status } : {}),
     });

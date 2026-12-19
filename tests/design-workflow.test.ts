@@ -679,9 +679,9 @@ describe("design status and design library enrichment", () => {
       ],
     }));
 
-    let launchRecords: Array<{ itemId: string; agentId: string; workflowStage?: string; archivedAt?: string | null }> = [
-      { itemId, agentId: "agent-design", workflowStage: "design" },
-      { itemId, agentId: "agent-dev", workflowStage: "implement" },
+    let launchRecords: Array<{ itemId: string; agentId: string; workflowStage?: string; archivedAt?: string | null; stage?: string; bound?: boolean }> = [
+      { itemId, agentId: "agent-design", workflowStage: "design", stage: "started", archivedAt: null },
+      { itemId, agentId: "agent-dev", workflowStage: "implement", stage: "started", archivedAt: null },
     ];
     const service = new DesignStatusService({
       root: () => designsRoot,
@@ -716,7 +716,7 @@ describe("design status and design library enrichment", () => {
       decisions: [],
       updatedAt: "2026-12-19T00:00:00.000Z",
     }));
-    launchRecords = [{ itemId, agentId: "agent-dev", workflowStage: "implement" }];
+    launchRecords = [{ itemId, agentId: "agent-dev", workflowStage: "implement", stage: "started", archivedAt: null }];
     expect((await service.status([itemId]))[itemId]!.needsDevSync).toBe(false);
   });
 

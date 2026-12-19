@@ -29,6 +29,7 @@ import {
   syncRevisionToDev,
 } from "../../shared/canvas/rpc";
 import { commentsPrompt, newDesignPrompt } from "../../shared/canvas/prompts";
+import { isStarterPlaceholderDesign, starterDraftPrompt } from "../../shared/canvas/view";
 import { HOST_CAPS, PROTOCOL_MARK, RUNTIME_REV, type RuntimeCommand } from "../../shared/canvas/runtime-protocol";
 import type { CallRpc } from "../design-canvas-view";
 import { ImageStage, type ImageStageHandle } from "./image-stage";
@@ -101,6 +102,10 @@ export interface MobileCanvasPanelProps {
   onOpenLibrary?(): void;
   /** Opens the nearby-designs switcher from the overflow menu when other designs exist. */
   onSwitchDesign?(): void;
+  /** Renames the open design from the overflow menu. */
+  onRenameDesign?(): void;
+  /** Opens the design library's storage & retention dialog from the overflow menu. */
+  onOpenStorage?(): void;
   t(key: string, values?: Record<string, string | number>): string;
 }
 
@@ -176,6 +181,8 @@ function MobileCanvasPanelBody({
   onStartImplementation,
   onOpenLibrary,
   onSwitchDesign,
+  onRenameDesign,
+  onOpenStorage,
   t,
   callRpc,
 }: MobileCanvasPanelProps & { callRpc: CallRpc }) {
@@ -372,6 +379,7 @@ function MobileCanvasPanelBody({
   const reports = current?.reports ?? [];
   const workflow = current?.workflow;
   const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
+  const starter = isStarterPlaceholderDesign(current);
   const openByArtboard = useMemo(() => {
     const counts = new Map<string, number>();
     for (const comment of current?.comments ?? []) {
@@ -865,6 +873,23 @@ function MobileCanvasPanelBody({
     }
   }
 
+  async function runAskAgentDraft(): Promise<void> {
+    if (!activeSlug || !current?.manifest || actionBusy) return;
+    if (!agentId || sendDisabledReason) {
+      toast.show(t("starterNoAgent"), { variant: "warning" });
+      return;
+    }
+    setActionBusy("draft");
+    try {
+      await paseo.agents.ref(agentId).send(starterDraftPrompt(current.manifest.title, activeSlug));
+      toast.show(t("starterDraftSent"), { variant: "success" });
+    } catch (failure) {
+      toast.show(t("starterDraftFailed", { error: describe(failure) }), { variant: "error" });
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
   async function runStartImplementation(): Promise<void> {
     if (!activeSlug || !current?.manifest || actionBusy) return;
     if (!onStartImplementation) {
@@ -1165,14 +1190,16 @@ function MobileCanvasPanelBody({
         backgroundColor: colors.surface0,
       }}
     >
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={onClose ? t("close") : t("back")}
-        onPress={onClose ?? (mode && mode.kind !== "overview" ? openOverview : () => void refresh())}
-        style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}
-      >
-        <Icon name={onClose ? "X" : mode && mode.kind !== "overview" ? "ChevronLeft" : "RefreshCw"} size={19} color={colors.foreground} />
-      </Pressable>
+      {onClose ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("back")}
+          onPress={onClose}
+          style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}
+        >
+          <Icon name="ChevronLeft" size={19} color={colors.foreground} />
+        </Pressable>
+      ) : null}
       <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
         <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: size.body, fontWeight: "600" }}>
           {title ?? t("panelTitle")}
@@ -1260,6 +1287,14 @@ function MobileCanvasPanelBody({
     const primary = (() => {
       if (isReadOnly || !current?.manifest) {
         return { key: "share", label: t("actionShare"), disabled: publishing, onPress: () => void deliver() };
+      }
+      if (workflow.state === "drafting" && starter) {
+        return {
+          key: "ask-agent-draft",
+          label: t("actionAskAgentDraft"),
+          disabled: actionBusy !== null,
+          onPress: () => void runAskAgentDraft(),
+        };
       }
       if (workflow.state === "drafting" || workflow.state === "in_review") {
         return {
@@ -1428,7 +1463,7 @@ function MobileCanvasPanelBody({
             opacity: primary.disabled ? 0.5 : pressed ? 0.8 : 1,
           })}
         >
-          {actionBusy === "start" && primary.key === "start-implementation" ? (
+          {(actionBusy === "start" && primary.key === "start-implementation") || (actionBusy === "draft" && primary.key === "ask-agent-draft") ? (
             <ActivityIndicator size="small" color={colors.accentForeground} />
           ) : (
             <Text numberOfLines={1} style={{ color: colors.accentForeground, fontSize: size.small, fontWeight: "600" }}>{primary.label}</Text>
@@ -1457,7 +1492,21 @@ function MobileCanvasPanelBody({
       });
     }
     if (onSwitchDesign) actions.push({ key: "switch-design", label: t("menuSwitchDesign"), icon: "Layers", onPress: onSwitchDesign });
+    if (onRenameDesign) actions.push({ key: "rename-design", label: t("renameDesign"), icon: "Pencil", onPress: onRenameDesign });
+    if (onOpenStorage) actions.push({ key: "open-storage", label: t("menuOpenStorage"), icon: "HardDrive", onPress: onOpenStorage });
     actions.push({ key: "history", label: t("menuHistory"), icon: "History", onPress: () => setHistoryOpen(true) });
+    if (!isReadOnly && workflow?.state === "drafting" && starter) {
+      actions.push({
+        key: "confirm-design",
+        label: t("actionConfirmDesign"),
+        icon: "Check",
+        disabled: actionBusy !== null,
+        onPress: () => {
+          setConfirmError(null);
+          setConfirm("approve");
+        },
+      });
+    }
     if (!isReadOnly && workflow?.state === "approved") {
       actions.push({ key: "start-revision", label: t("menuStartRevision"), icon: "PenLine", disabled: actionBusy !== null, onPress: () => void runStartRevision() });
     }

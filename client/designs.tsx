@@ -165,6 +165,14 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
     setSelectedReportId(reportId);
     setSelectedArtboardId(artboardId);
   };
+  const closeSelected = () => {
+    if (direct) onClose();
+    else {
+      setSelected(null);
+      setSelectedReportId(null);
+      setSelectedArtboardId(null);
+    }
+  };
   const folders = useMemo(() => {
     const grouped = new Map<string, { key: string; title: string; note: string; designs: DesignLibraryEntryView[]; updatedAt: string }>();
     for (const entry of folderEntries) {
@@ -617,27 +625,16 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
   if (!open) return null;
 
   if (selected !== null) {
-    const selectedComments = commentCountOf(selected);
     const selectedRoot = screen && !fullScreen
       ? { flex: 1, minHeight: 0 }
       : { position: (fullScreen && Platform?.OS === "web" ? "fixed" : "absolute") as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: fullScreen ? 100 : 60 };
     return <View style={{ ...selectedRoot, backgroundColor: colors.surface0, ...(fullScreen ? { boxShadow: "0 0 0 100vmax rgba(0,0,0,0.45)" } : {}) }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: narrow ? space.md : space.xl, paddingVertical: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-        <Button theme={theme} label={direct ? t("designLibrary.backToBoard") : t("designLibrary.designsHome")} icon="ArrowLeft" size="sm" variant="ghost"
-          onPress={() => { if (direct) onClose(); else { setSelected(null); setSelectedReportId(null); } }} accessibilityLabel={direct ? t("designLibrary.backToBoard") : t("designLibrary.backToDesigns")} />
-        <View style={{ flexGrow: 1, minWidth: 80, gap: 1 }}>
-          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{selected.title}</Text>
-          <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-            {selected.live ? t("designLibrary.liveShort") : selected.archived ? t("designLibrary.archivedSnapshotShort") : t("designLibrary.snapshotShort")}
-            {selected.noteTitle ? ` · ${selected.noteTitle}` : ""}
-            {selectedComments > 0 ? ` · ${t("designLibrary.commentsCount", { count: selectedComments })}` : ""}
-          </Text>
-        </View>
-        {selected.kind === "report" ? null : <Button theme={theme} label={t("designLibrary.renameDesign")} icon="Pencil" size="sm" onPress={() => { setError(null); setRenameTarget({ design: selected, title: selected.title }); }} />}
-        <Button theme={theme} label={t("designLibrary.storageTitle")} icon="HardDrive" size="sm" onPress={() => setStorageOpen(true)} />
-      </View>
       <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-        <DesignCanvasView theme={theme} entry={selected} openAgent={openAgent} compact={narrow} initialReportId={selectedReportId} initialArtboardId={selectedArtboardId} />
+        <DesignCanvasView theme={theme} entry={selected} openAgent={openAgent} compact={narrow}
+          initialReportId={selectedReportId} initialArtboardId={selectedArtboardId}
+          onClose={closeSelected}
+          {...(selected.kind === "report" ? {} : { onRenameDesign: () => { setError(null); setRenameTarget({ design: selected, title: selected.title }); } })}
+          onOpenStorage={() => setStorageOpen(true)} />
       </View>
     </View>;
   }

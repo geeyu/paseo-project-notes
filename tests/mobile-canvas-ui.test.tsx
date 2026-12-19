@@ -102,6 +102,58 @@ describe("native mobile canvas viewer", () => {
     expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone", "menuViewDesktop", "menuHistory", "menuPublish"]));
   });
 
+  it("renders the back button only with an onClose callback and exposes rename and storage in the overflow menu", async () => {
+    const onClose = vi.fn();
+    const onRenameDesign = vi.fn();
+    const onOpenStorage = vi.fn();
+    const plain = await mount({});
+    expect(labels(plain)).not.toContain("back");
+    await act(async () => plain.unmount());
+    const renderer = await mount({ onClose, onRenameDesign, onOpenStorage });
+    expect(labels(renderer)).toContain("back");
+    const back = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "back");
+    await act(async () => { back.props.onPress(); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    const more = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "more");
+    await act(async () => { more.props.onPress(); });
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["renameDesign", "menuOpenStorage"]));
+    const rename = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "renameDesign");
+    await act(async () => { rename.props.onPress(); });
+    expect(onRenameDesign).toHaveBeenCalledTimes(1);
+    const reopen = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "more");
+    await act(async () => { reopen.props.onPress(); });
+    const storage = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "menuOpenStorage");
+    await act(async () => { storage.props.onPress(); });
+    expect(onOpenStorage).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks the linked agent to draft a starter placeholder instead of offering confirm as the primary action", async () => {
+    const original = handlers["project-notes.canvas.get_design"]!;
+    handlers["project-notes.canvas.get_design"] = () => ({
+      ...DESIGN,
+      stages: [{ id: "initial", title: "初始", kind: "custom", order: 1 }],
+      manifest: { version: 1, title: "新设计稿", kind: "prototype", stages: [{ id: "initial", title: "初始", kind: "custom", order: 1 }], artboards: [{ id: "starter", title: "空白画板", file: "index.html", width: 390, height: 844 }] },
+      artboards: [{ ...DESIGN.artboards[0], id: "starter", title: "空白画板", html: '<main data-dc-starter="true">已创建空白设计画板</main>' }],
+    });
+    try {
+      const renderer = await mount({});
+      expect(labels(renderer)).toContain("actionAskAgentDraft");
+      expect(labels(renderer)).not.toContain("actionConfirmDesign");
+      const primary = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "actionAskAgentDraft");
+      await act(async () => { primary.props.onPress(); });
+      expect(host.sent).toHaveLength(1);
+      expect(host.sent[0]).toContain("新设计稿");
+      expect(host.sent[0]).toContain("result-page");
+      expect(host.sent[0]).toContain("design_submit_review");
+      const more = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "more");
+      await act(async () => { more.props.onPress(); });
+      expect(labels(renderer)).toContain("actionConfirmDesign");
+      await act(async () => renderer.unmount());
+    } finally {
+      handlers["project-notes.canvas.get_design"] = original;
+    }
+  });
+
   it("keeps comments readable but disables sending for a snapshot design and says why", async () => {
     const renderer = await mount({ workspaceId: "pn:snap:note-00000000-0000-4000-8000-000000000009", agentId: null, sendDisabledReason: "这是归档快照，无法发送评论" });
     expect(labels(renderer)).toEqual(expect.arrayContaining(["actionShare"]));

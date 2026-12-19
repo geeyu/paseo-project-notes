@@ -36,10 +36,11 @@ import {
 import type { DesignLibraryEntryView } from "../shared/report";
 import { currentLanguage } from "../shared/i18n";
 import { readDashboardRpc } from "../shared/board";
-import { orchestrateRpc } from "../shared/launch";
+import { orchestrateRpc, type LaunchReceipt } from "../shared/launch";
 import { stageRole, workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
 import { MobileCanvasPanel } from "./canvas/mobile";
 import { DesktopWorkspace } from "./canvas/desktop-workspace";
+import type { DashboardData } from "./sync";
 
 const MESSAGES: Record<string, string> = zhCN as Record<string, string>;
 const MESSAGES_EN: Record<string, string> = en as Record<string, string>;
@@ -79,6 +80,28 @@ async function defaultAgentConfig(paseo: ReturnType<typeof usePaseo>): Promise<{
   return { provider: agent.model ? `${agent.provider}/${agent.model}` : agent.provider, ...(agent.currentModeId ? { modeId: agent.currentModeId } : {}) };
 }
 
+interface NoteOrigin {
+  projectId: string;
+  repoId?: string;
+}
+
+/** Finds the note's board project and repository without trusting the shape of a dashboard reply. */
+function findNoteOrigin(noteId: string, dashboard: unknown): NoteOrigin | null {
+  if (!dashboard || typeof dashboard !== "object" || !("boards" in dashboard) || !Array.isArray(dashboard.boards)) return null;
+  if ("unchanged" in dashboard && dashboard.unchanged === true) return null;
+  for (const board of dashboard.boards) {
+    if (!board || typeof board !== "object" || !("items" in board) || !Array.isArray(board.items)) continue;
+    for (const item of board.items) {
+      if (!item || typeof item !== "object") continue;
+      if (!("id" in item) || item.id !== noteId || !("deletedAt" in item) || item.deletedAt !== null) continue;
+      if (!("projectId" in item) || typeof item.projectId !== "string" || !item.projectId) continue;
+      const repoId = "repoId" in item && typeof item.repoId === "string" && item.repoId ? item.repoId : undefined;
+      return { projectId: item.projectId, ...(repoId ? { repoId } : {}) };
+    }
+  }
+  return null;
+}
+
 export interface DesignCanvasViewProps {
   theme: PluginTheme;
   entry: DesignLibraryEntryView;
@@ -101,6 +124,10 @@ export interface DesignCanvasViewProps {
   initialArtboardId?: string | null;
   /** Opens the design switcher (mobile overflow menu) when the host offers other designs. */
   onSwitchDesign?(): void;
+  /** Renames the open design from the canvas top bar or overflow menu. */
+  onRenameDesign?(): void;
+  /** Opens the design library's storage & retention dialog from the canvas top bar or overflow menu. */
+  onOpenStorage?(): void;
 }
 
 /**
@@ -145,15 +172,15 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
   return <DesignCanvasViewBody {...props} callRpc={callRpc} />;
 }
 
-function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEscape, compact = false, onClose, dialog = false, callRpc, initialReportId, initialArtboardId, onSwitchDesign }: DesignCanvasViewProps & { callRpc: CallRpc }) {
+function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEscape, compact = false, onClose, dialog = false, callRpc, initialReportId, initialArtboardId, onSwitchDesign, onRenameDesign, onOpenStorage }: DesignCanvasViewProps & { callRpc: CallRpc }) {
   const workspaceId = canvasWorkspaceId(entry);
   const paseo = usePaseo();
   const agentStatus = useAgent(entry.agentId ?? "", agent => ({ status: agent.status }))?.status ?? null;
   const queryClient = useQueryClient();
   const hostRef = useRef<View>(null);
   const handleRef = useRef<CanvasHandle | null>(null);
-  const latest = useRef({ onEscape, callRpc, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, openAgent, onConnectionError });
-  latest.current = { onEscape, callRpc, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, openAgent, onConnectionError };
+  const latest = useRef({ onEscape, callRpc, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, noteProjectId: entry.noteProjectId ?? null, noteRepoId: entry.noteRepoId ?? null, openAgent, onConnectionError });
+  latest.current = { onEscape, callRpc, paseo, agentId: entry.agentId ?? null, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, noteProjectId: entry.noteProjectId ?? null, noteRepoId: entry.noteRepoId ?? null, openAgent, onConnectionError };
 
   const api = useMemo<CanvasApi>(() => ({
     listDesigns: () => latest.current.callRpc(listDesigns, { workspaceId }),
@@ -191,23 +218,42 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
       throw new Error(translate("startDesignNeedsTask"));
     },
     startImplementation: async ({ title, prompt }) => {
-      const { workspaceId, agentId, noteId, paseo: current, callRpc: rpc } = latest.current;
+      const { workspaceId, agentId, noteId, noteProjectId, noteRepoId, paseo: current, callRpc: rpc } = latest.current;
       // A design that belongs to a note starts through the shared launch path: workflow stage, role preset, Space
       // concurrency queue and the note/launch labels all come from the same orchestration the board uses.
       if (noteId) {
-        const dashboard = await rpc(readDashboardRpc, {});
-        const note = dashboard.unchanged ? undefined : dashboard.boards.flatMap(board => board.items).find(item => item.id === noteId && item.deletedAt === null);
-        if (note) {
+        let origin: NoteOrigin | null = noteProjectId ? { projectId: noteProjectId, ...(noteRepoId ? { repoId: noteRepoId } : {}) } : null;
+        if (!origin) {
+          for (const [, cached] of queryClient.getQueriesData<DashboardData>({ queryKey: ["project-notes", "dashboard"] })) {
+            origin = findNoteOrigin(noteId, cached);
+            if (origin) break;
+          }
+        }
+        if (!origin) {
+          try {
+            origin = findNoteOrigin(noteId, await rpc(readDashboardRpc, {}));
+          } catch {
+            origin = null;
+          }
+        }
+        if (origin) {
           const config = await rpc(workflowsReadRpc, {}).then(result => result.config).catch(() => null);
           const picked = config ? implementStage(config) : null;
-          const result = await rpc(orchestrateRpc, {
-            launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
-            sourceProjectId: note.projectId,
-            itemId: note.id,
-            projectId: note.projectId,
-            ...(note.repoId ? { repoId: note.repoId } : {}),
-            ...(picked ? { workflow: picked.workflow, stage: picked.stage } : {}),
-          });
+          let result: LaunchReceipt | undefined;
+          try {
+            result = await rpc(orchestrateRpc, {
+              launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
+              sourceProjectId: origin.projectId,
+              itemId: noteId,
+              projectId: origin.projectId,
+              ...(origin.repoId ? { repoId: origin.repoId } : {}),
+              ...(picked ? { workflow: picked.workflow, stage: picked.stage } : {}),
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message.trim() : String(error ?? "").trim();
+            throw new Error(translate("handoffFailed", { error: message || translate("handoffEmptyResult") }));
+          }
+          if (!result || typeof result !== "object") throw new Error(translate("handoffFailed", { error: translate("handoffEmptyResult") }));
           if (result.error) throw new Error(result.error);
           void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
           if (result.stage === "queued") return "agent";
@@ -281,7 +327,7 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
       agentId={entry.agentId ?? null}
       sendDisabledReason={entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
       openAgent={openAgent} onClose={onClose} t={translate} rpc={callRpc} onStartImplementation={api.startImplementation}
-      onSwitchDesign={onSwitchDesign}
+      onSwitchDesign={onSwitchDesign} onRenameDesign={onRenameDesign} onOpenStorage={onOpenStorage}
       {...(initialReportId ? { initialReportId } : {})}
       {...(initialArtboardId ? { initialArtboardId } : {})} />;
   }
@@ -289,6 +335,7 @@ function DesignCanvasViewBody({ theme, entry, openAgent, onConnectionError, onEs
     readOnly={readOnly}
     agentId={entry.agentId ?? null} sendDisabledReason={entry.agentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
     openAgent={openAgent} onClose={onClose} onStartImplementation={api.startImplementation}
+    onRenameDesign={onRenameDesign} onOpenStorage={onOpenStorage}
     {...(initialReportId ? { initialReportId } : {})}
     {...(initialArtboardId ? { initialArtboardId } : {})} />;
 }

@@ -111,18 +111,19 @@ export function DesignStatusCard({ theme, status, onOpen, onOpenArtboard, onOpen
   }
   const badge = designStatusBadge(status) ?? { label: designLegacyLabel(status), tone: "info" as Tone };
   const title = status.title ?? t("designs.cardUntitled");
-  const version = status.activeBaseline
-    ? t("designs.cardActiveBaseline", { version: status.activeBaseline })
-    : t("designs.cardNoBaseline");
-  const working = status.workingVersion && status.workingVersion !== status.activeBaseline
+  const working = status.activeBaseline && status.workingVersion && status.workingVersion !== status.activeBaseline
     ? ` · ${t("designs.cardWorkingVersion", { version: status.workingVersion })}`
     : "";
-  const meta = `${version}${working}`;
+  const meta = status.activeBaseline
+    ? `${t("designs.cardActiveBaseline", { version: status.activeBaseline })}${working}`
+    : status.workingVersion
+      ? t("designs.cardWorkingVersion", { version: status.workingVersion })
+      : null;
   const stats = [
-    t("designs.cardDecisions", { count: status.openDecisions ?? 0 }),
-    t("designs.cardComments", { count: status.openComments ?? 0 }),
-    t("designs.cardReports", { count: status.reportCount ?? 0 }),
-  ];
+    (status.openDecisions ?? 0) > 0 ? t("designs.cardDecisions", { count: status.openDecisions ?? 0 }) : null,
+    (status.openComments ?? 0) > 0 ? t("designs.cardComments", { count: status.openComments ?? 0 }) : null,
+    (status.reportCount ?? 0) > 0 ? t("designs.cardReports", { count: status.reportCount ?? 0 }) : null,
+  ].filter((text): text is string => text !== null);
   const color = pillColor(theme, badge.tone);
   const card = { gap: space.xs + 2, padding: space.md, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 };
   const subPill = { flexDirection: "row" as const, alignItems: "center" as const, gap: 4, maxWidth: "100%" as const, minHeight: 28, paddingHorizontal: 8, paddingVertical: 2,
@@ -131,15 +132,9 @@ export function DesignStatusCard({ theme, status, onOpen, onOpenArtboard, onOpen
     <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
       <Icon name="Palette" size={15} color={colors.accent} />
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{title}</Text>
-      <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, ...pillStyle(theme, badge.tone) }}>
+      <View style={{ flexShrink: 0, paddingHorizontal: 7, paddingVertical: 2, borderRadius: radius.full, borderWidth: hairline, ...pillStyle(theme, badge.tone) }}>
         <Text numberOfLines={1} style={{ color, fontSize: fontSize.meta, fontWeight: "600" }}>{badge.label}</Text>
       </View>
-      {onOpen ? <Pressable accessibilityRole="button" accessibilityLabel={t("designs.cardOverview")} onPress={onOpen}
-        style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 2, minHeight: 32, paddingHorizontal: 8, borderRadius: radius.md, borderWidth: hairline,
-          borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface0 })}>
-        <Text numberOfLines={1} style={{ color: colors.accent, fontSize: fontSize.meta, fontWeight: "600" }}>{t("designs.cardOverview")}</Text>
-        <Icon name="ChevronRight" size={13} color={colors.accent} />
-      </Pressable> : null}
     </View>
     {status.stageArtboards?.length ? <View style={{ gap: 6 }}>
       {status.stageArtboards.map(stage => <View key={stage.stageId} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -162,9 +157,19 @@ export function DesignStatusCard({ theme, status, onOpen, onOpenArtboard, onOpen
         <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta }}>{report.title}</Text>
       </Pressable>)}
     </View> : null}
-    <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{meta}</Text>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
-      {stats.map(text => <Text key={text} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{text}</Text>)}
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        {meta ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{meta}</Text> : null}
+        {stats.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+          {stats.map(text => <Text key={text} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{text}</Text>)}
+        </View> : null}
+      </View>
+      {onOpen ? <Pressable accessibilityRole="button" accessibilityLabel={t("designs.cardOverview")} onPress={onOpen}
+        style={({ pressed }) => ({ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 2, minHeight: 32, paddingHorizontal: 8, borderRadius: radius.md, borderWidth: hairline,
+          borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface0 })}>
+        <Text numberOfLines={1} style={{ color: colors.accent, fontSize: fontSize.meta, fontWeight: "600" }}>{t("designs.cardOverview")}</Text>
+        <Icon name="ChevronRight" size={13} color={colors.accent} />
+      </Pressable> : null}
     </View>
   </View>;
 }

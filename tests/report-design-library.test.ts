@@ -177,7 +177,14 @@ describe("DesignLibrary", () => {
 
     const created = await createLibraryDesign("ws-622f6d5cd2b0", "新设计稿", env);
     const dir = path.join(root, "plugin-data", "project-notes", "designs", created.key, created.slug);
-    expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).title).toBe("新设计稿");
+    const manifest = JSON.parse(await readFile(path.join(dir, "design.json"), "utf8"));
+    expect(manifest.title).toBe("新设计稿");
+    expect(manifest.stages).toEqual([{ id: "initial", title: "初始", kind: "custom", order: 1 }]);
+    expect(manifest.artboards).toEqual([{ id: "starter", title: "空白画板", file: "index.html", width: 390, height: 844, group: "初始", stageId: "initial", layout: "fixed", viewport: "mobile" }]);
+    const starterHtml = await readFile(path.join(dir, "index.html"), "utf8");
+    expect(starterHtml).toContain('data-dc-starter="true"');
+    expect(starterHtml).toContain("已创建空白设计画板");
+    expect(starterHtml).not.toContain("Ask the agent to draft the first screen");
     await renameLibraryDesign(created.key, created.slug, "改名后的设计稿", env);
     expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).title).toBe("改名后的设计稿");
     expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).artboards).toHaveLength(1);

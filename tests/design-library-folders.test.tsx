@@ -6,12 +6,17 @@ import type { PluginRpcContract } from "@getpaseo/plugin";
 
 // The library home is folders first: designs sharing a workspace/task folder sit behind one folder card,
 // and only opening that folder lists its designs.
-const host = vi.hoisted(() => ({ handlers: new Map<string, (input: unknown) => Promise<unknown>>() }));
+const host = vi.hoisted(() => ({ handlers: new Map<string, (input: unknown) => Promise<unknown>>(), canvasProps: [] as Array<Record<string, unknown>> }));
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", Platform: { OS: "web" },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1200, height: 800, scale: 1, fontScale: 1 }),
 }));
-vi.mock("../client/design-canvas-view", () => ({ DesignCanvasView: (props: { entry: { slug: string } }) => createElement("CanvasView", { slug: props.entry.slug }) }));
+vi.mock("../client/design-canvas-view", () => ({
+  DesignCanvasView: (props: { entry: { slug: string } } & Record<string, unknown>) => {
+    host.canvasProps.push(props);
+    return createElement("CanvasView", { slug: props.entry.slug });
+  },
+}));
 vi.mock("@getpaseo/plugin/client", () => ({
   usePaseo: () => ({}),
   useAgent: () => null,
@@ -75,5 +80,28 @@ describe("DesignsPanel folders", () => {
     expect(canvases[0]!.props.slug).toBe("today-focus");
     const labels = renderer.root.findAll(node => String(node.type) === "Pressable").map(node => String(node.props.accessibilityLabel ?? ""));
     expect(labels.some(label => label.includes("打开文件夹"))).toBe(false);
+  });
+  it("renders only the canvas itself when a design is selected and forwards close, rename and storage actions", async () => {
+    host.canvasProps.length = 0;
+    host.handlers.set("project-notes.design-library.list", async () => ({ designs: [
+      design({ key: "note-task-1", slug: "today-focus", title: "随手记 · 今日一页", noteId: "task-1", folderKey: "note-task-1", folderTitle: "随手记" }),
+    ] }));
+    host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [], modules: [] }));
+    const onClose = vi.fn();
+    const renderer: ReactTestRenderer = await act(async () => create(createElement(QueryClientProvider, { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
+      createElement(DesignsPanel, { theme, open: true, direct: true, focusNoteId: "task-1", onClose }))));
+    for (let i = 0; i < 30 && host.canvasProps.length === 0; i += 1) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    }
+    const tree = JSON.stringify(renderer.toJSON());
+    expect(tree).not.toContain("存储与保留");
+    expect(tree).not.toContain("返回看板");
+    const props = host.canvasProps.at(-1)!;
+    expect(typeof props.onClose).toBe("function");
+    expect(typeof props.onRenameDesign).toBe("function");
+    expect(typeof props.onOpenStorage).toBe("function");
+    await act(async () => { (props.onClose as () => void)(); });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async () => renderer.unmount());
   });
 });

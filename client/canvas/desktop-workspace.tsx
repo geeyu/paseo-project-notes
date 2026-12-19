@@ -1,4 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import { usePaseo } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -21,9 +22,11 @@ import {
   changeKindKey,
   changeMarkKey,
   groupArtboardsByStage,
+  isStarterPlaceholderDesign,
   needsDevSyncOf,
   openDecisionsOf,
   pendingChangeOf,
+  starterDraftPrompt,
 } from "../../shared/canvas/view";
 import type { DesignLibraryEntryView } from "../../shared/report";
 import type { CallRpc } from "../design-canvas-view";
@@ -51,6 +54,8 @@ export interface DesktopWorkspaceProps {
   initialReportId?: string | null;
   initialArtboardId?: string | null;
   onStartImplementation?(input: { slug: string; title: string; prompt: string }): Promise<"agent" | "chat">;
+  onRenameDesign?(): void;
+  onOpenStorage?(): void;
 }
 
 function describe(error: unknown): string {
@@ -78,8 +83,11 @@ export function DesktopWorkspace({
   initialReportId,
   initialArtboardId,
   onStartImplementation,
+  onRenameDesign,
+  onOpenStorage,
 }: DesktopWorkspaceProps) {
   const colors = theme.colors;
+  const paseo = usePaseo();
   const queryClient = useQueryClient();
   const t = useCallback<Translate>((key, values) => translate(key, values ? Object.fromEntries(Object.entries(values).map(([name, value]) => [name, String(value)])) : undefined), [translate]);
   const muted = colors.foregroundMuted;
@@ -123,6 +131,7 @@ export function DesktopWorkspace({
   const workflow = view?.workflow ?? null;
   const manifest = view?.manifest ?? null;
   const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
+  const starter = isStarterPlaceholderDesign(view);
   const { groups, other } = useMemo(() => workflow ? groupArtboardsByStage(view?.stages ?? [], view?.artboards ?? []) : { groups: [], other: [] }, [view?.stages, view?.artboards, workflow]);
   const openDecisionList = workflow ? openDecisionsOf(workflow) : [];
   const blockingDecisions = workflow ? blockingOpenDecisions(workflow) : [];
@@ -274,6 +283,26 @@ export function DesktopWorkspace({
     });
   }, [callRpc, entry.slug, manifest, onStartImplementation, runAction, t, workspaceId]);
 
+  const askAgentDraft = useCallback(async () => {
+    if (!entry.slug || !manifest || actionBusy) return;
+    if (!entry.agentId) {
+      setNotice(null);
+      setActionError(t("starterNoAgent"));
+      return;
+    }
+    setActionBusy("draft");
+    setActionError(null);
+    setNotice(null);
+    try {
+      await paseo.agents.ref(entry.agentId).send(starterDraftPrompt(manifest.title, entry.slug));
+      setNotice(t("starterDraftSent"));
+    } catch (failure) {
+      setActionError(t("starterDraftFailed", { error: describe(failure) }));
+    } finally {
+      setActionBusy(null);
+    }
+  }, [actionBusy, entry.agentId, entry.slug, manifest, paseo, t]);
+
   const openDevPage = () => {
     const first = view?.devAgents[0];
     if (first && openAgent) openAgent(first.agentId);
@@ -299,6 +328,9 @@ export function DesktopWorkspace({
 
   const primary = (() => {
     if (isReadOnly || !manifest) return { key: "share", label: t("actionShare"), disabled: actionBusy !== null, onPress: () => void publishAction() };
+    if (workflow?.state === "drafting" && starter) {
+      return { key: "ask-agent-draft", label: t("actionAskAgentDraft"), disabled: actionBusy !== null, onPress: () => void askAgentDraft() };
+    }
     if (workflow?.state === "drafting" || workflow?.state === "in_review") {
       return { key: "confirm-design", label: t("actionConfirmDesign"), disabled: actionBusy !== null, onPress: () => { setActionError(null); setConfirm("approve"); } };
     }
@@ -434,6 +466,18 @@ export function DesktopWorkspace({
         </View> : null}
         <View style={{ flex: 1 }} />
         {actionBusy ? <Text style={{ color: muted, fontSize: FONT.meta }}>{t("loading")}</Text> : null}
+        {onRenameDesign ? <Pressable accessibilityRole="button" accessibilityLabel={t("renameDesign")} onPress={onRenameDesign}
+          style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+          <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("renameDesign")}</Text>
+        </Pressable> : null}
+        {onOpenStorage ? <Pressable accessibilityRole="button" accessibilityLabel={t("menuOpenStorage")} onPress={onOpenStorage}
+          style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+          <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("menuOpenStorage")}</Text>
+        </Pressable> : null}
+        {!isReadOnly && workflow?.state === "drafting" && starter ? <Pressable accessibilityRole="button" accessibilityLabel={t("actionConfirmDesign")} disabled={actionBusy !== null} onPress={() => { setActionError(null); setConfirm("approve"); }}
+          style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, opacity: actionBusy ? 0.5 : 1 }}>
+          <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("actionConfirmDesign")}</Text>
+        </Pressable> : null}
         <Pressable accessibilityRole="button" accessibilityLabel={t("desktopDrawerToggle")} onPress={() => setDrawerOpen(value => !value)}
           style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: drawerOpen ? colors.accent : colors.border, backgroundColor: drawerOpen ? colors.surface2 : colors.surface1 }}>
           <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopDrawerToggle")}</Text>

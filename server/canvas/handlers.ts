@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { artboardKind, type Comment, type DesignWorkflowFile } from "../../shared/canvas/design";
@@ -38,6 +38,7 @@ import {
   watchHome,
 } from "../../shared/canvas/rpc";
 import { assertSafeSegment, designLibraryRoot, restoreDesignSnapshot, snapshotDesign } from "../design-library";
+import { paseoHome } from "../store";
 import { designDir, designKeyFor, designRoot } from "./paths";
 import * as store from "./store";
 import * as sync from "./sync";
@@ -75,6 +76,20 @@ async function taskAgents(paseo: unknown, itemId: string): Promise<TaskAgentEntr
 
 function implementationAgents(entries: readonly TaskAgentEntry[]): TaskAgentEntry[] {
   return entries.filter((entry) => entry.agent.labels?.[DESIGN_AGENT_LABEL] !== "true");
+}
+
+/** Agents of manually bound conversations are linked chats, never development pages to sync baselines into. */
+async function boundAgentIds(itemId: string): Promise<Set<string>> {
+  const dir = path.join(paseoHome(), "plugin-data", "project-notes", "launches");
+  const files = await readdir(dir).catch(() => [] as string[]);
+  const ids = new Set<string>();
+  await Promise.all(files.filter(name => name.endsWith(".json")).map(async (name) => {
+    try {
+      const raw = JSON.parse(await readFile(path.join(dir, name), "utf8")) as { itemId?: unknown; agentId?: unknown; bound?: unknown } | null;
+      if (raw && raw.itemId === itemId && raw.bound === true && typeof raw.agentId === "string" && raw.agentId) ids.add(raw.agentId);
+    } catch { /* one unreadable record must not hide the rest */ }
+  }));
+  return ids;
 }
 
 function noteIdFromDesignKey(key: string | null): string | null {
@@ -224,8 +239,9 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     }
     const view = await store.viewDesign(root, slug);
     const itemId = noteIdFromDesignKey(libraryKeyFor(root, workspaceId));
+    const bound = itemId ? await boundAgentIds(itemId) : new Set<string>();
     const devAgents = itemId
-      ? implementationAgents(await taskAgents(paseo, itemId)).map((entry) => ({
+      ? implementationAgents(await taskAgents(paseo, itemId)).filter((entry) => !bound.has(entry.agent.id)).map((entry) => ({
           agentId: entry.agent.id,
           title: entry.agent.title?.trim() || entry.agent.id,
           status: entry.agent.status ?? "unknown",
@@ -527,7 +543,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         workflow,
       };
     }
-    const agents = itemId ? implementationAgents(await taskAgents(paseo, itemId)) : [];
+    const bound = itemId ? await boundAgentIds(itemId) : new Set<string>();
+    const agents = itemId ? implementationAgents(await taskAgents(paseo, itemId)).filter((entry) => !bound.has(entry.agent.id)) : [];
     const target = targetAgentId
       ? agents.find((entry) => entry.agent.id === targetAgentId)
       : agents[0];

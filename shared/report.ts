@@ -560,6 +560,10 @@ export const designLibraryEntrySchema = z.object({
   agentId: z.string().max(160).nullable().optional(),
   /** The Paseo workspace of the note's newest launch, where a separate implementation agent starts; null when archived. */
   workspaceId: z.string().max(160).nullable().optional(),
+  /** The board project of the note this design belongs to, so starting implementation needs no dashboard read. */
+  noteProjectId: z.string().max(512).optional(),
+  /** The repository chosen on the note, when one is set. */
+  noteRepoId: z.string().max(512).nullable().optional(),
   /** Folder grouping on the library home: one workspace/task folder holds all its designs. */
   folderKey: z.string().max(200).optional(),
   folderTitle: z.string().max(200).optional(),

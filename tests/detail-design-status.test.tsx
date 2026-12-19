@@ -112,6 +112,23 @@ describe("board card design pill and detail design status", () => {
     }
   });
 
+  it("omits zero-count stats from the design status card", async () => {
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(createElement(DesignStatusCard, {
+        theme,
+        status: { ...statusBase, openDecisions: 0, openComments: 0, reportCount: 0 },
+        onOpen: vi.fn(),
+      }));
+    });
+    const tree = textOf(renderer);
+    expect(tree).not.toContain("0 项待拍板");
+    expect(tree).not.toContain("0 条未解决批注");
+    expect(tree).not.toContain("0 份内附报告");
+    expect(tree).toContain("总览与决策");
+    await act(async () => renderer.unmount());
+  });
+
   it("renders the design status card with stage artboard pills, report buttons and an overview entry", async () => {
     const onOpen = vi.fn();
     const onOpenArtboard = vi.fn();
@@ -180,7 +197,7 @@ describe("board card design pill and detail design status", () => {
     const create = host.calls.find(call => call.name === "project-notes.design-library.create");
     expect(create?.input).toEqual({ folderKey: `note-${item.id}`, title: item.title });
     await waitFor(() => onOpenDesignArtboard.mock.calls.length > 0);
-    expect(onOpenDesignArtboard).toHaveBeenCalledWith("index");
+    expect(onOpenDesignArtboard).toHaveBeenCalledWith("starter");
     await act(async () => renderer.unmount());
   });
 });

@@ -70,7 +70,7 @@ describe("design status", () => {
     await seedDesign(root);
     const service = new DesignStatusService({
       root: () => root,
-      noteLaunchRecords: async () => [{ itemId, agentId: "agent-dev", workflowStage: "implement" }],
+      noteLaunchRecords: async () => [{ itemId, agentId: "agent-dev", workflowStage: "implement", stage: "started", archivedAt: null }],
     });
     const status = await service.status([itemId, "tel-unknown"]);
     expect(status[itemId]).toMatchObject({
@@ -101,7 +101,7 @@ describe("design status", () => {
     await seedDesign(root);
     const service = new DesignStatusService({
       root: () => root,
-      noteLaunchRecords: async () => [{ itemId, agentId: "agent-dev", workflowStage: "implement" }],
+      noteLaunchRecords: async () => [{ itemId, agentId: "agent-dev", workflowStage: "implement", stage: "started", archivedAt: null }],
     });
     const dir = join(root, key, "checkout");
     await writeFile(join(dir, "workflow.json"), JSON.stringify({
@@ -114,6 +114,19 @@ describe("design status", () => {
       decisions: [],
       updatedAt: "2026-12-19T00:00:00.000Z",
     }));
+    expect((await service.status([itemId]))[itemId]!.needsDevSync).toBe(false);
+  });
+
+  it("does not count a manually bound conversation as a development page needing sync", async () => {
+    const root = await home();
+    await seedDesign(root);
+    const service = new DesignStatusService({
+      root: () => root,
+      noteLaunchRecords: async () => [
+        { itemId, agentId: "agent-bound", workflowStage: "implement", stage: "started", archivedAt: null, bound: true },
+        { itemId, agentId: "agent-design", workflowStage: "design", stage: "started", archivedAt: null },
+      ],
+    });
     expect((await service.status([itemId]))[itemId]!.needsDevSync).toBe(false);
   });
 

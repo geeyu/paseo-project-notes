@@ -4,7 +4,7 @@ import { manifestSchema, normalizeStages, type AttachedReportKind, type Manifest
 import { stageIdOf } from "../shared/canvas/view";
 import type { DesignStatus } from "../shared/launch";
 import { daemonHome } from "./steerable-providers";
-import { isImplementationStage, listDesigns, needsDevSyncFor, readDesignState } from "./design-library";
+import { isImplementationLaunch, listDesigns, needsDevSyncFor, readDesignState } from "./design-library";
 
 const MAX_ITEMS = 100;
 const MAX_STAGE_ARTBOARDS = 24;
@@ -23,6 +23,8 @@ export interface LaunchAgentRecordLite {
   agentId?: string | null;
   workflowStage?: string | null;
   archivedAt?: string | null;
+  stage?: string | null;
+  bound?: boolean | null;
 }
 
 /** `$PASEO_HOME/plugin-data/project-notes/designs` — the single flat design library. */
@@ -43,6 +45,8 @@ async function defaultNoteLaunchRecords(): Promise<LaunchAgentRecordLite[]> {
         agentId: text(record.agentId),
         workflowStage: text(record.workflowStage),
         archivedAt: text(record.archivedAt),
+        stage: text(record.stage),
+        bound: record.bound === true,
       });
     } catch { /* one unreadable launch record must not hide the rest */ }
   }));
@@ -112,7 +116,7 @@ export class DesignStatusService {
         const activeImplementationAgentIds = [
           ...new Set(
             launchRecords
-              .filter(record => record.itemId === id && !record.archivedAt && record.agentId && isImplementationStage(record.workflowStage))
+              .filter(record => record.itemId === id && isImplementationLaunch(record))
               .map(record => record.agentId!),
           ),
         ];

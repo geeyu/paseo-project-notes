@@ -95,7 +95,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         queryClient.invalidateQueries({ queryKey: ["project-notes", "design"] }),
         queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] }),
       ]);
-      if (onOpenDesignArtboard) onOpenDesignArtboard("index");
+      if (onOpenDesignArtboard) onOpenDesignArtboard("starter");
       else onOpenDesign?.();
     } catch (failure) {
       setActionError(failure instanceof Error ? failure.message : t("board.operationFailed"));
