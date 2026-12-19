@@ -325,7 +325,7 @@ export default function contribute(server: PluginServerContext) {
   handle(bindNewNoteRpc, (input, { paseo }) => launches.bindNew(input, paseo));
   handle(spaceDraftRpc, async ({ agentId, refine }, { paseo }) => {
     const library = await taxonomy.read(() => legacyPools(paseo)).catch(() => null);
-    const pools = library?.pools.map(({ id, name }) => ({ id, name })) ?? [];
+    const pools = library?.pools.map(({ id, name, repoIds }) => ({ id, name, repoIds })) ?? [];
     return launches.draftFromAgent(agentId, paseo, {
       pools,
       ...(refine ? { analyze: input => new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, INBOX_PROJECT_ID), analysisPrompt).analyze(input, 6_000) } : {}),
