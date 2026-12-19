@@ -459,4 +459,34 @@ describe("design library hardening", () => {
       if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
     }
   });
+
+  it("collects all non-archived workspaceIds for a task and forwards workspaceDesignKey", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-design-workspaces-"));
+    directories.push(root);
+    const previous = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = root;
+    try {
+      const designDir = path.join(root, "plugin-data", "project-notes", "designs", "note-task-9", "v6");
+      await mkdir(designDir, { recursive: true });
+      await writeFile(path.join(designDir, "design.json"), JSON.stringify({ version: 1, title: "V6", kind: "prototype", artboards: [{ id: "a", title: "页", file: "a.html", width: 390 }] }), "utf8");
+      await writeFile(path.join(designDir, "a.html"), "<!doctype html><h1>页</h1>", "utf8");
+      const view = await buildDesignLibraryView({
+        readBoards: async () => [],
+        readLaunchRecords: async () => ({
+          records: [
+            { launchId: "b1", stage: "started", itemId: "task-9", workspaceId: "wks_bound", agentId: "a1", error: null, at: "2026-12-18T18:00:00.000Z", archivedAt: null, bound: true },
+            { launchId: "l1", stage: "started", itemId: "task-9", workspaceId: "wks_child", agentId: "a2", error: null, at: "2026-12-19T02:00:00.000Z", archivedAt: null },
+            { launchId: "l2", stage: "started", itemId: "task-9", workspaceId: "wks_archived", agentId: "a3", error: null, at: "2026-12-19T03:00:00.000Z", archivedAt: "2026-12-19T04:00:00.000Z" },
+          ],
+        }),
+      }, "designs", "ws-abcdef012345");
+      expect(view.workspaceDesignKey).toBe("ws-abcdef012345");
+      expect(view.designs.find(item => item.slug === "v6")).toMatchObject({
+        workspaceId: "wks_child",
+        workspaceIds: ["wks_bound", "wks_child"],
+      });
+    } finally {
+      if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
+    }
+  });
 });

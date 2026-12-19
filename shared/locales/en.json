@@ -824,6 +824,8 @@
     "loadFailed": "Could not load the design library: {message}",
     "noTaskDesignTitle": "No design for this task yet",
     "noTaskDesignBody": "Once the design agent draws artboards in this task's session, they open here directly; other tasks' designs are never mixed in.",
+    "noSpaceDesignTitle": "No design in this Space yet",
+    "noSpaceDesignBody": "Ask an agent in this Space to create a design canvas, or link a task first; designs from other Spaces are never mixed in.",
     "openLibrary": "Open design library",
     "openWhiteboard": "Open design whiteboard: {title}",
     "switchDesign": "Switch design"

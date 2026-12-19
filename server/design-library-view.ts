@@ -29,10 +29,15 @@ export interface DesignLibraryView {
   designs: DesignLibraryEntryView[];
   folders: Array<{ key: string; title?: string; note?: string; updatedAt?: string }>;
   attachedReports: AttachedReportSummary[];
+  workspaceDesignKey?: string | null;
 }
 
 /** Aggregates the design library list: manifests, note bindings, workflow state, comments and attached reports. */
-export async function buildDesignLibraryView(deps: DesignLibraryViewDeps, filter?: "all" | "designs" | "reports"): Promise<DesignLibraryView> {
+export async function buildDesignLibraryView(
+  deps: DesignLibraryViewDeps,
+  filter?: "all" | "designs" | "reports",
+  workspaceDesignKey?: string | null,
+): Promise<DesignLibraryView> {
   const [entries, boards, folderMeta, designMetas, pools] = await Promise.all([
     listDesigns(),
     deps.readBoards().catch(() => []),
@@ -51,11 +56,17 @@ export async function buildDesignLibraryView(deps: DesignLibraryViewDeps, filter
   ]);
   const agentByNote = new Map<string, string>();
   const workspaceByNote = new Map<string, string>();
+  const workspaceIdsByNote = new Map<string, Set<string>>();
   const implAgentsByNote = new Map<string, Set<string>>();
   for (const record of [...launchRecords].sort((a, b) => a.at.localeCompare(b.at))) {
     const liveAgent = Boolean(record.agentId) && !record.archivedAt && (!activeAgentIds || activeAgentIds.has(record.agentId!));
     if (record.itemId && liveAgent) agentByNote.set(record.itemId, record.agentId!);
-    if (record.itemId && record.workspaceId && !record.archivedAt) workspaceByNote.set(record.itemId, record.workspaceId);
+    if (record.itemId && record.workspaceId && !record.archivedAt) {
+      workspaceByNote.set(record.itemId, record.workspaceId);
+      let set = workspaceIdsByNote.get(record.itemId);
+      if (!set) { set = new Set<string>(); workspaceIdsByNote.set(record.itemId, set); }
+      set.add(record.workspaceId);
+    }
   }
   for (const itemId of new Set(launchRecords.flatMap(record => record.itemId ? [record.itemId] : []))) {
     const ids = resolveTaskDevAgentIds(launchRecords, itemId, activeAgentIds);
@@ -69,13 +80,17 @@ export async function buildDesignLibraryView(deps: DesignLibraryViewDeps, filter
     }
   }
   const root = designLibraryRoot();
-  const viewForNote = (noteId: string | undefined, note: BoardSnapshot["items"][number] | undefined, poolId: string | null) => ({
-    archived: note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false,
-    ...(noteId ? { noteId, agentId: agentByNote.get(noteId) ?? null, workspaceId: workspaceByNote.get(noteId) ?? null } : {}),
-    ...(note ? { noteTitle: note.title, noteProjectId: note.projectId, ...(note.repoId ? { noteRepoId: note.repoId } : {}) } : {}),
-    poolId,
-    ...(note && note.kind === "task" ? { taskStatus: note.status } : {}),
-  });
+  const viewForNote = (noteId: string | undefined, note: BoardSnapshot["items"][number] | undefined, poolId: string | null) => {
+    const workspaceIds = noteId ? [...(workspaceIdsByNote.get(noteId) ?? [])] : [];
+    return {
+      archived: note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false,
+      ...(noteId ? { noteId, agentId: agentByNote.get(noteId) ?? null, workspaceId: workspaceByNote.get(noteId) ?? null } : {}),
+      ...(workspaceIds.length ? { workspaceIds } : {}),
+      ...(note ? { noteTitle: note.title, noteProjectId: note.projectId, ...(note.repoId ? { noteRepoId: note.repoId } : {}) } : {}),
+      poolId,
+      ...(note && note.kind === "task" ? { taskStatus: note.status } : {}),
+    };
+  };
   const refsOf = (artboards: Array<{ id: string; title: string; file: string; width?: number; height?: number; group?: string }>) =>
     artboards.map(artboard => ({ id: artboard.id, title: artboard.title, file: artboard.file,
       ...(artboard.width ? { width: artboard.width } : {}), ...(artboard.height ? { height: artboard.height } : {}),
@@ -182,5 +197,5 @@ export async function buildDesignLibraryView(deps: DesignLibraryViewDeps, filter
       : allDesigns;
   attachedReports.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
   const folders = Object.entries(folderMeta).map(([key, meta]) => ({ key, ...(meta.title ? { title: meta.title } : {}), ...(meta.note ? { note: meta.note } : {}), ...(meta.updatedAt ? { updatedAt: meta.updatedAt } : {}) }));
-  return { designs, folders, attachedReports };
+  return { designs, folders, attachedReports, ...(workspaceDesignKey !== undefined ? { workspaceDesignKey } : {}) };
 }

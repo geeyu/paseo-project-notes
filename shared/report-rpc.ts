@@ -17,11 +17,17 @@ import {
 
 export const designLibraryListRpc = defineRpc({
   name: "project-notes.design-library.list",
-  input: z.object({ filter: z.enum(["all", "designs", "reports"]).optional() }),
+  input: z.object({
+    filter: z.enum(["all", "designs", "reports"]).optional(),
+    /** Optional Paseo workspace id; when set, the server resolves its directory design key (`ws-<hash>`) for Space-scoped lookup. */
+    workspaceId: z.string().min(1).max(160).optional(),
+  }),
   output: z.object({
     designs: z.array(designLibraryEntrySchema),
     folders: z.array(designLibraryFolderEntrySchema).optional(),
     attachedReports: z.array(attachedReportSummarySchema).optional(),
+    /** Directory-derived design key (`ws-<hash>`) of the requested `workspaceId`, when resolvable. */
+    workspaceDesignKey: z.string().max(128).nullable().optional(),
   }),
 });
 

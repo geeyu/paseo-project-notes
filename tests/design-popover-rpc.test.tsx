@@ -7,12 +7,13 @@ import { listDesigns } from "../shared/canvas/rpc";
 import { setTextSource, translator } from "../shared/i18n";
 import type { CallRpc } from "../client/canvas/types";
 
-type ProbeDesign = { key: string; slug: string; title: string; kind: string; live: boolean; archived: boolean; artboards: string[]; artboardRefs: string[]; workspaceId?: string; folderKey?: string; noteId?: string; updatedAt?: string; createdAt?: string };
+type ProbeDesign = { key: string; slug: string; title: string; kind: string; live: boolean; archived: boolean; artboards: string[]; artboardRefs: string[]; workspaceId?: string; workspaceIds?: string[]; folderKey?: string; noteId?: string; updatedAt?: string; createdAt?: string };
 const defaultDesigns: ProbeDesign[] = [{ key: "note-task-1", slug: "home", title: "首页", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [] }];
 const probe = vi.hoisted(() => ({
   views: [] as Array<{ rpc?: CallRpc; entry?: { key: string; slug: string }; compact?: boolean; onClose?: () => void }>,
   hostRpcContracts: [] as string[],
   designs: [] as ProbeDesign[],
+  workspaceDesignKey: null as string | null,
   platform: "web",
 }));
 
@@ -35,7 +36,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
     return async (input: unknown) => {
       await contract.input.parseAsync(input);
       if (contract.name === "project-notes.design-library.list") {
-        return { designs: probe.designs };
+        return { designs: probe.designs, ...(probe.workspaceDesignKey ? { workspaceDesignKey: probe.workspaceDesignKey } : {}) };
       }
       if (contract.name === "project-notes.media.read") {
         const refs = (input as { refs: string[] }).refs;
@@ -191,49 +192,83 @@ describe("DesignPopover RPC routing", () => {
     await act(async () => tree.unmount());
   });
 
-  it("picks the latest design for the Space, then the newest library design, and skips reports", async () => {
+  it("stays strictly scoped to the current task or Space in latest mode and never crosses Spaces", async () => {
+    probe.workspaceDesignKey = null;
     probe.designs = [
-      { key: "note-task-1", slug: "old-task", title: "当前任务设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [], noteId: "task-1", updatedAt: "2026-12-15T00:00:00.000Z", createdAt: "2026-12-15T00:00:00.000Z" },
+      { key: "note-task-1", slug: "old-task", title: "当前任务设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [], noteId: "task-1", workspaceId: "ws-newer", workspaceIds: ["ws-bound-earlier", "ws-newer"], updatedAt: "2026-12-15T00:00:00.000Z", createdAt: "2026-12-15T00:00:00.000Z" },
       { key: "note-task-1", slug: "report-home", title: "任务日报", kind: "report", live: true, archived: false, artboards: [], artboardRefs: [], noteId: "task-1", updatedAt: "2026-12-19T00:00:00.000Z", createdAt: "2026-12-19T00:00:00.000Z" },
       { key: "ws-other", slug: "newer", title: "其他空间新设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [], workspaceId: "ws-2", updatedAt: "2026-12-18T00:00:00.000Z", createdAt: "2026-12-18T00:00:00.000Z" },
-      { key: "ws-1", slug: "space-newest", title: "本空间最新设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [], workspaceId: "ws-1", updatedAt: "2026-12-17T00:00:00.000Z", createdAt: "2026-12-17T00:00:00.000Z" },
+      { key: "ws-dir-hash", slug: "space-newest", title: "本空间独立设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [], updatedAt: "2026-12-17T00:00:00.000Z", createdAt: "2026-12-17T00:00:00.000Z" },
     ];
     probe.views.length = 0;
     const byTask = await mount(createElement(DesignPopover, { ...props, mode: "latest", workspaceId: "ws-1", itemId: "task-1" }));
     expect(probe.views.at(-1)?.entry?.slug).toBe("old-task");
     await act(async () => byTask.unmount());
     probe.views.length = 0;
-    const bySpace = await mount(createElement(DesignPopover, { ...props, mode: "latest", workspaceId: "ws-1", itemId: undefined }));
-    expect(probe.views.at(-1)?.entry?.slug).toBe("space-newest");
-    await act(async () => bySpace.unmount());
+    // An earlier Space bound to the task still matches via workspaceIds even after a newer Space launched for the same task.
+    const byEarlierBoundSpace = await mount(createElement(DesignPopover, { ...props, mode: "latest", workspaceId: "ws-bound-earlier", itemId: undefined }));
+    expect(probe.views.at(-1)?.entry?.slug).toBe("old-task");
+    await act(async () => byEarlierBoundSpace.unmount());
     probe.views.length = 0;
-    const global = await mount(createElement(DesignPopover, { ...props, mode: "latest", workspaceId: "ws-empty", itemId: undefined }));
-    expect(probe.views.at(-1)?.entry?.slug).toBe("newer");
+    // An unbound Space matches its own standalone design directory via workspaceDesignKey.
+    probe.workspaceDesignKey = "ws-dir-hash";
+    const byDirKey = await mount(createElement(DesignPopover, { ...props, mode: "latest", workspaceId: "ws-standalone", itemId: undefined }));
+    expect(probe.views.at(-1)?.entry?.slug).toBe("space-newest");
+    await act(async () => byDirKey.unmount());
+    probe.workspaceDesignKey = null;
+    probe.views.length = 0;
+    // A Space with no design of its own shows an honest empty state instead of opening another Space's design.
+    const emptySpace = await mount(createElement(DesignPopover, { ...props, mode: "latest", workspaceId: "ws-empty", itemId: undefined }));
+    expect(probe.views).toHaveLength(0);
+    expect(JSON.stringify(emptySpace.toJSON())).toContain("当前 Space 还没有设计");
+    await act(async () => emptySpace.unmount());
   });
 
-  it("mounts the latest-design dialog in an unbound chat footer", async () => {
+  it("passes the bound task itemId from ChatNoteFooter to latest-design and isolates unbound Spaces", async () => {
     probe.platform = "ios";
     probe.designs = [
-      { key: "note-other", slug: "latest", title: "最新设计稿", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [], updatedAt: "2026-12-19T00:00:00.000Z", createdAt: "2026-12-19T00:00:00.000Z" },
-      { key: "note-other", slug: "report", title: "报告", kind: "report", live: true, archived: false, artboards: [], artboardRefs: [], updatedAt: "2026-12-20T00:00:00.000Z", createdAt: "2026-12-20T00:00:00.000Z" },
+      { key: "note-task-1", slug: "bound-v6", title: "当前任务设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [], noteId: "task-1", workspaceId: "wks_other_child", updatedAt: "2026-12-18T00:00:00.000Z", createdAt: "2026-12-18T00:00:00.000Z" },
+      { key: "note-other", slug: "foreign-latest", title: "别的空间最新设计", kind: "design", live: true, archived: false, artboards: [], artboardRefs: [], noteId: "other", workspaceId: "wks_foreign", updatedAt: "2026-12-20T00:00:00.000Z", createdAt: "2026-12-20T00:00:00.000Z" },
     ];
-    openLatestDesignDialog("wks_1", "agent-1");
-    const client = { rpc: vi.fn(async (contract: { name: string }) => contract.name === "project-notes.design-library.list" ? { designs: probe.designs } : { note: null }) };
+    // Bound Space clicking the header palette button without itemId still resolves its bound task's design (never foreign-latest).
+    openLatestDesignDialog("wks_1");
+    const boundClient = {
+      rpc: vi.fn(async (contract: { name: string }) => {
+        if (contract.name === "project-notes.workspace-note") return { note: { projectId: "__inbox__", itemId: "task-1", title: "重构项目插件", status: "doing", workType: "requirement" } };
+        if (contract.name === "project-notes.design-library.list") return { designs: probe.designs };
+        return {};
+      }),
+    };
     const directory = { ready: () => true, get: () => ({ workspaceId: "wks_1" }), list: () => [], subscribe: () => () => undefined, version: () => 1, dispose: () => undefined };
-    const tree = await act(async () => create(createElement(ChatNoteFooter, {
-      agentId: "agent-1", openScreen: () => undefined, theme, host: { id: "host", label: "Paseo" }, layout: { compact: true, platform: "ios" }, client, directory,
+    const boundTree = await act(async () => create(createElement(ChatNoteFooter, {
+      agentId: "agent-1", openScreen: () => undefined, theme, host: { id: "host", label: "Paseo" }, layout: { compact: true, platform: "ios" }, client: boundClient, directory,
     } as never)));
     for (let i = 0; i < 20 && probe.views.length === 0; i += 1) await act(async () => { await Promise.resolve(); });
-    expect(JSON.stringify(tree.toJSON())).toContain("这个 Space 还没有绑定任务");
-    expect(probe.views.at(-1)?.entry?.slug).toBe("latest");
-    expect(tree.root.findAllByType("RNModal" as never)).toHaveLength(1);
-    await act(async () => tree.unmount());
+    expect(probe.views.at(-1)?.entry?.slug).toBe("bound-v6");
+    await act(async () => boundTree.unmount());
+
+    // Unbound Space with no designs of its own mounts the modal with the Space empty state, never foreign-latest.
+    probe.views.length = 0;
+    openLatestDesignDialog("wks_empty", "agent-2");
+    const unboundClient = {
+      rpc: vi.fn(async (contract: { name: string }) => contract.name === "project-notes.design-library.list" ? { designs: probe.designs } : { note: null }),
+    };
+    const unboundDirectory = { ready: () => true, get: () => ({ workspaceId: "wks_empty" }), list: () => [], subscribe: () => () => undefined, version: () => 1, dispose: () => undefined };
+    const unboundTree = await act(async () => create(createElement(ChatNoteFooter, {
+      agentId: "agent-2", openScreen: () => undefined, theme, host: { id: "host", label: "Paseo" }, layout: { compact: true, platform: "ios" }, client: unboundClient, directory: unboundDirectory,
+    } as never)));
+    for (let i = 0; i < 10; i += 1) await act(async () => { await Promise.resolve(); });
+    expect(JSON.stringify(unboundTree.toJSON())).toContain("这个 Space 还没有绑定任务");
+    expect(JSON.stringify(unboundTree.toJSON())).toContain("当前 Space 还没有设计");
+    expect(probe.views).toHaveLength(0);
+    expect(unboundTree.root.findAllByType("RNModal" as never)).toHaveLength(1);
+    await act(async () => unboundTree.unmount());
   });
 
   it("forwards an externally supplied RPC caller to DesignCanvasView for canvas calls", async () => {
     const external = vi.fn(async (contract: PluginRpcContract, input: unknown) => {
       if (contract.name === "project-notes.design-library.list") {
-        return { designs: probe.designs };
+        return { designs: probe.designs, ...(probe.workspaceDesignKey ? { workspaceDesignKey: probe.workspaceDesignKey } : {}) };
       }
       if (contract.name === listDesigns.name) {
         await contract.input.parseAsync(input);
