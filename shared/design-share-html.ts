@@ -35,7 +35,7 @@ const L = {
   decisions: "决策", // i18n-ignore
   chapters: "章节", // i18n-ignore
   boardUnit: "个画板", // i18n-ignore
-  emptyOverview: "${L.emptyOverview}", // i18n-ignore
+  emptyOverview: "暂无总览内容", // i18n-ignore
   noComments: "暂无批注", // i18n-ignore
   commentResolved: "已解决", // i18n-ignore
   commentSent: "已发送", // i18n-ignore
@@ -437,7 +437,7 @@ body.sidebar-collapsed { grid-template-columns:0 minmax(0,1fr); }
     <div class="canvas-scroll" id="canvas-scroll">
       <div class="stage-wrap" id="stage-wrap">
         <div id="frame-scale">
-          <iframe id="stage-frame" title="${L.stagePreview}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals" loading="lazy"${firstBoard ? ` src="${escapeHtml(firstSrc)}" data-board-id="${escapeHtml(firstBoard.id)}"` : ""}></iframe>
+          <iframe id="stage-frame" title="${L.stagePreview}" sandbox="allow-scripts" loading="lazy"${firstBoard ? ` src="${escapeHtml(firstSrc)}" data-board-id="${escapeHtml(firstBoard.id)}"` : ""}></iframe>
         </div>
       </div>
     </div>

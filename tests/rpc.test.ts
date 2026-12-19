@@ -16,6 +16,8 @@ import { workflowsReadRpc } from "../shared/workflows";
 import { closeSpaceRpc, spacePanelRpc } from "../shared/spaces";
 import { designLibraryCleanRpc, designLibraryListRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "../shared/report-rpc";
 import { readTaxonomyRpc, writeTaxonomyRpc } from "../shared/taxonomy";
+import { designLibraryRoot } from "../server/design-library";
+import { keyFromDirectory } from "../server/canvas/paths";
 
 const fields: NoteFields = { kind: "task", title: "上线检查", body: "逐项核对", status: "todo", priority: "high", pinned: false };
 const ready = (provider: string) => ({
@@ -44,7 +46,7 @@ function fakePaseo() {
   const handleFor = (id: string) => {
     let metadata: Record<string, unknown> = {};
     const handle = {
-      id, agents: { create: vi.fn(async (agent: Record<string, unknown>) => once(agent.idempotencyKey, () => { log.agents.push({ workspaceId: id, ...agent }); return agentHandle(`agent-${++agentSequence}`); })) },
+      id, directory: `/repo/git/.worktrees/${id}`, agents: { create: vi.fn(async (agent: Record<string, unknown>) => once(agent.idempotencyKey, () => { log.agents.push({ workspaceId: id, ...agent }); return agentHandle(`agent-${++agentSequence}`); })) },
       metadata, setMetadata: vi.fn(async (patch: Record<string, unknown>) => { for (const [key, value] of Object.entries(patch)) { if (value === null) delete metadata[key]; else metadata[key] = value; } handle.metadata = metadata; }),
       refresh: vi.fn(async () => ({ id, metadata })), current: vi.fn(() => ({ id, metadata })),
       archive: vi.fn(async () => ({ requestId: "r", workspaceId: id, archivedAt: "2026-12-17T00:00:00.000Z", error: null })),
@@ -84,7 +86,7 @@ function fakePaseo() {
       })),
     },
     agents: {
-      list: vi.fn(async () => ({ requestId: "r", entries: [] as unknown[], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } })),
+      list: vi.fn(async (_options?: { page?: { cursor?: string } }): Promise<{ requestId: string; entries: unknown[]; pageInfo: { nextCursor: string | null; prevCursor: string | null; hasMore: boolean } }> => ({ requestId: "r", entries: [] as unknown[], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } })),
       ref: vi.fn((id: string) => ({ id, refresh: vi.fn(async () => null), send: vi.fn(async () => undefined),
         timeline: { refetch: vi.fn(async () => ({ entries: [] as unknown[] })) } })),
     },
@@ -714,7 +716,10 @@ describe("design library and report record RPCs", () => {
     const listedReports = await call(reportListRpc, {});
     expect(listedReports.exports.map(record => [record.id, record.status])).toEqual([["exp-1", "serving"]]);
     expect(listedReports.shareConfig).toEqual({ mode: "lan" });
+    expect(listedReports.hubBindHost).toBeNull();
     expect(listedReports.hostCandidates.at(-1)).toEqual({ address: "127.0.0.1", kind: "local", label: "本机" });
+    await writeFile(join(home, "plugin-data", "project-notes", "report-server.json"), JSON.stringify({ pid: 4242, host: "192.168.1.2", bindHost: "192.168.1.2", port: 18788, startedAt: "2026-01-01T00:00:00.000Z" }), "utf8");
+    expect((await call(reportListRpc, {})).hubBindHost).toBe("192.168.1.2");
     expect(await call(reportShareConfigRpc, { mode: "custom", customOrigin: "https://share.example.com" })).toEqual({ mode: "custom", customOrigin: "https://share.example.com" });
     expect((await call(reportListRpc, {})).shareConfig).toEqual({ mode: "custom", customOrigin: "https://share.example.com" });
     const stopped = await call(reportStopRpc, { id: "exp-1" });
@@ -740,10 +745,10 @@ describe("design library and report record RPCs", () => {
     await mkdir(designDir, { recursive: true });
     await writeFile(join(designDir, "design.json"), JSON.stringify({
       version: 1, title: "登录改造", kind: "prototype",
-      stages: [{ id: "concept", title: "01 概念" }, { id: "screens", title: "02 页面" }],
+      stages: [{ id: "concept", title: "01 概念", kind: "concept", order: 0 }, { id: "screens", title: "02 页面", kind: "screens", order: 1 }],
       artboards: [
         { id: "a1", title: "首页", file: "a1.html", width: 390, height: 844 },
-        { id: "a2", title: "流程", file: "a2.html" },
+        { id: "a2", title: "流程", file: "a2.html", width: 390 },
       ],
     }), "utf8");
     await writeFile(join(designDir, "a1.html"), "<!doctype html><h1>首页</h1>", "utf8");
@@ -767,6 +772,31 @@ describe("design library and report record RPCs", () => {
     expect(unbound.poolId).toBeNull();
     expect(unbound.poolName).toBeUndefined();
     expect(unbound.noteId).toBeUndefined();
+    await cleanup();
+  });
+
+  it("pages through active agents so a live agent on a later page is not treated as a zombie", async () => {
+    const paseo = fakePaseo();
+    const { call, cleanup } = host(paseo);
+    const created = await call(writeBoardRpc, { projectId: "__inbox__", requestId: "rpc-design-page-1", operation: { type: "create", fields } });
+    const itemId = created.itemId;
+    const designDir = join(home, "plugin-data", "project-notes", "designs", `note-${itemId}`, "login");
+    await mkdir(designDir, { recursive: true });
+    await writeFile(join(designDir, "design.json"), JSON.stringify({ version: 1, title: "登录改造", artboards: [{ id: "a1", title: "首页", file: "a1.html", width: 390 }] }), "utf8");
+    await writeFile(join(designDir, "a1.html"), "<!doctype html><h1>首页</h1>", "utf8");
+    const launches = join(home, "plugin-data", "project-notes", "launches");
+    await mkdir(launches, { recursive: true });
+    await writeFile(join(launches, "launch-design-page2.json"), JSON.stringify({
+      launchId: "launch-design-page2", inputHash: "h", stage: "started", workspaceId: "wks_page2", agentId: "agent-page2",
+      itemId, sourceProjectId: "__inbox__", createdAt: "2026-02-01T00:00:00.000Z", error: null,
+    }));
+    paseo.agents.list.mockImplementation(async (options: { page?: { cursor?: string } } = {}) => options.page?.cursor === "cursor-2"
+      ? { requestId: "r", entries: [{ agent: { id: "agent-page2", archivedAt: null } }], pageInfo: { nextCursor: null, prevCursor: null, hasMore: false } }
+      : { requestId: "r", entries: [{ agent: { id: "agent-page1", archivedAt: null } }], pageInfo: { nextCursor: "cursor-2", prevCursor: null, hasMore: true } });
+    const listed = (await call(designLibraryListRpc, {})).designs[0]!;
+    expect(listed.agentId).toBe("agent-page2");
+    expect(listed.workspaceId).toBe("wks_page2");
+    expect((paseo.agents.list as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(2);
     await cleanup();
   });
 
@@ -824,6 +854,14 @@ describe("design library and report record RPCs", () => {
     expect(paseo.log.workspaces[0]!.source).toMatchObject({ kind: "worktree", projectId: "prj_git", cwd: "/repo/git" });
     expect(paseo.log.agents[0]!.labels).toEqual({ "design-canvas/enabled": "true" });
     expect(paseo.log.agents[0]!.prompt).toContain("做一个看板首页");
+    const workspaceDirectory = `/repo/git/.worktrees/${result.workspaceId}`;
+    const designKey = keyFromDirectory(workspaceDirectory);
+    const createdDir = join(designLibraryRoot(), designKey, "fresh-design");
+    await mkdir(createdDir, { recursive: true });
+    await writeFile(join(createdDir, "design.json"), JSON.stringify({ version: 1, title: "看板首页", kind: "prototype", artboards: [{ id: "a1", title: "首页", file: "a1.html", width: 1440 }] }), "utf8");
+    await writeFile(join(createdDir, "a1.html"), "<!doctype html><h1>首页</h1>", "utf8");
+    const fresh = (await call(designLibraryListRpc, {})).designs.find(item => item.key === designKey && item.slug === "fresh-design");
+    expect(fresh).toMatchObject({ poolId, poolName: "设计池" });
     await expect(call(designLibraryStartDesignRpc, { brief: "换一个设计", poolId, profileId: "implementation" })).rejects.toThrow(/Agent 配置不可用或未就绪/);
     await cleanup();
   });

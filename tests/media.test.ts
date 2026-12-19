@@ -1,8 +1,8 @@
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { bodyMediaRefs, imageSize, parseMediaRef, removeMediaRef, sniffMedia, splitBody } from "../shared/media";
+import { bodyMediaRefs, imageSize, MEDIA_MAX_BYTES, parseMediaRef, removeMediaRef, sniffMedia, splitBody } from "../shared/media";
 import { readMedia, saveMedia, saveMediaFromPath } from "../server/media";
 
 const hash = "a".repeat(64);
@@ -110,6 +110,15 @@ describe("media store", () => {
     expect(ref).toMatch(new RegExp(`^media/[a-f0-9]{64}\\.png$`));
     expect(await readMedia(root, ref)).toMatchObject({ width: 8, height: 4 });
     await expect(saveMediaFromPath(root, join(root, "notes.txt"))).rejects.toThrow("不支持的图片类型");
+  });
+
+  it("rejects an oversized picked file from stat before reading its bytes", async () => {
+    root = await mkdtemp(join(tmpdir(), "project-notes-media-"));
+    const file = join(root, "huge.png");
+    await writeFile(file, "");
+    await truncate(file, MEDIA_MAX_BYTES + 1);
+    await expect(saveMediaFromPath(root, file)).rejects.toThrow(/5 MB/);
+    await expect(readdir(root)).resolves.toEqual(["huge.png"]);
   });
 
   it("refuses unsupported types, empty payloads and files that lie about their format", async () => {

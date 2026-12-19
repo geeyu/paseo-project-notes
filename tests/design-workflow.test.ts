@@ -18,6 +18,7 @@ import {
 import { overviewContentOf } from "../shared/canvas/view";
 import {
   approveDesign as approveDesignRpc,
+  deleteDesign,
   discardRevision as discardRevisionRpc,
   getDesign,
   getReport,
@@ -31,7 +32,7 @@ import contribute from "../index.server";
 import { registerHandlers } from "../server/canvas/handlers";
 import * as store from "../server/canvas/store";
 import { createDesignTools } from "../server/canvas/tools";
-import { DesignLibrary, designLibraryRoot, needsDevSyncFor, restoreDesignSnapshot } from "../server/design-library";
+import { DesignLibrary, designLibraryRoot, listDesignTrash, needsDevSyncFor, restoreDesignSnapshot } from "../server/design-library";
 import { DesignStatusService } from "../server/design-status";
 import { designDir, designRoot } from "../server/canvas/paths";
 const PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>首页</title></head><body><main data-dc-id="main"><h1 data-dc-id="title">首页标题</h1></main></body></html>`;
@@ -535,9 +536,15 @@ describe("server RPC handlers and library integration", () => {
     if (saved.home === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = saved.home;
   });
 
-  function harness(options: { agents?: unknown[]; sent?: string[] } = {}) {
+  function harness(options: {
+    agents?: unknown[];
+    sent?: string[];
+    deferredSend?: { enqueue: (input: { agentId: string; text: string; messageId: string; source?: string }, paseo?: unknown) => Promise<unknown> } | null;
+    launchRecords?: () => Promise<unknown[]>;
+    listActiveAgentIds?: (paseo: unknown) => Promise<Set<string> | null>;
+  } = {}) {
     const handlers = new Map<string, (input: unknown, context: unknown) => Promise<unknown>>();
-    registerHandlers({ handle: (rpc: { name: string }, fn: (input: unknown, context: unknown) => Promise<unknown>) => handlers.set(rpc.name, fn) } as never, () => 1_700_000_000_000);
+
     const paseo = {
       agents: {
         list: vi.fn(async () => ({ entries: options.agents ?? [] })),
@@ -545,6 +552,21 @@ describe("server RPC handlers and library integration", () => {
       },
       workspaces: { ref: () => { throw new Error("synthetic workspace ids must not reach the daemon"); } },
     } as never;
+    const deferredSend = options.deferredSend ?? {
+      enqueue: async (input: { agentId: string; text: string; messageId: string }) => {
+        options.sent?.push(`${input.agentId}:${input.text}`);
+        return { messageId: input.messageId, agentId: input.agentId, key: "k", source: "设计稿同步", preview: input.text.slice(0, 20), createdAt: 1, at: 1, state: "sent", note: "" };
+      },
+    };
+    registerHandlers(
+      { handle: (rpc: { name: string }, fn: (input: unknown, context: unknown) => Promise<unknown>) => handlers.set(rpc.name, fn) } as never,
+      () => 1_700_000_000_000,
+      {
+        deferredSend: deferredSend as never,
+        ...(options.launchRecords ? { launchRecords: options.launchRecords as never } : {}),
+        ...(options.listActiveAgentIds ? { listActiveAgentIds: options.listActiveAgentIds } : {}),
+      },
+    );
     const call = async <T>(rpc: { name: string; input: { parse(value: unknown): unknown }; output: { parse(value: unknown): unknown } }, input: unknown): Promise<T> => {
       const handler = handlers.get(rpc.name);
       if (!handler) throw new Error(`No handler for ${rpc.name}`);
@@ -667,6 +689,64 @@ describe("server RPC handlers and library integration", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain("agent-chat-1:设计稿");
     expect(synced.workflow.baselines[0]!.syncedAgentIds).toContain("agent-chat-1");
+  });
+
+  it("removes a deleted design through the library trash and supports explicit cleaning", async () => {
+    const slug = "trash-unified";
+    await writeSyntheticDesign(slug, manifestOf({ artboards: [{ id: "home", title: "首页", file: "home.html", width: 1440 }] }));
+    const { call } = harness();
+    const workspaceId = `pn:key:${key}`;
+    const trashed = await call<{ trashedTo: string }>(deleteDesign, { workspaceId, slug });
+    expect(trashed.trashedTo).toMatch(/^\.trash\//);
+    expect(await store.listSlugs(repo, key)).not.toContain(slug);
+    expect((await listDesignTrash(key)).map(entry => entry.slug)).toContain(slug);
+    const library = new DesignLibrary(repo);
+    const cleaned = await library.cleanDesign(key, slug);
+    expect(cleaned.removed.some(item => item.includes("/.trash/"))).toBe(true);
+    expect(await listDesignTrash(key)).toEqual([]);
+  });
+
+  it("sends revision sync through the injected deferred-send ledger exactly once under concurrent duplicate clicks", async () => {
+    const slug = "sync-ledger";
+    await writeSyntheticDesign(slug, manifestOf({ artboards: [{ id: "home", title: "首页", file: "home.html", width: 1440 }] }));
+    const agents = [
+      { agent: { id: "agent-dev", title: "实现", status: "idle", labels: { "project-notes.item-id": itemId } } },
+    ];
+    const sent: string[] = [];
+    const enqueue = vi.fn(async (input: { agentId: string; text: string; messageId: string }) => {
+      sent.push(`${input.agentId}:${input.text}`);
+      return { messageId: input.messageId, agentId: input.agentId, key: "k", source: "设计稿同步", preview: input.text.slice(0, 20), createdAt: 1, at: 1, state: "sent", note: "" };
+    });
+    const { call } = harness({ agents, deferredSend: { enqueue } });
+    const workspaceId = `pn:key:${key}`;
+    await call(submitReviewRpc, { workspaceId, slug });
+    await call(approveDesignRpc, { workspaceId, slug, requestId: "rpc-ledger-approve" });
+    const [first, second] = await Promise.all([
+      call<{ syncedAgentId: string; workflow: { processedRequestIds?: string[] } }>(syncRevisionToDevRpc, { workspaceId, slug, baselineVersion: "v1.0", requestId: "rpc-ledger-sync" }),
+      call<{ syncedAgentId: string; workflow: { processedRequestIds?: string[] } }>(syncRevisionToDevRpc, { workspaceId, slug, baselineVersion: "v1.0", requestId: "rpc-ledger-sync" }),
+    ]);
+    expect(first.syncedAgentId).toBe("agent-dev");
+    expect(second.syncedAgentId).toBe("agent-dev");
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    expect(sent).toEqual([expect.stringContaining("agent-dev:设计稿")]);
+    const workflow = await store.readWorkflow(repo, slug, key);
+    expect((workflow.processedRequestIds ?? []).filter(id => id === "rpc-ledger-sync")).toHaveLength(1);
+  });
+
+  it("excludes bound launch records from development agents using the injected launch cache", async () => {
+    const slug = "bound-cache";
+    await writeSyntheticDesign(slug, manifestOf({ artboards: [{ id: "home", title: "首页", file: "home.html", width: 1440 }] }));
+    const agents = [
+      { agent: { id: "agent-dev", title: "实现", status: "idle", labels: { "project-notes.item-id": itemId } } },
+    ];
+    const bound = harness({
+      agents,
+      launchRecords: async () => [{ itemId, agentId: "agent-dev", stage: "started", archivedAt: null, bound: true, workflowStage: "implement" }],
+    });
+    const workspaceId = `pn:key:${key}`;
+    expect((await bound.call<{ devAgents: unknown[] }>(getDesign, { workspaceId, slug })).devAgents).toEqual([]);
+    const free = harness({ agents, launchRecords: async () => [] });
+    expect((await free.call<{ devAgents: Array<{ agentId: string }> }>(getDesign, { workspaceId, slug })).devAgents.map(agent => agent.agentId)).toEqual(["agent-dev"]);
   });
 
   it("discards a revision by restoring the baseline files from the snapshot library", async () => {

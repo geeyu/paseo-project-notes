@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileLinkMarkdown, filePathFromLink, fileReferences } from "../shared/files";
 import { readFilePreview } from "../server/files";
@@ -38,9 +38,35 @@ describe("file references", () => {
     roots.push(root);
     const file = join(root, "验收.md");
     await writeFile(file, "# 验收\n\n- 重试成功\n");
-    const preview = await readFilePreview(file);
+    const preview = await readFilePreview(file, { allowedRoots: [root] });
     expect(preview).toMatchObject({ kind: "text", name: "验收.md", mime: "text/markdown" });
     if (preview.kind === "text") expect(preview.text).toContain("重试成功");
-    await expect(readFilePreview(join(root, "gone.md"))).rejects.toThrow(/文件不存在/);
+    await expect(readFilePreview(join(root, "gone.md"), { allowedRoots: [root] })).rejects.toThrow(/文件不存在/);
+  });
+
+  it("rejects credential paths, system paths and files outside the allowed roots, including symlink escapes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "project-notes-files-allowed-"));
+    const outside = await mkdtemp(join(tmpdir(), "project-notes-files-outside-"));
+    roots.push(root, outside);
+    await writeFile(join(root, ".env"), "SECRET=1\n");
+    await writeFile(join(root, ".env.local"), "SECRET=2\n");
+    await writeFile(join(root, "key.pem"), "pem");
+    await writeFile(join(outside, "notes.md"), "# 外部说明\n");
+    await symlink(join(outside, "notes.md"), join(root, "escape.md"));
+
+    for (const sensitive of [
+      join(root, ".env"),
+      join(root, ".env.local"),
+      join(root, "key.pem"),
+      join(homedir(), ".paseo", "config.json"),
+      join(homedir(), ".ssh", "id_rsa"),
+      "/etc/passwd",
+    ]) {
+      await expect(readFilePreview(sensitive, { allowedRoots: [root] })).rejects.toThrow(/敏感/);
+    }
+    await expect(readFilePreview(join(outside, "notes.md"), { allowedRoots: [root] })).rejects.toThrow(/允许范围/);
+    await expect(readFilePreview(join(root, "escape.md"), { allowedRoots: [root] })).rejects.toThrow(/允许范围/);
+    const explicit = await readFilePreview(join(outside, "notes.md"), { allowedRoots: [root], explicitPaths: [join(outside, "notes.md")] });
+    expect(explicit.kind).toBe("text");
   });
 });

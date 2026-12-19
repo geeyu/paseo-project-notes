@@ -1,10 +1,12 @@
-import { readdir, readFile } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { manifestSchema, normalizeStages, type AttachedReportKind, type Manifest } from "../shared/canvas/design";
 import { stageIdOf } from "../shared/canvas/view";
 import type { DesignStatus } from "../shared/launch";
+import { resolveTaskDevAgentIds } from "./dev-agents";
 import { daemonHome } from "./steerable-providers";
-import { isImplementationLaunch, designLibraryRoot, listDesigns, needsDevSyncFor, readDesignMeta, readDesignState } from "./design-library";
+import { designLibraryRoot, listDesignsForKeys, needsDevSyncFor, readDesignMeta, readDesignState } from "./design-library";
 
 const MAX_ITEMS = 100;
 const MAX_STAGE_ARTBOARDS = 24;
@@ -78,10 +80,16 @@ export class DesignStatusService {
     for (const id of ids) result[id] = null;
     if (!ids.length) return result;
     const root = this.root();
-    const [entries, meta] = await Promise.all([
-      listDesigns({ root }).catch(() => []),
-      readDesignMeta().catch(() => ({} as Record<string, { noteId?: string | null }>)),
-    ]);
+    const meta = await readDesignMeta().catch(() => ({} as Record<string, { noteId?: string | null }>));
+    const requested = new Set(ids);
+    const keys = new Set<string>();
+    for (const id of ids) keys.add(`note-${id}`);
+    for (const [metaKey, entry] of Object.entries(meta)) {
+      const key = metaKey.split("/")[0]!;
+      const noteId = entry.noteId !== undefined ? entry.noteId : (/^note-(.+)$/.exec(key)?.[1] ?? null);
+      if (noteId && requested.has(noteId)) keys.add(key);
+    }
+    const entries = await listDesignsForKeys([...keys], { root }).catch(() => []);
     const activeAgentIds = options.activeAgentIds ?? null;
     const noteIdOf = (entry: { key: string; slug: string }): string | null => {
       const explicit = meta[`${entry.key}/${entry.slug}`]?.noteId;
@@ -123,14 +131,7 @@ export class DesignStatusService {
             kind: report.kind as AttachedReportKind,
           }));
           if (reports.length) detail.reports = reports;
-          activeImplementationAgentIds ??= [
-            ...new Set(
-              (await records())
-                .filter(record => record.itemId === id && isImplementationLaunch(record))
-                .filter(record => activeAgentIds === null || activeAgentIds.has(record.agentId!))
-                .map(record => record.agentId!),
-            ),
-          ];
+          activeImplementationAgentIds ??= resolveTaskDevAgentIds(await records(), id, activeAgentIds);
           detail.needsDevSync = needsDevSyncFor(state.workflow, activeImplementationAgentIds);
         }
         designs.push(detail);
@@ -152,11 +153,22 @@ export class DesignStatusService {
 
 type PendingChange = { artboardId?: string; stageId?: string };
 
+const manifestCache = new Map<string, { key: string; manifest: Manifest | null }>();
+const manifestStatKey = (info: BigIntStats) => `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+
 async function readManifestFile(dir: string): Promise<Manifest | null> {
+  const file = join(dir, "design.json");
   try {
-    const parsed = manifestSchema.safeParse(JSON.parse(await readFile(join(dir, "design.json"), "utf8")));
-    return parsed.success ? parsed.data : null;
+    const info = await stat(file, { bigint: true });
+    const key = manifestStatKey(info);
+    const cached = manifestCache.get(file);
+    if (cached?.key === key) return cached.manifest;
+    const parsed = manifestSchema.safeParse(JSON.parse(await readFile(file, "utf8")));
+    const manifest = parsed.success ? parsed.data : null;
+    manifestCache.set(file, { key, manifest });
+    return manifest;
   } catch {
+    manifestCache.delete(file);
     return null;
   }
 }

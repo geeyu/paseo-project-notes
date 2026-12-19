@@ -12,7 +12,7 @@ import {
 } from "../shared/report";
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
 import { assertSafeSegment, copyDesignTree, DesignLibrary, readDesignState } from "./design-library";
-import { ensureHubServer, selectReportHost, stopHubProcess } from "./report-server";
+import { ensureHubServer, readShareConfig, selectReportHost, stopHubProcess } from "./report-server";
 import { BoardStore, paseoHome } from "./store";
 
 /** A design file over this size is left out of an export bundle; a single copy will never bloat a share. */
@@ -787,8 +787,10 @@ export interface PublishReportOptions {
   port?: number;
   /** Path to the `notes` CLI entry; passed to the hub spawn (plugin host supplies it from Paseo config). */
   cliPath?: string;
+  /** Opt-in to listen on 0.0.0.0; defaults to the saved share configuration. */
+  allowAllInterfaces?: boolean;
   /** Test seam: start or reuse the LAN hub; defaults to spawning a detached `notes report serve` process. */
-  ensureHub?: (options: { root: string; host: string; port?: number; cliPath?: string }) => Promise<{ host: string; port: number; reused?: boolean }>;
+  ensureHub?: (options: { root: string; host: string; port?: number; allowAllInterfaces?: boolean; cliPath?: string }) => Promise<{ host: string; bindHost?: string; port: number; reused?: boolean }>;
 }
 
 /**
@@ -812,7 +814,13 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
     host,
     ...(port !== undefined ? { port } : {}),
   });
-  const hub = await (options.ensureHub ?? ensureHubServer)({ root, host, ...(port !== undefined ? { port } : {}), ...(options.cliPath ? { cliPath: options.cliPath } : {}) });
+  const allowAllInterfaces = options.allowAllInterfaces ?? (await readShareConfig(root)).allowAllInterfaces === true;
+  const hub = await (options.ensureHub ?? ensureHubServer)({
+    root, host,
+    ...(port !== undefined ? { port } : {}),
+    ...(allowAllInterfaces ? { allowAllInterfaces: true } : {}),
+    ...(options.cliPath ? { cliPath: options.cliPath } : {}),
+  });
   const url = `http://${hub.host}:${hub.port}/s/${result.record.shareId}/`;
   const updated = await updateExportRecord(result.record.id, { host: hub.host, port: hub.port, url, status: "serving" }, { root });
   if (!updated) throw new Error("导出记录写入失败"); // i18n-ignore

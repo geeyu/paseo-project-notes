@@ -66,6 +66,9 @@ describe("report export wire input", () => {
     expect(reportStopRpc.name).toBe("project-notes.report.stop");
     expect(reportShareConfigRpc.name).toBe("project-notes.report.share-config");
     expect(reportShareConfigRpc.input.parse({ mode: "custom", customOrigin: " https://share.example.com " })).toEqual({ mode: "custom", customOrigin: "https://share.example.com" });
+    expect(reportShareConfigRpc.input.parse({ mode: "lan", allowAllInterfaces: true })).toEqual({ mode: "lan", allowAllInterfaces: true });
+    expect(reportListRpc.output.parse({ exports: [], shareConfig: { mode: "lan" }, hostCandidates: [], hubBindHost: null }).hubBindHost).toBeNull();
+    expect(reportListRpc.output.parse({ exports: [], shareConfig: { mode: "lan" }, hostCandidates: [], hubBindHost: "192.168.1.2" }).hubBindHost).toBe("192.168.1.2");
     expect(() => shareHostConfigSchema.parse({ mode: "custom", customOrigin: "bad origin" })).toThrow();
     expect(designLibraryListRpc.name).toBe("project-notes.design-library.list");
     expect(designLibraryCleanRpc.name).toBe("project-notes.design-library.clean");

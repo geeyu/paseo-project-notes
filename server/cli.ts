@@ -390,7 +390,8 @@ const REPORT_USAGE = `用法：notes report <publish|list|stop|serve> [选项]
   stop --id <id> [--json]
           停止导出记录对应的局域网服务。
   serve --dir <导出目录> --host <IP> [--port <端口>] [--share-id <id>] [--ready-file <文件>]
-          前台运行只读局域网服务（单目录）；不传 --dir 时按 --root 的 exports.json 服务全部 serving 导出。`;
+          前台运行只读局域网服务（单目录）；不传 --dir 时按 --root 的 exports.json 服务全部 serving 导出。
+          默认只绑定所选网卡 IP；显式加 --all-interfaces 才监听 0.0.0.0。`;
 
 async function runReportCli(args: ParsedArgs, deps: CliDeps, emit: (human: string, data: unknown) => void): Promise<number> {
   const injected = deps.report;
@@ -444,17 +445,18 @@ async function runReportCli(args: ParsedArgs, deps: CliDeps, emit: (human: strin
     const readyFile = args.values.get("ready-file");
     const dir = args.values.get("dir");
     const singleDir = dir ? path.resolve(deps.cwd, dir) : null;
+    const allowAllInterfaces = args.flags.has("all-interfaces") && !args.flags.has("local");
     let hub: ReportHubServerHandle;
     let url: string;
     if (singleDir) {
-      const handle = await createReportServer({ dir: singleDir, host, ...(port !== undefined ? { port } : {}), ...(args.values.get("share-id") ? { shareId: args.values.get("share-id") } : {}) });
-      hub = { baseUrl: `http://${handle.host}:${handle.port}`, host: handle.host, port: handle.port, root, close: handle.close };
+      const handle = await createReportServer({ dir: singleDir, host, ...(port !== undefined ? { port } : {}), ...(args.values.get("share-id") ? { shareId: args.values.get("share-id")! } : {}) });
+      hub = { baseUrl: `http://${handle.host}:${handle.port}`, host: handle.host, bindHost: handle.bindHost, port: handle.port, root, close: handle.close };
       url = handle.url;
     } else {
-      hub = await createReportHubServer({ root, host, ...(port !== undefined ? { port } : {}) });
+      hub = await createReportHubServer({ root, host, ...(port !== undefined ? { port } : {}), ...(allowAllInterfaces ? { allowAllInterfaces: true } : {}) });
       url = hub.baseUrl;
     }
-    const state: ReportServerState = { pid: process.pid, host: hub.host, port: hub.port, startedAt: new Date().toISOString() };
+    const state: ReportServerState = { pid: process.pid, host: hub.host, bindHost: hub.bindHost, port: hub.port, startedAt: new Date().toISOString() };
     await writeReportServerState(root, state);
     if (readyFile) await writeFile(readyFile, JSON.stringify({ host: hub.host, port: hub.port, url }), "utf8");
     emit(`局域网只读服务已启动：${url}`, { url, host: hub.host, port: hub.port, root, single: Boolean(singleDir), pid: process.pid }); // i18n-ignore

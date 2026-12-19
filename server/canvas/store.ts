@@ -60,6 +60,7 @@ import { designGuide } from "./guide";
 import { findByDcId, replaceText, setInlineStyle } from "./html-patch";
 import { inlineHtml } from "./inline";
 import { designDir, designRoot, resolveInside } from "./paths";
+import { withPathLock } from "../path-lock";
 import { ensureDesign, type EnsureDesignOptions } from "./repo";
 import { readZip, writeZip, type ZipEntry } from "./zip";
 
@@ -1431,31 +1432,6 @@ export async function unusedVariables(
 
 // ---- Deleting ----------------------------------------------------------------------------
 
-/**
- * Moves a design's folder to .trash/<slug>-<time>/ below the design root, which the canvas does not
- * list. Returns where it went, relative to the design root, so the user can move it back.
- */
-export function trashDesign(root: string, slug: string, now: number, designKey?: string): Promise<{ trashedTo: string }> {
-  const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, MANIFEST_FILE), async () => {
-    let info;
-    try {
-      info = await lstat(dir);
-    } catch (error) {
-      throw isMissing(error) ? new Error(`No design ${slug}`) : error;
-    }
-    if (!info.isDirectory() && !info.isSymbolicLink()) throw new Error(`No design ${slug}`);
-    const trash = path.join(designRoot(root, designKey), TRASH_DIR);
-    await mkdir(trash, { recursive: true });
-    const stamp = new Date(now).toISOString().replace(/\.\d+Z$/, "Z").replace(/[:]/g, "-");
-    let target = path.join(trash, `${slug}-${stamp}`);
-    for (let n = 2; await exists(target); n++) target = path.join(trash, `${slug}-${stamp}-${n}`);
-    // A symlinked design folder moves as the link; what it points at is left alone.
-    await rename(dir, target);
-    return { trashedTo: path.relative(designRoot(root, designKey), target) };
-  });
-}
-
 async function exists(file: string): Promise<boolean> {
   try {
     await lstat(file);
@@ -1467,10 +1443,11 @@ async function exists(file: string): Promise<boolean> {
 
 /** Changes the title the canvas and the agents see; the folder keeps its name. */
 export function renameDesign(root: string, slug: string, title: string, designKey?: string): Promise<{ title: string }> {
-  return serialize(path.join(designDir(root, slug, designKey), MANIFEST_FILE), async () => {
+  const dir = designDir(root, slug, designKey);
+  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(path.join(dir, ".manifest.lock"), async () => {
     const read = await readManifest(root, slug, designKey);
     if (!read.manifest) throw new Error(read.error);
     await writeManifest(root, slug, { ...read.manifest, title }, designKey);
     return { title };
-  });
+  }));
 }
