@@ -368,7 +368,32 @@ export async function call(method, input) {
         id: "c-prev0001", number: 1, body: "仓库下拉这里要显示默认来自需求池，不要让用户以为只能选一个。", status: "pending", createdAt: NOW,
         anchor: { artboardId: "default", dcId: "kicker", path: "body > main:nth-of-type(1) > div:nth-of-type(1)", tag: "div", text: "拍照诊断 · 结果页", html: '<div class="kicker" data-dc-id="kicker">拍照诊断 · 结果页</div>', rect: { x: 56, y: 48, width: 180, height: 20 } },
       }] : [];
-      return { slug: input.slug, directory: live ? `~/paseo-designs/designs/${workspaceKey ?? "note-preview-1"}` : "~/plugin-data/project-notes/designs/note-preview-2", manifest, error: null, commentsError: null, artboards, comments, tweakValues: {}, version: "preview-v1" };
+      const stages = [{ id: "screens", title: "01 页面设计", kind: "screens", order: 1 }];
+      const workflow = {
+        version: 1,
+        state: target?.lifecycleState ?? "drafting",
+        workingVersion: target?.workingVersion ?? "v0.1",
+        activeBaseline: target?.activeBaseline ?? null,
+        updatedAt: new Date(NOW).toISOString(),
+        decisions: [],
+        baselines: [],
+        pendingChanges: [],
+      };
+      return {
+        slug: input.slug,
+        directory: live ? `~/plugin-data/project-notes/designs/${workspaceKey ?? "note-preview-1"}` : "~/plugin-data/project-notes/designs/note-preview-2",
+        manifest,
+        error: null,
+        commentsError: null,
+        artboards,
+        comments,
+        tweakValues: {},
+        version: "preview-v1",
+        stages,
+        workflow,
+        reports: [],
+        devAgents: [],
+      };
     }
     case "project-notes.canvas.add_comment":
       return { comment: { id: "c-prev0002", number: 2, body: input.body, anchor: input.anchor, status: "pending", createdAt: NOW } };
