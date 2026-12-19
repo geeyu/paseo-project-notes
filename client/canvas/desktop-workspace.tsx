@@ -3,10 +3,11 @@ import { usePaseo } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Icon } from "@getpaseo/plugin/client/react-native";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import type { AttachedReportMeta, DesignWorkflowFile } from "../../shared/canvas/design";
-import { deleteComment, getDesign, getDesignVersion, getReport, markCommentsSent, updateComment, type DesignView } from "../../shared/canvas/rpc";
+import { deleteComment, getDesign, getDesignVersion, getReport, markCommentsSent, saveTweaks, updateComment, type DesignView } from "../../shared/canvas/rpc";
 import { commentsPrompt } from "../../shared/canvas/prompts";
+import { checkValue, effectiveValue, formatValue, prune, type Tweak, type TweakValue, type TweakValues } from "../../shared/canvas/tweaks";
 import {
   blockingOpenDecisions,
   changeMarkKey,
@@ -27,7 +28,7 @@ import { approveDesignRpc, discardRevisionRpc, handoffDesignRpc, publishDesignRp
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 type TranslateMessages = (key: string, values?: Record<string, string>) => string;
 type Mode = { kind: "overview" } | { kind: "board" } | { kind: "report"; id: string };
-type DrawerTab = "comments" | "decisions" | "baselines";
+type DrawerTab = "comments" | "decisions" | "baselines" | "tweaks";
 type ConfirmKind = "approve" | "sync" | "discard";
 
 export interface DesktopWorkspaceProps {
@@ -97,6 +98,7 @@ export function DesktopWorkspace({
   const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const [commentFilter, setCommentFilter] = useState<"pending" | "all">("pending");
+  const [tweakDraft, setTweakDraft] = useState<TweakValues>({});
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -185,6 +187,9 @@ export function DesktopWorkspace({
     const list = commentFilter === "pending" ? openComments : view?.comments ?? [];
     return [...list].sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
   }, [commentFilter, openComments, view?.comments]);
+  const tweaks = useMemo<Tweak[]>(() => manifest?.tweaks ?? [], [manifest?.tweaks]);
+  const changedTweaks = useMemo(() => Object.keys(prune(tweaks, tweakDraft)).length, [tweaks, tweakDraft]);
+  useEffect(() => { setTweakDraft(view?.tweakValues ?? {}); }, [view?.version, view?.tweakValues]);
 
   // First load lands on the requested artboard or report, else on the overview when review/revision/decisions need attention.
   useEffect(() => {
@@ -356,6 +361,23 @@ export function DesktopWorkspace({
       await query.refetch();
     });
   }, [callRpc, entry.slug, query, runAction, workspaceId]);
+
+  const saveTweakValues = useCallback(async (values: TweakValues) => {
+    if (!entry.slug) return;
+    await runAction("tweaks", async () => {
+      const result = await callRpc(saveTweaks, { workspaceId, slug: entry.slug, values });
+      queryClient.setQueryData<DesignView>([...designKey], previous => previous ? { ...previous, tweakValues: result.values } : previous);
+      await query.refetch();
+    });
+  }, [callRpc, designKey, entry.slug, query, queryClient, runAction, workspaceId]);
+
+  const commitTweak = useCallback((tweak: Tweak, raw: TweakValue) => {
+    const checked = checkValue(tweak, raw);
+    if (checked === null) return;
+    const next = prune(tweaks, { ...tweakDraft, [tweak.id]: checked });
+    setTweakDraft(next);
+    void saveTweakValues(next);
+  }, [saveTweakValues, tweakDraft, tweaks]);
 
   const sendPendingComments = useCallback(async () => {
     if (!entry.slug || !view?.manifest || !sendToAgent || pendingComments.length === 0) return;
@@ -704,12 +726,13 @@ export function DesktopWorkspace({
 
         {drawerOpen ? <View style={{ width: 340, borderLeftWidth: 1, borderLeftColor: colors.border, backgroundColor: colors.surface1 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4, padding: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-            {(["comments", "decisions", "baselines"] as const).map(tab => {
-              const label = tab === "comments" ? t("desktopTabComments") : tab === "decisions" ? t("desktopTabDecisions") : t("desktopTabBaselines");
+            {(["comments", "decisions", "baselines", "tweaks"] as const).map(tab => {
+              const label = tab === "comments" ? t("desktopTabComments") : tab === "decisions" ? t("desktopTabDecisions") : tab === "baselines" ? t("desktopTabBaselines") : t("desktopTabTweaks");
               const active = drawerTab === tab;
               const badge = tab === "comments" ? (view?.comments.filter(comment => comment.status !== "resolved").length ?? 0)
                 : tab === "decisions" ? openDecisionList.length
-                  : workflow?.baselines.length ?? 0;
+                  : tab === "baselines" ? workflow?.baselines.length ?? 0
+                    : changedTweaks;
               return <Pressable key={tab} accessibilityRole="tab" accessibilityLabel={label} onPress={() => setDrawerTab(tab)}
                 style={{ flex: 1, minHeight: 30, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, borderRadius: 7, backgroundColor: active ? colors.surface2 : "transparent", borderWidth: 1, borderColor: active ? colors.border : "transparent" }}>
                 <Text style={{ color: active ? colors.foreground : muted, fontSize: FONT.small, fontWeight: active ? "600" : "400" }}>{label}</Text>
@@ -765,6 +788,71 @@ export function DesktopWorkspace({
             {drawerTab === "decisions" && workflow ? (workflow.decisions.length === 0 ? <Text style={{ color: muted, fontSize: FONT.small }}>{t("desktopDecisionsEmpty")}</Text>
               : [...workflow.decisions].sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved")).map(decision =>
                 <DesktopDecisionCard key={decision.id} theme={theme} t={t} decision={decision} readOnly={isReadOnly || baselineVersion !== null} busy={actionBusy === `decision:${decision.id}`} onResolve={resolveDecisionAction} />)) : null}
+            {drawerTab === "tweaks" ? <>
+              {tweaks.length === 0 ? <Text style={{ color: muted, fontSize: FONT.small }}>{t("tweaksEmpty")}</Text> : <>
+                {tweaks.map(tweak => {
+                  const value = effectiveValue(tweak, tweakDraft);
+                  const changed = prune([tweak], tweakDraft)[tweak.id] !== undefined;
+                  const rowStyle = { padding: 8, gap: 6, borderRadius: 8, backgroundColor: colors.surface0 } as const;
+                  const boxStyle = { minHeight: 30, paddingHorizontal: 8, justifyContent: "center", borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 } as const;
+                  return <View key={tweak.id} style={rowStyle}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{tweak.label}</Text>
+                      <Text style={{ color: changed ? accentText : muted, fontSize: FONT.meta }}>{formatValue(tweak, value)}</Text>
+                    </View>
+                    {tweak.type === "color" ? (
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <View style={{ width: 24, height: 24, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: String(value) }} />
+                        <TextInput accessibilityLabel={tweak.label} value={String(value)} editable={!isReadOnly}
+                          onChangeText={text => setTweakDraft(previous => ({ ...previous, [tweak.id]: text }))}
+                          onEndEditing={() => commitTweak(tweak, tweakDraft[tweak.id] ?? String(value))}
+                          onSubmitEditing={() => commitTweak(tweak, tweakDraft[tweak.id] ?? String(value))}
+                          style={{ ...boxStyle, flex: 1, color: colors.foreground, fontSize: FONT.meta }} />
+                      </View>
+                    ) : tweak.type === "range" ? (
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <Pressable accessibilityRole="button" accessibilityLabel={`${tweak.label} -`} disabled={isReadOnly}
+                          onPress={() => commitTweak(tweak, Number(value) - (tweak.step ?? Math.max((tweak.max - tweak.min) / 20, 0.01)))}
+                          style={boxStyle}><Text style={{ color: colors.foreground, fontSize: FONT.body }}>−</Text></Pressable>
+                        <TextInput accessibilityLabel={tweak.label} value={String(tweakDraft[tweak.id] ?? value)} editable={!isReadOnly} keyboardType="numeric"
+                          onChangeText={text => setTweakDraft(previous => ({ ...previous, [tweak.id]: text }))}
+                          onEndEditing={() => commitTweak(tweak, Number(tweakDraft[tweak.id] ?? value))}
+                          onSubmitEditing={() => commitTweak(tweak, Number(tweakDraft[tweak.id] ?? value))}
+                          style={{ ...boxStyle, flex: 1, color: colors.foreground, fontSize: FONT.meta }} />
+                        <Pressable accessibilityRole="button" accessibilityLabel={`${tweak.label} +`} disabled={isReadOnly}
+                          onPress={() => commitTweak(tweak, Number(value) + (tweak.step ?? Math.max((tweak.max - tweak.min) / 20, 0.01)))}
+                          style={boxStyle}><Text style={{ color: colors.foreground, fontSize: FONT.body }}>+</Text></Pressable>
+                      </View>
+                    ) : tweak.type === "toggle" ? (
+                      <Pressable accessibilityRole="switch" accessibilityLabel={tweak.label} accessibilityState={{ checked: value === true, disabled: isReadOnly }} disabled={isReadOnly}
+                        onPress={() => commitTweak(tweak, value !== true)}
+                        style={{ ...boxStyle, flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                        <Text style={{ color: colors.foreground, fontSize: FONT.meta }}>{tweak.label}</Text>
+                        <Text style={{ color: value === true ? accentText : muted, fontSize: FONT.meta, fontWeight: "600" }}>{value === true ? "ON" : "OFF"}</Text>
+                      </Pressable>
+                    ) : (
+                      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                        {tweak.options.map(option => {
+                          const on = option.value === value;
+                          return <Pressable key={option.value} accessibilityRole="button" accessibilityLabel={`${tweak.label}: ${option.label}`}
+                            accessibilityState={{ selected: on, disabled: isReadOnly }} disabled={isReadOnly}
+                            onPress={() => commitTweak(tweak, option.value)}
+                            style={{ ...boxStyle, borderColor: on ? colors.accent : colors.border, backgroundColor: on ? colors.surface2 : colors.surface1 }}>
+                            <Text style={{ color: on ? accentText : colors.foreground, fontSize: FONT.meta, fontWeight: on ? "600" : "400" }}>{option.label}</Text>
+                          </Pressable>;
+                        })}
+                      </View>
+                    )}
+                  </View>;
+                })}
+                <Text style={{ color: muted, fontSize: FONT.meta }}>{t("tweaksHint")}</Text>
+                {changedTweaks > 0 && !isReadOnly ? <Pressable accessibilityRole="button" accessibilityLabel={t("resetTweaks")} disabled={actionBusy !== null}
+                  onPress={() => { setTweakDraft({}); void saveTweakValues({}); }}
+                  style={{ minHeight: 30, alignItems: "center", justifyContent: "center", borderRadius: 7, borderWidth: 1, borderColor: colors.border }}>
+                  <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("resetTweaks")}</Text>
+                </Pressable> : null}
+              </>}
+            </> : null}
             {drawerTab === "baselines" && workflow ? <>
               {workflow.baselines.length === 0 ? <Text style={{ color: muted, fontSize: FONT.small }}>{t("historyEmpty")}</Text>
                 : [...workflow.baselines].reverse().map(baseline => (

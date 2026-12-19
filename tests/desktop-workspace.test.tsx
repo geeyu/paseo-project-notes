@@ -334,6 +334,35 @@ describe("desktop three-column design workspace", () => {
     await act(async () => renderer.unmount());
   });
 
+  it("exposes tweak controls in the review panel and saves changed values", async () => {
+    const base = makeView();
+    const live = {
+      ...base,
+      manifest: {
+        ...base.manifest,
+        tweaks: [
+          { id: "accent", label: "主色", type: "color", var: "--accent", default: "#111111" },
+          { id: "density", label: "密度", type: "range", var: "--density", min: 0, max: 10, step: 1, default: 4 },
+          { id: "radius", label: "圆角", type: "select", var: "--radius", options: [{ label: "小", value: "4px" }, { label: "大", value: "12px" }], default: "4px" },
+        ],
+      },
+    };
+    host.handlers.set("project-notes.canvas.get_design", async () => live);
+    host.handlers.set("project-notes.canvas.save_tweaks", async input => {
+      const request = input as { values: Record<string, unknown> };
+      return { values: request.values, versions: {} };
+    });
+    const renderer = await mount();
+    await press(renderer, "评审面板");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["批注", "决策", "基线历史", "微调"]));
+    await press(renderer, "微调");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["圆角: 小", "圆角: 大", "密度 +", "密度 -"]));
+    await press(renderer, "圆角: 大");
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.save_tweaks"));
+    expect(host.calls.find(call => call.name === "project-notes.canvas.save_tweaks")!.input).toMatchObject({ values: { radius: "12px" } });
+    await act(async () => renderer.unmount());
+  });
+
   it("closes only the confirm card on capture Escape or backdrop press", async () => {
     const reviewView = makeView({ workflow: { ...workflowBase, state: "in_review", activeBaseline: null, workingVersion: "v1.0", baselines: [], decisions: [] }, devAgents: [] });
     host.handlers.set("project-notes.canvas.get_design", async () => reviewView);
