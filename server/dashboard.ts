@@ -23,6 +23,8 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, message: string)
  */
 export class ProjectDirectory {
   private value: { at: number; projects: PaseoProject[] } | null = null;
+  /** Last resolved list preserved across TTL expiry and invalidations for non-blocking stale-while-revalidate reads. */
+  private last: PaseoProject[] | null = null;
   private pending: Promise<PaseoProject[]> | null = null;
   private generation = 0;
   private unsubscribe: (() => void) | null = null;
@@ -33,18 +35,35 @@ export class ProjectDirectory {
     catch { this.unsubscribe = () => {}; }
   }
   invalidate() { this.generation++; this.value = null; this.pending = null; }
+  /** Returns the last known list synchronously without triggering I/O. */
+  peek(): PaseoProject[] | null { return this.value?.projects ?? this.last; }
+  /**
+   * Returns fresh data immediately; if expired or invalidated after a prior load, returns the last known list at once
+   * and refreshes in the background so latency-sensitive pickers (e.g. composer prompt search) never stall on daemon I/O.
+   */
+  listStaleWhileRevalidate(paseo: Paseo): Promise<PaseoProject[]> {
+    this.watch(paseo);
+    const now = this.options.now ?? Date.now;
+    if (this.value && now() - this.value.at < (this.options.ttlMs ?? 30_000)) return Promise.resolve(this.value.projects);
+    if (this.last) {
+      void this.list(paseo).catch(() => undefined);
+      return Promise.resolve(this.last);
+    }
+    return this.list(paseo);
+  }
   /** `fresh` bypasses the cache (launch validation). A failed refresh falls back to the last list. */
   list(paseo: Paseo, fresh = false): Promise<PaseoProject[]> {
     this.watch(paseo);
     const now = this.options.now ?? Date.now;
     if (!fresh && this.value && now() - this.value.at < (this.options.ttlMs ?? 30_000)) return Promise.resolve(this.value.projects);
     if (!fresh && this.pending) return this.pending;
-    const generation = this.generation, stale = this.value;
+    const generation = this.generation, stale = this.value?.projects ?? this.last;
     const task = withTimeout(paseo.projects.list(), this.options.timeoutMs ?? 8_000, t("serverStore.projectsTimeout"))
       .then(result => {
+        this.last = result.projects;
         if (generation === this.generation) this.value = { at: now(), projects: result.projects };
         return result.projects;
-      }, error => { if (stale && !fresh) return stale.projects; throw error; })
+      }, error => { if (stale && !fresh) return stale; throw error; })
       .finally(() => { if (this.pending === task) this.pending = null; });
     if (!fresh) this.pending = task;
     return task;

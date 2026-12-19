@@ -41,10 +41,19 @@ export function createChunkLoader(client: PluginClientContext, options: Options)
     if (first.api !== options.manifest.api) throw mismatch();
     if (first.name !== options.manifest.name || first.part !== 0 || first.parts < 1) throw new Error(t("kitLazy.invalidPart"));
     let code = first.code;
-    for (let part = 1; part < first.parts; part++) {
-      const reply = await client.rpc(options.rpc, { name: first.name, hash: first.hash, part });
-      if (reply.api !== first.api || reply.hash !== first.hash || reply.name !== first.name || reply.part !== part || reply.parts !== first.parts) throw new Error(t("kitLazy.updated"));
-      code += reply.code;
+    if (first.parts > 1) {
+      const rest = await Promise.all(
+        Array.from({ length: first.parts - 1 }, (_, index) => {
+          const part = index + 1;
+          return client.rpc(options.rpc, { name: first.name, hash: first.hash, part }).then(reply => {
+            if (reply.api !== first.api || reply.hash !== first.hash || reply.name !== first.name || reply.part !== part || reply.parts !== first.parts) {
+              throw new Error(t("kitLazy.updated"));
+            }
+            return reply.code;
+          });
+        }),
+      );
+      code += rest.join("");
     }
     textHash = first.hash;
     texts.set(first.hash, code);

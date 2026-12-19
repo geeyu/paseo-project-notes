@@ -12,7 +12,7 @@ import { workTypeSchema } from "../shared/schema";
 import { t } from "../shared/text";
 import type { AgentDirectory } from "./agent-directory";
 import { useI18n } from "./i18n-client";
-import { InlineInput, toneColor } from "./kit";
+import { Badge, Banner, Button, InlineInput, SearchField, hairline, radius, relativeTime, space, toneColor } from "./kit";
 import type { CallRpc } from "./canvas/types";
 import { DesignDialog, TaskDialog, closeOwnerDialog, openDesignDialog, openTaskDialog, useSpaceDialog } from "./design-popover";
 
@@ -29,6 +29,8 @@ type SizedTheme = PluginTheme & { fontSize?: { readonly sm: number; readonly bas
 type WorkType = (typeof workTypeSchema.options)[number];
 
 const TYPE_LABEL = { requirement: "boot.chatFooterRequirement", bug: "boot.chatFooterBug", chore: "boot.chatFooterChore" } as const;
+const TYPE_TONE = { requirement: "accent", bug: "warning", chore: "neutral" } as const;
+const TYPE_ICON = { requirement: "Sparkles", bug: "Bug", chore: "Wrench" } as const;
 const STATUS_LABEL = { todo: "boot.chatFooterTodo", doing: "boot.chatFooterDoing", done: "boot.chatFooterDone" } as const;
 const CANDIDATES = 200;
 const AvoidView = (KeyboardAvoidingView ?? View) as typeof KeyboardAvoidingView;
@@ -183,9 +185,9 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
 }
 
 /**
- * Links this Space to a note: pick an existing task (always freshly loaded on open) or create one from
- * the conversation draft. Separating the two modes keeps mobile uncluttered and prevents dashboard loads
- * from cancelling the slower AI draft request.
+ * Links this Space to a note: defaults to creating a task directly from the auto-extracted conversation draft
+ * (fast local extraction first so the form is usable immediately, followed by non-blocking AI refinement),
+ * with a clean secondary tab to link an existing task.
  */
 function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, onBound }: {
   theme: PluginTheme; client: PluginClientContext; agentId: string; workspaceId: string; open: boolean;
@@ -193,12 +195,13 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
 }) {
   useI18n({ full: open });
   const { colors } = theme;
-  const fontSize = (theme as SizedTheme).fontSize;
-  const small = Math.max(12, fontSize?.sm ?? 12), base = Math.max(13, fontSize?.base ?? 13);
+  const sized = (theme as SizedTheme).fontSize;
+  const meta = Math.max(12, sized?.sm ?? 12), base = Math.max(13, sized?.base ?? 14);
   const accentText = toneColor(theme, "accent", "text");
+  const accentMark = toneColor(theme, "accent", "mark");
   const accentSoft = toneColor(theme, "accent", "soft");
   const accentLine = toneColor(theme, "accent", "line");
-  const [tab, setTab] = useState<"existing" | "new">("existing");
+  const [tab, setTab] = useState<"new" | "existing">("new");
   const [items, setItems] = useState<BoardItem[] | null>(null);
   const [loadingItems, setLoadingItems] = useState(false);
   const [search, setSearch] = useState("");
@@ -209,17 +212,19 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
   const [draftBody, setDraftBody] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [drafting, setDrafting] = useState(false);
+  const [loadingDraft, setLoadingDraft] = useState(false);
+  const [refiningDraft, setRefiningDraft] = useState(false);
   const [draftReady, setDraftReady] = useState(false);
   const dirtyRef = useRef({ title: false, body: false, pool: false, type: false });
 
-  // Reset transient inputs when the dialog closes so reopening starts clean.
+  // Reset transient inputs when the dialog closes so reopening starts clean on the primary flow.
   useEffect(() => {
     if (open) return;
-    setTab("existing");
+    setTab("new");
     setSearch("");
     setError(null);
-    setDrafting(false);
+    setLoadingDraft(false);
+    setRefiningDraft(false);
     setDraftReady(false);
     setDraftTitle("");
     setDraftBody("");
@@ -228,7 +233,7 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
     dirtyRef.current = { title: false, body: false, pool: false, type: false };
   }, [open]);
 
-  // Always refresh tasks and projects on every open so newly created tasks show up immediately.
+  // Always refresh tasks and pools on every open so newly created tasks show up immediately.
   useEffect(() => {
     if (!open) return;
     let live = true;
@@ -249,26 +254,41 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
     return () => { live = false; };
   }, [client, open]);
 
-  // Independent draft extraction effect: never cancelled when the faster dashboard query finishes.
+  // Two-phase draft extraction: fast local extraction populates the form in ~30 ms so the user can bind immediately;
+  // AI refinement runs quietly in the background and only updates fields the user has not edited.
   useEffect(() => {
     if (!open) return;
     let live = true;
-    setDrafting(true);
+    setLoadingDraft(true);
+    setRefiningDraft(false);
     setDraftReady(false);
-    client.rpc(spaceDraftRpc, { agentId }).then(value => {
-      if (!live) return;
+    const applyDraft = (value: { title: string; body: string; workType: WorkType; poolId?: string | null }) => {
       if (!dirtyRef.current.type) setWorkType(value.workType);
       if (!dirtyRef.current.title) setDraftTitle(value.title);
       if (!dirtyRef.current.body) setDraftBody(value.body);
       if (!dirtyRef.current.pool) setPoolId(value.poolId ?? null);
+    };
+    client.rpc(spaceDraftRpc, { agentId, refine: false }).then(fast => {
+      if (!live) return;
+      applyDraft(fast);
+      setLoadingDraft(false);
       setDraftReady(true);
-    }, () => undefined).finally(() => {
-      if (live) setDrafting(false);
+      if (!fast.body.trim()) return;
+      setRefiningDraft(true);
+      return client.rpc(spaceDraftRpc, { agentId, refine: true }).then(refined => {
+        if (!live) return;
+        applyDraft(refined);
+      }, () => undefined).finally(() => {
+        if (live) setRefiningDraft(false);
+      });
+    }, () => {
+      if (live) setLoadingDraft(false);
     });
     return () => { live = false; };
   }, [client, open, agentId]);
 
   const poolNames = useMemo(() => new Map(pools.map(pool => [pool.id, pool.name])), [pools]);
+  const selectedPoolName = poolId ? poolNames.get(poolId) ?? t("boot.chatFooterInbox") : t("boot.chatFooterInbox");
   const needle = search.trim().toLowerCase();
   const rows = useMemo(() => (items ?? []).filter(item => {
     if (!needle) return true;
@@ -303,140 +323,170 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
     finally { setBusy(false); }
   };
 
-  const input = {
-    paddingHorizontal: 11,
-    paddingVertical: 8,
-    borderRadius: 8,
-    borderWidth: 1,
+  const fieldStyle = {
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm + 1,
+    borderRadius: radius.md,
+    borderWidth: hairline,
     borderColor: colors.border,
-    backgroundColor: colors.surface1,
+    backgroundColor: colors.surface2,
     color: colors.foreground,
     fontSize: base,
+    lineHeight: 20,
   };
-  const chip = (selected: boolean) => (state: { pressed: boolean }) => ({
-    paddingHorizontal: 11,
-    paddingVertical: 6,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: selected ? accentLine : colors.border,
-    backgroundColor: selected ? accentSoft : colors.surface1,
-    opacity: state.pressed ? 0.75 : 1,
-  });
 
   return <Modal open={open} title={t("boot.chatFooterBindTitle")} onOpenChange={onOpenChange}>
     <Modal.Content>
-      <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ gap: 12, paddingBottom: 8 }}>
-        <View accessibilityRole="tablist" style={{ flexDirection: "row", padding: 3, gap: 4, borderRadius: 10, backgroundColor: colors.surface2 }}>
+      <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ gap: space.md, paddingBottom: space.sm }}>
+        <View accessibilityRole="tablist" style={{ flexDirection: "row", padding: 3, gap: space.xs, borderRadius: radius.lg, backgroundColor: colors.surface2 }}>
           {([
-            { id: "existing", label: t("boot.chatFooterTabExisting") },
-            { id: "new", label: t("boot.chatFooterTabNew") },
+            { id: "new", label: t("boot.chatFooterTabNew"), icon: "Sparkles", count: null },
+            { id: "existing", label: t("boot.chatFooterTabExisting"), icon: "Link2", count: items ? items.length : null },
           ] as const).map(option => {
             const active = tab === option.id;
             return <Pressable key={option.id} accessibilityRole="tab" accessibilityLabel={option.label} accessibilityState={{ selected: active }}
               onPress={() => setTab(option.id)}
               style={({ pressed }) => ({
-                flex: 1, minHeight: 34, alignItems: "center", justifyContent: "center", borderRadius: 8,
+                flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 36,
+                paddingHorizontal: space.sm, borderRadius: radius.md,
                 backgroundColor: active ? colors.surface0 : pressed ? colors.surface1 : "transparent",
-                borderWidth: active ? 1 : 0, borderColor: colors.border,
+                borderWidth: active ? hairline : 0, borderColor: colors.border,
               })}>
-              <Text style={{ fontSize: small, fontWeight: active ? "600" : "500", color: active ? colors.foreground : colors.foregroundMuted }}>{option.label}</Text>
+              <Icon name={option.icon} size={13} color={active ? accentMark : colors.foregroundMuted} />
+              <Text numberOfLines={1} style={{ fontSize: meta, fontWeight: active ? "600" : "500", color: active ? colors.foreground : colors.foregroundMuted }}>
+                {option.count !== null ? `${option.label} (${option.count})` : option.label}
+              </Text>
             </Pressable>;
           })}
         </View>
 
-        {error ? <View style={{ paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, backgroundColor: toneColor(theme, "danger", "soft"), borderWidth: 1, borderColor: toneColor(theme, "danger", "line") }}>
-          <Text style={{ color: toneColor(theme, "danger", "text"), fontSize: small }}>{error}</Text>
-        </View> : null}
+        {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
 
-        {tab === "existing" ? <View style={{ gap: 10 }}>
-          <InlineInput theme={theme} value={search} onChangeText={setSearch} placeholder={t("boot.chatFooterBindSearch")} accessibilityLabel={t("boot.chatFooterBindSearch")} style={input} />
-          <ScrollView style={{ maxHeight: 380 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: 8, paddingBottom: 4 }}>
-            {loadingItems && items === null && !error ? <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, paddingVertical: 20 }}>
-              <ActivityIndicator size="small" color={colors.foregroundMuted} />
-              <Text style={{ color: colors.foregroundMuted, fontSize: small }}>{t("boot.chatFooterBindLoading")}</Text>
-            </View> : null}
-            {items !== null && !rows.length ? <View style={{ alignItems: "center", gap: 10, paddingVertical: 20 }}>
-              <Text style={{ color: colors.foregroundMuted, fontSize: small }}>{t("boot.chatFooterBindEmpty")}</Text>
-              <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterTabNew")} onPress={() => setTab("new")}
-                style={state => ({ paddingHorizontal: 12, paddingVertical: 7, borderRadius: 8, borderWidth: 1, borderColor: accentLine, backgroundColor: accentSoft, opacity: state.pressed ? 0.75 : 1 })}>
-                <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>{t("boot.chatFooterTabNew")}</Text>
-              </Pressable>
-            </View> : null}
-            {rows.map(item => {
-              const itemType = item.workType ?? "requirement";
-              const itemTypeColor = itemType === "bug" ? colors.statusWarning : itemType === "chore" ? colors.foregroundMuted : accentText;
-              const statusDot = item.status === "done" ? colors.statusSuccess : item.status === "doing" ? accentMarkFor(theme) : colors.foregroundMuted;
-              const poolLabel = item.poolId ? poolNames.get(item.poolId) : null;
-              return <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={t("boot.chatFooterBindTo", { title: item.title })} disabled={busy}
-                onPress={() => void bind(item)}
-                style={state => ({
-                  gap: 5, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10, borderWidth: 1,
-                  borderColor: colors.border, backgroundColor: state.pressed ? colors.surface2 : colors.surface1, opacity: busy ? 0.6 : 1,
-                })}>
-                <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: base, fontWeight: "500", lineHeight: 20 }}>{item.title}</Text>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <Text style={{ fontSize: small, fontWeight: "600", color: itemTypeColor }}>{t(TYPE_LABEL[itemType])}</Text>
-                  {poolLabel ? <>
-                    <Text style={{ fontSize: small, color: colors.foregroundMuted }}>·</Text>
-                    <Text numberOfLines={1} style={{ fontSize: small, color: colors.foregroundMuted, flexShrink: 1 }}>{poolLabel}</Text>
-                  </> : null}
-                  <Text style={{ fontSize: small, color: colors.foregroundMuted }}>·</Text>
-                  <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: statusDot }} />
-                  <Text style={{ fontSize: small, color: colors.foregroundMuted }}>{t(STATUS_LABEL[item.status])}</Text>
-                </View>
-              </Pressable>;
-            })}
-          </ScrollView>
-        </View> : <View style={{ gap: 12 }}>
-          {drafting ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 8, backgroundColor: colors.surface2 }}>
-            <ActivityIndicator size="small" color={accentText} />
-            <Text style={{ color: colors.foregroundMuted, fontSize: small, flex: 1 }}>{t("boot.chatFooterNewDrafting")}</Text>
-          </View> : draftReady ? <Text style={{ color: colors.foregroundMuted, fontSize: small, lineHeight: 18 }}>{t("boot.chatFooterNewHint")}</Text> : null}
+        {tab === "new" ? <View style={{ gap: space.md }}>
+          {loadingDraft ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
+            <ActivityIndicator size="small" color={accentMark} />
+            <Text style={{ color: colors.foregroundMuted, fontSize: meta, flex: 1 }}>{t("boot.chatFooterNewDrafting")}</Text>
+          </View> : refiningDraft ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: accentLine, backgroundColor: accentSoft }}>
+            <ActivityIndicator size="small" color={accentMark} />
+            <Text style={{ color: accentText, fontSize: meta, fontWeight: "500", flex: 1 }}>{t("boot.chatFooterNewRefining")}</Text>
+          </View> : draftReady ? <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 2 }}>
+            <Icon name="Sparkles" size={13} color={accentMark} />
+            <Text style={{ color: colors.foregroundMuted, fontSize: meta, flex: 1 }}>{t("boot.chatFooterNewHint")}</Text>
+          </View> : null}
 
           <View style={{ gap: 6 }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("editor.title")}</Text>
+            <Text style={{ color: colors.foregroundMuted, fontSize: meta, fontWeight: "600" }}>{t("editor.title")}</Text>
             <InlineInput theme={theme} value={draftTitle} onChangeText={value => { dirtyRef.current.title = true; setDraftTitle(value); }}
-              accessibilityLabel={t("boot.chatFooterNewPlaceholder")} placeholder={t("boot.chatFooterNewPlaceholder")} style={input} />
+              accessibilityLabel={t("boot.chatFooterNewPlaceholder")} placeholder={t("boot.chatFooterNewPlaceholder")} minHeight={40} style={fieldStyle} />
           </View>
 
           <View style={{ gap: 6 }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("editor.body")}</Text>
+            <Text style={{ color: colors.foregroundMuted, fontSize: meta, fontWeight: "600" }}>{t("editor.body")}</Text>
             <InlineInput theme={theme} value={draftBody} onChangeText={value => { dirtyRef.current.body = true; setDraftBody(value); }}
-              accessibilityLabel={t("boot.chatFooterNewBody")} multiline maxHeight={180} minHeight={96}
-              placeholder={t("boot.chatFooterNewBodyPlaceholder")} style={input} />
+              accessibilityLabel={t("boot.chatFooterNewBody")} multiline maxHeight={200} minHeight={104}
+              placeholder={t("boot.chatFooterNewBodyPlaceholder")} style={fieldStyle} />
           </View>
 
-          <View style={{ gap: 6 }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("boot.chatFooterNewPool")}</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ flexDirection: "row", gap: 6 }}>
-              <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterInbox")} onPress={() => { dirtyRef.current.pool = true; setPoolId(null); }} style={chip(poolId === null)}>
-                <Text style={{ fontSize: small, fontWeight: poolId === null ? "600" : "400", color: poolId === null ? accentText : colors.foregroundMuted }}>{t("boot.chatFooterInbox")}</Text>
-              </Pressable>
-              {pools.map(pool => <Pressable key={pool.id} accessibilityRole="button" accessibilityLabel={pool.name} onPress={() => { dirtyRef.current.pool = true; setPoolId(pool.id); }} style={chip(poolId === pool.id)}>
-                <Text style={{ fontSize: small, fontWeight: poolId === pool.id ? "600" : "400", color: poolId === pool.id ? accentText : colors.foregroundMuted }}>{pool.name}</Text>
-              </Pressable>)}
-            </ScrollView>
-          </View>
+          <View style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
+            <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm + 2, gap: space.sm }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                <Icon name="FolderTree" size={14} color={colors.foregroundMuted} />
+                <Text style={{ color: colors.foregroundMuted, fontSize: meta }}>{t("boot.chatFooterNewPool")}</Text>
+                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, textAlign: "right", color: colors.foreground, fontSize: meta, fontWeight: "600" }}>{selectedPoolName}</Text>
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ flexDirection: "row", gap: 6 }}>
+                {([{ id: null, name: t("boot.chatFooterInbox") }, ...pools.map(pool => ({ id: pool.id, name: pool.name }))] as const).map(option => {
+                  const selected = poolId === option.id;
+                  return <Pressable key={option.id ?? "__inbox__"} accessibilityRole="button" accessibilityLabel={option.name} accessibilityState={{ selected }}
+                    onPress={() => { dirtyRef.current.pool = true; setPoolId(option.id); }}
+                    style={({ pressed }) => ({
+                      flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 10, borderRadius: radius.md,
+                      borderWidth: hairline, borderColor: selected ? accentLine : colors.border,
+                      backgroundColor: selected ? accentSoft : pressed ? colors.surface2 : colors.surface0,
+                    })}>
+                    {selected ? <Icon name="Check" size={12} color={accentMark} /> : null}
+                    <Text style={{ fontSize: meta, fontWeight: selected ? "600" : "400", color: selected ? accentText : colors.foregroundMuted }}>{option.name}</Text>
+                  </Pressable>;
+                })}
+              </ScrollView>
+            </View>
 
-          <View style={{ gap: 6 }}>
-            <Text style={{ color: colors.foregroundMuted, fontSize: small, fontWeight: "600" }}>{t("boot.chatFooterNewType")}</Text>
-            <View style={{ flexDirection: "row", gap: 8 }}>
-              {workTypeSchema.options.map(option => <Pressable key={option} accessibilityRole="button" accessibilityLabel={t(TYPE_LABEL[option])} onPress={() => { dirtyRef.current.type = true; setWorkType(option); }} style={chip(workType === option)}>
-                <Text style={{ fontSize: small, fontWeight: workType === option ? "600" : "400", color: workType === option ? accentText : colors.foregroundMuted }}>{t(TYPE_LABEL[option])}</Text>
-              </Pressable>)}
+            <View style={{ height: hairline, backgroundColor: colors.border }} />
+
+            <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm + 2, gap: space.sm }}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+                <Icon name="Tag" size={14} color={colors.foregroundMuted} />
+                <Text style={{ color: colors.foregroundMuted, fontSize: meta }}>{t("boot.chatFooterNewType")}</Text>
+              </View>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                {workTypeSchema.options.map(option => {
+                  const selected = workType === option;
+                  const tone = TYPE_TONE[option];
+                  const activeBg = tone === "neutral" ? colors.surface2 : toneColor(theme, tone, "soft");
+                  const activeLine = tone === "neutral" ? colors.border : toneColor(theme, tone, "line");
+                  const activeFg = tone === "neutral" ? colors.foreground : toneColor(theme, tone, "text");
+                  const activeMark = tone === "neutral" ? colors.foreground : toneColor(theme, tone, "mark");
+                  return <Pressable key={option} accessibilityRole="button" accessibilityLabel={t(TYPE_LABEL[option])} accessibilityState={{ selected }}
+                    onPress={() => { dirtyRef.current.type = true; setWorkType(option); }}
+                    style={({ pressed }) => ({
+                      flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, minHeight: 34,
+                      paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: hairline,
+                      borderColor: selected ? activeLine : colors.border,
+                      backgroundColor: selected ? activeBg : pressed ? colors.surface2 : colors.surface0,
+                    })}>
+                    <Icon name={TYPE_ICON[option]} size={13} color={selected ? activeMark : colors.foregroundMuted} />
+                    <Text style={{ fontSize: meta, fontWeight: selected ? "600" : "400", color: selected ? activeFg : colors.foregroundMuted }}>{t(TYPE_LABEL[option])}</Text>
+                  </Pressable>;
+                })}
+              </View>
             </View>
           </View>
 
-          <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterNewAction")} disabled={busy || !draftTitle.trim()} onPress={() => void create()}
-            style={state => ({ alignItems: "center", justifyContent: "center", minHeight: 42, borderRadius: 10, marginTop: 2, backgroundColor: colors.accent, opacity: busy || !draftTitle.trim() ? 0.5 : state.pressed ? 0.8 : 1 })}>
-            <Text style={{ color: colors.accentForeground, fontSize: base, fontWeight: "600" }}>{t("boot.chatFooterNewAction")}</Text>
-          </Pressable>
+          <View style={{ paddingTop: space.sm, borderTopWidth: hairline, borderTopColor: colors.border }}>
+            <Button theme={theme} label={t("boot.chatFooterNewAction")} icon="Link2" variant="primary" size="lg" grow busy={busy} disabled={!draftTitle.trim()} onPress={() => void create()} />
+          </View>
+        </View> : <View style={{ gap: space.sm + 2 }}>
+          <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={t("boot.chatFooterBindSearch")} accessibilityLabel={t("boot.chatFooterBindSearch")} grow={false} />
+          <ScrollView nestedScrollEnabled style={{ maxHeight: 380 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
+            {loadingItems && items === null && !error ? <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.sm, paddingVertical: space.xl }}>
+              <ActivityIndicator size="small" color={colors.foregroundMuted} />
+              <Text style={{ color: colors.foregroundMuted, fontSize: meta }}>{t("boot.chatFooterBindLoading")}</Text>
+            </View> : null}
+            {items !== null && !rows.length ? <View style={{ alignItems: "center", gap: space.md, paddingVertical: space.xl, paddingHorizontal: space.md, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+              <Icon name="NotebookPen" size={20} color={colors.foregroundMuted} />
+              <Text style={{ color: colors.foregroundMuted, fontSize: meta }}>{t("boot.chatFooterBindEmpty")}</Text>
+              <Button theme={theme} label={t("boot.chatFooterTabNew")} icon="Sparkles" tone="accent" size="sm" onPress={() => setTab("new")} />
+            </View> : null}
+            {rows.map(item => {
+              const itemType = item.workType ?? "requirement";
+              const statusDot = item.status === "done" ? colors.statusSuccess : item.status === "doing" ? accentMark : colors.foregroundMuted;
+              const poolLabel = item.poolId ? poolNames.get(item.poolId) : null;
+              const updated = relativeTime(item.updatedAt);
+              return <Pressable key={item.id} accessibilityRole="button" accessibilityLabel={t("boot.chatFooterBindTo", { title: item.title })} disabled={busy}
+                onPress={() => void bind(item)}
+                style={state => ({
+                  flexDirection: "row", alignItems: "center", gap: space.sm + 2,
+                  paddingHorizontal: space.md, paddingVertical: 11, borderRadius: radius.lg, borderWidth: hairline,
+                  borderColor: colors.border, backgroundColor: state.pressed ? colors.surface2 : colors.surface1, opacity: busy ? 0.55 : 1,
+                })}>
+                <View style={{ flex: 1, minWidth: 0, gap: 6 }}>
+                  <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: base, fontWeight: "600", lineHeight: 20 }}>{item.title}</Text>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <Badge theme={theme} label={t(TYPE_LABEL[itemType])} tone={TYPE_TONE[itemType]} />
+                    {poolLabel ? <Text numberOfLines={1} style={{ fontSize: meta, color: colors.foregroundMuted, flexShrink: 1 }}>{poolLabel}</Text> : null}
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: statusDot }} />
+                      <Text style={{ fontSize: meta, color: colors.foregroundMuted }}>{t(STATUS_LABEL[item.status])}</Text>
+                    </View>
+                    {updated ? <Text style={{ fontSize: meta, color: colors.foregroundMuted }}>{`· ${updated}`}</Text> : null}
+                  </View>
+                </View>
+                <Icon name="Link2" size={15} color={accentMark} />
+              </Pressable>;
+            })}
+          </ScrollView>
         </View>}
       </AvoidView>
     </Modal.Content>
   </Modal>;
-}
-
-function accentMarkFor(theme: PluginTheme): string {
-  return toneColor(theme, "accent", "mark");
 }

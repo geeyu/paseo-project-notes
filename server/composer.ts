@@ -1,5 +1,6 @@
 import { t } from "../shared/text";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { INBOX_PROJECT_ID } from "../shared/board";
 import type { BoardStore } from "./store";
 import { boardProjects, type ProjectDirectory } from "./dashboard";
 import { noteContext, templateVariables, type ComposerNote } from "../shared/composer";
@@ -10,7 +11,14 @@ export class ComposerLibrary {
   private indexes = new Map<string, { token: string; items: { item: ComposerNote; search: string }[]; name: string }>();
   constructor(private readonly store: BoardStore, private readonly projects: ProjectDirectory) {}
   async search(paseo: PluginHandlerContext["paseo"], query: string, promptsOnly: boolean) {
-    const [{ entries, unavailable }, projects] = await Promise.all([this.store.readEntries(), this.projects.list(paseo)]);
+    const { entries, unavailable } = await this.store.readEntries();
+    // Only wait on daemon project names when a non-inbox board actually has candidate items; otherwise return immediately
+    // from cached project names (and warm the directory in the background).
+    const needsProjects = entries.some(entry => entry.snapshot.projectId !== INBOX_PROJECT_ID
+      && entry.snapshot.items.some(item => !item.deletedAt && (!promptsOnly || item.kind === "prompt")));
+    const projects = needsProjects
+      ? await this.projects.listStaleWhileRevalidate(paseo)
+      : (this.projects.peek() ?? []);
     const names = new Map(boardProjects(projects).map(project => [project.id, project.name]));
     const live = new Set(entries.map(entry => entry.snapshot.projectId));
     for (const id of this.indexes.keys()) if (!live.has(id)) this.indexes.delete(id);

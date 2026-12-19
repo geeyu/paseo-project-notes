@@ -117,9 +117,9 @@ export default function contribute(server: PluginServerContext) {
   const quick = new QuickPrompts(store, deferred, projects);
   registerClientChunks({ handle });
   const { legacyPools, removeUnusedSpaces } = createTaxonomyHelpers({ store, projects, workflows, launches, spaces });
-  handle(readTaxonomyRpc, async (_input, { paseo }) => taxonomy.read(await legacyPools(paseo)));
+  handle(readTaxonomyRpc, async (_input, { paseo }) => taxonomy.read(() => legacyPools(paseo)));
   handle(writeTaxonomyRpc, async (input, { paseo }) => {
-    const current = await taxonomy.read(await legacyPools(paseo));
+    const current = await taxonomy.read(() => legacyPools(paseo));
     const operation = input.operation;
     if (operation.type === "pool.delete") {
       const boards = await store.readAll();
@@ -323,12 +323,12 @@ export default function contribute(server: PluginServerContext) {
   handle(bindableWorkspacesRpc, async (_input, { paseo }) => ({ workspaces: await launches.bindableWorkspaces(paseo) }));
   handle(bindWorkspaceRpc, (input, { paseo }) => launches.bind(input, paseo));
   handle(bindNewNoteRpc, (input, { paseo }) => launches.bindNew(input, paseo));
-  handle(spaceDraftRpc, async ({ agentId }, { paseo }) => {
-    const library = await taxonomy.read(await legacyPools(paseo)).catch(() => null);
+  handle(spaceDraftRpc, async ({ agentId, refine }, { paseo }) => {
+    const library = await taxonomy.read(() => legacyPools(paseo)).catch(() => null);
     const pools = library?.pools.map(({ id, name }) => ({ id, name })) ?? [];
     return launches.draftFromAgent(agentId, paseo, {
       pools,
-      analyze: input => new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, INBOX_PROJECT_ID), analysisPrompt).analyze(input, 6_000),
+      ...(refine ? { analyze: input => new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, INBOX_PROJECT_ID), analysisPrompt).analyze(input, 6_000) } : {}),
     });
   });
   handle(unbindWorkspaceRpc, async ({ launchId }) => { await launches.unbind(launchId); return { ok: true as const }; });
@@ -366,7 +366,7 @@ export default function contribute(server: PluginServerContext) {
     if (current && input.operation.type === "create" && input.operation.organize) {
       const scope: OrganizeScope = { title: false, workType: false, priority: false, pool: false, ...input.operation.organize };
       organizer.schedule({ projectId: input.projectId, itemId: current.id, scope, analyze: async () => {
-        const library = await taxonomy.read(await legacyPools(paseo));
+        const library = await taxonomy.read(() => legacyPools(paseo));
         return new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId), analysisPrompt).analyze({
           projectId: input.projectId, itemId: current.id, body: current.body, title: current.title, kind: current.kind,
           pools: library.pools.map(({ id, name }) => ({ id, name })),

@@ -6,6 +6,7 @@ import type { PluginClientContext, PluginCommandCapabilities, PluginSidebarItemP
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { createChunkLoader, lazySurfaces } from "./client/lazy-chunk";
 import { getClientChunk } from "./shared/ui-chunk";
+import { PROMPT_CHUNK } from "./shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "./shared/generated/quick-chunk-manifest";
 import { UI_CHUNK } from "./shared/generated/ui-chunk-manifest";
 import { contributePromptPills } from "./client/composer-pills";
@@ -69,6 +70,8 @@ export default function contribute(client: PluginClientContext) {
   // Only views opened later need the full catalog; the resident stub draws boot text.
   const i18n = createClientI18n(client, { pluginId: "project-notes", boot: { "zh-CN": { boot: bootZh }, en: { boot: bootEn } }, load: "lazy" });
   const lazy = lazySurfaces(client, { rpc: getClientChunk, manifest: UI_CHUNK, label: () => t("boot.name"), text: i18n });
+  // The prompt picker lives in its own small chunk so tapping「指令」never waits for the full board UI bundle.
+  const lazyPrompt = lazySurfaces(client, { rpc: getClientChunk, manifest: PROMPT_CHUNK, label: () => t("boot.promptsTitle"), text: i18n });
   // The one-tap send and the /notes capture: a small chunk fetched with the first use, in the stub's boot text (it
   // does not wait for the full catalog, which only the views need).
   const quickChunk = createChunkLoader(client, { rpc: getClientChunk, manifest: QUICK_CHUNK, label: () => t("boot.name"),
@@ -82,7 +85,7 @@ export default function contribute(client: PluginClientContext) {
   };
   // The notes surface carries the one-time first-run guide inside the UI chunk; the boot stub stays dependency-light.
   const NotesSurface = withServices(lazy("notes"));
-  const PromptScreen = lazy("prompts"), NotesWorkspacePanel = withServices(lazy("project-notes"));
+  const PromptScreen = lazyPrompt("prompts"), NotesWorkspacePanel = withServices(lazy("project-notes"));
   const removers: (() => void)[] = [];
   const own = (remove: () => void) => { removers.push(remove); };
   if (typeof client.addScreen === "function") {
@@ -117,7 +120,7 @@ export default function contribute(client: PluginClientContext) {
     else context.openSurface("prompts");
   } })));
   if (typeof client.addAttachmentSource === "function") own(i18n.localized(() => client.addAttachmentSource(notesAttachmentSource())));
-  const pills = contributePromptPills(client, lazy("prompt-popover"), services, actions);
+  const pills = contributePromptPills(client, lazyPrompt("prompt-popover"), services, actions);
   services.setPromptCount = pills.setPromptCount;
   let stopped = false;
   return () => {

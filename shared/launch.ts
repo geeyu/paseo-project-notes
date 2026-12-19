@@ -175,7 +175,7 @@ export const bindNewNoteRpc = defineRpc({
 /** What the conversation so far says, prefilled into the new-note form for the person to edit and file themselves. */
 export const spaceDraftRpc = defineRpc({
   name: "project-notes.space-draft",
-  input: z.object({ agentId: z.string().min(1).max(512) }),
+  input: z.object({ agentId: z.string().min(1).max(512), refine: z.boolean().default(true) }),
   output: z.object({ title: z.string(), body: z.string(), workType: workTypeSchema, poolId: z.string().nullable() }),
 });
 export type BindableWorkspace = z.infer<typeof bindableWorkspaceSchema>;
