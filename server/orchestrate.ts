@@ -55,14 +55,22 @@ export function orchestrationInput(
   const workflowId = input.workflow ?? config.workflows.default;
   const { stage } = resolveStage(config, workflowId, input.stage);
   let preset = input.profileId ? options.agents.find(value => value.id === input.profileId) : undefined;
-  if (input.profileId && !preset) throw new WorkflowError("profile.missing", t("workflows.profileMissing", { profile: input.profileId }));
-  preset ??= options.agents.find(value => value.id === resolveStageProfileId(stage, config.roles, options.agents.map(agent => agent.id)));
-  if (!preset) throw new WorkflowError("profile.missing", t("workflows.profileMissing", { profile: stageRoleLabel(stage, config) }));
-  const provider = options.providers.find(value => value.id === preset!.provider && value.status === "ready" && value.models.length > 0);
-  if (!provider) throw new Error(`${t("serverLaunch.providerUnavailable")} (${preset.provider})`);
-  const model = provider.models.find(value => value.id === preset!.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
-  const modeId = preset.modeId ?? provider.defaultModeId;
-  const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset!.thinkingOptionId) ? preset!.thinkingOptionId : model.defaultThinkingOptionId;
+  if (!preset) {
+    // Preference order puts ready Agents first, so an auto/empty/legacy role falls back to the first ready profile.
+    const readyIds = new Set(options.agents
+      .filter(agent => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0))
+      .map(agent => agent.id));
+    const ordered = [...readyIds, ...options.agents.filter(agent => !readyIds.has(agent.id)).map(agent => agent.id)];
+    const resolved = resolveStageProfileId(stage, config.roles, ordered);
+    preset = resolved ? options.agents.find(value => value.id === resolved) : undefined;
+  }
+  const provider = preset
+    ? options.providers.find(value => value.id === preset!.provider && value.status === "ready" && value.models.length > 0)
+    : options.providers.find(value => value.status === "ready" && value.models.length > 0);
+  if (!provider) throw new Error(preset ? `${t("serverLaunch.providerUnavailable")} (${preset.provider})` : t("serverLaunch.providerUnavailable"));
+  const model = provider.models.find(value => value.id === preset?.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
+  const modeId = preset?.modeId ?? provider.defaultModeId;
+  const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset?.thinkingOptionId) ? preset!.thinkingOptionId : model.defaultThinkingOptionId;
 
   const skillNames = stage.skills ?? config.skills.default;
   const skillText = resolveSkills(skillNames, config).map(skill => `\n\n[skill: ${skill.name}]\n${skill.content}`).join("");
@@ -108,7 +116,7 @@ export function orchestrationInput(
     title: note.title,
     prompt,
     isolation: config.space.mode === "per-task" ? (project.kind === "git" ? "worktree" : "local") : config.space.isolation,
-    profileId: preset.id,
+    profileId: preset?.id ?? null,
     provider: provider.id,
     model: model.id,
     modeId: modeId || null,
@@ -120,12 +128,6 @@ export function orchestrationInput(
     ...(names.poolId !== undefined ? { poolId: names.poolId } : {}),
     ...(names.pool !== undefined ? { poolName: names.pool } : {}),
   };
-}
-
-function stageRoleLabel(stage: { role?: string; agent?: string; id: string }, config: WorkflowConfig): string {
-  if (stage.role) return config.roles[stage.role] ?? `role:${stage.role}`;
-  if (stage.agent?.startsWith("role:")) return config.roles[stage.agent.slice(5)] ?? stage.agent;
-  return stage.agent ?? stage.id;
 }
 
 /**

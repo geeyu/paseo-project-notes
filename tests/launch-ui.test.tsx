@@ -175,14 +175,14 @@ describe("workflow selection", () => {
     host.handlers.set("project-notes.launch", async (input: LaunchInput) => receipt(input.launchId));
     await mount();
     expect(texts().join("\n")).toContain("工作流");
-    expect(texts().join("\n")).not.toContain("implement · implementation");
+    expect(texts().join("\n")).not.toContain("implement · auto");
     await press("工作流");
     await press("通用直接实现");
-    expect(texts().join("\n")).toContain("implement · implementation");
+    expect(texts().join("\n")).toContain("implement · auto");
     await press("工作流");
     await press("先设计再实现");
     expect(texts().join("\n")).toContain("先产出设计稿，再按设计实现");
-    expect(texts().join("\n")).toContain("design · implementation");
+    expect(texts().join("\n")).toContain("design · auto");
     await press("创建工作区并开始");
     await advance(0);
     expect(launches()[0]!.input).toMatchObject({ defId: "design-first", workflowStage: "design", workflowVersion: 1, labels: { "design-canvas/enabled": "true" } });

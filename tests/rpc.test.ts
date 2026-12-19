@@ -502,9 +502,10 @@ describe("launch RPCs", () => {
     expect(paseo.log.agents[0]!.labels).toEqual({ "project-notes.launch-id": "launch-orchestrate-01", "project-notes.item-id": itemId });
   });
 
-  it("refuses orchestration when omp is not ready instead of silently using another provider", async () => {
+  it("refuses orchestration when a role explicitly maps to a provider that is not ready", async () => {
     const paseo = fakePaseo();
     const { call } = host(paseo);
+    await call(workflowsWriteRpc, { expectedRevision: 0, config: { roles: { orchestrator: "implementation", designer: "implementation" } } });
     const created = await call(writeBoardRpc, { projectId: "prj_git", requestId: "orchestrate-no-omp", operation: { type: "create", fields } });
     await expect(call(orchestrateRpc, { launchId: "launch-orchestrate-02", sourceProjectId: "prj_git", itemId: created.itemId, projectId: "prj_git" })).rejects.toThrow(/omp/);
     expect(paseo.log.workspaces).toHaveLength(0);

@@ -402,6 +402,16 @@ describe("agent narrow tools", () => {
     expect(names.some((name) => /approve/i.test(name))).toBe(false);
 
     const create = tools.find((tool) => tool.name === "design_create")!;
+    expect(create.description).toContain("find ~");
+    expect(create.description).toContain("note-<itemId>");
+    expect(create.description).toContain("Light / quick");
+    expect(create.description).toContain("Full feature / complex system");
+    expect(create.description).toContain("design_submit_review");
+    expect(create.input.safeParse({
+      slug: "checkout", title: "结算页", kind: "prototype",
+      stages: [{ id: "screens", title: "04 页面", kind: "ui", order: 0 }],
+      artboards: [{ id: "home", title: "首页", file: "home.html", width: 390, stageId: "screens" }],
+    }).success).toBe(false);
     const parsed = create.input.parse({
       slug: "checkout",
       title: "结算页",

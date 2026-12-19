@@ -109,7 +109,7 @@ const createInput = z.object({
   kind: designKindSchema.describe("prototype, wireframe, one-pager, slides or other"),
   description: z.string().max(4000).optional().describe("What the design is for"),
   overview: designOverviewSchema.optional().describe("Structured summary for the overview page (goal, audience, scope)"),
-  stages: z.array(stageSchema).min(1).max(20).optional().describe("Chapters in reading order; omitted derives one per artboard group"),
+  stages: z.array(stageSchema).min(1).max(20).optional().describe('Chapters in reading order; omitted derives one per artboard group. kind must be one of "concept" | "structure" | "flow" | "screens" | "delivery" | "custom", never "ui"'),
   artboards: z
     .array(
       artboardSchema.extend({
@@ -131,7 +131,13 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
     name: "design_create",
     title: "Create a design",
     // i18n-ignore
-    description: `Create a design on the Paseo Design canvas: makes <design folder>/<slug>/ with design.json and a placeholder HTML page per artboard, which you then overwrite with the real design. Split by stage into separate small artboards — never put several stages or seven or eight pages on one giant artboard — and set stageId plus layout (flow/diagram/fixed) on each artboard. Read the design folder's ${README_FILE} for the conventions — in particular: the phone viewer has a 电脑 view (default, page at its designed width, pan/zoom) and a 手机 view where an artboard without a height reflows to the phone's width (~390px), so such a page must be responsive (single-column narrow layout, no horizontal overflow); a fixed-height artboard keeps its designed size and is scaled down. After the design is implemented in the app, screenshot the result at the same viewport and add it beside its artboard with design_add_reference, so the canvas shows the implementation next to the design. For business relationships, architecture proposals or verification results, prefer design_add_report with visual HTML content the user can review block by block on a phone.`,
+    description: `Create a design on the Paseo Design canvas: makes <design folder>/<slug>/ with design.json and a placeholder HTML page per artboard, which you then overwrite with the real design. This tool resolves the current task's plugin design directory (note-<itemId>) automatically; call design_list or design_create to get the actual path. NEVER search the whole disk (find ~, ls, glob) for design.json and NEVER create a design/ folder or canvas.json inside a business repository.
+
+Choose the design depth adaptively — never force a heavy staged document onto a small request:
+- Light / quick (single-screen check, Hello World, small tweak, quick sketch): produce 1–2 clean, interactive artboards in one slug and stop. Do not invent V0 concept / V1 contract / V2 flow / 10-state matrix / V4 checklists.
+- Full feature / complex system: split by stage into separate small artboards — never pack several stages or seven or eight pages onto one giant artboard — and set stageId plus layout (flow/diagram/fixed) on each artboard. stages[].kind must be one of "concept" | "structure" | "flow" | "screens" | "delivery" | "custom" (never "ui"). Each artboard focuses on one clear view and reads well on a phone; record open decisions with design_add_decision and attach visual reports with design_add_report.
+
+After each round run design_check and fix every error to 0, then call design_submit_review so the user's phone bottom bar immediately shows 待评审. Read the design folder's ${README_FILE} for the conventions — in particular: the phone viewer has a 电脑 view (default, page at its designed width, pan/zoom) and a 手机 view where an artboard without a height reflows to the phone's width (~390px), so such a page must be responsive (single-column narrow layout, no horizontal overflow); a fixed-height artboard keeps its designed size and is scaled down. After the design is implemented in the app, screenshot the result at the same viewport and add it beside its artboard with design_add_reference, so the canvas shows the implementation next to the design.`,
     input: createInput,
     async execute(input, { agent, paseo }) {
       const root = agent.cwd;
@@ -508,7 +514,7 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
     name: "design_submit_review",
     title: "Submit a design for review",
     description:
-      "Mark a finished round of drafting as ready for the person to review (drafting -> in_review). You cannot approve a design or lock a baseline; only the person can.",
+      "Mark a finished round of drafting as ready for the person to review (drafting -> in_review). Call it after design_check reports 0 errors at the end of every round so the user's phone bottom bar shows the pending-review state immediately. You cannot approve a design or lock a baseline; only the person can.",
     input: z.object({ slug: slugSchema }),
     async execute({ slug }, { agent, paseo }) {
       const designKey = await currentKey(paseo, agent);

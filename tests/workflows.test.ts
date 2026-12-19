@@ -49,6 +49,17 @@ describe("workflow templates", () => {
     expect(raw).toContain("{itemId}");
   });
 
+  it("ships a one-line design brief and auto roles instead of legacy hardcoded presets", () => {
+    const doc = DEFAULT_WORKFLOW_CONFIG.templates.designDoc;
+    expect(doc).toContain("design_submit_review");
+    expect(doc).not.toContain("V0 概念设计");
+    expect(doc).not.toContain("V4 交付与验收");
+    expect(doc.split("\n")).toHaveLength(1);
+    expect(doc.length).toBeLessThan(120);
+    expect(DEFAULT_WORKFLOW_CONFIG.roles).toEqual({ orchestrator: "auto", designer: "auto" });
+    expect(DEFAULT_WORKFLOW_CONFIG.roles.reviewer).toBeUndefined();
+  });
+
   it("keeps an already-included design brief whole when clipping an oversized task", () => {
     const doc = "——设计说明结尾文字——";
     expect(doc.length).toBe(12);
@@ -70,11 +81,17 @@ describe("workflow templates", () => {
     expect(templatePlaceholderCount("{body} {title} {{body}} {parent.body}", "body")).toBe(2);
   });
 
-  it("resolves stage roles and rejects an unmapped role instead of falling back silently", () => {
+  it("resolves stage roles with auto/legacy fallback and rejects only unmapped or missing literal profiles", () => {
     const stage = { id: "run", role: "orchestrator" };
     expect(resolveStageProfileId(stage, { orchestrator: "implementation" })).toBe("implementation");
+    expect(resolveStageProfileId(stage, { orchestrator: "implementation" }, ["implementation"])).toBe("implementation");
     expect(() => resolveStageProfileId(stage, {})).toThrow(/角色 orchestrator/);
-    expect(() => resolveStageProfileId(stage, { orchestrator: "missing" }, ["implementation"])).toThrow(/missing/);
+    // "auto", empty and legacy presets Paseo no longer offers fall back to the first available profile.
+    expect(resolveStageProfileId(stage, { orchestrator: "auto" }, ["review", "implementation"])).toBe("review");
+    expect(resolveStageProfileId(stage, { orchestrator: "" }, ["review"])).toBe("review");
+    expect(resolveStageProfileId(stage, { orchestrator: "implementation" }, ["review"])).toBe("review");
+    expect(resolveStageProfileId(stage, { orchestrator: "auto" }, [])).toBeNull();
+    expect(() => resolveStageProfileId({ id: "run", agent: "missing" }, {}, ["implementation"])).toThrow(/missing/);
     expect(resolveStage(DEFAULT_WORKFLOW_CONFIG, "design-first").stage).toMatchObject({ id: "design", labels: { "design-canvas/enabled": "true" } });
     expect(resolveStage(DEFAULT_WORKFLOW_CONFIG, "design-first", "implement").stage.after).toBe("design");
     expect(() => resolveStage(DEFAULT_WORKFLOW_CONFIG, "nope")).toThrow(/工作流 nope/);
@@ -109,11 +126,14 @@ describe("workflow validation and skills", () => {
       workflows: { default: "custom", items: { custom: { name: "自定义", stages: [{ id: "run", agent: "role:orchestrator" }] } } },
     });
     expect(validateWorkflowConfig(agentRole).find(issue => issue.code === "role.unmapped" && issue.path.startsWith("workflows.items.custom."))?.path).toBe("workflows.items.custom.stages.0.agent");
+    // A legacy preset no longer offered by Paseo falls back at launch time and is not a validation error.
     const agentMapped = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
       roles: { orchestrator: "missing" },
       workflows: { default: "custom", items: { custom: { name: "自定义", stages: [{ id: "run", agent: "role:orchestrator" }] } } },
     });
-    expect(validateWorkflowConfig(agentMapped, ["implementation"]).find(issue => issue.code === "profile.missing" && issue.path.startsWith("workflows.items.custom."))?.path).toBe("workflows.items.custom.stages.0.agent");
+    expect(validateWorkflowConfig(agentMapped, ["implementation"]).filter(issue => issue.path.startsWith("workflows.items.custom."))).toEqual([]);
+    const autoRoles = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { roles: { orchestrator: "auto", designer: "" } });
+    expect(validateWorkflowConfig(autoRoles, ["other-profile"]).filter(issue => issue.code === "profile.missing")).toEqual([]);
     const roleStage = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
       roles: { orchestrator: null },
       workflows: { default: "custom", items: { custom: { name: "自定义", stages: [{ id: "run", role: "orchestrator" }] } } },
@@ -138,6 +158,20 @@ describe("workflow validation and skills", () => {
 });
 
 describe("workflow store", () => {
+  it("reads a legacy workflows.json with old role presets without errors", async () => {
+    const dir = await temp();
+    await writeFile(join(dir, "workflows.json"), JSON.stringify({
+      revision: 3,
+      roles: { orchestrator: "implementation", designer: "implementation", reviewer: "review" },
+    }));
+    const store = new WorkflowStore(dir);
+    const read = await store.read();
+    expect(read.config.roles.orchestrator).toBe("implementation");
+    expect(read.config.templates.designDoc).toBe(DEFAULT_WORKFLOW_CONFIG.templates.designDoc);
+    const issues = await store.validate(read.config, { availableProfiles: ["design"], checkSkills: false });
+    expect(issues.filter(issue => issue.code === "profile.missing" || issue.code === "role.unmapped")).toEqual([]);
+  });
+
   it("persists the user overlay atomically and rejects an outdated revision", async () => {
     const dir = await temp(), store = new WorkflowStore(dir);
     const initial = await store.read();

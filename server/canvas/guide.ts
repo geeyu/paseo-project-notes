@@ -17,8 +17,9 @@ export function designGuide(): string {
 This folder holds designs shown on the Design canvas in Paseo. The user looks at them there,
 points at elements and writes comments, and asks you to revise. Designs live in the plugin's own
 data library (\`$PASEO_HOME/plugin-data/project-notes/designs/<key>/<slug>/\`); never create a
-\`design/\` folder or \`canvas.json\` inside a business repository. Use the design tools (or the
-absolute \`directory\` returned by \`design_create\`) to resolve paths.
+\`design/\` folder or \`canvas.json\` inside a business repository. The design tools resolve the
+current task's key (\`note-<itemId>\`) automatically: call \`design_list\` or \`design_create\` to
+get the actual absolute directory, and never scan the disk (\`find ~\`, \`ls ~\`) for \`design.json\`.
 
 ## Layout
 
@@ -67,24 +68,25 @@ absolute \`directory\` returned by \`design_create\`) to resolve paths.
 - Give the reference a \`title\` the user can read, such as "Built desktop", and a \`note\` on how it
   was captured when that matters.
 
-## Design document stages
+## Design depth: light vs full
 
-A design for a product feature or flow is a staged design document in one slug, not a set of unrelated screens. Follow docs/DESIGN-DOC-SPEC.md in the plugin repo; the short form:
+Choose the design depth by the request; never force a heavy staged document onto a small one.
 
-- **Never pack several stages or seven or eight pages into one giant artboard.** Split by stage into separate small artboards, one artboard explains one thing clearly, and declare \`stageId\` plus \`layout\` (\`flow\` / \`diagram\` / \`fixed\`) on every artboard in \`design.json\`.
-- When reporting business relationships, architecture proposals or verification results, prefer \`design_add_report\` with a clear visual HTML report so the user can review it block by block on a phone.
+- **Light / quick** (single-screen check, Hello World, small tweak, quick sketch): produce **1–2 clean, interactive artboards** in one slug and stop. Do not invent V0 concept / V1 contract / V2 flow / 10-state matrix / V4 delivery checklists.
+- **Full feature / complex system** (scope, invariants or cross-team alignment really need it): split by stage into separate small artboards, one artboard explains one thing clearly:
+  - \`concept\`: goals, users/scenarios, scope in/out, glossary, alternatives, risks.
+  - \`structure\`: entities/fields, data ownership, state machine, API contracts with real JSON, sequences, migration/rollback.
+  - \`flow\`: end-to-end main path, branches, errors, clickable in Run mode.
+  - \`screens\`: one small artboard per screen or key state, phone-first, real fields and data.
+  - \`delivery\`: artboard index, acceptance checklist, open items, implementation notes, reference screenshots.
 
-- One slug for the whole design. Groups: 00 总览, 01 概念, 02 方案, 03 流程, 04 页面, 05 交付.
-- Versions are progressive: V0 概念设计 → V1 方案与契约 → V2 完整流程 → V3 页面与状态 → V4 交付与验收. Do not jump to V3 pages before V1/V2 exist.
-- The first artboard (00-overview.html) carries a version list: current version/date, goal, deliverables, change list (added/changed/removed), checklist with ☑/☐ and IDs (V1-01…), open decisions with a default recommendation, and the condition to enter the next version.
-- Each version has its own checklist and must be checked off on the artboard. Never write only "done"; mark each item and give the blocker where unchecked.
-- V0: goal/metrics, users/scenarios, in/out of scope, concepts/glossary, concept map, alternatives, risks, open decisions.
-- V1: entities/fields, data ownership, state machine, API contracts with real request/response JSON, sequences (normal/failure/retry/concurrency), slices/order, migration/rollback.
-- V2: end-to-end main flow, branches, error/edge cases, flow map linking to pages, clickable in Run mode.
-- V3: one small artboard per screen/state (never a giant multi-screen board), every V2 step covered, full state matrix (default/hover/focus/disabled/empty/loading/error/partial/forbidden/extreme), real fields and data, phone 390px, design_check 0 error.
-- V4: index (artboard ↔ flow step), acceptance checklist traceable to V0 metrics, open items with owner/default, implementation notes reusing existing concepts, Run main path working, implementation reference screenshots added.
-- When revising, update the overview version list first: version, date, goal, change list, checklist deltas. Keep existing data-dc-id and do not delete obsolete artboards; move them to group 99 作废.
-- If the user asks for one stage only, stop at that version and mark later versions as pending; never skip ahead.
+Rules shared by both depths:
+
+- **Never pack several stages or seven or eight pages into one giant artboard.** One slug for the whole design; declare \`stages\` with \`kind\` one of \`concept\` / \`structure\` / \`flow\` / \`screens\` / \`delivery\` / \`custom\` (never \`ui\` or other values) and set \`stageId\` plus \`layout\` (\`flow\` / \`diagram\` / \`fixed\`) on every artboard in \`design.json\`.
+- Record key open decisions with \`design_add_decision\` and attach visual reports (business relationships, architecture proposals, verification results) with \`design_add_report\`, so the user can review them block by block on a phone.
+- After every round, run \`design_check\` and fix every error to 0, then call \`design_submit_review\` so the user's phone bottom bar immediately shows 待评审.
+- If the user asks for one stage only, stop at that stage and leave later stages pending.
+- When revising, keep existing \`data-dc-id\` values; do not delete obsolete artboards — move them to group 99 作废.
 
 ## Writing pages
 
@@ -165,11 +167,12 @@ and fix every error it reports.
 - Keyboard and motion: \`:focus-visible\` must show a ring immediately (never \`outline: none\` without
   one); animate only \`transform\` and \`opacity\`; never write \`transition: all\`; add a
   \`@media (prefers-reduced-motion: reduce)\` fallback for every animation.
-- States are part of the design: never show only the happy path. Cover default, hover, active,
-  focus-visible, disabled, empty, loading, error, partial failure, forbidden and extreme content
-  (very long text, 0 / 1 / many rows). Pair loading with a sized skeleton, empty with the one action
-  that fills it, error with a retry, disabled with a visible reason, submit-in-flight with a locked
-  button, and any colour-coded state with text or an icon.
+- States are part of the design: scale them to the request's depth. A light sketch covers the
+  states its flow actually has; a full feature design covers default, hover, active, focus-visible,
+  disabled, empty, loading, error, partial failure, forbidden and extreme content (very long text,
+  0 / 1 / many rows). Pair loading with a sized skeleton, empty with the one action that fills it,
+  error with a retry, disabled with a visible reason, submit-in-flight with a locked button, and
+  any colour-coded state with text or an icon.
 - Write actions share one rhythm: validate before sending, lock the button while in flight, show a
   toast on success or the error inline while keeping the user's input. A destructive action asks for
   confirmation or can be undone.

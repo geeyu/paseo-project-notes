@@ -105,7 +105,7 @@ describe("workflow settings form helpers", () => {
 
   it("ships role-based defaults that follow remapped roles and a design brief template", () => {
     const base = config();
-    expect(base.roles).toEqual({ orchestrator: "implementation", designer: "implementation", reviewer: "review" });
+    expect(base.roles).toEqual({ orchestrator: "auto", designer: "auto" });
     expect(base.workflows.items.direct?.stages[0]).toMatchObject({ role: "orchestrator" });
     expect(base.workflows.items.direct?.stages[0]?.agent).toBeUndefined();
     expect(base.workflows.items["design-first"]?.stages[0]).toMatchObject({ role: "designer", labels: { "design-canvas/enabled": "true" } });

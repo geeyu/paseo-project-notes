@@ -237,21 +237,30 @@ export function stageRole(stage: WorkflowStage): string | undefined {
   return undefined;
 }
 
-/** The Paseo Agent 配置 id a stage points at. Missing role mapping is an explicit error, never a silent fallback. */
-export function resolveStageProfileId(stage: WorkflowStage, roles: Record<string, string>, available?: readonly string[]): string {
+/**
+ * The Paseo Agent 配置 id a stage points at. A literal `stage.agent` must exist; a role resolves through `roles`.
+ * `"auto"`/empty values, and role presets no longer offered by Paseo (such as a legacy `implementation`), fall back
+ * to the first available profile in preference order. Returns `null` when no profile is available so the caller can
+ * fall back to the provider default; throws only when the stage names no role/agent or an explicit literal is missing.
+ */
+export function resolveStageProfileId(stage: WorkflowStage, roles: Record<string, string>, available?: readonly string[]): string | null {
   const role = stageRole(stage);
   let profileId: string | undefined;
   if (role) {
     profileId = roles[role];
-    if (!profileId) throw new WorkflowError("role.unmapped", t("workflows.roleUnmapped", { role }));
+    if (profileId === undefined) throw new WorkflowError("role.unmapped", t("workflows.roleUnmapped", { role }));
   } else if (stage.agent) {
     profileId = stage.agent;
+  } else {
+    throw new WorkflowError("stage.agent_missing", t("workflows.stageAgentMissing", { stage: stage.id }));
   }
-  if (!profileId) throw new WorkflowError("stage.agent_missing", t("workflows.stageAgentMissing", { stage: stage.id }));
-  if (available && !available.includes(profileId)) {
-    throw new WorkflowError("profile.missing", t("workflows.profileMissing", { profile: profileId }));
+  const literal = !role;
+  const trimmed = profileId?.trim() ?? "";
+  if (trimmed !== "" && trimmed !== "auto") {
+    if (!available || available.includes(profileId!)) return profileId!;
+    if (literal) throw new WorkflowError("profile.missing", t("workflows.profileMissing", { profile: profileId }));
   }
-  return profileId;
+  return available && available.length > 0 ? available[0]! : null;
 }
 
 /** The stage a launch starts at: an explicit stage id, or the workflow's first stage. */
@@ -301,8 +310,9 @@ export function validateWorkflowConfig(config: WorkflowConfig, availableProfiles
       if (role) {
         const rolePath = `${stagePath}.${stage.role ? "role" : "agent"}`;
         const profileId = config.roles[role];
-        if (!profileId) push("role.unmapped", rolePath, t("workflows.roleUnmapped", { role }));
-        else if (availableProfiles && !availableProfiles.includes(profileId)) push("profile.missing", rolePath, t("workflows.profileMissing", { profile: profileId }));
+        // An absent key is an unmapped role; "auto"/empty and legacy presets missing from Paseo are fine:
+        // launching falls back to the first ready Agent 配置 instead of blocking the whole workflow.
+        if (profileId === undefined) push("role.unmapped", rolePath, t("workflows.roleUnmapped", { role }));
       } else if (stage.agent) {
         if (availableProfiles && !availableProfiles.includes(stage.agent)) push("profile.missing", `${stagePath}.agent`, t("workflows.profileMissing", { profile: stage.agent }));
       } else {

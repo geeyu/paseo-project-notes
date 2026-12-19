@@ -63,9 +63,11 @@ describe("design stage brief", () => {
     const plain = orchestrationInput({ ...input, workflow: "custom" }, item(childId, "画流程", "正文"), options, null, null, { ...config, templates: { ...config.templates, designDoc: "  " } }).prompt;
     expect(plain).not.toContain("设计说明");
     const direct = orchestrationInput({ ...input, workflow: "direct" }, item(childId, "直接做", "正文"), options, null, null, DEFAULT_WORKFLOW_CONFIG).prompt;
-    expect(direct).not.toContain("—— 设计阶段要求 ——");
+    expect(direct).not.toContain("design_submit_review");
     const designStage = orchestrationInput({ ...input, workflow: "design-first" }, item(childId, "先设计", "正文"), options, null, null, DEFAULT_WORKFLOW_CONFIG).prompt;
-    expect(designStage).toContain("—— 设计阶段要求 ——");
+    expect(designStage).toContain(DEFAULT_WORKFLOW_CONFIG.templates.designDoc);
+    expect(designStage).not.toContain("V0 概念设计");
+    expect(DEFAULT_WORKFLOW_CONFIG.templates.designDoc.length).toBeLessThan(120);
   });
 
   it("budgets every body copy when the design brief also includes {body}", () => {
@@ -165,7 +167,7 @@ describe("configured workflow stages", () => {
   });
 
   it("lets an explicit profileId win and fails clearly on a missing role or skill", async () => {
-    const config = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { roles: { orchestrator: "" }, workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator" }] } } } });
+    const config = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { roles: { orchestrator: null }, workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator" }] } } } });
     expect(() => orchestrationInput(input, item(childId, "任务", "正文"), options, null, null, config)).toThrow(/角色 orchestrator/);
     expect(orchestrationInput({ ...input, profileId: "implementation" }, item(childId, "任务", "正文"), options, null, null, config)).toMatchObject({ profileId: "implementation" });
     const missingSkill = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, {
@@ -174,6 +176,23 @@ describe("configured workflow stages", () => {
       workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator", skills: ["nope"] }] } } },
     });
     expect(() => orchestrationInput(input, item(childId, "任务", "正文"), options, null, null, missingSkill)).toThrow(/技能 nope/);
+  });
+
+  it("falls back to the first ready Agent for auto, empty and legacy role presets", () => {
+    const note = item(childId, "任务", "正文");
+    const auto = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { roles: { orchestrator: "auto" }, workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator" }] } } } });
+    expect(orchestrationInput(input, note, options, null, null, auto)).toMatchObject({ profileId: "implementation" });
+    const legacy = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { roles: { orchestrator: "implementation" }, workflows: { default: "direct", items: { direct: { name: "直接", stages: [{ id: "run", role: "orchestrator" }] } } } });
+    const renamed = { ...options, agents: [{ ...options.agents[0]!, id: "design", name: "设计" }] };
+    expect(orchestrationInput(input, note, renamed, null, null, legacy)).toMatchObject({ profileId: "design" });
+    const empty = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { roles: { orchestrator: "" }});
+    expect(orchestrationInput(input, note, renamed, null, null, empty)).toMatchObject({ profileId: "design" });
+    // No Agent 配置 at all: fall back to the first ready provider without a profile.
+    const none = { ...options, agents: [] };
+    expect(orchestrationInput(input, note, none, null, null, empty)).toMatchObject({ profileId: null, provider: "omp", model: "m" });
+    // No ready provider: clear error rather than a silent failure.
+    const down = { ...options, providers: options.providers.map(provider => ({ ...provider, status: "error" })) };
+    expect(() => orchestrationInput(input, note, down, null, null, empty)).toThrow(/所选 provider 当前不可用/);
   });
 
   it("loads a stored workflow config and validates revisions", async () => {
