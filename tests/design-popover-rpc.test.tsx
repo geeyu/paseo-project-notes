@@ -129,6 +129,20 @@ describe("DesignPopover RPC routing", () => {
     expect(tree.root.findAll(node => node.props.accessibilityLabel === "关闭")).toHaveLength(0);
   });
 
+  it("wraps the desktop design dialog in the centered shell without a second top bar", async () => {
+    const tree = await mount(createElement(DesignDialog, { ...props, layout: { compact: false, platform: "web" as const } }));
+    const dialogs = tree.root.findAll(node => node.props.role === "dialog");
+    expect(dialogs).toHaveLength(1);
+    expect(dialogs[0]!.props.style).toMatchObject({ maxWidth: 1440, height: "100%", minHeight: 520, borderRadius: 14 });
+    const shell = tree.root.findAll(node => (node.props.style as Record<string, unknown> | undefined)?.paddingTop === 44)[0]!;
+    expect(shell.props.style).toMatchObject({ paddingTop: 44, paddingBottom: 20, paddingHorizontal: 24 });
+    // The old outer "设计稿 ×" header and the inner title/switch bar are gone for a single design.
+    const texts = JSON.stringify(tree.toJSON());
+    expect(texts).not.toContain("设计稿");
+    expect(tree.root.findAll(node => node.props.accessibilityLabel === "切换设计")).toHaveLength(0);
+    await act(async () => tree.unmount());
+  });
+
   it("drops the duplicate 48px header on the native task dialog", async () => {
     probe.platform = "ios";
     const external = vi.fn(async (contract: PluginRpcContract, input: unknown) => {

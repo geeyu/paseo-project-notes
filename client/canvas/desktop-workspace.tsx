@@ -2,6 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Icon } from "@getpaseo/plugin/client/react-native";
 import { Pressable, Text, View } from "react-native";
 import type { AttachedReportMeta, DesignWorkflowFile } from "../../shared/canvas/design";
 import { getDesign, getReport, type DesignView } from "../../shared/canvas/rpc";
@@ -441,10 +442,8 @@ export function DesktopWorkspace({
 
   return (
     <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 48, paddingHorizontal: 10, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-        {onClose ? <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={onClose} style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: 8 }}>
-          <Text style={{ color: colors.foreground, fontSize: FONT.title }}>×</Text>
-        </Pressable> : null}
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 50, paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+        <Icon name="Palette" size={16} color={colors.accent} />
         <Text numberOfLines={1} style={{ maxWidth: 260, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{manifest?.title ?? entry.title ?? t("panelTitle")}</Text>
         {statusLabel ? <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 9, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
           <Text style={{ color: isReadOnly ? muted : workflow?.state === "in_review" ? warning : workflow?.state === "approved" ? success : colors.accent, fontSize: FONT.meta, fontWeight: "600" }}>{statusLabel}</Text>
@@ -492,6 +491,13 @@ export function DesktopWorkspace({
           style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, backgroundColor: colors.accent, opacity: primary.disabled || !workflow ? 0.5 : 1 }}>
           <Text style={{ color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{primary.label}</Text>
         </Pressable>
+        {onClose ? <>
+          <View style={{ width: 1, height: 18, backgroundColor: colors.border }} />
+          <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={onClose}
+            style={({ pressed }) => ({ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: 8, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
+            <Icon name="X" size={16} color={colors.foregroundMuted} />
+          </Pressable>
+        </> : null}
       </View>
 
       {notice || actionError ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 5, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>

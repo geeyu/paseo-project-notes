@@ -300,4 +300,54 @@ describe("DesignCanvasOverlayHost", () => {
     expect(host.canvas).toHaveLength(0);
     await act(async () => renderer.unmount());
   });
+
+  it("renders a centered desktop dialog with safe top clearance, backdrop close and capture Esc", async () => {
+    const onClose = vi.fn();
+    const listeners: Array<{ type: string; capture: boolean; handler: (event: KeyboardEvent) => void }> = [];
+    const fakeWindow = {
+      addEventListener: (type: string, handler: (event: KeyboardEvent) => void, capture?: boolean) => { listeners.push({ type, handler, capture: Boolean(capture) }); },
+      removeEventListener: (type: string, handler: (event: KeyboardEvent) => void, capture?: boolean) => {
+        const index = listeners.findIndex(item => item.type === type && item.handler === handler && item.capture === Boolean(capture));
+        if (index >= 0) listeners.splice(index, 1);
+      },
+    };
+    const previousWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = fakeWindow;
+    try {
+      const renderer = await render(createElement(DesignCanvasOverlayHost, { theme, pending: false, onClose,
+        focus: { noteId: "task-1", slug: "home" }, designs: [design({ noteId: "task-1", slug: "home" })] }));
+      const dialog = renderer.root.findAll(node => node.props.role === "dialog")[0]!;
+      expect(dialog.props["aria-modal"]).toBe("true");
+      expect(dialog.props["aria-label"]).toBe("首页改版");
+      expect(dialog.props.style).toMatchObject({ maxWidth: 1440, height: "100%", minHeight: 520, borderRadius: 14 });
+      const backdrop = renderer.root.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.paddingTop === 44)[0]!;
+      expect(backdrop.props.style).toMatchObject({ position: "fixed", paddingTop: 44, paddingBottom: 20, paddingHorizontal: 24 });
+      const closeBackdrop = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "关闭")[0]!;
+      await act(async () => { closeBackdrop.props.onPress(); });
+      expect(onClose).toHaveBeenCalledTimes(1);
+      const keyListener = listeners.find(item => item.type === "keydown" && item.capture);
+      expect(keyListener).toBeTruthy();
+      const prevented = { value: false };
+      const event = { key: "Escape", preventDefault: () => { prevented.value = true; }, stopPropagation: () => undefined, stopImmediatePropagation: () => undefined } as unknown as KeyboardEvent;
+      await act(async () => { keyListener!.handler(event); });
+      expect(prevented.value).toBe(true);
+      expect(onClose).toHaveBeenCalledTimes(2);
+      expect(host.canvas[0]).toMatchObject({ compact: false });
+      expect(typeof host.canvas[0]!.onEscape).toBe("function");
+      await act(async () => renderer.unmount());
+      expect(listeners).toHaveLength(0);
+    } finally {
+      if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = previousWindow;
+    }
+  });
+
+  it("keeps the compact mobile overlay full-screen without the desktop dialog shell", async () => {
+    const renderer = await render(createElement(DesignCanvasOverlayHost, { theme, pending: false, compact: true, onClose: () => undefined,
+      focus: { noteId: "task-1", slug: "home" }, designs: [design({ noteId: "task-1", slug: "home" })] }));
+    expect(renderer.root.findAll(node => node.props.role === "dialog")).toHaveLength(0);
+    expect(renderer.root.findAll(node => is(node, "SafeAreaView")).length).toBeGreaterThan(0);
+    expect(renderer.root.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.paddingTop === 44)).toHaveLength(0);
+    await act(async () => renderer.unmount());
+  });
 });

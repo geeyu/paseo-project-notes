@@ -13,6 +13,7 @@ import type { Pool } from "../shared/taxonomy";
 import { Banner, Button, EmptyState, IconButton, TextField, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { AgentPickerList } from "./agent-picker";
 import { DesignCanvasView } from "./design-canvas-view";
+import { DesktopDesignModalShell } from "./design-modal-shell";
 import type { DesignFocusRequest } from "./board-controller";
 
 const overlay = StyleSheet.create({ through: { pointerEvents: "box-none" } });
@@ -359,24 +360,35 @@ export function DesignCanvasOverlayHost({ theme, focus, designs, pending, compac
     if (!focus) { setRenameTarget(null); setError(null); }
   }, [focus]);
   if (!focus) return null;
-  const rootStyle = Platform?.OS === "web"
-    ? { position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 100, backgroundColor: colors.surface0 }
-    : { position: "absolute" as const, top: 0, right: 0, bottom: 0, left: 0, zIndex: 100, backgroundColor: colors.surface0 };
+  const narrow = compact ?? (width > 0 && width < 900);
+  const desktop = !narrow && Platform?.OS === "web";
   if (!design) {
-    return <View style={rootStyle}>
+    const empty = <>
+      {pending ? <Text style={{ textAlign: "center", color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("designGallery.loading")}</Text>
+        : <EmptyState theme={theme} icon="LayoutGrid" tone="neutral" title={t("designs.noLaunch")}
+          action={{ label: t("board.backToNotes"), icon: "ChevronLeft", onPress: onClose }} />}
+    </>;
+    if (desktop) {
+      return <DesktopDesignModalShell theme={theme} title={t("boot.designTitle")} onClose={onClose}>
+        <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 50, paddingHorizontal: 14, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+            <Icon name="Palette" size={16} color={colors.accent} />
+            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("boot.designTitle")}</Text>
+            <IconButton theme={theme} icon="X" label={t("spacePanelUi.close")} onPress={onClose} />
+          </View>
+          <View style={{ flex: 1, justifyContent: "center" }}>{empty}</View>
+        </View>
+      </DesktopDesignModalShell>;
+    }
+    return <View style={{ position: Platform?.OS === "web" ? "fixed" as never : "absolute" as const, top: 0, right: 0, bottom: 0, left: 0, zIndex: 100, backgroundColor: colors.surface0 }}>
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.xs, paddingVertical: 2, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
           <IconButton theme={theme} icon="ChevronLeft" size="sm" label={t("board.backToNotes")} onPress={onClose} />
         </View>
-        <View style={{ flex: 1, justifyContent: "center" }}>
-          {pending ? <Text style={{ textAlign: "center", color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("designGallery.loading")}</Text>
-            : <EmptyState theme={theme} icon="LayoutGrid" tone="neutral" title={t("designs.noLaunch")}
-              action={{ label: t("board.backToNotes"), icon: "ChevronLeft", onPress: onClose }} />}
-        </View>
+        <View style={{ flex: 1, justifyContent: "center" }}>{empty}</View>
       </SafeAreaView>
     </View>;
   }
-  const narrow = compact ?? (width > 0 && width < 900);
   const saveRename = async () => {
     if (!renameTarget || busy) return;
     const next = renameTarget.title.trim();
@@ -391,18 +403,24 @@ export function DesignCanvasOverlayHost({ theme, focus, designs, pending, compac
       setError(errorMessage(failure, t("designLibrary.renameFailed")));
     } finally { setBusy(false); }
   };
-  return <View style={rootStyle}>
+  const canvas = <DesignCanvasView theme={theme} entry={design} compact={desktop ? false : narrow} openAgent={openAgent}
+    initialReportId={focus.reportId ?? null} initialArtboardId={focus.artboardId ?? null}
+    onClose={onClose} {...(desktop ? { onEscape: onClose } : {})}
+    {...(design.kind === "report" ? {} : { onRenameDesign: () => { setError(null); setRenameTarget({ design, title: design.title }); } })} />;
+  const rename = <DesignRenameModal theme={theme} target={renameTarget} error={error} busy={busy}
+    onClose={() => setRenameTarget(null)}
+    onTitleChange={title => setRenameTarget(current => current ? { ...current, title } : current)}
+    onSave={() => void saveRename()} />;
+  if (desktop) {
+    return <DesktopDesignModalShell theme={theme} title={design.title} onClose={onClose} disabled={renameTarget !== null}>
+      <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{canvas}</View>
+      {rename}
+    </DesktopDesignModalShell>;
+  }
+  return <View style={{ position: Platform?.OS === "web" ? "fixed" as never : "absolute" as const, top: 0, right: 0, bottom: 0, left: 0, zIndex: 100, backgroundColor: colors.surface0 }}>
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>
-      <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-        <DesignCanvasView theme={theme} entry={design} compact={narrow} openAgent={openAgent}
-          initialReportId={focus.reportId ?? null} initialArtboardId={focus.artboardId ?? null}
-          onClose={onClose}
-          {...(design.kind === "report" ? {} : { onRenameDesign: () => { setError(null); setRenameTarget({ design, title: design.title }); } })} />
-      </View>
+      <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{canvas}</View>
     </SafeAreaView>
-    <DesignRenameModal theme={theme} target={renameTarget} error={error} busy={busy}
-      onClose={() => setRenameTarget(null)}
-      onTitleChange={title => setRenameTarget(current => current ? { ...current, title } : current)}
-      onSave={() => void saveRename()} />
+    {rename}
   </View>;
 }

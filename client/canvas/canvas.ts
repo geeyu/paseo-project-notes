@@ -118,6 +118,8 @@ export interface CanvasOptions {
   sendDisabledReason?: string | null;
   /** Escape pressed inside an artboard iframe, after the canvas itself had nothing left to cancel. */
   onEscape?(): void;
+  /** Embedded in a workspace that already renders the design title and switcher in its own top bar. */
+  embedded?: boolean;
 }
 
 export interface CanvasHandle {
@@ -248,9 +250,8 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   // One toolbar button opens and closes the review stream.
   const panelButton = button(t("panel"), "sliders", () => togglePanel(), "dc-btn dc-icon");
   panelButton.dataset.testid = "design-canvas-panel";
+  if (!options.embedded) toolbar.append(picker, el("span", "dc-sep"));
   toolbar.append(
-    picker,
-    el("span", "dc-sep"),
     ...tools.map(([, node]) => node),
     el("span", "dc-sep"),
     zoomOut,

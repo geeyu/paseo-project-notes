@@ -8,7 +8,7 @@ import type { DesignLibraryEntryView } from "../shared/report";
 const host = vi.hoisted(() => ({
   calls: [] as Array<{ name: string; input: unknown }>,
   handlers: new Map<string, (input: unknown) => Promise<unknown>>(),
-  mount: null as null | { api: unknown },
+  mount: null as null | { api: unknown; embedded?: boolean },
 }));
 
 vi.mock("react-native", () => ({
@@ -23,6 +23,7 @@ vi.mock("../client/canvas/canvas", () => ({
 }));
 vi.mock("../client/canvas/files", () => ({ pickZip: async () => null }));
 vi.mock("../client/canvas/mobile", () => ({ MobileCanvasPanel: () => null }));
+vi.mock("@getpaseo/plugin/client/react-native", () => ({ Icon: "Icon" }));
 vi.mock("@getpaseo/plugin/client", () => ({
   useRpc: (contract: PluginRpcContract) => async (input: unknown) => {
     host.calls.push({ name: contract.name, input });
@@ -229,6 +230,26 @@ describe("desktop three-column design workspace", () => {
     await press(renderer, "确认");
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.approve_design"));
     await waitFor(() => allText(renderer).includes("已锁定基线 v1.0"));
+    await act(async () => renderer.unmount());
+  });
+
+  it("places the top-bar close button at the far right and embeds the canvas without its own picker", async () => {
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView({ workflow: { ...workflowBase, state: "in_review", activeBaseline: null, workingVersion: "v1.0", baselines: [], decisions: [] }, devAgents: [] }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const onClose = vi.fn();
+    const renderer = await act(async () => create(createElement(QueryClientProvider, { client },
+      createElement(DesignCanvasView, { theme, entry, onClose } as never)) as never, { createNodeMock: () => ({}) }));
+    await waitFor(() => allText(renderer).includes("设计目标与范围"));
+    expect(host.mount?.embedded).toBe(true);
+    const bar = renderer.root.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.minHeight === 50)[0]!;
+    expect(bar.props.style).toMatchObject({ minHeight: 50, paddingHorizontal: 14 });
+    const barLabels = bar.findAll(node => is(node, "Pressable")).map(node => String(node.props.accessibilityLabel ?? ""));
+    expect(barLabels.at(-1)).toBe("关闭");
+    expect(barLabels.indexOf(barLabels.at(-1)!)).toBeGreaterThan(barLabels.length - 1 - 1);
+    expect(barLabels.indexOf("关闭")).toBeGreaterThan(barLabels.indexOf("确认设计"));
+    expect(bar.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.height === 18).length).toBeGreaterThan(0);
+    await press(renderer, "关闭");
+    expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());
   });
 

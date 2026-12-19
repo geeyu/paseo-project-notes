@@ -296,6 +296,7 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
       api,
       theme: theme.colors as never,
       fontSizes: undefined,
+      embedded: Platform.OS === "web" && !compact,
       initialSlug: entry.slug,
       onSlugChange: () => undefined,
       sendDisabledReason: effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent"),
