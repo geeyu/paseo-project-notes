@@ -8,7 +8,6 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Text, View } from "react-native";
 import { NotesSurface, NotesWorkspacePanel } from "../client/board";
-import { WorkflowSettings } from "../client/workflow-settings";
 import { Icon, Toasts } from "./adapter.jsx";
 import { previewDirectory, previewQuick } from "./live.js";
 import { paseoDark, paseoLight } from "./themes.js";
@@ -26,7 +25,6 @@ document.documentElement.style.colorScheme = light ? "light" : "dark";
 document.body.style.background = theme.colors.surface0;
 const compact = params.has("compact") ? params.get("compact") === "1" : innerWidth < 720;
 const panel = params.get("panel") === "1";
-const settings = params.get("view") === "settings";
 const navigation = params.get("nav") === "0" ? undefined : {
   openAgent: input => globalThis.__notesNavigation.push({ type: "agent", ...input }),
   openWorkspace: input => globalThis.__notesNavigation.push({ type: "workspace", ...input }),
@@ -49,7 +47,7 @@ function HostChrome() {
 createRoot(document.getElementById("root")).render(<QueryClientProvider client={queryClient}>
   <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }}>
     {params.get("chrome") !== "0" ? <HostChrome /> : null}
-    <View style={{ flex: 1, minHeight: 0 }}>{settings ? <View style={{ flex: 1, padding: 24 }}><WorkflowSettings theme={theme} /></View> : panel ? <NotesWorkspacePanel {...props} context="workspace" workspaceId="wks_fixture" /> : <NotesSurface {...props} />}</View>
+    <View style={{ flex: 1, minHeight: 0 }}>{panel ? <NotesWorkspacePanel {...props} context="workspace" workspaceId="wks_fixture" /> : <NotesSurface {...props} />}</View>
   </View>
   <Toasts theme={theme} />
 </QueryClientProvider>);
