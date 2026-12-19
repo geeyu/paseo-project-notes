@@ -9,6 +9,7 @@ import { onComposerNotice, showComposerNotice } from "./composer-notice";
 import type { AgentDirectory, AgentLite } from "./agent-directory";
 import type { QuickStore } from "./quick-store";
 import { createQuickPills } from "./quick-pills";
+import { composerSearchRpc } from "../shared/composer";
 import { composerCapabilitiesRpc } from "../shared/composer-boot";
 import { quickRef, type QuickEntry } from "../shared/quick";
 import type { QuickActions } from "./quick-send";
@@ -28,6 +29,14 @@ const VIOLET: [string, string] = ["#8B5CF6", "#A78BFA"], AMBER: [string, string]
 const mark = (name: string, colors: [string, string]) => function PillMark({ theme, size }: PluginButtonIconProps) {
   return <Icon name={name} color={markColor(theme.colors.surface0, colors[0], colors[1])} size={size} />;
 };
+
+/** The prompt library's non-empty signal, shared by every agent and read once per client until it changes. */
+interface PromptProbe {
+  count: number;
+  state: "idle" | "loading" | "ready";
+  listeners: Set<() => void>;
+}
+const promptProbes = new WeakMap<object, PromptProbe>();
 
 /**
  * Composer pills: 「提示词」 (the library) on every agent, then the quick prompts. One shared observation of the agent
@@ -78,6 +87,8 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   quick.setNarrow(narrow());
   const resized = Dimensions.addEventListener?.("change", () => quick.setNarrow(narrow()));
   const library = new Map<string, { workspaceId: string; registration: PluginButtonRegistration }>();
+  // Every agent seen, with its workspace, so heads and old pills can be reconciled even while the library pill is hidden.
+  const places = new Map<string, string>();
   // Agents started from a task carry its id: a second pill returns to that task's note, so the workspace never traps you.
   const back = new Map<string, { workspaceId: string; itemId: string; registration: PluginButtonRegistration }>();
   const designs = new Map<string, { workspaceId: string; itemId: string; registration: PluginButtonRegistration }>();
@@ -95,7 +106,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   const pruneHeaders = () => {
     if (typeof client.addHeaderButton !== "function") return;
     for (const [workspaceId, entry] of [...headers]) {
-      const agents = [...library.entries()].filter(([, value]) => value.workspaceId === workspaceId).map(([id]) => id);
+      const agents = [...places.entries()].filter(([, workspace]) => workspace === workspaceId).map(([id]) => id);
       if (agents.length === 0) { entry.registration.remove(); headers.delete(workspaceId); continue; }
       if (!entry.agentId || !agents.includes(entry.agentId)) {
         const next = agents[0]!;
@@ -113,18 +124,56 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     else if (typeof client.openSurface === "function") client.openSurface("notes");
   };
   let stopped = false, capabilities: "none" | "loading" | "loaded" = "none";
+  const probeKey = client as unknown as object;
+  let cachedProbe = promptProbes.get(probeKey);
+  if (!cachedProbe) { cachedProbe = { count: 0, state: "idle", listeners: new Set() }; promptProbes.set(probeKey, cachedProbe); }
+  const probe = cachedProbe;
+  // Probe the library once (shared across agents); a reconnect or settings change re-reads it.
+  const probePrompts = (force = false) => {
+    if (stopped || probe.state === "loading" || (probe.state === "ready" && !force)) return;
+    probe.state = "loading";
+    client.rpc(composerSearchRpc, { query: "", promptsOnly: true }).then(result => {
+      const items = typeof result === "object" && result !== null && "items" in result && Array.isArray(result.items) ? result.items : [];
+      probe.count = items.length;
+      probe.state = "ready";
+      for (const listener of [...probe.listeners]) listener();
+    }, () => {
+      probe.count = 0;
+      probe.state = "idle";
+      for (const listener of [...probe.listeners]) listener();
+    });
+  };
   // Whether a running agent takes a message mid-turn depends on the daemon's provider config: read it once a prompt shows.
   const loadCapabilities = () => {
     if (capabilities !== "none" || !quick.active()) return;
     capabilities = "loading";
     client.rpc(composerCapabilitiesRpc, {}).then(result => { if (stopped) return; capabilities = "loaded"; quick.setSteerable(result.steerableProviders); }, () => { capabilities = "none"; });
   };
-  function remove(id: string) { library.get(id)?.registration.remove(); library.delete(id); back.get(id)?.registration.remove(); back.delete(id); designs.get(id)?.registration.remove(); designs.delete(id); quick.removeAgent(id); pruneHeaders(); }
+  function dropPills(id: string) { library.get(id)?.registration.remove(); library.delete(id); back.get(id)?.registration.remove(); back.delete(id); designs.get(id)?.registration.remove(); designs.delete(id); quick.removeAgent(id); }
+  function remove(id: string) { dropPills(id); places.delete(id); pruneHeaders(); }
+  // The library pill exists only while prompts exist: it appears before the task/quick pills and leaves when the last prompt goes.
+  function reconcileLibrary() {
+    if (stopped) return;
+    const wanted = probe.count > 0 || store.entries().length > 0;
+    const agents = directory.ready() ? directory.list() : [];
+    for (const agent of agents) {
+      const existing = library.get(agent.id);
+      if (wanted && !existing) { dropPills(agent.id); put(agent); }
+      else if (!wanted && existing) { existing.registration.remove(); library.delete(agent.id); }
+    }
+  }
+  probe.listeners.add(reconcileLibrary);
   function put(agent: AgentLite) {
     if (stopped) return;
     if (!agent.workspaceId) { remove(agent.id); return; }
-    if (library.get(agent.id)?.workspaceId !== agent.workspaceId) {
-      remove(agent.id);
+    const previousWorkspace = places.get(agent.id);
+    if (previousWorkspace && previousWorkspace !== agent.workspaceId) remove(agent.id);
+    places.set(agent.id, agent.workspaceId);
+    const existingLibrary = library.get(agent.id);
+    if (!(probe.count > 0 || store.entries().length > 0)) {
+      if (existingLibrary) { existingLibrary.registration.remove(); library.delete(agent.id); }
+    } else if (existingLibrary?.workspaceId !== agent.workspaceId) {
+      existingLibrary?.registration.remove();
       library.set(agent.id, { workspaceId: agent.workspaceId, registration: client.addComposerPill({ id: "note-prompts", workspaceId: agent.workspaceId, agentId: agent.id, button: { title: t("boot.pillTitle"), label: t("boot.pillLabel"), icon: PromptIcon, behavior: { kind: "popover", Content: PromptPopover } } }) });
     }
     ensureHeader(agent.workspaceId, agent.id, agent.itemId ?? undefined);
@@ -147,18 +196,20 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   }
   const stopDirectory = directory.subscribe(changed => {
     if (changed === null) {
+      probePrompts(true);
       const live = new Set<string>();
       for (const agent of directory.list()) { live.add(agent.id); put(agent); }
-      for (const id of [...library.keys()]) if (!live.has(id)) remove(id);
+      for (const id of [...places.keys()]) if (!live.has(id)) remove(id);
       loadCapabilities();
       return;
     }
     changed.forEach(id => { const agent = directory.get(id); if (agent) put(agent); else remove(id); });
   });
   if (directory.ready()) for (const agent of directory.list()) put(agent);
-  const showEntries = () => { if (store.ready()) { quick.setEntries(store.entries()); loadCapabilities(); } };
-  const stopStore = store.subscribe(showEntries);
+  const showEntries = () => { if (store.ready()) { reconcileLibrary(); quick.setEntries(store.entries()); loadCapabilities(); } };
+  const stopStore = store.subscribe(() => { showEntries(); probePrompts(true); });
   showEntries();
+  probePrompts();
   const stopText = onTextChange(() => {
     // Presentation only (no behavior): an open library popover stays open.
     for (const pill of library.values()) pill.registration.update({ title: t("boot.pillTitle"), label: t("boot.pillLabel") });
@@ -169,6 +220,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   });
   return () => {
     stopped = true;
+    probe.listeners.delete(reconcileLibrary);
     stopText(); stopStore(); stopDirectory(); resized?.remove();
     quick.removeAll();
     for (const id of [...library.keys()]) remove(id);

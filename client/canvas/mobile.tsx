@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { usePaseo, useRpc } from "@getpaseo/plugin/client";
-import { copyText, HtmlFrame, type HtmlFrameHandle, Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { copyText, HtmlFrame, type HtmlFrameHandle, Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Image, Linking, Pressable, SafeAreaView, Text, TextInput, View } from "react-native";
 import {
   type Anchor,
@@ -33,7 +33,7 @@ import { isStarterPlaceholderDesign, starterDraftPrompt } from "../../shared/can
 import { HOST_CAPS, PROTOCOL_MARK, RUNTIME_REV, type RuntimeCommand } from "../../shared/canvas/runtime-protocol";
 import type { CallRpc } from "../design-canvas-view";
 import { ImageStage, type ImageStageHandle } from "./image-stage";
-import { MobileMoreMenu, MobileNavDrawer, type MobileMoreAction } from "./mobile-drawer";
+import { MobileMoreMenu, MobileNavDrawer, MobileOverlay, type MobileMoreAction } from "./mobile-drawer";
 import {
   blockingOpenDecisions,
   groupArtboardsByStage,
@@ -380,13 +380,6 @@ function MobileCanvasPanelBody({
   const workflow = current?.workflow;
   const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
   const starter = isStarterPlaceholderDesign(current);
-  const openByArtboard = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const comment of current?.comments ?? []) {
-      if (comment.status === "pending") counts.set(comment.anchor.artboardId, (counts.get(comment.anchor.artboardId) ?? 0) + 1);
-    }
-    return counts;
-  }, [current]);
   const openTotal = useMemo(() => (current?.comments ?? []).filter((comment) => comment.status === "pending").length, [current]);
   const pendingComments = useMemo(
     () =>
@@ -955,26 +948,6 @@ function MobileCanvasPanelBody({
     );
   }
 
-  function badge(count: number) {
-    return (
-      <View
-        style={{
-          minWidth: 22,
-          height: 20,
-          paddingHorizontal: 7,
-          borderRadius: 10,
-          alignItems: "center",
-          justifyContent: "center",
-          borderWidth: 1,
-          borderColor: colors.border,
-          backgroundColor: colors.surface2,
-        }}
-      >
-        <Text style={{ color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{count}</Text>
-      </View>
-    );
-  }
-
   function documentFor(artboard: ArtboardView): string {
     const key = `${artboard.id}:${artboard.version}`;
     const cached = documents.current.get(key);
@@ -986,7 +959,6 @@ function MobileCanvasPanelBody({
   }
 
   function pager() {
-    const index = Math.max(0, artboards.findIndex((item) => item.id === activeBoard?.id));
     const artboard = activeBoard;
     return (
       <View style={{ flex: 1 }}>
@@ -1002,10 +974,7 @@ function MobileCanvasPanelBody({
           {artboard ? (
             <PageCanvas
               artboard={artboard}
-              index={index}
-              total={artboards.length}
               html={artboard.html === null ? null : documentFor(artboard)}
-              open={openByArtboard.get(artboard.id) ?? 0}
               viewport={{ width: viewWidth, height: viewHeight }}
               viewMode={viewMode}
               measuredHeight={heights[heightKey(artboard)]}
@@ -1034,7 +1003,6 @@ function MobileCanvasPanelBody({
                 annotateHint: t("annotateHint"),
                 commentPin: (number) => t("commentPin", { number }),
               }}
-              badge={badge}
             />
           ) : null}
         </View>
@@ -1545,17 +1513,22 @@ function MobileCanvasPanelBody({
             ? t("confirmRevisionTitle", { version: confirmVersion })
             : t("confirmDesignTitle", { version: confirmVersion });
     return (
-      <Modal
-        title={title}
+      <MobileOverlay
         open={confirm !== null}
-        onOpenChange={(open) => {
-          if (!open && !confirmBusy) {
+        theme={theme}
+        title={title}
+        closeLabel={t("close")}
+        dismissible={!confirmBusy}
+        onClose={() => {
+          if (!confirmBusy) {
             setConfirm(null);
             setConfirmError(null);
           }
         }}
+        placement="center"
+        zIndex={60}
       >
-        <Modal.Content contentContainerStyle={{ gap: space.md }}>
+        <View style={{ gap: space.md }}>
           {confirm === "approve" ? (
             <>
               <Text style={{ color: colors.foreground, fontSize: size.body, lineHeight: 20 }}>{t("confirmDesignBody")}</Text>
@@ -1656,16 +1629,15 @@ function MobileCanvasPanelBody({
               )}
             </Pressable>
           </View>
-        </Modal.Content>
-      </Modal>
+        </View>
+      </MobileOverlay>
     );
   }
 
   function historyDialog() {
     const baselines = workflow?.baselines ?? [];
     return (
-      <Modal title={t("historyTitle")} open={historyOpen} onOpenChange={(open) => { if (!open) setHistoryOpen(false); }}>
-        <Modal.Content scrollable={false} contentContainerStyle={{ gap: space.sm }}>
+      <MobileOverlay open={historyOpen} theme={theme} title={t("historyTitle")} closeLabel={t("close")} onClose={() => setHistoryOpen(false)} placement="sheet" zIndex={50}>
           <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ gap: space.sm }}>
             {baselines.length === 0 ? (
               <Text style={muted}>{t("historyEmpty")}</Text>
@@ -1690,8 +1662,7 @@ function MobileCanvasPanelBody({
               ))
             )}
           </ScrollView>
-        </Modal.Content>
-      </Modal>
+      </MobileOverlay>
     );
   }
 
@@ -1804,23 +1775,28 @@ function MobileCanvasPanelBody({
               openReport(id);
             }}
           />
-          <MobileMoreMenu open={menuOpen} theme={theme} title={t("more")} actions={moreActions} onClose={() => setMenuOpen(false)} />
+          <MobileMoreMenu open={menuOpen} theme={theme} title={t("more")} closeLabel={t("close")} actions={moreActions} onClose={() => setMenuOpen(false)} />
         </>
       ) : null}
       {historyDialog()}
       {confirmDialog()}
 
-      <Modal
-        title={t("newComment")}
+      <MobileOverlay
         open={draft !== null}
-        onOpenChange={(open) => {
-          if (!open && !savingDraft) {
+        theme={theme}
+        title={t("newComment")}
+        closeLabel={t("close")}
+        dismissible={!savingDraft}
+        onClose={() => {
+          if (!savingDraft) {
             setDraft(null);
             setDraftError(null);
           }
         }}
+        placement="sheet"
+        zIndex={50}
       >
-        <Modal.Content contentContainerStyle={{ gap: 10 }}>
+        <View style={{ gap: 10 }}>
           {draft ? (
             <Text numberOfLines={1} style={muted}>
               {draft.anchor.dcId || draft.anchor.text || draft.anchor.path}
@@ -1880,29 +1856,42 @@ function MobileCanvasPanelBody({
               </Text>
             </Pressable>
           </View>
-        </Modal.Content>
-      </Modal>
-      <Modal title={openComment ? `#${openComment.number}` : t("comments")} open={openComment !== null} onOpenChange={(open) => !open && setOpenComment(null)}>
-        <Modal.Content contentContainerStyle={{ gap: 8 }}>
+        </View>
+      </MobileOverlay>
+      <MobileOverlay
+        open={openComment !== null}
+        theme={theme}
+        title={openComment ? `#${openComment.number}` : t("comments")}
+        closeLabel={t("close")}
+        onClose={() => setOpenComment(null)}
+        placement="center"
+        zIndex={50}
+      >
+        <View style={{ gap: 8 }}>
           {openComment ? (
             <>
               <Text style={muted}>{t(STATUS_LABELS[openComment.status])}</Text>
               <Text style={{ color: colors.foreground, fontSize: size.body }}>{openComment.body}</Text>
             </>
           ) : null}
-        </Modal.Content>
-      </Modal>
-      <Modal
-        title={t("comments")}
+        </View>
+      </MobileOverlay>
+      <MobileOverlay
         open={commentsOpen}
-        onOpenChange={(open) => {
-          if (!open && !sendingComments) {
+        theme={theme}
+        title={t("comments")}
+        closeLabel={t("close")}
+        dismissible={!sendingComments}
+        onClose={() => {
+          if (!sendingComments) {
             setCommentsOpen(false);
             setCommentsError(null);
           }
         }}
+        placement="sheet"
+        zIndex={50}
       >
-        <Modal.Content scrollable={false} contentContainerStyle={{ gap: 10 }}>
+        <View style={{ gap: 10 }}>
           {pendingComments.length === 0 ? (
             <Text style={muted}>{t("sendNoneHint")}</Text>
           ) : (
@@ -1997,18 +1986,15 @@ function MobileCanvasPanelBody({
               </Text>
             </Pressable>
           </View>
-        </Modal.Content>
-      </Modal>
+        </View>
+      </MobileOverlay>
     </View>
   );
 }
 
 interface PageCanvasProps {
   artboard: ArtboardView;
-  index: number;
-  total: number;
   html: string | null;
-  open: number;
   /** The visible area under the top bar, in screen pixels: the page pans and fits inside it. */
   viewport: { width: number; height: number };
   viewMode: ViewMode;
@@ -2041,7 +2027,6 @@ interface PageCanvasProps {
     annotateHint: string;
     commentPin(number: number): string;
   };
-  badge(count: number): ReactNode;
 }
 
 /**
@@ -2051,10 +2036,7 @@ interface PageCanvasProps {
  */
 function PageCanvas({
   artboard,
-  index,
-  total,
   html,
-  open,
   viewport,
   viewMode,
   measuredHeight,
@@ -2073,7 +2055,6 @@ function PageCanvas({
   colors,
   size,
   labels,
-  badge,
 }: PageCanvasProps) {
   const image = artboard.kind === "image" ? artboard.image : null;
   const imageRef = useRef<ImageStageHandle | null>(null);
@@ -2205,45 +2186,6 @@ function PageCanvas({
           </Pressable>
         </View>
       )}
-      {/* A light floating label: where this artboard sits and its title. */}
-      <View
-        pointerEvents="box-none"
-        style={{
-          position: "absolute",
-          left: 0,
-          right: 0,
-          top: 0,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 8,
-          paddingHorizontal: 10,
-          paddingTop: 8,
-        }}
-      >
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 6,
-            flexShrink: 1,
-            minWidth: 0,
-            ...pill,
-          }}
-        >
-          <Text style={pillText}>{`${index + 1}/${total}`}</Text>
-          <View style={{ flexShrink: 1, minWidth: 0 }}>
-            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>
-              {artboard.title}
-            </Text>
-            {artboard.note ? (
-              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: size.meta }}>
-                {artboard.note}
-              </Text>
-            ) : null}
-          </View>
-          {open > 0 ? badge(open) : null}
-        </View>
-      </View>
       {annotate ? (
         <View pointerEvents="none" style={{ position: "absolute", left: 0, right: 0, bottom: 12, alignItems: "center" }}>
           <View style={{ ...pill, paddingHorizontal: 10 }}>

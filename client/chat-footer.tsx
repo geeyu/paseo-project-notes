@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginHostProps, PluginOpenScreenInput } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readDashboardRpc, type BoardItem } from "../shared/board";
 import { bindNewNoteRpc, bindWorkspaceRpc, designStatusRpc, spaceDraftRpc, workspaceNoteRpc, type ChatNote, type DesignStatus } from "../shared/launch";
@@ -46,9 +46,16 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const agent = directory.ready() ? directory.get(agentId) : undefined;
   const workspaceId = agent?.workspaceId ?? null;
   const itemId = agent?.itemId ?? null;
+  const agentStatus = agent?.status ?? null;
   const [note, setNote] = useState<ChatNote | null>(null), [picker, setPicker] = useState(false);
   const [designStatus, setDesignStatus] = useState<DesignStatus | null>(null);
+  const [designRefresh, setDesignRefresh] = useState(0);
   const dialog = useSpaceDialog(agentId, workspaceId);
+  const dialogWasOpen = useRef(false);
+  useEffect(() => {
+    if (dialogWasOpen.current && !dialog) setDesignRefresh(value => value + 1);
+    dialogWasOpen.current = Boolean(dialog);
+  }, [dialog]);
   const callRpc = useCallback<CallRpc>((contract, input) => client.rpc(contract, input), [client]);
   const [queryClient] = useState(() => new QueryClient());
   useEffect(() => () => { queryClient.clear(); }, [queryClient]);
@@ -83,7 +90,7 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
       () => { if (live) setDesignStatus(null); },
     );
     return () => { live = false; };
-  }, [client, note?.itemId]);
+  }, [client, note?.itemId, agentStatus, designRefresh]);
 
   const { colors } = theme;
   const fontSize = (theme as SizedTheme).fontSize;

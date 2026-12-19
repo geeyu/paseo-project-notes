@@ -30,11 +30,36 @@ function directoryFor(workspaceId: string | null, itemId: string | null = null):
   return { ready: () => true, get: () => workspaceId ? { workspaceId, itemId } as never : { workspaceId: null } as never, list: () => [], subscribe: () => () => undefined, version: () => 1, dispose: () => undefined };
 }
 
-function mount(options: { workspaceId?: string | null; note?: ChatNote | null; itemId?: string | null; items?: BoardItem[]; designStatus?: unknown } = {}) {
+function controllableDirectory(workspaceId: string, itemId: string | null, status: string) {
+  let agent = { id: "agent-1", workspaceId, itemId, status } as never;
+  let version = 0;
+  const listeners = new Set<(changed: ReadonlySet<string> | null) => void>();
+  const directory: AgentDirectory = {
+    ready: () => true,
+    get: () => agent,
+    list: () => [agent],
+    subscribe: listener => { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    version: () => version,
+    dispose: () => undefined,
+  };
+  return {
+    directory,
+    setStatus(next: string) {
+      agent = { ...(agent as object), status: next } as never;
+      version += 1;
+      for (const listener of [...listeners]) listener(null);
+    },
+  };
+}
+function mount(options: { workspaceId?: string | null; note?: ChatNote | null; itemId?: string | null; items?: BoardItem[]; designStatus?: unknown; directory?: AgentDirectory } = {}) {
   const openScreen = vi.fn(), bind = vi.fn(async () => ({ launchId: "bind-1", stage: "started", workspaceId: "wks_1", agentId: "agent-1", error: null, replayed: false }));
   const rpc = vi.fn(async (contract: { name: string }) => {
     if (contract.name === "project-notes.workspace-note") return { note: "note" in options ? options.note : note };
-    if (contract.name === "project-notes.design-status") return { [task.id]: "designStatus" in options ? options.designStatus : null };
+    if (contract.name === "project-notes.design-status") {
+      const value = typeof options.designStatus === "function" ? (options.designStatus as () => unknown)() : "designStatus" in options ? options.designStatus : null;
+      return { [task.id]: value };
+    }
+    if (contract.name === "project-notes.design-library.list") return { designs: [] };
     if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: options.items ?? [task] }] };
     if (contract.name === "project-notes.bind-workspace") return bind();
     if (contract.name === "project-notes.bind-new-note") return { launchId: "bind-new-1", stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: "00000000-0000-4000-8000-000000000002", error: null, replayed: false };
@@ -45,7 +70,7 @@ function mount(options: { workspaceId?: string | null; note?: ChatNote | null; i
   const client = { rpc };
   const tree = create(createElement(ChatNoteFooter, {
     agentId: "agent-1", openScreen, theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" },
-    client, directory: directoryFor("workspaceId" in options ? options.workspaceId ?? null : "wks_1", options.itemId ?? null),
+    client, directory: options.directory ?? directoryFor("workspaceId" in options ? options.workspaceId ?? null : "wks_1", options.itemId ?? null),
   } as never));
   return { tree, openScreen, client, rpc, bind };
 }
@@ -144,6 +169,39 @@ describe("chat footer", () => {
     await act(async () => { await Promise.resolve(); });
     expect(client.rpc).not.toHaveBeenCalled();
     expect(tree.toJSON()).toBeNull();
+  });
+
+  it("refreshes the design pill when the agent finishes a turn", async () => {
+    const control = controllableDirectory("wks_1", null, "running");
+    let ready = false;
+    const { tree, rpc } = mount({
+      directory: control.directory,
+      designStatus: () => ready ? { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "in_review", workingVersion: "v1.0", openDecisions: 1 } : null,
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    expect(text(tree)).not.toContain("设计 · 待确认");
+    const before = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
+    ready = true;
+    await act(async () => { control.setStatus("idle"); });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    const after = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
+    expect(after).toBeGreaterThan(before);
+    expect(text(tree)).toContain("设计 · 待确认");
+  });
+
+  it("refreshes the design pill when the design dialog closes", async () => {
+    const { tree, rpc } = mount({
+      designStatus: { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "in_review", workingVersion: "v1.0", openDecisions: 1 },
+    });
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    expect(text(tree)).toContain("设计 · 待确认");
+    await press(tree, "设计 · 待确认");
+    await act(async () => { await vi.waitFor(() => expect(text(tree)).toContain("这个任务还没有设计稿")); });
+    const before = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
+    await press(tree, "关闭");
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    const after = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
+    expect(after).toBeGreaterThan(before);
   });
 
   it("shows the task's real design state on the design pill and hides it without a design", async () => {
