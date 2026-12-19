@@ -270,7 +270,7 @@ export function MobileBottomBar({
         style={({ pressed }) => ({
           flex: mode?.kind === "artboard" && hasPending ? 0 : 0.9,
           flexShrink: 0,
-          minWidth: mode?.kind === "artboard" && hasPending ? 66 : 0,
+          minWidth: mode?.kind === "artboard" && hasPending ? 78 : 0,
           minHeight: 44,
           flexDirection: "row",
           alignItems: "center",
