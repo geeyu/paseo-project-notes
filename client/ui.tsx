@@ -412,7 +412,7 @@ export function activeFilterList(filters: NotesFilters, pools: readonly { id: st
 }
 
 /** Filter options shared by the board, list and search results; all state lives in the notes store. */
-export function FilterPanel({ theme, pools = [], onManagePools }: { theme: PluginTheme; pools?: readonly { id: string; name: string }[]; onManagePools?: () => void }) {
+export function FilterPanel({ theme, pools = [], onManagePools, poolOnly = false }: { theme: PluginTheme; pools?: readonly { id: string; name: string }[]; onManagePools?: () => void; poolOnly?: boolean }) {
   const { filters, setFilters } = useNotesFilters();
   const { colors } = theme;
   const group = (title: string, children: ReactNode, accessory?: ReactNode) => <View style={{ gap: space.xs }}>
@@ -428,13 +428,13 @@ export function FilterPanel({ theme, pools = [], onManagePools }: { theme: Plugi
       <><Chip theme={theme} label={t("filters.all")} selected={filters.poolId === null} onPress={() => setFilters({ poolId: null })} testID="filter-pool-all" />
       {pools.map(pool => <Chip key={pool.id} theme={theme} label={pool.name} selected={filters.poolId === pool.id} onPress={() => setFilters({ poolId: pool.id })} testID={`filter-pool-${pool.id}`} />)}</>,
       onManagePools ? <Button theme={theme} label={t("filters.managePools")} size="sm" variant="ghost" onPress={onManagePools} /> : undefined)}
-    {group(t("filters.groupWorkType"),
+    {poolOnly ? null : group(t("filters.groupWorkType"),
       <><Chip theme={theme} label={t("filters.all")} selected={filters.workType === "all"} onPress={() => setFilters({ workType: "all" })} testID="filter-worktype-all" />
       {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={filters.workType === type} onPress={() => setFilters({ workType: type })} testID={`filter-worktype-${type}`} />)}</>)}
-    {group(t("filters.groupPriority"),
+    {poolOnly ? null : group(t("filters.groupPriority"),
       <><Chip theme={theme} label={t("filters.all")} selected={filters.priority === "all"} onPress={() => setFilters({ priority: "all" })} testID="filter-priority-all" />
       <Chip theme={theme} label={t("ui.priority")} tone="danger" selected={filters.priority === "high"} onPress={() => setFilters({ priority: "high" })} testID="filter-priority-high" /></>)}
-    {hasActiveFilters(filters) ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("filters.activeCount", { count: activeFilterList(filters, pools).length })}</Text> : null}
+    {(poolOnly ? filters.poolId !== null : hasActiveFilters(filters)) ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("filters.activeCount", { count: poolOnly ? 1 : activeFilterList(filters, pools).length })}</Text> : null}
   </View>;
 }
 

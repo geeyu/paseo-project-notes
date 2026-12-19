@@ -55,20 +55,20 @@ describe("composer contributions", () => {
   it("registers named screens and preserves the legacy registration path", async () => {
     const modern = host(); const stop = contribute(modern.client as unknown as PluginClientContext);
     await Promise.resolve();
-    expect(modern.screens.map(screen => [screen.id, screen.title])).toEqual([["notes", "项目"], ["prompts", "提示词库"], ["designs", "设计稿"]]);
+    expect(modern.screens.map(screen => [screen.id, screen.title])).toEqual([["notes", "项目"], ["prompts", "提示词库"]]);
     expect(modern.client.addSurface).not.toHaveBeenCalled();
-    expect(modern.client.addSidebarHeaderItem).toHaveBeenCalledTimes(2);
+    expect(modern.client.addSidebarHeaderItem).toHaveBeenCalledTimes(1);
     expect(modern.client.addAttachmentSource).toHaveBeenCalledTimes(1);
     expect(modern.client.addChatFooterItem).toHaveBeenCalledTimes(1);
     stop(); stop();
-    expect(modern.removers).toHaveLength(12);
+    expect(modern.removers).toHaveLength(10);
     for (const remove of modern.removers) expect(remove).toHaveBeenCalledTimes(1);
     const legacy = host();
     Object.assign(legacy.client, { addScreen: undefined, addSidebarHeaderItem: undefined, addAttachmentSource: undefined, addComposerPill: undefined, addHeaderButton: undefined });
     contribute(legacy.client as unknown as PluginClientContext)();
-    expect(legacy.client.addSurface).toHaveBeenCalledTimes(3);
-    expect(legacy.client.addSidebarItem).toHaveBeenCalledTimes(2);
-    expect(legacy.removers).toHaveLength(11);
+    expect(legacy.client.addSurface).toHaveBeenCalledTimes(2);
+    expect(legacy.client.addSidebarItem).toHaveBeenCalledTimes(1);
+    expect(legacy.removers).toHaveLength(9);
     for (const remove of legacy.removers) expect(remove).toHaveBeenCalledTimes(1);
   });
   it("releases the remaining registrations even if one remover throws", async () => {

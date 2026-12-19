@@ -7,6 +7,7 @@ import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot, type NoteKind, type TaskStatus } from "../shared/board";
 import { NoteDetail, detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail";
 import { WideSheet } from "./wide-sheet";
+import type { DesignLibraryEntryView } from "../shared/report";
 import { EditorForm, editorFor } from "./editor";
 import { ActionMenu, Banner, Button, Chip, ChipBar, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, space, toneColor, withAlpha, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
@@ -17,14 +18,15 @@ import { QuickManager, QuickStrip, quickChanges } from "./quick-ui";
 import { quickRef } from "../shared/quick";
 import { cancelQueuedRpc } from "../shared/launch";
 import { type Pool } from "../shared/taxonomy";
-import { DesignsPanel } from "./designs";
+import { DesignGallery } from "./design-gallery";
+import { DesignCanvasOverlayHost, DesignCardMenu, DesignStorageModal, NewDesignDialog } from "./design-gallery-dialogs";
 import { OnboardingGuide } from "./onboarding";
 import { ExportPanel } from "./export";
 import { hasActiveFilters } from "./store";
 import { ScopeSelect, TaxonomyManager } from "./taxonomy";
 import { ArchivePanel } from "./archive";
 import { SpacePanel, notePagePill } from "./space-panel";
-import { BOARD_MIN_WIDTH, COMPACT_BELOW, useBoardController, useBoardDashboard, type HostProps, type NotesServices } from "./board-controller";
+import { BOARD_MIN_WIDTH, COMPACT_BELOW, useBoardController, useBoardDashboard, type BoardView, type HostProps, type NotesServices } from "./board-controller";
 import type { DashboardData } from "./sync";
 import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 
@@ -93,8 +95,8 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     selection, setSelection, selectionPool, stats, needsCount, boardLayout, setBoardLayout, kind, kindCounts, activeItems, trashedItems,
     allItems, visibleItems, scoped, byStatus, boardView, mobileBoard, showPool, projects, repos, projectOf, projectName, poolById,
     poolLabel, asProject, reposFor, defaultRepoFor, knownTags, search, setSearch, needle, clearFilters, filterPanelOpen, setFilterPanelOpen,
-    spaceEntries, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel, designs, designsOpen, setDesignsOpen,
-    designFocusNote, setDesignFocusNote, designFocusSlug, setDesignFocusSlug, designFocusReport, setDesignFocusReport, designFocusArtboard, setDesignFocusArtboard, openDesign, openDesignArtboard, openDesignReport, exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen,
+    spaceEntries, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel, designs, designLibrary, rawDesigns, designFocus, openDesignEntry, closeDesignFocus,
+    openDesign, openDesignArtboard, openDesignReport, view, switchView, exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen,
     manageOpen, setManageOpen, openMenu, closedSections, toggleSection, sheet, setSheet, sheetItem, editor, editorParent, editorRepos,
     editorChangedElsewhere, latestEditorItem, detailTree, detailChildren, detailOnOpenSpace, openCreate, cancelEditor, backFromDetail,
     dismissSheet, updateDraft, save, launchItem, launchOpen, closeLaunch, chooseAgent, chooseAgentFromDetail, bindItem,
@@ -111,12 +113,16 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const [detailTab, setDetailTab] = useState<"overview" | "designs">("overview");
   const [cancellingDetail, setCancellingDetail] = useState(false);
   const [kindMenuOpen, setKindMenuOpen] = useState(false);
+  const [designCardMenu, setDesignCardMenu] = useState<DesignLibraryEntryView | null>(null);
+  const [designCreateOpen, setDesignCreateOpen] = useState(false);
+  const [designStorageOpen, setDesignStorageOpen] = useState(false);
+  const [exportPreset, setExportPreset] = useState<{ key: string; slug: string } | null>(null);
   const pagerRef = useRef<ElementRef<typeof ScrollView>>(null);
   const queryClient = useQueryClient();
   const cancelQueuedCall = useRpc(cancelQueuedRpc);
   useEffect(() => { setDetailTab("overview"); }, [sheetItem?.id, sheetItem?.revision]);
-  // Switching between 任务 / 想法 / 提示词 leaves any selection behind, so task-only actions never apply to another kind.
-  useEffect(() => { setSelectedIds(null); }, [kind, setSelectedIds]);
+  // Switching views leaves any selection behind, so task-only actions never apply to another kind.
+  useEffect(() => { setSelectedIds(null); }, [view, setSelectedIds]);
 
   // Tabs and pages share one selection: tapping scrolls, swiping moves the highlight.
   const dark = isDarkTheme(theme);
@@ -138,7 +144,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       <Text style={{ color: status === "todo" ? colors.foregroundMuted : toneColor(theme, tone), fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{byStatus[status].length}</Text>
     </Pressable>;
   };
-  const mobileTabs = mobileBoard ? <View accessibilityRole="tablist" accessibilityLabel={t("board.statusTabs")} style={{ flexDirection: "row", gap: space.xs, paddingHorizontal: space.md, paddingBottom: space.sm }}>{COMPACT_ORDER.map(statusTab)}</View> : null;
+  const mobileTabs = mobileBoard && view !== "design" ? <View accessibilityRole="tablist" accessibilityLabel={t("board.statusTabs")} style={{ flexDirection: "row", gap: space.xs, paddingHorizontal: space.md, paddingBottom: space.sm }}>{COMPACT_ORDER.map(statusTab)}</View> : null;
   // Each page is an inset panel: rounded, bordered and tinted just enough to say which column it is.
   const mobilePage = (status: TaskStatus) => <View key={status} style={{ width: pagerWidth, flexGrow: 1, minHeight: 0, paddingHorizontal: space.sm, paddingTop: space.xxs, paddingBottom: space.sm }}>
     <View style={{ flex: 1, minHeight: 0, borderRadius: radius.lg, borderWidth: hairline, borderColor: status === "todo" ? colors.border : withAlpha(statusColor(theme, status), dark ? 0.28 : 0.22),
@@ -211,9 +217,27 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       default: return undefined;
     }
   };
-  const activeFilters = activeFilterList(filters, pools);
-  const createLabel = t("board.create", { kind: kindNoun(kind) });
-  const searchPlaceholder = filters.includeTrash ? t("board.searchTrash") : t("board.search", { kind: kindNoun(kind) });
+  const activeFilters = activeFilterList(filters, pools).filter(entry => view !== "design" || entry.key === "pool");
+  const viewLabels = (value: BoardView) => value === "design" ? t("designLibrary.title") : kindNoun(value);
+  const viewIcons = (value: BoardView) => value === "design" ? "LayoutGrid" : KIND_ICONS[value];
+  const viewTone = (value: BoardView) => value === "design" ? "green" as const : KIND_TONES[value];
+  const galleryDesigns = useMemo(() => rawDesigns.filter(design => design.kind !== "report" && design.key !== "reports" && !design.archived), [rawDesigns]);
+  const designProjectId = view === "design" ? filters.poolId : selection.kind === "pool" ? selection.poolId : filters.poolId;
+  const designCountForFilter = useMemo(() => galleryDesigns.filter(design => designProjectId === null || design.poolId === designProjectId).length, [galleryDesigns, designProjectId]);
+  const designPoolName = useCallback((design: DesignLibraryEntryView) => design.poolName ?? (design.poolId ? poolById.get(design.poolId)?.name ?? design.poolId : ""), [poolById]);
+  const designScopeStats = useMemo(() => {
+    const pool = new Map<string, number>();
+    for (const design of galleryDesigns) if (design.poolId) pool.set(design.poolId, (pool.get(design.poolId) ?? 0) + 1);
+    return { pool, all: galleryDesigns.length, doing: 0, bugs: 0 };
+  }, [galleryDesigns]);
+  const activeTasks = useMemo(() => activeItems.filter(item => item.kind === "task"), [activeItems]);
+  const openDesignCreate = () => setDesignCreateOpen(true);
+  const openDesignExport = (design: DesignLibraryEntryView) => { setExportPreset({ key: design.key, slug: design.slug }); setExportOpen(true); };
+  const openExportPlain = () => { setExportPreset(null); setExportOpen(true); };
+  const clearDesignFilters = () => { setSearch(""); clearFilters(); };
+  const createLabel = view === "design" ? t("designGallery.createDesign") : t("board.create", { kind: kindNoun(kind) });
+  const searchPlaceholder = view === "design" ? t("designGallery.searchPlaceholder")
+    : filters.includeTrash ? t("board.searchTrash") : t("board.search", { kind: kindNoun(kind) });
   const searchField = <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={searchPlaceholder} />;
   const sync = syncState ? <SyncStatus theme={theme} state={syncState} label={syncState === "syncing" && !compact ? t("board.syncing") : undefined} /> : null;
   const title = activeFilter ? activeFilter.name
@@ -225,58 +249,61 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       { value: "board", label: t("boardShell.viewBoard") },
       { value: "list", label: t("boardShell.viewList") },
     ]} />;
-  const scopeSelect = <ScopeSelect theme={theme} compact={compact} disabled={!taxonomy.data} pools={pools} filters={filters$}
-    stats={stats} needsCount={needsCount} value={kind === "task" ? selection : { kind: "all" }}
-    onChange={next => { setSelection(next); if (kind !== "task") setFilters({ kind: "task" }); }} onManage={() => setManageOpen(true)} />;
-  const filterButton = <IconButton theme={theme} icon="Filter" label={t("library.filters")} active={filterPanelOpen || hasActiveFilters(filters)} badge={hasActiveFilters(filters)}
+  const scopeSelect = <ScopeSelect theme={theme} compact={compact} disabled={!taxonomy.data} pools={pools} filters={view === "design" ? [] : filters$}
+    stats={view === "design" ? designScopeStats : stats} needsCount={view === "design" ? 0 : needsCount} poolOnly={view === "design"}
+    value={view === "design" ? (filters.poolId ? { kind: "pool", poolId: filters.poolId } : { kind: "all" }) : kind === "task" ? selection : { kind: "all" }}
+    onChange={next => { if (view === "design") { setFilters({ poolId: next.kind === "pool" ? next.poolId : null }); return; } setSelection(next); if (kind !== "task") setFilters({ kind: "task" }); }}
+    onManage={() => setManageOpen(true)} />;
+  const filterActive = view === "design" ? filters.poolId !== null : hasActiveFilters(filters);
+  const filterButton = <IconButton theme={theme} icon="Filter" label={t("library.filters")} active={filterPanelOpen || filterActive} badge={filterActive}
     onPress={() => setFilterPanelOpen(value => !value)} />;
-  const kindSegmented = <Segmented theme={theme} size="sm" value={filters.kind} accessibilityLabel={t("boardShell.kindLabel")}
+  const kindSegmented = <Segmented theme={theme} size="sm" value={view} accessibilityLabel={t("boardShell.kindLabel")}
     options={[
-      { value: "task", label: t("board.taskNoun") },
-      { value: "prompt", label: t("library.prompts") },
-      { value: "idea", label: t("library.ideas") },
-    ]} onChange={kind => { setFilters({ kind }); setSelection({ kind: "all" }); }} />;
-  const openLibrary = () => { setDesignFocusNote(null); setDesignFocusSlug(null); setDesignFocusReport(null); setDesignFocusArtboard(null); setDesignsOpen(true); };
-  const designsButton = <Button theme={theme} label={t("board.designLibrary")} icon="Library" size="sm" variant={designsOpen ? "primary" : "secondary"} onPress={openLibrary} />;
-  const designsIcon = <IconButton theme={theme} icon="Palette" label={t("board.designLibrary")} onPress={openLibrary} />;
-  const create = compact ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={!board.data} onPress={() => openCreate()} />
-    : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={!board.data} onPress={() => openCreate()} />;
+      { value: "task", label: t("board.taskNoun"), count: kindCounts.task },
+      { value: "design", label: t("designLibrary.title"), count: designCountForFilter },
+      { value: "idea", label: t("library.ideas"), count: kindCounts.idea },
+      { value: "prompt", label: t("library.prompts"), count: kindCounts.prompt },
+    ]} onChange={next => switchView(next)} />;
+  const createDisabled = view === "design" ? designLibrary.isPending : !board.data;
+  const handleCreate = view === "design" ? openDesignCreate : () => openCreate();
+  const create = compact ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={createDisabled} onPress={handleCreate} />
+    : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={createDisabled} onPress={handleCreate} />;
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
   const kindSwitch = <Pressable accessibilityRole="button" accessibilityLabel={t("boardShell.kindLabel")} accessibilityState={{ expanded: kindMenuOpen }} testID="kind-switch" onPress={() => setKindMenuOpen(true)}
     style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.md,
       borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
-    <Icon name={KIND_ICONS[kind]} size={14} color={toneColor(theme, KIND_TONES[kind], "mark")} />
-    <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{kindNoun(kind)}</Text>
+    <Icon name={viewIcons(view)} size={14} color={toneColor(theme, viewTone(view), "mark")} />
+    <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{viewLabels(view)}</Text>
     <Icon name="ChevronDown" size={13} color={colors.foregroundMuted} />
   </Pressable>;
   const toolbar = compact ? <Toolbar theme={theme} border={false}>
     {kindSwitch}
     <View style={{ flex: 1, minWidth: 0 }}>{searchField}</View>
-    {sync}{designsIcon}{filterButton}{more}
+    {sync}{filterButton}{more}
   </Toolbar> : <Toolbar theme={theme}>
-    {width >= 900 ? designsButton : null}
     {scopeSelect}
     <View style={{ flexBasis: 200, flexShrink: 1, minWidth: 130 }}>{searchField}</View>
     <Spacer />
-    {viewSegmented}
+    {view === "design" ? null : viewSegmented}
     {kindSegmented}
-    {width < 900 ? designsIcon : null}
     {filterButton}
     <IconButton theme={theme} icon="Archive" label={t("board.completed")} onPress={() => setArchiveTab("done")} />
     {sync}{create}{more}
   </Toolbar>;
   const kindActions: MenuAction[] = [
-    { key: "kind-task", label: `${t("board.taskNoun")} (${kindCounts.task})`, icon: KIND_ICONS.task, onPress: () => { setFilters({ kind: "task" }); setSelection({ kind: "all" }); setKindMenuOpen(false); } },
-    { key: "kind-idea", label: `${t("library.ideas")} (${kindCounts.idea})`, icon: KIND_ICONS.idea, onPress: () => { setFilters({ kind: "idea" }); setSelection({ kind: "all" }); setKindMenuOpen(false); } },
-    { key: "kind-prompt", label: `${t("library.prompts")} (${kindCounts.prompt})`, icon: KIND_ICONS.prompt, onPress: () => { setFilters({ kind: "prompt" }); setSelection({ kind: "all" }); setKindMenuOpen(false); } },
+    { key: "kind-task", label: `${t("board.taskNoun")} (${kindCounts.task})`, icon: KIND_ICONS.task, onPress: () => { switchView("task"); setKindMenuOpen(false); } },
+    { key: "kind-design", label: `${t("designLibrary.title")} (${designCountForFilter})`, icon: "LayoutGrid", onPress: () => { switchView("design"); setKindMenuOpen(false); } },
+    { key: "kind-idea", label: `${t("library.ideas")} (${kindCounts.idea})`, icon: KIND_ICONS.idea, onPress: () => { switchView("idea"); setKindMenuOpen(false); } },
+    { key: "kind-prompt", label: `${t("library.prompts")} (${kindCounts.prompt})`, icon: KIND_ICONS.prompt, onPress: () => { switchView("prompt"); setKindMenuOpen(false); } },
   ];
   const menuActions: MenuAction[] = [
     ...(compact ? [] : kindActions.map(action => ({ ...action, section: t("board.sectionViewType") }))),
     { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: activeItems.filter(item => item.kind === "task" && item.status === "done").length }), onPress: () => { setMenuOpen(false); setArchiveTab("done"); } },
     { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
     { key: "manage-pools", section: t("board.sectionTools"), label: t("board.managePools"), icon: "FolderTree", onPress: () => { setMenuOpen(false); setManageOpen(true); } },
-    { key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => { setMenuOpen(false); setSelectedIds(current => current ? null : new Set()); } },
-    { key: "export", section: t("board.sectionTools"), label: t("board.export"), icon: "Share2", onPress: () => { setMenuOpen(false); setExportOpen(true); } },
+    ...(view === "design" ? [{ key: "storage", section: t("board.sectionTools"), label: t("designLibrary.storageTitle"), icon: "HardDrive", onPress: () => { setMenuOpen(false); setDesignStorageOpen(true); } }] : []),
+    ...(view === "design" ? [] : [{ key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => { setMenuOpen(false); setSelectedIds(current => current ? null : new Set()); } }]),
+    { key: "export", section: t("board.sectionTools"), label: t("board.export"), icon: "Share2", onPress: () => { setMenuOpen(false); openExportPlain(); } },
   ];
 
   // ── Content ────────────────────────────────────────────────────────────────────────────────────────────
@@ -346,7 +373,10 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const compactSession = compactPrimary?.id === "session" ? undefined : compactFooterActions.find(action => action.id === "session");
   const compactTaskControlsHidden = Boolean(sheetItem && sheetItem.kind === "task" && !sheetItem.deletedAt && detailTab === "designs");
   let content: ReactNode;
-  if (board.isPending) content = boardView ? <View style={{ flex: 1, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: 50 }}>{STATUSES.map(status => <View key={status} style={{ flex: 1 }}><Skeleton theme={theme} rows={3} /></View>)}</View> : <Skeleton theme={theme} rows={6} />;
+  if (view === "design") content = <DesignGallery theme={theme} designs={rawDesigns} poolFilterId={filters.poolId} needle={needle} searchText={search} width={width}
+    loading={designLibrary.isPending} error={designLibrary.isError ? errorText(designLibrary.error) : null} onRetry={() => void designLibrary.refetch()}
+    poolNameOf={designPoolName} onOpen={openDesignEntry} onMore={setDesignCardMenu} onCreate={openDesignCreate} onClearFilters={clearDesignFilters} />;
+  else if (board.isPending) content = boardView ? <View style={{ flex: 1, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: 50 }}>{STATUSES.map(status => <View key={status} style={{ flex: 1 }}><Skeleton theme={theme} rows={3} /></View>)}</View> : <Skeleton theme={theme} rows={6} />;
   else if (!board.data) content = <EmptyState theme={theme} icon="CloudOff" tone="danger" title={t("board.readFailed")} message={errorText(board.error)} action={{ label: t("board.retry"), icon: "RefreshCw", onPress: () => void refresh() }} />;
   else if (mobileBoard) content = mobilePager;
   else if (!visibleItems.length) content = <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: "center", paddingBottom: space.xxl }}>{empty()}</ScrollView>;
@@ -363,7 +393,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     {filterPanelOpen ? <Modal title={t("library.filters")} open onOpenChange={open => { if (!open) setFilterPanelOpen(false); }}>
       <Modal.Content scrollable={false} contentContainerStyle={{ flex: 1, minHeight: 0, padding: 0, gap: 0 }}>
         <ScrollView style={{ flex: 1, minHeight: 0 }} nestedScrollEnabled contentContainerStyle={{ padding: space.md, gap: space.md }}>
-          <FilterPanel theme={theme} pools={pools} onManagePools={() => { setFilterPanelOpen(false); setManageOpen(true); }} />
+          <FilterPanel theme={theme} pools={pools} poolOnly={view === "design"} onManagePools={view === "design" ? undefined : () => { setFilterPanelOpen(false); setManageOpen(true); }} />
         </ScrollView>
         <View style={{ flexDirection: "row", flexShrink: 0, gap: space.sm, padding: space.md, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface1 }}>
           <Button theme={theme} label={t("filters.reset")} grow onPress={clearFilters} testID="filter-reset" />
@@ -403,11 +433,11 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     {operationError && !sheet ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /></View> : null}
     {board.isError && board.data ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="warning" message={t("board.syncInterrupted")} action={{ label: t("board.retry"), onPress: () => void refresh() }} /></View> : null}
     {unavailable.length > 0 ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="warning" message={unavailableText(unavailable, projectName)} /></View> : null}
-    {services && kind === "prompt" && !filters.includeTrash ? <QuickStrip theme={theme} entries={quickList} compact={compact} onManage={() => { setQuickError(null); setQuickOpen(true); }} /> : null}
+    {services && kind === "prompt" && !filters.includeTrash && view !== "design" ? <QuickStrip theme={theme} entries={quickList} compact={compact} onManage={() => { setQuickError(null); setQuickOpen(true); }} /> : null}
     <View style={{ flex: 1, minHeight: 0 }}>{content}</View>
 
     {compact ? <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface1 }}>
-      <Button theme={theme} label={createLabel} icon="Plus" variant="primary" grow disabled={!board.data} onPress={() => openCreate()} />
+      <Button theme={theme} label={createLabel} icon="Plus" variant="primary" grow disabled={createDisabled} onPress={handleCreate} />
     </View> : null}
 
     {editor ? (compact
@@ -438,8 +468,12 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     </WideSheet>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
     <ActionMenu theme={theme} title={t("board.sectionViewType")} open={kindMenuOpen} onClose={() => setKindMenuOpen(false)} actions={kindActions} />
-    <DesignsPanel theme={theme} open={designsOpen} direct={designFocusNote !== null} focusNoteId={designFocusNote} focusSlug={designFocusSlug} initialReportId={designFocusReport} initialArtboardId={designFocusArtboard} openAgent={openAgent} onClose={() => { setDesignsOpen(false); setDesignFocusNote(null); setDesignFocusSlug(null); setDesignFocusReport(null); setDesignFocusArtboard(null); }} />
-    <ExportPanel theme={theme} open={exportOpen} onClose={() => setExportOpen(false)} />
+    <DesignCanvasOverlayHost theme={theme} focus={designFocus} designs={rawDesigns} pending={designLibrary.isPending} compact={compact} openAgent={openAgent} onClose={closeDesignFocus} />
+    <DesignStorageModal theme={theme} open={designStorageOpen} onClose={() => setDesignStorageOpen(false)} />
+    <DesignCardMenu theme={theme} design={designCardMenu} pools={pools} tasks={activeTasks} poolNameOf={designPoolName}
+      onClose={() => setDesignCardMenu(null)} onOpenCanvas={openDesignEntry} onExport={openDesignExport} />
+    <NewDesignDialog theme={theme} open={designCreateOpen} defaultPoolId={filters.poolId} pools={pools} tasks={activeTasks} openAgent={openAgent} onClose={() => setDesignCreateOpen(false)} />
+    <ExportPanel theme={theme} open={exportOpen} initialDesign={exportPreset} onClose={() => { setExportOpen(false); setExportPreset(null); }} />
     <SpacePanel theme={theme} hostId={host.id} open={spaceOpen} onClose={() => setSpaceOpen(false)}
       initialKey={spaceTarget?.key ?? null} initialWorkspaceId={spaceTarget?.workspaceId ?? null}
       onOpenTask={itemId => { const item = allItems.find(entry => entry.id === itemId); if (item) openDetail(item); }}

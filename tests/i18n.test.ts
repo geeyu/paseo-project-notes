@@ -40,7 +40,7 @@ describe("message catalogs", () => {
   it("renders English registration, settings and server/CLI output", async () => {
     bindTranslator(createTranslator("en", BUILTIN_CATALOGS.en));
     expect(t("boot.screenTitle")).toBe("Project Notes");
-    expect(t("boot.designsScreenTitle")).toBe("Designs");
+    expect(t("boot.designTitle")).toBe("Designs");
     const output: string[] = [];
     await runCli(["--help"], { store: new BoardStore(await temporary()), loadProjects: async () => [], stdout: value => output.push(value), readStdin: async () => "", cwd: "/", env: {} });
     expect(output.join("")).toContain("--project");

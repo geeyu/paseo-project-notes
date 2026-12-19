@@ -20,6 +20,8 @@ import { launchEntries, primaryLaunch } from "./launch-status";
 import type { QuickStore } from "./quick-store";
 import { useLaunchLinks } from "./launch-ui";
 import { DESIGN_BATCH, useDesignStatus } from "./design";
+import { designLibraryListRpc } from "../shared/report-rpc";
+import type { DesignLibraryEntryView } from "../shared/report";
 import { readTaxonomyRpc, writeTaxonomyRpc, type Pool, type SavedFilter, type TaxonomyOperation } from "../shared/taxonomy";
 import { useNotesFilters } from "./store";
 import type { ScopeSelection } from "./taxonomy";
@@ -47,6 +49,14 @@ export interface NotesServices {
 
 export type HostProps = PluginSurfaceProps & { services?: NotesServices; params?: PluginScreenProps["params"] };
 export type Sheet = { mode: "detail"; key: string } | { mode: "editor"; editor: Editor; returnTo: string | null };
+export type BoardView = NoteKind | "design";
+export interface DesignFocusRequest {
+  design?: DesignLibraryEntryView;
+  noteId?: string;
+  slug?: string | null;
+  reportId?: string | null;
+  artboardId?: string | null;
+}
 
 export const COMPACT_BELOW = 560;
 const NO_PROJECTS: BoardProject[] = [];
@@ -54,6 +64,7 @@ const NO_BOARDS: BoardSnapshot[] = [];
 const NO_UNAVAILABLE: UnavailableBoard[] = [];
 const NO_POOLS: Pool[] = [];
 const NO_FILTERS: SavedFilter[] = [];
+const NO_DESIGNS: DesignLibraryEntryView[] = [];
 let localRequestSequence = 0;
 function requestId() { return `notes-${Date.now().toString(36)}-${(++localRequestSequence).toString(36)}-${Math.random().toString(36).slice(2, 10)}`; }
 
@@ -84,11 +95,8 @@ export function useBoardController({ host, navigation, services, params, default
   const { filters, setFilters, clearFilters, search, setSearch } = useNotesFilters();
   const initialView = useMemo(() => readViewState(host.id), [host.id]);
   const [selection, setSelection] = useState<ScopeSelection>(initialView?.selection ?? { kind: "all" });
-  const [designsOpen, setDesignsOpen] = useState(false);
-  const [designFocusNote, setDesignFocusNote] = useState<string | null>(null);
-  const [designFocusSlug, setDesignFocusSlug] = useState<string | null>(null);
-  const [designFocusReport, setDesignFocusReport] = useState<string | null>(null);
-  const [designFocusArtboard, setDesignFocusArtboard] = useState<string | null>(null);
+  const [designView, setDesignView] = useState(() => params?.view === "design" || Boolean(params?.design));
+  const [designFocus, setDesignFocus] = useState<DesignFocusRequest | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [boardLayout, setBoardLayout] = useState(initialView?.boardLayout ?? true);
   const [filterPanelOpen, setFilterPanelOpen] = useState(false);
@@ -214,7 +222,7 @@ export function useBoardController({ host, navigation, services, params, default
   const appliedTask = useRef<string | null>(null);
   useEffect(() => {
     const itemId = typeof params?.itemId === "string" ? params.itemId : null;
-    if (!itemId || appliedTask.current === itemId) return;
+    if (!itemId || appliedTask.current === itemId || params?.view === "design" || Boolean(params?.design)) return;
     const item = allItems.find(entry => entry.id === itemId && entry.deletedAt === null && entry.kind === "task");
     if (!item) return;
     appliedTask.current = itemId;
@@ -256,6 +264,17 @@ export function useBoardController({ host, navigation, services, params, default
     return designIdsOf(scoped, DESIGN_BATCH, sheetItem, paramItem);
   }, [scoped, sheetItem, params]);
   const designs = useDesignStatus(host.id, designIds);
+  // The design gallery reads the flat library once; the view filters it by project, status and search on the client.
+  const loadLibrary = useRpc(designLibraryListRpc);
+  const designLibrary = useQuery({
+    queryKey: ["project-notes", "design-library", "list"],
+    enabled: visible,
+    retry: false,
+    staleTime: 15_000,
+    refetchOnWindowFocus: false,
+    queryFn: () => loadLibrary({ filter: "designs" }),
+  });
+  const rawDesigns = designLibrary.data?.designs ?? NO_DESIGNS;
   const indexed = useMemo(() => indexItems(scoped, { spaceOf, spaceEntries, poolLabel }), [scoped, spaceOf, spaceEntries, poolLabel]);
   const searched = useMemo(() => filterSearched(indexed, needle), [indexed, needle]);
   const visibleItems = useMemo(() => filterVisibleItems(searched, filters, poolOf), [searched, filters, poolOf]);
@@ -267,15 +286,11 @@ export function useBoardController({ host, navigation, services, params, default
   }, [board.data, kindCounts.prompt, services]);
   const { boardView, mobileBoard, showPool, activePoolId } = boardViewFlags({ kind, filters, compact, boardLayout, width, selection, activeFilter });
   const byStatus = useMemo(() => groupByStatus(visibleItems), [visibleItems]);
-  // A task's design opens inside this plugin's design page, focused on that task's design (optionally one artboard).
+  // A task's design opens full-screen, focused on that task's design (optionally one artboard or attached report).
   const openDesign = useCallback((itemId: string, artboardId: string | null = null, slug: string | null = null) => {
     const design = designs[itemId] ?? null;
     if (!design) { toast.show(t("designs.noLaunch"), { variant: "error" }); return; }
-    setDesignFocusSlug(slug);
-    setDesignFocusReport(null);
-    setDesignFocusArtboard(artboardId);
-    setDesignFocusNote(itemId);
-    setDesignsOpen(true);
+    setDesignFocus({ noteId: itemId, slug, artboardId, reportId: null });
   }, [designs, toast]);
   const openDesignArtboard = useCallback((itemId: string, artboardId: string, slug: string | null = null) => {
     openDesign(itemId, artboardId, slug);
@@ -283,30 +298,32 @@ export function useBoardController({ host, navigation, services, params, default
   const openDesignReport = useCallback((itemId: string, reportId: string, slug: string | null = null) => {
     const design = designs[itemId] ?? null;
     if (!design) { toast.show(t("designs.noLaunch"), { variant: "error" }); return; }
-    setDesignFocusSlug(slug);
-    setDesignFocusArtboard(null);
-    setDesignFocusReport(reportId);
-    setDesignFocusNote(itemId);
-    setDesignsOpen(true);
+    setDesignFocus({ noteId: itemId, slug, artboardId: null, reportId });
   }, [designs, toast]);
-  // A 「设计」 entry from the chat footer or composer pill opens this task's design, or the design library when it has none yet.
+  const openDesignEntry = useCallback((entry: DesignLibraryEntryView, reportId: string | null = null, artboardId: string | null = null) => {
+    setDesignFocus({ design: entry, reportId, artboardId });
+  }, []);
+  const closeDesignFocus = useCallback(() => setDesignFocus(null), []);
+  // params: view=design opens the gallery; legacy design=1 opens it too, and with itemId opens that task's canvas.
   const designParam = typeof params?.design === "string" && params.design ? params.design : null;
   const designItem = typeof params?.itemId === "string" ? params.itemId : "";
+  const paramSlug = typeof params?.slug === "string" && params.slug ? params.slug : null;
+  const paramReport = typeof params?.reportId === "string" && params.reportId ? params.reportId : null;
+  const paramArtboard = typeof params?.artboardId === "string" && params.artboardId ? params.artboardId : null;
   const appliedDesign = useRef<string | null>(null);
   useEffect(() => {
-    if (!designParam) { appliedDesign.current = null; return; }
-    // Each openScreen call carries a fresh design token; a later design-status refresh must not reopen a panel the person closed.
-    const token = `${designItem}:${designParam}`;
+    const wantsView = params?.view === "design" || Boolean(designParam);
+    if (!wantsView) { appliedDesign.current = null; return; }
+    const token = `${params?.view ?? ""}:${designParam ?? ""}:${designItem}:${paramSlug ?? ""}:${paramReport ?? ""}:${paramArtboard ?? ""}`;
     if (appliedDesign.current === token) return;
-    if (designItem && !Object.prototype.hasOwnProperty.call(designs, designItem)) return;
+    const direct = Boolean(designItem || paramSlug || paramReport || paramArtboard);
+    if (direct && designLibrary.isPending) return;
     appliedDesign.current = token;
-    if (designItem && designs[designItem]) { setDesignFocusNote(designItem); setDesignFocusSlug(null); setDesignsOpen(true); return; }
-    setDesignFocusNote(null);
-    setDesignFocusSlug(null);
-    setDesignFocusReport(null);
-    setDesignFocusArtboard(null);
-    setDesignsOpen(true);
-  }, [designParam, designItem, designs]);
+    setDesignView(true);
+    if (designItem || paramSlug || paramReport || paramArtboard) {
+      setDesignFocus({ ...(designItem ? { noteId: designItem } : {}), slug: paramSlug, reportId: paramReport, artboardId: paramArtboard });
+    }
+  }, [params?.view, designParam, designItem, paramSlug, paramReport, paramArtboard, designLibrary.isPending]);
   const editor = sheet?.mode === "editor" ? sheet.editor : null;
   const latestEditorItem = editor?.original ? allItems.find(item => item.id === editor.original?.id && item.projectId === editor.projectId) ?? null : null;
   const editorChangedElsewhere = Boolean(editor?.original && latestEditorItem && latestEditorItem.revision !== editor.original.revision);
@@ -408,7 +425,7 @@ export function useBoardController({ host, navigation, services, params, default
   };
   // Web shortcuts, ignored while typing: n creates, f toggles the filter panel, Escape clears filters.
   useEffect(() => {
-    if (Platform?.OS !== "web" || typeof window === "undefined" || sheet !== null || designsOpen || exportOpen || spaceOpen || archiveTab !== null || manageOpen) return;
+    if (Platform?.OS !== "web" || typeof window === "undefined" || sheet !== null || designFocus !== null || designView || exportOpen || spaceOpen || archiveTab !== null || manageOpen) return;
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
@@ -419,7 +436,7 @@ export function useBoardController({ host, navigation, services, params, default
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sheet, designsOpen, exportOpen, spaceOpen, archiveTab, manageOpen, clearFilters]);
+  }, [sheet, designFocus, designView, exportOpen, spaceOpen, archiveTab, manageOpen, clearFilters]);
   const selectedItems = useMemo(() => selectedItemsOf(activeItems, selectedIds), [activeItems, selectedIds]);
   const toggleSelect = (id: string) => setSelectedIds(current => { const next = new Set(current ?? []); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const bulkChange = async (fields: (item: BoardItem) => Partial<NoteFields>) => {
@@ -440,6 +457,24 @@ export function useBoardController({ host, navigation, services, params, default
     if (done) { setSelectedIds(null); toast.show(t("library.moved", { count: done }), { variant: "success" }); }
   };
   const openMenu = () => setMenuOpen(true);
+  const view: BoardView = designView ? "design" : kind;
+  const switchView = (next: BoardView) => {
+    if (next === "design") {
+      const projectId = selection.kind === "pool" ? selection.poolId : filters.poolId;
+      setDesignView(true);
+      setFilters({ poolId: projectId });
+      return;
+    }
+    if (designView) {
+      const projectId = filters.poolId;
+      if (compact) { setSelection({ kind: "all" }); setFilters({ kind: next, poolId: projectId }); }
+      else { setSelection(projectId ? { kind: "pool", poolId: projectId } : { kind: "all" }); setFilters({ kind: next, poolId: null }); }
+    } else {
+      setFilters({ kind: next });
+      setSelection({ kind: "all" });
+    }
+    setDesignView(false);
+  };
 
   // A card opens a fresh trail; a parent/child inside the detail pushes onto it.
   const openDetail = (item: BoardItem, push = false) => {
@@ -521,7 +556,8 @@ export function useBoardController({ host, navigation, services, params, default
     projects, repos, projectOf, projectName, poolOf, poolById, poolLabel, asProject, repoIdsFor, reposFor, defaultRepoFor, knownTags,
     search, setSearch, needle, settledSearch, clearFilters, filterPanelOpen, setFilterPanelOpen,
     spaceEntries, spaceMode, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel,
-    designs, designIds, designsOpen, setDesignsOpen, designFocusNote, setDesignFocusNote, designFocusSlug, setDesignFocusSlug, designFocusReport, setDesignFocusReport, designFocusArtboard, setDesignFocusArtboard, openDesign, openDesignArtboard, openDesignReport,
+    designs, designIds, designLibrary, rawDesigns, designFocus, setDesignFocus, openDesignEntry, closeDesignFocus, openDesign, openDesignArtboard, openDesignReport,
+    view, designView, switchView,
     exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen, manageOpen, setManageOpen, openMenu,
     closedSections, openSection, toggleSection,
     sheet, setSheet, sheetItem, detailStack, editor, editorParent, editorRepos, editorChangedElsewhere, latestEditorItem,

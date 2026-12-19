@@ -120,7 +120,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     else if (typeof client.openSurface === "function") client.openSurface("notes");
   };
   const openDesign = (itemId: string) => {
-    if (typeof client.openScreen === "function") client.openScreen({ screenId: "notes", params: { itemId, design: "1" } });
+    if (typeof client.openScreen === "function") client.openScreen({ screenId: "notes", params: { itemId, view: "design" } });
     else if (typeof client.openSurface === "function") client.openSurface("notes");
   };
   let stopped = false, capabilities: "none" | "loading" | "loaded" = "none";

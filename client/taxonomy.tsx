@@ -22,9 +22,10 @@ export interface ScopeStats { pool: Map<string, number>; all: number; doing: num
  * The top bar's `需求池 ▾`: one dropdown for the fixed views, pools and saved views, plus the entry
  * to manage pools and their repositories.
  */
-export function ScopeSelect({ theme, pools, filters, stats, needsCount, value, onChange, onManage, compact = false, disabled = false }: {
+export function ScopeSelect({ theme, pools, filters, stats, needsCount, value, onChange, onManage, compact = false, disabled = false, poolOnly = false }: {
   theme: PluginTheme; pools: readonly Pool[]; filters: readonly SavedFilter[];
   stats: ScopeStats; needsCount: number; value: ScopeSelection; onChange(value: ScopeSelection): void; onManage(): void; compact?: boolean; disabled?: boolean;
+  poolOnly?: boolean;
 }) {
   const { colors } = theme;
   const [open, setOpen] = useState(false);
@@ -54,14 +55,14 @@ export function ScopeSelect({ theme, pools, filters, stats, needsCount, value, o
     <Modal title={t("taxonomyUi.scopeTitle")} open={open} onOpenChange={setOpen}>
       <Modal.Content contentContainerStyle={{ padding: space.md, gap: 2 }}>
         {item("all", t("library.all"), stats.all, value.kind === "all", () => pick({ kind: "all" }), "ListChecks")}
-        {item("needs", t("library.needs"), needsCount, value.kind === "needs", () => pick({ kind: "needs" }), "BellRing")}
-        {item("doing", t("library.doing"), stats.doing, value.kind === "doing", () => pick({ kind: "doing" }), "Loader")}
-        {item("bugs", t("library.bugs"), stats.bugs, value.kind === "bugs", () => pick({ kind: "bugs" }), "Bug")}
-        {pools.length ? <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} /> : null}
+        {poolOnly ? null : item("needs", t("library.needs"), needsCount, value.kind === "needs", () => pick({ kind: "needs" }), "BellRing")}
+        {poolOnly ? null : item("doing", t("library.doing"), stats.doing, value.kind === "doing", () => pick({ kind: "doing" }), "Loader")}
+        {poolOnly ? null : item("bugs", t("library.bugs"), stats.bugs, value.kind === "bugs", () => pick({ kind: "bugs" }), "Bug")}
+        {(poolOnly || pools.length) ? <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} /> : null}
         {pools.map(pool =>
           item(`pool:${pool.id}`, pool.name, stats.pool.get(pool.id) ?? 0, value.kind === "pool" && value.poolId === pool.id, () => pick({ kind: "pool", poolId: pool.id }), "Folder"))}
-        {filters.length ? <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} /> : null}
-        {filters.map(filter => item(`filter:${filter.id}`, filter.name, undefined, value.kind === "filter" && value.filterId === filter.id, () => pick({ kind: "filter", filterId: filter.id }), "Filter"))}
+        {!poolOnly && filters.length ? <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} /> : null}
+        {poolOnly ? null : filters.map(filter => item(`filter:${filter.id}`, filter.name, undefined, value.kind === "filter" && value.filterId === filter.id, () => pick({ kind: "filter", filterId: filter.id }), "Filter"))}
         <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} />
         <Pressable accessibilityRole="button" accessibilityLabel={t("library.manage")} onPress={() => { setOpen(false); onManage(); }}
           style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: pressed ? colors.surface1 : "transparent" })}>

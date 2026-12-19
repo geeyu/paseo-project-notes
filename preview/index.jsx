@@ -31,7 +31,9 @@ const navigation = params.get("nav") === "0" ? undefined : {
 };
 // ?live=0 drops the resident's live copies (agent directory, one-tap list), like an older plugin stub.
 const services = params.get("live") === "0" ? undefined : { directory: previewDirectory, quick: previewQuick };
-const props = { theme, host: { id: "fixture-host", label: "dev-server-01" }, layout: { compact, platform: "web" }, navigation, services, params: params.get("view") ? { view: params.get("view") } : {} };
+// Screen params come straight from the URL: ?view=design, ?design=1&itemId=…, ?slug=…&reportId=…&artboardId=…
+const screenParams = Object.fromEntries(["view", "design", "itemId", "slug", "reportId", "artboardId"].filter(key => params.get(key)).map(key => [key, params.get(key)]));
+const props = { theme, host: { id: "fixture-host", label: "dev-server-01" }, layout: { compact, platform: "web" }, navigation, services, params: screenParams };
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
 
 /** The host's own title bar around a plugin surface (not part of the plugin). */

@@ -135,7 +135,7 @@ function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId
     {dismiss ? <View style={{ alignSelf: "flex-end" }}>{dismiss}</View> : null}
     <Text style={{ color: colors.foreground, fontSize: fontSize.title, fontWeight: "600" }}>{t("designLibrary.noTaskDesignTitle")}</Text>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{t("designLibrary.noTaskDesignBody")}</Text>
-    {openScreen ? <Button theme={theme} label={t("designLibrary.openLibrary")} icon="Library" size="sm" onPress={() => { close(); if (mode === "latest") openScreen({ screenId: "designs", params: {} }); else openScreen({ screenId: "notes", params: { design: "1", itemId: itemId ?? "" } }); }} /> : null}
+    {openScreen ? <Button theme={theme} label={t("designLibrary.openLibrary")} icon="Library" size="sm" onPress={() => { close(); openScreen({ screenId: "notes", params: mode === "latest" ? { view: "design" } : { view: "design", itemId: itemId ?? "" } }); }} /> : null}
   </View>;
   const canSwitch = linked.length > 1;
   if (picking) return <View style={frame}>

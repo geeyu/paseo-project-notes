@@ -3,7 +3,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Linking, Platform, Pressable, Text, View } from "react-native";
 import {
   precheckReportExport, toReportExportRpcInput,
@@ -24,7 +24,7 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 /** Export & share panel: pick the list or one design, what to include and how to share, then export and manage recent shares. */
-export function ExportPanel({ theme, open, onClose }: { theme: PluginTheme; open: boolean; onClose(): void }) {
+export function ExportPanel({ theme, open, onClose, initialDesign = null }: { theme: PluginTheme; open: boolean; onClose(): void; initialDesign?: { key: string; slug: string } | null }) {
   const { colors } = theme;
   const toast = useToast();
   const queryClient = useQueryClient();
@@ -43,6 +43,13 @@ export function ExportPanel({ theme, open, onClose }: { theme: PluginTheme; open
   const [reexportBusy, setReexportBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ReportExportResult | null>(null);
+  useEffect(() => {
+    if (!open || !initialDesign) return;
+    setScopeKind("design");
+    setSelectedDesign(initialDesign);
+    setError(null);
+    setResult(null);
+  }, [open, initialDesign?.key, initialDesign?.slug]);
   const reportsQuery = useQuery({
     queryKey: ["project-notes", "report", "exports"],
     enabled: open,
@@ -60,10 +67,11 @@ export function ExportPanel({ theme, open, onClose }: { theme: PluginTheme; open
     queryFn: () => loadDesigns({}),
   });
   const designs = designsQuery.data?.designs ?? [];
+  const realDesigns = useMemo(() => designs.filter(design => design.kind !== "report" && design.key !== "reports"), [designs]);
   const filteredDesigns = useMemo(() => {
     const needle = designQuery.trim().toLowerCase();
-    return needle ? designs.filter(design => design.title.toLowerCase().includes(needle) || design.key.toLowerCase().includes(needle) || design.slug.toLowerCase().includes(needle)) : designs;
-  }, [designs, designQuery]);
+    return needle ? realDesigns.filter(design => design.title.toLowerCase().includes(needle) || design.key.toLowerCase().includes(needle) || design.slug.toLowerCase().includes(needle)) : realDesigns;
+  }, [realDesigns, designQuery]);
   const records = reportsQuery.data?.exports ?? [];
   const scopeInput: ReportExportScopeInput = useMemo(() => scopeKind === "design"
     ? { kind: "design", ...(selectedDesign ? { key: selectedDesign.key, slug: selectedDesign.slug } : {}) }
@@ -189,7 +197,7 @@ export function ExportPanel({ theme, open, onClose }: { theme: PluginTheme; open
         {designsQuery.isPending ? <Skeleton theme={theme} rows={2} /> : designsQuery.isError ? <Banner theme={theme} tone="danger"
           message={t("reportExport.designLoadFailed", { message: errorMessage(designsQuery.error, "") })}
           action={{ label: t("reportExport.retry"), onPress: () => void designsQuery.refetch() }} />
-          : designs.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("reportExport.designPickerEmpty")}</Text>
+          : realDesigns.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("reportExport.designPickerEmpty")}</Text>
             : <>
               <SearchField theme={theme} value={designQuery} onChangeText={setDesignQuery} placeholder={t("designLibrary.searchPlaceholder")} accessibilityLabel={t("designLibrary.searchPlaceholder")} />
               {filteredDesigns.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designLibrary.emptyFilteredTitle")}</Text>

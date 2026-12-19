@@ -134,7 +134,7 @@ describe("task cards follow the agents their notes started", () => {
     expect(texts(root)).not.toContain("另");
     // One records read for the board; never a timeline or a per-agent read.
     expect(calls("project-notes.launches")).toEqual([{}]);
-    expect(host.calls.map(call => call.method).filter(method => !["project-notes.dashboard", "project-notes.design-status", "project-notes.launches", "project-notes.taxonomy.read", "project-notes.workflows.read", "project-notes.space-panel"].includes(method))).toEqual([]);
+    expect(host.calls.map(call => call.method).filter(method => !["project-notes.dashboard", "project-notes.design-status", "project-notes.design-library.list", "project-notes.launches", "project-notes.taxonomy.read", "project-notes.workflows.read", "project-notes.space-panel"].includes(method))).toEqual([]);
     await press(root, /^打开 Agent（运行中/);
     expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
     // The agent waits for an approval: amber 等你处理.

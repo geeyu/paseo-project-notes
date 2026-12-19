@@ -141,6 +141,23 @@ function progress(launch) {
   setTimeout(step, 450);
 }
 
+// Design gallery fixtures: real, archived (filtered out) and report entries, covering all four lifecycle badges.
+const previewDesigns = [
+  { key: "note-preview-1", slug: "result-page", title: "拍照诊断结果页改版", description: "结果页诊断结论与操作按钮布局调整", commit: "a1b2c3d4e5f6", createdAt: new Date(NOW - 30 * 60_000).toISOString(), updatedAt: new Date(NOW - 30 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "note-preview-1", noteTitle: "拍照诊断结果页文案调整", poolId: "prj_web", poolName: "AI 伴学", taskStatus: "doing", lifecycleState: "in_review", workingVersion: "v1.0", reportCount: 1, stageTitles: ["结果页总览", "异常状态"], artboardCount: 2, artboards: ["结果页 · 默认", "结果页 · 有诊断"], artboardRefs: [
+    { id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 },
+    { id: "diagnosed", title: "结果页 · 有诊断", file: "diagnosed.html", width: 1440 },
+  ] },
+  { key: "note-preview-2", slug: "login", title: "统一登录失败提示", description: "登录失败提示文案与重试入口", commit: "d4e5f6a7b8c9", createdAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), archived: true, noteId: "note-preview-2", noteTitle: "统一登录失败提示", poolId: "prj_checkout", poolName: "教研云", taskStatus: "done", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", artboardCount: 1, artboards: ["登录 · 失败"], artboardRefs: [{ id: "login-error", title: "登录 · 失败", file: "login.html", width: 1440 }] },
+  { key: "note-preview-3", slug: "flow", title: "拍照诊断核心链路架构", description: "输入、识别、诊断到报告的全链路", commit: "b2c3d4e5f6a7", createdAt: new Date(NOW - 2 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 2 * 60 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "note-preview-3", noteTitle: "拍照诊断接口重构", poolId: "prj_web", poolName: "AI 伴学", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", reportCount: 2, stageTitles: ["业务流程图", "数据模型", "状态机", "降级策略"], artboardCount: 4, artboards: ["业务流程图", "数据模型", "状态机", "降级策略"], artboardRefs: [
+    { id: "flow", title: "业务流程图", file: "default.html", width: 1440 },
+    { id: "model", title: "数据模型", file: "diagnosed.html", width: 1440 },
+  ] },
+  { key: "ws-preview-4", slug: "plugin-rework", title: "项目插件全端体验重构", description: "移动端与桌面端统一的交互体验", commit: "c3d4e5f6a7b8", createdAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), archived: false, live: true, agentId: null, poolId: "prj_docs", poolName: "设计文档", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", reportCount: 0, stageTitles: ["画布底栏", "批注输入", "卡片重排", "导出重构"], artboardCount: 7, artboards: ["画布底栏", "批注输入", "卡片重排", "导出重构"], artboardRefs: [{ id: "rework", title: "画布底栏", file: "default.html", width: 1440 }] },
+  { key: "note-preview-5", slug: "motion", title: "题目卡片动效权重梳理", description: "首屏、翻转与完成反馈的动效节奏", commit: "d4e5f6a7b8c9", createdAt: new Date(NOW - 27 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 27 * 60 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "note-preview-5", noteTitle: "动效出现位置与权重", poolId: "prj_checkout", poolName: "教研云", lifecycleState: "revising", workingVersion: "v1.1", reportCount: 0, stageTitles: ["首屏入场", "卡片翻转", "完成反馈"], artboardCount: 3, artboards: ["首屏入场", "卡片翻转", "完成反馈"], artboardRefs: [{ id: "motion", title: "首屏入场", file: "default.html", width: 1440 }] },
+  { key: "ws-preview-6", slug: "hello", title: "Hello World 演示卡片", description: "单页演示", commit: "e5f6a7b8c9d0", createdAt: new Date(NOW - 2 * 1440 * 60_000).toISOString(), updatedAt: new Date(NOW - 2 * 1440 * 60_000).toISOString(), archived: false, live: true, agentId: null, poolId: "prj_monitor", poolName: "监控", lifecycleState: "drafting", workingVersion: "v0.1", reportCount: 0, stageTitles: ["Hello World"], artboardCount: 1, artboards: ["Hello World"], artboardRefs: [{ id: "hello", title: "Hello World", file: "default.html", width: 390, height: 844 }] },
+  { key: "ws-preview-7", slug: "export-panel", title: "导出面板独立探索", description: "未归类设计稿", commit: "f6a7b8c9d0e1", createdAt: new Date(NOW - 3 * 1440 * 60_000).toISOString(), updatedAt: new Date(NOW - 3 * 1440 * 60_000).toISOString(), archived: false, live: true, agentId: null, poolId: null, lifecycleState: "drafting", workingVersion: "v0.1", reportCount: 0, stageTitles: ["导出流程"], artboardCount: 2, artboards: ["导出流程", "分享结果"], artboardRefs: [{ id: "export", title: "导出流程", file: "default.html", width: 1440 }] },
+];
+
 export async function call(method, input) {
   globalThis.__notesCalls.push({ method, input: structuredClone(input) });
   await wait(scenario === "slow" && method === "project-notes.dashboard" ? 3_600_000 : scenario === "slow-write" && method === "project-notes.write" ? 1_500 : 60);
@@ -284,26 +301,42 @@ export async function call(method, input) {
       workflowState = { revision: workflowState.revision + 1, config: structuredClone(input.config) };
       return { revision: workflowState.revision, config: structuredClone(workflowState.config), defaults: structuredClone(workflowsDefaults), issues: [] };
     }
-    case "project-notes.design-library.list": return { designs: [
-      { key: "note-preview-1", slug: "result-page", title: "拍照诊断结果页改版", description: "结果页诊断结论与操作按钮布局调整", commit: "a1b2c3d4e5f6", createdAt: new Date(NOW - 30 * 60_000).toISOString(), updatedAt: new Date(NOW - 30 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "preview-1", noteTitle: "拍照诊断结果页文案调整", poolId: "prj_web", taskStatus: "doing", artboards: ["结果页 · 默认", "结果页 · 有诊断"], artboardRefs: [
-        { id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 },
-        { id: "diagnosed", title: "结果页 · 有诊断", file: "diagnosed.html", width: 1440 },
-      ] },
-      { key: "note-preview-2", slug: "login", title: "统一登录失败提示", description: "登录失败提示文案与重试入口", commit: "d4e5f6a7b8c9", createdAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), archived: true, noteId: "preview-2", noteTitle: "统一登录失败提示", poolId: "prj_checkout", taskStatus: "done", artboards: ["登录 · 失败"], artboardRefs: [
-        { id: "login-error", title: "登录 · 失败", file: "login.html", width: 1440 },
-      ] },
-    ] };
+    case "project-notes.design-library.list": return { designs: structuredClone(previewDesigns) };
+    case "project-notes.design-library.update-meta": {
+      const target = previewDesigns.find(design => design.key === input.key && design.slug === input.slug);
+      if (!target) throw new Error(`设计不存在：${input.key}/${input.slug}`);
+      if (input.title !== undefined) target.title = input.title;
+      if (input.poolId !== undefined) {
+        target.poolId = input.poolId;
+        target.poolName = input.poolId ? taxonomy.pools.find(pool => pool.id === input.poolId)?.name : undefined;
+      }
+      if (input.noteId !== undefined) {
+        target.noteId = input.noteId ?? undefined;
+        target.noteTitle = input.noteId ? [...boards.values()].flatMap(snapshot => snapshot.items).find(item => item.id === input.noteId)?.title ?? target.noteTitle : undefined;
+      }
+      target.updatedAt = new Date(NOW).toISOString();
+      return { key: target.key, slug: target.slug, title: target.title, poolId: target.poolId ?? null, noteId: target.noteId ?? null, updatedAt: target.updatedAt };
+    }
+    case "project-notes.design-library.start-design": {
+      const created = { key: input.noteId ? `note-${input.noteId}` : `ws-preview-${previewDesigns.length + 1}`, slug: `design-${previewDesigns.length + 1}`, title: input.brief.slice(0, 24), description: input.brief, commit: "", createdAt: new Date(NOW).toISOString(), updatedAt: new Date(NOW).toISOString(), archived: false, live: true, agentId: "agent_design_preview", ...(input.noteId ? { noteId: input.noteId } : {}), ...(input.poolId ? { poolId: input.poolId, poolName: taxonomy.pools.find(pool => pool.id === input.poolId)?.name } : {}), lifecycleState: "drafting", workingVersion: "v0.1", stageTitles: [], artboardCount: 0, artboards: [], artboardRefs: [] };
+      previewDesigns.unshift(created);
+      return { agentId: "agent_design_preview", workspaceId: "wks_design_preview", ...(input.noteId ? { noteId: input.noteId } : {}) };
+    }
+    case "project-notes.design-library.clean": {
+      const index = previewDesigns.findIndex(design => design.key === input.key && design.slug === input.slug);
+      if (index >= 0) previewDesigns.splice(index, 1);
+      return { removed: [`${input.key}/${input.slug}`], commit: null };
+    }
     case "project-notes.design-library.artboard": {
       const titles = { "default.html": "结果页 · 默认", "diagnosed.html": "结果页 · 有诊断", "login.html": "登录 · 失败" };
       const title = titles[input.file] ?? input.file;
       return { html: `<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f5f6f8;color:#111827}.page{padding:48px 56px;max-width:1200px;margin:0 auto}.kicker{color:#2563eb;font-weight:700;font-size:14px;letter-spacing:.08em;text-transform:uppercase}.h1{font-size:44px;font-weight:800;margin:12px 0 8px}.sub{color:#6b7280;font-size:18px}.card{margin-top:32px;background:#fff;border:1px solid #e5e7eb;border-radius:18px;padding:28px;display:grid;grid-template-columns:1fr 1fr;gap:24px}.box{border:1px solid #e5e7eb;border-radius:14px;padding:20px;background:#fafafa}.box h3{margin:0 0 8px;font-size:18px}.box p{margin:0;color:#6b7280;line-height:1.6}.btn{margin-top:20px;display:inline-block;background:#2563eb;color:#fff;padding:12px 20px;border-radius:10px;font-weight:600}.row{display:flex;gap:12px;margin-top:20px}.tag{font-size:12px;background:#eef2ff;color:#3730a3;border-radius:999px;padding:4px 10px}</style></head><body><div class="page"><div class="kicker">设计稿预览 · ${title}</div><h1>${title}</h1><p class="sub">这是设计库里的真实画板 HTML，在沙盒 iframe 中按设计宽度渲染。</p><div class="card"><div class="box"><h3>诊断结论</h3><p>结果页的诊断结论改为两行，操作按钮从底部搬到结论下方。</p><div class="row"><span class="tag">需求</span><span class="tag">模块 诊断</span><span class="tag">高优</span></div><div class="btn">查看诊断</div></div><div class="box"><h3>操作按钮</h3><p>按钮位置随结论移动，窄屏自动换行。</p><div class="row"><span class="tag">设计快照</span><span class="tag">可回看</span></div></div></div></div></body></html>`, artboardId: input.file, title, width: 1440 };
     }
     case "project-notes.canvas.list_designs": {
-      const live = input.workspaceId.startsWith("pn:key:");
-      const list = live
-        ? [{ slug: "result-page", title: "拍照诊断结果页改版", kind: "prototype", artboards: 2, openComments: 1, error: null }]
-        : [{ slug: "login", title: "统一登录失败提示", kind: "prototype", artboards: 1, openComments: 0, error: null }];
-      return { initialized: true, designs: list, version: "preview-v1" };
+      const key = input.workspaceId.startsWith("pn:key:") ? input.workspaceId.slice(7) : null;
+      const owned = key ? previewDesigns.filter(design => design.key === key) : [];
+      const list = (owned.length ? owned : previewDesigns.slice(0, 1)).map(design => ({ slug: design.slug, title: design.title, kind: "prototype", artboards: design.artboardCount ?? 0, openComments: 0, error: null }));
+      return { initialized: true, designs: list.length ? list : [{ slug: "result-page", title: "拍照诊断结果页改版", kind: "prototype", artboards: 2, openComments: 1, error: null }], version: "preview-v1" };
     }
     case "project-notes.canvas.get_design_version": return { version: "preview-v1" };
     case "project-notes.canvas.get_design": {
@@ -316,20 +349,26 @@ export async function call(method, input) {
         "login.html": `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;background:#fff7ed;color:#7c2d12}.page{padding:48px 56px;max-width:900px;margin:0 auto}.h1{font-size:40px;font-weight:800;margin:8px 0 12px}.box{background:#fff;border:1px solid #fdba74;border-radius:16px;padding:24px}.btn{margin-top:20px;padding:12px 22px;border-radius:10px;background:#ea580c;color:#fff;border:0;font-weight:600}</style></head><body><main class="page" data-dc-id="login-error"><h1 class="h1" data-dc-id="title">登录失败：验证码已过期</h1><div class="box" data-dc-id="hint">请重新获取验证码，或使用密码登录。</div><button class="btn" data-dc-id="retry" onclick="document.querySelector('[data-dc-id=hint]').textContent='已重新发送验证码'">重新获取</button></main></body></html>`,
       };
       const pages = live ? resultPages : loginPages;
-      const manifest = live
-        ? { version: 1, title: "拍照诊断结果页改版", kind: "prototype", description: "结果页诊断结论与操作按钮布局调整", artboards: [
-            { id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 },
-            { id: "diagnosed", title: "结果页 · 有诊断", file: "diagnosed.html", width: 1440 },
-          ] }
-        : { version: 1, title: "统一登录失败提示", kind: "prototype", artboards: [{ id: "login-error", title: "登录 · 失败", file: "login.html", width: 1440 }] };
+      const workspaceKey = live ? input.workspaceId.slice(7) : null;
+      const target = previewDesigns.find(design => (workspaceKey ? design.key === workspaceKey : true) && design.slug === input.slug)
+        ?? previewDesigns.find(design => design.slug === input.slug)
+        ?? previewDesigns[0];
+      const manifest = target
+        ? { version: 1, title: target.title, kind: "prototype", ...(target.description ? { description: target.description } : {}), artboards: (target.artboardRefs?.length ? target.artboardRefs : [{ id: "default", title: target.title, file: "default.html", width: 1440 }]).map(artboard => ({ id: artboard.id, title: artboard.title, file: artboard.file, ...(artboard.width ? { width: artboard.width } : {}) })) }
+        : live
+          ? { version: 1, title: "拍照诊断结果页改版", kind: "prototype", description: "结果页诊断结论与操作按钮布局调整", artboards: [
+              { id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 },
+              { id: "diagnosed", title: "结果页 · 有诊断", file: "diagnosed.html", width: 1440 },
+            ] }
+          : { version: 1, title: "统一登录失败提示", kind: "prototype", artboards: [{ id: "login-error", title: "登录 · 失败", file: "login.html", width: 1440 }] };
       const artboards = manifest.artboards.map(artboard => ({
-        ...artboard, kind: "html", html: pages[artboard.file], image: null, error: null, version: "preview-v1", source: "preview-source",
+        ...artboard, kind: "html", html: pages[artboard.file] ?? pages["default.html"] ?? resultPages["default.html"], image: null, error: null, version: "preview-v1", source: "preview-source",
       }));
       const comments = live ? [{
         id: "c-prev0001", number: 1, body: "仓库下拉这里要显示默认来自需求池，不要让用户以为只能选一个。", status: "pending", createdAt: NOW,
         anchor: { artboardId: "default", dcId: "kicker", path: "body > main:nth-of-type(1) > div:nth-of-type(1)", tag: "div", text: "拍照诊断 · 结果页", html: '<div class="kicker" data-dc-id="kicker">拍照诊断 · 结果页</div>', rect: { x: 56, y: 48, width: 180, height: 20 } },
       }] : [];
-      return { slug: input.slug, directory: live ? "~/paseo-designs/designs/note-preview-1" : "~/plugin-data/project-notes/designs/note-preview-2", manifest, error: null, commentsError: null, artboards, comments, tweakValues: {}, version: "preview-v1" };
+      return { slug: input.slug, directory: live ? `~/paseo-designs/designs/${workspaceKey ?? "note-preview-1"}` : "~/plugin-data/project-notes/designs/note-preview-2", manifest, error: null, commentsError: null, artboards, comments, tweakValues: {}, version: "preview-v1" };
     }
     case "project-notes.canvas.add_comment":
       return { comment: { id: "c-prev0002", number: 2, body: input.body, anchor: input.anchor, status: "pending", createdAt: NOW } };
