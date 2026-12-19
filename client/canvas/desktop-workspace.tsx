@@ -54,6 +54,8 @@ export interface DesktopWorkspaceProps {
   /** State of the lazily loaded desktop canvas chunk. */
   canvasStatus?: { state: "idle" | "loading" | "ready" | "error"; error?: string };
   onRetryCanvas?(): void;
+  /** Optional handle to the mounted canvas stage for transform-based focus and comment reveal. */
+  canvasHandleRef?: RefObject<{ focusBoard?(artboardId: string): void; revealComment?(commentId: string): void } | null>;
 }
 
 /** Desktop three-column design workbench: catalogue, dual-mode stage and on-demand drawer over the live canvas. */
@@ -76,6 +78,7 @@ export function DesktopWorkspace({
   sendToAgent,
   canvasStatus,
   onRetryCanvas,
+  canvasHandleRef,
 }: DesktopWorkspaceProps) {
   const colors = theme.colors;
   const paseo = usePaseo();
@@ -104,19 +107,23 @@ export function DesktopWorkspace({
   const [notice, setNotice] = useState<string | null>(null);
   const landed = useRef<string | null>(null);
 
+  const [pendingCommentFocus, setPendingCommentFocus] = useState<string | null>(null);
   // Escape closes only the confirmation card, never the surrounding design dialog.
   useEffect(() => {
     if (!confirm) return;
-    if (typeof document === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation?.();
       setConfirm(null);
       setActionError(null);
     };
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
+    const target = typeof window !== "undefined" && typeof window.addEventListener === "function" ? window
+      : typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : null;
+    if (!target) return;
+    target.addEventListener("keydown", onKeyDown as EventListener, true);
+    return () => target.removeEventListener("keydown", onKeyDown as EventListener, true);
   }, [confirm]);
 
   const loadDesign = useCallback((version?: string) => callRpc(getDesign, { workspaceId, slug: entry.slug, ...(version ? { baselineVersion: version } : {}) }) as Promise<DesignView>, [callRpc, workspaceId, entry.slug]);
@@ -211,12 +218,18 @@ export function DesktopWorkspace({
     setMode(attention ? { kind: "overview" } : { kind: "board" });
   }, [view, entry.slug, initialReportId, initialArtboardId]);
 
-  // Bring the selected artboard into view once the canvas has rendered it.
+  // Bring the selected artboard or located comment into view through the canvas transform, never DOM scrollIntoView.
   useEffect(() => {
-    if (mode.kind !== "board" || !selectedArtboard) return;
-    const host = hostRef.current as unknown as { querySelector?: (selector: string) => { scrollIntoView?: (options: unknown) => void } | null } | null;
-    host?.querySelector?.(`[data-board="${selectedArtboard}"]`)?.scrollIntoView?.({ block: "center", behavior: "smooth" });
-  }, [mode.kind, selectedArtboard, hostRef, view?.version]);
+    if (mode.kind !== "board" || baselineVersion) return;
+    const handle = canvasHandleRef?.current;
+    if (!handle) return;
+    if (pendingCommentFocus) {
+      handle.revealComment?.(pendingCommentFocus);
+      setPendingCommentFocus(null);
+      return;
+    }
+    if (selectedArtboard) handle.focusBoard?.(selectedArtboard);
+  }, [mode.kind, baselineVersion, selectedArtboard, pendingCommentFocus, canvasHandleRef, canvasStatus?.state, view?.version]);
 
   // Keep the current report/artboard valid while the design reloads.
   useEffect(() => {
@@ -362,21 +375,41 @@ export function DesktopWorkspace({
     });
   }, [callRpc, entry.slug, query, runAction, workspaceId]);
 
-  const saveTweakValues = useCallback(async (values: TweakValues) => {
+  const tweakInFlight = useRef(false);
+  const pendingTweaks = useRef<TweakValues | null>(null);
+  const flushTweaks = useCallback(async () => {
+    if (!entry.slug || tweakInFlight.current) return;
+    tweakInFlight.current = true;
+    try {
+      while (pendingTweaks.current !== null) {
+        const nextValues = pendingTweaks.current;
+        pendingTweaks.current = null;
+        try {
+          const result = await callRpc(saveTweaks, { workspaceId, slug: entry.slug, values: nextValues });
+          queryClient.setQueryData<DesignView>([...designKey], previous => previous ? { ...previous, tweakValues: result.values } : previous);
+        } catch (failure) {
+          setActionError(t("actionFailed", { error: describeError(failure) }));
+          break;
+        }
+      }
+      refreshCaches();
+    } finally {
+      tweakInFlight.current = false;
+    }
+  }, [callRpc, designKey, entry.slug, queryClient, refreshCaches, t, workspaceId]);
+
+  const saveTweakValues = useCallback((values: TweakValues) => {
     if (!entry.slug) return;
-    await runAction("tweaks", async () => {
-      const result = await callRpc(saveTweaks, { workspaceId, slug: entry.slug, values });
-      queryClient.setQueryData<DesignView>([...designKey], previous => previous ? { ...previous, tweakValues: result.values } : previous);
-      await query.refetch();
-    });
-  }, [callRpc, designKey, entry.slug, query, queryClient, runAction, workspaceId]);
+    pendingTweaks.current = values;
+    void flushTweaks();
+  }, [entry.slug, flushTweaks]);
 
   const commitTweak = useCallback((tweak: Tweak, raw: TweakValue) => {
     const checked = checkValue(tweak, raw);
     if (checked === null) return;
     const next = prune(tweaks, { ...tweakDraft, [tweak.id]: checked });
     setTweakDraft(next);
-    void saveTweakValues(next);
+    saveTweakValues(next);
   }, [saveTweakValues, tweakDraft, tweaks]);
 
   const sendPendingComments = useCallback(async () => {
@@ -761,7 +794,7 @@ export function DesktopWorkspace({
                 const statusText = comment.status === "resolved" ? t("status_resolved") : comment.status === "sent" ? t("status_sent") : t("status_pending");
                 return <View key={comment.id} style={{ padding: 8, gap: 5, borderRadius: 8, backgroundColor: colors.surface0 }}>
                   <Pressable accessibilityRole="button" accessibilityLabel={t("desktopCommentLocate", { number: comment.number ?? 0 })}
-                    onPress={() => openBoard(comment.anchor.artboardId)}
+                    onPress={() => { setPendingCommentFocus(comment.id); openBoard(comment.anchor.artboardId); }}
                     style={{ gap: 3 }}>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                       <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{`#${comment.number ?? "?"}`}</Text>

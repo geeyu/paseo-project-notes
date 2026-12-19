@@ -343,6 +343,7 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
       {...(initialArtboardId ? { initialArtboardId } : {})} />;
   }
   return <DesktopWorkspace key={`${workspaceId}:${entry.slug}`} theme={theme} workspaceId={workspaceId} entry={entry} callRpc={callRpc} translate={translate} hostRef={hostRef}
+    canvasHandleRef={handleRef}
     readOnly={readOnly}
     agentId={effectiveAgentId} sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
     openAgent={openAgent} onClose={onClose} onStartImplementation={api.startImplementation}

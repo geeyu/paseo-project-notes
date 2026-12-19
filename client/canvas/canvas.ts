@@ -131,6 +131,10 @@ export interface CanvasHandle {
   select(slug: string): void;
   /** Shows the next design that appears beside `known`, as after asking the agent for one. */
   expectNew(known: readonly string[]): void;
+  /** Centers the viewport on one artboard using the canvas transform (never DOM scrollIntoView). */
+  focusBoard?(artboardId: string): void;
+  /** Centers the viewport on one comment pin and opens its popover. */
+  revealComment?(commentId: string): void;
   destroy(): void;
 }
 
@@ -252,20 +256,21 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   // One toolbar button opens and closes the review stream.
   const panelButton = button(t("panel"), "sliders", () => togglePanel(), "dc-btn dc-icon");
   panelButton.dataset.testid = "design-canvas-panel";
-  if (!options.embedded) toolbar.append(picker, el("span", "dc-sep"));
+  if (!options.embedded && !options.embeddedWorkspace) toolbar.append(picker, el("span", "dc-sep"));
   toolbar.append(
     ...tools.map(([, node]) => node),
     el("span", "dc-sep"),
     zoomOut,
     zoomLabel,
     zoomIn,
+    fitButton,
     readableButton,
     overviewButton,
     guidesButton,
-    deliverButton,
+    ...(options.embeddedWorkspace ? [] : [deliverButton]),
     el("span", "dc-spacer"),
     status,
-    panelButton,
+    ...(options.embeddedWorkspace ? [] : [panelButton]),
     shortcutsButton,
   );
 
@@ -325,7 +330,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   root.append(toolbar, body);
   if (options.embeddedWorkspace) {
     root.classList.add("dc-embedded-workspace");
-    toolbar.hidden = true;
+    // Keep the stage view controls (preview, zoom, fit, guides, shortcuts), hide only the duplicate review drawer.
     side.hidden = true;
   }
   host.append(root);
@@ -3143,6 +3148,12 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     expectNew(known) {
       expectingNew = new Set(known);
       void loadList().catch(() => {});
+    },
+    focusBoard(artboardId) {
+      focusBoard(artboardId);
+    },
+    revealComment(commentId) {
+      revealComment(commentId);
     },
     destroy() {
       destroyed = true;

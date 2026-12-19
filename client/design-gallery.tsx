@@ -101,13 +101,12 @@ function GalleryCard({ theme, design, poolName, sharing, onOpen, onMore, onShare
       </View> : null}
     </Pressable>
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: space.md, paddingBottom: space.md, paddingTop: space.xs + 2, borderTopWidth: hairline, borderTopColor: colors.border, minHeight: 40 }}>
-      <Pressable onPress={() => onOpen(design)} accessibilityRole="button" accessibilityLabel={openLabel}
-        style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
+      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
         {linked ? <View accessibilityLabel={t("designGallery.linkedTask")}><Icon name="Link" size={12} color={accentMark} /></View> : null}
         <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{poolName || t("designGallery.unassigned")}</Text>
         {time ? <><Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>·</Text>
           <Text numberOfLines={1} style={{ flexShrink: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{time}</Text></> : null}
-      </Pressable>
+      </View>
       <Pressable testID={`design-share-${design.key}-${design.slug}`} accessibilityRole="button" accessibilityLabel={sharing ? t("designGallery.shareCardActive", { title: design.title }) : t("designGallery.shareCard", { title: design.title })}
         hitSlop={{ top: 6, bottom: 6 }} onPress={() => onShare(design)}
         style={({ pressed }) => ({ flexShrink: 0, height: 30, paddingHorizontal: 10, borderRadius: 8, borderWidth: hairline,

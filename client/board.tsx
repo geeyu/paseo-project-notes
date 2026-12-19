@@ -347,7 +347,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       setFilters({ poolId: selectionPoolId });
     }
   }, [filters.poolId, selection, selectionPoolId, setFilters, setSelection]);
-  const quickScope = compact && view !== "design" ? <ScrollView horizontal showsHorizontalScrollIndicator={false} nestedScrollEnabled
+  const quickScope = compact && view !== "design" ? <ScrollView horizontal showsHorizontalScrollIndicator={false} nestedScrollEnabled style={{ flexGrow: 0, flexShrink: 0 }}
     contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.md, paddingBottom: space.xs }}>
     <ProjectScopeSelect theme={theme} compact pools={pools} value={filters.poolId} counts={stats} onChange={setPoolScope} onManage={() => setManageOpen(true)} />
     {kind === "task" ? <>
