@@ -247,7 +247,8 @@ export function LaunchDialog({ item, open, onOpenChange, theme, host, layout, na
       if (!role && !firstStage.agent) items.set(`stage.agent_missing:${firstStage.id}`, { reason: t("launchUi.checkStageMissing", { stage: firstStage.id }), settings: true });
       const profileId = role ? workflowConfig.roles[role] : firstStage.agent;
       const agents = options.data?.agents ?? [];
-      if (profileId && agents.length > 0 && !agents.some(agent => agent.id === profileId)) items.set(`profile.missing:${profileId}`, { reason: t("launchUi.checkProfileMissing", { profile: profileId }), settings: true });
+      // Role presets that no longer exist fall back to the first ready agent; only a literal stage agent is required.
+      if (!role && profileId && agents.length > 0 && !agents.some(agent => agent.id === profileId)) items.set(`profile.missing:${profileId}`, { reason: t("launchUi.checkProfileMissing", { profile: profileId }), settings: true });
     }
     if (selectedProject && worktree && selectedProject.kind !== "git") items.set("project.worktree", { reason: t("launchUi.worktreeUnsupported"), settings: true });
     if (options.data && (!selectedProject || !selectedProvider || !selectedModel || !modeAvailable || !thinkingAvailable || (selectedProvider && ["error", "unavailable", "disabled"].includes(selectedProvider.status)))) {

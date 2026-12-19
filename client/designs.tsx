@@ -78,7 +78,7 @@ export function DesignsScreen(props: PluginScreenProps) {
  * 设计稿 home: browse design snapshots (including archived tasks) like the design-canvas home feed.
  * Clicking a card opens the design whiteboard; export, clean, comments and storage notes stay available.
  */
-export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initialReportId = null, initialArtboardId = null, direct = false, screen = false, openAgent }: {
+export function DesignsPanel({ theme, open, onClose, focusNoteId = null, focusSlug = null, initialReportId = null, initialArtboardId = null, direct = false, screen = false, openAgent }: {
   theme: PluginTheme;
   open: boolean;
   onClose(): void;
@@ -88,6 +88,8 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
   direct?: boolean;
   /** A task whose design should open straight away (e.g. 「打开设计稿」 from a task card or detail). */
   focusNoteId?: string | null;
+  /** A specific design under that task (one of several); absent opens the newest. */
+  focusSlug?: string | null;
   /** An attached report to open inside the focused design (from a task detail's report row). */
   initialReportId?: string | null;
   /** An artboard to open directly inside the focused design (from a task detail's stage pill). */
@@ -213,13 +215,16 @@ export function DesignsPanel({ theme, open, onClose, focusNoteId = null, initial
   // A task's 「打开设计稿」 jumps straight into its design when the library has one, optionally on one report or artboard.
   useEffect(() => {
     if (!open || selected !== null || !focusNoteId || allDesigns.length === 0) return;
-    const match = allDesigns.find(design => design.noteId === focusNoteId || design.key === focusNoteId || design.key === `note-${focusNoteId}`);
+    const owned = allDesigns
+      .filter(design => design.noteId === focusNoteId || design.key === focusNoteId || design.key === `note-${focusNoteId}`)
+      .sort((a, b) => (b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
+    const match = (focusSlug ? owned.find(design => design.slug === focusSlug) : undefined) ?? owned[0];
     if (match) {
       setSelected(match);
       setSelectedReportId(initialReportId);
       setSelectedArtboardId(initialArtboardId);
     }
-  }, [open, selected, focusNoteId, initialReportId, initialArtboardId, allDesigns]);
+  }, [open, selected, focusNoteId, focusSlug, initialReportId, initialArtboardId, allDesigns]);
   // Direct from a task card: the large overlay fills the viewport (a 大屏弹窗) rather than the plugin panel.
   const fullScreen = direct && selected !== null;
   const refresh = () => void query.refetch();

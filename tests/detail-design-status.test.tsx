@@ -82,15 +82,15 @@ beforeEach(() => {
   host.handlers.set("project-notes.design-library.create", async () => ({ key: `note-${item.id}`, slug: "design-new", title: item.title }));
 });
 
-async function mountDetail(design: DesignStatus | null, onOpenDesign = vi.fn(), onOpenDesignReport = vi.fn(), onOpenDesignArtboard = vi.fn()) {
+async function mountDetail(design: DesignStatus | null, onOpenDesign = vi.fn(), onOpenDesignReport = vi.fn(), onOpenDesignArtboard = vi.fn(), onCreateDesign = vi.fn()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const element = createElement(QueryClientProvider, { client },
     createElement(NoteDetail, {
       theme, item, project: { id: "prj_x", name: "项目", path: "/repo" }, actions: actions as never, busy: false, compact: false, hostId: "host-1",
-      design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, launches: undefined,
+      design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, onCreateDesign, launches: undefined,
     } as never));
   const renderer = await act(async () => create(element as never));
-  return { renderer, onOpenDesign, onOpenDesignReport, onOpenDesignArtboard };
+  return { renderer, onOpenDesign, onOpenDesignReport, onOpenDesignArtboard, onCreateDesign };
 }
 
 describe("board card design pill and detail design status", () => {
@@ -153,11 +153,11 @@ describe("board card design pill and detail design status", () => {
     await press(renderer, "总览与决策");
     expect(onOpen).toHaveBeenCalledTimes(1);
     await press(renderer, "打开画板：概念图");
-    expect(onOpenArtboard).toHaveBeenLastCalledWith("a1");
+    expect(onOpenArtboard).toHaveBeenLastCalledWith("a1", "project-ui");
     await press(renderer, "打开画板：主流程");
-    expect(onOpenArtboard).toHaveBeenLastCalledWith("a2");
+    expect(onOpenArtboard).toHaveBeenLastCalledWith("a2", "project-ui");
     await press(renderer, "打开报告：实现还原验收报告");
-    expect(onOpenReport).toHaveBeenCalledWith("r-verify-1");
+    expect(onOpenReport).toHaveBeenCalledWith("r-verify-1", "project-ui");
     await act(async () => renderer.unmount());
   });
 
@@ -168,9 +168,9 @@ describe("board card design pill and detail design status", () => {
     await press(inReview.renderer, "审阅并确认设计");
     expect(inReview.onOpenDesign).toHaveBeenCalledTimes(1);
     await press(inReview.renderer, "打开画板：主流程");
-    expect(inReview.onOpenDesignArtboard).toHaveBeenCalledWith("a2");
+    expect(inReview.onOpenDesignArtboard).toHaveBeenCalledWith("a2", "project-ui");
     await press(inReview.renderer, "打开报告：实现还原验收报告");
-    expect(inReview.onOpenDesignReport).toHaveBeenCalledWith("r-verify-1");
+    expect(inReview.onOpenDesignReport).toHaveBeenCalledWith("r-verify-1", "project-ui");
     await act(async () => inReview.renderer.unmount());
 
     const revising = await mountDetail({ ...statusBase, lifecycleState: "revising", activeBaseline: "v1.0", workingVersion: "v1.1" });
@@ -190,14 +190,32 @@ describe("board card design pill and detail design status", () => {
     await act(async () => ready.renderer.unmount());
   });
 
-  it("offers one-click create when the task has no design and opens the new artboard", async () => {
-    const { renderer, onOpenDesignArtboard } = await mountDetail(null);
-    expect(labels(renderer)).toContain("+ 创建设计画板");
-    await press(renderer, "+ 创建设计画板");
-    const create = host.calls.find(call => call.name === "project-notes.design-library.create");
-    expect(create?.input).toEqual({ folderKey: `note-${item.id}`, title: item.title });
-    await waitFor(() => onOpenDesignArtboard.mock.calls.length > 0);
-    expect(onOpenDesignArtboard).toHaveBeenCalledWith("starter");
+  it("renders no empty design card when the task has none and keeps blank-artboard creation in the more menu", async () => {
+    const { renderer, onCreateDesign } = await mountDetail(null);
+    expect(labels(renderer)).not.toContain("+ 创建设计画板");
+    expect(textOf(renderer)).not.toContain("总览与决策");
+    expect(host.calls.find(call => call.name === "project-notes.design-library.create")).toBeUndefined();
+    await press(renderer, "更多");
+    await press(renderer, "新建空白设计画板");
+    expect(onCreateDesign).toHaveBeenCalledTimes(1);
+    await act(async () => renderer.unmount());
+  });
+
+  it("renders one design card per design when a task owns several", async () => {
+    const second = { ...statusBase, slug: "second-design", title: "第二份设计", lifecycleState: "drafting" as const, openDecisions: 0, openComments: 0, reportCount: 0, stageArtboards: [], reports: [] };
+    const { renderer, onOpenDesign } = await mountDetail({
+      ...statusBase,
+      designs: [
+        { slug: "project-ui", title: statusBase.title, lifecycleState: statusBase.lifecycleState, activeBaseline: statusBase.activeBaseline, workingVersion: statusBase.workingVersion, openDecisions: 2, openComments: 3, reportCount: 1, needsDevSync: false, stageArtboards: statusBase.stageArtboards, reports: statusBase.reports },
+        { slug: second.slug, title: second.title, lifecycleState: second.lifecycleState, openDecisions: 0, openComments: 0, reportCount: 0, needsDevSync: false },
+      ],
+    });
+    expect(textOf(renderer)).toContain("项目插件重设计");
+    expect(textOf(renderer)).toContain("第二份设计");
+    const overviews = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "总览与决策");
+    expect(overviews).toHaveLength(2);
+    await act(async () => { await overviews[1]!.props.onPress(); });
+    expect(onOpenDesign).toHaveBeenLastCalledWith("second-design");
     await act(async () => renderer.unmount());
   });
 });

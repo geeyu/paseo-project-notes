@@ -96,6 +96,21 @@ describe("design status", () => {
     expect(status["tel-unknown"]).toBeNull();
   });
 
+  it("lists every design under one note newest first while keeping top-level fields for the newest", async () => {
+    const root = await home();
+    const first = await seedDesign(root);
+    const second = join(root, key, "second-design");
+    await mkdir(second, { recursive: true });
+    await writeFile(join(second, "design.json"), JSON.stringify({ ...manifest, title: "第二份设计" }));
+    await writeFile(join(second, "home.html"), "<main>第二份</main>");
+    const status = await new DesignStatusService({ root: () => root }).status([itemId]);
+    const designs = status[itemId]!.designs ?? [];
+    expect(designs.map(design => design.slug)).toEqual(["second-design", "checkout"]);
+    expect(status[itemId]).toMatchObject({ slug: "second-design", title: "第二份设计" });
+    expect(designs[1]).toMatchObject({ slug: "checkout", title: "结算页改版", stageArtboards: [{ stageId: "concept", artboards: [{ id: "home", title: "首页" }] }, { stageId: "screens", artboards: [{ id: "flow", title: "流程", changed: true }] }] });
+    expect(first).toContain("checkout");
+  });
+
   it("clears needsDevSync once the active implementation agent has synced the baseline", async () => {
     const root = await home();
     await seedDesign(root);

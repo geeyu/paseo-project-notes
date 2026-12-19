@@ -185,10 +185,22 @@ export type OrchestrateInput = z.infer<typeof orchestrateRpc.input>;
 export type LaunchInput = z.infer<typeof launchInputSchema>;
 export type LaunchReceipt = z.infer<typeof launchReceiptSchema>;
 
-/** One note's design, as the design canvas's index knows it: unknown parts are null, never an error. */
-export const designStatusSchema = z.object({
-  branch: z.string().nullable(), commit: z.string().nullable(), updatedAt: z.string().nullable(),
-  key: z.string().nullable().optional(),
+const designStageArtboardSchema = z.object({
+  stageId: z.string(),
+  stageTitle: z.string(),
+  artboards: z.array(z.object({
+    id: z.string(),
+    title: z.string(),
+    changed: z.boolean().optional(),
+  })),
+});
+const designReportSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  kind: z.enum(["research", "review", "verify", "note"]),
+});
+/** One design under a note; the top-level design status keeps the same fields for the newest one. */
+const designDetailSchema = z.object({
   slug: z.string().nullable().optional(),
   title: z.string().nullable().optional(),
   lifecycleState: designLifecycleStateSchema.optional(),
@@ -200,21 +212,17 @@ export const designStatusSchema = z.object({
   /** A new baseline is confirmed but an active implementation page of the task has not received it yet. */
   needsDevSync: z.boolean().optional(),
   /** Artboards grouped by their stage for direct deep links from the task detail (capped at 24 artboards). */
-  stageArtboards: z.array(z.object({
-    stageId: z.string(),
-    stageTitle: z.string(),
-    artboards: z.array(z.object({
-      id: z.string(),
-      title: z.string(),
-      changed: z.boolean().optional(),
-    })),
-  })).optional(),
+  stageArtboards: z.array(designStageArtboardSchema).optional(),
   /** Attached reports for direct deep links from the task detail (capped at 10 reports). */
-  reports: z.array(z.object({
-    id: z.string(),
-    title: z.string(),
-    kind: z.enum(["research", "review", "verify", "note"]),
-  })).optional(),
+  reports: z.array(designReportSchema).optional(),
+});
+/** One note's design, as the design canvas's index knows it: unknown parts are null, never an error. */
+export const designStatusSchema = z.object({
+  branch: z.string().nullable(), commit: z.string().nullable(), updatedAt: z.string().nullable(),
+  key: z.string().nullable().optional(),
+  ...designDetailSchema.shape,
+  /** Every design under the note, newest updated first; the top-level fields above are the first entry. */
+  designs: z.array(designDetailSchema).optional(),
 });
 /**
  * Where each note's design stands, for cards and the detail: which branch the design repository is on and the commit

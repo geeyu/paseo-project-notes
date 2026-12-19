@@ -342,7 +342,9 @@ describe("mobile canvas flow", () => {
     await press(renderer, (label) => label.startsWith("showArtboard") && label.includes("主流程"));
     expect(treeText(renderer)).toContain("主流程");
     expect(labels(renderer)).toEqual(expect.arrayContaining(["catalog", "actionConfirmDesign"]));
-    expect(treeText(renderer)).toContain("03 完整流程 · 1/1");
+    expect(treeText(renderer)).toContain("2/2");
+    expect(treeText(renderer)).toContain("directoryCatalog");
+    expect(treeText(renderer)).not.toContain("03 完整流程 · 1/1");
 
     await pressLabel(renderer, "more");
     const desktop = renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "menuViewDesktop")[0]!;
@@ -357,7 +359,8 @@ describe("mobile canvas flow", () => {
     const reportCall = host.calls.find((call) => call.name === "project-notes.canvas.get_report");
     expect(reportCall?.input).toMatchObject({ slug: "demo", reportId: "r-research-1" });
     expect(treeText(renderer)).toContain("调研结论");
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["actionBackOverview", "actionShare"]));
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["actionBackOverview", "actionShare", "catalog"]));
+    expect(treeText(renderer)).toContain("directoryReport");
     expect(labels(renderer)).not.toContain("annotate");
     expect(labels(renderer)).not.toContain("comments");
   });
@@ -507,7 +510,8 @@ describe("mobile canvas block paging", () => {
     const { renderer } = await mountPanel({ initialArtboardId: "a2" });
     const tree = treeText(renderer);
     expect(tree).toContain("主流程");
-    expect(tree).toContain("03 完整流程 · 1/1");
+    expect(tree).toContain("2/2");
+    expect(tree).toContain("directoryCatalog");
     expect(tree).not.toContain("overviewGoalTitle");
     expect(labels(renderer)).toEqual(expect.arrayContaining(["artboardPrev", "artboardNext", "catalog"]));
     expect(renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "artboardPrev")[0]!.props.disabled).toBe(false);
@@ -523,7 +527,8 @@ describe("mobile canvas block paging", () => {
     expect(renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "artboardPrev")[0]!.props.disabled).toBe(true);
     await pressLabel(renderer, "artboardNext");
     expect(treeText(renderer)).toContain("主流程");
-    expect(treeText(renderer)).toContain("03 完整流程 · 1/1");
+    expect(treeText(renderer)).toContain("2/2");
+    expect(treeText(renderer)).toContain("directoryCatalog");
     expect(renderer.root.findAll((node) => isPressable(node) && node.props.accessibilityLabel === "artboardNext")[0]!.props.disabled).toBe(true);
     await pressLabel(renderer, "artboardPrev");
     expect(treeText(renderer)).toContain("概念图");

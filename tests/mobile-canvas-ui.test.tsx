@@ -93,8 +93,10 @@ describe("native mobile canvas viewer", () => {
     const renderer = await mount({});
     const tree = textOf(renderer);
     expect(tree).toContain("拍照诊断结果页改版");
-    expect(tree).toContain("04 页面 · 1/1");
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["more", "catalog", "comments", "actionConfirmDesign"]));
+    expect(tree).toContain("1/1");
+    expect(tree).toContain("directoryCatalog");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["more", "catalog", "comments"]));
+    expect(labels(renderer).some(label => label.startsWith("actionSendPending"))).toBe(true);
     expect(host.calls.find(call => call.name === "project-notes.canvas.list_designs")?.input).toEqual({ workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001" });
     expect(host.calls.find(call => call.name === "project-notes.canvas.get_design")?.input).toMatchObject({ workspaceId: "pn:key:note-00000000-0000-4000-8000-000000000001", slug: "result-page" });
     const more = renderer.root.find((node) => isPressable(node) && node.props.accessibilityLabel === "more");
@@ -131,6 +133,7 @@ describe("native mobile canvas viewer", () => {
     const original = handlers["project-notes.canvas.get_design"]!;
     handlers["project-notes.canvas.get_design"] = () => ({
       ...DESIGN,
+      comments: [],
       stages: [{ id: "initial", title: "初始", kind: "custom", order: 1 }],
       manifest: { version: 1, title: "新设计稿", kind: "prototype", stages: [{ id: "initial", title: "初始", kind: "custom", order: 1 }], artboards: [{ id: "starter", title: "空白画板", file: "index.html", width: 390, height: 844 }] },
       artboards: [{ ...DESIGN.artboards[0], id: "starter", title: "空白画板", html: '<main data-dc-starter="true">已创建空白设计画板</main>' }],
@@ -155,37 +158,73 @@ describe("native mobile canvas viewer", () => {
   });
 
   it("renders confirm, directory and menu as in-container overlays without a native Modal, and confirms the design", async () => {
-    const renderer = await mount({});
-    expect(renderer.root.findAll(node => isType(node, "Modal"))).toHaveLength(0);
-    const confirmButton = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "actionConfirmDesign");
-    await act(async () => { confirmButton.props.onPress(); });
-    expect(textOf(renderer)).toContain("confirmDesignTitle");
-    expect(textOf(renderer)).toContain("confirmDesignBody");
-    expect(renderer.root.findAll(node => isType(node, "Modal"))).toHaveLength(0);
-    const confirmBackdrop = renderer.root.findAll(node => node.props?.testID === "mobile-overlay-backdrop");
-    expect(confirmBackdrop).toHaveLength(1);
-    await act(async () => { renderer.root.findAll(node => isPressable(node) && node.props.accessibilityLabel === "cancel")[0]!.props.onPress(); });
-    expect(textOf(renderer)).not.toContain("confirmDesignBody");
+    const original = handlers["project-notes.canvas.get_design"]!;
+    handlers["project-notes.canvas.get_design"] = () => ({ ...DESIGN, comments: [] });
+    try {
+      const renderer = await mount({});
+      expect(renderer.root.findAll(node => isType(node, "Modal"))).toHaveLength(0);
+      const confirmButton = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "actionConfirmDesign");
+      await act(async () => { confirmButton.props.onPress(); });
+      expect(textOf(renderer)).toContain("confirmDesignTitle");
+      expect(textOf(renderer)).toContain("confirmDesignBody");
+      expect(renderer.root.findAll(node => isType(node, "Modal"))).toHaveLength(0);
+      const confirmBackdrop = renderer.root.findAll(node => node.props?.testID === "mobile-overlay-backdrop");
+      expect(confirmBackdrop).toHaveLength(1);
+      await act(async () => { renderer.root.findAll(node => isPressable(node) && node.props.accessibilityLabel === "cancel")[0]!.props.onPress(); });
+      expect(textOf(renderer)).not.toContain("confirmDesignBody");
 
-    const catalog = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "catalog");
-    await act(async () => { catalog.props.onPress(); });
-    expect(textOf(renderer)).toContain("drawerTitle");
-    expect(textOf(renderer)).toContain("catalogOverview");
-    expect(renderer.root.findAll(node => isType(node, "Modal"))).toHaveLength(0);
-    expect(renderer.root.findAll(node => node.props?.testID === "mobile-overlay-backdrop")).toHaveLength(1);
-    await act(async () => { renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "close").props.onPress(); });
-    expect(textOf(renderer)).not.toContain("drawerTitle");
+      const catalog = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "catalog");
+      await act(async () => { catalog.props.onPress(); });
+      expect(textOf(renderer)).toContain("drawerTitle");
+      expect(textOf(renderer)).toContain("catalogOverview");
+      expect(renderer.root.findAll(node => isType(node, "Modal"))).toHaveLength(0);
+      expect(renderer.root.findAll(node => node.props?.testID === "mobile-overlay-backdrop")).toHaveLength(1);
+      await act(async () => { renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "close").props.onPress(); });
+      expect(textOf(renderer)).not.toContain("drawerTitle");
 
-    const more = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "more");
-    await act(async () => { more.props.onPress(); });
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone", "menuViewDesktop"]));
-    expect(renderer.root.findAll(node => isType(node, "Modal"))).toHaveLength(0);
+      const more = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "more");
+      await act(async () => { more.props.onPress(); });
+      expect(labels(renderer)).toEqual(expect.arrayContaining(["menuViewPhone", "menuViewDesktop"]));
+      expect(renderer.root.findAll(node => isType(node, "Modal"))).toHaveLength(0);
+      await act(async () => renderer.unmount());
+    } finally {
+      handlers["project-notes.canvas.get_design"] = original;
+    }
   });
 
-  it("shows the artboard without the floating 1/N top-left label covering it", async () => {
+  it("switches the primary action to sending pending comments to the AI and calls mark_comments_sent", async () => {
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+    const original = handlers["project-notes.canvas.get_design"]!;
+    const version = handlers["project-notes.canvas.get_design_version"]!;
+    const mark = handlers["project-notes.canvas.mark_comments_sent"]!;
+    let sent = false;
+    host.sent.length = 0;
+    handlers["project-notes.canvas.get_design"] = () => sent ? { ...DESIGN, comments: [] } : DESIGN;
+    handlers["project-notes.canvas.get_design_version"] = () => ({ version: sent ? "v2" : "v1" });
+    handlers["project-notes.canvas.mark_comments_sent"] = (input) => { sent = true; return mark(input); };
+    try {
+      const renderer = await mount({});
+      const send = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "actionSendPending:{\"count\":1}");
+      await act(async () => { await send.props.onPress(); await Promise.resolve(); });
+      expect(host.sent).toHaveLength(1);
+      expect(host.sent[0]).toContain("按钮太小");
+      expect(host.calls.some(call => call.name === "project-notes.canvas.mark_comments_sent")).toBe(true);
+      await act(async () => { for (let i = 0; i < 8; i += 1) await Promise.resolve(); });
+      expect(labels(renderer)).toContain("actionConfirmDesign");
+      await act(async () => renderer.unmount());
+    } finally {
+      handlers["project-notes.canvas.get_design"] = original;
+      handlers["project-notes.canvas.get_design_version"] = version;
+      handlers["project-notes.canvas.mark_comments_sent"] = mark;
+    }
+  });
+
+  it("keeps the page number complete in the bottom catalog slot instead of a long stage title", async () => {
     const renderer = await mount({});
     expect(labels(renderer)).toContain("artboardPrev");
-    expect(renderer.root.findAll(node => isType(node, "Text") && node.props.children === "1/1")).toHaveLength(0);
+    expect(textOf(renderer)).toContain("1/1");
+    expect(textOf(renderer)).toContain("directoryCatalog");
+    expect(textOf(renderer)).not.toContain("04 页面 · 1/1");
   });
 
   it("keeps comments readable but disables sending for a snapshot design and says why", async () => {

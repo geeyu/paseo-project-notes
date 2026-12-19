@@ -7,14 +7,13 @@ import { cloneElement, useEffect, useMemo, useState, type ReactElement } from "r
 import { Modal, Icon } from "@getpaseo/plugin/client/react-native";
 import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
-import { Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { ActionMenu, Banner, Button, Chip, Divider, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { DueBadge, MARK_HUES, NoteMeta, StatusGlyph, StatusSegmented, TagChips, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, WorkTypeBadge, workTypeOf, shortDay, type NoteActions, type SpaceSectionInfo } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
-import { DesignStatusCard } from "./design";
+import { DesignStatusCard, designStatusList } from "./design";
 import { defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
 import { cancelQueuedRpc, type DesignStatus } from "../shared/launch";
-import { designLibraryCreateRpc } from "../shared/report-rpc";
 import type { SpacePage } from "../shared/spaces";
 import { MediaPicture, NoteBody, type MediaImage } from "./media";
 import { NoteFiles } from "./files";
@@ -31,14 +30,16 @@ const FAILED_PHASES = new Set(["failed", "rejected", "check"]);
  * Order follows the board design: title/meta → state-driven actions → this task's pages → its Space → body → the rest
  * (filing, children, deadline, tags, pin/priority/delete, snapshots) → launch records last.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onOpenSettings, spaceInfo = null, spacePages, concurrent, onOpenSpace, primaryFooter = false }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onPurge, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, onCreateDesign, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onChooseAgent, onOpenSession, onOpenSettings, spaceInfo = null, spacePages, concurrent, onOpenSpace, primaryFooter = false }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onPurge?: () => void; onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
-  quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: () => void;
+  quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
   /** Opens this task's design directly on one artboard (stage artboard deep link). */
-  onOpenDesignArtboard?: (artboardId: string) => void;
+  onOpenDesignArtboard?: (artboardId: string, slug?: string | null) => void;
   /** Opens this task's design directly on one attached report. */
-  onOpenDesignReport?: (reportId: string) => void;
+  onOpenDesignReport?: (reportId: string, slug?: string | null) => void;
+  /** Low-frequency action: creates an empty artboard for this task from the detail's more menu. */
+  onCreateDesign?: () => void;
   /** Where the task is filed, and the tree to move it in. */
   poolName?: string; pools?: readonly { id: string; name: string }[]; onFiling?: (poolId: string) => void;
   /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
@@ -68,10 +69,9 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const [filingOpen, setFilingOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
-  const [creatingDesign, setCreatingDesign] = useState(false);
-  useEffect(() => { setRepairRevision(null); setActionError(null); setCreatingDesign(false); }, [item.id, item.revision]);
+  const [moreOpen, setMoreOpen] = useState(false);
+  useEffect(() => { setRepairRevision(null); setActionError(null); setMoreOpen(false); }, [item.id, item.revision]);
   const loadHistory = useRpc(readHistoryRpc), cancelQueuedRpcCall = useRpc(cancelQueuedRpc), queryClient = useQueryClient();
-  const createLibraryDesign = useRpc(designLibraryCreateRpc);
   const readWorkflows = useRpc(workflowsReadRpc);
   const workflows = useQuery({ queryKey: ["project-notes", "workflows", currentLanguage()],
     queryFn: () => readWorkflows({}), enabled: item.kind === "task" && !trashed,
@@ -86,23 +86,14 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     retry: false, staleTime: 30_000, refetchOnWindowFocus: false });
   const versions = history.data?.versions ?? [];
   const preview = versions.find(version => version.revision === previewRevision);
-  const createDesign = async () => {
-    if (creatingDesign || busy) return;
-    setCreatingDesign(true); setActionError(null);
-    try {
-      await createLibraryDesign({ folderKey: `note-${item.id}`, title: item.title });
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "design"] }),
-        queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] }),
-      ]);
-      if (onOpenDesignArtboard) onOpenDesignArtboard("starter");
-      else onOpenDesign?.();
-    } catch (failure) {
-      setActionError(failure instanceof Error ? failure.message : t("board.operationFailed"));
-    } finally {
-      setCreatingDesign(false);
-    }
-  };
+  const designs = designStatusList(design);
+  const canCreateDesign = Boolean(onCreateDesign) && item.kind === "task" && !trashed;
+  const moreActions = canCreateDesign ? [{
+    key: "create-design",
+    label: t("detail.createDesign"),
+    icon: "Palette",
+    onPress: () => { setMoreOpen(false); onCreateDesign?.(); },
+  }] : [];
 
   const pages = spacePages ?? [];
   const entries = launches ? launchEntries(launches.directory, item.id, launches.records(item.id)) : [];
@@ -183,16 +174,19 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   return <View style={{ gap: space.lg }}>
     <View style={{ gap: space.sm }}>
       <View style={{ gap: space.xs }}>
-        <Text selectable style={{ color: colors.foreground, fontSize: fontSize.heading, lineHeight: 25, fontWeight: "600" }}>{item.title}</Text>
+        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
+          <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.heading, lineHeight: 25, fontWeight: "600" }}>{item.title}</Text>
+          {moreActions.length && !compact ? <IconButton theme={theme} icon="Ellipsis" label={t("detail.more")} onPress={() => setMoreOpen(true)} /> : null}
+        </View>
         <NoteMeta theme={theme} item={item} project={project} />
-        {!trashed ? <DesignStatusCard
+        {!trashed ? designs.map((entry, index) => <DesignStatusCard
+          key={entry.slug ?? index}
           theme={theme}
-          status={design}
+          status={entry}
           onOpen={onOpenDesign}
           {...(onOpenDesignArtboard ? { onOpenArtboard: onOpenDesignArtboard } : {})}
           {...(onOpenDesignReport ? { onOpenReport: onOpenDesignReport } : {})}
-          {...(!design && item.kind === "task" ? { onCreate: () => void createDesign(), createBusy: creatingDesign } : {})}
-        /> : null}
+        />) : null}
       </View>
       {item.kind === "task" && !trashed ? <StatusSegmented theme={theme} value={item.status} onChange={status => { if (status !== item.status && !busy) actions.status(item, status); }} /> : null}
       {!trashed && item.kind === "task" && waiting ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
@@ -285,6 +279,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
     </View> : null}
     {/* 启动记录: the single list of this task's launches, sessions and retries. */}
     {launches ? <LaunchHistory theme={theme} links={launches} itemId={item.id} hostId={hostId} onNewSession={() => actions.start(item)} onOpenSpace={spaceInfo && onOpenSpace ? () => onOpenSpace(spaceInfo.workspaceId) : undefined} onBind={trashed ? undefined : onBindWorkspace} onUnbind={trashed ? undefined : onUnbindWorkspace} /> : null}
+    <ActionMenu theme={theme} title={t("detail.more")} open={moreOpen} onClose={() => setMoreOpen(false)} actions={moreActions} />
     <Modal title={imagePreview ? t("detail.imageOpen") : ""} open={imagePreview !== null} onOpenChange={open => { if (!open) setImagePreview(null); }}>
       <Modal.Content contentContainerStyle={{ padding: space.md, gap: space.md }}>
         {imagePreview ? <MediaPicture image={imagePreview} /> : null}

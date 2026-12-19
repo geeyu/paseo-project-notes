@@ -82,47 +82,60 @@ export class DesignStatusService {
     let launchRecords: LaunchAgentRecordLite[] | null = null;
     for (const id of ids) {
       const key = `note-${id}`;
-      const entry = entries.find(candidate => candidate.key === key);
-      if (!entry) continue;
-      const dir = join(root, entry.key, entry.slug);
-      const state = await readDesignState(dir).catch(() => null);
-      const base: DesignStatus = {
-        branch: null,
-        commit: entry.lastCommit,
-        updatedAt: entry.updatedAt,
-        key: entry.key,
-        slug: entry.slug,
-        title: entry.title,
-        ...(state ? {
-          lifecycleState: state.workflow.state,
-          activeBaseline: state.workflow.activeBaseline,
-          workingVersion: state.workflow.workingVersion,
-          openDecisions: state.workflow.decisions.filter(decision => decision.status === "open").length,
-          openComments: state.openComments,
-          reportCount: state.reports.length,
-        } : {}),
-      };
-      if (state) {
-        const manifest = await readManifestFile(dir);
-        const stageArtboards = stageArtboardsOf(manifest, state.workflow.pendingChanges);
-        if (stageArtboards.length) base.stageArtboards = stageArtboards;
-        const reports = state.reports.slice(0, MAX_STAGE_REPORTS).map(report => ({
-          id: report.id,
-          title: report.title,
-          kind: report.kind as AttachedReportKind,
-        }));
-        if (reports.length) base.reports = reports;
+      const owned = entries.filter(candidate => candidate.key === key);
+      if (!owned.length) continue;
+      const records = async () => {
         launchRecords ??= await this.noteLaunchRecords().catch(() => []);
-        const activeImplementationAgentIds = [
-          ...new Set(
-            launchRecords
-              .filter(record => record.itemId === id && isImplementationLaunch(record))
-              .map(record => record.agentId!),
-          ),
-        ];
-        base.needsDevSync = needsDevSyncFor(state.workflow, activeImplementationAgentIds);
+        return launchRecords;
+      };
+      const designs: NonNullable<DesignStatus["designs"]> = [];
+      let activeImplementationAgentIds: string[] | null = null;
+      for (const entry of owned) {
+        const dir = join(root, entry.key, entry.slug);
+        const state = await readDesignState(dir).catch(() => null);
+        const detail: NonNullable<DesignStatus["designs"]>[number] = {
+          slug: entry.slug,
+          title: entry.title,
+          ...(state ? {
+            lifecycleState: state.workflow.state,
+            activeBaseline: state.workflow.activeBaseline,
+            workingVersion: state.workflow.workingVersion,
+            openDecisions: state.workflow.decisions.filter(decision => decision.status === "open").length,
+            openComments: state.openComments,
+            reportCount: state.reports.length,
+          } : {}),
+        };
+        if (state) {
+          const manifest = await readManifestFile(dir);
+          const stageArtboards = stageArtboardsOf(manifest, state.workflow.pendingChanges);
+          if (stageArtboards.length) detail.stageArtboards = stageArtboards;
+          const reports = state.reports.slice(0, MAX_STAGE_REPORTS).map(report => ({
+            id: report.id,
+            title: report.title,
+            kind: report.kind as AttachedReportKind,
+          }));
+          if (reports.length) detail.reports = reports;
+          activeImplementationAgentIds ??= [
+            ...new Set(
+              (await records())
+                .filter(record => record.itemId === id && isImplementationLaunch(record))
+                .map(record => record.agentId!),
+            ),
+          ];
+          detail.needsDevSync = needsDevSyncFor(state.workflow, activeImplementationAgentIds);
+        }
+        designs.push(detail);
       }
-      result[id] = base;
+      const newest = owned[0]!;
+      const top = designs[0]!;
+      result[id] = {
+        branch: null,
+        commit: newest.lastCommit,
+        updatedAt: newest.updatedAt,
+        key: newest.key,
+        ...top,
+        designs,
+      };
     }
     return result;
   }

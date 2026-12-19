@@ -320,9 +320,8 @@ export function LaunchHistory({ theme, links, itemId, hostId, onNewSession, onBi
       const queuedPosition = entry.launchId ? queuePositions.get(entry.launchId) : undefined;
       const uncertain = entry.phase === "check";
       const stateLabel = entry.phase === "queued" && queuedPosition ? t("launchStatus.queuedPosition", { position: queuedPosition }) : phaseLabel(entry.phase);
-      const pageId = entry.agentId ? `${entry.agentId.slice(0, 8)}…` : entry.launchId ? `${entry.launchId.slice(0, 12)}` : "-";
-      const meta = [spaceFor(entry), t("launchStatus.pageLabel", { id: pageId }), entry.launchId ? t("launchStatus.idempotencyKey", { id: entry.launchId }) : "",
-        entry.bound ? t("launchStatus.bound") : "", entry.provider, entry.children ? t("launchStatus.childrenRunning", { count: entry.children, running: entry.childrenRunning }) : "",
+      const meta = [spaceFor(entry), entry.bound ? t("launchStatus.bound") : "", entry.provider,
+        entry.children ? t("launchStatus.childrenRunning", { count: entry.children, running: entry.childrenRunning }) : "",
         entry.at ? relativeTime(entry.at) : ""].filter(Boolean).join(t("ui.metaSeparator"));
       return <View key={entry.key} style={{ gap: space.xs, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline,
         borderColor: tone === "neutral" ? colors.border : toneColor(theme, tone, "line"), backgroundColor: tone === "neutral" ? colors.surface1 : toneColor(theme, tone, "soft") }}>

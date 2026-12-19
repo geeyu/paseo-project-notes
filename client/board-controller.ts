@@ -7,6 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, readDashboardRpc, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
+import { designLibraryCreateRpc } from "../shared/report-rpc";
 import { inferFields } from "../shared/infer";
 import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from "./sync";
 import { collectTags } from "../shared/organize";
@@ -152,6 +153,7 @@ export function useBoardController({ host, navigation, services, params, default
   const [selection, setSelection] = useState<ScopeSelection>(initialView?.selection ?? { kind: "all" });
   const [designsOpen, setDesignsOpen] = useState(false);
   const [designFocusNote, setDesignFocusNote] = useState<string | null>(null);
+  const [designFocusSlug, setDesignFocusSlug] = useState<string | null>(null);
   const [designFocusReport, setDesignFocusReport] = useState<string | null>(null);
   const [designFocusArtboard, setDesignFocusArtboard] = useState<string | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
@@ -471,25 +473,45 @@ export function useBoardController({ host, navigation, services, params, default
     return columns;
   }, [visibleItems]);
   // A task's design opens inside this plugin's design page, focused on that task's design (optionally one artboard).
-  const openDesign = useCallback((itemId: string, artboardId: string | null = null) => {
+  const openDesign = useCallback((itemId: string, artboardId: string | null = null, slug: string | null = null) => {
     const design = designs[itemId] ?? null;
     if (!design) { toast.show(t("designs.noLaunch"), { variant: "error" }); return; }
+    setDesignFocusSlug(slug);
     setDesignFocusReport(null);
     setDesignFocusArtboard(artboardId);
     setDesignFocusNote(itemId);
     setDesignsOpen(true);
   }, [designs, toast]);
-  const openDesignArtboard = useCallback((itemId: string, artboardId: string) => {
-    openDesign(itemId, artboardId);
+  const openDesignArtboard = useCallback((itemId: string, artboardId: string, slug: string | null = null) => {
+    openDesign(itemId, artboardId, slug);
   }, [openDesign]);
-  const openDesignReport = useCallback((itemId: string, reportId: string) => {
+  const openDesignReport = useCallback((itemId: string, reportId: string, slug: string | null = null) => {
     const design = designs[itemId] ?? null;
     if (!design) { toast.show(t("designs.noLaunch"), { variant: "error" }); return; }
+    setDesignFocusSlug(slug);
     setDesignFocusArtboard(null);
     setDesignFocusReport(reportId);
     setDesignFocusNote(itemId);
     setDesignsOpen(true);
   }, [designs, toast]);
+  const createLibraryDesign = useRpc(designLibraryCreateRpc);
+  // Low-frequency manual blank artboard: reachable from the task detail's more menu.
+  const createDesign = useCallback(async (item: BoardItem) => {
+    try {
+      await createLibraryDesign({ folderKey: `note-${item.id}`, title: item.title });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "design"] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] }),
+      ]);
+      setDesignFocusSlug(null);
+      setDesignFocusReport(null);
+      setDesignFocusArtboard("starter");
+      setDesignFocusNote(item.id);
+      setDesignsOpen(true);
+    } catch (failure) {
+      toast.show(errorText(failure), { variant: "error" });
+    }
+  }, [createLibraryDesign, queryClient, toast]);
   // A 「设计」 entry from the chat footer or composer pill opens this task's design, or the design library when it has none yet.
   const designParam = typeof params?.design === "string" && params.design ? params.design : null;
   const designItem = typeof params?.itemId === "string" ? params.itemId : "";
@@ -501,8 +523,9 @@ export function useBoardController({ host, navigation, services, params, default
     if (appliedDesign.current === token) return;
     if (designItem && !Object.prototype.hasOwnProperty.call(designs, designItem)) return;
     appliedDesign.current = token;
-    if (designItem && designs[designItem]) { setDesignFocusNote(designItem); setDesignsOpen(true); return; }
+    if (designItem && designs[designItem]) { setDesignFocusNote(designItem); setDesignFocusSlug(null); setDesignsOpen(true); return; }
     setDesignFocusNote(null);
+    setDesignFocusSlug(null);
     setDesignFocusReport(null);
     setDesignFocusArtboard(null);
     setDesignsOpen(true);
@@ -791,7 +814,7 @@ export function useBoardController({ host, navigation, services, params, default
     projects, repos, projectOf, projectName, poolOf, poolById, poolLabel, asProject, repoIdsFor, reposFor, defaultRepoFor, knownTags,
     search, setSearch, needle, settledSearch, clearFilters, filterPanelOpen, setFilterPanelOpen,
     spaceEntries, spaceMode, spaceConfig, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel,
-    designs, designIds, designsOpen, setDesignsOpen, designFocusNote, setDesignFocusNote, designFocusReport, setDesignFocusReport, designFocusArtboard, setDesignFocusArtboard, openDesign, openDesignArtboard, openDesignReport,
+    designs, designIds, designsOpen, setDesignsOpen, designFocusNote, setDesignFocusNote, designFocusSlug, setDesignFocusSlug, designFocusReport, setDesignFocusReport, designFocusArtboard, setDesignFocusArtboard, openDesign, openDesignArtboard, openDesignReport, createDesign,
     exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen, manageOpen, setManageOpen, openMenu,
     closedSections, openSection, toggleSection,
     sheet, setSheet, sheetItem, detailStack, editor, editorParent, editorRepos, editorChangedElsewhere, latestEditorItem,

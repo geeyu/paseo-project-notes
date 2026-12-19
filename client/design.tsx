@@ -59,6 +59,19 @@ export function designLegacyLabel(status: DesignStatus): string {
   return t("designs.line", { branch: status.branch ?? t("designs.unknownBranch"), commit: status.commit ? status.commit.slice(0, 7) : t("designs.unknownCommit") });
 }
 
+/** Every design a note owns, newest first; a single legacy status is its own one-element list. */
+export function designStatusList(status?: DesignStatus | null): DesignStatus[] {
+  if (!status) return [];
+  if (!status.designs?.length) return [status];
+  return status.designs.map(detail => ({
+    branch: status.branch,
+    commit: status.commit,
+    updatedAt: status.updatedAt,
+    ...(status.key !== undefined ? { key: status.key } : {}),
+    ...detail,
+  }));
+}
+
 function pillStyle(theme: PluginTheme, tone: Tone) {
   return tone === "neutral"
     ? { borderColor: theme.colors.border, backgroundColor: theme.colors.surface2 }
@@ -90,25 +103,16 @@ export function DesignLine({ theme, status, archived = false, onOpen }: { theme:
     onPress={event => { event?.stopPropagation?.(); onOpen(); }} style={({ pressed }) => [frame, pressed ? { opacity: 0.7 } : null]}>{content}</Pressable>;
 }
 
-export function DesignStatusCard({ theme, status, onOpen, onOpenArtboard, onOpenReport, onCreate, createBusy = false }: {
+export function DesignStatusCard({ theme, status, onOpen, onOpenArtboard, onOpenReport }: {
   theme: PluginTheme;
   status?: DesignStatus | null;
-  onOpen?: () => void;
-  onOpenArtboard?: (artboardId: string) => void;
-  onOpenReport?: (reportId: string) => void;
-  onCreate?: () => void;
-  createBusy?: boolean;
+  onOpen?: (slug?: string | null) => void;
+  onOpenArtboard?: (artboardId: string, slug?: string | null) => void;
+  onOpenReport?: (reportId: string, slug?: string | null) => void;
 }) {
   const { colors } = theme;
-  if (!status) {
-    if (!onCreate) return null;
-    return <Pressable accessibilityRole="button" accessibilityLabel={t("designs.createDesign")} disabled={createBusy} onPress={onCreate}
-      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 2, minHeight: 44, paddingHorizontal: space.md,
-        borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1, opacity: createBusy ? 0.6 : 1 })}>
-      <Icon name="Plus" size={14} color={colors.accent} />
-      <Text style={{ color: colors.accent, fontSize: fontSize.small, fontWeight: "600" }}>{createBusy ? t("designs.creatingDesign") : t("designs.createDesign")}</Text>
-    </Pressable>;
-  }
+  if (!status) return null;
+  const slug = status.slug ?? null;
   const badge = designStatusBadge(status) ?? { label: designLegacyLabel(status), tone: "info" as Tone };
   const title = status.title ?? t("designs.cardUntitled");
   const working = status.activeBaseline && status.workingVersion && status.workingVersion !== status.activeBaseline
@@ -141,7 +145,7 @@ export function DesignStatusCard({ theme, status, onOpen, onOpenArtboard, onOpen
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{stage.stageTitle}</Text>
         {stage.artboards.map(artboard => <Pressable key={artboard.id} accessibilityRole="button"
           accessibilityLabel={t("designs.openArtboard", { title: artboard.title })}
-          onPress={() => onOpenArtboard?.(artboard.id)}
+          onPress={() => onOpenArtboard?.(artboard.id, slug)}
           style={({ pressed }) => [subPill, { backgroundColor: pressed ? colors.surface2 : colors.surface0 }]}>
           <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta }}>{artboard.title}</Text>
           {artboard.changed ? <Text style={{ color: colors.accent, fontSize: fontSize.meta, fontWeight: "700" }}>·</Text> : null}
@@ -151,7 +155,7 @@ export function DesignStatusCard({ theme, status, onOpen, onOpenArtboard, onOpen
     {status.reports?.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
       {status.reports.map(report => <Pressable key={report.id} accessibilityRole="button"
         accessibilityLabel={t("designs.openReport", { title: report.title })}
-        onPress={() => onOpenReport?.(report.id)}
+        onPress={() => onOpenReport?.(report.id, slug)}
         style={({ pressed }) => [subPill, { backgroundColor: pressed ? colors.surface2 : colors.surface0 }]}>
         <Icon name="FileText" size={12} color={colors.accent} />
         <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta }}>{report.title}</Text>
@@ -164,7 +168,7 @@ export function DesignStatusCard({ theme, status, onOpen, onOpenArtboard, onOpen
           {stats.map(text => <Text key={text} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{text}</Text>)}
         </View> : null}
       </View>
-      {onOpen ? <Pressable accessibilityRole="button" accessibilityLabel={t("designs.cardOverview")} onPress={onOpen}
+      {onOpen ? <Pressable accessibilityRole="button" accessibilityLabel={t("designs.cardOverview")} onPress={() => onOpen(slug)}
         style={({ pressed }) => ({ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 2, minHeight: 32, paddingHorizontal: 8, borderRadius: radius.md, borderWidth: hairline,
           borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface0 })}>
         <Text numberOfLines={1} style={{ color: colors.accent, fontSize: fontSize.meta, fontWeight: "600" }}>{t("designs.cardOverview")}</Text>

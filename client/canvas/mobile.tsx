@@ -1127,22 +1127,9 @@ function MobileCanvasPanelBody({
     return [...groups.flatMap((group) => group.artboards), ...other];
   }, [current]);
   const activeOrder = activeBoard ? orderedArtboards.findIndex((artboard) => artboard.id === activeBoard.id) : -1;
-  const directoryLabel = (() => {
-    if (!mode || mode.kind === "overview") return t("overviewLabel");
-    if (mode.kind === "report") return t("report");
-    if (!activeBoard) return t("overviewLabel");
-    const group = current
-      ? groupArtboardsByStage(current.stages, current.artboards).groups.find((entry) =>
-          entry.artboards.some((artboard) => artboard.id === activeBoard.id),
-        )
-      : undefined;
-    if (group) {
-      const index = group.artboards.findIndex((artboard) => artboard.id === activeBoard.id);
-      return `${group.stage.title} · ${index + 1}/${group.artboards.length}`;
-    }
-    const index = artboards.findIndex((artboard) => artboard.id === activeBoard.id);
-    return `${activeBoard.title} · ${index + 1}/${artboards.length}`;
-  })();
+  const pagePosition = activeBoard ? `${Math.max(0, activeOrder) + 1}/${Math.max(1, orderedArtboards.length)}` : null;
+  const directoryTitle = mode?.kind === "report" ? t("directoryReport") : mode?.kind === "artboard" && pagePosition ? pagePosition : t("directoryOverview");
+  const showCatalogWord = canvasWidth <= 0 || canvasWidth >= 340;
 
   const topBar = (
     <View
@@ -1224,7 +1211,16 @@ function MobileCanvasPanelBody({
     if (!current?.manifest || !workflow) return null;
     if (mode?.kind === "report") {
       return (
-        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.sm, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, paddingTop: space.sm, paddingBottom: space.sm, borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: colors.surface0 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("catalog")}
+            onPress={() => setDrawerOpen(true)}
+            style={({ pressed }) => ({ flex: 1, minWidth: 0, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 3, paddingHorizontal: space.sm, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}
+          >
+            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{directoryTitle}</Text>
+            <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>▴</Text>
+          </Pressable>
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={t("actionBackOverview")}
@@ -1252,7 +1248,16 @@ function MobileCanvasPanelBody({
       }
     };
 
+    const sendPendingToAi = !isReadOnly && openTotal > 0 && agentId !== null && !sendDisabledReason && Boolean(current?.manifest);
     const primary = (() => {
+      if (sendPendingToAi) {
+        return {
+          key: "send-pending-ai",
+          label: t("actionSendPending", { count: openTotal }),
+          disabled: sendingComments || actionBusy !== null,
+          onPress: () => void sendPendingComments(),
+        };
+      }
       if (isReadOnly || !current?.manifest) {
         return { key: "share", label: t("actionShare"), disabled: publishing, onPress: () => void deliver() };
       }
@@ -1340,10 +1345,11 @@ function MobileCanvasPanelBody({
               accessibilityRole="button"
               accessibilityLabel={t("catalog")}
               onPress={() => setDrawerOpen(true)}
-              style={({ pressed }) => ({ flex: 1, minWidth: 0, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 2, paddingHorizontal: 4, backgroundColor: pressed ? colors.surface2 : "transparent" })}
+              style={({ pressed }) => ({ flex: 1, minWidth: 0, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 3, paddingHorizontal: 4, backgroundColor: pressed ? colors.surface2 : "transparent" })}
             >
-              <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{directoryLabel}</Text>
-              <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>▴</Text>
+              <Text numberOfLines={1} style={{ flexShrink: 0, color: colors.foreground, fontSize: size.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{pagePosition}</Text>
+              {showCatalogWord ? <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{t("directoryCatalog")}</Text> : null}
+              <Text style={{ flexShrink: 0, color: colors.foregroundMuted, fontSize: size.meta }}>▴</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
@@ -1376,7 +1382,7 @@ function MobileCanvasPanelBody({
               backgroundColor: pressed ? colors.surface2 : colors.surface1,
             })}
           >
-            <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{directoryLabel}</Text>
+            <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: size.meta, fontWeight: "600" }}>{directoryTitle}</Text>
             <Text style={{ color: colors.foregroundMuted, fontSize: size.meta }}>▴</Text>
           </Pressable>
         )}
@@ -1431,7 +1437,7 @@ function MobileCanvasPanelBody({
             opacity: primary.disabled ? 0.5 : pressed ? 0.8 : 1,
           })}
         >
-          {(actionBusy === "start" && primary.key === "start-implementation") || (actionBusy === "draft" && primary.key === "ask-agent-draft") ? (
+          {(actionBusy === "start" && primary.key === "start-implementation") || (actionBusy === "draft" && primary.key === "ask-agent-draft") || (sendingComments && primary.key === "send-pending-ai") ? (
             <ActivityIndicator size="small" color={colors.accentForeground} />
           ) : (
             <Text numberOfLines={1} style={{ color: colors.accentForeground, fontSize: size.small, fontWeight: "600" }}>{primary.label}</Text>
