@@ -269,11 +269,11 @@
     "designLibrary": "设计稿",
     "export": "导出",
     "sectionArchive": "归档",
-    "completed": "已完成任务",
+    "completed": "已完成",
     "sectionView": "视图",
     "sectionViewType": "视图类型",
-    "sectionTools": "工具与设置",
-    "managePools": "归属项目管理"
+    "sectionTools": "工具",
+    "managePools": "项目管理"
   },
   "composer": {
     "operationFailed": "操作未完成，请重试。",
@@ -778,18 +778,16 @@
     "bugs": "全部缺陷",
     "prompts": "提示词",
     "ideas": "想法",
-    "newPool": "新建需求池",
-    "poolName": "需求池名称",
-    "manage": "管理需求池与模块",
-    "emptyPools": "还没有需求池。先建一个，比如「AI 伴学」。",
-    "rename": "重命名",
-    "deletePool": "删除需求池",
+    "manage": "项目管理",
+    "emptyPools": "还没有项目。先建一个，比如「AI 伴学」。",
+    "rename": "改名",
+    "deletePool": "删除项目",
     "saved": "已保存",
     "needs": "需要我",
     "filters": "筛选",
     "editFilter": "编辑筛选",
-    "moveTo": "移动到模块（{count} 项）",
-    "moveHint": "选一个需求池，再点模块；点「未分组」只归到池。",
+    "moveTo": "移动到项目（{count} 项）",
+    "moveHint": "选一个项目；移动后任务归到该项目。",
     "moved": "已移动 {count} 项",
     "updated": "已更新 {count} 项",
     "select": "多选",
@@ -800,8 +798,7 @@
     "archiveDone": "完成并归档",
     "openTask": "打开任务",
     "repoDefault": "默认",
-    "repoNone": "未绑定仓库，启动时默认第一个 Paseo 项目。",
-    "repoBindHint": "逐个添加仓库，一个仓库一行；点星标设为默认仓库。"
+    "repoNone": "未绑定仓库，启动时默认第一个 Paseo 项目。"
   },
   "tree": {
     "poolMissing": "需求池已不存在，请刷新。",
@@ -855,10 +852,7 @@
   },
   "workflowSettings": {
     "levelError": "错误",
-    "levelWarning": "警告",
-    "spaceModePerPool": "按需求池复用",
-    "spaceModePerRepo": "按仓库复用",
-    "spaceModePerTask": "每任务独立"
+    "levelWarning": "警告"
   },
   "designLibrary": {
     "title": "设计稿",
@@ -1297,17 +1291,20 @@
     "policyDesignBody": "归档只影响任务与 Space；设计稿存于 plugin-data 的平铺设计目录（按任务 note-<itemId> 一个目录），归档后仍可在设计库浏览与设计稿白板查看。"
   },
   "taxonomyUi": {
-    "scopeSelect": "需求池：{name}",
-    "scopeTitle": "选择需求池与模块",
-    "manageHint": "需求池与模块决定任务归类和默认仓库；仓库逐个手动绑定。",
-    "poolsTitle": "需求池",
-    "poolDeleteConfirm": "确认删除需求池",
-    "poolDeleteImpact": "将影响 {tasks} 个任务；Space：{space}。删除后任务仍保留，模块一并移除。",
-    "poolDeleted": "需求池已删除",
-    "noSpace": "未绑定",
+    "title": "项目管理",
+    "scopeSelect": "项目：{name}",
+    "scopeTitle": "选择项目",
+    "manageHint": "为任务分类归属，并配置默认关联的代码仓库。",
+    "poolsTitle": "项目列表",
+    "newPool": "新建项目",
+    "poolName": "项目名称",
+    "createPool": "创建项目",
+    "poolDeleteConfirm": "确认删除",
+    "poolDeleteEmpty": "确定删除「{name}」吗？",
+    "poolDeleteWithTasks": "确定删除「{name}」吗？该下的 {count} 个任务会保留。",
+    "poolDeleted": "项目已删除",
     "actionFailed": "操作没有完成，请重试。",
-    "createPool": "创建需求池",
-    "reposTitle": "绑定仓库",
+    "reposTitle": "关联代码仓库",
     "addRepo": "添加仓库",
     "repoRemove": "移除仓库 {name}",
     "setDefaultRepo": "设为默认仓库"

@@ -110,6 +110,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const [mobileStatus, setMobileStatus] = useState<TaskStatus>("doing");
   const [pagerWidth, setPagerWidth] = useState(0);
   const [detailMenuOpen, setDetailMenuOpen] = useState(false);
+  const [kindMenuOpen, setKindMenuOpen] = useState(false);
   const pagerRef = useRef<ElementRef<typeof ScrollView>>(null);
 
   // Tabs and pages share one selection: tapping scrolls, swiping moves the highlight.
@@ -200,9 +201,17 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const create = compact ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={!board.data} onPress={() => openCreate()} />
     : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={!board.data} onPress={() => openCreate()} />;
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
+  const kindSwitch = <Pressable accessibilityRole="button" accessibilityLabel={t("boardShell.kindLabel")} accessibilityState={{ expanded: kindMenuOpen }} testID="kind-switch" onPress={() => setKindMenuOpen(true)}
+    style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.md,
+      borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
+    <Icon name={KIND_ICONS[kind]} size={14} color={toneColor(theme, KIND_TONES[kind], "mark")} />
+    <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{kindNoun(kind)}</Text>
+    <Icon name="ChevronDown" size={13} color={colors.foregroundMuted} />
+  </Pressable>;
   const toolbar = compact ? <Toolbar theme={theme} border={false}>
+    {kindSwitch}
     <View style={{ flex: 1, minWidth: 0 }}>{searchField}</View>
-    <Spacer />{sync}{designsIcon}{filterButton}{more}
+    {sync}{designsIcon}{filterButton}{more}
   </Toolbar> : <Toolbar theme={theme}>
     {width >= 900 ? designsButton : null}
     {scopeSelect}
@@ -215,14 +224,17 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     <IconButton theme={theme} icon="Archive" label={t("board.completed")} onPress={() => setArchiveTab("done")} />
     {sync}{create}{more}
   </Toolbar>;
+  const kindActions: MenuAction[] = [
+    { key: "kind-task", label: `${t("board.taskNoun")} (${kindCounts.task})`, icon: KIND_ICONS.task, onPress: () => { setFilters({ kind: "task" }); setSelection({ kind: "all" }); setKindMenuOpen(false); } },
+    { key: "kind-idea", label: `${t("library.ideas")} (${kindCounts.idea})`, icon: KIND_ICONS.idea, onPress: () => { setFilters({ kind: "idea" }); setSelection({ kind: "all" }); setKindMenuOpen(false); } },
+    { key: "kind-prompt", label: `${t("library.prompts")} (${kindCounts.prompt})`, icon: KIND_ICONS.prompt, onPress: () => { setFilters({ kind: "prompt" }); setSelection({ kind: "all" }); setKindMenuOpen(false); } },
+  ];
   const menuActions: MenuAction[] = [
-    { key: "kind-task", section: t("board.sectionViewType"), label: t("board.taskNoun"), icon: "ListChecks", hint: t("boardShell.kindCount", { count: kindCounts.task }), onPress: () => { setFilters({ kind: "task" }); setSelection({ kind: "all" }); setMenuOpen(false); } },
-    { key: "kind-idea", section: t("board.sectionViewType"), label: t("library.ideas"), icon: "Lightbulb", hint: t("boardShell.kindCount", { count: kindCounts.idea }), onPress: () => { setFilters({ kind: "idea" }); setSelection({ kind: "all" }); setMenuOpen(false); } },
-    { key: "kind-prompt", section: t("board.sectionViewType"), label: t("library.prompts"), icon: "Quote", hint: t("boardShell.kindCount", { count: kindCounts.prompt }), onPress: () => { setFilters({ kind: "prompt" }); setSelection({ kind: "all" }); setMenuOpen(false); } },
+    ...(compact ? [] : kindActions.map(action => ({ ...action, section: t("board.sectionViewType") }))),
     { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: activeItems.filter(item => item.kind === "task" && item.status === "done").length }), onPress: () => { setMenuOpen(false); setArchiveTab("done"); } },
     { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
-    { key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => { setMenuOpen(false); setSelectedIds(current => current ? null : new Set()); } },
     { key: "manage-pools", section: t("board.sectionTools"), label: t("board.managePools"), icon: "FolderTree", onPress: () => { setMenuOpen(false); setManageOpen(true); } },
+    { key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => { setMenuOpen(false); setSelectedIds(current => current ? null : new Set()); } },
     { key: "export", section: t("board.sectionTools"), label: t("board.export"), icon: "Share2", onPress: () => { setMenuOpen(false); setExportOpen(true); } },
   ];
 
@@ -359,6 +371,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} concurrent={spaceConfig?.concurrent} onOpenSpace={detailOnOpenSpace} /> : null}
     </WideSheet>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
+    <ActionMenu theme={theme} title={t("board.sectionViewType")} open={kindMenuOpen} onClose={() => setKindMenuOpen(false)} actions={kindActions} />
     <DesignsPanel theme={theme} open={designsOpen} direct={designFocusNote !== null} focusNoteId={designFocusNote} focusSlug={designFocusSlug} initialReportId={designFocusReport} initialArtboardId={designFocusArtboard} openAgent={openAgent} onClose={() => { setDesignsOpen(false); setDesignFocusNote(null); setDesignFocusSlug(null); setDesignFocusReport(null); setDesignFocusArtboard(null); }} />
     <ExportPanel theme={theme} open={exportOpen} onClose={() => setExportOpen(false)} />
     <SpacePanel theme={theme} hostId={host.id} open={spaceOpen} onClose={() => setSpaceOpen(false)}
@@ -368,8 +381,8 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     <ArchivePanel theme={theme} hostId={host.id} open={archiveTab !== null} onClose={() => setArchiveTab(null)} initialTab={archiveTab ?? "done"}
       items={allItems} poolLabel={poolLabel} actions={actions} busyKey={pendingKey} launches={launches}
       onOpenDesign={openDesign} onPurge={item => void actionPurge(item)} onOpenItem={item => openDetail(item)} onEmptyTrash={() => void actionEmptyTrash()} />
-    <TaxonomyManager theme={theme} hostId={host.id} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} repos={repos} stats={stats} apply={applyTaxonomy}
-      error={operationError} onDismiss={() => setOperationError(null)} onOpenSpace={openWorkspace} />
+    <TaxonomyManager theme={theme} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} repos={repos} stats={stats} apply={applyTaxonomy}
+      error={operationError} onDismiss={() => setOperationError(null)} />
     {services ? <QuickManager theme={theme} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} find={quickNote} busy={quickBusy} error={quickError}
       onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))} /> : null}
     {launchItem ? <LaunchDialog key={`${host.id}:${itemKey(launchItem)}`} theme={theme} host={host} layout={{ ...layout, compact }} navigation={navigation}

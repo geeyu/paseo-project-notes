@@ -149,7 +149,7 @@ test("delete moves the note to 回收站 in one write; 恢复 brings it back", a
   await expect(button(page, "复核 checkout-service 压测报告")).toHaveCount(0);
   expect(await toasts(page)).toContain("已移到回收站");
   if ((page.viewportSize()?.width ?? 0) < 720) await button(page, "更多操作").click();
-  await button(page, "已完成任务").click();
+  await button(page, "已完成").click();
   await page.getByRole("tab", { name: /^回收站/ }).click();
   await button(page, "恢复：复核 checkout-service 压测报告").click();
   await expect(button(page, "恢复：复核 checkout-service 压测报告")).toHaveCount(0);
@@ -162,7 +162,7 @@ test("delete moves the note to 回收站 in one write; 恢复 brings it back", a
 
 test("copy: a prompt row copies its body without any RPC", async ({ page }, info) => {
   await open(page);
-  if (info.project.name === "mobile") { await button(page, "更多操作").click(); await button(page, "提示词").click(); }
+  if (info.project.name === "mobile") { await button(page, "内容类型").click(); await page.getByRole("button", { name: /^提示词 \(\d+\)$/ }).click(); }
   else await page.getByRole("tab", { name: "提示词", exact: true }).click();
   const before = (await calls(page)).length;
   await button(page, "复制：排查线上告警").click();
@@ -186,7 +186,7 @@ test("orchestrate: one click hands the task to an omp session", async ({ page })
 test("library: a pool filters its tasks and a new task is filed there", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "the pool scope selector lives in the desktop toolbar");
   await open(page);
-  await page.getByRole("button", { name: /需求池：/ }).click();
+  await page.getByRole("button", { name: /项目：/ }).click();
   await page.getByRole("menuitem", { name: "AI 伴学" }).click();
   await expect(button(page, "弱网时给购物车加上重试提示")).toBeVisible();
   await expect(button(page, "复核 checkout-service 压测报告")).toHaveCount(0);
@@ -199,14 +199,14 @@ test("library: a pool filters its tasks and a new task is filed there", async ({
 test("library: a pool name follows the typed Chinese text and creates the pool", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "the pool manager opens from the desktop scope selector");
   await open(page);
-  await page.getByRole("button", { name: /需求池：/ }).click();
-  await page.getByRole("dialog", { name: "选择需求池与模块" }).getByRole("button", { name: /管理需求池/ }).click();
-  const manager = page.getByRole("dialog", { name: "管理需求池与模块" });
-  await manager.getByRole("button", { name: "新建需求池", exact: true }).click();
-  const field = manager.getByRole("textbox", { name: "需求池名称" });
+  await page.getByRole("button", { name: /项目：/ }).click();
+  await page.getByRole("dialog", { name: "选择项目" }).getByRole("button", { name: /管理项目/ }).click();
+  const manager = page.getByRole("dialog", { name: "项目管理" });
+  await manager.getByRole("button", { name: "新建项目", exact: true }).click();
+  const field = manager.getByRole("textbox", { name: "项目名称" });
   await field.pressSequentially("中文需求池");
   await expect(field).toHaveValue("中文需求池");
-  await manager.getByRole("button", { name: "创建需求池", exact: true }).click();
+  await manager.getByRole("button", { name: "创建项目", exact: true }).click();
   await expect(manager.getByText("中文需求池", { exact: true }).first()).toBeVisible();
   const writes = (await calls(page)).filter(call => call.method === "project-notes.taxonomy.write");
   expect(writes.at(-1)!.input).toMatchObject({ operation: { type: "pool.create", name: "中文需求池" } });
@@ -277,7 +277,7 @@ test("back: closing the editor returns to the detail it came from", async ({ pag
 
 test("start: 开始处理 hands a prompt to a session without opening launch settings", async ({ page }, info) => {
   await open(page);
-  if (info.project.name === "mobile") { await button(page, "更多操作").click(); await button(page, "提示词").click(); }
+  if (info.project.name === "mobile") { await button(page, "内容类型").click(); await page.getByRole("button", { name: /^提示词 \(\d+\)$/ }).click(); }
   else await page.getByRole("tab", { name: /^提示词/ }).click();
   await button(page, "写一条 CHANGELOG").click();
   await button(page, "开始处理").click();

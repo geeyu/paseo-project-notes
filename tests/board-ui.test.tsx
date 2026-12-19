@@ -98,11 +98,11 @@ function applyWrites() {
 }
 
 let renderer: ReactTestRenderer, navigation: { openAgent: ReturnType<typeof vi.fn>; openWorkspace: ReturnType<typeof vi.fn> }, commits = 0;
-async function mount() {
+async function mount(compact = false) {
   const client = new QueryClient();
   navigation = { openAgent: vi.fn(), openWorkspace: vi.fn() };
   await act(async () => {
-    const surface = createElement(NotesSurface, { theme, host: { id: "srv-1", label: "测试主机" }, layout: { compact: false, platform: "web" }, navigation } as never);
+    const surface = createElement(NotesSurface, { theme, host: { id: "srv-1", label: "测试主机" }, layout: { compact, platform: "web" }, navigation } as never);
     const profiled = createElement(Profiler, { id: "notes", onRender: () => { commits++; } }, surface);
     renderer = create(createElement(QueryClientProvider, { client }, createElement(NotesUiProvider, { store: createNotesUiStore(), children: profiled })), { unstable_isConcurrent: true } as never);
   });
@@ -326,7 +326,7 @@ describe("NotesSurface actions", () => {
     expect(host.toasts).toEqual(["已移到回收站"]);
     expect(pressables(root, "删除")).toHaveLength(0);
     expect(pressables(root, "上线检查")).toHaveLength(0);
-    await press(root, "已完成任务");
+    await press(root, "已完成");
     await pressPrefix(root, "回收站");
     await press(root, "恢复：上线检查");
     expect(writes().at(-1)!.input.operation).toEqual({ type: "restore", id: itemId, expectedRevision: 2 });
@@ -369,7 +369,7 @@ describe("NotesSurface actions", () => {
     applyWrites();
     const root = await mount();
     await press(root, "上线检查"); await press(root, "删除");
-    await press(root, "已完成任务"); await pressPrefix(root, "回收站");
+    await press(root, "已完成"); await pressPrefix(root, "回收站");
     await press(root, "彻底删除");
     expect(writes()).toHaveLength(1);
     await press(root, "确认彻底删除"); await advance(0);
@@ -378,7 +378,7 @@ describe("NotesSurface actions", () => {
     await press(root, "关闭");
     serverBoard = { ...board(4), items: [{ ...board(4).items[0]!, deletedAt: now }] }; serverRevision = "rev-4";
     await advance(8_000);
-    await press(root, "已完成任务"); await pressPrefix(root, "回收站");
+    await press(root, "已完成"); await pressPrefix(root, "回收站");
     await press(root, "清空回收站");
     expect(writes()).toHaveLength(2);
     await press(root, "确认彻底删除"); await advance(0);
@@ -390,7 +390,7 @@ describe("NotesSurface actions", () => {
     const visible = { ...board(3).items[0]!, title: "匹配条目", deletedAt: now };
     serverBoard = { ...board(3), items: [visible, { ...visible, id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title: "隐藏条目" }] };
     applyWrites(); const root = await mount();
-    await press(root, "已完成任务"); await pressPrefix(root, "回收站");
+    await press(root, "已完成"); await pressPrefix(root, "回收站");
     await press(root, "清空回收站");
     expect(texts(root).some(text => text.includes("全部 2 条手记（含搜索未显示的）"))).toBe(true);
     expect(writes()).toHaveLength(0);
@@ -574,35 +574,80 @@ describe("minimal settings and filter entry points", () => {
     expect(root.findAll(node => node.props.testID === "filter-panel")).toHaveLength(0);
   });
 
-  it("exposes pool management from the more menu and from the filter panel on phones", async () => {
+  it("exposes project management from the more menu and from the filter panel on phones", async () => {
     const root = await mount();
     await press(root, "更多操作");
-    await press(root, "归属项目管理");
-    expect(texts(root)).toContain("需求池与模块决定任务归类和默认仓库；仓库逐个手动绑定。");
+    await press(root, "项目管理");
+    expect(texts(root)).toContain("为任务分类归属，并配置默认关联的代码仓库。");
 
     await press(root, "关闭");
     await press(root, "筛选");
     expect(root.findAll(node => node.props.testID === "filter-panel")).toHaveLength(1);
     await press(root, "管理");
     expect(root.findAll(node => node.props.testID === "filter-panel")).toHaveLength(0);
-    expect(texts(root)).toContain("需求池与模块决定任务归类和默认仓库；仓库逐个手动绑定。");
+    expect(texts(root)).toContain("为任务分类归属，并配置默认关联的代码仓库。");
+  });
+
+  it("shows the view switch on phones, fills the search row and keeps the more menu to two tidy groups", async () => {
+    const root = await mount(true);
+    await press(root, "内容类型");
+    await press(root, "想法 (0)");
+    expect(root.find(node => is(node, "TextInput") && node.props.placeholder === "搜索想法")).toBeDefined();
+
+    await press(root, "更多操作");
+    const menu = texts(root).join("\n");
+    expect(menu).toContain("归档");
+    expect(menu).toContain("已完成");
+    expect(menu).toContain("回收站");
+    expect(menu).toContain("工具");
+    expect(menu).toContain("项目管理");
+    expect(menu).toContain("多选");
+    expect(menu).toContain("导出");
+    expect(menu).not.toContain("归属项目管理");
+    expect(menu).not.toContain("工具与设置");
+    expect(menu).not.toContain("视图类型");
+    expect(menu).not.toContain("想法 (");
+    expect(menu).not.toContain("提示词 (");
+  });
+
+  it("keeps project management wording free of Space and module leftovers and confirms deletion by task count", async () => {
+    host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [
+      { id: "prj_git", name: "Git 项目", color: "blue", order: 0, createdAt: now, repoIds: ["prj_git"] },
+      { id: "pool_empty", name: "空项目", color: "green", order: 1, createdAt: now, repoIds: [] },
+    ], filters: [] }));
+    const root = await mount();
+    await press(root, "更多操作");
+    await press(root, "项目管理");
+    expect(texts(root)).toContain("项目管理");
+    expect(texts(root)).toContain("为任务分类归属，并配置默认关联的代码仓库。");
+    expect(texts(root).join("\n")).not.toMatch(/Space|模块/);
+
+    await press(root, "空项目");
+    await press(root, "删除项目");
+    expect(texts(root)).toContain("确定删除「空项目」吗？");
+    expect(texts(root).join("\n")).not.toMatch(/Space|模块/);
+    await press(root, "取消");
+
+    await press(root, "Git 项目");
+    await press(root, "删除项目");
+    expect(texts(root)).toContain("确定删除「Git 项目」吗？该下的 1 个任务会保留。");
   });
 });
 
 describe("pool name input", () => {
   it("keeps the text in the field itself and creates the pool from the final name", async () => {
     const root = await mount();
-    const scope = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("需求池："))[0]!;
+    const scope = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("项目："))[0]!;
     await act(async () => scope.props.onPress());
-    await pressPrefix(root, "管理需求池");
-    await press(root, "新建需求池");
-    const field = () => root.find(node => is(node, "TextInput") && node.props.placeholder === "需求池名称");
+    await press(root, "项目管理");
+    await press(root, "新建项目");
+    const field = () => root.find(node => is(node, "TextInput") && node.props.placeholder === "项目名称");
     // 文本框自持文本：没有受控 value 往返，中文输入法的组合过程不会被父组件重渲染打断。
     expect(field().props.value).toBeUndefined();
     expect(field().props.defaultValue).toBe("");
     await act(async () => field().props.onChangeText("中文"));
     await act(async () => field().props.onChangeText("中文需求池"));
-    await press(root, "创建需求池");
+    await press(root, "创建项目");
     await act(async () => { await Promise.resolve(); });
     const write = host.calls.filter(call => call.method === "project-notes.taxonomy.write").at(-1)!;
     expect(write.input).toMatchObject({ expectedRevision: 1, operation: { type: "pool.create", name: "中文需求池" } });

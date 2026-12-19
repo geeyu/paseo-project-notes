@@ -284,11 +284,11 @@
     "designLibrary": "Designs",
     "export": "Export",
     "sectionArchive": "Archive",
-    "completed": "Completed tasks",
+    "completed": "Completed",
     "sectionView": "View",
     "sectionViewType": "View type",
-    "sectionTools": "Tools & settings",
-    "managePools": "Manage pools"
+    "sectionTools": "Tools",
+    "managePools": "Projects"
   },
   "composer": {
     "operationFailed": "The action did not finish. Try again.",
@@ -817,18 +817,16 @@
     "bugs": "All bugs",
     "prompts": "Prompts",
     "ideas": "Ideas",
-    "newPool": "New pool",
-    "poolName": "Pool name",
-    "manage": "Manage pools and modules",
-    "emptyPools": "No pools yet. Create one, such as AI Tutoring.",
+    "manage": "Projects",
+    "emptyPools": "No projects yet. Create one, such as AI Tutoring.",
     "rename": "Rename",
-    "deletePool": "Delete pool",
+    "deletePool": "Delete project",
     "saved": "Saved",
     "needs": "Needs you",
     "filters": "Views",
     "editFilter": "Edit saved view",
-    "moveTo": "Move to module ({count})",
-    "moveHint": "Pick a pool, then a module; Unsorted files under the pool only.",
+    "moveTo": "Move to project ({count})",
+    "moveHint": "Pick a project; the tasks move under it.",
     "moved": "Moved {count}",
     "updated": "Updated {count}",
     "select": "Select",
@@ -839,8 +837,7 @@
     "archiveDone": "Done & archive",
     "openTask": "Open task",
     "repoDefault": "Default",
-    "repoNone": "No repository bound; launches use the first Paseo project.",
-    "repoBindHint": "Add one repository per line; click the star to mark the default."
+    "repoNone": "No repository bound; launches use the first Paseo project."
   },
   "tree": {
     "poolMissing": "The pool is gone. Refresh the library.",
@@ -894,10 +891,7 @@
   },
   "workflowSettings": {
     "levelError": "Error",
-    "levelWarning": "Warning",
-    "spaceModePerPool": "Reuse per pool",
-    "spaceModePerRepo": "Reuse per repo",
-    "spaceModePerTask": "Separate per task"
+    "levelWarning": "Warning"
   },
   "designLibrary": {
     "title": "Designs",
@@ -1339,17 +1333,20 @@
     "policyDesignBody": "Archiving only affects tasks and Spaces; designs live in the flat plugin-data design library (one note-<itemId> folder per task) and stay browsable and presentable from the design library."
   },
   "taxonomyUi": {
-    "scopeSelect": "Pool: {name}",
-    "scopeTitle": "Choose pool and module",
-    "manageHint": "Pools and modules group tasks and pick the default repository; bind repositories one by one.",
-    "poolsTitle": "Pools",
-    "poolDeleteConfirm": "Confirm deleting pool",
-    "poolDeleteImpact": "Affects {tasks} tasks; Space: {space}. Tasks are kept and the pool's modules are removed.",
-    "poolDeleted": "Pool deleted",
-    "noSpace": "Not bound",
+    "title": "Projects",
+    "scopeSelect": "Project: {name}",
+    "scopeTitle": "Choose project",
+    "manageHint": "Group tasks by project and choose each project's default repositories.",
+    "poolsTitle": "Projects",
+    "newPool": "New project",
+    "poolName": "Project name",
+    "createPool": "Create project",
+    "poolDeleteConfirm": "Delete",
+    "poolDeleteEmpty": "Delete \"{name}\"?",
+    "poolDeleteWithTasks": "Delete \"{name}\"? Its {count} tasks will be kept.",
+    "poolDeleted": "Project deleted",
     "actionFailed": "The action did not complete. Try again.",
-    "createPool": "Create pool",
-    "reposTitle": "Bound repositories",
+    "reposTitle": "Linked repositories",
     "addRepo": "Add repository",
     "repoRemove": "Remove repository {name}",
     "setDefaultRepo": "Set as default repository"
