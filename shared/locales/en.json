@@ -988,7 +988,19 @@
     "modeLanHint": "Opens a read-only page in a browser on the same Wi-Fi",
     "modeStaticHint": "Saves to a local folder",
     "openInBrowser": "Open",
-    "resultOfflineHint": "Works offline too: index.html in the export folder opens by double-click; share links need the local LAN service running."
+    "resultOfflineHint": "Works offline too: index.html in the export folder opens by double-click; share links need the local LAN service running.",
+    "shareAddressLabel": "Share address",
+    "shareAddressHint": "Share links use the chosen address and update immediately after saving",
+    "shareModeLan": "LAN ({address})",
+    "shareModeLanUnavailable": "LAN",
+    "shareModeLocal": "Local (127.0.0.1)",
+    "shareModeCustom": "Custom address",
+    "customOriginLabel": "Custom share address",
+    "customOriginPlaceholder": "e.g. 100.100.1.1 or https://share.example.com",
+    "saveShareAddress": "Save",
+    "saving": "Saving…",
+    "shareAddressSaved": "Share address updated",
+    "shareAddressFailed": "Could not save share address: {message}"
   },
   "onboarding": {
     "title": "Getting started",

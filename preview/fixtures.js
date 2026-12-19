@@ -164,6 +164,12 @@ const previewExports = [
   { id: "exp-preview-2", url: "http://10.92.35.247:18788/s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/", dir: "/tmp/export", title: "旧导出记录", scope: "board", createdAt: new Date(NOW - 2 * 1440 * 60_000).toISOString(), snapshotAt: new Date(NOW - 2 * 1440 * 60_000).toISOString(), shareId: "b".repeat(32), host: "10.92.35.247", port: 18788, status: "stopped" },
 ];
 let exportSequence = 2;
+const previewHostCandidates = [
+  { address: "10.92.35.247", kind: "lan", label: "局域网 en0" },
+  { address: "100.100.1.1", kind: "virtual", label: "虚拟网卡 utun4" },
+  { address: "127.0.0.1", kind: "local", label: "本机" },
+];
+let previewShareConfig = { mode: "lan" };
 
 export async function call(method, input) {
   globalThis.__notesCalls.push({ method, input: structuredClone(input) });
@@ -296,7 +302,11 @@ export async function call(method, input) {
       if (record) { record.archivedAt = null; }
       return { mode: "restored", agentId: input.agentId ?? record?.agentId ?? null, workspaceId: input.workspaceId ?? record?.workspaceId ?? null };
     }
-    case "project-notes.report.list": return { exports: structuredClone(previewExports) };
+    case "project-notes.report.list": return { exports: structuredClone(previewExports), shareConfig: structuredClone(previewShareConfig), hostCandidates: structuredClone(previewHostCandidates) };
+    case "project-notes.report.share-config": {
+      previewShareConfig = { mode: input.mode, ...(input.customOrigin ? { customOrigin: input.customOrigin } : {}) };
+      return structuredClone(previewShareConfig);
+    }
     case "project-notes.report.export": {
       const id = `exp-preview-${++exportSequence}`;
       const isStatic = input.mode === "static";

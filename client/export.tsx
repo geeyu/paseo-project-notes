@@ -4,23 +4,31 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Linking, Platform, Text, View } from "react-native";
-import { toReportExportRpcInput, type ExportRecord, type ReportExportResult } from "../shared/report";
-import { reportExportRpc, reportListRpc, reportStopRpc } from "../shared/report-rpc";
-import { Banner, Button, EmptyState, Segmented, Skeleton, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { Linking, Platform, Text, TextInput, View } from "react-native";
+import {
+  defaultShareHostConfig, formatShareUrl, isShareHostUsable, toReportExportRpcInput,
+  type ExportRecord, type ReportExportResult, type ShareHostCandidate, type ShareHostConfig,
+} from "../shared/report";
+import { reportExportRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "../shared/report-rpc";
+import { Banner, Button, Chip, EmptyState, Segmented, Skeleton, fontSize, hairline, radius, space, toneColor } from "./kit";
 
 type ShareMode = "lan" | "static";
 const SHARE_MODES: readonly ShareMode[] = ["lan", "static"];
+type ReportListData = { exports: ExportRecord[]; shareConfig: ShareHostConfig; hostCandidates: ShareHostCandidate[] };
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-/** Cross-machine links reuse the host the board itself is served from; loopback and native keep the LAN address. */
-export function displayShareUrl(rawUrl: string): string {
+/**
+ * Share links reuse the configured address mode. The legacy single-arg form still rewrites a remote web host,
+ * but never an internal hostname such as `app` or `file`.
+ */
+export function displayShareUrl(rawUrl: string, config?: ShareHostConfig, candidates: readonly ShareHostCandidate[] = []): string {
+  if (config) return formatShareUrl(rawUrl, config, candidates);
   if (Platform?.OS !== "web") return rawUrl;
   const hostname = globalThis.location?.hostname;
-  if (!hostname || hostname === "localhost" || hostname === "127.0.0.1") return rawUrl;
+  if (!hostname || hostname === "localhost" || hostname === "127.0.0.1" || !isShareHostUsable(hostname)) return rawUrl;
   try {
     const url = new URL(rawUrl);
     if (url.protocol !== "http:" && url.protocol !== "https:") return rawUrl;
@@ -39,10 +47,14 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
   const exportReport = useRpc(reportExportRpc);
   const listReports = useRpc(reportListRpc);
   const stopReport = useRpc(reportStopRpc);
+  const saveShareConfigRpc = useRpc(reportShareConfigRpc);
   const single = singleDesign;
   const [mode, setMode] = useState<ShareMode>("lan");
   const [busy, setBusy] = useState(false);
   const [stopBusy, setStopBusy] = useState<string | null>(null);
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [showCustom, setShowCustom] = useState(false);
+  const [customDraft, setCustomDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<ReportExportResult | null>(null);
   useEffect(() => {
@@ -52,6 +64,8 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
     setMode("lan");
     setBusy(false);
     setStopBusy(null);
+    setShowCustom(false);
+    setCustomDraft("");
   }, [open, single?.key, single?.slug]);
   const reportsQuery = useQuery({
     queryKey: ["project-notes", "report", "exports"],
@@ -62,11 +76,41 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
     queryFn: () => listReports({}),
   });
   const records = reportsQuery.data?.exports ?? [];
+  const shareConfig = reportsQuery.data?.shareConfig ?? defaultShareHostConfig();
+  const hostCandidates = reportsQuery.data?.hostCandidates ?? [];
+  useEffect(() => {
+    if (!open || !reportsQuery.data) return;
+    setCustomDraft(reportsQuery.data.shareConfig.customOrigin ?? "");
+    if (reportsQuery.data.shareConfig.mode === "custom") setShowCustom(true);
+  }, [open, reportsQuery.data?.shareConfig.mode, reportsQuery.data?.shareConfig.customOrigin]);
   const serving = records.filter(record => record.status === "serving");
   const matchesSingle = (record: ExportRecord) => single !== null && record.scope === "design" && record.designSlug === single.slug && (record.designKey ? record.designKey === single.key : true);
   const runningSingle = single ? serving.find(matchesSingle) : undefined;
   const currentSingle = runningSingle ?? (single && created && (created.status === "serving" || created.url.startsWith("file://")) ? created : null);
   const refreshRecords = () => void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
+  const formatForPanel = (rawUrl: string | undefined | null) => rawUrl ? displayShareUrl(rawUrl, shareConfig, hostCandidates) : "";
+
+  const persistShareConfig = async (next: ShareHostConfig) => {
+    if (savingConfig) return;
+    setSavingConfig(true);
+    setError(null);
+    try {
+      const origin = next.customOrigin?.trim();
+      const saved = await saveShareConfigRpc({ mode: next.mode, ...(origin ? { customOrigin: origin } : {}) });
+      queryClient.setQueryData<ReportListData>(["project-notes", "report", "exports"], current => current ? { ...current, shareConfig: saved } : current);
+      if (saved.mode === "custom") {
+        setShowCustom(true);
+        setCustomDraft(saved.customOrigin ?? "");
+      } else {
+        setShowCustom(false);
+      }
+      toast.show(t("reportExport.shareAddressSaved"), { variant: "success" });
+    } catch (failure) {
+      setError(t("reportExport.shareAddressFailed", { message: errorMessage(failure, "") }));
+    } finally {
+      setSavingConfig(false);
+    }
+  };
 
   const submit = async () => {
     if (!single || busy) return;
@@ -90,8 +134,8 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
     setError(null);
     try {
       const stopped = await stopReport({ id });
-      queryClient.setQueryData<{ exports: ExportRecord[] }>(["project-notes", "report", "exports"], current => current
-        ? { exports: current.exports.map(record => record.id === id ? { ...record, status: stopped.status } : record) }
+      queryClient.setQueryData<ReportListData>(["project-notes", "report", "exports"], current => current
+        ? { ...current, exports: current.exports.map(record => record.id === id ? { ...record, status: stopped.status } : record) }
         : current);
       setCreated(current => current && current.id === id ? null : current);
       toast.show(t("reportExport.stopDone"), { variant: "success" });
@@ -125,8 +169,32 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
     <Text style={{ color: toneColor(theme, "success", "mark"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("reportExport.statusServing")}</Text>
   </View>;
 
+  const lanCandidate = hostCandidates.find(candidate => candidate.kind === "lan") ?? hostCandidates.find(candidate => candidate.kind !== "local");
+  const otherCandidates = hostCandidates.filter(candidate => candidate.kind !== "local" && candidate.address !== lanCandidate?.address);
+  const configBar = reportsQuery.data ? <View style={{ gap: space.xs, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.lg, backgroundColor: colors.surface1, padding: space.md }}>
+    <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("reportExport.shareAddressLabel")}</Text>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
+      <Chip theme={theme} label={lanCandidate ? t("reportExport.shareModeLan", { address: lanCandidate.address }) : t("reportExport.shareModeLanUnavailable")}
+        selected={!showCustom && shareConfig.mode === "lan"} onPress={() => void persistShareConfig({ mode: "lan" })} />
+      <Chip theme={theme} label={t("reportExport.shareModeLocal")}
+        selected={!showCustom && shareConfig.mode === "local"} onPress={() => void persistShareConfig({ mode: "local" })} />
+      {otherCandidates.map(candidate => <Chip key={candidate.address} theme={theme} label={candidate.address}
+        selected={!showCustom && shareConfig.mode === "custom" && shareConfig.customOrigin === candidate.address}
+        onPress={() => void persistShareConfig({ mode: "custom", customOrigin: candidate.address })} />)}
+      <Chip theme={theme} label={t("reportExport.shareModeCustom")} selected={showCustom || shareConfig.mode === "custom"} onPress={() => setShowCustom(true)} />
+    </View>
+    {showCustom ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+      <TextInput value={customDraft} onChangeText={setCustomDraft} placeholder={t("reportExport.customOriginPlaceholder")}
+        accessibilityLabel={t("reportExport.customOriginLabel")} autoCapitalize="none" autoCorrect={false}
+        style={{ flex: 1, minWidth: 0, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: fontSize.small }} />
+      <Button theme={theme} label={savingConfig ? t("reportExport.saving") : t("reportExport.saveShareAddress")} size="sm" variant="primary"
+        busy={savingConfig} disabled={savingConfig || !customDraft.trim()} onPress={() => void persistShareConfig({ mode: "custom", customOrigin: customDraft.trim() })} />
+    </View> : null}
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("reportExport.shareAddressHint")}</Text>
+  </View> : null;
+
   const currentUrl = currentSingle?.url;
-  const currentDisplayUrl = currentUrl ? displayShareUrl(currentUrl) : null;
+  const currentDisplayUrl = formatForPanel(currentUrl);
   const singleBody = single ? <>
     <View style={{ gap: space.xs, borderWidth: hairline, borderColor: colors.border, borderRadius: radius.lg, backgroundColor: colors.surface1, padding: space.md }}>
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
@@ -158,7 +226,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
         : <>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("reportExport.activeCount", { count: serving.length })}</Text>
           {serving.map(record => {
-            const url = record.url ? displayShareUrl(record.url) : "";
+            const url = formatForPanel(record.url);
             return <View key={record.id} style={{ borderWidth: hairline, borderColor: colors.border, borderRadius: radius.md, backgroundColor: colors.surface1, padding: space.md, gap: space.sm }}>
               <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
                 <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "700" }}>{record.title}</Text>
@@ -176,6 +244,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
       <View style={{ flex: 1, minHeight: 0 }}>
         {error ? <View style={{ paddingHorizontal: space.lg, paddingTop: space.lg }}><Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /></View> : null}
         <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md }}>
+          {configBar}
           {single ? singleBody : activeBody}
         </ScrollView>
       </View>

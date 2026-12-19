@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DesignLibrary, cleanDesign, createLibraryDesign, listDesigns, readDesignFolders, readDesignMeta, renameLibraryDesign, restoreDesignSnapshot, snapshotDesign, updateDesignFolder, updateDesignMeta } from "../server/design-library";
 import { buildDesignLibraryView } from "../server/design-library-view";
+import { buildExport } from "../server/report";
 
 const directories: string[] = [];
 
@@ -235,5 +236,97 @@ describe("DesignLibrary", () => {
     expect(unbound).toMatchObject({ poolId: null, noteId: null });
     expect((await readDesignMeta(env))["note-item-1/login"]).toMatchObject({ poolId: null, noteId: null });
     await expect(updateDesignMeta("../evil", "login", { poolId: "pool-a" }, env)).rejects.toThrow(/非法的设计库 key/);
+  });
+});
+
+describe("single-design share workbench", () => {
+  it("renders the panel-level interactive workbench with chapter navigation, iframe preview and reports without legacy noise", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-design-workbench-"));
+    directories.push(root);
+    const source = path.join(root, "workspace", "cashier");
+    await mkdir(path.join(source, "reports"), { recursive: true });
+    await writeFile(path.join(source, "design.json"), JSON.stringify({
+      version: 1,
+      title: "收银台改版",
+      kind: "prototype",
+      overview: { goal: "让门店收银更顺畅", summary: "统一扫码与收款入口", audience: "门店店员", inScope: ["扫码收款"], outOfScope: ["退款流程"] },
+      stages: [
+        { id: "concept", title: "01 概念与边界", kind: "concept", summary: "界定收银场景", order: 0 },
+        { id: "screens", title: "02 关键页面", kind: "screens", summary: "核心界面", order: 1 },
+      ],
+      artboards: [
+        { id: "home", title: "首页", file: "home.html", width: 390, height: 844, stageId: "concept", note: "收银主界面" },
+        { id: "pay", title: "支付页", file: "pay.html", width: 1440, height: 900, stageId: "screens" },
+      ],
+    }), "utf8");
+    await writeFile(path.join(source, "home.html"), "<!doctype html><h1>首页</h1>", "utf8");
+    await writeFile(path.join(source, "pay.html"), "<!doctype html><h1>支付</h1>", "utf8");
+    await writeFile(path.join(source, "workflow.json"), JSON.stringify({
+      version: 1, state: "approved", activeBaseline: "v1.0", workingVersion: "v1.0",
+      pendingChanges: [], baselines: [], updatedAt: "2026-01-02T00:00:00.000Z",
+      decisions: [{
+        id: "d-abc123", title: "主按钮配色", context: "收银场景需要高辨识度", blocking: true, status: "resolved",
+        chosenOptionId: "green", resolutionNote: "选森林绿",
+        options: [{ id: "green", label: "森林绿", recommended: true }, { id: "blue", label: "品牌蓝" }],
+        createdAt: "2026-01-01T00:00:00.000Z", resolvedAt: "2026-01-02T00:00:00.000Z",
+      }],
+    }), "utf8");
+    await writeFile(path.join(source, "reports.json"), JSON.stringify({
+      version: 1,
+      reports: [{
+        id: "r-review01", title: "可用性评审", kind: "review", format: "markdown", file: "reports/r-review01.md",
+        summary: "整体可用", createdBy: "agent", createdAt: "2026-01-02T00:00:00.000Z", updatedAt: "2026-01-02T00:00:00.000Z",
+      }],
+    }), "utf8");
+    await writeFile(path.join(source, "reports", "r-review01.md"), "# 评审\n\n- 结论正确\n", "utf8");
+    await writeFile(path.join(source, "comments.json"), JSON.stringify({
+      version: 1, nextNumber: 2,
+      comments: [{ id: "c-1", number: 1, body: "按钮再大一点", status: "pending", createdAt: 1_700_000_000_000, anchor: { artboardId: "home", path: "body > h1", tag: "h1", text: "首页", html: "<h1>首页</h1>", rect: { x: 0, y: 0, width: 10, height: 10 } } }],
+    }), "utf8");
+
+    const library = new DesignLibrary(path.join(root, "designs"));
+    const built = await buildExport({
+      scope: "design", designDir: source, key: "note-1", slug: "cashier",
+      include: { notes: false, designs: true, comments: true },
+    }, { root, library, env: { PASEO_HOME: path.join(root, "home") } });
+
+    const snapshot = JSON.parse(await readFile(path.join(built.dir, "snapshot.json"), "utf8"));
+    const design = snapshot.designs[0];
+    expect(design).toMatchObject({
+      title: "收银台改版",
+      overview: { goal: "让门店收银更顺畅", audience: "门店店员" },
+      workflow: { state: "approved", activeBaseline: "v1.0", decisions: [expect.objectContaining({ title: "主按钮配色", chosenOptionId: "green" })] },
+    });
+    expect(design.stages.map((stage: { title: string }) => stage.title)).toEqual(["01 概念与边界", "02 关键页面"]);
+    expect(design.artboards[0]).toMatchObject({ id: "home", relPath: "designs/cashier/home.html", stageId: "concept", note: "收银主界面" });
+    expect(design.reports[0]).toMatchObject({ id: "r-review01", title: "可用性评审", format: "markdown", content: expect.stringContaining("结论正确") });
+
+    const html = await readFile(path.join(built.dir, "index.html"), "utf8");
+    expect(html).toContain("00 总览与决策");
+    expect(html).toContain("01 概念与边界");
+    expect(html).toContain("02 关键页面");
+    expect(html).toContain("首页");
+    expect(html).toContain("支付页");
+    expect(html).toContain("让门店收银更顺畅");
+    expect(html).toContain("主按钮配色");
+    expect(html).toContain("森林绿");
+    expect(html).toContain("可用性评审");
+    expect(html).toContain("<iframe");
+    expect(html).toContain('id="stage-frame"');
+    expect(html).toContain("./designs/cashier/home.html");
+    expect(html).toContain("目录");
+    expect(html).toContain("ArrowLeft");
+    expect(html).toContain("ArrowRight");
+    expect(html).toContain("上一页");
+    expect(html).toContain("下一页");
+    expect(html).not.toContain("手记 (0)");
+    expect(html).not.toContain("筛选手记标题");
+    expect(html).not.toContain("没有导出的手记");
+    expect(html).not.toContain("note-1");
+    expect(html).not.toContain("d-abc123");
+    expect(html).not.toContain("导出 ID");
+    expect(html).not.toContain("由 Project Notes 导出");
+    expect(html).not.toMatch(/<link\b/i);
+    expect(html).not.toMatch(/<script[^>]+src=/i);
   });
 });

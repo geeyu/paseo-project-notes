@@ -8,7 +8,9 @@ import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import { exportRecordSchema } from "../shared/report";
+import {
+  exportRecordSchema, shareHostConfigSchema, type ShareHostCandidate, type ShareHostConfig,
+} from "../shared/report";
 
 /**
  * Read-only LAN report server. The display host stays one concrete IPv4 address (never 0.0.0.0/::); the hub listens on
@@ -353,6 +355,53 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
     root,
     close: () => closeServer(server),
   };
+}
+
+export function shareConfigFile(root: string): string {
+  return path.join(path.resolve(root), "share-config.json");
+}
+
+export async function readShareConfig(root: string): Promise<ShareHostConfig> {
+  const raw = await readFile(shareConfigFile(root), "utf8").catch(() => null);
+  if (!raw) return { mode: "lan" };
+  try {
+    const parsed = shareHostConfigSchema.safeParse(JSON.parse(raw));
+    if (!parsed.success) return { mode: "lan" };
+    const origin = parsed.data.customOrigin?.trim();
+    return { mode: parsed.data.mode, ...(origin ? { customOrigin: origin } : {}) };
+  } catch { return { mode: "lan" }; }
+}
+
+export async function writeShareConfig(root: string, input: ShareHostConfig): Promise<ShareHostConfig> {
+  const checked = shareHostConfigSchema.parse(input);
+  const origin = checked.customOrigin?.trim();
+  const config: ShareHostConfig = { mode: checked.mode, ...(origin ? { customOrigin: origin } : {}) };
+  const file = shareConfigFile(root);
+  await mkdir(path.dirname(file), { recursive: true });
+  const temp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
+  await writeFile(temp, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+  await rename(temp, file);
+  return config;
+}
+
+/** Every non-loopback IPv4 this machine currently holds (physical LAN first, then virtual overlays), plus loopback. */
+export function listShareHostCandidates(ifaces: ReturnType<typeof networkInterfaces> = networkInterfaces()): ShareHostCandidate[] {
+  const lan: Array<ShareHostCandidate & { private: boolean }> = [];
+  const virtual: ShareHostCandidate[] = [];
+  const seen = new Set<string>();
+  for (const [name, entries] of Object.entries(ifaces)) {
+    for (const entry of entries ?? []) {
+      if (entry.internal || entry.family !== "IPv4" || entry.address.startsWith("169.254.") || seen.has(entry.address)) continue;
+      seen.add(entry.address);
+      if (VIRTUAL_INTERFACE.test(name)) {
+        virtual.push({ address: entry.address, kind: "virtual", label: `虚拟网卡 ${name}` }); // i18n-ignore
+      } else {
+        lan.push({ address: entry.address, kind: "lan", label: `局域网 ${name}`, private: isPrivateIPv4(entry.address) }); // i18n-ignore
+      }
+    }
+  }
+  lan.sort((a, b) => Number(b.private) - Number(a.private));
+  return [...lan.map(({ private: _private, ...candidate }) => candidate), ...virtual, { address: "127.0.0.1", kind: "local", label: "本机" }]; // i18n-ignore
 }
 
 export const reportServerStateSchema = z.object({

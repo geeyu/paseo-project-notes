@@ -6,11 +6,12 @@ import { z } from "zod";
 import {
   exportRecordSchema, exportSnapshotSchema, isSafeRelativeFile, renderDesignPlayerHtml, renderReportIndexHtml,
   reportExportRequestSchema, reportNoteSchema, sanitizeLocalPaths,
-  type ExportRecord, type ExportSnapshot, type ReportArtboard, type ReportComment, type ReportDesign, type ReportExportRequest,
-  type ReportExportRequestInput, type ReportLaunch, type ReportNote, type ReportSpacePage,
+  type ExportRecord, type ExportSnapshot, type ReportArtboard, type ReportAttachedReport, type ReportComment, type ReportDesign,
+  type ReportExportRequest, type ReportExportRequestInput, type ReportLaunch, type ReportNote, type ReportOverview, type ReportStage,
+  type ReportSpacePage, type ReportWorkflow,
 } from "../shared/report";
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
-import { assertSafeSegment, copyDesignTree, DesignLibrary } from "./design-library";
+import { assertSafeSegment, copyDesignTree, DesignLibrary, readDesignState } from "./design-library";
 import { ensureHubServer, selectReportHost, stopHubProcess } from "./report-server";
 import { BoardStore, paseoHome } from "./store";
 
@@ -225,17 +226,26 @@ const artboardManifestSchema = z.looseObject({
   width: z.number().optional(),
   height: z.number().optional(),
   group: z.string().optional(),
+  stageId: z.string().optional(),
+  note: z.string().optional(),
 });
 
 const stageManifestSchema = z.looseObject({
   id: z.string().optional(),
   title: z.string().optional(),
+  kind: z.string().optional(),
   summary: z.string().optional(),
+  order: z.number().optional(),
 });
 
 const overviewManifestSchema = z.looseObject({
   goal: z.string().optional(),
   summary: z.string().optional(),
+  audience: z.string().optional(),
+  inScope: z.array(z.string()).optional(),
+  outOfScope: z.array(z.string()).optional(),
+  goals: z.array(z.string()).optional(),
+  nonGoals: z.array(z.string()).optional(),
 });
 
 const manifestSchema = z.looseObject({
@@ -263,6 +273,8 @@ export interface DesignManifestData {
   kind?: string;
   description?: string;
   summary?: string;
+  overview?: ReportOverview;
+  stages?: ReportStage[];
   stageTitles?: string[];
   artboards: ReportArtboard[];
 }
@@ -286,19 +298,92 @@ export async function readDesignManifest(designDir: string): Promise<DesignManif
       ...(typeof artboard.width === "number" ? { width: Math.trunc(artboard.width) } : {}),
       ...(typeof artboard.height === "number" ? { height: Math.trunc(artboard.height) } : {}),
       ...(artboard.group ? { group: artboard.group } : {}),
+      ...(artboard.stageId ? { stageId: artboard.stageId } : {}),
+      ...(artboard.note ? { note: artboard.note } : {}),
     }));
-  const stageTitles = (result.data.stages ?? [])
-    .map(stage => stage.title?.trim() ?? "")
-    .filter(Boolean);
+  const rawOverview = result.data.overview;
+  const overview: ReportOverview | undefined = rawOverview ? {
+    ...(rawOverview.goal ? { goal: rawOverview.goal } : {}),
+    ...(rawOverview.summary ? { summary: rawOverview.summary } : {}),
+    ...(rawOverview.audience ? { audience: rawOverview.audience } : {}),
+    ...(rawOverview.inScope?.length ? { inScope: rawOverview.inScope } : {}),
+    ...(rawOverview.outOfScope?.length ? { outOfScope: rawOverview.outOfScope } : {}),
+    ...(rawOverview.goals?.length ? { goals: rawOverview.goals } : {}),
+    ...(rawOverview.nonGoals?.length ? { nonGoals: rawOverview.nonGoals } : {}),
+  } : undefined;
+  let stages: ReportStage[] = (result.data.stages ?? [])
+    .filter((stage, index) => Boolean(stage.id || stage.title?.trim()))
+    .map((stage, index) => ({
+      id: stage.id ?? `stage-${index + 1}`,
+      title: stage.title?.trim() || `章节 ${index + 1}`, // i18n-ignore
+      ...(stage.kind ? { kind: stage.kind } : {}),
+      ...(stage.summary?.trim() ? { summary: stage.summary.trim() } : {}),
+      order: typeof stage.order === "number" ? stage.order : index,
+    }))
+    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  if (!stages.length && artboards.length) {
+    const titles: string[] = [];
+    for (const artboard of artboards) {
+      const title = artboard.group?.trim() || "画板"; // i18n-ignore
+      if (!titles.includes(title)) titles.push(title);
+    }
+    stages = titles.map((title, index) => ({ id: `stage-${index + 1}`, title, order: index }));
+  }
+  const stageTitles = stages.map(stage => stage.title);
   const summary = manifestSummary(result.data);
   return {
     title: result.data.title,
     ...(result.data.kind ? { kind: result.data.kind } : {}),
     ...(result.data.description ? { description: result.data.description } : {}),
     ...(summary ? { summary } : {}),
+    ...(overview && Object.keys(overview).length ? { overview } : {}),
+    ...(stages.length ? { stages } : {}),
     ...(stageTitles.length ? { stageTitles } : {}),
     artboards,
   };
+}
+
+/** Reads a design's workflow decisions and attached report bodies for the single-design share workbench. */
+async function readDesignShareExtras(designDir: string): Promise<{ workflow: ReportWorkflow; reports: ReportAttachedReport[] }> {
+  const state = await readDesignState(designDir);
+  const workflow: ReportWorkflow = {
+    state: state.workflow.state,
+    ...(state.workflow.activeBaseline !== undefined ? { activeBaseline: state.workflow.activeBaseline } : {}),
+    ...(state.workflow.workingVersion ? { workingVersion: state.workflow.workingVersion } : {}),
+    decisions: state.workflow.decisions.map(decision => ({
+      id: decision.id,
+      title: decision.title,
+      ...(decision.context ? { context: decision.context } : {}),
+      ...(decision.stageId ? { stageId: decision.stageId } : {}),
+      ...(decision.artboardId ? { artboardId: decision.artboardId } : {}),
+      blocking: decision.blocking,
+      options: decision.options.map(option => ({
+        id: option.id,
+        label: option.label,
+        ...(option.description ? { description: option.description } : {}),
+        ...(option.recommended !== undefined ? { recommended: option.recommended } : {}),
+      })),
+      status: decision.status,
+      ...(decision.chosenOptionId !== undefined ? { chosenOptionId: decision.chosenOptionId } : {}),
+      ...(decision.resolutionNote ? { resolutionNote: decision.resolutionNote } : {}),
+    })),
+  };
+  const reports: ReportAttachedReport[] = [];
+  for (const report of state.reports) {
+    if (!isSafeRelativeFile(report.file) || !report.file.startsWith("reports/")) continue;
+    const content = await readFile(path.join(designDir, ...report.file.split("/")), "utf8").catch(() => null);
+    if (content === null) continue;
+    reports.push({
+      id: report.id,
+      title: report.title,
+      kind: report.kind,
+      format: report.format,
+      file: report.file,
+      ...(report.summary ? { summary: report.summary } : {}),
+      content,
+    });
+  }
+  return { workflow, reports };
 }
 
 const designCommentSchema = z.looseObject({
@@ -521,15 +606,21 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     const result = await library.snapshotDesign({ key, slug, sourceDir, title });
     designSnapshot = { key, slug, commit: result.commit, previous: result.previous, snapshotCreated: true };
     const comments = request.include.comments ? await readDesignComments(sourceDir) : undefined;
+    const extras = await readDesignShareExtras(sourceDir);
+    const exportPath = `designs/${slug}`;
     designs = [{
       key,
       slug,
       title: manifest.title || title,
       ...(manifest.description ? { description: manifest.description } : {}),
       ...(manifest.kind ? { kind: manifest.kind } : {}),
-      artboards: manifest.artboards,
+      ...(manifest.overview ? { overview: manifest.overview } : {}),
+      ...(manifest.stages?.length ? { stages: manifest.stages } : {}),
+      workflow: extras.workflow,
+      ...(extras.reports.length ? { reports: extras.reports } : {}),
+      artboards: manifest.artboards.map(artboard => ({ ...artboard, relPath: `${exportPath}/${artboard.file}` })),
       snapshotPath: `designs/${result.dir}`,
-      exportPath: `designs/${slug}`,
+      exportPath,
       lastCommit: result.commit,
       ...(comments?.length ? { comments } : {}),
     }];
@@ -613,7 +704,9 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
           title: manifest.title || candidate.title,
           ...(manifest.description ? { description: manifest.description } : {}),
           ...(manifest.kind ? { kind: manifest.kind } : {}),
-          artboards: manifest.artboards,
+          ...(manifest.overview ? { overview: manifest.overview } : {}),
+          ...(manifest.stages?.length ? { stages: manifest.stages } : {}),
+          artboards: manifest.artboards.map(artboard => ({ ...artboard, relPath: `${exportPath}/${artboard.file}` })),
           snapshotPath: `designs/${key}/${slug}`,
           exportPath,
           lastCommit: candidate.lastCommit,

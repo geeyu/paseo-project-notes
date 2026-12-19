@@ -130,8 +130,8 @@ describe("buildExport", () => {
       lastCommit: built.designSnapshot?.commit,
     });
     expect(snapshot.designs[0].artboards).toEqual([
-      { id: "a1", title: "登录首页", file: "a1.html", width: 1440 },
-      { id: "a2", title: "注册页", file: "a2.html", width: 390, height: 844 },
+      { id: "a1", title: "登录首页", file: "a1.html", relPath: "designs/login/a1.html", width: 1440 },
+      { id: "a2", title: "注册页", file: "a2.html", relPath: "designs/login/a2.html", width: 390, height: 844 },
     ]);
     expect(snapshot.designs[0].comments).toEqual([expect.objectContaining({ id: "c-1", number: 1, body: "标题再大一点", status: "pending", artboardId: "a1" })]);
 

@@ -19,6 +19,8 @@ import {
   exportRecordSchema,
   reportExportRpcInputSchema,
   reportExportRpcOutputSchema,
+  shareHostCandidateSchema,
+  shareHostConfigSchema,
 } from "./report";
 
 export const designLibraryListRpc = defineRpc({
@@ -56,7 +58,17 @@ export const reportExportRpc = defineRpc({
 export const reportListRpc = defineRpc({
   name: "project-notes.report.list",
   input: z.object({}),
-  output: z.object({ exports: z.array(exportRecordSchema) }),
+  output: z.object({
+    exports: z.array(exportRecordSchema),
+    shareConfig: shareHostConfigSchema,
+    hostCandidates: z.array(shareHostCandidateSchema),
+  }),
+});
+
+export const reportShareConfigRpc = defineRpc({
+  name: "project-notes.report.share-config",
+  input: shareHostConfigSchema,
+  output: shareHostConfigSchema,
 });
 
 export const reportStopRpc = defineRpc({

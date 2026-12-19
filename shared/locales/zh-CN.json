@@ -952,7 +952,19 @@
     "modeLanHint": "同一 Wi-Fi 下浏览器打开只读页面",
     "modeStaticHint": "保存到本地文件夹",
     "openInBrowser": "打开",
-    "resultOfflineHint": "离线也可用：导出文件夹内的 index.html 可直接双击打开；分享链接依赖本机局域网服务运行时。"
+    "resultOfflineHint": "离线也可用：导出文件夹内的 index.html 可直接双击打开；分享链接依赖本机局域网服务运行时。",
+    "shareAddressLabel": "访问地址",
+    "shareAddressHint": "分享链接按所选地址生成，保存后立即生效",
+    "shareModeLan": "局域网 ({address})",
+    "shareModeLanUnavailable": "局域网",
+    "shareModeLocal": "本机 (127.0.0.1)",
+    "shareModeCustom": "自定义地址",
+    "customOriginLabel": "自定义访问地址",
+    "customOriginPlaceholder": "如 100.100.1.1 或 https://share.example.com",
+    "saveShareAddress": "保存",
+    "saving": "保存中…",
+    "shareAddressSaved": "访问地址已更新",
+    "shareAddressFailed": "保存访问地址失败：{message}"
   },
   "onboarding": {
     "title": "首次使用引导",

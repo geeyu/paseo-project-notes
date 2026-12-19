@@ -73,7 +73,7 @@ async function render(element: ReactNode) {
 beforeEach(() => {
   host.handlers.clear(); host.calls.length = 0; host.toasts.length = 0; host.canvas.length = 0; host.width = 1200; host.os = "web";
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
-  host.handlers.set("project-notes.report.list", async () => ({ exports: [] }));
+  host.handlers.set("project-notes.report.list", async () => ({ exports: [], shareConfig: { mode: "lan" }, hostCandidates: [] }));
 });
 
 describe("DesignGallery", () => {
@@ -84,7 +84,7 @@ describe("DesignGallery", () => {
         dir: "/tmp/e", createdAt: "2026-12-18T00:00:00.000Z", snapshotAt: "2026-12-18T00:00:00.000Z", shareId: "a".repeat(32), host: "192.168.1.2", port: 18788, status: "serving" },
       { id: "exp-2", url: "http://192.168.1.2:18788/s/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", title: "首页改版", scope: "design", designKey: "note-task-1", designSlug: "home",
         dir: "/tmp/e", createdAt: "2026-12-18T00:00:00.000Z", snapshotAt: "2026-12-18T00:00:00.000Z", shareId: "b".repeat(32), host: "192.168.1.2", port: 18788, status: "stopped" },
-    ] }));
+    ], shareConfig: { mode: "lan" }, hostCandidates: [] }));
     const entry = design({ title: "首页改版", summary: "梳理首页信息层级与核心操作入口", reportCount: 2,
       artboards: ["首页 · 默认", "首页 · 异常", "筛选抽屉", "结果页", "设置页"], artboardRefs: [] });
     const renderer = await render(createElement(DesignGallery, { theme, designs: [entry], poolFilterId: null, needle: "", searchText: "", width: 390, poolNameOf,

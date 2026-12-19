@@ -54,11 +54,18 @@ const servingRecord = (patch: Record<string, unknown> = {}) => ({
   id: "exp-1", url: `http://192.168.1.2:18788/s/${"a".repeat(32)}`, title: "首页改版", scope: "design", designKey: "note-1", designSlug: "home",
   dir: "/tmp/export", createdAt: "2026-12-19T00:00:00.000Z", snapshotAt: "2026-12-19T00:00:00.000Z", shareId: "a".repeat(32), host: "192.168.1.2", port: 18788, status: "serving", ...patch,
 });
+const defaultCandidates = [
+  { address: "192.168.1.2", kind: "lan", label: "局域网 en0" },
+  { address: "100.100.1.1", kind: "virtual", label: "虚拟网卡 utun4" },
+  { address: "127.0.0.1", kind: "local", label: "本机" },
+];
+const listResult = (exports: unknown, extra: Record<string, unknown> = {}) => ({ exports, shareConfig: { mode: "lan" }, hostCandidates: defaultCandidates, ...extra });
 
 beforeEach(() => {
   host.handlers.clear(); host.calls.length = 0; host.os = "web"; host.openURL = async () => undefined; host.toasts.length = 0;
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
-  host.handlers.set("project-notes.report.list", async () => ({ exports: [] }));
+  host.handlers.set("project-notes.report.list", async () => listResult([]));
+  host.handlers.set("project-notes.report.share-config", async input => input);
   host.handlers.set("project-notes.report.stop", async input => ({ id: (input as { id: string }).id, status: "stopped", serverStopped: true }));
   host.handlers.set("project-notes.report.export", async input => {
     const title = input !== null && typeof input === "object" && "title" in input && typeof input.title === "string" ? input.title : undefined;
@@ -94,9 +101,23 @@ describe("displayShareUrl", () => {
     expect(displayShareUrl(share)).toBe(share);
   });
 
-  it("shows the remote web host in the active share list and the single-design card", async () => {
-    vi.stubGlobal("location", { hostname: "100.100.1.1" });
-    host.handlers.set("project-notes.report.list", async () => ({ exports: [servingRecord()] }));
+  it("never turns internal app/file or dotless hostnames into share links", () => {
+    for (const hostname of ["app", "file", "internal-host", "localhost"]) {
+      vi.stubGlobal("location", { hostname });
+      expect(displayShareUrl(share)).not.toContain(`http://${hostname}`);
+      if (hostname !== "localhost") expect(displayShareUrl(share)).toBe(share);
+    }
+    expect(displayShareUrl(`http://app:18788/s/${"a".repeat(32)}/`, { mode: "lan" }, [{ address: "100.100.1.1", kind: "lan", label: "局域网" }]))
+      .toBe(`http://100.100.1.1:18788/s/${"a".repeat(32)}/`);
+    expect(displayShareUrl(`http://app:18788/s/${"a".repeat(32)}/`, { mode: "local" }))
+      .toBe(`http://127.0.0.1:18788/s/${"a".repeat(32)}/`);
+  });
+
+  it("formats share links for the configured address mode and candidates", async () => {
+    host.handlers.set("project-notes.report.list", async () => listResult([servingRecord()], {
+      shareConfig: { mode: "lan" },
+      hostCandidates: [{ address: "100.100.1.1", kind: "lan", label: "局域网 en0" }, { address: "127.0.0.1", kind: "local", label: "本机" }],
+    }));
     const renderer = await mount();
     expect(textOf(renderer)).toContain(`http://100.100.1.1:18788/s/${"a".repeat(32)}`);
     expect(textOf(renderer)).not.toContain("http://192.168.1.2");
@@ -105,16 +126,50 @@ describe("displayShareUrl", () => {
     const single = await mount({ singleDesign: { key: "note-1", slug: "home", title: "首页改版" } });
     expect(textOf(single)).toContain(`http://100.100.1.1:18788/s/${"a".repeat(32)}`);
     expect(textOf(single)).not.toContain("http://192.168.1.2");
+    expect(textOf(single)).not.toContain("http://app");
     await act(async () => single.unmount());
+  });
+
+  it("persists local, quick candidate and custom addresses and updates every link immediately", async () => {
+    host.handlers.set("project-notes.report.list", async () => listResult([servingRecord()]));
+    const renderer = await mount({ singleDesign: { key: "note-1", slug: "home", title: "首页改版" } });
+    let tree = textOf(renderer);
+    expect(tree).toContain("访问地址");
+    expect(tree).toContain("局域网 (192.168.1.2)");
+    expect(tree).toContain("本机 (127.0.0.1)");
+    expect(tree).toContain("自定义地址");
+    expect(tree).toContain("100.100.1.1");
+
+    await press(renderer, "本机 (127.0.0.1)");
+    await flush();
+    expect(host.calls.find(call => call.name === "project-notes.report.share-config")!.input).toEqual({ mode: "local" });
+    expect(textOf(renderer)).toContain(`http://127.0.0.1:18788/s/${"a".repeat(32)}`);
+
+    await press(renderer, "100.100.1.1");
+    await flush();
+    expect(host.calls.filter(call => call.name === "project-notes.report.share-config").at(-1)!.input).toEqual({ mode: "custom", customOrigin: "100.100.1.1" });
+    expect(textOf(renderer)).toContain(`http://100.100.1.1:18788/s/${"a".repeat(32)}`);
+
+    await press(renderer, "自定义地址");
+    await flush();
+    const input = renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "自定义访问地址")[0]!;
+    await act(async () => { input.props.onChangeText("https://share.example.com"); });
+    await press(renderer, "保存", "button");
+    await flush();
+    expect(host.calls.filter(call => call.name === "project-notes.report.share-config").at(-1)!.input).toEqual({ mode: "custom", customOrigin: "https://share.example.com" });
+    tree = textOf(renderer);
+    expect(tree).toContain(`https://share.example.com/s/${"a".repeat(32)}`);
+    expect(tree).not.toContain("http://app");
+    await act(async () => renderer.unmount());
   });
 });
 
 describe("share manager", () => {
   it("lists only active shares, shows the count and stops a share immediately", async () => {
-    host.handlers.set("project-notes.report.list", async () => ({ exports: [
+    host.handlers.set("project-notes.report.list", async () => listResult([
       servingRecord(),
       servingRecord({ id: "exp-old", title: "旧导出记录", status: "stopped", scope: "board", url: `http://192.168.1.2:18788/s/${"b".repeat(32)}` }),
-    ] }));
+    ]));
     const renderer = await mount();
     const tree = textOf(renderer);
     expect(tree).toContain("分享管理");
@@ -152,7 +207,7 @@ describe("share manager", () => {
   });
 
   it("shows the existing share directly for one design without creating a second one", async () => {
-    host.handlers.set("project-notes.report.list", async () => ({ exports: [servingRecord()] }));
+    host.handlers.set("project-notes.report.list", async () => listResult([servingRecord()]));
     const renderer = await mount({ singleDesign: { key: "note-1", slug: "home", title: "首页改版" } });
     const tree = textOf(renderer);
     expect(tree).toContain("分享设计");
@@ -200,14 +255,14 @@ describe("share manager", () => {
   });
 
   it("opens a share link with Linking.openURL on native and toasts when it fails", async () => {
-    host.handlers.set("project-notes.report.list", async () => ({ exports: [servingRecord()] }));
+    host.handlers.set("project-notes.report.list", async () => listResult([servingRecord()]));
     const renderer = await mount();
     const opened: string[] = [];
     host.os = "ios";
     host.openURL = async url => { opened.push(url); };
     await press(renderer, "打开", "button");
     await flush();
-    expect(opened).toEqual([`http://192.168.1.2:18788/s/${"a".repeat(32)}`]);
+    expect(opened).toEqual([`http://192.168.1.2:18788/s/${"a".repeat(32)}/`]);
     host.openURL = async () => { throw new Error("denied"); };
     await press(renderer, "打开", "button");
     await flush();

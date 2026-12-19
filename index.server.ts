@@ -39,10 +39,11 @@ import { daemonHome, readSendCapabilities } from "./server/steerable-providers";
 import { QuickPrompts } from "./server/quick";
 import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
-import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc, reportExportRpc, reportListRpc, reportStopRpc } from "./shared/report-rpc";
+import { designLibraryArtboardRpc, designLibraryCleanRpc, designLibraryCreateRpc, designLibraryFolderRpc, designLibraryListRpc, designLibraryRenameRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc, reportExportRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "./shared/report-rpc";
 import { cleanDesign, createLibraryDesign, readArtboardDocument, renameLibraryDesign, resolveDesignFolder, updateDesignFolder, updateDesignMeta } from "./server/design-library";
 import { launchSuffix } from "./server/spaces";
 import { listExportRecords, reportRoot, stopExport } from "./server/report";
+import { listShareHostCandidates, readShareConfig, writeShareConfig } from "./server/report-server";
 import { registerHandlers as registerCanvasHandlers } from "./server/canvas/handlers";
 import { designKeyFor, isInitializedForWorkspace } from "./server/canvas/paths";
 import { designKeyFromLabels } from "./server/canvas/repo";
@@ -334,9 +335,11 @@ export default function contribute(server: PluginServerContext) {
   });
   handle(reportExportRpc, (input, { paseo }) => runReportExport(input, { paseo, cliPath: notesCliPath }));
   handle(reportListRpc, async () => {
-    const records = await listExportRecords({ root: reportRoot() });
-    return { exports: records.sort((a, b) => b.createdAt.localeCompare(a.createdAt)) };
+    const root = reportRoot();
+    const [records, shareConfig] = await Promise.all([listExportRecords({ root }), readShareConfig(root)]);
+    return { exports: records.sort((a, b) => b.createdAt.localeCompare(a.createdAt)), shareConfig, hostCandidates: listShareHostCandidates() };
   });
+  handle(reportShareConfigRpc, input => writeShareConfig(reportRoot(), input));
   handle(reportStopRpc, async ({ id }) => stopExport(id, { root: reportRoot() }));
   handle(bindableWorkspacesRpc, async (_input, { paseo }) => ({ workspaces: await launches.bindableWorkspaces(paseo) }));
   handle(bindWorkspaceRpc, (input, { paseo }) => launches.bind(input, paseo));

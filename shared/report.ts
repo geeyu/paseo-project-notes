@@ -1,6 +1,10 @@
 import { z } from "zod";
-import { attachedReportMetaSchema, designLifecycleStateSchema } from "./canvas/design";
+import { attachedReportKindSchema, attachedReportMetaSchema, designLifecycleStateSchema } from "./canvas/design";
+import { escapeHtml, safeJsonForScript } from "./html-utils";
+import { renderDesignShareHtml } from "./design-share-html";
 import { statusSchema } from "./schema";
+
+export { escapeHtml, safeJsonForScript };
 
 /**
  * Report models shared by the export builder, the static viewer and the CLI.
@@ -106,12 +110,77 @@ export const reportArtboardSchema = z.object({
   id: z.string().min(1).max(128),
   title: z.string().min(1).max(200),
   file: z.string().min(1).max(512),
+  /** Path relative to the export bundle, e.g. `designs/login/a1.html`. */
+  relPath: z.string().min(1).max(2048).optional(),
   kind: z.string().max(40).optional(),
   width: z.number().int().optional(),
   height: z.number().int().optional(),
   group: z.string().max(200).optional(),
+  stageId: z.string().max(128).optional(),
+  note: z.string().max(4000).optional(),
 });
 export type ReportArtboard = z.infer<typeof reportArtboardSchema>;
+
+export const reportStageSchema = z.object({
+  id: z.string().min(1).max(128),
+  title: z.string().min(1).max(200),
+  kind: z.string().max(40).optional(),
+  summary: z.string().max(1000).optional(),
+  order: z.number().int().optional(),
+});
+export type ReportStage = z.infer<typeof reportStageSchema>;
+
+export const reportOverviewSchema = z.object({
+  goal: z.string().max(1000).optional(),
+  summary: z.string().max(1000).optional(),
+  audience: z.string().max(400).optional(),
+  inScope: z.array(z.string().max(240)).max(20).optional(),
+  outOfScope: z.array(z.string().max(240)).max(20).optional(),
+  goals: z.array(z.string().max(240)).max(20).optional(),
+  nonGoals: z.array(z.string().max(240)).max(20).optional(),
+});
+export type ReportOverview = z.infer<typeof reportOverviewSchema>;
+
+export const reportDecisionOptionSchema = z.object({
+  id: z.string().min(1).max(128),
+  label: z.string().min(1).max(120),
+  description: z.string().max(600).optional(),
+  recommended: z.boolean().optional(),
+});
+export type ReportDecisionOption = z.infer<typeof reportDecisionOptionSchema>;
+
+export const reportDecisionSchema = z.object({
+  id: z.string().min(1).max(128),
+  title: z.string().min(1).max(200),
+  context: z.string().max(2000).optional(),
+  stageId: z.string().max(128).optional(),
+  artboardId: z.string().max(128).optional(),
+  blocking: z.boolean().optional(),
+  options: z.array(reportDecisionOptionSchema).max(6).default([]),
+  status: z.enum(["open", "resolved"]),
+  chosenOptionId: z.string().max(128).nullable().optional(),
+  resolutionNote: z.string().max(2000).optional(),
+});
+export type ReportDecision = z.infer<typeof reportDecisionSchema>;
+
+export const reportWorkflowSchema = z.object({
+  state: designLifecycleStateSchema,
+  activeBaseline: z.string().nullable().optional(),
+  workingVersion: z.string().max(40).optional(),
+  decisions: z.array(reportDecisionSchema).default([]),
+});
+export type ReportWorkflow = z.infer<typeof reportWorkflowSchema>;
+
+export const reportAttachedReportSchema = z.object({
+  id: z.string().min(1).max(128),
+  title: z.string().min(1).max(200),
+  kind: attachedReportKindSchema,
+  format: z.enum(["markdown", "html", "compare"]),
+  file: z.string().min(1).max(512),
+  summary: z.string().max(500).optional(),
+  content: z.string(),
+});
+export type ReportAttachedReport = z.infer<typeof reportAttachedReportSchema>;
 
 export const reportDesignSchema = z.object({
   key: z.string().min(1).max(128),
@@ -119,6 +188,10 @@ export const reportDesignSchema = z.object({
   title: z.string().min(1).max(200),
   description: z.string().max(8000).optional(),
   kind: z.string().max(40).optional(),
+  overview: reportOverviewSchema.optional(),
+  stages: z.array(reportStageSchema).optional(),
+  workflow: reportWorkflowSchema.optional(),
+  reports: z.array(reportAttachedReportSchema).optional(),
   artboards: z.array(reportArtboardSchema),
   /** Relative to the design library root: `<key>/<slug>`. */
   snapshotPath: z.string().min(1).max(1024),
@@ -203,25 +276,6 @@ export function sanitizeLocalPaths<T>(value: T, roots: readonly string[] = []): 
     return input;
   };
   return walk(value) as T;
-}
-
-export function escapeHtml(value: unknown): string {
-  return String(value ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
-/** JSON safe inside an inline `<script>`: `<` cannot close the tag, separators cannot break an old engine. */
-export function safeJsonForScript(value: unknown): string {
-  return JSON.stringify(value)
-    .replace(/</g, "\\u003c")
-    .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026")
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
 }
 
 /** An artboard file is a relative path inside its design folder; refuse anything that could climb out. */
@@ -364,6 +418,9 @@ function renderDesignCard(design: ReportDesign): string {
 
 /** Offline, read-only index page. Inline style and script only; no remote font, script or image. */
 export function renderReportIndexHtml(snapshot: ExportSnapshot): string {
+  if (snapshot.scope === "design" && snapshot.designs.length === 1 && snapshot.designs[0]!.exportPath) {
+    return renderDesignShareHtml(snapshot, snapshot.designs[0]!);
+  }
   const notesMarkup = snapshot.notes.length
     ? snapshot.notes.map(renderNoteCard).join("\n")
     : `<p class="empty">${L.emptyNotes}</p>`;
@@ -659,6 +716,93 @@ export type ReportIncludeInput = z.infer<typeof reportIncludeInputSchema>;
 /** How the bundle is shared: the built-in LAN server, an offline folder, or a configured remote report-hub. */
 export const reportShareModeSchema = z.enum(["lan", "static", "remote"]);
 export type ReportShareMode = z.infer<typeof reportShareModeSchema>;
+
+/** Which address share links point at: physical LAN, loopback, or a person-configured origin. */
+export const shareHostModeSchema = z.enum(["lan", "local", "custom"]);
+export type ShareHostMode = z.infer<typeof shareHostModeSchema>;
+
+export const shareHostConfigSchema = z.object({
+  mode: shareHostModeSchema,
+  /** Bare IP/host (`100.100.1.1`, `100.100.1.1:18788`) or origin (`https://share.example.com`). */
+  customOrigin: z.string().trim().max(500).refine(value => value === "" || !/[\s\u0000-\u001f]/.test(value), "customOrigin 不能包含空白字符").optional(), // i18n-ignore
+});
+export type ShareHostConfig = z.infer<typeof shareHostConfigSchema>;
+
+export function defaultShareHostConfig(): ShareHostConfig {
+  return { mode: "lan" };
+}
+
+export const shareHostCandidateSchema = z.object({
+  address: z.string().min(1).max(64),
+  kind: z.enum(["lan", "virtual", "local"]),
+  label: z.string().min(1).max(120),
+});
+export type ShareHostCandidate = z.infer<typeof shareHostCandidateSchema>;
+
+const FORBIDDEN_SHARE_HOSTS = new Set(["", "0.0.0.0", "::", "::0", "::1", "localhost", "app", "file", "null", "undefined"]);
+
+export function isShareHostUsable(host: string): boolean {
+  const value = host.trim().toLowerCase();
+  if (FORBIDDEN_SHARE_HOSTS.has(value)) return false;
+  if (value.startsWith(".") || value.endsWith(".")) return false;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(value);
+  if (ipv4) return ipv4.slice(1).every(part => Number(part) <= 255);
+  return value.includes(".");
+}
+
+function sharePath(url: URL): string {
+  const pathname = url.pathname.endsWith("/") ? url.pathname : `${url.pathname}/`;
+  return `${pathname}${url.search}`;
+}
+
+function formatCustomShareUrl(url: URL, origin: string, port: string): string | null {
+  const withScheme = /^https?:\/\//i.test(origin);
+  if (withScheme) {
+    let parsed: URL;
+    try { parsed = new URL(origin); } catch { return null; }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (!isShareHostUsable(parsed.hostname)) return null;
+    const parsedPort = parsed.port || (parsed.protocol === "http:" && /^\d+\.\d+\.\d+\.\d+$/.test(parsed.hostname) ? port : "");
+    const prefix = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.protocol}//${parsed.hostname}${parsedPort ? `:${parsedPort}` : ""}${prefix}${sharePath(url)}`;
+  }
+  const trimmed = origin.replace(/^\/+/, "").replace(/\/+$/, "");
+  const slash = trimmed.indexOf("/");
+  const hostPart = slash === -1 ? trimmed : trimmed.slice(0, slash);
+  const prefix = slash === -1 ? "" : trimmed.slice(slash).replace(/\/+$/, "");
+  const match = /^([^:]+)(?::(\d{1,5}))?$/.exec(hostPart);
+  if (!match) return null;
+  const host = match[1]!;
+  if (!isShareHostUsable(host)) return null;
+  const chosenPort = match[2] ?? port;
+  return `http://${host}${chosenPort ? `:${chosenPort}` : ""}${prefix}${sharePath(url)}`;
+}
+
+/**
+ * Formats a share link for a configured address mode. Pure and shared by the server and the panel:
+ * the result never carries an internal hostname such as `app` or `file`.
+ */
+export function formatShareUrl(rawUrl: string, config: ShareHostConfig | undefined, candidates: readonly ShareHostCandidate[] = []): string {
+  let url: URL;
+  try { url = new URL(rawUrl); } catch { return rawUrl; }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return rawUrl;
+  const port = url.port || (url.protocol === "https:" ? "443" : "80");
+  const mode = config?.mode ?? "lan";
+  if (mode === "custom") {
+    const origin = config?.customOrigin?.trim();
+    if (origin) {
+      const custom = formatCustomShareUrl(url, origin, port);
+      if (custom) return custom;
+    }
+  }
+  if (mode === "local") {
+    return `http://127.0.0.1${url.port ? `:${url.port}` : ""}${sharePath(url)}`;
+  }
+  const lan = candidates.find(candidate => candidate.kind === "lan") ?? candidates.find(candidate => candidate.kind !== "local");
+  let host = lan?.address;
+  if (!host) host = isShareHostUsable(url.hostname) ? url.hostname : candidates.find(candidate => candidate.kind === "local")?.address ?? "127.0.0.1";
+  return `${url.protocol}//${host}${url.port ? `:${url.port}` : ""}${sharePath(url)}`;
+}
 
 export const reportExportRpcInputSchema = z.object({
   scope: reportExportScopeInputSchema,

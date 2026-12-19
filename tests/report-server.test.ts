@@ -1,12 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   clearReportServerState, createReportHubServer, createReportServer, DEFAULT_REPORT_PORT, ensureHubServer, findFreeReportPort,
-  readReportServerState, reportServerStateFile, selectReportHost, stopHubProcess, verifyReportServer, writeReportServerState,
+  listShareHostCandidates, readReportServerState, readShareConfig, reportServerStateFile, selectReportHost, shareConfigFile,
+  stopHubProcess, verifyReportServer, writeReportServerState, writeShareConfig,
 } from "../server/report-server";
 
 const directories: string[] = [];
@@ -264,5 +265,40 @@ describe("report server state safety", () => {
     await stopHubProcess(root);
     expect(await readReportServerState(root)).toBeNull();
     await clearReportServerState(root);
+  });
+});
+
+describe("share address configuration", () => {
+  it("persists mode and custom origin in share-config.json and falls back to LAN on a broken file", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-share-config-"));
+    directories.push(root);
+    expect(await readShareConfig(root)).toEqual({ mode: "lan" });
+    expect(await writeShareConfig(root, { mode: "custom", customOrigin: " https://share.example.com " }))
+      .toEqual({ mode: "custom", customOrigin: "https://share.example.com" });
+    expect(shareConfigFile(root)).toBe(path.join(root, "share-config.json"));
+    expect(JSON.parse(await readFile(shareConfigFile(root), "utf8")))
+      .toEqual({ mode: "custom", customOrigin: "https://share.example.com" });
+    expect(await readShareConfig(root)).toEqual({ mode: "custom", customOrigin: "https://share.example.com" });
+    expect(await writeShareConfig(root, { mode: "local" })).toEqual({ mode: "local" });
+    expect(await readShareConfig(root)).toEqual({ mode: "local" });
+    await writeFile(shareConfigFile(root), "{broken", "utf8");
+    expect(await readShareConfig(root)).toEqual({ mode: "lan" });
+    await writeFile(shareConfigFile(root), JSON.stringify({ mode: "custom", customOrigin: "has space" }), "utf8");
+    expect(await readShareConfig(root)).toEqual({ mode: "lan" });
+  });
+
+  it("lists every non-loopback IPv4 candidate plus loopback with physical LAN first", () => {
+    const candidates = listShareHostCandidates({
+      en0: [{ address: "192.168.1.20", netmask: "255.255.255.0", family: "IPv4", mac: "x", internal: false, cidr: "192.168.1.20/24" }],
+      utun4: [{ address: "100.100.1.1", netmask: "255.255.255.255", family: "IPv4", mac: "x", internal: false, cidr: "100.100.1.1/32" }],
+      lo0: [{ address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4", mac: "x", internal: true, cidr: "127.0.0.1/8" }],
+    } as never);
+    expect(candidates.map(candidate => [candidate.address, candidate.kind])).toEqual([
+      ["192.168.1.20", "lan"],
+      ["100.100.1.1", "virtual"],
+      ["127.0.0.1", "local"],
+    ]);
+    expect(candidates[0]?.label).toContain("en0");
+    expect(candidates[2]?.label).toBe("本机");
   });
 });
