@@ -19,16 +19,18 @@ export class TaxonomyStore {
   private queue: Promise<unknown> = Promise.resolve();
   constructor(private readonly root = join(paseoHome(), "plugin-data", "project-notes"), private readonly lockOptions: FileLockOptions = {}) {}
 
-  async read(legacy: readonly { id: string; name: string }[] = []): Promise<Taxonomy> {
+  async read(legacy: readonly { id: string; name: string }[] | (() => Promise<readonly { id: string; name: string }[]>) = []): Promise<Taxonomy> {
     const { value: stored, exists } = await this.load();
     // The library is its own tree: boards seed it once, when the file is first written. Reading it again never
     // brings back a pool the person deleted, even while that pool's board file still exists.
-    if (exists || !legacy.length) return stored;
+    if (exists) return stored;
+    const seeds = typeof legacy === "function" ? await legacy() : legacy;
+    if (!seeds.length) return stored;
     return withFileLock(this.lock, async owned => {
       const { value: current, exists: nowExists } = await this.load();
       if (nowExists) return current;
       const now = new Date().toISOString();
-      const pools = legacy.map((entry, index): Pool => ({
+      const pools = seeds.map((entry, index): Pool => ({
         id: entry.id, name: entry.name.slice(0, 60), color: COLORS[index % COLORS.length]!, order: index, createdAt: now, repoIds: [],
       }));
       return this.commit({ ...current, pools }, current.revision, owned);

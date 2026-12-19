@@ -4,11 +4,11 @@ import { usePaseo, useRpc, type PluginButtonContentProps, type PluginScreenProps
 import { ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from "react-native";
 import { composerCapabilitiesRpc, composerSearchRpc, interpolateTemplate, noteContext, templateVariables, type ComposerNote } from "../shared/composer";
 import { isOnItsWay, onItsWay, SEND_NOUN_LIMIT, type DeferredView } from "../shared/deferred-rpc";
-import { Badge, Banner, Button, EmptyState, SearchField, fontSize, hue, radius, space, toneColor } from "./kit";
-import { FormField } from "./ui";
+import { Badge, Banner, Button, EmptyState, SearchField, TextField, fontSize, hue, radius, space, toneColor } from "./kit";
+import { filterCachedPrompts, readPromptCache, writePromptCache } from "./composer-cache";
 import { checkPromptSend, promptSource, serverCheck, type SendCheck } from "./composer-send";
 import { DeferredList, useDeferredQueue } from "./deferred";
 import { onItsWayLabel, notePromptKey, promptRecord, rememberUnanswered, requestId, settleRequest, unansweredId } from "./deferred-state";
@@ -18,11 +18,24 @@ import { quickNoteRpc } from "../shared/quick-settings";
 
 function errorMessage(error: unknown) { return error instanceof Error ? error.message.slice(0, 500) : t("composer.operationFailed"); }
 
+/** Desktop floating popovers size to content up to a max height; give them a real width and cap without collapsing ScrollView. */
+function useDesktopPopoverBounds(enabled: boolean) {
+  const { width, height } = useWindowDimensions();
+  if (!enabled) return null;
+  const maxHeight = Math.max(220, Math.min(440, Math.round(height * 0.72) - 80));
+  return {
+    width: Math.min(460, Math.max(320, width - 32)),
+    maxHeight,
+    scrollMaxHeight: Math.max(140, maxHeight - 88),
+  };
+}
+
 /** One delivery of a prompt at a time: the server's ledger keeps it, and every picker reads its list. */
 type DeliveryTarget = { note: ComposerNote; text: string; key: string | null; ready: boolean; delivered: boolean; waitingView: DeferredView | null; preview: boolean };
 
 export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", initialNote = null, onClose, presentation = "screen" }: PluginSurfaceProps & { agentId?: string; initialQuery?: string; initialNote?: ComposerNote | null; onClose?: () => void; presentation?: "screen" | "popover" }) {
   const paseo = usePaseo(), search = useRpc(composerSearchRpc), capabilities = useRpc(composerCapabilitiesRpc), toast = useToast();
+  const desktopPopover = useDesktopPopoverBounds(presentation === "popover" && !layout.compact);
   const [query, setQuery] = useState(initialQuery), [searchQuery, setSearchQuery] = useState(initialQuery);
   const [selected, setSelected] = useState<ComposerNote | null>(initialNote), [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false), [busyKey, setBusyKey] = useState<string | null>(null), [error, setError] = useState<string | null>(null), [confirmation, setConfirmation] = useState<SendCheck | null>(null);
@@ -32,8 +45,35 @@ export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", 
   // The ledger's record of what this picker sent or queued, followed until it is settled.
   const deferred = useDeferredQueue(host.id, agentId), [queuedId, setQueuedId] = useState<string | null>(null);
   const queued = queuedId ? deferred.all.find(view => view.messageId === queuedId) ?? null : null;
-  useEffect(() => { const timer = setTimeout(() => setSearchQuery(query), 180); return () => clearTimeout(timer); }, [query]);
-  const library = useQuery({ queryKey: ["notes-composer", host.id, currentLanguage(), searchQuery], queryFn: () => search({ query: searchQuery, promptsOnly: true }), staleTime: 10_000, refetchOnWindowFocus: false, retry: false });
+  useEffect(() => {
+    if (query === searchQuery) return;
+    if (!query.trim()) { setSearchQuery(query); return; }
+    const timer = setTimeout(() => setSearchQuery(query), 150);
+    return () => clearTimeout(timer);
+  }, [query, searchQuery]);
+  const language = currentLanguage();
+  const cachedAll = readPromptCache(host.id, language);
+  const warm = searchQuery === "" ? cachedAll : undefined;
+  const library = useQuery({
+    queryKey: ["notes-composer", host.id, language, searchQuery],
+    queryFn: async () => {
+      const result = await search({ query: searchQuery, promptsOnly: true });
+      if (searchQuery === "") writePromptCache(language, result, host.id);
+      return result;
+    },
+    ...(warm ? { initialData: warm, initialDataUpdatedAt: 0 } : {}),
+    placeholderData: previous => {
+      if (searchQuery !== "" && cachedAll) {
+        const filtered = filterCachedPrompts(cachedAll, searchQuery);
+        if (filtered) return filtered;
+      }
+      return previous;
+    },
+    staleTime: 30_000,
+    gcTime: 10 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
   const template = selected ? selected.body || selected.title : "";
   const variables = useMemo(() => templateVariables(template), [template]);
   const rendered = useMemo(() => interpolateTemplate(template, values), [template, values]);
@@ -175,12 +215,22 @@ export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", 
     setSelected(item); setValues({}); setConfirmation(null); setError(null); setDelivered(false); setInsertChoice(null); setQueuedId(null);
     setDraft(presentation === "popover" ? findComposerDraft() : null);
   };
-  return <View testID="prompt-picker" style={{ width: "100%", maxWidth: 640, minWidth: 0, flex: 1, minHeight: 0, maxHeight: "100%", gap: space.sm, padding: layout.compact ? space.sm : space.md, backgroundColor: theme.colors.surface0 }}>
+  return <View testID="prompt-picker" style={{
+    width: desktopPopover ? desktopPopover.width : "100%",
+    maxWidth: desktopPopover ? "100%" : 640,
+    minWidth: 0,
+    ...(desktopPopover ? { maxHeight: desktopPopover.maxHeight } : { flexGrow: 1, flexShrink: 1, minHeight: 0, maxHeight: "100%" }),
+    gap: space.sm,
+    padding: layout.compact ? space.sm : space.md,
+    backgroundColor: theme.colors.surface0,
+  }}>
     <View style={{ flexDirection: "row", flexShrink: 0, alignItems: "center", gap: space.sm, minHeight: 28 }}>
       {selected ? <Button theme={theme} label={t("composer.chooseAgain")} icon="ArrowLeft" size="sm" disabled={busy} onPress={() => choose(null)} /> : <Badge theme={theme} label={t("composer.libraryTitle")} tone="violet" icon="Terminal" />}
       {selected ? <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{selected.title}</Text> : null}
     </View>
-    <ScrollView key={`${selected?.id ?? "list"}:${confirmation ? "confirm" : "preview"}:${error ?? ""}`} testID="prompt-picker-scroll" keyboardShouldPersistTaps="handled" nestedScrollEnabled style={{ flex: 1, flexBasis: 0, minHeight: 0 }} contentContainerStyle={{ gap: space.md, paddingBottom: space.xs }}>
+    <ScrollView key={`${selected?.id ?? "list"}:${confirmation ? "confirm" : "preview"}:${error ?? ""}`} testID="prompt-picker-scroll" keyboardShouldPersistTaps="handled" nestedScrollEnabled
+      style={{ flexGrow: 1, flexShrink: 1, minHeight: 0, ...(desktopPopover ? { maxHeight: desktopPopover.scrollMaxHeight } : {}) }}
+      contentContainerStyle={{ gap: space.md, paddingBottom: space.xs }}>
       {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
       {delivered ? <Banner theme={theme} tone="success" message={t("composer.sentNotice")} /> : null}
       {waiting && waitingView?.state === "held" ? <Banner theme={theme} tone="orange" icon="CircleHelp" message={t("composer.heldNotice")} /> : null}
@@ -188,7 +238,7 @@ export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", 
       <DeferredList theme={theme} queue={deferred} />
       {!selected ? <>
         <SearchField theme={theme} value={query} onChangeText={value => setQuery(value.slice(0, 300))} placeholder={t("composer.searchPlaceholder")} accessibilityLabel={t("composer.searchLabel")} grow={false} />
-        {library.isPending ? <ActivityIndicator color={hue(theme, "blue")} /> : null}
+        {library.isPending && !library.data ? <ActivityIndicator color={hue(theme, "blue")} /> : null}
         {library.isError ? <Banner theme={theme} tone="danger" message={errorMessage(library.error)} action={{ label: t("composer.retry"), onPress: () => void library.refetch() }} /> : null}
         {!!library.data?.unavailable && <Banner theme={theme} tone="warning" message={t("composer.unavailableBoards", { count: library.data.unavailable })} />}
         {library.data?.items.map(item => {
@@ -215,7 +265,7 @@ export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", 
         {confirmation && !waiting ? <Banner theme={theme} tone="warning" message={confirmation.plan.confirm ?? t("composer.confirmSend")} /> : null}
         {confirmation?.offer && !waiting ? <Text style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 18 }}>{t("composer.offerDescription", { label: confirmation.offer.label, note: confirmation.offer.note })}</Text> : null}
         {insertChoice !== null ? <Banner theme={theme} tone="warning" message={t("composer.draftChoice")} /> : null}
-        {!confirmation && variables.map(name => <FormField key={name} theme={theme} label={t("composer.variable", { name })} value={values[name] ?? ""} editable={!busy} maxLength={32000} onChangeText={value => { setValues(current => ({ ...current, [name]: value })); setConfirmation(null); setDelivered(false); setQueuedId(null); }} placeholder={t("composer.variablePlaceholder", { name })} />)}
+        {!confirmation && variables.map(name => <TextField key={name} theme={theme} label={t("composer.variable", { name })} value={values[name] ?? ""} editable={!busy} maxLength={32000} onChangeText={value => { setValues(current => ({ ...current, [name]: value })); setConfirmation(null); setDelivered(false); setQueuedId(null); }} placeholder={t("composer.variablePlaceholder", { name })} />)}
         <View style={{ padding: space.md, borderRadius: radius.md, backgroundColor: toneColor(theme, "violet", "soft"), gap: space.sm }}>
           <Text selectable style={{ color: theme.colors.foreground, fontSize: fontSize.body, lineHeight: 22 }}>{rendered.text}</Text>
         </View>
@@ -255,10 +305,16 @@ export function PromptPopover(props: PluginButtonContentProps & { quick?: Pick<Q
  * popover, or on the prompts screen when the 「一键 N」 menu opened it (`params.projectId` and `params.itemId`).
  */
 function QuickFill(props: PluginSurfaceProps & { quick: Pick<QuickEntry, "projectId" | "itemId">; agentId?: string; onClose?: () => void; presentation: "screen" | "popover" }) {
-  const { theme, host, quick, presentation } = props, load = useRpc(quickNoteRpc);
+  const { theme, host, quick, presentation, layout } = props, load = useRpc(quickNoteRpc);
+  const desktopPopover = useDesktopPopoverBounds(presentation === "popover" && !layout.compact);
   const note = useQuery({ queryKey: ["project-notes", "quick-note", host.id, currentLanguage(), quick.projectId, quick.itemId], queryFn: () => load({ projectId: quick.projectId, itemId: quick.itemId }), staleTime: 0, refetchOnWindowFocus: false, retry: false });
   if (note.data) return <PromptPicker key={note.data.id} {...props} initialNote={note.data} />;
-  return <View testID="quick-fill" style={{ width: "100%", maxWidth: presentation === "popover" ? 640 : undefined, flex: 1, minHeight: 0, maxHeight: "100%", alignItems: "center", justifyContent: "center", gap: space.sm, padding: space.lg, backgroundColor: theme.colors.surface0 }}>
+  return <View testID="quick-fill" style={{
+    width: desktopPopover ? desktopPopover.width : "100%",
+    maxWidth: desktopPopover ? "100%" : presentation === "popover" ? 640 : undefined,
+    ...(desktopPopover ? { minHeight: 160, maxHeight: desktopPopover.maxHeight } : { flexGrow: 1, flexShrink: 1, minHeight: 0, maxHeight: "100%" }),
+    alignItems: "center", justifyContent: "center", gap: space.sm, padding: space.lg, backgroundColor: theme.colors.surface0,
+  }}>
     {note.isPending ? <ActivityIndicator color={hue(theme, "violet")} />
       : <Banner theme={theme} tone={note.isError ? "danger" : "warning"} message={note.isError ? errorMessage(note.error) : t("composer.quickGone")} />}
   </View>;

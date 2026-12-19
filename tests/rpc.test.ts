@@ -658,6 +658,12 @@ describe("launch RPCs", () => {
       workType: "bug",
       poolId: null,
     });
+    expect(await call(spaceDraftRpc, { agentId: "agent-space", refine: false })).toEqual({
+      title: "登录页点不动了",
+      body: "登录页点不动了，一直转圈\n\n补一句：只在 Safari 复现",
+      workType: "bug",
+      poolId: null,
+    });
   });
 
   it("types a note in a Space: created in the inbox, linked at once, starting in the Space's repository", async () => {

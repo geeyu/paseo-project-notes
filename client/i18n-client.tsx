@@ -207,10 +207,19 @@ export function createClientI18n(client: PluginClientContext, options: {
     const first = await client.rpc(i18nCatalogRpc, { device, have: full && current.hash ? current.hash : undefined, part: 0 });
     if (first.status === "unchanged") return;
     let text = first.text;
-    for (let part = 1; part < first.parts; part++) {
-      const next = await client.rpc(i18nCatalogRpc, { device, hash: first.hash, part });
-      if (next.status !== "ok" || next.hash !== first.hash || next.part !== part || next.parts !== first.parts) throw new Error("The language catalog changed while loading.");
-      text += next.text;
+    if (first.parts > 1) {
+      const rest = await Promise.all(
+        Array.from({ length: first.parts - 1 }, (_, index) => {
+          const part = index + 1;
+          return client.rpc(i18nCatalogRpc, { device, hash: first.hash, part }).then(next => {
+            if (next.status !== "ok" || next.hash !== first.hash || next.part !== part || next.parts !== first.parts) {
+              throw new Error("The language catalog changed while loading.");
+            }
+            return next.text;
+          });
+        }),
+      );
+      text += rest.join("");
     }
     const catalog = JSON.parse(text) as Catalog;
     const fresh = { language: first.language, hash: first.hash, catalog };

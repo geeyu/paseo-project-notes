@@ -1,10 +1,11 @@
 import { t } from "../shared/text";
-import { onTextChange } from "../shared/i18n";
+import { currentLanguage, onTextChange } from "../shared/i18n";
 import { useI18n } from "./i18n-client";
 import type { PluginButtonContentProps, PluginButtonIconProps, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
 import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
 import { createElement, useEffect, type ComponentType } from "react";
 import { Dimensions } from "react-native";
+import { writePromptCache } from "./composer-cache";
 import { onComposerNotice, showComposerNotice } from "./composer-notice";
 import type { AgentDirectory, AgentLite } from "./agent-directory";
 import type { QuickStore } from "./quick-store";
@@ -113,9 +114,11 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     if (stopped || probe.state === "loading" || (probe.state === "ready" && !force)) return;
     probe.state = "loading";
     const sequence = ++probeSequence;
+    const language = currentLanguage();
     client.rpc(composerSearchRpc, { query: "", promptsOnly: true }).then(result => {
       if (sequence !== probeSequence) return;
       const items = typeof result === "object" && result !== null && "items" in result && Array.isArray(result.items) ? result.items : [];
+      writePromptCache(language, result);
       probe.count = items.length;
       probe.state = "ready";
       for (const listener of [...probe.listeners]) listener();
@@ -130,6 +133,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   function setPromptCount(count: number) {
     if (stopped) return;
     const next = Math.max(0, Math.floor(count));
+    if (next === 0) writePromptCache(currentLanguage(), { items: [], truncated: false, unavailable: 0 });
     if (probe.count === next && probe.state === "ready") return;
     probeSequence++;
     probe.count = next;

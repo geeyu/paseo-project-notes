@@ -14,6 +14,7 @@ vi.mock("../client/web", () => ({ findComposerDraft: () => host.draft }));
 // The queue rows' breathing and flash (kit motion) are drawn by Animated; here only what they wrap matters.
 vi.mock("../client/motion", () => ({ Breathe: ({ children }: { children: unknown }) => children, Flash: () => null, useChangeCount: () => 0 }));
 import { PromptPicker, PromptPopover, PromptScreen } from "../client/composer";
+import { resetPromptCache, writePromptCache } from "../client/composer-cache";
 import { promptKey } from "../client/deferred-state";
 import { noteContext } from "../shared/composer";
 
@@ -41,6 +42,7 @@ const keep = (view: View) => { queue = [view, ...queue.filter(entry => entry.mes
 beforeEach(() => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   (globalThis as Record<string, unknown>).IS_REACT_NATIVE_TEST_ENVIRONMENT = true;
+  resetPromptCache();
   host.copies.length = 0; host.toasts.length = 0; host.send.mockReset(); host.rpc.clear(); host.draft = null;
   queue = []; calls.length = 0; answers = [];
   host.refresh.mockResolvedValue({ agent: { id: "agent-1", provider: "codex", status: "idle", pendingPermissions: [], archivedAt: null } });
@@ -76,24 +78,39 @@ describe("prompt picker", () => {
   async function ready(presentation: "screen" | "popover" = "screen") { await mount(presentation); await press("选择指令：评审方案"); await fill("变量：项目", "示例应用"); }
   async function confirm() { await ready(); await press("发送给当前 Agent"); }
 
-  it("keeps the picker and quick-fill containers flexible, with sticky single-line actions", async () => {
+  it("keeps the picker and quick-fill containers flexible without flexBasis:0 collapse, and bounds desktop popovers cleanly", async () => {
     await mount("popover");
     const root = renderer.root.find(node => is(node, "View") && node.props.testID === "prompt-picker");
     expect(root.props.style.height).toBeUndefined();
-    expect(root.props.style).toMatchObject({ flex: 1, minHeight: 0, maxHeight: "100%" });
+    expect(root.props.style).toMatchObject({ flexGrow: 1, flexShrink: 1, minHeight: 0, maxHeight: "100%" });
     const scroll = renderer.root.find(node => is(node, "ScrollView") && node.props.testID === "prompt-picker-scroll");
-    expect(scroll.props.style).toMatchObject({ flex: 1, flexBasis: 0, minHeight: 0 });
+    expect(scroll.props.style).toMatchObject({ flexGrow: 1, flexShrink: 1, minHeight: 0 });
+    expect(scroll.props.style.flexBasis).toBeUndefined();
     await press("选择指令：评审方案");
     const actions = renderer.root.find(node => is(node, "View") && node.props.testID === "prompt-picker-actions");
     expect(actions.props.style.flexShrink).toBe(0);
     expect(actions.props.style.flexWrap).toBe("nowrap");
+    // Desktop floating popovers size to content: ScrollView must never use flexBasis:0 and gets a bounded width + maxHeight.
+    await act(async () => renderer.unmount());
+    await act(async () => {
+      renderer = create(createElement(QueryClientProvider, { client: new QueryClient() },
+        createElement(PromptPicker, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: false, platform: "web" }, agentId: "agent-1", presentation: "popover" })));
+    });
+    await settle();
+    const desktopRoot = renderer.root.find(node => is(node, "View") && node.props.testID === "prompt-picker");
+    expect(typeof desktopRoot.props.style.width).toBe("number");
+    expect(desktopRoot.props.style.width).toBeGreaterThanOrEqual(320);
+    expect(typeof desktopRoot.props.style.maxHeight).toBe("number");
+    const desktopScroll = renderer.root.find(node => is(node, "ScrollView") && node.props.testID === "prompt-picker-scroll");
+    expect(desktopScroll.props.style.flexBasis).toBeUndefined();
+    expect(typeof desktopScroll.props.style.maxHeight).toBe("number");
     host.rpc.set("project-notes.quick.note", async () => null);
     await act(async () => renderer.unmount());
     await act(async () => { renderer = create(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(PromptPopover, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, context: "agent", workspaceId: "ws-1", agentId: "agent-1", close: () => {}, quick: { projectId: plainNote.projectId, itemId: plainNote.id } } as never))); });
     await settle();
     const quick = renderer.root.find(node => is(node, "View") && node.props.testID === "quick-fill");
     expect(quick.props.style.height).toBeUndefined();
-    expect(quick.props.style).toMatchObject({ flex: 1, minHeight: 0, maxHeight: "100%" });
+    expect(quick.props.style).toMatchObject({ flexGrow: 1, flexShrink: 1, minHeight: 0, maxHeight: "100%" });
   });
 
   it("plain prompts copy and send straight from the list, once", async () => {
@@ -585,6 +602,25 @@ describe("prompt picker", () => {
     expect(host.copies).toEqual(["请检查 示例应用 的实现"]);
     expect(renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "填入输入框")).toHaveLength(0);
     expect(sends()).toEqual([]);
+  });
+
+  it("renders warm probed prompts immediately on a fresh mount without spinning while refreshing in the background", async () => {
+    writePromptCache("zh-CN", { items: [plainNote], truncated: false, unavailable: 0 });
+    let resolveSearch!: (value: { items: unknown[]; truncated: boolean; unavailable: number }) => void;
+    host.rpc.set("project-notes.composer.search", () => new Promise(resolve => { resolveSearch = resolve; }));
+    await act(async () => {
+      renderer = create(createElement(QueryClientProvider, { client: new QueryClient() },
+        createElement(PromptPicker, { theme, host: { id: "host-1", label: "示例主机" }, layout: { compact: true, platform: "web" }, agentId: "agent-1", presentation: "popover" })));
+    });
+    // Zero spinner and instant cached items while the background refresh is still pending.
+    expect(renderer.root.findAll(node => is(node, "ActivityIndicator"))).toHaveLength(0);
+    expect(json()).toContain("每日站会");
+    await act(async () => {
+      resolveSearch({ items: [note, plainNote], truncated: false, unavailable: 0 });
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+    expect(json()).toContain("评审方案");
+    expect(json()).toContain("每日站会");
   });
 });
 

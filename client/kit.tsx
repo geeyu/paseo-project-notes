@@ -122,7 +122,7 @@ const hoverable = (state: unknown) => state as Interaction;
 export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 /** `grow` fills the free space of a row from the label's own width; a basis of 0 would collapse it inside a column on native. */
 export function Button({ theme, label, icon, onPress, variant = "secondary", size = "md", disabled = false, busy = false, grow = false, tone, accessibilityLabel, testID }: {
-  theme: PluginTheme; label: string; icon?: string; onPress: () => void; variant?: ButtonVariant; size?: "sm" | "md";
+  theme: PluginTheme; label: string; icon?: string; onPress: () => void; variant?: ButtonVariant; size?: "sm" | "md" | "lg";
   disabled?: boolean; busy?: boolean; grow?: boolean; accessibilityLabel?: string; testID?: string;
   /** Colors a secondary/ghost button (tinted ground, colored label) — e.g. 跳过评审 amber, 合并 green. */ tone?: Tone;
 }) {
@@ -131,14 +131,15 @@ export function Button({ theme, label, icon, onPress, variant = "secondary", siz
   const background = variant === "primary" ? colors.accent : tint ? toneColor(theme, tint, "soft") : variant === "secondary" ? colors.surface2 : "transparent";
   const foreground = variant === "primary" ? colors.accentForeground : tint ? toneColor(theme, tint, "text") : variant === "ghost" ? colors.foregroundMuted : colors.foreground;
   const inactive = disabled || busy;
+  const height = size === "sm" ? control.sm : size === "lg" ? 42 : control.md;
   return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? label} accessibilityState={{ disabled: inactive, busy }} {...aria({ busy: busy || undefined })} disabled={inactive} onPress={onPress} hitSlop={touchSlop}
     style={state => {
       const { pressed, hovered } = hoverable(state);
-      return [{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 2, minHeight: size === "sm" ? control.sm : control.md, paddingHorizontal: size === "sm" ? 10 : space.md, borderRadius: radius.md, backgroundColor: background, borderWidth: tint ? hairline : 0, borderColor: tint ? toneColor(theme, tint, "line") : colors.border, opacity: disabled ? 0.45 : pressed ? 0.8 : 1 },
+      return [{ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 2, minHeight: height, paddingHorizontal: size === "sm" ? 10 : size === "lg" ? space.lg : space.md, borderRadius: radius.md, backgroundColor: background, borderWidth: tint ? hairline : 0, borderColor: tint ? toneColor(theme, tint, "line") : colors.border, opacity: disabled ? 0.45 : pressed ? 0.8 : 1 },
         hovered && !inactive && variant !== "primary" && !tint ? { backgroundColor: variant === "secondary" ? colors.surface2 : colors.surface1 } : null, grow ? { flexGrow: 1, flexShrink: 1, minWidth: 0 } : null];
     }}>
     {busy ? <ActivityIndicator size="small" color={foreground} /> : icon ? <Icon name={icon} size={size === "sm" ? 14 : 16} color={foreground} /> : null}
-    <Text numberOfLines={1} style={{ color: foreground, fontSize: size === "sm" ? fontSize.small : fontSize.body, fontWeight: variant === "primary" ? "500" : "400" }}>{label}</Text>
+    <Text numberOfLines={1} style={{ color: foreground, fontSize: size === "sm" ? fontSize.small : fontSize.body, fontWeight: size === "lg" ? "600" : variant === "primary" ? "500" : "400" }}>{label}</Text>
   </Pressable>;
 }
 
@@ -407,13 +408,13 @@ export function SearchField({ theme, value, onChangeText, placeholder = t("kitUi
   </View>;
 }
 
-export function TextField({ theme, label, value, onChangeText, placeholder, multiline = false, minHeight, autoFocus = false, editable = true, hint }: {
-  theme: PluginTheme; label: string; value: string; onChangeText: (value: string) => void; placeholder?: string; multiline?: boolean; minHeight?: number; autoFocus?: boolean; editable?: boolean; hint?: string;
+export function TextField({ theme, label, value, onChangeText, placeholder, multiline = false, minHeight, maxLength, autoFocus = false, editable = true, hint }: {
+  theme: PluginTheme; label: string; value: string; onChangeText: (value: string) => void; placeholder?: string; multiline?: boolean; minHeight?: number; maxLength?: number; autoFocus?: boolean; editable?: boolean; hint?: string;
 }) {
   const { colors } = theme, { input, seed, generation, onType } = useOwnedText(value, onChangeText, autoFocus && editable);
   return <View style={{ gap: space.xs + 2 }}>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
-    <TextInput key={generation} ref={input} accessibilityLabel={label} defaultValue={seed} onChangeText={onType} placeholder={placeholder} placeholderTextColor={colors.foregroundMuted} multiline={multiline} editable={editable}
+    <TextInput key={generation} ref={input} accessibilityLabel={label} defaultValue={seed} onChangeText={onType} placeholder={placeholder} placeholderTextColor={colors.foregroundMuted} multiline={multiline} maxLength={maxLength} editable={editable}
       textAlignVertical={multiline ? "top" : "center"} style={{ color: colors.foreground, backgroundColor: colors.surface2, borderRadius: radius.md, minHeight: minHeight ?? (multiline ? 120 : 36), paddingHorizontal: space.md, paddingVertical: space.sm, fontSize: fontSize.body, lineHeight: 20, opacity: editable ? 1 : 0.6 }} />
     {hint ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{hint}</Text> : null}
   </View>;

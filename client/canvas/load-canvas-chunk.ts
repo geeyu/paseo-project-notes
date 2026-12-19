@@ -37,10 +37,19 @@ async function fetchFromRpc(callRpc: CallRpc): Promise<CanvasChunkModule> {
   if (first.api !== CANVAS_CHUNK.api) throw mismatch();
   if (first.name !== CANVAS_CHUNK.name || first.part !== 0 || first.parts < 1) throw new Error(t("kitLazy.invalidPart"));
   let code = first.code;
-  for (let part = 1; part < first.parts; part++) {
-    const reply: typeof first = await callRpc(getClientChunk, { name: first.name, hash: first.hash, part });
-    if (reply.api !== first.api || reply.hash !== first.hash || reply.name !== first.name || reply.part !== part || reply.parts !== first.parts) throw new Error(t("kitLazy.updated"));
-    code += reply.code;
+  if (first.parts > 1) {
+    const rest = await Promise.all(
+      Array.from({ length: first.parts - 1 }, (_, index) => {
+        const part = index + 1;
+        return callRpc(getClientChunk, { name: first.name, hash: first.hash, part }).then((reply: typeof first) => {
+          if (reply.api !== first.api || reply.hash !== first.hash || reply.name !== first.name || reply.part !== part || reply.parts !== first.parts) {
+            throw new Error(t("kitLazy.updated"));
+          }
+          return reply.code;
+        });
+      }),
+    );
+    code += rest.join("");
   }
   const factory = (0, eval)(code) as (resolve: (name: string) => unknown) => { default?: () => { api?: number; createSurfaces?: (client: unknown, extras: unknown) => unknown } };
   const chunk = factory(hostRequire()).default?.();

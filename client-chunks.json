@@ -12,6 +12,12 @@
     "api": 1
   },
   {
+    "name": "prompt",
+    "entry": "prompt-chunk.client.tsx",
+    "manifest": "PROMPT_CHUNK",
+    "api": 1
+  },
+  {
     "name": "quick",
     "entry": "quick-chunk.client.tsx",
     "manifest": "QUICK_CHUNK",

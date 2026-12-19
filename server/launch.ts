@@ -922,8 +922,11 @@ export class LaunchService {
     paseo: Paseo,
     options: { pools?: ReadonlyArray<{ id: string; name: string }>; analyze?: (input: AnalyzeInput) => Promise<AnalyzeResult> } = {},
   ): Promise<{ title: string; body: string; workType: "requirement" | "bug" | "chore"; poolId: string | null }> {
-    const page = await withTimeout(paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 60, projection: "projected" }), 8_000, t("serverLaunch.timelineTimeout")) as
-      { entries?: unknown[]; rows?: unknown[] } | null;
+    const [page, agentTitle] = await Promise.all([
+      withTimeout(paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 60, projection: "projected" }), 8_000, t("serverLaunch.timelineTimeout")) as
+        Promise<{ entries?: unknown[]; rows?: unknown[] } | null>,
+      readAgentTitle(paseo, agentId),
+    ]);
     const said: string[] = [];
     const seen = new Set<string>();
     for (const row of page?.entries ?? page?.rows ?? []) {
@@ -937,7 +940,6 @@ export class LaunchService {
     }
     const body = said.join("\n\n").slice(0, 32000);
     const pools = options.pools ?? [];
-    const agentTitle = await readAgentTitle(paseo, agentId);
     const localTitle = conciseDraftTitle(said);
     const fallbackTitle = agentTitle || localTitle || t("serverLaunch.newNoteTitle");
     const local = inferFields({ title: fallbackTitle, body, kind: "task", pools, knownTags: [] });

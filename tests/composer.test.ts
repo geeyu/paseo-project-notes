@@ -111,4 +111,19 @@ describe("composer library", () => {
     expect(found.truncated).toBe(true);
     expect(found.items[0]!.title).toBe("提示词 0");
   });
+
+  it("returns immediately without blocking on slow project listing for inbox prompts or stale-while-revalidate caches", async () => {
+    await store.write({ projectId: "__inbox__", requestId: "inbox-prompt-1", operation: { type: "create", fields: { ...fields, title: "随手指令" } } });
+    const hangingPaseo = { projects: { list: vi.fn(() => new Promise(() => {})), subscribe: () => () => {} } } as unknown as PaseoApi;
+    const inboxOnly = await library.search(hangingPaseo, "", true);
+    expect(inboxOnly.items.map(item => item.title)).toEqual(["随手指令"]);
+    expect(inboxOnly.items[0]!.projectName).toBe("随手记");
+
+    // Once project names have been cached once, an invalidation refreshes in the background without stalling search.
+    await store.write({ projectId: "p1", requestId: "proj-prompt-1", operation: { type: "create", fields: { ...fields, title: "项目指令" } } });
+    await library.search(paseo, "", true);
+    projects.invalidate();
+    const fastStale = await library.search(hangingPaseo, "", true);
+    expect(fastStale.items.map(item => item.title)).toContain("项目指令");
+  });
 });
