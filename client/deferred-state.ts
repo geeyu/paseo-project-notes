@@ -45,7 +45,7 @@ export function promptKey(text: string): string { return contentKey(["notes", te
 /** Stable identity across display languages, compatible with keys already written by Chinese-only versions. */
 export function notePromptKey(note: Pick<ComposerNote, "id" | "title">, body: string): string {
   // i18n-ignore: Legacy persisted-key encoding, never displayed or sent; changing it would bypass duplicate protection.
-  const identity = `来源：手记 #${note.id}\n${note.title}${body ? `\n\n${body}` : ""}`;
+  const identity = `来源：记录 #${note.id}\n${note.title}${body ? `\n\n${body}` : ""}`;
   return promptKey(identity);
 }
 

@@ -89,18 +89,14 @@ function usableAgentTitle(raw: unknown): string | null {
   return title && !PLACEHOLDER_TITLES.test(title) ? title : null;
 }
 
-/** Reads the agent's own Paseo title; a missing reader or a failed lookup is simply "no title". */
-async function readAgentTitle(paseo: Paseo, agentId: string): Promise<string | null> {
-  const pick = (value: unknown): string | null => {
+/** Reads the agent's own Paseo title and project ID; a missing reader or failed lookup leaves each field null. */
+async function readAgentContext(paseo: Paseo, agentId: string): Promise<{ title: string | null; projectId: string | null }> {
+  const pick = (value: unknown): { title: string | null; projectId: string | null } | null => {
     if (!value || typeof value !== "object") return null;
-    if ("title" in value) {
-      const direct = usableAgentTitle(value.title);
-      if (direct) return direct;
-    }
-    if ("agent" in value && value.agent && typeof value.agent === "object" && "title" in value.agent) {
-      return usableAgentTitle(value.agent.title);
-    }
-    return null;
+    const record = ("agent" in value && value.agent && typeof value.agent === "object" ? value.agent : value) as Record<string, unknown>;
+    const title = usableAgentTitle(record.title);
+    const projectId = typeof record.projectId === "string" && record.projectId.trim() ? record.projectId.trim() : null;
+    return title || projectId ? { title, projectId } : null;
   };
   try {
     const ref: unknown = paseo.agents.ref(agentId);
@@ -109,16 +105,16 @@ async function readAgentTitle(paseo: Paseo, agentId: string): Promise<string | n
         : "refresh" in ref && typeof ref.refresh === "function" ? ref.refresh
         : null;
       if (read) {
-        const title = pick(await withTimeout(Promise.resolve(read.call(ref)), 1_500, t("serverLaunch.timelineTimeout")));
-        if (title) return title;
+        const found = pick(await withTimeout(Promise.resolve(read.call(ref)), 1_500, t("serverLaunch.timelineTimeout")));
+        if (found) return found;
       }
     }
   } catch { /* try the directory next */ }
   try {
     const listed = await withTimeout(paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } }), 1_500, t("serverLaunch.timelineTimeout"));
     const entry = listed.entries?.find(candidate => candidate?.agent?.id === agentId);
-    return entry ? pick(entry.agent) : null;
-  } catch { return null; }
+    return (entry ? pick(entry.agent) : null) ?? { title: null, projectId: null };
+  } catch { return { title: null, projectId: null }; }
 }
 
 /** One concise line from what the user said: filler lead-ins stripped, first clause, capped so it never reads as a transcript. */
@@ -920,12 +916,12 @@ export class LaunchService {
   async draftFromAgent(
     agentId: string,
     paseo: Paseo,
-    options: { pools?: ReadonlyArray<{ id: string; name: string }>; analyze?: (input: AnalyzeInput) => Promise<AnalyzeResult> } = {},
+    options: { pools?: ReadonlyArray<{ id: string; name: string; repoIds?: readonly string[] }>; analyze?: (input: AnalyzeInput) => Promise<AnalyzeResult> } = {},
   ): Promise<{ title: string; body: string; workType: "requirement" | "bug" | "chore"; poolId: string | null }> {
-    const [page, agentTitle] = await Promise.all([
+    const [page, agentContext] = await Promise.all([
       withTimeout(paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 60, projection: "projected" }), 8_000, t("serverLaunch.timelineTimeout")) as
         Promise<{ entries?: unknown[]; rows?: unknown[] } | null>,
-      readAgentTitle(paseo, agentId),
+      readAgentContext(paseo, agentId),
     ]);
     const said: string[] = [];
     const seen = new Set<string>();
@@ -940,12 +936,16 @@ export class LaunchService {
     }
     const body = said.join("\n\n").slice(0, 32000);
     const pools = options.pools ?? [];
+    const agentTitle = agentContext.title;
     const localTitle = conciseDraftTitle(said);
     const fallbackTitle = agentTitle || localTitle || t("serverLaunch.newNoteTitle");
     const local = inferFields({ title: fallbackTitle, body, kind: "task", pools, knownTags: [] });
+    const repoPoolId = agentContext.projectId
+      ? pools.find(pool => pool.repoIds?.includes(agentContext.projectId!))?.id ?? null
+      : null;
     let title = fallbackTitle;
     let workType = local.workType;
-    let poolId = local.poolId;
+    let poolId = local.poolId ?? repoPoolId;
     if (options.analyze && body.trim()) {
       try {
         const result = await options.analyze({
@@ -953,7 +953,7 @@ export class LaunchService {
           title: agentTitle ?? localTitle,
           body,
           kind: "task",
-          pools: [...pools],
+          pools: pools.map(({ id, name }) => ({ id, name })),
           knownTags: [],
         });
         if (result.source === "ai" && result.suggestion) {

@@ -121,7 +121,7 @@ export function resolveProject(ref: string | undefined, projects: readonly Board
   }
   const wanted = ref.trim();
   // i18n-ignore: the original Chinese CLI alias remains accepted as input for existing scripts.
-  if (wanted === "inbox" || wanted === "随手记" || wanted === INBOX_PROJECT_ID) return inbox();
+  if (wanted === "inbox" || wanted === "未分类" || wanted === "随手记" || wanted === INBOX_PROJECT_ID) return inbox();
   const byId = projects.find(p => p.id === wanted); if (byId) return byId;
   if (path.isAbsolute(wanted)) { const found = byPath(wanted); if (found) return found; throw new CliError(t("cli.pathNoProject", { wanted })); }
   const lower = wanted.toLowerCase();

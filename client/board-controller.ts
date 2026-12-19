@@ -351,8 +351,13 @@ export function useBoardController({ host, navigation, services, params, default
       setSheet({ mode: "editor", returnTo: itemKey(parent), editor: { original: null, ...draft } });
       return;
     }
-    const filedPool = kind === "task" && selection.kind === "pool" ? selection.poolId : activeFilter?.poolId ?? null;
-    setSheet({ mode: "editor", returnTo, editor: { original: null, ...rootDraft({ kind, status, filedPool, defaultProjectId, projects, defaultRepoFor }) } });
+    const filedPool = kind === "task" && selection.kind === "pool" ? selection.poolId : activeFilter?.poolId ?? filters.poolId ?? null;
+    const draft = rootDraft({ kind, status, filedPool, defaultProjectId, projects, defaultRepoFor });
+    if (kind === "task") {
+      if (filters.workType !== "all") draft.fields = { ...draft.fields, workType: filters.workType };
+      if (filters.priority === "high") draft.fields = { ...draft.fields, priority: "high" };
+    }
+    setSheet({ mode: "editor", returnTo, editor: { original: null, ...draft } });
   };
   const closeSheet = () => { if (sheet?.mode === "editor" && inFlight.current) return; setSheet(null); setDetailStack([]); setOperationError(null); };
   const cancelEditor = () => {
@@ -397,10 +402,8 @@ export function useBoardController({ host, navigation, services, params, default
     const { fields, fill } = inferDraftFields({ creating, fields: draftInput, pools, knownTags });
     if (!fields.title.trim()) { setOperationError(t(creating ? "schema.bodyRequired" : "schema.titleRequired")); return; }
     if (creating) {
-      // A new card must be visible where it lands: clear any narrowing that would hide it.
-      setFilters({ kind: fields.kind, includeTrash: false, workType: "all", priority: "all", poolId: null });
-      setSearch("");
-      if (selection.kind === "needs" || selection.kind === "doing" || selection.kind === "bugs" || selection.kind === "filter") setSelection({ kind: "all" });
+      // Preserve the user's active filters, search and selection until explicitly cleared; only leave trash / switch kind.
+      setFilters({ kind: fields.kind, includeTrash: false });
       if (fields.kind === "task") openSection(`status:${fields.status}`);
       setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
       // The dialog is done; the write and the agent's refinement continue in the background.

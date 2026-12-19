@@ -844,4 +844,29 @@ describe("project scope and quick filters", () => {
     await act(async () => { await Promise.resolve(); });
     expect(texts(root).join("\n")).not.toContain("上线检查");
   });
+
+  it("preserves active filters after creating a new task until explicitly cleared", async () => {
+    applyWrites();
+    const root = await mount();
+    await press(root, "筛选");
+    await press(root, "Git 项目");
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "filter-priority-high").props.onPress());
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "filter-apply").props.onPress());
+    expect(root.findAll(node => is(node, "View") && node.props.testID === "active-filter-pool").length).toBe(1);
+    expect(root.findAll(node => is(node, "View") && node.props.testID === "active-filter-priority").length).toBe(1);
+
+    await press(root, "新建任务");
+    const body = root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文");
+    await act(async () => body.props.onChangeText("在筛选下新建的高优任务"));
+    await press(root, "创建");
+    await advance(0);
+
+    // Active pool and priority filters stay visible above the board after task creation.
+    expect(root.findAll(node => is(node, "View") && node.props.testID === "active-filter-pool").length).toBe(1);
+    expect(root.findAll(node => is(node, "View") && node.props.testID === "active-filter-priority").length).toBe(1);
+    expect(writes().at(-1)!.input.operation).toMatchObject({
+      type: "create",
+      fields: { kind: "task", priority: "high", poolId: "prj_git" },
+    });
+  });
 });

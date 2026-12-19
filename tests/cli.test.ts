@@ -80,7 +80,7 @@ describe("runCli", () => {
     expect((await runJson("add", "--title", "巡检")).projectId).toBe("prj_billing");
     expect((await runJson("add", "--title", "随手", "--project", "inbox", "--kind", "idea")).projectId).toBe(INBOX_PROJECT_ID);
     const listed = await runJson("list");
-    expect(listed.items.map((item: any) => item.projectName).sort()).toEqual(["随手记", "billing_service"].sort());
+    expect(listed.items.map((item: any) => item.projectName).sort()).toEqual(["未分类", "billing_service"].sort());
   });
   it("updates with the current revision, hides done tasks by default, and is idempotent per request id", async () => {
     const { run, runJson } = await harness();
@@ -199,7 +199,7 @@ describe("CLI human output", () => {
 
   it("describes the inbox with the same wording as the plugin", async () => {
     const { run } = await harness();
-    expect((await run("projects")).text).toContain(`__inbox__\t随手记\t（${INBOX_DESCRIPTION}）`);
+    expect((await run("projects")).text).toContain(`__inbox__\t未分类\t（${INBOX_DESCRIPTION}）`);
   });
 });
 
