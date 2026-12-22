@@ -126,8 +126,12 @@ function SlideFrame({
   }
 
   const availW = containerWidth > 0 ? Math.max(280, containerWidth - (isPhone ? 48 : 0)) : boardWidth;
-  const scale = zoom === "actual" ? 1 : Math.min(1, availW / boardWidth);
-  const scaledW = Math.round(boardWidth * scale);
+  // Responsive desktop pages (!height) expand smoothly to fill wide cards at native 1:1 sharpness;
+  // narrower viewports scale down cleanly without horizontal overflow; fixed slides & phones stay centered.
+  const expandToFill = zoom === "fit" && !isPhone && !artboard.height && availW > boardWidth;
+  const renderWidth = expandToFill ? availW : boardWidth;
+  const scale = zoom === "actual" ? 1 : Math.min(1, availW / renderWidth);
+  const scaledW = Math.round(renderWidth * scale);
   const scaledH = Math.round(measuredHeight * scale);
 
   return createElement(
@@ -138,7 +142,7 @@ function SlideFrame({
         width: "100%",
         overflowX: zoom === "actual" ? "auto" : "hidden",
         display: "flex",
-        justifyContent: zoom === "actual" && boardWidth > availW ? "flex-start" : "center",
+        justifyContent: zoom === "actual" && renderWidth > availW ? "flex-start" : "center",
         padding: isPhone ? "24px 16px" : "0",
         backgroundColor: isPhone ? colors.surface0 : "#ffffff",
       },
@@ -169,7 +173,7 @@ function SlideFrame({
           position: "absolute",
           top: 0,
           left: 0,
-          width: `${boardWidth}px`,
+          width: `${renderWidth}px`,
           height: `${measuredHeight}px`,
           border: 0,
           display: "block",
@@ -324,7 +328,7 @@ export function DesktopPresent({
   const goal = view.manifest?.overview?.goal ?? view.manifest?.overview?.summary ?? view.manifest?.description ?? "";
 
   const content = (
-    <View style={{ width: "100%", maxWidth: 1320, alignSelf: "center", paddingHorizontal: 28, paddingTop: 22, paddingBottom: 64, gap: 24 }}>
+    <View style={{ width: "100%", paddingHorizontal: 24, paddingTop: 20, paddingBottom: 64, gap: 24 }}>
       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12, paddingHorizontal: 18, paddingVertical: 14, borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
         <View style={{ flex: 1, minWidth: 220, gap: 4 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -412,10 +416,20 @@ export function DesktopPresent({
   );
 
   if (Platform.OS === "web" && typeof document !== "undefined") {
-    return createElement("div", {
-      ref: scrollRef,
-      style: { flex: 1, minHeight: 0, width: "100%", height: "100%", overflowY: "auto", overflowX: "hidden", backgroundColor: colors.surface0 },
-    }, content);
+    return createElement(
+      "div",
+      {
+        ref: scrollRef,
+        style: { flex: 1, minHeight: 0, width: "100%", height: "100%", overflowY: "auto", overflowX: "hidden", backgroundColor: colors.surface0 },
+      },
+      createElement(
+        "div",
+        {
+          style: { width: "100%", maxWidth: "1680px", margin: "0 auto", boxSizing: "border-box" },
+        },
+        content,
+      ),
+    );
   }
-  return <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, backgroundColor: colors.surface0 }}>{content}</View>;
+  return <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, alignItems: "center", backgroundColor: colors.surface0 }}><View style={{ width: "100%", maxWidth: 1680 }}>{content}</View></View>;
 }

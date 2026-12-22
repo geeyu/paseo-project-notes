@@ -469,7 +469,7 @@ body.sidebar-collapsed { grid-template-columns:0 minmax(0,1fr); }
 #frame-scale { position:relative; overflow:hidden; background:var(--surface); border:1px solid var(--line); box-shadow:var(--shadow); flex-shrink:0; }
 .stage-wrap.phone #frame-scale { border-radius:28px; border:6px solid var(--surface); box-shadow:0 18px 50px rgba(16,24,40,.16), 0 0 0 1px var(--line); }
 #stage-frame { position:absolute; top:0; left:0; border:0; background:#fff; transform-origin:top left; display:block; }
-.deck-wrap { max-width:1320px; margin:0 auto; padding:24px 28px 64px; display:flex; flex-direction:column; gap:24px; }
+.deck-wrap { width:100%; max-width:1680px; margin:0 auto; padding:20px 24px 64px; display:flex; flex-direction:column; gap:24px; }
 .deck-hero { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px; padding:16px 20px; background:var(--surface); border:1px solid var(--line); border-radius:14px; }
 .deck-hero-main { flex:1; min-width:240px; display:flex; flex-direction:column; gap:5px; }
 .deck-hero-title-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
@@ -739,13 +739,16 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     }
     var rect = wrap.getBoundingClientRect();
     var padX = isPhone ? 28 : 0;
-    var availW = Math.max(240, (rect.width || 960) - padX);
-    var scale = Math.min(1, availW / width);
+    var availW = Math.max(240, Math.floor((rect.width || 960) - padX));
+    var expandToFill = !isPhone && !board.height && availW > width;
+    var renderW = expandToFill ? availW : width;
+    var scale = Math.min(1, availW / renderW);
     scale = Math.max(scale, 0.25);
     wrap.classList.remove("actual");
     if (isPhone) wrap.classList.add("phone"); else wrap.classList.remove("phone");
+    iframe.style.width = renderW + "px";
     iframe.style.transform = scale === 1 ? "none" : "scale(" + scale + ")";
-    scaleBox.style.width = Math.round(width * scale) + "px";
+    scaleBox.style.width = Math.round(renderW * scale) + "px";
     scaleBox.style.height = Math.round(height * scale) + "px";
   }
   function layoutDeck() {
