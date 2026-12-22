@@ -8,6 +8,8 @@ import { DESIGN_CHUNK } from "../shared/generated/design-chunk-manifest";
 import { PROMPT_CHUNK } from "../shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "../shared/generated/quick-chunk-manifest";
 import { UI_CHUNK } from "../shared/generated/ui-chunk-manifest";
+import { getClientChunk } from "../shared/ui-chunk";
+import { registerClientChunks } from "../server/ui-chunk";
 
 /**
  * The host serves `server/generated/*-chunk.txt` and caches it by the manifest hash, so a committed product that no
@@ -25,4 +27,24 @@ describe("client chunks", () => {
       expect(manifests[chunk.name]).toEqual(manifest);
     });
   }
+
+  it("accepts and serves every configured chunk through the getClientChunk RPC schema and server handler", async () => {
+    let handler: ((input: unknown) => Promise<unknown>) | undefined;
+    registerClientChunks({
+      handle: ((_rpc: unknown, fn: (input: unknown) => Promise<unknown>) => {
+        handler = fn;
+      }) as never,
+    });
+    expect(handler).toBeTypeOf("function");
+
+    for (const chunk of chunks) {
+      const manifest = manifests[chunk.name]!;
+      const parsedInput = getClientChunk.input.parse({ name: manifest.name, hash: manifest.hash, part: 0 });
+      const rawOutput = await handler!(parsedInput);
+      const parsedOutput = getClientChunk.output.parse(rawOutput);
+      expect(parsedOutput.name).toBe(chunk.name);
+      expect(parsedOutput.hash).toBe(manifest.hash);
+      expect(parsedOutput.code.length).toBeGreaterThan(0);
+    }
+  });
 });
