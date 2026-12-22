@@ -2,8 +2,8 @@ import { mkdtemp, readdir, rm, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { bodyMediaRefs, imageSize, MEDIA_MAX_BYTES, parseMediaRef, removeMediaRef, sniffMedia, splitBody } from "../shared/media";
-import { readMedia, saveMedia, saveMediaFromPath } from "../server/media";
+import { bodyMediaRefs, MEDIA_MAX_BYTES, parseMediaRef, removeMediaRef, splitBody } from "../shared/media";
+import { imageSize, readMedia, saveMedia, saveMediaFromPath, sniffMedia } from "../server/media";
 
 const hash = "a".repeat(64);
 

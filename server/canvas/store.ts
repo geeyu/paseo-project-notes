@@ -53,11 +53,11 @@ import {
   TWEAKS_FILE,
   type TweakValues,
   tweaksFileSchema,
-  usesVariable,
 } from "../../shared/canvas/tweaks";
 import type { ArtboardView, DesignSummary, DesignView } from "../../shared/canvas/rpc";
 import type { MarkdownBlock } from "../../shared/canvas/markdown";
 import { atomicWriteFile } from "../atomic-io";
+import { htmlUsesCssVariable } from "./check";
 import { designGuide } from "./guide";
 import { findByDcId, replaceText, setInlineStyle } from "./html-patch";
 import { inlineHtml } from "./inline";
@@ -1429,7 +1429,7 @@ export async function unusedVariables(
   const views = await Promise.all(
     manifest.artboards.map((artboard) => renderArtboard(root, slug, artboard, designKey)),
   );
-  return manifest.tweaks.map((tweak) => tweak.var).filter((name) => !views.some((view) => usesVariable(view.html ?? "", name)));
+  return manifest.tweaks.map((tweak) => tweak.var).filter((name) => !views.some((view) => htmlUsesCssVariable(view.html ?? "", name)));
 }
 
 // ---- Deleting ----------------------------------------------------------------------------

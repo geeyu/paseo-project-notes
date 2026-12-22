@@ -82,8 +82,9 @@ function within(base: string, target: string): boolean {
 export async function resolveInside(allowedRoot: string, fromDir: string, reference: string): Promise<string> {
   if (path.isAbsolute(reference)) throw new PathError(`Absolute paths are not allowed: ${reference}`);
   const target = path.resolve(fromDir, reference);
-  if (!within(allowedRoot, target)) throw new PathError(`${reference} is outside ${allowedRoot}`);
-  const [realRoot, realTarget] = await Promise.all([realpath(allowedRoot), realpath(target)]);
+  const realRoot = await realpath(allowedRoot);
+  if (!within(allowedRoot, target) && !within(realRoot, target)) throw new PathError(`${reference} is outside ${allowedRoot}`);
+  const realTarget = await realpath(target);
   if (!within(realRoot, realTarget)) throw new PathError(`${reference} links outside ${allowedRoot}`);
   return realTarget;
 }

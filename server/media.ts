@@ -2,10 +2,41 @@ import { createHash } from "node:crypto";
 import { t } from "../shared/text";
 import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { imageSize as probeImageSize } from "image-size";
 import { atomicWriteFile } from "./atomic-io";
 import {
-  MEDIA_CONTENT_TYPE, MEDIA_DIR, MEDIA_MAX_BYTES, MEDIA_MIME_EXTENSION, imageSize, parseMediaRef, sniffMedia, type MediaExtension,
+  MEDIA_CONTENT_TYPE, MEDIA_DIR, MEDIA_MAX_BYTES, MEDIA_MIME_EXTENSION, parseMediaRef, type MediaExtension,
 } from "../shared/media";
+
+function probeMedia(bytes: Uint8Array): { width: number; height: number; type: MediaExtension } | null {
+  try {
+    const parsed = probeImageSize(bytes);
+    const rawType = parsed.type === "jpeg" ? "jpg" : parsed.type;
+    if (
+      (rawType === "png" || rawType === "jpg" || rawType === "gif" || rawType === "webp") &&
+      typeof parsed.width === "number" &&
+      typeof parsed.height === "number" &&
+      parsed.width > 0 &&
+      parsed.height > 0
+    ) {
+      return { width: parsed.width, height: parsed.height, type: rawType };
+    }
+  } catch {
+    // Unrecognized, truncated, or unsupported image bytes.
+  }
+  return null;
+}
+
+/** Pixel size of an encoded image, backed by `image-size` (no hand-rolled binary header parsing). */
+export function imageSize(bytes: Uint8Array): { width: number; height: number } | null {
+  const probed = probeMedia(bytes);
+  return probed ? { width: probed.width, height: probed.height } : null;
+}
+
+/** Checks the file header actually matches the declared type, so a renamed file cannot smuggle another format in. */
+export function sniffMedia(bytes: Uint8Array, extension: MediaExtension): boolean {
+  return probeMedia(bytes)?.type === extension;
+}
 
 /** Media lives beside the boards, so one backup or one directory move carries notes and their images together. */
 export function mediaRoot(storageRoot: string): string {

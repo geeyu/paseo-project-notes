@@ -1,0 +1,135 @@
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { checkPages, htmlUsesCssVariable } from "../server/canvas/check";
+import { inlineHtml } from "../server/canvas/inline";
+
+describe("AST-backed canvas inlineHtml (parse5 + css-tree + magic-string)", () => {
+  let root = "";
+  afterEach(async () => {
+    if (root) await rm(root, { recursive: true, force: true });
+    root = "";
+  });
+
+  it("inlines local stylesheets, @import with media queries, url(), scripts, SVG xlink:href and inline styles while ignoring comments", async () => {
+    root = await mkdtemp(path.join(tmpdir(), "pn-inline-ast-"));
+    await mkdir(path.join(root, "assets"), { recursive: true });
+    await writeFile(path.join(root, "assets", "dot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    await writeFile(path.join(root, "assets", "sub.css"), ".sub { background: url(dot.png); }\n");
+    await writeFile(
+      path.join(root, "main.css"),
+      `/* @import "ignored.css"; .fake { background: url(assets/dot.png); } */\n@import "assets/sub.css" screen and (max-width: 600px);\n.hero { background-image: url("assets/dot.png"); }\n`,
+    );
+    await writeFile(path.join(root, "app.js"), "window.__ok = '</script>';");
+
+    const htmlFile = path.join(root, "index.html");
+    const html = [
+      "<!doctype html>",
+      "<html>",
+      "<head>",
+      `<!-- <link rel="stylesheet" href="main.css"><img src="assets/dot.png"> -->`,
+      `<link rel="stylesheet" href="main.css">`,
+      `<style>/* url(assets/dot.png) */ .box { background: url(assets/dot.png); }</style>`,
+      "</head>",
+      "<body>",
+      `<img src="assets/dot.png" style="background: url('assets/dot.png')">`,
+      `<svg><image xlink:href="assets/dot.png"/></svg>`,
+      `<script src="app.js" defer></script>`,
+      `<script>const fake = '<img src="assets/dot.png">';</script>`,
+      "</body>",
+      "</html>",
+    ].join("\n");
+
+    const result = await inlineHtml(html, htmlFile, root);
+    expect(result.html).toContain('<style data-dc-href="main.css">');
+    expect(result.html).toContain("@media screen and (max-width: 600px)");
+    expect(result.html).toContain('url("data:image/png;base64,iVBORw0KGgo=")');
+    expect(result.html).toContain('xlink:href="data:image/png;base64,iVBORw0KGgo="');
+    expect(result.html).toContain('<script defer data-dc-src="app.js">');
+    expect(result.html).toContain("<\\/script");
+    // HTML comment, CSS comment, and JS string stay completely untouched.
+    expect(result.html).toContain('<!-- <link rel="stylesheet" href="main.css"><img src="assets/dot.png"> -->');
+    expect(result.html).toContain('/* @import "ignored.css"; .fake { background: url(assets/dot.png); } */');
+    expect(result.html).toContain("const fake = '<img src=\"assets/dot.png\">';");
+    expect(result.files.some((file) => file.endsWith("assets/sub.css"))).toBe(true);
+    expect(result.files.some((file) => file.endsWith("ignored.css"))).toBe(false);
+  });
+});
+
+describe("AST-backed canvas checkPages & htmlUsesCssVariable", () => {
+  it("ignores HTML comments, CSS comments, and JS comments instead of firing false positives", () => {
+    const html = [
+      "<!doctype html>",
+      "<html>",
+      "<head>",
+      `<meta name="viewport" content="width=device-width, initial-scale=1">`,
+      "<style>",
+      "/* background: url(https://cdn.example.com/a.png); transition: all 0.2s; font-size: 9px; outline: none; */",
+      "@media (max-width: 820px) { .card { padding: 12px; } }",
+      "@media (prefers-reduced-motion: reduce) { * { animation: none; } }",
+      ".btn:focus-visible { outline: 2px solid #2563eb; }",
+      ".btn { transition: opacity 0.2s; font-size: 14px; outline: none; color: var(--brand); }",
+      "</style>",
+      "</head>",
+      "<body>",
+      `<!-- <img src="https://cdn.example.com/x.png"><button></button> -->`,
+      `<main data-dc-id="root"><button data-dc-id="save">Save</button><img src="a.png" alt="preview"></main>`,
+      "<script>",
+      "// fetch('https://example.com'); localStorage.getItem('k');",
+      "/* XMLHttpRequest(); sessionStorage.setItem('a', 'b'); */",
+      "const note = 'plain state in memory';",
+      "</script>",
+      "</body>",
+      "</html>",
+    ].join("\n");
+
+    expect(checkPages([{ file: "index.html", html, reflow: true }])).toEqual([]);
+    expect(htmlUsesCssVariable(html, "--brand")).toBe(true);
+    expect(htmlUsesCssVariable("<html><style>/* color: var(--ghost); */</style></html>", "--ghost")).toBe(false);
+  });
+
+  it("reports real violations with accurate rule IDs and line numbers", () => {
+    const html = [
+      "<!doctype html>",
+      "<html>",
+      "<head>",
+      `<link rel="stylesheet" href="https://cdn.example.com/a.css">`,
+      "<style>",
+      ".a { background: url(https://cdn.example.com/bg.png); transition: all .2s; font-size: 10px; outline: none; }",
+      "</style>",
+      "</head>",
+      "<body>",
+      `<img src="local.png">`,
+      `<button></button>`,
+      `<script>fetch("/api"); localStorage.getItem("k");</script>`,
+      "</body>",
+      "</html>",
+    ].join("\n");
+
+    const findings = checkPages([{ file: "page.html", html, reflow: true }]);
+    const rules = new Set(findings.map((f) => f.rule));
+    expect(rules).toEqual(
+      new Set([
+        "network-resource",
+        "network-css",
+        "network-fetch",
+        "web-storage",
+        "unnamed-button",
+        "image-alt",
+        "missing-dc-id",
+        "missing-control-dc-id",
+        "transition-all",
+        "reduced-motion",
+        "outline-none",
+        "tiny-text",
+        "viewport-meta",
+        "phone-layout",
+      ]),
+    );
+    expect(findings.find((f) => f.rule === "network-resource")?.line).toBe(4);
+    expect(findings.find((f) => f.rule === "network-css")?.line).toBe(6);
+    expect(findings.find((f) => f.rule === "image-alt")?.line).toBe(10);
+    expect(findings.find((f) => f.rule === "network-fetch")?.line).toBe(12);
+  });
+});
