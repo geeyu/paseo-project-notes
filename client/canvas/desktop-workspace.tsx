@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import { copyText, Icon, useToast } from "@getpaseo/plugin/client/react-native";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { AttachedReportMeta, DesignWorkflowFile } from "../../shared/canvas/design";
-import { deleteComment, getDesign, getDesignVersion, getReport, markCommentsSent, saveTweaks, updateComment, type DesignView } from "../../shared/canvas/rpc";
+import { deleteComment, exportDesign, getDesign, getDesignVersion, getReport, markCommentsSent, saveTweaks, updateComment, type DesignView } from "../../shared/canvas/rpc";
 import { commentsPrompt } from "../../shared/canvas/prompts";
 import { checkValue, effectiveValue, formatValue, prune, type Tweak, type TweakValue, type TweakValues } from "../../shared/canvas/tweaks";
 import {
@@ -24,6 +24,7 @@ import { DesktopPresent } from "./desktop-present";
 import { DesktopReport, FONT } from "./desktop-report";
 import { describeError, type CallRpc } from "./types";
 import { toneColor } from "../kit";
+import { canPickFiles, downloadZipBase64 } from "./files";
 import { openExternalLink } from "../open-url";
 import { approveDesignRpc, discardRevisionRpc, handoffDesignRpc, publishDesignRpc, resolveDecisionRpc, startRevisionRpc, syncRevisionToDevRpc } from "./workflow-actions";
 
@@ -768,7 +769,66 @@ export function DesktopWorkspace({
   const reports = view?.reports ?? [];
   const topBarPadding = needsMacTrafficLightPadding(fullscreen) ? { paddingLeft: 80, paddingRight: 14 } : { paddingHorizontal: 14 };
 
-  const menuOpen = baselineMenuOpen || moreOpen;
+  const exportZipAction = async () => {
+    if (!manifest || actionBusy) return;
+    setActionError(null);
+    setActionBusy("export");
+    try {
+      const result = await callRpc(exportDesign, { workspaceId, slug: entry.slug }) as { fileName: string; base64: string };
+      if (downloadZipBase64(result.fileName, result.base64)) {
+        toast?.show(t("designExported", { file: result.fileName }), { variant: "success" });
+      }
+    } catch (error) {
+      setActionError(t("actionFailed", { error: describeError(error) }));
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  const moreItems = [
+    {
+      key: "refresh",
+      label: t("menuRefresh"),
+      icon: "RefreshCw" as const,
+      danger: false,
+      disabled: actionBusy !== null,
+      onPress: () => { refreshCaches(); void query.refetch(); },
+    },
+    ...(manifest && canPickFiles ? [{
+      key: "export-zip",
+      label: t("deliverExportZip"),
+      icon: "Download" as const,
+      danger: false,
+      disabled: actionBusy !== null,
+      onPress: () => { void exportZipAction(); },
+    }] : []),
+    ...(onRenameDesign ? [{
+      key: "rename",
+      label: t("renameDesign"),
+      icon: "Pencil" as const,
+      danger: false,
+      disabled: false,
+      onPress: onRenameDesign,
+    }] : []),
+    ...(!isReadOnly && workflow?.state === "approved" ? [{
+      key: "start-revision",
+      label: t("desktopStartRevision"),
+      icon: "GitBranch" as const,
+      danger: false,
+      disabled: actionBusy !== null,
+      onPress: () => { void startRevisionAction(); },
+    }] : []),
+    ...(!isReadOnly && workflow?.state === "revising" ? [{
+      key: "discard-revision",
+      label: t("menuDiscardRevision"),
+      icon: "RotateCcw" as const,
+      danger: true,
+      disabled: actionBusy !== null,
+      onPress: () => { setActionError(null); setConfirm("discard"); },
+    }] : []),
+  ];
+
+  const menuOpen = baselineMenuOpen || (moreOpen && moreItems.length > 0);
   const closeMenus = () => { setBaselineMenuOpen(false); setMoreOpen(false); };
   const dropdownShadow = { boxShadow: "0px 12px 32px rgba(15, 23, 42, 0.18)" } as object;
 
@@ -788,7 +848,7 @@ export function DesktopWorkspace({
             <Text numberOfLines={1} style={{ color: baselineVersion ? accentText : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{baselineLabel}</Text>
             <Text style={{ color: muted, fontSize: FONT.meta }}>▾</Text>
           </Pressable>
-          {baselineMenuOpen ? <View testID="baseline-dropdown" style={{ position: "absolute" as never, top: 36, left: 0, minWidth: 248, padding: 6, gap: 2, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, zIndex: 60, ...dropdownShadow }}>
+          {baselineMenuOpen ? <View testID="baseline-dropdown" style={{ position: "absolute" as never, top: 36, left: 0, minWidth: 248, padding: 6, gap: 2, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, zIndex: 60, ...dropdownShadow }}>
             <Pressable accessibilityRole="button" accessibilityLabel={t("desktopBaselineWorkingOption", { version: workflow.workingVersion })}
               onPress={() => { setBaselineVersion(null); setBaselineMenuOpen(false); }}
               style={{ paddingHorizontal: 10, minHeight: 32, justifyContent: "center", borderRadius: 6, backgroundColor: baselineVersion === null ? colors.surface2 : "transparent" }}>
@@ -830,28 +890,22 @@ export function DesktopWorkspace({
           style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, backgroundColor: colors.accent, opacity: primary.disabled || !workflow ? 0.5 : 1 }}>
           <Text style={{ color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{primary.label}</Text>
         </Pressable>
-        <View style={{ position: "relative" as never, zIndex: moreOpen ? 60 : 1 }}>
+        {moreItems.length > 0 ? <View style={{ position: "relative" as never, zIndex: moreOpen ? 60 : 1 }}>
           <Pressable accessibilityRole="button" accessibilityLabel={t("more")} onPress={() => { setBaselineMenuOpen(false); setMoreOpen(value => !value); }}
             style={{ minHeight: 30, minWidth: 30, alignItems: "center", justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: moreOpen ? colors.accent : colors.border, backgroundColor: colors.surface1 }}>
             <Icon name="MoreHorizontal" size={16} color={colors.foregroundMuted} />
           </Pressable>
-          {moreOpen ? <View testID="more-dropdown" style={{ position: "absolute" as never, top: 36, right: 0, minWidth: 200, padding: 6, gap: 2, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, zIndex: 60, ...dropdownShadow }}>
-            {onRenameDesign ? <Pressable accessibilityRole="button" accessibilityLabel={t("renameDesign")} onPress={() => { setMoreOpen(false); onRenameDesign(); }}
-              style={{ paddingHorizontal: 10, minHeight: 32, justifyContent: "center", borderRadius: 6 }}>
-              <Text style={{ color: colors.foreground, fontSize: FONT.small }}>{t("renameDesign")}</Text>
-            </Pressable> : null}
-            {!isReadOnly && workflow?.state === "approved" ? <Pressable accessibilityRole="button" accessibilityLabel={t("desktopStartRevision")} disabled={actionBusy !== null}
-              onPress={() => { setMoreOpen(false); void startRevisionAction(); }}
-              style={{ paddingHorizontal: 10, minHeight: 32, justifyContent: "center", borderRadius: 6 }}>
-              <Text style={{ color: colors.foreground, fontSize: FONT.small }}>{t("desktopStartRevision")}</Text>
-            </Pressable> : null}
-            {!isReadOnly && workflow?.state === "revising" ? <Pressable accessibilityRole="button" accessibilityLabel={t("menuDiscardRevision")} disabled={actionBusy !== null}
-              onPress={() => { setMoreOpen(false); setActionError(null); setConfirm("discard"); }}
-              style={{ paddingHorizontal: 10, minHeight: 32, justifyContent: "center", borderRadius: 6 }}>
-              <Text style={{ color: danger, fontSize: FONT.small }}>{t("menuDiscardRevision")}</Text>
-            </Pressable> : null}
+          {moreOpen ? <View testID="more-dropdown" style={{ position: "absolute" as never, top: 36, right: 0, minWidth: 192, padding: 6, gap: 2, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, zIndex: 60, ...dropdownShadow }}>
+            {moreItems.map(item => (
+              <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={item.label} disabled={item.disabled}
+                onPress={() => { setMoreOpen(false); item.onPress(); }}
+                style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, minHeight: 34, borderRadius: 7, backgroundColor: pressed ? colors.surface2 : "transparent", opacity: item.disabled ? 0.5 : 1 })}>
+                <Icon name={item.icon} size={14} color={item.danger ? danger : muted} />
+                <Text style={{ color: item.danger ? danger : colors.foreground, fontSize: FONT.small, fontWeight: "500" }}>{item.label}</Text>
+              </Pressable>
+            ))}
           </View> : null}
-        </View>
+        </View> : null}
         {onToggleFullscreen || onClose ? <>
           <View style={{ width: 1, height: 18, backgroundColor: colors.border }} />
           {onToggleFullscreen ? <Pressable accessibilityRole="button" accessibilityLabel={fullscreen ? t("desktopExitFullscreen") : t("desktopFullscreen")} onPress={onToggleFullscreen}

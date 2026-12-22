@@ -24,7 +24,7 @@ vi.mock("../client/canvas/canvas", () => ({
     return { destroy: () => undefined, setTheme: () => undefined, setAgentStatus: () => undefined };
   },
 }));
-vi.mock("../client/canvas/files", () => ({ pickZip: async () => null }));
+vi.mock("../client/canvas/files", () => ({ canPickFiles: true, pickZip: async () => null, downloadZipBase64: () => true }));
 vi.mock("../client/canvas/mobile", () => ({ MobileCanvasPanel: () => null }));
 vi.mock("@getpaseo/plugin/client/react-native", () => ({
   Icon: "Icon",
@@ -585,6 +585,19 @@ describe("desktop three-column design workspace", () => {
     const backdrop = renderer.root.find(node => node.props?.testID === "topbar-menu-backdrop");
     await act(async () => { backdrop.props.onPress(); });
     expect(renderer.root.findAll(node => node.props?.testID === "baseline-dropdown")).toHaveLength(0);
+
+    // Opening the More menu on an in_review design (without onRenameDesign) still populates concrete actions, never an empty pill.
+    await press(renderer, "更多操作");
+    const moreMenu = renderer.root.find(node => node.props?.testID === "more-dropdown");
+    const moreLabels = moreMenu.findAll(node => is(node, "Pressable")).map(node => String(node.props.accessibilityLabel ?? ""));
+    expect(moreLabels).toContain("刷新");
+    expect(moreLabels).toContain("导出 zip");
+    await act(async () => { renderer.root.find(node => node.props?.testID === "topbar-menu-backdrop").props.onPress(); });
+
+    // Collapsing the left catalog displays the compact vertical icon & chapter rail instead of an empty bar.
+    await press(renderer, "收起目录");
+    expect(renderer.root.findAll(node => node.props?.testID === "collapsed-catalog-rail")).toHaveLength(1);
+    await press(renderer, "展开目录");
 
     // Switching to Presentation Mode renders every artboard sequentially as cards and allows jumping to canvas annotation.
     await press(renderer, "演讲模式（逐页连播）");
