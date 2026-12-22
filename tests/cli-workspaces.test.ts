@@ -15,7 +15,7 @@ afterEach(async () => { await Promise.all(directories.splice(0).map(dir => rm(di
 let bundleRoot = "", bundle = "";
 beforeAll(async () => {
   bundleRoot = await mkdtemp(join(tmpdir(), "project-notes-cli-bundle-")); bundle = join(bundleRoot, "notes.mjs");
-  await build({ entryPoints: [resolve("server/cli.ts")], outfile: bundle, bundle: true, platform: "node", target: "node22", format: "esm", logLevel: "silent" });
+  await build({ entryPoints: [resolve("server/cli.ts")], outfile: bundle, bundle: true, platform: "node", target: "node22", format: "esm", banner: { js: "import { createRequire as __paseoCreateRequire } from 'node:module'; const require = __paseoCreateRequire(import.meta.url);" }, logLevel: "silent" });
 });
 afterAll(async () => { await rm(bundleRoot, { recursive: true, force: true }); });
 
