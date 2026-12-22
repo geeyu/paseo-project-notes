@@ -600,10 +600,12 @@ describe("desktop three-column design workspace", () => {
     expect(renderer.root.findAll(node => node.props?.testID === "collapsed-catalog-rail")).toHaveLength(1);
     await press(renderer, "展开目录");
 
-    // Switching to Presentation Mode renders every artboard sequentially as cards and allows jumping to canvas annotation.
+    // Switching to Presentation Mode renders every artboard sequentially as cards, exposes in-place 交互/标注 toggle, and allows jumping to canvas annotation.
     await press(renderer, "演讲模式（逐页连播）");
     expect(renderer.root.findAll(node => node.props?.testID === "present-card-concept-map")).toHaveLength(1);
     expect(renderer.root.findAll(node => node.props?.testID === "present-card-main-flow")).toHaveLength(1);
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["交互", "标注"]));
+    expect(allText(renderer)).toContain("按住 ⌘/Ctrl 点击或框选直接标注");
     expect(allText(renderer)).toContain("01 / 02");
     expect(allText(renderer)).toContain("02 / 02");
     await press(renderer, "去画布标注：端到端主线");

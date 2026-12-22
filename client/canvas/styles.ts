@@ -359,7 +359,7 @@ export const CANVAS_CSS = `
   font-size: var(--dc-font-sm, 12px); white-space: nowrap; pointer-events: none;
   box-shadow: 0 4px 14px color-mix(in srgb, var(--dc-fg) 18%, transparent); }
 .dc-root[data-mode="preview"] .dc-preview-pill { display: block; }
-.dc-root.dc-interact-hold:not([data-mode="preview"]) .dc-interact-pill { display: block; }
+.dc-root.dc-interact-hold .dc-interact-pill { display: block; }
 .dc-card.dc-shortcuts { width: min(760px, 100%); max-height: 100%; overflow: auto; }
 .dc-shortcuts-head { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
 .dc-shortcuts-head h2 { margin: 0; font-size: var(--dc-font-lg, 16px); }

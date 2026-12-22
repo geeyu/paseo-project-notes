@@ -105,13 +105,16 @@ describe("canvas Cmd/Ctrl+Click pass-through interaction", () => {
     expect(postMessage).toHaveBeenCalledTimes(2);
   });
 
-  it("ships interact-hold cursor/passthrough support in compiled runtimes and both locales", () => {
+  it("ships interact-hold cursor/passthrough and preview-mode Cmd/Ctrl annotate support in compiled runtimes and both locales", () => {
     expect(RUNTIME_SOURCE).toContain("interact-hold");
+    expect(RUNTIME_SOURCE).toContain("host-options");
     expect(RUNTIME_SOURCE).toContain("data-dc-interact");
     expect(PREVIEW_SOURCE).toContain("metaKey");
     expect(zhCN.interactPill).toBeTruthy();
+    expect(zhCN.presentAnnotatePill).toBeTruthy();
     expect(zhCN.shortcutInteract).toBeTruthy();
     expect(en.interactPill).toBeTruthy();
+    expect(en.presentAnnotatePill).toBeTruthy();
     expect(en.shortcutInteract).toBeTruthy();
   });
 });

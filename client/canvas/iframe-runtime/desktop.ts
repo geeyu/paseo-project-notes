@@ -112,9 +112,25 @@ let hintTag: HTMLElement | null = null;
 let hostInteractHeld = false;
 let localInteractHeld = false;
 let interactPointer = false;
+let annotatePointer = false;
+let nativeScroll = false;
+let metaAnnotate = false;
+let showPinsInPreview = false;
+
+function isModHeld(): boolean {
+  return hostInteractHeld || localInteractHeld;
+}
 
 function isInteractActive(): boolean {
-  return (mode === "comment" || mode === "move") && !editing && (hostInteractHeld || localInteractHeld);
+  return (mode === "comment" || mode === "move") && !editing && isModHeld();
+}
+
+function isTempAnnotate(): boolean {
+  return mode === "preview" && metaAnnotate && !editing && isModHeld();
+}
+
+function isCommentActive(): boolean {
+  return (mode === "comment" && !isInteractActive()) || isTempAnnotate();
 }
 
 function isInteractEvent(event: { metaKey?: boolean; ctrlKey?: boolean }): boolean {
@@ -125,11 +141,18 @@ function setLocalInteract(next: boolean, notifyHost = true): void {
   if (localInteractHeld === next) return;
   localInteractHeld = next;
   if (next) {
-    cancelPick();
+    if (mode !== "preview") cancelPick();
     hovered = null;
-  } else if (mode !== "preview" && !hostInteractHeld) {
-    hintEl = null;
-    hintDest = null;
+    if (isTempAnnotate()) {
+      hintEl = null;
+      hintDest = null;
+    }
+  } else {
+    if (mode === "preview") hovered = null;
+    else if (!hostInteractHeld) {
+      hintEl = null;
+      hintDest = null;
+    }
   }
   showToolCursor();
   schedule();
@@ -141,7 +164,9 @@ function clearInteract(notifyHost = true): void {
   localInteractHeld = false;
   hostInteractHeld = false;
   if (!wasActive) return;
-  if (mode !== "preview") {
+  if (mode === "preview") {
+    hovered = null;
+  } else {
     hintEl = null;
     hintDest = null;
   }
@@ -164,6 +189,28 @@ const PROPERTY_STYLES = [
 function pageHeight(): number {
   const d = document.documentElement;
   const b = document.body;
+  if (nativeScroll && b) {
+    let bottom = 0;
+    const ch = b.children;
+    for (let i = 0; i < ch.length; i += 1) {
+      const el = ch[i];
+      if (!el || el.tagName === "SCRIPT" || el.tagName === "STYLE" || isOurs(el)) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.position === "fixed") continue;
+      const r = el.getBoundingClientRect();
+      const mb = parseFloat(cs.marginBottom) || 0;
+      const end = r.bottom + window.scrollY + mb;
+      if (end > bottom) bottom = end;
+    }
+    const bs = getComputedStyle(b);
+    const pb = parseFloat(bs.paddingBottom) || 0;
+    const extra = (parseFloat(bs.paddingTop) || 0) + pb + (parseFloat(bs.borderTopWidth) || 0) + (parseFloat(bs.borderBottomWidth) || 0);
+    const contentH = bottom > 0 ? Math.ceil(bottom + pb) : 0;
+    const bh = b.scrollHeight;
+    const dh = d ? d.scrollHeight : 0;
+    if (contentH > 0 && bh <= window.innerHeight + extra + 4 && dh <= window.innerHeight + extra + 4) return contentH;
+    return Math.ceil(Math.max(contentH, bh, dh));
+  }
   return Math.max(d ? d.scrollHeight : 0, b ? b.scrollHeight : 0, d ? d.offsetHeight : 0);
 }
 
@@ -802,10 +849,12 @@ function render(): void {
   place(pinHoverBox, null, 1.5);
   const preview = mode === "preview";
   const interact = isInteractActive();
+  const tempAnnotate = isTempAnnotate();
+  const commenting = isCommentActive();
   grid.style.display = guides && !preview ? "block" : "none";
-  const hovering = (mode === "comment" || mode === "move") && !interact && hovered && hovered.isConnected && hovered !== selected && !drag && !marquee?.active && !editing;
+  const hovering = (commenting || (mode === "move" && !interact)) && hovered && hovered.isConnected && hovered !== selected && !drag && !marquee?.active && !editing;
   const pointed = layerHover && layerHover.isConnected && layerHover !== selected ? layerHover : null;
-  hoverBox.className = `box hover${mode === "move" || pointed ? " move" : ""}`;
+  hoverBox.className = `box hover${(mode === "move" && !commenting) || pointed ? " move" : ""}`;
   place(hoverBox, pointed ? pageRect(pointed) : hovering ? pageRect(hovered!) : null, 1.5);
   const selectedPin = !picked && !pickedRegion && selectedId
     ? pins.find((pin) => pin.id === selectedId) ?? null
@@ -840,7 +889,7 @@ function render(): void {
   for (let c = 0; c < selBox.children.length; c++) {
     (selBox.children[c] as HTMLElement).style.transform = `scale(${scale})`;
   }
-  const hintRect = (preview || interact) && hintEl && hintEl.isConnected && !drag && !editing ? pageRect(hintEl) : null;
+  const hintRect = ((preview && !tempAnnotate) || interact) && hintEl && hintEl.isConnected && !drag && !editing ? pageRect(hintEl) : null;
   place(hintBox, hintRect, 2);
   if (hintRect && hintDest) {
     const above = hintRect.y >= 24 * scale;
@@ -858,7 +907,7 @@ function render(): void {
   else drawTweak();
   while (layer.firstChild) layer.removeChild(layer.firstChild);
   const maxX = document.documentElement.clientWidth || window.innerWidth;
-  if (!preview) {
+  if (!preview || showPinsInPreview || tempAnnotate) {
     for (const pin of pins) {
       const el = findPinElement(pin);
       const rect = el ? pageRect(el) : pin.rect;
@@ -963,7 +1012,7 @@ function showToolCursor(): void {
       `html[data-dc-tool] [data-dc-editing], html[data-dc-tool] [data-dc-editing] * { cursor: text !important; }`;
     (document.head || html).appendChild(style);
   }
-  html.setAttribute("data-dc-tool", mode);
+  html.setAttribute("data-dc-tool", isTempAnnotate() ? "comment" : mode);
   if (isInteractActive()) html.setAttribute("data-dc-interact", "1");
   else html.removeAttribute("data-dc-interact");
 }
@@ -1042,7 +1091,7 @@ window.addEventListener("message", (event) => {
     selected = null;
     endEdit(true);
   } else if (data.type === "pick-step") {
-    if (mode === "comment" && pickChain.length > 0) {
+    if ((mode === "comment" || metaAnnotate) && pickChain.length > 0) {
       const delta = data.delta === -1 ? -1 : 1;
       const nextIdx = Math.max(0, Math.min(pickChain.length - 1, pickIndex + delta));
       if (nextIdx !== pickIndex && pickChain[nextIdx]?.isConnected) {
@@ -1053,6 +1102,12 @@ window.addEventListener("message", (event) => {
         emitPick(picked);
       }
     }
+  } else if (data.type === "host-options") {
+    if (typeof data.nativeScroll === "boolean") nativeScroll = data.nativeScroll;
+    if (typeof data.metaAnnotate === "boolean") metaAnnotate = data.metaAnnotate;
+    if (typeof data.showPinsInPreview === "boolean") showPinsInPreview = data.showPinsInPreview;
+    if (nativeScroll) lastHeight = -1;
+    showToolCursor();
   } else if (data.type === "layers") {
     layersOn = Boolean(data.on);
     layersAt = 0;
@@ -1072,11 +1127,17 @@ window.addEventListener("message", (event) => {
   } else if (data.type === "interact-hold") {
     hostInteractHeld = Boolean(data.on);
     if (hostInteractHeld) {
-      cancelPick();
+      if (mode !== "preview") cancelPick();
       hovered = null;
+      if (isTempAnnotate()) {
+        hintEl = null;
+        hintDest = null;
+      }
     } else {
       localInteractHeld = false;
-      if (mode !== "preview") {
+      if (mode === "preview") {
+        hovered = null;
+      } else {
         hintEl = null;
         hintDest = null;
       }
@@ -1103,7 +1164,7 @@ document.addEventListener("mousemove", (event) => {
   } else if (localInteractHeld || hostInteractHeld) {
     clearInteract(true);
   }
-  if (mode === "preview" || isInteractActive()) {
+  if ((mode === "preview" && !isTempAnnotate()) || isInteractActive()) {
     if (editing) return;
     const jump = parseLinkTarget(event.target, isOurs);
     const nextHint = jump ? jump.el : null;
@@ -1114,8 +1175,8 @@ document.addEventListener("mousemove", (event) => {
     }
     return;
   }
-  if ((mode !== "comment" && mode !== "move") || editing || marquee?.active) return;
-  const next = mode === "move" ? movable(event.target) : target(event.target, event.altKey);
+  if ((!isCommentActive() && mode !== "move") || editing || marquee?.active) return;
+  const next = mode === "move" && !isCommentActive() ? movable(event.target) : target(event.target, event.altKey);
   if (next !== hovered) { hovered = next; schedule(); }
 }, true);
 
@@ -1127,7 +1188,23 @@ document.addEventListener("mouseout", (event) => {
 
 for (const type of ["mousedown", "mouseup", "pointerdown", "pointerup", "dblclick", "submit", "touchstart"] as const) {
   document.addEventListener(type, (event) => {
-    if ((mode !== "comment" && mode !== "move") || isOurs(event.target)) return;
+    if (isOurs(event.target)) return;
+    if (mode === "preview") {
+      if (!metaAnnotate) return;
+      if (type === "pointerdown" || type === "mousedown") {
+        if (isInteractEvent(event as MouseEvent) || isTempAnnotate()) {
+          annotatePointer = true;
+        } else {
+          annotatePointer = false;
+        }
+      }
+      const modAnnotate = isInteractEvent(event as MouseEvent) || isTempAnnotate() || annotatePointer || Boolean(marquee);
+      if (!modAnnotate) return;
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    if (mode !== "comment" && mode !== "move") return;
     if (inEditor(event.target)) { event.stopPropagation(); return; }
     if (type === "pointerdown" || type === "mousedown") {
       if (isInteractEvent(event as MouseEvent)) {
@@ -1143,7 +1220,7 @@ for (const type of ["mousedown", "mouseup", "pointerdown", "pointerup", "dblclic
     } else if (type === "submit") {
       if (isInteractActive() || interactPointer || editable(document.activeElement)) return;
     }
-    if (type === "dblclick" && (mode === "move" || mode === "comment")) {
+    if (type === "dblclick" && !nativeScroll && (mode === "move" || mode === "comment")) {
       const node = textAt(event as MouseEvent);
       if (node) startEdit(node);
       else postRuntime({ type: "uneditable", reason: "no-text" });
@@ -1153,9 +1230,38 @@ for (const type of ["mousedown", "mouseup", "pointerdown", "pointerup", "dblclic
   }, true);
 }
 
+document.addEventListener("contextmenu", (event) => {
+  if (isOurs(event.target)) return;
+  if (mode === "preview" && metaAnnotate && (isInteractEvent(event) || isTempAnnotate())) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}, true);
+
 window.addEventListener("pointerdown", (event) => {
-  if ((mode !== "move" && mode !== "comment") || event.button !== 0 || isOurs(event.target)) return;
+  if (event.button !== 0 || isOurs(event.target)) return;
   if (inEditor(event.target)) return;
+  if (mode === "preview") {
+    if (!metaAnnotate || !(isInteractEvent(event) || isTempAnnotate())) return;
+    annotatePointer = true;
+    if (!localInteractHeld) setLocalInteract(true);
+    suppressClick = false;
+    try { window.focus(); } catch { /* ignore */ }
+    event.preventDefault();
+    event.stopPropagation();
+    marquee = {
+      startX: event.clientX,
+      startY: event.clientY,
+      curX: event.clientX,
+      curY: event.clientY,
+      pointerId: event.pointerId,
+      captured: false,
+      active: false,
+      rawTarget: event.target,
+    };
+    return;
+  }
+  if (mode !== "move" && mode !== "comment") return;
   if (isInteractEvent(event)) {
     interactPointer = true;
     cancelPick();
@@ -1307,10 +1413,12 @@ document.addEventListener("click", (event) => {
     event.stopPropagation();
     return;
   }
-  if (mode === "comment") {
+  const previewAnnotate = mode === "preview" && metaAnnotate && (isInteractEvent(event) || isTempAnnotate() || annotatePointer);
+  annotatePointer = false;
+  if (mode === "comment" || previewAnnotate) {
     event.preventDefault();
     event.stopPropagation();
-    if (dragged || event.detail > 1) return;
+    if (dragged || (mode === "comment" && !nativeScroll && event.detail > 1)) return;
     const el = target(event.target, event.altKey);
     if (!el) return;
     lastClickView = { x: event.clientX, y: event.clientY };
@@ -1321,6 +1429,11 @@ document.addEventListener("click", (event) => {
     pickIndex = 0;
     schedule();
     cancelPick();
+    // Temporary Cmd/Ctrl annotate or Presentation mode emits immediately (no double-click text edit delay).
+    if (mode === "preview" || nativeScroll) {
+      emitPick(el);
+      return;
+    }
     pickTimer = window.setTimeout(() => {
       pickTimer = 0;
       if (mode !== "comment" || !el.isConnected) return;
@@ -1361,6 +1474,7 @@ for (const type of ["mousedown", "auxclick"] as const) {
 }
 
 window.addEventListener("wheel", (event) => {
+  if (nativeScroll) return;
   const zoom = event.ctrlKey || event.metaKey;
   if (!zoom && canScroll(event.target, event.deltaX, event.deltaY)) return;
   event.preventDefault();
@@ -1404,7 +1518,8 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (key === "Escape" && selected) { cancelPick(); selected = null; schedule(); }
-  const wanted = key === "Escape" || (event.shiftKey && (key === "G" || key === "g" || key === "?")) ||
+  const wanted = key === "Escape" || (nativeScroll && !meta && !event.altKey && (key === "ArrowLeft" || key === "ArrowRight")) ||
+    (event.shiftKey && (key === "G" || key === "g" || key === "?")) ||
     (meta && (key === "=" || key === "+" || key === "-" || key === "0" || key === "z" || key === "Z")) ||
     (!meta && !event.shiftKey && (key === "c" || key === "v" || key === "h" || key === "p" || key === "P"));
   if (!wanted) return;
@@ -1420,6 +1535,7 @@ window.addEventListener("keyup", (event) => {
 
 window.addEventListener("blur", () => {
   interactPointer = false;
+  annotatePointer = false;
   clearInteract(true);
 });
 

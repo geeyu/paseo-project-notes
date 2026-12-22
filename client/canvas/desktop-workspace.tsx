@@ -4,8 +4,8 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { copyText, Icon, useToast } from "@getpaseo/plugin/client/react-native";
 import { Pressable, Text, TextInput, View } from "react-native";
-import type { AttachedReportMeta, DesignWorkflowFile } from "../../shared/canvas/design";
-import { deleteComment, exportDesign, getDesign, getDesignVersion, getReport, markCommentsSent, saveTweaks, updateComment, type DesignView } from "../../shared/canvas/rpc";
+import type { Anchor, AttachedReportMeta, Comment, CommentStatus, DesignWorkflowFile } from "../../shared/canvas/design";
+import { addComment, deleteComment, exportDesign, getDesign, getDesignVersion, getReport, markCommentsSent, saveTweaks, updateComment, type DesignView } from "../../shared/canvas/rpc";
 import { commentsPrompt } from "../../shared/canvas/prompts";
 import { checkValue, effectiveValue, formatValue, prune, type Tweak, type TweakValue, type TweakValues } from "../../shared/canvas/tweaks";
 import {
@@ -514,6 +514,47 @@ export function DesktopWorkspace({
       }
     });
   }, [agentId, callRpc, entry.slug, manifest, onClose, onStartImplementation, openAgent, runAction, t, workspaceId]);
+
+  const addCommentInPlace = useCallback(async (_artboardId: string, body: string, anchor: Anchor): Promise<Comment> => {
+    const result = await callRpc(addComment, { workspaceId, slug: entry.slug, body, anchor }) as { comment: Comment };
+    let nextComments: DesignView["comments"] | null = null;
+    queryClient.setQueryData<DesignView>([...designKey], previous => {
+      if (!previous) return previous;
+      nextComments = [...previous.comments, result.comment];
+      return { ...previous, comments: nextComments };
+    });
+    if (nextComments) canvasHandleRef?.current?.syncComments?.(nextComments);
+    void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library"] });
+    void queryClient.invalidateQueries({ queryKey: ["project-notes", "design"] });
+    return result.comment;
+  }, [callRpc, canvasHandleRef, designKey, entry.slug, queryClient, workspaceId]);
+
+  const updateCommentInPlace = useCallback(async (id: string, patch: { body?: string; status?: CommentStatus }): Promise<Comment> => {
+    const result = await callRpc(updateComment, { workspaceId, slug: entry.slug, id, ...patch }) as { comment: Comment };
+    let nextComments: DesignView["comments"] | null = null;
+    queryClient.setQueryData<DesignView>([...designKey], previous => {
+      if (!previous) return previous;
+      nextComments = previous.comments.map(comment => (comment.id === result.comment.id ? result.comment : comment));
+      return { ...previous, comments: nextComments };
+    });
+    if (nextComments) canvasHandleRef?.current?.syncComments?.(nextComments);
+    void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library"] });
+    void queryClient.invalidateQueries({ queryKey: ["project-notes", "design"] });
+    return result.comment;
+  }, [callRpc, canvasHandleRef, designKey, entry.slug, queryClient, workspaceId]);
+
+  const deleteCommentInPlace = useCallback(async (id: string): Promise<void> => {
+    await callRpc(deleteComment, { workspaceId, slug: entry.slug, id });
+    let nextComments: DesignView["comments"] | null = null;
+    queryClient.setQueryData<DesignView>([...designKey], previous => {
+      if (!previous) return previous;
+      nextComments = previous.comments.filter(comment => comment.id !== id);
+      return { ...previous, comments: nextComments };
+    });
+    if (nextComments) canvasHandleRef?.current?.syncComments?.(nextComments);
+    void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library"] });
+    void queryClient.invalidateQueries({ queryKey: ["project-notes", "design"] });
+  }, [callRpc, canvasHandleRef, designKey, entry.slug, queryClient, workspaceId]);
 
   const mutateComment = useCallback(async (id: string, action: "resolve" | "reopen" | "delete") => {
     if (!entry.slug) return;
@@ -1197,10 +1238,14 @@ export function DesktopWorkspace({
                 view={displayedView}
                 t={t}
                 openByArtboard={baselineVersion ? new Map() : openByArtboard}
+                readOnly={isReadOnly || baselineVersion !== null}
                 focusArtboardId={selectedArtboard}
                 focusSeq={presentFocusSeq}
                 onActiveArtboardChange={setSelectedArtboard}
                 onAnnotateArtboard={id => openBoard(id)}
+                onAddComment={addCommentInPlace}
+                onUpdateComment={updateCommentInPlace}
+                onDeleteComment={deleteCommentInPlace}
               />
             ) : <View style={{ flex: 1, minHeight: 0, alignItems: "center" }}>
               <View style={{ width: "100%", maxWidth: 1040, flex: 1, minHeight: 0, overflow: "scroll" as never }}>

@@ -1163,24 +1163,30 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     setMode(mode === "preview" ? "comment" : "preview");
   }
 
+  function syncInteractPill(): void {
+    const active = interactHeld && (mode === "comment" || mode === "move" || mode === "preview");
+    root.classList.toggle("dc-interact-hold", active);
+    interactPill.textContent = mode === "preview" ? t("presentAnnotatePill") : t("interactPill");
+  }
+
   function setInteractHeld(next: boolean, notifyFrames = true): void {
     if (interactHeld === next) return;
     interactHeld = next;
-    root.classList.toggle("dc-interact-hold", interactHeld && mode !== "preview");
+    syncInteractPill();
     if (notifyFrames) broadcast({ type: "interact-hold", on: interactHeld });
   }
 
   function setMode(next: CanvasMode): void {
     mode = next;
     root.dataset.mode = mode;
-    root.classList.toggle("dc-interact-hold", interactHeld && mode !== "preview");
+    syncInteractPill();
     for (const [name, node] of tools) node.classList.toggle("dc-on", name === mode);
     // Hand: the artboards stop taking the pointer, so a drag anywhere pans
     const panning = mode === "hand" || spaceHeld;
     viewport.classList.toggle("dc-grab", panning);
     world.classList.toggle("dc-panning", panning);
     broadcast({ type: "mode", mode });
-    if (mode !== "comment" && popover?.state.kind === "new") closePopover();
+    if (mode !== "comment" && mode !== "preview" && popover?.state.kind === "new") closePopover();
     renderSide();
   }
 
@@ -1836,6 +1842,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         break;
       case "ready":
         board.ready = true;
+        post(board, { type: "host-options", metaAnnotate: true });
         post(board, { type: "mode", mode });
         if (interactHeld) post(board, { type: "interact-hold", on: true });
         post(board, { type: "guides", on: guides });
@@ -1853,7 +1860,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         resize(board, message.height);
         break;
       case "pick":
-        if (mode === "comment" && !board.editing) {
+        if ((mode === "comment" || mode === "preview") && !board.editing) {
           openPopover({
             kind: "new",
             boardId: board.view.id,

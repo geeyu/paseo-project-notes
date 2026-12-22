@@ -102,8 +102,10 @@ export type ToRuntime =
   | { mark: typeof PROTOCOL_MARK; type: "point"; id: string | null }
   /** Preview: what each link target is called, so hovering a link can name where it goes. */
   | { mark: typeof PROTOCOL_MARK; type: "link-titles"; entries: LinkTitle[] }
-  /** Host modifier key (Cmd/Ctrl) held in Comment/Move mode: temporarily pass clicks through to interact. */
+  /** Host modifier key (Cmd/Ctrl) held: flips Comment/Move <-> Interact, or Preview -> Temp Annotate. */
   | { mark: typeof PROTOCOL_MARK; type: "interact-hold"; on: boolean }
+  /** Configures host-level interaction behavior (native scrolling, Cmd/Ctrl annotate in Preview, pins in Preview). */
+  | { mark: typeof PROTOCOL_MARK; type: "host-options"; nativeScroll?: boolean; metaAnnotate?: boolean; showPinsInPreview?: boolean }
   /** Step the active comment pick up (+1) or down (-1) the element granularity chain. */
   | { mark: typeof PROTOCOL_MARK; type: "pick-step"; delta: 1 | -1 }
   /** Answers a runtime's `hello`; the canvas sends it at the revision and with the caps it offers. */
