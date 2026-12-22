@@ -6,10 +6,10 @@
  */
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
-import * as csstree from "css-tree";
 import MagicString from "magic-string";
 import mime from "mime";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
+import { parseCss, walkCss, type CssNode } from "./css-ast";
 import { resolveInside } from "./paths";
 
 /** An asset bigger than this keeps its URL, which the canvas then blocks. */
@@ -124,9 +124,9 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
     context: "stylesheet" | "declarationList" = "stylesheet",
   ): Promise<string> {
     if (!css.trim()) return css;
-    let ast: csstree.CssNode;
+    let ast: CssNode;
     try {
-      ast = csstree.parse(css, { context, positions: true, parseRulePrelude: false });
+      ast = parseCss(css, { context, positions: true, parseRulePrelude: false });
     } catch {
       return css;
     }
@@ -134,8 +134,8 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
     type CssEdit = { start: number; end: number; apply: () => Promise<string | null> };
     const edits: CssEdit[] = [];
 
-    csstree.walk(ast, {
-      enter(node: csstree.CssNode) {
+    walkCss(ast, {
+      enter(node: CssNode) {
         if (node.type === "Atrule" && node.name.toLowerCase() === "import") {
           if (depth < MAX_IMPORT_DEPTH && node.loc && node.prelude?.type === "AtrulePrelude") {
             const first = node.prelude.children.first;
@@ -158,7 +158,7 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
               });
             }
           }
-          return csstree.walk.skip;
+          return walkCss.skip;
         }
         if (node.type === "Url" && node.loc) {
           const reference = node.value;

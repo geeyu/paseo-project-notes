@@ -6,8 +6,8 @@
  * Backed by `parse5` (WHATWG HTML5 AST) and `css-tree` (W3C CSS AST), so comments and inert text
  * never produce false positives.
  */
-import * as csstree from "css-tree";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
+import { generateCss, parseCss, walkCss, type CssNode } from "./css-ast";
 
 export type FindingLevel = "error" | "warn";
 
@@ -128,10 +128,10 @@ interface CssScanSummary {
   hasNarrowMedia: boolean;
 }
 
-function parseCssSafe(css: string, context: "stylesheet" | "declarationList"): csstree.CssNode | null {
+function parseCssSafe(css: string, context: "stylesheet" | "declarationList"): CssNode | null {
   if (!css.trim()) return null;
   try {
-    return csstree.parse(css, { context, positions: true });
+    return parseCss(css, { context, positions: true });
   } catch {
     return null;
   }
@@ -152,15 +152,15 @@ function scanCssBlocks(blocks: readonly CssBlock[]): CssScanSummary {
   for (const block of blocks) {
     const ast = parseCssSafe(block.css, block.context);
     if (!ast) continue;
-    const lineOf = (node: csstree.CssNode): number => block.baseLine + ((node.loc?.start.line ?? 1) - 1);
+    const lineOf = (node: CssNode): number => block.baseLine + ((node.loc?.start.line ?? 1) - 1);
 
-    csstree.walk(ast, (node) => {
+    walkCss(ast, (node) => {
       if (node.type === "Atrule") {
         const name = node.name.toLowerCase();
         if (name === "keyframes") {
           summary.hasAnimation = true;
         } else if (name === "media" && node.prelude) {
-          const prelude = csstree.generate(node.prelude).toLowerCase();
+          const prelude = generateCss(node.prelude).toLowerCase();
           if (prelude.includes("prefers-reduced-motion")) summary.hasReducedMotion = true;
           if (prelude.includes("max-width") || prelude.includes("max-inline-size")) summary.hasNarrowMedia = true;
         } else if (name === "import" && node.prelude?.type === "AtrulePrelude") {
@@ -191,18 +191,18 @@ function scanCssBlocks(blocks: readonly CssBlock[]): CssScanSummary {
         }
         if (prop === "transition" || prop === "transition-property") {
           let usesAll = false;
-          csstree.walk(node.value, (child) => {
+          walkCss(node.value, (child) => {
             if (child.type === "Identifier" && child.name.toLowerCase() === "all") usesAll = true;
           });
           if (usesAll) summary.transitionAllLines.push(lineOf(node));
         } else if (prop === "outline") {
-          const val = csstree.generate(node.value).trim().toLowerCase();
+          const val = generateCss(node.value).trim().toLowerCase();
           if (val === "none" || val === "0" || val === "0px" || /^none\b|^0\b/.test(val)) {
             summary.outlineNoneLines.push(lineOf(node));
           }
         } else if (prop === "font-size") {
           let tiny = false;
-          csstree.walk(node.value, (child) => {
+          walkCss(node.value, (child) => {
             if (child.type === "Dimension" && child.unit.toLowerCase() === "px" && Number(child.value) < 12) {
               tiny = true;
             }
@@ -234,7 +234,7 @@ export function htmlUsesCssVariable(html: string, name: string): boolean {
     const ast = parseCssSafe(block.css, block.context);
     if (!ast) continue;
     let found = false;
-    csstree.walk(ast, (node) => {
+    walkCss(ast, (node) => {
       if (node.type === "Function" && node.name.toLowerCase() === "var") {
         const first = node.children.first;
         if (first?.type === "Identifier" && first.name === name) found = true;

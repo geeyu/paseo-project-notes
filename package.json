@@ -11,7 +11,7 @@
     "preview:build": "node scripts/preview.mjs",
     "preview:shots": "node scripts/shots.mjs",
     "build:client": "node scripts/build-client-chunks.mjs",
-    "build": "esbuild server/cli.ts --bundle --platform=node --target=node22 --format=esm --outfile=bin/notes.mjs --banner:js=\"#!/usr/bin/env node\" --log-level=warning"
+    "build": "esbuild server/cli.ts --bundle --platform=node --target=node22 --format=esm --outfile=bin/notes.mjs --banner:js=\"#!/usr/bin/env node\nimport { createRequire as __paseoCreateRequire } from 'node:module'; const require = __paseoCreateRequire(import.meta.url);\" --log-level=warning"
   },
   "dependencies": {
     "chokidar": "^6.0.1",

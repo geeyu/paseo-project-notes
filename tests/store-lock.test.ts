@@ -1,14 +1,14 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, utimes, writeFile } from "node:fs/promises";
-import { hostname, tmpdir } from "node:os";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 import { build } from "esbuild";
 import { BoardStore } from "../server/store";
-import { acquireFileLock } from "../server/file-lock";
+import { acquireFileLock, isFileLockHeld } from "../server/file-lock";
 import { DashboardService, ProjectDirectory } from "../server/dashboard";
 import type { NoteFields } from "../shared/board";
 
@@ -25,11 +25,6 @@ afterEach(async () => {
 async function temp(prefix: string) { const path = await mkdtemp(join(tmpdir(), prefix)); directories.push(path); return path; }
 const create = (title: string) => ({ type: "create" as const, fields: { ...fields, title } });
 const ago = async (file: string, ms: number) => { const when = new Date(Date.now() - ms); await utimes(file, when, when); };
-async function exitedPid() { const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" }); await once(child, "exit"); return child.pid!; }
-async function lockRecord(pid: number, extra: Record<string, unknown> = {}) {
-  const ns = await readlink("/proc/self/ns/pid").catch(() => null);
-  return JSON.stringify({ pid, token: "other-writer-token", host: hostname(), ns, start: null, at: new Date().toISOString(), ...extra }) + "\n";
-}
 
 describe("SQLite WAL cross-process locking on BoardStore", () => {
   it("waits for another process's exclusive SQLite transaction and proceeds once committed", async () => {
@@ -96,19 +91,28 @@ describe("SQLite WAL cross-process locking on BoardStore", () => {
   });
 });
 
-describe("file-lock primitives (used by TaxonomyStore / LaunchService / SpacesService)", () => {
-  it("reclaims a stale unreadable lock only after it ages and takes over a dead holder's lock at once", async () => {
+describe("file-lock primitives (proper-lockfile, used by TaxonomyStore / LaunchService / SpacesService)", () => {
+  it("blocks on fresh locks, reports isFileLockHeld accurately, and reclaims stale locks after staleMs", async () => {
     const root = await temp("project-notes-lock-");
     const lock = join(root, "probe.lock");
+
+    // Pre-existing fresh legacy file blocks acquisition until stale.
     await writeFile(lock, "garbage\n");
+    expect(await isFileLockHeld(lock, { staleMs: 5_000 })).toBe(true);
     await expect(acquireFileLock(lock, { waitMs: 80, staleMs: 5_000 })).rejects.toThrow(/正被另一个进程修改/);
     await ago(lock, 6_000);
+    expect(await isFileLockHeld(lock, { staleMs: 5_000 })).toBe(false);
     const reclaimed = await acquireFileLock(lock, { waitMs: 500, staleMs: 5_000 });
+    expect(await isFileLockHeld(lock, { staleMs: 5_000 })).toBe(true);
     await reclaimed.release();
+    expect(await isFileLockHeld(lock, { staleMs: 5_000 })).toBe(false);
     await expect(stat(lock)).rejects.toThrow();
-    await writeFile(lock, await lockRecord(await exitedPid()));
-    const dead = await acquireFileLock(lock, { waitMs: 500, staleMs: 60_000 });
-    await dead.release();
+
+    // Stale lock directory is also reclaimed atomically.
+    await mkdir(lock);
+    await ago(lock, 6_000);
+    const taken = await acquireFileLock(lock, { waitMs: 500, staleMs: 5_000 });
+    await taken.release();
     await expect(stat(lock)).rejects.toThrow();
   });
 
@@ -117,11 +121,14 @@ describe("file-lock primitives (used by TaxonomyStore / LaunchService / SpacesSe
     const lock = join(root, "probe.lock");
     const handle = await acquireFileLock(lock, { waitMs: 500, staleMs: 60_000 });
     await handle.owned();
-    const foreign = await lockRecord(process.pid, { token: "foreign-writer-token" });
-    await writeFile(lock, foreign);
+    // Simulate another writer taking over the lock directory (new inode).
+    await rm(lock, { recursive: true, force: true });
+    await mkdir(lock);
+    const foreignIno = (await lstat(lock, { bigint: true })).ino;
     await expect(handle.owned()).rejects.toThrow(/锁被其他进程接管/);
     await handle.release();
-    expect(await readFile(lock, "utf8")).toBe(foreign);
+    expect((await lstat(lock, { bigint: true })).ino).toBe(foreignIno);
+    await rm(lock, { recursive: true, force: true });
   });
 });
 
@@ -130,7 +137,8 @@ describe("taxonomy seeding across processes", () => {
     const home = await temp("project-notes-taxonomy-");
     const out = await temp("project-notes-taxonomy-build-");
     const bundle = join(out, "taxonomy.mjs"), script = join(out, "seed.mjs");
-    await build({ entryPoints: [join(__dirname, "..", "server", "taxonomy.ts")], bundle: true, platform: "node", target: "node22", format: "esm", outfile: bundle, logLevel: "silent" });
+    const esmCjsBanner = "import { createRequire as __paseoCreateRequire } from 'node:module'; const require = __paseoCreateRequire(import.meta.url);";
+    await build({ entryPoints: [join(__dirname, "..", "server", "taxonomy.ts")], bundle: true, platform: "node", target: "node22", format: "esm", outfile: bundle, banner: { js: esmCjsBanner }, logLevel: "silent" });
     await writeFile(script, `import { writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 const { TaxonomyStore } = await import(pathToFileURL(process.argv[2]).href);
@@ -170,7 +178,7 @@ describe("bin/notes.mjs processes and the plugin store", () => {
   beforeAll(async () => {
     const out = await mkdtemp(join(tmpdir(), "project-notes-cli-build-"));
     cli = join(out, "notes.mjs"); bin = join(out, "bin");
-    await build({ entryPoints: [join(__dirname, "..", "server", "cli.ts")], bundle: true, platform: "node", target: "node22", format: "esm", outfile: cli, banner: { js: "#!/usr/bin/env node" }, logLevel: "silent" });
+    await build({ entryPoints: [join(__dirname, "..", "server", "cli.ts")], bundle: true, platform: "node", target: "node22", format: "esm", outfile: cli, banner: { js: "#!/usr/bin/env node\nimport { createRequire as __paseoCreateRequire } from 'node:module'; const require = __paseoCreateRequire(import.meta.url);" }, logLevel: "silent" });
     await mkdir(bin);
     await writeFile(join(bin, "paseo"), "#!/bin/sh\necho '[{\"projectId\":\"prj_cli\",\"name\":\"CLI 项目\",\"path\":\"/nonexistent/cli\"}]'\n");
     await chmod(join(bin, "paseo"), 0o755);
