@@ -15,7 +15,6 @@
   },
   "dependencies": {
     "chokidar": "^6.0.1",
-    "colord": "^2.14.1",
     "croner": "^11.2.0",
     "css-tree": "^3.2.1",
     "entities": "^9.0.0",

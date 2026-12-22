@@ -139,33 +139,6 @@ export async function resolveDesignFolder(key: string, slug: string, env: Record
   return { dir, live: true, ...(safeKey === REPORT_LIBRARY_KEY || manifest?.kind === "report" ? { kind: "report" } : {}) };
 }
 
-/** Reads one artboard from a design folder, inlining linked local stylesheets so it renders in an opaque iframe. */
-export async function readArtboardDocument(designDir: string, file: string): Promise<{ html: string; artboard: DesignArtboardMeta }> {
-  if (!isSafeRelative(file)) throw new Error(`非法的画板文件：${file}`); // i18n-ignore
-  const root = path.resolve(designDir);
-  const target = path.resolve(root, file);
-  if (!isInside(root, target)) throw new Error(`画板路径越界：${file}`); // i18n-ignore
-  const manifest = await readDesignFolderManifest(root);
-  const artboard = manifest?.artboards.find(item => item.file === file);
-  if (!artboard) throw new Error(`design.json 中没有该画板：${file}`); // i18n-ignore
-  let html = await readFile(target, "utf8");
-  // Inline local stylesheets (design.css and siblings); remote URLs stay untouched and are blocked by the sandbox.
-  const links = [...html.matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*>/gi)];
-  for (const match of links) {
-    const tag = match[0];
-    const href = /href=["']([^"']+)["']/i.exec(tag)?.[1];
-    if (!href || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) continue;
-    const relative = href.replace(/^\.\//, "").replace(/[?#].*$/, "");
-    if (!isSafeRelative(relative)) continue;
-    const cssPath = path.resolve(root, relative);
-    if (!isInside(root, cssPath)) continue;
-    const css = await readFile(cssPath, "utf8").catch(() => null);
-    if (css === null) continue;
-    html = html.replace(tag, `<style data-inlined-from="${relative}">${css}</style>`);
-  }
-  return { html, artboard };
-}
-
 export function assertSafeSegment(value: string, label: string): string { // i18n-ignore
   if (!SEGMENT.test(value) || value === "." || value === "..") throw new Error(`非法的${label}：${value}`); // i18n-ignore
   return value;

@@ -1,13 +1,9 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/react-native";
-import { colord, extend } from "colord";
-import a11yPlugin from "colord/plugins/a11y";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type StyleProp, type TextInput as NativeTextInput, type ViewStyle } from "react-native";
 import { addDefaults, currentLanguage, t } from "../shared/i18n";
 import { kitTime, kitUi } from "../shared/locales/kit/zh-CN.json";
-
-extend([a11yPlugin]);
 
 /**
  * Paseo-native UI kit. Every plugin in this collection carries an identical copy (plugins install
@@ -36,17 +32,23 @@ export const aria = (attributes: Record<string, boolean | string | undefined>): 
 
 /** Semantic tones, or any palette hue for categories (e.g. `tone="violet"` for prompts). */
 export type Tone = "neutral" | "accent" | "info" | "success" | "warning" | "danger" | Hue;
-/** WCAG contrast ratio via `colord` a11y plugin; unknown color formats count as readable. */
+// index.client.tsx imports kit.tsx directly and runs under Paseo's strict host module allowlist (no extra client deps).
+function luminance(color: string): number | null {
+  const short = /^#([a-f\d])([a-f\d])([a-f\d])$/i.exec(color);
+  const hex = short ? short.slice(1).map(part => part + part).join("") : /^#([a-f\d]{6})(?:[a-f\d]{2})?$/i.exec(color)?.[1];
+  if (!hex) return null;
+  const [r, g, b] = [0, 2, 4].map(offset => { const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255; return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
+}
+/** WCAG contrast ratio; unknown color formats count as readable. */
 export function contrast(a: string, b: string): number {
-  const ca = colord(a), cb = colord(b);
-  return !ca.isValid() || !cb.isValid() ? 21 : ca.contrast(cb);
+  const x = luminance(a), y = luminance(b);
+  return x === null || y === null ? 21 : (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
 }
 export const isDarkTheme = (theme: PluginTheme) => contrast(theme.colors.surface0, "#ffffff") > contrast(theme.colors.surface0, "#000000");
-/** Applies alpha to a CSS color (hex/rgb/hsl) via `colord`; `"transparent"` and unrecognized tokens pass through unchanged. */
+/** `#rrggbb` + alpha → `#rrggbbaa`; other formats are returned unchanged. */
 export function withAlpha(color: string, alpha: number): string {
-  if (color === "transparent") return color;
-  const parsed = colord(color);
-  return parsed.isValid() ? parsed.alpha(Math.min(1, Math.max(0, alpha))).toHex() : color;
+  return /^#[0-9a-f]{6}$/i.test(color) ? `${color}${Math.round(Math.min(1, Math.max(0, alpha)) * 255).toString(16).padStart(2, "0")}` : color;
 }
 
 /**
