@@ -338,11 +338,12 @@ export const CANVAS_CSS = `
   font-size: var(--dc-font-sm, 12px); }
 .dc-muted { color: var(--dc-muted); }
 .dc-side-empty { padding: 12px; color: var(--dc-muted); font-size: var(--dc-font-sm, 12px); }
-.dc-preview-pill { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 5; display: none;
+.dc-preview-pill, .dc-interact-pill { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 5; display: none;
   padding: 5px 12px; border-radius: 999px; background: color-mix(in srgb, var(--dc-fg) 84%, transparent); color: var(--dc-bg);
   font-size: var(--dc-font-sm, 12px); white-space: nowrap; pointer-events: none;
   box-shadow: 0 4px 14px color-mix(in srgb, var(--dc-fg) 18%, transparent); }
 .dc-root[data-mode="preview"] .dc-preview-pill { display: block; }
+.dc-root.dc-interact-hold:not([data-mode="preview"]) .dc-interact-pill { display: block; }
 .dc-card.dc-shortcuts { width: min(760px, 100%); max-height: 100%; overflow: auto; }
 .dc-shortcuts-head { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
 .dc-shortcuts-head h2 { margin: 0; font-size: var(--dc-font-lg, 16px); }

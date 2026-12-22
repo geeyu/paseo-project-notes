@@ -196,6 +196,7 @@ export function buildShortcutsModal(
     [
       t("shortcutsTools"),
       [
+        [`⌘/Ctrl + ${t("keyClick")}`, t("shortcutInteract")],
         ["P", t("toolRun")],
         ["?", t("shortcutsTitle")],
       ],

@@ -102,6 +102,8 @@ export type ToRuntime =
   | { mark: typeof PROTOCOL_MARK; type: "point"; id: string | null }
   /** Preview: what each link target is called, so hovering a link can name where it goes. */
   | { mark: typeof PROTOCOL_MARK; type: "link-titles"; entries: LinkTitle[] }
+  /** Host modifier key (Cmd/Ctrl) held in Comment/Move mode: temporarily pass clicks through to interact. */
+  | { mark: typeof PROTOCOL_MARK; type: "interact-hold"; on: boolean }
   /** Answers a runtime's `hello`; the canvas sends it at the revision and with the caps it offers. */
   | { mark: typeof PROTOCOL_MARK; type: "welcome"; rev: number; caps: string[] };
 
@@ -201,5 +203,7 @@ export const fromRuntimeSchema = z.discriminatedUnion("type", [
   z.object({ ...base, type: z.literal("layers"), nodes: z.array(layerNodeSchema).max(2000) }),
   /** What the Move tool has selected on this page, while the Properties panel is open. */
   z.object({ ...base, type: z.literal("selection"), node: selectionSchema.nullable() }),
+  /** Modifier key (Cmd/Ctrl) held inside the frame so the canvas shows the temporary-interact indicator. */
+  z.object({ ...base, type: z.literal("interact-hold"), on: z.boolean() }),
 ]);
 export type FromRuntime = z.infer<typeof fromRuntimeSchema>;

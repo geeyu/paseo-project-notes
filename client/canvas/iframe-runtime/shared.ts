@@ -80,6 +80,29 @@ export function parseLinkTarget(el: EventTarget | null, isOurs: (node: Node | nu
   return { el: link, key: `board:${artboard[0]}`, label: artboard[0], message: { type: "navigate", artboard: artboard[0] } };
 }
 
+/**
+ * Handles a click passed through to the page while Cmd/Ctrl is held in Annotate mode:
+ * - Inter-artboard links (`data-dc-link` / `*.html`) jump inside the canvas without leaving Annotate mode.
+ * - Other `<a href>` links suppress the browser's Cmd/Ctrl+Click new-tab navigation on `about:srcdoc`
+ *   (and apply `#hash` in-place) without stopping propagation, so prototype click handlers still run.
+ */
+export function handleInteractClick(event: MouseEvent, isOurs: (node: Node | null) => boolean): void {
+  const jump = parseLinkTarget(event.target, isOurs);
+  if (jump) {
+    event.preventDefault();
+    postRuntime(jump.message);
+    return;
+  }
+  const anchor = event.target instanceof Element ? event.target.closest("a[href]") : null;
+  if (!anchor || isOurs(anchor)) return;
+  const href = (anchor.getAttribute("href") || "").trim();
+  if (!href) return;
+  event.preventDefault();
+  if (href.startsWith("#") && href.length > 1) {
+    try { location.hash = href; } catch { /* ignore */ }
+  }
+}
+
 export interface HandshakeState {
   hostRev: number;
   hostCaps: string[];

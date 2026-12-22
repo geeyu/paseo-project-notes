@@ -1,5 +1,5 @@
 import { PAGE_ZOOM_MAX, PAGE_ZOOM_MIN, PROTOCOL_MARK } from "../../../shared/canvas/runtime-constants";
-import { clamp, clipText, createHandshake, cssPath, parseLinkTarget, postRuntime, viewRect } from "./shared";
+import { clamp, clipText, createHandshake, cssPath, handleInteractClick, parseLinkTarget, postRuntime, viewRect } from "./shared";
 
 /**
  * Mobile / read-only artboard iframe runtime. Compiled by esbuild to a self-contained minified IIFE
@@ -25,6 +25,8 @@ let hovered: Element | null = null;
 let annotated: Element | null = null;
 let hoverBox: HTMLElement | null = null;
 let pickBox: HTMLElement | null = null;
+let interactHeld = false;
+let interactPointer = false;
 
 function contentSize(): { width: number; height: number } {
   const body = document.body;
@@ -345,8 +347,20 @@ function lift(event: TouchEvent): void {
 document.addEventListener("touchend", lift, { capture: true, passive: false });
 document.addEventListener("touchcancel", lift, { capture: true, passive: false });
 
+document.addEventListener("pointerdown", (event) => {
+  if (!annotate) return;
+  interactPointer = Boolean(event.metaKey || event.ctrlKey || interactHeld);
+}, true);
+
 document.addEventListener("pointermove", (event) => {
   if (!annotate || drag || pinch) return;
+  if (event.metaKey || event.ctrlKey || interactHeld) {
+    if (hovered) {
+      hovered = null;
+      drawAnnotate();
+    }
+    return;
+  }
   const el = target(document.elementFromPoint(event.clientX, event.clientY));
   if (el === hovered) return;
   hovered = el;
@@ -362,11 +376,20 @@ document.addEventListener("pointerleave", () => {
 document.addEventListener("click", (event) => {
   if (suppressClick) {
     suppressClick = false;
+    interactPointer = false;
     event.preventDefault();
     event.stopPropagation();
     return;
   }
-  if (annotate) {
+  const passthrough = Boolean(event.metaKey || event.ctrlKey || interactHeld || interactPointer);
+  if (annotate && passthrough) {
+    interactPointer = true;
+    queueMicrotask(() => { interactPointer = false; });
+    handleInteractClick(event, isOurs);
+    return;
+  }
+  interactPointer = false;
+  if (annotate && !passthrough) {
     event.preventDefault();
     event.stopPropagation();
     pickAt(event.clientX, event.clientY);
@@ -377,6 +400,27 @@ document.addEventListener("click", (event) => {
   event.preventDefault();
   postRuntime(dest.message);
 }, true);
+
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Meta" || event.key === "Control") {
+    interactHeld = true;
+    if (annotate && hovered) {
+      hovered = null;
+      drawAnnotate();
+    }
+  }
+}, true);
+
+window.addEventListener("keyup", (event) => {
+  if ((event.key === "Meta" || event.key === "Control") && !event.metaKey && !event.ctrlKey) {
+    interactHeld = false;
+  }
+}, true);
+
+window.addEventListener("blur", () => {
+  interactHeld = false;
+  interactPointer = false;
+});
 
 function report(): void {
   const height = contentSize().height;

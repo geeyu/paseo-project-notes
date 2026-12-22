@@ -83,7 +83,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     else openMenu();
   });
   const tools: Array<[CanvasMode, HTMLButtonElement]> = [
-    ["preview", button(`${t("toolRun")} (P)`, "play", () => togglePreview(), "dc-btn dc-icon")],
+    ["preview", button(`${t("toolRun")} (P) · ${t("shortcutInteractTip")}`, "play", () => togglePreview(), "dc-btn dc-icon")],
   ];
   for (const [name, node] of tools) node.dataset.tool = name;
   const zoomOut = button(t("zoomOut"), "minus", () => zoomStep(-1), "dc-btn dc-icon");
@@ -122,7 +122,8 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const viewport = el("div", "dc-viewport");
   const world = el("div", "dc-world");
   const previewPill = el("div", "dc-preview-pill", t("runPill"));
-  viewport.append(world, previewPill);
+  const interactPill = el("div", "dc-interact-pill", t("interactPill"));
+  viewport.append(world, previewPill, interactPill);
   const side = el("div", "dc-side");
   const sideHead = el("div", "dc-side-head");
   const sideTitle = el("span", "dc-side-head-title", t("streamTitle"));
@@ -211,6 +212,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   /** While the agent draws a new design: the designs there were before, so the new one can be shown. */
   let expectingNew: Set<string> | null = null;
   let spaceHeld = false;
+  let interactHeld = false;
   let banner: HTMLDivElement | null = null;
   let empty: HTMLDivElement | null = null;
   let modal: HTMLDivElement | null = null;
@@ -1066,9 +1068,17 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     setMode(mode === "preview" ? "comment" : "preview");
   }
 
+  function setInteractHeld(next: boolean, notifyFrames = true): void {
+    if (interactHeld === next) return;
+    interactHeld = next;
+    root.classList.toggle("dc-interact-hold", interactHeld && mode !== "preview");
+    if (notifyFrames) broadcast({ type: "interact-hold", on: interactHeld });
+  }
+
   function setMode(next: CanvasMode): void {
     mode = next;
     root.dataset.mode = mode;
+    root.classList.toggle("dc-interact-hold", interactHeld && mode !== "preview");
     for (const [name, node] of tools) node.classList.toggle("dc-on", name === mode);
     // Hand: the artboards stop taking the pointer, so a drag anywhere pans
     const panning = mode === "hand" || spaceHeld;
@@ -1258,7 +1268,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     else if (meta && key === "0") fit();
     else if (shift && (key === "G" || key === "g")) setGuides(!guides);
     else if (meta && (key === "z" || key === "Z")) void (shift ? history.redo() : history.undo());
-    else if (!meta && !shift && key === "p") togglePreview();
+    else if (!meta && !shift && key.toLowerCase() === "p") togglePreview();
     else if (!meta && key === "?") openShortcuts();
     else if (key === "Escape") {
       if (menu) closeMenu();
@@ -1726,6 +1736,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       case "ready":
         board.ready = true;
         post(board, { type: "mode", mode });
+        if (interactHeld) post(board, { type: "interact-hold", on: true });
         post(board, { type: "guides", on: guides });
         post(board, { type: "zoom", zoom: view.zoom });
         post(board, { type: "link-titles", entries: linkTitles() });
@@ -1788,6 +1799,12 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         break;
       case "selection":
         onSelection(board, message.node);
+        break;
+      case "interact-hold":
+        setInteractHeld(message.on, false);
+        for (const other of boards.values()) {
+          if (other !== board) post(other, { type: "interact-hold", on: message.on });
+        }
         break;
       case "unmovable": {
         const now = Date.now();
@@ -1878,7 +1895,8 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   win.addEventListener("pointerup", endPan);
   // The canvas only hears the pointer when it is not over an artboard.
   let hoverClearedAt = 0;
-  root.addEventListener("pointermove", () => {
+  root.addEventListener("pointermove", (event) => {
+    if (interactHeld && !event.metaKey && !event.ctrlKey) setInteractHeld(false);
     if (mode !== "comment" && mode !== "move") return;
     const now = Date.now();
     if (now - hoverClearedAt < 200) return;
@@ -1933,8 +1951,33 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     if (deliver.isOpen() && !deliver.contains(target)) deliver.close(false);
     if (menu && !menu.contains(target) && !picker.contains(target)) closeMenu();
   };
+  const onWinKeyDown = (event: KeyboardEvent) => {
+    if (typing(event.target)) return;
+    if ((event.key === "Meta" || event.key === "Control") && !event.repeat) {
+      setInteractHeld(true);
+    }
+  };
+  const onWinKeyUp = (event: KeyboardEvent) => {
+    if ((event.key === "Meta" || event.key === "Control") && !event.metaKey && !event.ctrlKey) {
+      setInteractHeld(false);
+    }
+  };
+  const onWinBlur = () => {
+    closeMenu();
+    const focusedArtboard = doc.activeElement instanceof win!.HTMLIFrameElement && root.contains(doc.activeElement);
+    if (!focusedArtboard) setInteractHeld(false);
+    if (spaceHeld) {
+      spaceHeld = false;
+      if (mode !== "hand") {
+        viewport.classList.remove("dc-grab");
+        if (!drag) world.classList.remove("dc-panning");
+      }
+    }
+  };
   doc.addEventListener("pointerdown", closeMenuOutside, true);
-  win.addEventListener("blur", closeMenu);
+  win.addEventListener("keydown", onWinKeyDown);
+  win.addEventListener("keyup", onWinKeyUp);
+  win.addEventListener("blur", onWinBlur);
   // A slider dragged past its row keeps the outlines until it is let go.
   const endTweakDrag = (event: PointerEvent) => tweaks.onPointerUp(event);
   win.addEventListener("pointerup", endTweakDrag);
@@ -2008,7 +2051,9 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       resizeObserver.disconnect();
       win.removeEventListener("message", onMessage);
       doc.removeEventListener("pointerdown", closeMenuOutside, true);
-      win.removeEventListener("blur", closeMenu);
+      win.removeEventListener("keydown", onWinKeyDown);
+      win.removeEventListener("keyup", onWinKeyUp);
+      win.removeEventListener("blur", onWinBlur);
       win.removeEventListener("pointerup", endTweakDrag);
       win.removeEventListener("pointermove", followPan);
       win.removeEventListener("pointerup", endPan);

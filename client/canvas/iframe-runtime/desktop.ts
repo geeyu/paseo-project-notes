@@ -4,6 +4,7 @@ import {
   clipText,
   createHandshake,
   cssPath,
+  handleInteractClick,
   parseLinkTarget,
   postRuntime,
   viewRect,
@@ -88,6 +89,46 @@ let hintEl: Element | null = null;
 let hintDest: LinkDestination | null = null;
 let hintBox: HTMLElement | null = null;
 let hintTag: HTMLElement | null = null;
+let hostInteractHeld = false;
+let localInteractHeld = false;
+let interactPointer = false;
+
+function isInteractActive(): boolean {
+  return (mode === "comment" || mode === "move") && !editing && (hostInteractHeld || localInteractHeld);
+}
+
+function isInteractEvent(event: { metaKey?: boolean; ctrlKey?: boolean }): boolean {
+  return Boolean(event.metaKey || event.ctrlKey || hostInteractHeld || localInteractHeld);
+}
+
+function setLocalInteract(next: boolean, notifyHost = true): void {
+  if (localInteractHeld === next) return;
+  localInteractHeld = next;
+  if (next) {
+    cancelPick();
+    hovered = null;
+  } else if (mode !== "preview" && !hostInteractHeld) {
+    hintEl = null;
+    hintDest = null;
+  }
+  showToolCursor();
+  schedule();
+  if (notifyHost) postRuntime({ type: "interact-hold", on: next });
+}
+
+function clearInteract(notifyHost = true): void {
+  const wasActive = localInteractHeld || hostInteractHeld;
+  localInteractHeld = false;
+  hostInteractHeld = false;
+  if (!wasActive) return;
+  if (mode !== "preview") {
+    hintEl = null;
+    hintDest = null;
+  }
+  showToolCursor();
+  schedule();
+  if (notifyHost) postRuntime({ type: "interact-hold", on: false });
+}
 let touched: Node[] = [];
 
 const COLORS: Record<string, string> = { pending: "#d97757", sent: "#3b82f6", resolved: "#16a34a" };
@@ -689,8 +730,9 @@ function render(): void {
   ensureLayer();
   if (!layer || !grid || !hoverBox || !pickBox || !selBox || !hintBox || !hintTag || !veil) return;
   const preview = mode === "preview";
+  const interact = isInteractActive();
   grid.style.display = guides && !preview ? "block" : "none";
-  const hovering = (mode === "comment" || mode === "move") && hovered && hovered.isConnected && hovered !== selected && !drag && !editing;
+  const hovering = (mode === "comment" || mode === "move") && !interact && hovered && hovered.isConnected && hovered !== selected && !drag && !editing;
   const pointed = layerHover && layerHover.isConnected && layerHover !== selected ? layerHover : null;
   hoverBox.className = `box hover${mode === "move" || pointed ? " move" : ""}`;
   place(hoverBox, pointed ? pageRect(pointed) : hovering ? pageRect(hovered!) : null, 1.5);
@@ -701,7 +743,7 @@ function render(): void {
   for (let c = 0; c < selBox.children.length; c++) {
     (selBox.children[c] as HTMLElement).style.transform = `scale(${scale})`;
   }
-  const hintRect = preview && hintEl && hintEl.isConnected && !drag && !editing ? pageRect(hintEl) : null;
+  const hintRect = (preview || interact) && hintEl && hintEl.isConnected && !drag && !editing ? pageRect(hintEl) : null;
   place(hintBox, hintRect, 2);
   if (hintRect && hintDest) {
     const above = hintRect.y >= 24 * scale;
@@ -808,12 +850,14 @@ function showToolCursor(): void {
     const style = document.createElement("style");
     style.setAttribute("data-dc-cursor", "");
     style.textContent =
-      `html[data-dc-tool="comment"], html[data-dc-tool="comment"] * { cursor: ${COMMENT_CURSOR} !important; }` +
-      `html[data-dc-tool="move"], html[data-dc-tool="move"] * { cursor: default !important; }` +
+      `html[data-dc-tool="comment"]:not([data-dc-interact]), html[data-dc-tool="comment"]:not([data-dc-interact]) * { cursor: ${COMMENT_CURSOR} !important; }` +
+      `html[data-dc-tool="move"]:not([data-dc-interact]), html[data-dc-tool="move"]:not([data-dc-interact]) * { cursor: default !important; }` +
       `html[data-dc-tool] [data-dc-editing], html[data-dc-tool] [data-dc-editing] * { cursor: text !important; }`;
     (document.head || html).appendChild(style);
   }
   html.setAttribute("data-dc-tool", mode);
+  if (isInteractActive()) html.setAttribute("data-dc-interact", "1");
+  else html.removeAttribute("data-dc-interact");
 }
 
 function schedule(): void {
@@ -901,6 +945,19 @@ window.addEventListener("message", (event) => {
     hoverTweaks(null);
     if (!hovered) return;
     hovered = null;
+  } else if (data.type === "interact-hold") {
+    hostInteractHeld = Boolean(data.on);
+    if (hostInteractHeld) {
+      cancelPick();
+      hovered = null;
+    } else {
+      localInteractHeld = false;
+      if (mode !== "preview") {
+        hintEl = null;
+        hintDest = null;
+      }
+    }
+    showToolCursor();
   } else if (data.type === "link-titles") {
     titles = Object.create(null);
     const list = Array.isArray(data.entries) ? data.entries.slice(0, 200) : [];
@@ -916,7 +973,9 @@ window.addEventListener("message", (event) => {
 
 document.addEventListener("mousemove", (event) => {
   if (tweakNames.length && mode !== "hand" && !isOurs(event.target)) hoverTweaks(event.target);
-  if (mode === "preview") {
+  const modHeld = Boolean(event.metaKey || event.ctrlKey);
+  if (modHeld !== localInteractHeld) setLocalInteract(modHeld);
+  if (mode === "preview" || isInteractActive()) {
     if (editing) return;
     const jump = parseLinkTarget(event.target, isOurs);
     const nextHint = jump ? jump.el : null;
@@ -942,6 +1001,19 @@ for (const type of ["mousedown", "mouseup", "pointerdown", "pointerup", "dblclic
   document.addEventListener(type, (event) => {
     if ((mode !== "comment" && mode !== "move") || isOurs(event.target)) return;
     if (inEditor(event.target)) { event.stopPropagation(); return; }
+    if (type === "pointerdown" || type === "mousedown") {
+      if (isInteractEvent(event as MouseEvent)) {
+        interactPointer = true;
+        cancelPick();
+        if ((event as MouseEvent).metaKey || (event as MouseEvent).ctrlKey) setLocalInteract(true);
+        return;
+      }
+      interactPointer = false;
+    } else if (type === "pointerup" || type === "mouseup" || type === "dblclick") {
+      if (isInteractEvent(event as MouseEvent) || interactPointer) return;
+    } else if (type === "submit") {
+      if (isInteractActive() || interactPointer || editable(document.activeElement)) return;
+    }
     if (type === "dblclick" && (mode === "move" || mode === "comment")) {
       const node = textAt(event as MouseEvent);
       if (node) startEdit(node);
@@ -955,6 +1027,12 @@ for (const type of ["mousedown", "mouseup", "pointerdown", "pointerup", "dblclic
 window.addEventListener("pointerdown", (event) => {
   if ((mode !== "move" && mode !== "comment") || event.button !== 0 || isOurs(event.target)) return;
   if (inEditor(event.target)) return;
+  if (isInteractEvent(event)) {
+    interactPointer = true;
+    cancelPick();
+    return;
+  }
+  interactPointer = false;
   if (mode === "comment") cancelPick();
   suppressClick = false;
   endEdit(true);
@@ -1026,6 +1104,15 @@ document.addEventListener("click", (event) => {
   if (inEditor(event.target)) { event.stopPropagation(); return; }
   const dragged = suppressClick;
   suppressClick = false;
+  const passthrough = isInteractEvent(event) || interactPointer;
+  if ((mode === "move" || mode === "comment") && passthrough) {
+    // Keep interactPointer true through the synchronous default action (e.g. <label> -> <input> click or <form> submit).
+    interactPointer = true;
+    queueMicrotask(() => { interactPointer = false; });
+    handleInteractClick(event, isOurs);
+    return;
+  }
+  interactPointer = false;
   if (mode === "move") {
     event.preventDefault();
     event.stopPropagation();
@@ -1089,6 +1176,9 @@ window.addEventListener("wheel", (event) => {
 window.addEventListener("keydown", (event) => {
   const meta = event.metaKey || event.ctrlKey;
   const key = event.key;
+  if ((key === "Meta" || key === "Control") && !editing) {
+    setLocalInteract(true);
+  }
   if (editing) {
     event.stopPropagation();
     if (key === "Enter" || key === "Escape") {
@@ -1097,7 +1187,7 @@ window.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if (editable(event.target) && mode === "preview") return;
+  if (editable(event.target)) return;
   if ((mode === "move" || mode === "comment") && selected && key === "Enter" && !meta && !event.shiftKey) {
     const first = firstText(selected);
     if (first) { event.preventDefault(); startEdit(first); return; }
@@ -1122,11 +1212,22 @@ window.addEventListener("keydown", (event) => {
   if (key === "Escape" && selected) { cancelPick(); selected = null; schedule(); }
   const wanted = key === "Escape" || (event.shiftKey && (key === "G" || key === "g" || key === "?")) ||
     (meta && (key === "=" || key === "+" || key === "-" || key === "0" || key === "z" || key === "Z")) ||
-    (!meta && !event.shiftKey && (key === "c" || key === "v" || key === "h" || key === "p"));
+    (!meta && !event.shiftKey && (key === "c" || key === "v" || key === "h" || key === "p" || key === "P"));
   if (!wanted) return;
   if (meta) event.preventDefault();
   postRuntime({ type: "key", key, meta, shift: event.shiftKey });
 }, true);
+
+window.addEventListener("keyup", (event) => {
+  if ((event.key === "Meta" || event.key === "Control") && !event.metaKey && !event.ctrlKey) {
+    clearInteract(true);
+  }
+}, true);
+
+window.addEventListener("blur", () => {
+  interactPointer = false;
+  clearInteract(true);
+});
 
 window.addEventListener("scroll", schedule, true);
 window.addEventListener("resize", schedule);
