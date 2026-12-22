@@ -52,9 +52,10 @@ export function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onReso
 }
 
 /** Native "00 Overview & decisions" page for the desktop stage. */
-export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOpenArtboard, onOpenStage, onOpenReport, onResolveDecision }: {
+export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOpenArtboard, onOpenStage, onOpenReport, onOpenPresent, onResolveDecision }: {
   theme: PluginTheme; view: DesignView; readOnly: boolean; readOnlyReason?: string | null; t: Translate;
   onOpenArtboard(id: string): void; onOpenStage(stageId: string): void; onOpenReport(id: string): void;
+  onOpenPresent?(): void;
   onResolveDecision(decisionId: string, chosenOptionId: string | null): Promise<void>;
 }) {
   const colors = theme.colors;
@@ -111,11 +112,17 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOp
     </View> : null}
 
     {!goal && !audience && inScope.length === 0 && outOfScope.length === 0 ? <Text style={compactEmpty}>{t("overviewNoGoal")}</Text> : <View style={section}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <Text style={[heading, { flex: 1 }]}>{t("overviewGoalTitle")}</Text>
         <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: colors.surface2 }}>
           <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{baseline ? t("overviewBaselineBadge", { version: baseline }) : t("overviewWorkingBadge", { version })}</Text>
         </View>
+        {onOpenPresent && view.artboards.length > 0 ? (
+          <Pressable accessibilityRole="button" accessibilityLabel={t("desktopPresentMode")} onPress={onOpenPresent}
+            style={({ pressed }) => ({ minHeight: 28, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: toneColor(theme, "accent", "line"), backgroundColor: pressed ? colors.surface2 : toneColor(theme, "accent", "soft"), justifyContent: "center" })}>
+            <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopPresentStart")}</Text>
+          </Pressable>
+        ) : null}
       </View>
       {goal ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewGoal")}</Text><Text style={bodyStyle}>{goal}</Text></View> : null}
       {audience ? <View style={{ gap: 2 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewAudience")}</Text><Text style={bodyStyle}>{audience}</Text></View> : null}

@@ -145,6 +145,7 @@ function SlideFrame({
         justifyContent: zoom === "actual" && renderWidth > availW ? "flex-start" : "center",
         padding: isPhone ? "24px 16px" : "0",
         backgroundColor: isPhone ? colors.surface0 : "#ffffff",
+        borderRadius: "0 0 13px 13px",
       },
     },
     createElement(
@@ -215,6 +216,7 @@ export function DesktopPresent({
   const accentSoft = toneColor(theme, "accent", "soft");
   const accentLine = toneColor(theme, "accent", "line");
   const [zoom, setZoom] = useState<"fit" | "actual">("fit");
+  const [showBackTop, setShowBackTop] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const activeRef = useRef<string | null>(null);
@@ -261,6 +263,8 @@ export function DesktopPresent({
     let raf = 0;
     const updateActive = () => {
       raf = 0;
+      const shouldShowTop = container.scrollTop > 480;
+      setShowBackTop(prev => (prev === shouldShowTop ? prev : shouldShowTop));
       if (Date.now() < suppressSpyUntil.current) return;
       const topLine = container.getBoundingClientRect().top + 88;
       let current = slides[0]!.artboard.id;
@@ -371,11 +375,24 @@ export function DesktopPresent({
               borderWidth: 1,
               borderColor: colors.border,
               backgroundColor: colors.surface1,
-              overflow: "hidden",
+              overflow: Platform.OS === "web" ? ("visible" as never) : "hidden",
               ...(Platform.OS === "web" ? { boxShadow: "0px 8px 28px rgba(15, 23, 42, 0.08)" } : {}),
             } as object}
           >
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 46, paddingHorizontal: 16, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+            <View style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 10,
+              minHeight: 46,
+              paddingHorizontal: 16,
+              paddingVertical: 8,
+              borderBottomWidth: 1,
+              borderBottomColor: colors.border,
+              borderTopLeftRadius: 13,
+              borderTopRightRadius: 13,
+              backgroundColor: colors.surface1,
+              ...(Platform.OS === "web" ? { position: "sticky", top: 0, zIndex: 8, backdropFilter: "blur(10px)" } : {}),
+            } as object}>
               <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: accentSoft, borderWidth: 1, borderColor: accentLine }}>
                 <Text style={{ color: accentText, fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{pageNum}</Text>
               </View>
@@ -419,16 +436,49 @@ export function DesktopPresent({
     return createElement(
       "div",
       {
-        ref: scrollRef,
-        style: { flex: 1, minHeight: 0, width: "100%", height: "100%", overflowY: "auto", overflowX: "hidden", backgroundColor: colors.surface0 },
+        style: { position: "relative", flex: 1, minHeight: 0, width: "100%", height: "100%", display: "flex", flexDirection: "column" },
       },
       createElement(
         "div",
         {
-          style: { width: "100%", maxWidth: "1680px", margin: "0 auto", boxSizing: "border-box" },
+          ref: scrollRef,
+          style: { flex: 1, minHeight: 0, width: "100%", height: "100%", overflowY: "auto", overflowX: "hidden", backgroundColor: colors.surface0 },
         },
-        content,
+        createElement(
+          "div",
+          {
+            style: { width: "100%", maxWidth: "1680px", margin: "0 auto", boxSizing: "border-box" },
+          },
+          content,
+        ),
       ),
+      showBackTop
+        ? createElement(
+          "button",
+          {
+            type: "button",
+            "aria-label": t("desktopPresentBackTop"),
+            onClick: () => scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" }),
+            style: {
+              position: "absolute",
+              right: "22px",
+              bottom: "22px",
+              zIndex: 20,
+              height: "34px",
+              padding: "0 13px",
+              borderRadius: "999px",
+              border: `1px solid ${colors.border}`,
+              backgroundColor: colors.surface1,
+              color: colors.foreground,
+              fontSize: "12.5px",
+              fontWeight: 600,
+              cursor: "pointer",
+              boxShadow: "0 8px 24px rgba(15, 23, 42, 0.14)",
+            },
+          },
+          t("desktopPresentBackTop"),
+        )
+        : null,
     );
   }
   return <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, alignItems: "center", backgroundColor: colors.surface0 }}><View style={{ width: "100%", maxWidth: 1680 }}>{content}</View></View>;

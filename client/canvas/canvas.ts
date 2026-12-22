@@ -83,9 +83,15 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     else openMenu();
   });
   const tools: Array<[CanvasMode, HTMLButtonElement]> = [
-    ["preview", button(`${t("toolRun")} (P) · ${t("shortcutInteractTip")}`, "play", () => togglePreview(), "dc-btn dc-icon")],
+    ["comment", button(t("toolComment"), "comment", () => setMode("comment"), "dc-btn dc-mode-btn")],
+    ["preview", button(`${t("toolRun")} (P)`, "play", () => setMode("preview"), "dc-btn dc-mode-btn")],
   ];
-  for (const [name, node] of tools) node.dataset.tool = name;
+  const modeSeg = el("div", "dc-mode-seg");
+  for (const [name, node] of tools) {
+    node.dataset.tool = name;
+    modeSeg.append(node);
+  }
+  const gestureHint = el("span", "dc-gesture-hint", t("canvasGestureHint"));
   const zoomOut = button(t("zoomOut"), "minus", () => zoomStep(-1), "dc-btn dc-icon");
   const zoomLabel = el("span", "dc-zoom", "100%");
   const zoomIn = button(t("zoomIn"), "plus", () => zoomStep(1), "dc-btn dc-icon");
@@ -102,7 +108,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   panelButton.dataset.testid = "design-canvas-panel";
   if (!options.embedded && !options.embeddedWorkspace) toolbar.append(picker, el("span", "dc-sep"));
   toolbar.append(
-    ...tools.map(([, node]) => node),
+    modeSeg,
     el("span", "dc-sep"),
     zoomOut,
     zoomLabel,
@@ -113,6 +119,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     guidesButton,
     ...(options.embeddedWorkspace ? [] : [deliverButton]),
     el("span", "dc-spacer"),
+    gestureHint,
     status,
     ...(options.embeddedWorkspace ? [] : [panelButton]),
     shortcutsButton,
@@ -1057,6 +1064,9 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       head.append(el("span", `dc-num ${comment.status}`, String(comment.number)), el("b", "", t(`status_${comment.status}`)));
       head.append(el("span", "dc-spacer"), button(t("close"), "close", closePopover, "dc-btn dc-icon"));
       node.append(head);
+      const anchorChip = el("div", "dc-popover-anchor", formatPickedTarget(comment.anchor));
+      anchorChip.title = comment.anchor.dcId || comment.anchor.text || comment.anchor.path;
+      node.append(anchorChip);
       if (state.editing) {
         node.append(
           composer(comment.body, t("save"), async (text) => {

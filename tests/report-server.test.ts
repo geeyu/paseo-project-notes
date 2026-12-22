@@ -210,6 +210,20 @@ describe("createReportHubServer", () => {
       expect(ok.status).toBe(200);
       expect(ok.body).toContain("离线首页");
       expect(ok.headers["content-security-policy"]).toContain("frame-ancestors 'none'");
+
+      // Hub root `/`, `/s` (302 -> `/s/`), and `/s/` render the Liquid Glass share directory listing serving shares.
+      const sRedirect = await request(hub.port, "/s");
+      expect(sRedirect.status).toBe(302);
+      expect(sRedirect.headers.location).toBe("/s/");
+      const sIndex = await request(hub.port, "/s/");
+      expect(sIndex.status).toBe(200);
+      expect(sIndex.headers["content-type"]).toContain("text/html");
+      expect(sIndex.body).toContain("分享中心");
+      expect(sIndex.body).toContain("导出");
+      expect(sIndex.body).toContain(`/s/${shareId}/?from=hub`);
+      const rootIndex = await request(hub.port, "/");
+      expect(rootIndex.status).toBe(200);
+      expect(rootIndex.body).toContain("分享中心");
       await mkdir(path.join(dir, "designs", "demo"), { recursive: true });
       await writeFile(path.join(dir, "designs", "demo", "page.html"), "<!doctype html><p>board</p>", "utf8");
       const board = await request(hub.port, `/s/${shareId}/designs/demo/page.html`);

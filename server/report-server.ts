@@ -13,8 +13,9 @@ import mime from "mime";
 import sirv from "sirv";
 import { z } from "zod";
 import {
-  exportRecordSchema, shareHostConfigSchema, type ShareHostCandidate, type ShareHostConfig,
+  exportRecordSchema, shareHostConfigSchema, type ExportRecord, type ShareHostCandidate, type ShareHostConfig,
 } from "../shared/report";
+import { renderShareHubHtml, type ShareHubItem } from "../shared/share-hub-html";
 import { atomicWriteJson } from "./atomic-io";
 
 /**
@@ -129,6 +130,7 @@ function sendText(res: ServerResponse, status: number, text: string, extra?: Rec
 }
 
 type DirResolver = (shareId: string) => Promise<string | null> | string | null;
+type HubIndexRenderer = (req: IncomingMessage) => Promise<string>;
 
 const sirvCache = new LRUCache<string, ReturnType<typeof sirv>>({ max: 64 });
 
@@ -155,7 +157,7 @@ function staticHandlerFor(rootReal: string): ReturnType<typeof sirv> {
   return handler;
 }
 
-function createRequestHandler(resolveDir: DirResolver) {
+function createRequestHandler(resolveDir: DirResolver, renderHubIndex?: HubIndexRenderer) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     applyBaseHeaders(res);
     const method = (req.method ?? "GET").toUpperCase();
@@ -172,6 +174,28 @@ function createRequestHandler(resolveDir: DirResolver) {
       if (method === "HEAD") { res.end(); return; }
       res.end(JSON.stringify({ service: HEALTH_SERVICE, pid: process.pid }));
       return;
+    }
+    if (renderHubIndex) {
+      if (rawPath === "/favicon.ico") {
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+      if (rawPath === "/s") {
+        res.statusCode = 302;
+        res.setHeader("Location", "/s/");
+        res.end();
+        return;
+      }
+      if (rawPath === "/" || rawPath === "/index.html" || rawPath === "/s/" || rawPath === "/s/index.html") {
+        const html = await renderHubIndex(req);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.setHeader("Content-Security-Policy", HTML_TOP_CSP);
+        if (method === "HEAD") { res.end(); return; }
+        res.end(html);
+        return;
+      }
     }
     if (!rawPath.startsWith("/s/")) { sendText(res, 404, "Not Found\n"); return; }
     const afterPrefix = rawPath.slice(3);
@@ -349,16 +373,41 @@ const recordsFileSchema = z.union([
   z.looseObject({ exports: z.array(exportRecordSchema) }),
 ]);
 
-async function resolveServingDir(root: string, shareId: string): Promise<string | null> {
+async function readServingRecords(root: string): Promise<ExportRecord[]> {
   const raw = await readFile(path.join(root, "exports.json"), "utf8").catch(() => null);
-  if (!raw) return null;
+  if (!raw) return [];
   let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { return null; }
+  try { parsed = JSON.parse(raw); } catch { return []; }
   const checked = recordsFileSchema.safeParse(parsed);
-  if (!checked.success) return null;
+  if (!checked.success) return [];
   const rows = Array.isArray(checked.data) ? checked.data : checked.data.exports;
-  const record = rows.find(item => item.shareId === shareId && item.status === "serving");
+  return rows.filter(item => item.status === "serving");
+}
+
+async function resolveServingDir(root: string, shareId: string): Promise<string | null> {
+  const rows = await readServingRecords(root);
+  const record = rows.find(item => item.shareId === shareId);
   return record?.dir ?? null;
+}
+
+async function collectHubItems(root: string): Promise<ShareHubItem[]> {
+  const records = await readServingRecords(root);
+  return Promise.all(records.map(async (record): Promise<ShareHubItem> => {
+    const indexStat = await stat(path.join(record.dir, "index.html")).catch(() => null);
+    if (!indexStat?.isFile()) return { record, broken: true };
+    let artboardCount: number | undefined;
+    if (record.scope === "design") {
+      const snapRaw = await readFile(path.join(record.dir, "snapshot.json"), "utf8").catch(() => null);
+      if (snapRaw) {
+        try {
+          const snap = JSON.parse(snapRaw) as { designs?: Array<{ artboards?: unknown[] }> };
+          const count = snap.designs?.[0]?.artboards?.length;
+          if (typeof count === "number" && count > 0) artboardCount = count;
+        } catch { /* ignore malformed snapshot metadata */ }
+      }
+    }
+    return { record, ...(artboardCount !== undefined ? { artboardCount } : {}) };
+  }));
 }
 
 export interface ReportHubServerOptions {
@@ -385,8 +434,14 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
   const host = assertBindHost(options.host);
   const bindHost = desiredHubBindHost(host, options.allowAllInterfaces === true);
   const port = await resolvePortForBind(bindHost, options.port);
-  const server = http.createServer(createRequestHandler(shareId => resolveServingDir(root, shareId)));
-  const actualPort = await listenOn(server, bindHost, port);
+  let actualPort = 0;
+  const renderHubIndex: HubIndexRenderer = async (req) => {
+    const items = await collectHubItems(root);
+    const reqHost = typeof req.headers.host === "string" && req.headers.host.trim() ? req.headers.host.trim() : `${host}:${actualPort}`;
+    return renderShareHubHtml(items, { baseUrl: `http://${reqHost}` });
+  };
+  const server = http.createServer(createRequestHandler(shareId => resolveServingDir(root, shareId), renderHubIndex));
+  actualPort = await listenOn(server, bindHost, port);
   return {
     baseUrl: `http://${host}:${actualPort}`,
     host,

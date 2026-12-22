@@ -63,6 +63,7 @@ let lastClickView: { x: number; y: number } | null = null;
 let host: HTMLElement | null = null;
 let layer: HTMLElement | null = null;
 let hoverBox: HTMLElement | null = null;
+let pinHoverBox: HTMLElement | null = null;
 let pickBox: HTMLElement | null = null;
 let marqueeBox: HTMLElement | null = null;
 let grid: HTMLElement | null = null;
@@ -720,6 +721,7 @@ function ensureLayer(): void {
   style.textContent = [
     ".box{position:absolute;pointer-events:none;border-radius:3px;box-sizing:border-box;display:none}",
     ".hover{border:1.5px solid #d97757;background:rgba(217,119,87,.08)}",
+    ".pin-hover{border:1.5px dashed #d97757;background:rgba(217,119,87,.10)}",
     ".pick{border:2px solid #d97757;background:rgba(217,119,87,.12)}",
     ".pick.region{border-style:dashed;background:rgba(217,119,87,.11)}",
     ".marquee{border:2px dashed #d97757;background:rgba(217,119,87,.14)}",
@@ -751,6 +753,8 @@ function ensureLayer(): void {
   grid.className = "grid";
   hoverBox = document.createElement("div");
   hoverBox.className = "box hover";
+  pinHoverBox = document.createElement("div");
+  pinHoverBox.className = "box pin-hover";
   pickBox = document.createElement("div");
   pickBox.className = "box pick";
   marqueeBox = document.createElement("div");
@@ -771,6 +775,7 @@ function ensureLayer(): void {
   root.appendChild(grid);
   root.appendChild(selBox);
   root.appendChild(hoverBox);
+  root.appendChild(pinHoverBox);
   root.appendChild(pickBox);
   root.appendChild(marqueeBox);
   root.appendChild(hintBox);
@@ -793,7 +798,8 @@ function place(box: HTMLElement | null, rect: RectBox | null, border: number): v
 function render(): void {
   frameQueued = false;
   ensureLayer();
-  if (!layer || !grid || !hoverBox || !pickBox || !marqueeBox || !selBox || !hintBox || !hintTag || !veil) return;
+  if (!layer || !grid || !hoverBox || !pinHoverBox || !pickBox || !marqueeBox || !selBox || !hintBox || !hintTag || !veil) return;
+  place(pinHoverBox, null, 1.5);
   const preview = mode === "preview";
   const interact = isInteractActive();
   grid.style.display = guides && !preview ? "block" : "none";
@@ -801,8 +807,8 @@ function render(): void {
   const pointed = layerHover && layerHover.isConnected && layerHover !== selected ? layerHover : null;
   hoverBox.className = `box hover${mode === "move" || pointed ? " move" : ""}`;
   place(hoverBox, pointed ? pageRect(pointed) : hovering ? pageRect(hovered!) : null, 1.5);
-  const selectedRegionPin = !picked && !pickedRegion && selectedId
-    ? pins.find((pin) => pin.id === selectedId && pin.path?.startsWith("region@")) ?? null
+  const selectedPin = !picked && !pickedRegion && selectedId
+    ? pins.find((pin) => pin.id === selectedId) ?? null
     : null;
   if (pickedRegion) {
     pickBox.className = "box pick region";
@@ -810,9 +816,11 @@ function render(): void {
   } else if (picked && picked.isConnected) {
     pickBox.className = "box pick";
     place(pickBox, pageRect(picked), 2);
-  } else if (selectedRegionPin) {
-    pickBox.className = "box pick region";
-    place(pickBox, selectedRegionPin.rect, 1.5);
+  } else if (selectedPin) {
+    const pinEl = findPinElement(selectedPin);
+    const pinRect = pinEl ? pageRect(pinEl) : selectedPin.rect;
+    pickBox.className = selectedPin.path?.startsWith("region@") ? "box pick region" : "box pick";
+    place(pickBox, pinRect, 1.5);
   } else {
     pickBox.className = "box pick";
     place(pickBox, null, 2);
@@ -863,9 +871,20 @@ function render(): void {
       dot.style.top = `${Math.max(rect.y, inset)}px`;
       dot.textContent = String(pin.number);
       dot.title = `#${pin.number}`;
+      dot.addEventListener("pointerenter", () => {
+        if (!pinHoverBox) return;
+        const liveEl = findPinElement(pin);
+        const liveRect = liveEl ? pageRect(liveEl) : pin.rect;
+        pinHoverBox.style.borderStyle = pin.path?.startsWith("region@") ? "dashed" : "solid";
+        place(pinHoverBox, liveRect, 1.5);
+      });
+      dot.addEventListener("pointerleave", () => {
+        place(pinHoverBox, null, 1.5);
+      });
       dot.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();
+        place(pinHoverBox, null, 1.5);
         postRuntime({ type: "pin", id: pin.id, viewport: viewRect(dot) });
       });
       layer.appendChild(dot);

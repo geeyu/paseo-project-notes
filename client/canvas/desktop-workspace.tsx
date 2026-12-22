@@ -128,7 +128,7 @@ export function DesktopWorkspace({
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("comments");
   const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [commentFilter, setCommentFilter] = useState<"pending" | "all">("pending");
+  const [commentFilter, setCommentFilter] = useState<"pending" | "current" | "all">("pending");
   const [tweakDraft, setTweakDraft] = useState<TweakValues>({});
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -237,9 +237,31 @@ export function DesktopWorkspace({
   const openComments = useMemo(() => (view?.comments ?? []).filter(comment => comment.status !== "resolved"), [view?.comments]);
   const pendingComments = useMemo(() => (view?.comments ?? []).filter(comment => comment.status === "pending").sort((a, b) => (a.number ?? 0) - (b.number ?? 0)), [view?.comments]);
   const shownComments = useMemo(() => {
-    const list = commentFilter === "pending" ? openComments : view?.comments ?? [];
+    const all = view?.comments ?? [];
+    const list = commentFilter === "pending"
+      ? openComments
+      : commentFilter === "current" && selectedArtboard
+        ? all.filter(comment => comment.anchor.artboardId === selectedArtboard)
+        : all;
     return [...list].sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
-  }, [commentFilter, openComments, view?.comments]);
+  }, [commentFilter, openComments, selectedArtboard, view?.comments]);
+
+  const formatAnchorChip = useCallback((anchor: { dcId?: string; tag: string; text: string; rect: { width: number; height: number } }) => {
+    const clip = (s: string, max: number) => {
+      const flat = s.replace(/\s+/g, " ").trim();
+      return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+    };
+    if (anchor.tag === "region") {
+      const snippet = clip(anchor.text, 24);
+      return snippet ? `${t("commentRegion")} · ${snippet}` : `${t("commentRegion")} ${Math.round(anchor.rect.width)}×${Math.round(anchor.rect.height)}`;
+    }
+    if (anchor.dcId) {
+      const snippet = clip(anchor.text, 20);
+      return snippet ? `${anchor.dcId} · ${snippet}` : anchor.dcId;
+    }
+    const snippet = clip(anchor.text, 26);
+    return snippet ? `<${anchor.tag}> ${snippet}` : `<${anchor.tag}>`;
+  }, [t]);
   const tweaks = useMemo<Tweak[]>(() => manifest?.tweaks ?? [], [manifest?.tweaks]);
   const changedTweaks = useMemo(() => Object.keys(prune(tweaks, tweakDraft)).length, [tweaks, tweakDraft]);
   useEffect(() => { setTweakDraft(view?.tweakValues ?? {}); }, [view?.version, view?.tweakValues]);
@@ -975,7 +997,46 @@ export function DesktopWorkspace({
                 });
               })}
             </> : null}
-          </View> : null}
+          </View> : (
+            <View testID="collapsed-catalog-rail" style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, alignItems: "center", paddingVertical: 8, gap: 4 }}>
+              {[
+                { key: "rail-overview", label: t("catalogOverview"), icon: "FileText" as const, active: mode.kind === "overview" && !baselineVersion, dot: openDecisionList.length > 0, onPress: openOverview },
+                { key: "rail-present", label: t("desktopPresentMode"), icon: "Presentation" as const, active: mode.kind === "present" && !baselineVersion, dot: false, onPress: () => openPresent() },
+                { key: "rail-all", label: t("desktopAllArtboards"), icon: "LayoutGrid" as const, active: mode.kind === "board" && !baselineVersion && selectedArtboard === null, dot: false, onPress: () => openBoard(null) },
+              ].map(item => (
+                <Pressable key={item.key} accessibilityRole="button" accessibilityLabel={item.label} onPress={item.onPress}
+                  style={({ pressed }) => ({
+                    position: "relative" as never, width: 32, height: 32, borderRadius: 8, alignItems: "center", justifyContent: "center",
+                    backgroundColor: item.active ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : "transparent",
+                    borderWidth: 1, borderColor: item.active ? toneColor(theme, "accent", "line") : "transparent",
+                  })}>
+                  <Icon name={item.icon} size={15} color={item.active ? accentMark : muted} />
+                  {item.dot ? <View style={{ position: "absolute" as never, top: 4, right: 4, width: 6, height: 6, borderRadius: 3, backgroundColor: warning }} /> : null}
+                </Pressable>
+              ))}
+              {displayedView && displayedView.artboards.length > 0 ? <>
+                <View style={{ width: 20, height: 1, backgroundColor: colors.border, marginVertical: 4 }} />
+                {displayedView.artboards.map((artboard, idx) => {
+                  const active = (mode.kind === "board" || mode.kind === "present") && !baselineVersion && selectedArtboard === artboard.id;
+                  const parsed = splitChapterNumber(artboard.title);
+                  const num = parsed.num ?? String(idx + 1).padStart(2, "0");
+                  const hasComments = (openByArtboard.get(artboard.id) ?? 0) > 0;
+                  return (
+                    <Pressable key={artboard.id} accessibilityRole="button" accessibilityLabel={artboard.title}
+                      onPress={() => selectCatalogArtboard(artboard.id)}
+                      style={({ pressed }) => ({
+                        position: "relative" as never, width: 32, height: 30, borderRadius: 7, alignItems: "center", justifyContent: "center",
+                        backgroundColor: active ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : "transparent",
+                        borderWidth: 1, borderColor: active ? toneColor(theme, "accent", "line") : "transparent",
+                      })}>
+                      <Text style={{ color: active ? accentText : muted, fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{num}</Text>
+                      {hasComments ? <View style={{ position: "absolute" as never, top: 3, right: 3, width: 5, height: 5, borderRadius: 2.5, backgroundColor: warning }} /> : null}
+                    </Pressable>
+                  );
+                })}
+              </> : null}
+            </View>
+          )}
         </View>
 
         <View style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative" as never }}>
@@ -1013,13 +1074,14 @@ export function DesktopWorkspace({
                 onAnnotateArtboard={id => openBoard(id)}
               />
             ) : <View style={{ flex: 1, minHeight: 0, alignItems: "center" }}>
-              <View style={{ width: "100%", maxWidth: 860, flex: 1, minHeight: 0, overflow: "scroll" as never }}>
+              <View style={{ width: "100%", maxWidth: 1040, flex: 1, minHeight: 0, overflow: "scroll" as never }}>
                 {!displayedView ? <View style={{ padding: 24 }}><Text style={{ color: baselineQuery.isError ? danger : muted, fontSize: FONT.small }}>
                   {baselineQuery.isError ? t("desktopBaselineLoadFailed", { error: describeError(baselineQuery.error) }) : query.isError ? t("error", { error: describeError(query.error) }) : query.isPending || baselineQuery.isPending ? t("loading") : t("desktopNoDesign")}
                 </Text></View>
                   : view && mode.kind === "report" && selectedReport && !baselineVersion
                     ? <DesktopReport theme={theme} meta={selectedReport} artboards={view.artboards} load={() => callRpc(getReport, { workspaceId, slug: entry.slug, reportId: selectedReport.id })} t={t} />
                     : <DesktopOverview theme={theme} view={displayedView} readOnly={isReadOnly || baselineVersion !== null} readOnlyReason={isReadOnly ? sendDisabledReason : null} t={t}
+                      onOpenPresent={() => openPresent()}
                       onOpenArtboard={id => openBoard(id)} onOpenStage={stageId => {
                         const first = groupArtboardsByStage(displayedView.stages, displayedView.artboards).groups.find(group => group.stage.id === stageId)?.artboards[0];
                         openBoard(first?.id ?? null);
@@ -1052,12 +1114,16 @@ export function DesktopWorkspace({
           <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, padding: 12, gap: 8 }}>
             {drawerTab === "comments" ? <>
               <View style={{ flexDirection: "row", gap: 4, padding: 3, borderRadius: 8, backgroundColor: colors.surface0 }}>
-                {(["pending", "all"] as const).map(filter => (
-                  <Pressable key={filter} accessibilityRole="button" accessibilityLabel={filter === "pending" ? t("desktopCommentsFilterPending") : t("desktopCommentsFilterAll")}
-                    accessibilityState={{ selected: commentFilter === filter }} onPress={() => setCommentFilter(filter)}
-                    style={{ flex: 1, minHeight: 28, alignItems: "center", justifyContent: "center", borderRadius: 6, backgroundColor: commentFilter === filter ? colors.surface2 : "transparent" }}>
-                    <Text style={{ color: commentFilter === filter ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: commentFilter === filter ? "600" : "400" }}>
-                      {filter === "pending" ? t("desktopCommentsFilterPending") : t("desktopCommentsFilterAll")}
+                {([
+                  { key: "pending" as const, label: t("desktopCommentsFilterPending") },
+                  ...(selectedArtboard ? [{ key: "current" as const, label: t("desktopCommentsFilterCurrent") }] : []),
+                  { key: "all" as const, label: t("desktopCommentsFilterAll") },
+                ]).map(filter => (
+                  <Pressable key={filter.key} accessibilityRole="button" accessibilityLabel={filter.label}
+                    accessibilityState={{ selected: commentFilter === filter.key }} onPress={() => setCommentFilter(filter.key)}
+                    style={{ flex: 1, minHeight: 28, alignItems: "center", justifyContent: "center", borderRadius: 6, backgroundColor: commentFilter === filter.key ? colors.surface2 : "transparent" }}>
+                    <Text style={{ color: commentFilter === filter.key ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: commentFilter === filter.key ? "600" : "400" }}>
+                      {filter.label}
                     </Text>
                   </Pressable>
                 ))}
@@ -1065,14 +1131,18 @@ export function DesktopWorkspace({
               {view && shownComments.length > 0 ? shownComments.map(comment => {
                 const artboard = view.artboards.find(candidate => candidate.id === comment.anchor.artboardId);
                 const statusText = comment.status === "resolved" ? t("status_resolved") : comment.status === "sent" ? t("status_sent") : t("status_pending");
+                const anchorLabel = formatAnchorChip(comment.anchor);
                 return <View key={comment.id} style={{ padding: 8, gap: 5, borderRadius: 8, backgroundColor: colors.surface0 }}>
                   <Pressable accessibilityRole="button" accessibilityLabel={t("desktopCommentLocate", { number: comment.number ?? 0 })}
                     onPress={() => { setPendingCommentFocus(comment.id); openBoard(comment.anchor.artboardId); }}
-                    style={{ gap: 3 }}>
+                    style={{ gap: 4 }}>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                       <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{`#${comment.number ?? "?"}`}</Text>
                       <Text numberOfLines={1} style={{ flex: 1, color: accentText, fontSize: FONT.meta }}>{artboard?.title ?? comment.anchor.artboardId}</Text>
                       <Text style={{ color: comment.status === "resolved" ? success : comment.status === "sent" ? accentText : warning, fontSize: FONT.meta }}>{statusText}</Text>
+                    </View>
+                    <View style={{ alignSelf: "flex-start", maxWidth: "100%", paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border }}>
+                      <Text numberOfLines={1} style={{ color: muted, fontSize: 11 }}>{anchorLabel}</Text>
                     </View>
                     <Text style={{ color: colors.foreground, fontSize: FONT.small, lineHeight: 18 }}>{comment.body}</Text>
                   </Pressable>

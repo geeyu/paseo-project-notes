@@ -51,6 +51,12 @@ export const CANVAS_CSS = `
 .dc-btn.dc-primary { background: var(--dc-accent); color: var(--dc-accent-fg); }
 .dc-btn.dc-primary:hover:not(:disabled) { background: var(--dc-accent); filter: brightness(1.08); }
 .dc-btn.dc-icon { width: 28px; padding: 0; justify-content: center; }
+.dc-mode-seg { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 9px;
+  border: 1px solid var(--dc-border); background: var(--dc-bg); }
+.dc-mode-btn { height: 24px; padding: 0 8px; gap: 5px; font-size: var(--dc-font-sm, 12px); font-weight: 500; border-radius: 6px; color: var(--dc-muted); }
+.dc-mode-btn.dc-on { color: var(--dc-fg); font-weight: 600; background: var(--dc-surface); box-shadow: 0 1px 2px color-mix(in srgb, var(--dc-fg) 10%, transparent); }
+.dc-gesture-hint { font-size: 11.5px; color: var(--dc-muted); opacity: 0.78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; margin-right: 4px; }
+@media (max-width: 980px) { .dc-gesture-hint { display: none; } }
 .dc-btn[data-tip] { position: relative; }
 .dc-btn[data-tip]::after { content: attr(data-tip); position: absolute; top: calc(100% + 6px); left: 50%; transform: translateX(-50%);
   padding: 4px 8px; border-radius: 8px; background: var(--dc-fg); color: var(--dc-bg); font-size: var(--dc-font-sm, 12px); font-weight: 500; line-height: 16px;
@@ -233,6 +239,9 @@ export const CANVAS_CSS = `
 .dc-step-btn:hover:not(:disabled) { border-color: var(--dc-accent); color: var(--dc-accent); }
 .dc-step-btn:disabled { opacity: 0.35; cursor: default; }
 .dc-popover-body { white-space: pre-wrap; margin: 4px 0 8px; }
+.dc-popover-anchor { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 2px 7px; margin: 0 0 6px; border-radius: 5px; background: var(--dc-bg); border: 1px solid var(--dc-border);
+  color: var(--dc-muted); font-size: 11.5px; }
 .dc-resolution { margin: 0 0 8px; padding: 8px; border-radius: 8px; background: color-mix(in srgb, var(--dc-success) 12%, var(--dc-bg));
   font-size: var(--dc-font-sm, 12px); }
 .dc-side { width: 320px; flex: none; border-left: 1px solid var(--dc-border); background: var(--dc-surface); display: flex; flex-direction: column; min-height: 0; }

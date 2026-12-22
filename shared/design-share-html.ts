@@ -77,6 +77,10 @@ const L = {
   deckCountPrefix: "共 ", // i18n-ignore
   deckCountSuffix: " 页画板", // i18n-ignore
   deckOpenSingle: "单页查看", // i18n-ignore
+  deckCopyLink: "复制定位", // i18n-ignore
+  deckCopied: "已复制", // i18n-ignore
+  deckBackTop: "↑ 顶部", // i18n-ignore
+  hubBack: "‹ 分享中心", // i18n-ignore
   deckViewOverview: "查看总览与决策", // i18n-ignore
   deckDirUp: "演讲 · 目录 ▴", // i18n-ignore
   overviewGoal: "设计目标", // i18n-ignore
@@ -246,6 +250,7 @@ function renderDeckHtml(design: ReportDesign, groups: StageGroup[]): string {
       ${artboard.note ? `<div class="deck-card-note">${escapeHtml(artboard.note)}</div>` : ""}
     </div>
     <div class="deck-card-actions">
+      <button type="button" class="pill-btn" data-copy-board="${escapeHtml(artboard.id)}">${L.deckCopyLink}</button>
       <button type="button" class="pill-btn" data-single-board="${escapeHtml(artboard.id)}">${L.deckOpenSingle}</button>
       <a class="pill-btn" href="${escapeHtml(src)}" target="_blank" rel="noopener">${L.openNewWindow}</a>
     </div>
@@ -476,15 +481,19 @@ body.sidebar-collapsed { grid-template-columns:0 minmax(0,1fr); }
 .deck-hero h2 { margin:0; font-size:16px; font-weight:650; }
 .deck-hero-desc { margin:0; font-size:13px; color:var(--muted); line-height:1.6; }
 .deck-hero-hint { font-size:11.5px; color:var(--muted); }
-.deck-card { background:var(--surface); border:1px solid var(--line); border-radius:14px; overflow:hidden; box-shadow:var(--shadow); scroll-margin-top:20px; }
-.deck-card-head { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--surface); }
+.deck-card { background:var(--surface); border:1px solid var(--line); border-radius:14px; overflow:visible; box-shadow:var(--shadow); scroll-margin-top:16px; transition:border-color .25s ease, box-shadow .25s ease; }
+.deck-card.flash { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft), var(--shadow); }
+.deck-card-head { position:sticky; top:0; z-index:6; display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); border-radius:13px 13px 0 0; background:color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); }
 .deck-num { display:inline-flex; align-items:center; padding:2px 8px; border-radius:6px; background:var(--accent-soft); border:1px solid var(--accent-line); color:var(--accent); font-size:11.5px; font-weight:700; font-variant-numeric:tabular-nums; flex-shrink:0; }
 .deck-card-meta { flex:1; min-width:0; }
 .deck-card-meta h3 { margin:0; font-size:14px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .deck-card-sub, .deck-card-note { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .deck-card-actions { display:flex; align-items:center; gap:6px; flex-shrink:0; }
 .deck-card-actions .pill-btn { min-height:28px; padding:0 9px; font-size:12px; }
-.deck-stage-wrap { width:100%; display:flex; justify-content:center; align-items:flex-start; overflow-x:hidden; background:#fff; }
+.deck-card-actions .pill-btn.copied { color:var(--accent); border-color:var(--accent-line); background:var(--accent-soft); }
+.deck-stage-wrap { width:100%; display:flex; justify-content:center; align-items:flex-start; overflow-x:hidden; background:#fff; border-radius:0 0 13px 13px; }
+.deck-top-btn { position:fixed; right:22px; bottom:22px; z-index:25; display:inline-flex; align-items:center; gap:4px; height:34px; padding:0 13px; border-radius:999px; border:1px solid var(--line); background:color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); box-shadow:var(--shadow); font-size:12.5px; font-weight:600; color:var(--ink); }
+.deck-top-btn:hover { border-color:var(--accent-line); color:var(--accent); }
 .deck-stage-wrap.actual { overflow-x:auto; justify-content:flex-start; }
 .deck-stage-wrap.phone { padding:22px 14px; background:var(--bg); }
 .deck-frame-scale { position:relative; overflow:hidden; flex-shrink:0; background:#fff; }
@@ -547,11 +556,13 @@ body.sidebar-collapsed { grid-template-columns:0 minmax(0,1fr); }
   .mobile-drawer[hidden] { display:none; }
   .mobile-drawer-head { display:flex; align-items:center; justify-content:space-between; padding:6px 6px 8px; font-weight:650; }
   .comments-drawer { top:48px; width:100%; border-left:0; }
+  .deck-top-btn { right:14px; bottom:68px; }
 }
 </style>
 </head>
 <body data-view="deck">
 <header class="topbar">
+  <a id="hub-back" class="pill-btn" href="/s/" hidden>${L.hubBack}</a>
   <button type="button" id="nav-toggle" class="icon-btn hide-mobile" aria-label="${L.navToggleLabel}" title="${L.directory}">≡</button>
   <div class="title-wrap"><h1 id="share-title">${escapeHtml(title)}</h1><span id="status-badge" class="badge ${status.tone}">${escapeHtml(status.label)}</span></div>
   <div class="top-actions">
@@ -573,6 +584,7 @@ body.sidebar-collapsed { grid-template-columns:0 minmax(0,1fr); }
 <main class="main" id="main">
   <section class="view" id="view-deck" data-view="deck">
     <div class="deck-wrap" id="deck-wrap">${renderDeckHtml(design, groups)}</div>
+    <button type="button" class="deck-top-btn" id="deck-top-btn" hidden>${L.deckBackTop}</button>
   </section>
   <section class="view" id="view-overview" data-view="overview">
     <div class="overview-wrap">${renderOverviewHtml(design, groups)}</div>
@@ -624,6 +636,19 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   var stageWrap = document.getElementById("stage-wrap");
   var canvasScroll = document.getElementById("canvas-scroll");
   var deckView = document.getElementById("view-deck");
+  var deckTopBtn = document.getElementById("deck-top-btn");
+  var hubBack = document.getElementById("hub-back");
+  if (hubBack && /^https?:$/.test(location.protocol)) {
+    var fromHub = new URLSearchParams(location.search).get("from") === "hub";
+    var refSameHub = false;
+    try {
+      if (document.referrer) {
+        var ru = new URL(document.referrer);
+        refSameHub = ru.origin === location.origin && (ru.pathname === "/" || ru.pathname === "/s" || ru.pathname === "/s/" || ru.pathname === "/s/index.html");
+      }
+    } catch (e) {}
+    if (fromHub || refSameHub) hubBack.hidden = false;
+  }
   var modeDeckBtn = document.getElementById("mode-deck");
   var modeSingleBtn = document.getElementById("mode-single");
   var suppressSpyUntil = 0;
@@ -765,6 +790,10 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (typeof card.scrollIntoView === "function") {
       card.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
     }
+    card.classList.remove("flash");
+    void card.offsetWidth;
+    card.classList.add("flash");
+    setTimeout(function () { card.classList.remove("flash"); }, 900);
   }
   function selectDeck(boardId, pushHash) {
     var targetId = boardId && boardIndex(boardId) >= 0 ? boardId : (state.boardId && boardIndex(state.boardId) >= 0 ? state.boardId : (boards[0] ? boards[0].id : null));
@@ -994,20 +1023,48 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   }
 
   document.addEventListener("click", function (event) {
-    var target = event.target && event.target.closest ? event.target.closest("[data-goto], [data-zoom], [data-single-board]") : null;
+    var target = event.target && event.target.closest ? event.target.closest("[data-goto], [data-zoom], [data-single-board], [data-copy-board]") : null;
     if (!target) return;
+    var copyBoard = target.getAttribute("data-copy-board");
+    if (copyBoard) {
+      var shareUrl = location.origin + location.pathname + "#deck=" + encodeURIComponent(copyBoard);
+      var finishCopy = function () {
+        var old = target.textContent;
+        target.textContent = "${L.deckCopied}";
+        target.classList.add("copied");
+        setTimeout(function () { target.textContent = old; target.classList.remove("copied"); }, 1300);
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(shareUrl).then(finishCopy, finishCopy);
+      } else {
+        try {
+          var ta = document.createElement("textarea");
+          ta.value = shareUrl;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          ta.remove();
+        } catch (e) {}
+        finishCopy();
+      }
+      return;
+    }
     var singleBoard = target.getAttribute("data-single-board");
     if (singleBoard) { selectBoard(singleBoard, true); return; }
     var zoom = target.getAttribute("data-zoom");
     if (zoom) { setZoom(zoom); return; }
     var kind = target.getAttribute("data-goto");
     var id = target.getAttribute("data-id") || "";
+    var fromComments = Boolean(commentsDrawer && commentsDrawer.contains(target));
     if (kind === "overview") selectOverview(true);
     else if (kind === "deck") selectDeck(null, true);
     else if (kind === "single") selectBoard(state.boardId || (boards[0] && boards[0].id) || "", true);
     else if (kind === "board") {
       if (state.view === "deck") { scrollDeckToBoard(id, true); setHash("#deck=" + encodeURIComponent(id)); if (mobileDrawer) mobileDrawer.hidden = true; }
       else selectBoard(id, true);
+      if (fromComments && commentsDrawer && window.innerWidth < 900) commentsDrawer.hidden = true;
     }
     else if (kind === "report") selectReport(id, true);
   });
@@ -1082,9 +1139,15 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
       df.addEventListener("load", function () { bindFrameKeys(df); requestFrameSize(df); });
     })(deckFrames[di]);
   }
+  if (deckTopBtn && deckView) {
+    deckTopBtn.addEventListener("click", function () {
+      deckView.scrollTo({ top: 0, behavior: "smooth" });
+    });
+  }
   if (deckView) {
     var spyRaf = 0;
     deckView.addEventListener("scroll", function () {
+      if (deckTopBtn) deckTopBtn.hidden = deckView.scrollTop < 480;
       if (spyRaf || state.view !== "deck" || Date.now() < suppressSpyUntil) return;
       spyRaf = requestAnimationFrame(function () {
         spyRaf = 0;
