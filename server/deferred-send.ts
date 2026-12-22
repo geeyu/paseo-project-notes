@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
+import { Cron } from "croner";
 import { canSteer, consentFor, coversConsent, permissionIds, sendPlan, type SendTarget } from "./send-plan";
 import { addDefaults, t, type Params } from "../shared/i18n";
 import { kitDeferredServer } from "../shared/locales/kit/zh-CN.json";
@@ -87,7 +88,6 @@ const MAX_LOOKS = 5;
 const SETTLE_MS = SEND_TIMEOUT_MS;
 export const MAX_SCHEDULE_MS = 7 * DAY;
 const SCHEDULE_SLACK_MS = 60_000;
-const WAKE_MARGIN_MS = 25;
 
 const waiting = (message: Pick<DeferredMessage, "notBefore">, now: number) => message.notBefore !== undefined && message.notBefore > now;
 const waitsFrom = (message: Pick<DeferredMessage, "createdAt" | "notBefore">) => Math.max(message.createdAt, message.notBefore ?? message.createdAt);
@@ -175,6 +175,8 @@ export class DeferredSend {
 
   private paseo: DeferredPaseo | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  /** Exact one-shot `croner` wake job for the earliest pending `notBefore` schedule. */
+  private scheduledJob: { at: number; job: Cron } | null = null;
   private readonly inflight = new Map<string, Promise<void>>();
   private readonly sendingIds = new Set<string>();
   private readonly lockErrors = new Map<string, number>();
@@ -219,6 +221,7 @@ export class DeferredSend {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.clearScheduledJob();
     for (const off of this.hostQueueSubs.values()) {
       try { off(); } catch { /* already unsubscribed */ }
     }
@@ -350,7 +353,8 @@ export class DeferredSend {
 
     const scheduled = waiting(queued, this.now());
     if (!busy(agent) && !scheduled) await briefly(this.deliver(queued.agentId), Math.min(this.answerWaitMs, Math.max(0, deadline - Date.now())));
-    this.schedule(scheduled ? Math.min(this.pollMs, queued.notBefore! - this.now() + WAKE_MARGIN_MS) : this.pollMs);
+    if (scheduled) this.scheduleAt(queued.notBefore!);
+    else this.schedule(this.pollMs);
     return (await this.view(input.messageId)) ?? this.messageView(queued);
   }
 
@@ -1010,6 +1014,30 @@ export class DeferredSend {
     return { messageId, agentId, key, source, preview: text, createdAt, at, state, note: receiptNote };
   }
 
+  private clearScheduledJob(): void {
+    this.scheduledJob?.job.stop();
+    this.scheduledJob = null;
+  }
+
+  /** Schedules an exact one-shot `croner` wake for the earliest future `notBefore` deadline. */
+  private scheduleAt(dueAt: number): void {
+    if (this.stopped) return;
+    if (this.scheduledJob?.at === dueAt) return;
+    const delta = dueAt - this.now();
+    if (delta <= 5) {
+      this.clearScheduledJob();
+      this.schedule(0);
+      return;
+    }
+    this.clearScheduledJob();
+    const target = new Date(Date.now() + delta);
+    const job = new Cron(target, { maxRuns: 1, unref: true }, () => {
+      this.scheduledJob = null;
+      void this.tick();
+    });
+    this.scheduledJob = { at: dueAt, job };
+  }
+
   private schedule(delay: number): void {
     if (this.stopped || this.timer) return;
     this.timer = setTimeout(() => {
@@ -1030,10 +1058,12 @@ export class DeferredSend {
     // Only poll aggressively while plugin-owned (non-host-queued) unscheduled messages are waiting;
     // daemon-owned `hostQueued` messages with active subscriptions only need the slow safety-net sweep.
     const needsFastPoll = !store || store.messages.some((entry) => !entry.held && !waiting(entry, now) && (!entry.hostQueued || !this.hostQueueSubs.has(entry.agentId)));
+    const upcoming = store ? store.messages.filter((entry) => !entry.held && entry.notBefore !== undefined && entry.notBefore > now) : [];
+    if (upcoming.length > 0) this.scheduleAt(Math.min(...upcoming.map((entry) => entry.notBefore!)));
+    else this.clearScheduledJob();
     if (needsFastPoll) this.schedule(this.pollMs);
-    else if (store.messages.length) {
-      const due = Math.min(...store.messages.filter((entry) => !entry.held && entry.notBefore !== undefined).map((entry) => entry.notBefore! - now));
-      this.schedule(Math.max(0, Math.min(HELD_POLL_MS, Number.isFinite(due) ? due + WAKE_MARGIN_MS : HELD_POLL_MS)));
+    else if (store.messages.some((entry) => entry.held || entry.notBefore === undefined || entry.notBefore <= now)) {
+      this.schedule(HELD_POLL_MS);
     }
   }
 }

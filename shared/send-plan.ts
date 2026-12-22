@@ -237,10 +237,7 @@ export function confirmFingerprint(agent: { id: string; provider?: string; statu
  * interrupt because the agent went idle) makes the daemon refuse the retry; ask again with a new id instead.
  */
 export function newMessageId(): string {
-  const crypto = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
-  if (typeof crypto?.randomUUID === "function") return crypto.randomUUID();
-  const hex = (count: number) => Array.from({ length: count }, () => Math.floor(Math.random() * 16).toString(16)).join("");
-  return `${hex(8)}-${hex(4)}-4${hex(3)}-${(8 + Math.floor(Math.random() * 4)).toString(16)}${hex(3)}-${hex(12)}`;
+  return globalThis.crypto.randomUUID();
 }
 
 /**

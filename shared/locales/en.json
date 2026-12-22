@@ -512,7 +512,6 @@
     "trashFirst": "Move this note to the trash first.",
     "versionMissing": "This snapshot is no longer among the last 10 versions. Refresh to continue.",
     "restoreLimit": "This record cannot be restored yet. Export and organize other records, then retry. It remains in the trash.",
-    "lockBusyPid": "Another process (pid {{pid}}) is changing this project's notes. Try again shortly.",
     "lockBusy": "Another process is changing this project's notes. Try again shortly.",
     "projectsTimeout": "Reading the Paseo project list timed out. Refresh again shortly.",
     "inbox": "Inbox",

@@ -6,6 +6,7 @@
  * - Uses standard `i18next` v4 format (`{{name}}` interpolation and `_zero`/`_one`/`_two`/`_few`/`_many`/`_other` plurals).
  * - Pure module (no Node or React APIs) so it stays safe in every client bundle without adding external dependencies.
  */
+import { z } from "zod";
 import { kitText as kitTextZh } from "./locales/kit/zh-CN.json";
 
 export type Message = string;
@@ -183,29 +184,32 @@ const MESSAGE_LIMIT = 4000;
 const ISSUE_LIMIT = 20;
 const CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/;
 const shown = (value: string) => value.replace(/[^\x20-\x7e]/g, "?").slice(0, 60);
+const plainObjectSchema = z.record(z.string(), z.unknown());
+const validMessageSchema = z.string().max(MESSAGE_LIMIT).refine((text) => !CONTROL.test(text));
 
-/** Validates a user-provided locale JSON against the English reference catalog. */
+/** Validates a user-provided locale JSON against the English reference catalog using Zod schemas. */
 export function checkCatalog(input: unknown, reference: Catalog): CatalogCheck {
   const ids = catalogIds(reference);
   const result: CatalogCheck = { catalog: {}, translated: 0, total: ids.length, unknown: 0, invalid: 0, issues: [] };
   const note = (issue: CatalogIssue) => { if (result.issues.length < ISSUE_LIMIT) result.issues.push(issue); };
-  if (!isObject(input)) {
+  const root = plainObjectSchema.safeParse(input);
+  if (!root.success) {
     note({ code: "notObject" });
     return result;
   }
-  result.name = catalogName(input as Catalog);
+  result.name = catalogName(root.data as Catalog);
   const out: Record<string, Record<string, string>> = {};
   const counted = new Set<string>();
-  for (const section of Object.keys(input)) {
+  for (const [section, rawSection] of Object.entries(root.data)) {
     if (section === META_SECTION) continue;
-    const entries = input[section];
+    const entries = plainObjectSchema.safeParse(rawSection);
     const known = hasOwn(reference, section) && isObject(reference[section]);
-    if (!isObject(entries)) {
+    if (!entries.success) {
       result.invalid += 1;
       note({ code: "notSection", id: shown(section) });
       continue;
     }
-    for (const name of Object.keys(entries)) {
+    for (const [name, message] of Object.entries(entries.data)) {
       const id = `${section}.${name}`;
       const baseId = `${section}.${pluralBase(name)}`;
       const expected = known ? lookup(reference, baseId) : undefined;
@@ -214,13 +218,12 @@ export function checkCatalog(input: unknown, reference: Catalog): CatalogCheck {
         note({ code: "unknownMessage", id: shown(id) });
         continue;
       }
-      const message = entries[name];
       if (typeof message !== "string") {
         result.invalid += 1;
         note({ code: "badShape", id });
         continue;
       }
-      if (message.length > MESSAGE_LIMIT || CONTROL.test(message)) {
+      if (!validMessageSchema.safeParse(message).success) {
         result.invalid += 1;
         note({ code: "tooLong", id });
         continue;

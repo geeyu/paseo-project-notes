@@ -329,5 +329,23 @@ describe("project-notes.deferred RPCs", () => {
         ledger.stop();
       }
     });
+
+    it("delivers scheduled notBefore messages automatically when due via croner", async () => {
+      const home = await mkdtemp(join(tmpdir(), "notes-croner-"));
+      homes.push(home);
+      const ledger = new DeferredSend({ file: join(home, "deferred-send.json"), pollMs: 60_000 });
+      try {
+        const a = target("example-provider", "idle");
+        const dueAt = Date.now() + 180;
+        const queued = await ledger.enqueue({ agentId: "agent-1", text: "定时发送测试", messageId: "sched-001", notBefore: dueAt }, a.paseo as never);
+        expect(queued).toMatchObject({ messageId: "sched-001", state: "queued", notBefore: dueAt });
+        expect(a.sent).toEqual([]);
+        await vi.waitFor(async () => {
+          expect(a.sent).toEqual([["定时发送测试", { activeTurnBehavior: "steer", messageId: "sched-001" }]]);
+        }, { timeout: 3_000 });
+      } finally {
+        ledger.stop();
+      }
+    });
   });
 });

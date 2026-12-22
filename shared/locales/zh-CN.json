@@ -502,7 +502,6 @@
     "trashFirst": "请先把这条记录移入回收站。",
     "versionMissing": "这个修改快照已不在最近 10 版中，请刷新。",
     "restoreLimit": "这条记录暂时无法恢复，请先导出整理其他记录后重试；它仍保留在回收站。",
-    "lockBusyPid": "这个项目的记录正被另一个进程修改（pid {{pid}}），请稍后重试。",
     "lockBusy": "这个项目的记录正被另一个进程修改，请稍后重试。",
     "projectsTimeout": "读取 Paseo 项目列表超时，请稍后刷新。",
     "inbox": "未分类",
