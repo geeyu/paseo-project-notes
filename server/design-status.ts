@@ -57,8 +57,11 @@ export interface DesignStatusServiceOptions {
 }
 
 export interface DesignStatusOptions {
-  /** Live non-archived agent ids; null/undefined trusts launch records as-is. */
-  activeAgentIds?: ReadonlySet<string> | null;
+  /**
+   * Live non-archived agent ids, or a lazy loader called only when a design actually needs
+   * dev-sync checking; null/undefined trusts launch records as-is.
+   */
+  activeAgentIds?: ReadonlySet<string> | (() => Promise<ReadonlySet<string> | null>) | null;
 }
 
 /**
@@ -90,23 +93,35 @@ export class DesignStatusService {
       if (noteId && requested.has(noteId)) keys.add(key);
     }
     const entries = await listDesignsForKeys([...keys], { root }).catch(() => []);
-    const activeAgentIds = options.activeAgentIds ?? null;
+    let resolvedActiveAgentIds: ReadonlySet<string> | null | undefined =
+      typeof options.activeAgentIds === "function" ? undefined : (options.activeAgentIds ?? null);
+    let activeAgentIdsInFlight: Promise<ReadonlySet<string> | null> | null = null;
+    const loadActiveAgentIds = async (): Promise<ReadonlySet<string> | null> => {
+      if (resolvedActiveAgentIds !== undefined) return resolvedActiveAgentIds;
+      if (typeof options.activeAgentIds !== "function") return null;
+      if (!activeAgentIdsInFlight) {
+        activeAgentIdsInFlight = options.activeAgentIds().then(
+          value => { resolvedActiveAgentIds = value ?? null; return resolvedActiveAgentIds; },
+          () => { resolvedActiveAgentIds = null; return null; },
+        );
+      }
+      return activeAgentIdsInFlight;
+    };
     const noteIdOf = (entry: { key: string; slug: string }): string | null => {
       const explicit = meta[`${entry.key}/${entry.slug}`]?.noteId;
       if (explicit !== undefined) return explicit;
       return /^note-(.+)$/.exec(entry.key)?.[1] ?? null;
     };
-    let launchRecords: LaunchAgentRecordLite[] | null = null;
-    for (const id of ids) {
+    let launchRecordsPromise: Promise<LaunchAgentRecordLite[]> | null = null;
+    const loadRecords = (): Promise<LaunchAgentRecordLite[]> => {
+      launchRecordsPromise ??= this.noteLaunchRecords().catch(() => []);
+      return launchRecordsPromise;
+    };
+    await Promise.all(ids.map(async (id) => {
       const owned = entries.filter(candidate => noteIdOf(candidate) === id);
-      if (!owned.length) continue;
-      const records = async () => {
-        launchRecords ??= await this.noteLaunchRecords().catch(() => []);
-        return launchRecords;
-      };
-      const designs: NonNullable<DesignStatus["designs"]> = [];
+      if (!owned.length) return;
       let activeImplementationAgentIds: string[] | null = null;
-      for (const entry of owned) {
+      const details = await Promise.all(owned.map(async (entry) => {
         const dir = join(root, entry.key, entry.slug);
         const state = await readDesignState(dir).catch(() => null);
         const detail: NonNullable<DesignStatus["designs"]>[number] = {
@@ -131,22 +146,30 @@ export class DesignStatusService {
             kind: report.kind as AttachedReportKind,
           }));
           if (reports.length) detail.reports = reports;
-          activeImplementationAgentIds ??= resolveTaskDevAgentIds(await records(), id, activeAgentIds);
-          detail.needsDevSync = needsDevSyncFor(state.workflow, activeImplementationAgentIds);
+          // Only query launch records & active daemon agents when an active baseline exists to check dev sync against.
+          if (state.workflow.activeBaseline) {
+            if (activeImplementationAgentIds === null) {
+              const [records, activeIds] = await Promise.all([loadRecords(), loadActiveAgentIds()]);
+              activeImplementationAgentIds = resolveTaskDevAgentIds(records, id, activeIds);
+            }
+            detail.needsDevSync = needsDevSyncFor(state.workflow, activeImplementationAgentIds);
+          } else {
+            detail.needsDevSync = false;
+          }
         }
-        designs.push(detail);
-      }
+        return detail;
+      }));
       const newest = owned[0]!;
-      const top = designs[0]!;
+      const top = details[0]!;
       result[id] = {
         branch: null,
         commit: newest.lastCommit,
         updatedAt: newest.updatedAt,
         key: newest.key,
         ...top,
-        designs,
+        designs: details,
       };
-    }
+    }));
     return result;
   }
 }

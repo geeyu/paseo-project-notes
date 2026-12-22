@@ -6,8 +6,8 @@ import { BUILTIN_CATALOGS } from "./server/locales";
 import { registerClientChunks } from "./server/ui-chunk";
 import type { PluginHandlerContext, PluginServerContext, PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import type { PluginRpcContract, PluginSubscriptionContract } from "@getpaseo/plugin";
-import type { PaseoAgentListResult } from "@getpaseo/client";
 import { z } from "zod";
+import { ActiveAgentDirectory } from "./server/active-agents";
 import { BoardStore } from "./server/store";
 import { defaultStorageRoot } from "./server/store";
 import { readMediaList, saveMedia, saveMediaFromPath } from "./server/media";
@@ -165,23 +165,8 @@ export default function contribute(server: PluginServerContext) {
   handle(workspaceNoteRpc, async ({ workspaceId }) => ({ note: await launches.noteForWorkspace(workspaceId) }));
   // 自动整理: local inference answers at once; a background agent may refine it and is archived after one turn.
   const analysisAgent = (paseo: PluginHandlerContext["paseo"], projectId: string) => resolveAnalysisAgent(paseo, () => projects.list(paseo), projectId);
-  const listActiveAgentIds = async (paseo: PluginHandlerContext["paseo"]): Promise<Set<string> | null> => {
-    try {
-      const ids = new Set<string>();
-      let cursor: string | null = null;
-      for (let page = 0; page < 50; page += 1) {
-        const result: PaseoAgentListResult = await paseo.agents.list({
-          filter: { includeArchived: false },
-          page: { limit: 200, ...(cursor ? { cursor } : {}) },
-        });
-        for (const entry of result.entries) if (!entry.agent.archivedAt) ids.add(entry.agent.id);
-        const next = result.pageInfo?.nextCursor ?? null;
-        if (!next || result.pageInfo?.hasMore === false) break;
-        cursor = next;
-      }
-      return ids;
-    } catch { return null; }
-  };
+  const activeAgents = new ActiveAgentDirectory();
+  const listActiveAgentIds = (paseo: PluginHandlerContext["paseo"]): Promise<Set<string> | null> => activeAgents.list(paseo);
   const analysisPrompt = async () => (await workflows.read()).config.templates.analyze;
   handle(analyzeRpc, (input, { paseo }) => new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, input.projectId), analysisPrompt).analyze(input));
   handle(launchRpc, async (input, { paseo }) => {
@@ -265,7 +250,7 @@ export default function contribute(server: PluginServerContext) {
     await launches.cancelQueuedInWorkspace(entry.workspaceId);
     return { ok: true as const, entry };
   });
-  handle(designStatusRpc, async ({ itemIds }, { paseo }) => designs.status(itemIds, { activeAgentIds: await listActiveAgentIds(paseo) }));
+  handle(designStatusRpc, async ({ itemIds }, { paseo }) => designs.status(itemIds, { activeAgentIds: () => listActiveAgentIds(paseo) }));
   handle(designLibraryListRpc, async ({ filter, workspaceId }, { paseo }) => {
     const workspaceDesignKey = workspaceId
       ? await workspaceRoot(paseo, workspaceId).then(dir => (dir.startsWith("pn:") ? null : keyFromDirectory(dir)), () => null)
@@ -390,7 +375,7 @@ export default function contribute(server: PluginServerContext) {
     for (const off of stopHooks.splice(0)) { try { off(); } catch { /* already released */ } }
     wake.stop();
     await locales.ready.catch(() => undefined);
-    locales.dispose(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop();
+    locales.dispose(); activeAgents.stop(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop();
     await stopReportHub();
   };
 }

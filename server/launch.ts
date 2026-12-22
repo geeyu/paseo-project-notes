@@ -1019,17 +1019,23 @@ export class LaunchService {
     return { revision, records: records.filter(record => record.itemId === options.itemId || (record.itemId === null && launched.has(record.launchId))), agents };
   }
   private scanned = new Map<string, { key: string; record: LaunchRecord | null; sourceProjectId: string | null }>();
-  private async scanRecords(): Promise<LaunchRecord[]> {
-    let names: string[];
-    try { names = (await readdir(this.root)).filter(name => JOURNAL_FILE.test(name)); }
-    catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") { this.scanned.clear(); return []; } throw e; }
-    const seen = new Set(names), records: LaunchRecord[] = [];
-    for (const name of [...this.scanned.keys()]) if (!seen.has(name)) this.scanned.delete(name);
-    for (const name of names) {
-      const record = await this.scanOne(name);
-      if (record) records.push(record);
-    }
-    return records.sort((a, b) => b.at.localeCompare(a.at) || a.launchId.localeCompare(b.launchId));
+  private scanInFlight: Promise<LaunchRecord[]> | null = null;
+  private scanRecords(): Promise<LaunchRecord[]> {
+    if (this.scanInFlight) return this.scanInFlight;
+    const run = (async (): Promise<LaunchRecord[]> => {
+      let names: string[];
+      try { names = (await readdir(this.root)).filter(name => JOURNAL_FILE.test(name)); }
+      catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") { this.scanned.clear(); return []; } throw e; }
+      const seen = new Set(names);
+      for (const name of [...this.scanned.keys()]) if (!seen.has(name)) this.scanned.delete(name);
+      const scanned = await Promise.all(names.map(name => this.scanOne(name)));
+      const records = scanned.filter((record): record is LaunchRecord => record !== null);
+      return records.sort((a, b) => b.at.localeCompare(a.at) || a.launchId.localeCompare(b.launchId));
+    })();
+    this.scanInFlight = run;
+    return run.finally(() => {
+      if (this.scanInFlight === run) this.scanInFlight = null;
+    });
   }
   private async scanOne(name: string): Promise<LaunchRecord | null> {
     const full = path.join(this.root, name);

@@ -54,6 +54,9 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const [note, setNote] = useState<ChatNote | null>(null), [picker, setPicker] = useState(false);
   const [designStatus, setDesignStatus] = useState<DesignStatus | null>(null);
   const [designRefresh, setDesignRefresh] = useState(0);
+  const foregroundRef = useRef(true);
+  const hasDesignRef = useRef(false);
+  hasDesignRef.current = Boolean(designStatus);
   const dialog = useSpaceDialog(agentId, workspaceId);
   const dialogWasOpen = useRef(false);
   useEffect(() => {
@@ -90,10 +93,19 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
     let appState: unknown;
     try { appState = ReactNative.AppState; } catch { /* hosts and test doubles may omit AppState */ }
     const subscription = appState && typeof appState === "object" && "addEventListener" in appState && typeof appState.addEventListener === "function"
-      ? appState.addEventListener("change", (state: unknown) => { if (state === "active") bump(); })
+      ? appState.addEventListener("change", (state: unknown) => {
+          const active = state === "active";
+          foregroundRef.current = active;
+          if (active) bump();
+        })
       : undefined;
-    const onFocus = () => bump();
-    const onVisibility = () => { if (typeof document !== "undefined" && document.visibilityState === "visible") bump(); };
+    const onFocus = () => { foregroundRef.current = true; bump(); };
+    const onVisibility = () => {
+      if (typeof document === "undefined") return;
+      const visible = document.visibilityState === "visible";
+      foregroundRef.current = visible;
+      if (visible) bump();
+    };
     if (typeof window !== "undefined" && typeof window.addEventListener === "function") window.addEventListener("focus", onFocus);
     if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", onVisibility);
     return () => {
@@ -107,17 +119,45 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
     if (!noteId) { setDesignStatus(null); return; }
     let live = true;
     let inFlight = false;
-    const refresh = () => {
-      if (!live || inFlight) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const schedule = () => {
+      if (!live) return;
+      if (timer) clearTimeout(timer);
+      const intervalMs = agentStatus === "running" ? 8_000 : hasDesignRef.current ? 15_000 : 45_000;
+      timer = setTimeout(() => refresh(false), intervalMs);
+    };
+    const refresh = (forced = false) => {
+      if (!live || inFlight) {
+        schedule();
+        return;
+      }
+      if (!forced && !foregroundRef.current) {
+        schedule();
+        return;
+      }
       inFlight = true;
       client.rpc(designStatusRpc, { itemIds: [noteId] }).then(
-        result => { if (live) setDesignStatus(result[noteId] ?? null); },
-        () => { if (live) setDesignStatus(null); },
-      ).finally(() => { inFlight = false; });
+        result => {
+          if (!live) return;
+          const next = result[noteId] ?? null;
+          hasDesignRef.current = Boolean(next);
+          setDesignStatus(next);
+        },
+        () => {
+          if (!live) return;
+          hasDesignRef.current = false;
+          setDesignStatus(null);
+        },
+      ).finally(() => {
+        inFlight = false;
+        schedule();
+      });
     };
-    refresh();
-    const timer = setInterval(refresh, agentStatus === "running" ? 5000 : 15000);
-    return () => { live = false; clearInterval(timer); };
+    refresh(true);
+    return () => {
+      live = false;
+      if (timer) clearTimeout(timer);
+    };
   }, [client, note?.itemId, agentStatus, designRefresh]);
 
   const { colors } = theme;

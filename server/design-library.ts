@@ -470,29 +470,22 @@ export class DesignLibrary {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
     });
-    const entries: Array<{ entry: DesignLibraryEntry; updatedNs: bigint }> = [];
-    for (const keyEntry of rootEntries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."))) {
-      const keyPath = path.join(this.root, keyEntry.name);
-      const slugEntries = await readdir(keyPath, { withFileTypes: true }).catch(() => []);
-      for (const slugEntry of slugEntries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."))) {
-        entries.push(await this.entryFor(keyEntry.name, slugEntry.name));
-      }
-    }
-    return sortEntries(entries);
+    const keyNames = rootEntries
+      .filter(entry => entry.isDirectory() && !entry.name.startsWith("."))
+      .map(entry => entry.name);
+    return this.listDesignsForKeys(keyNames);
   }
 
   /** Only the named key folders, used by status polling to avoid walking the whole library. */
   async listDesignsForKeys(keys: readonly string[]): Promise<DesignLibraryEntry[]> {
-    const entries: Array<{ entry: DesignLibraryEntry; updatedNs: bigint }> = [];
-    for (const key of [...new Set(keys)]) {
-      if (!SEGMENT.test(key) || key === "." || key === "..") continue;
+    const validKeys = [...new Set(keys)].filter(key => SEGMENT.test(key) && key !== "." && key !== "..");
+    const nested = await Promise.all(validKeys.map(async (key) => {
       const keyPath = path.join(this.root, key);
       const slugEntries = await readdir(keyPath, { withFileTypes: true }).catch(() => []);
-      for (const slugEntry of slugEntries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."))) {
-        entries.push(await this.entryFor(key, slugEntry.name));
-      }
-    }
-    return sortEntries(entries);
+      const slugs = slugEntries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."));
+      return Promise.all(slugs.map(slugEntry => this.entryFor(key, slugEntry.name)));
+    }));
+    return sortEntries(nested.flat());
   }
 
   /** Explicit deletion only: removes one design or a whole key group from the flat library. */
