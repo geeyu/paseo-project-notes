@@ -48,7 +48,7 @@ async function request(build: (requestId: string) => Record<string, unknown>, se
   const timer = setTimeout(() => settleOutcome(new Error("Timed out waiting for the daemon")), REQUEST_TIMEOUT_MS);
   const finish = (error: string | null) => { clearTimeout(timer); settleOutcome(error ? new Error(error) : null); };
   // The local daemon asks its clients for the CLI password; the plugin subprocess runs on the same machine.
-  socket.onopen = () => socket.send(JSON.stringify({ type: "hello", clientId: `project-notes-${requestId}`, clientType: "cli", protocolVersion: 1, ...(password ? { auth: { kind: "password", password } } : {}) }));
+  socket.onopen = () => socket.send(JSON.stringify({ type: "hello", clientId: `paseo-project-notes-${requestId}`, clientType: "cli", protocolVersion: 1, ...(password ? { auth: { kind: "password", password } } : {}) }));
   socket.onerror = () => finish(`Cannot reach the daemon at ${url}`);
   socket.onclose = event => finish(`The daemon closed the connection (${event.code})`);
   socket.onmessage = event => {

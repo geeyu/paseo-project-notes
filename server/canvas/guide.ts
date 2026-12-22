@@ -16,7 +16,7 @@ export function designGuide(): string {
 
 This folder holds designs shown on the Design canvas in Paseo. The user looks at them there,
 points at elements and writes comments, and asks you to revise. Designs live in the plugin's own
-data library (\`$PASEO_HOME/plugin-data/project-notes/designs/<key>/<slug>/\`); never create a
+data library (\`$PASEO_HOME/plugin-data/paseo-project-notes/designs/<key>/<slug>/\`); never create a
 \`design/\` folder or \`canvas.json\` inside a business repository. The design tools resolve the
 current task's key (\`note-<itemId>\`) automatically: call \`design_list\` or \`design_create\` to
 get the actual absolute directory, and never scan the disk (\`find ~\`, \`ls ~\`) for \`design.json\`.

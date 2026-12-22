@@ -14,12 +14,12 @@ import {
 } from "../shared/canvas/design";
 import { atomicWriteJson, statKey } from "./atomic-io";
 import { externalLockFile, withPathLock } from "./path-lock";
-import { paseoHome } from "./store";
+import { pluginDataRoot } from "./store";
 
 /**
  * The design library: every design lives in one flat library under
- * `plugin-data/project-notes/designs/<key>/<slug>/`. Baselines are plain file snapshots in
- * `<designDir>/baselines/<version>/`; no git repository or external mount is involved.
+ * `plugin-data/paseo-project-notes/designs/<key>/<slug>/` (with automatic legacy fallback to `project-notes/`).
+ * Baselines are plain file snapshots in `<designDir>/baselines/<version>/`; no git repository or external mount is involved.
  * Archiving a note or space never touches it; cleanDesign() is the only deletion path.
  */
 
@@ -76,7 +76,7 @@ function sortEntries(entries: Array<{ entry: DesignLibraryEntry; updatedNs: bigi
 }
 
 export function designLibraryRoot(env: Record<string, string | undefined> = process.env): string {
-  return path.join(paseoHome(env), "plugin-data", "project-notes", "designs");
+  return path.join(pluginDataRoot(env), "designs");
 }
 
 export interface DesignArtboardMeta {
@@ -585,7 +585,7 @@ async function exists(file: string): Promise<boolean> {
 }
 
 export interface DesignLibraryFunctionsOptions {
-  /** Designs root; defaults to `$PASEO_HOME/plugin-data/project-notes/designs`. */
+  /** Designs root; defaults to `$PASEO_HOME/plugin-data/paseo-project-notes/designs`. */
   root?: string;
   env?: Record<string, string | undefined>;
   now?: () => Date;
@@ -762,7 +762,7 @@ export interface DesignFolderMeta {
 }
 
 export function designFoldersFile(env: Record<string, string | undefined> = process.env): string {
-  return path.join(paseoHome(env), "plugin-data", "project-notes", "design-folders.json");
+  return path.join(pluginDataRoot(env), "design-folders.json");
 }
 
 export async function readDesignFolders(env: Record<string, string | undefined> = process.env): Promise<Record<string, DesignFolderMeta>> {
@@ -810,7 +810,7 @@ export interface DesignMeta {
 }
 
 export function designMetaFile(env: Record<string, string | undefined> = process.env): string {
-  return path.join(paseoHome(env), "plugin-data", "project-notes", "design-meta.json");
+  return path.join(pluginDataRoot(env), "design-meta.json");
 }
 
 export async function readDesignMeta(env: Record<string, string | undefined> = process.env): Promise<Record<string, DesignMeta>> {

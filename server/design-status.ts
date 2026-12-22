@@ -5,7 +5,7 @@ import { manifestSchema, normalizeStages, type AttachedReportKind, type Manifest
 import { stageIdOf } from "../shared/canvas/view";
 import type { DesignStatus } from "../shared/launch";
 import { resolveTaskDevAgentIds } from "./dev-agents";
-import { daemonHome } from "./steerable-providers";
+import { pluginDataRoot } from "./store";
 import { designLibraryRoot, listDesignsForKeys, needsDevSyncFor, readDesignMeta, readDesignState } from "./design-library";
 
 const MAX_ITEMS = 100;
@@ -30,7 +30,7 @@ export interface LaunchAgentRecordLite {
 }
 
 async function defaultNoteLaunchRecords(): Promise<LaunchAgentRecordLite[]> {
-  const dir = join(daemonHome(), "plugin-data", "project-notes", "launches");
+  const dir = join(pluginDataRoot(), "launches");
   const files = await readdir(dir).catch(() => [] as string[]);
   const records: LaunchAgentRecordLite[] = [];
   await Promise.all(files.filter(file => file.endsWith(".json")).map(async (file) => {

@@ -10,7 +10,7 @@ Requires Paseo **0.22.1** or later on the daemon and **0.19.2** or later on the 
 
 ## Languages
 
-English and Simplified Chinese are built in. The device language is used unless **Settings → Plugins → Project Notes → Language** picks one; the CLI follows the same choice and falls back to English for missing keys. Copy a bundled template in `~/.paseo/plugin-data/project-notes/locales/templates/` to add a custom language. Notes keep the language they were written in.
+English and Simplified Chinese are built in. The device language is used unless **Settings → Plugins → Project Notes → Language** picks one; the CLI follows the same choice and falls back to English for missing keys. Copy a bundled template in `~/.paseo/plugin-data/paseo-project-notes/locales/templates/` to add a custom language. Notes keep the language they were written in.
 
 ## Notes, filters and prompts
 
@@ -37,6 +37,6 @@ Turn on "One-tap send" in a prompt's details to show it as a short pill above ev
 
 ## Data, CLI and privacy
 
-- All data lives under `$PASEO_HOME/plugin-data/project-notes/` (default `~/.paseo`), separate from the plugin directory, so upgrading or uninstalling preserves your data.
+- All data lives under `$PASEO_HOME/plugin-data/paseo-project-notes/` (default `~/.paseo`, with automatic fallback to legacy `plugin-data/project-notes/`), separate from the plugin directory, so upgrading or uninstalling preserves your data.
 - `node bin/notes.mjs --help` lists CLI commands for reading/updating notes, checking projects and managing share exports. Pass private text via `--body-file -` instead of `--body` or `--title`.
 - Notes are stored as local JSON without encryption at rest; avoid storing passwords or API keys. Exported share bundles automatically strip agent configs, provider secrets and local filesystem paths, and serve read-only `GET/HEAD` requests under random 128-bit share IDs.

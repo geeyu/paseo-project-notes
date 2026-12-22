@@ -9,7 +9,7 @@ import {
   expandSkillRoot, mergeWorkflowConfig, validateWorkflowConfig, workflowConfigPatchSchema, workflowsConfigSchema,
   WorkflowError, type SkillMode, type WorkflowConfig, type WorkflowConfigPatch, type WorkflowIssue, type WorkflowStage,
 } from "../shared/workflows";
-import { paseoHome } from "./store";
+import { pluginDataRoot } from "./store";
 
 /** The single source of generic defaults shipped with the plugin; never holds private skills or prompts. */
 export const DEFAULT_WORKFLOW_CONFIG: WorkflowConfig = workflowsConfigSchema.parse(defaultsJson);
@@ -32,9 +32,9 @@ export interface WorkflowValidationOptions {
 const missingKey = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 const JSON_EXT = ".json";
 
-/** Reads and writes `plugin-data/project-notes/workflows.json`; the merged view falls back to the shipped defaults. */
+/** Reads and writes `plugin-data/paseo-project-notes/workflows.json`; the merged view falls back to the shipped defaults. */
 export class WorkflowStore {
-  constructor(private readonly root = join(paseoHome(), "plugin-data", "project-notes")) {}
+  constructor(private readonly root = pluginDataRoot()) {}
 
   get file() { return join(this.root, "workflows" + JSON_EXT); }
 
@@ -167,7 +167,7 @@ export function resolveHandoffSkills(
 }
 
 /** Synchronous best-effort read of the merged config, for pure helpers that cannot await. */
-export function readWorkflowConfigSync(root = join(paseoHome(), "plugin-data", "project-notes")): WorkflowConfig {
+export function readWorkflowConfigSync(root = pluginDataRoot()): WorkflowConfig {
   try {
     const raw = readFileSync(join(root, "workflows" + JSON_EXT), "utf8");
     const parsed = fileSchema.parse(JSON.parse(raw));

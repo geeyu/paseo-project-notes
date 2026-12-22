@@ -39,7 +39,7 @@ import {
 } from "../dev-agents";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { DeferredSend } from "../deferred-send";
-import { paseoHome } from "../store";
+import { pluginDataRoot } from "../store";
 import { readSendCapabilitiesFromPaseo } from "../steerable-providers";
 import type { WorkflowConfig } from "../../shared/workflows";
 import { DEFAULT_WORKFLOW_CONFIG, formatSkillGuidance, resolveHandoffSkills } from "../workflows";
@@ -77,7 +77,7 @@ async function taskAgents(paseo: unknown, itemId: string): Promise<TaskAgentEntr
 
 /** Test/standalone fallback when no LaunchService cache was injected. */
 async function scanLaunchRecords(): Promise<DevAgentLaunchRecord[]> {
-  const dir = path.join(paseoHome(), "plugin-data", "project-notes", "launches");
+  const dir = path.join(pluginDataRoot(), "launches");
   const files = await readdir(dir).catch(() => [] as string[]);
   const records: DevAgentLaunchRecord[] = [];
   await Promise.all(files.filter(name => name.endsWith(".json")).map(async (name) => {
@@ -193,7 +193,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   const guided = new Set<string>();
   const launchRecords = (): Promise<DevAgentLaunchRecord[]> => (options.launchRecords ? options.launchRecords() : scanLaunchRecords()).catch(() => []);
   const deferredSend: Pick<DeferredSend, "enqueue"> = options.deferredSend ?? new DeferredSend({
-    file: path.join(paseoHome(), "plugin-data", "project-notes", "deferred-send.json"),
+    file: path.join(pluginDataRoot(), "deferred-send.json"),
     capabilities: (paseo) => readSendCapabilitiesFromPaseo(paseo),
   });
 

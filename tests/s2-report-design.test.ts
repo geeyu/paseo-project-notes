@@ -18,7 +18,7 @@ describe("self-contained design data paths", () => {
   it("stores every design under this plugin's own flat designs/ folder", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "pn-s2-home-"));
     directories.push(home);
-    expect(designLibraryRoot({ PASEO_HOME: home })).toBe(path.join(home, "plugin-data", "project-notes", "designs"));
+    expect(designLibraryRoot({ PASEO_HOME: home })).toBe(path.join(home, "plugin-data", "paseo-project-notes", "designs"));
   });
 
   it("resolves designs only from the flat library and never from an external design-canvas registry", async () => {
@@ -48,7 +48,7 @@ describe("self-contained design data paths", () => {
     await writeDesign(path.join(designLibraryRoot({ PASEO_HOME: hostHome }), hostKey, "host-demo"), "宿主机设计");
     await writeDesign(path.join(designLibraryRoot({ PASEO_HOME: isoHome }), isoKey, "iso-demo"), "隔离设计");
     const stamp = "2026-03-04T05:06:07.000Z";
-    await writeFile(path.join(hostHome, "plugin-data", "project-notes", "exports.json"), JSON.stringify({
+    await writeFile(path.join(hostHome, "plugin-data", "paseo-project-notes", "exports.json"), JSON.stringify({
       version: 1,
       exports: [{ id: "exp-host", dir: "exports/exp-host", title: "宿主机导出", scope: "design", createdAt: stamp, snapshotAt: stamp, shareId: "a".repeat(32), host: "127.0.0.1", port: 0, status: "exported" }],
     }), "utf8");

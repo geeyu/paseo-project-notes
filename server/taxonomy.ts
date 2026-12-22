@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { atomicWriteJson } from "./atomic-io";
-import { paseoHome } from "./store";
+import { pluginDataRoot } from "./store";
 import { withFileLock, type FileLockOptions } from "./file-lock";
 import { t } from "../shared/text";
 import { poolColorSchema, taxonomySchema, type Pool, type Taxonomy } from "../shared/taxonomy";
@@ -18,7 +18,7 @@ const EMPTY: Taxonomy = { revision: 0, pools: [], filters: [] };
  */
 export class TaxonomyStore {
   private queue: Promise<unknown> = Promise.resolve();
-  constructor(private readonly root = join(paseoHome(), "plugin-data", "project-notes"), private readonly lockOptions: FileLockOptions = {}) {}
+  constructor(private readonly root = pluginDataRoot(), private readonly lockOptions: FileLockOptions = {}) {}
 
   async read(legacy: readonly { id: string; name: string }[] | (() => Promise<readonly { id: string; name: string }[]>) = []): Promise<Taxonomy> {
     const { value: stored, exists } = await this.load();

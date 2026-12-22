@@ -11,7 +11,7 @@ import { renderSpaceTitle, type SpaceConfig, type WorkflowConfig } from "../shar
 import { t } from "../shared/text";
 import { atomicWriteJson } from "./atomic-io";
 import { restoreWorkspace } from "./daemon-rpc";
-import { paseoHome } from "./store";
+import { pluginDataRoot } from "./store";
 import { withFileLock, type FileLockOptions } from "./file-lock";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -60,7 +60,7 @@ export function spaceTitle(config: WorkflowConfig, vars: { poolName?: string | n
 /** `spaces.json` lives beside the boards; every change holds a cross-process lock and lands as an atomic rewrite. */
 export class SpaceStore {
   private queue: Promise<unknown> = Promise.resolve();
-  constructor(private readonly root = join(paseoHome(), "plugin-data", "project-notes"), private readonly lockOptions: FileLockOptions = {}) {}
+  constructor(private readonly root = pluginDataRoot(), private readonly lockOptions: FileLockOptions = {}) {}
 
   get file() { return join(this.root, "spaces" + JSON_EXT); }
   private get lock() { return this.file + ".lock"; }

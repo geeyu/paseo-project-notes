@@ -15,14 +15,14 @@ import type { BoardItem, BoardSnapshot } from "../shared/schema";
 import { atomicWriteJson } from "./atomic-io";
 import { assertSafeSegment, copyDesignTree, DesignLibrary, readDesignState } from "./design-library";
 import { ensureHubServer, listShareHostCandidates, readShareConfig, selectReportHost, stopHubProcess } from "./report-server";
-import { BoardStore, paseoHome } from "./store";
+import { BoardStore, paseoHome, pluginDataRoot } from "./store";
 
 /** A design file over this size is left out of an export bundle; a single copy will never bloat a share. */
 export const EXPORT_DESIGN_MAX_FILE_BYTES = 16 * 1024 * 1024;
 export const EXPORT_DESIGN_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 
 export function reportRoot(env: Record<string, string | undefined> = process.env): string {
-  return path.join(paseoHome(env), "plugin-data", "project-notes");
+  return pluginDataRoot(env);
 }
 
 export function exportsDirectory(root: string): string {

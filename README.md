@@ -1,6 +1,6 @@
 # Project Notes（项目）
 
-适用于 [Paseo](https://paseo.sh) 的项目管理、指令库与设计画布插件（版本 **0.21.0**，插件 ID `project-notes`）。
+适用于 [Paseo](https://paseo.sh) 的项目管理、指令库与设计画布插件（版本 **0.21.0**，插件 ID `paseo-project-notes`）。
 
 在 Paseo 内一站式管理跨项目任务、可复用指令、灵感记录与设计画布，支持直接从任务启动或排队编排 Agent，并内置只读设计分享服务与命令行工具 `bin/notes.mjs`——**开箱即用，不依赖任何外部私有工具、账号或额外服务**。
 
@@ -17,7 +17,7 @@
 - **一键分享与离线导出**：内置只读局域网分享服务与离线静态 HTML 导出，**设计列表卡片与画布内共用同一套发布链路，点击分享即生成链接并自动复制到剪贴板**；支持在「分享管理」中切换局域网 / 本机 / 自定义访问地址、查看监听网卡或即时停止分享。
 - **指令库与一键发送胶囊**：支持 `{{变量}}` 模板、输入框胶囊与常用指令「一键发送」；内置防打断发送队列，Agent 运行中或待审批时不会直接打断当前回合。
 - **命令行工具（CLI）**：内置 `bin/notes.mjs`，供 Agent 或终端脚本读写看板、更新任务状态、发布或停止分享，与插件共用跨进程文件锁。
-- **多语言支持**：内置简体中文与英文（默认跟随系统），支持在 `$PASEO_HOME/plugin-data/project-notes/locales/` 下添加自定义语言包。
+- **多语言支持**：内置简体中文与英文（默认跟随系统），支持在 `$PASEO_HOME/plugin-data/paseo-project-notes/locales/` 下添加自定义语言包。
 
 ---
 
@@ -38,8 +38,8 @@
 
 ```sh
 paseo plugin install git:geeyu/paseo-project-notes
-paseo plugin enable project-notes
-paseo plugin ls project-notes
+paseo plugin enable paseo-project-notes
+paseo plugin ls paseo-project-notes
 ```
 
 确认输出中 `STATUS` 为 `running` 且 `ERROR` 为空后，重新打开或刷新 Paseo，即可在侧栏看到「项目」、在会话输入框上方看到「指令」胶囊。
@@ -61,11 +61,11 @@ npm run build:client
 npm run build
 
 paseo plugin install ~/paseo-plugins/paseo-project-notes
-paseo plugin enable project-notes
-paseo plugin ls project-notes
+paseo plugin enable paseo-project-notes
+paseo plugin ls paseo-project-notes
 ```
 
-> 提示：若提示插件未启用（`disabled`），请先在 Paseo「设置 → 插件」中开启信任插件开关，再执行 `paseo plugin enable project-notes`。
+> 提示：若提示插件未启用（`disabled`），请先在 Paseo「设置 → 插件」中开启信任插件开关，再执行 `paseo plugin enable paseo-project-notes`。
 
 ---
 
@@ -110,11 +110,11 @@ paseo plugin ls project-notes
 ### 5. 工作流与语言设置
 
 - **工作流设置**：在 Paseo「设置 → 插件 → 项目」中可自定义 Space 复用策略（`per-task` / `per-pool` / `per-repo`）、并发上限、角色对应的 Agent Profile、工作流阶段与自定义技能目录，并支持导入/导出工作流配置。
-- **语言设置**：在「设置 → 插件 → 项目 → 语言」选择「跟随系统」、简体中文或英文；也可复制 `$PASEO_HOME/plugin-data/project-notes/locales/templates/` 下的模板添加自定义语言。
+- **语言设置**：在「设置 → 插件 → 项目 → 语言」选择「跟随系统」、简体中文或英文；也可复制 `$PASEO_HOME/plugin-data/paseo-project-notes/locales/templates/` 下的模板添加自定义语言。
 
 ### 6. 命令行工具（CLI）
 
-插件目录内附带构建后的 `bin/notes.mjs`（通过 Git 安装时可用 `paseo plugin ls project-notes --json` 查看实际安装目录）：
+插件目录内附带构建后的 `bin/notes.mjs`（通过 Git 安装时可用 `paseo plugin ls paseo-project-notes --json` 查看实际安装目录）：
 
 ```sh
 node bin/notes.mjs --help
@@ -134,25 +134,25 @@ node bin/notes.mjs report list
 
 ## 如何升级
 
-插件数据保存在 `$PASEO_HOME/plugin-data/project-notes/`（默认 `~/.paseo/plugin-data/project-notes/`），与插件源码目录完全分离。**升级或卸载插件均不会删除你的看板、设计库和配置数据。**
+插件数据保存在 `$PASEO_HOME/plugin-data/paseo-project-notes/`（默认 `~/.paseo/plugin-data/paseo-project-notes/`；若本机已有旧版 `$PASEO_HOME/plugin-data/project-notes/` 数据目录则会自动兼容沿用），与插件源码目录完全分离。**升级或卸载插件均不会删除你的看板、设计库和配置数据。**
 
 ### 从 Git 安装的升级方式
 
 ```sh
 # 1. 检查是否有可用更新
-paseo plugin update project-notes --check
+paseo plugin update paseo-project-notes --check
 
 # 2. 拉取最新代码、自动重新构建并重载插件
-paseo plugin update project-notes
+paseo plugin update paseo-project-notes
 
 # 3. 验证运行状态
-paseo plugin ls project-notes
+paseo plugin ls paseo-project-notes
 ```
 
 如需指定分支或版本标签，可执行：
 
 ```sh
-paseo plugin update project-notes --ref master --yes
+paseo plugin update paseo-project-notes --ref master --yes
 ```
 
 ### 从本地源码目录安装的升级方式
@@ -163,19 +163,19 @@ git pull
 npm ci
 npm run build:client
 npm run build
-paseo plugin reload project-notes
-paseo plugin ls project-notes
+paseo plugin reload paseo-project-notes
+paseo plugin ls paseo-project-notes
 ```
 
-> 兼容性提示：看板数据格式为版本 4（兼容自动读取并迁移版本 1–3），升级后请勿直接回滚至 0.15.x 旧版；如需备份，请将整个 `$PASEO_HOME/plugin-data/project-notes/` 目录一并备份。
+> 兼容性提示：看板数据格式为版本 4（兼容自动读取并迁移版本 1–3），升级后请勿直接回滚至 0.15.x 旧版；如需备份，请将整个 `$PASEO_HOME/plugin-data/paseo-project-notes/`（或旧版 `project-notes/`）目录一并备份。
 
 ### 卸载
 
 ```sh
-paseo plugin remove project-notes
+paseo plugin remove paseo-project-notes
 ```
 
-卸载仅移除 Paseo 中的插件登记配置；如需彻底清理本地数据，请手动删除 `$PASEO_HOME/plugin-data/project-notes/` 与 `$PASEO_HOME/plugin-settings/project-notes/`。
+卸载仅移除 Paseo 中的插件登记配置；如需彻底清理本地数据，请手动删除 `$PASEO_HOME/plugin-data/paseo-project-notes/` 与 `$PASEO_HOME/plugin-settings/paseo-project-notes/`。
 
 ---
 
@@ -184,14 +184,14 @@ paseo plugin remove project-notes
 所有本地数据均位于 `$PASEO_HOME`（默认 `~/.paseo`）下：
 
 ```text
-$PASEO_HOME/plugin-data/project-notes/boards/            # 看板数据与历史修改快照
-$PASEO_HOME/plugin-data/project-notes/designs/           # 设计库与基线快照
-$PASEO_HOME/plugin-data/project-notes/exports/           # 导出与分享快照包
-$PASEO_HOME/plugin-data/project-notes/launches/          # 任务启动记录（不含正文原文）
-$PASEO_HOME/plugin-data/project-notes/media/             # 粘贴的图片附件
-$PASEO_HOME/plugin-data/project-notes/workflows.json     # 个人工作流与角色配置
-$PASEO_HOME/plugin-data/project-notes/share-config.json  # 分享访问地址设置
-$PASEO_HOME/plugin-settings/project-notes/               # 一键发送指令列表
+$PASEO_HOME/plugin-data/paseo-project-notes/boards/            # 看板数据与历史修改快照
+$PASEO_HOME/plugin-data/paseo-project-notes/designs/           # 设计库与基线快照
+$PASEO_HOME/plugin-data/paseo-project-notes/exports/           # 导出与分享快照包
+$PASEO_HOME/plugin-data/paseo-project-notes/launches/          # 任务启动记录（不含正文原文）
+$PASEO_HOME/plugin-data/paseo-project-notes/media/             # 粘贴的图片附件
+$PASEO_HOME/plugin-data/paseo-project-notes/workflows.json     # 个人工作流与角色配置
+$PASEO_HOME/plugin-data/paseo-project-notes/share-config.json  # 分享访问地址设置
+$PASEO_HOME/plugin-settings/paseo-project-notes/               # 一键发送指令列表
 ```
 
 - 看板与历史快照以本地 JSON 保存，无额外静态加密，请勿在任务正文或评论中存放密码、私钥或 API Key。

@@ -113,7 +113,7 @@ describe("DesignLibrary", () => {
     directories.push(root);
     const env = { PASEO_HOME: root };
     const created = await snapshotDesign({ key: "note-item-5", slug: "login", sourceDir: source, title: "登录改造" }, { env });
-    const target = path.join(root, "plugin-data", "project-notes", "designs", "note-item-5", "login");
+    const target = path.join(root, "plugin-data", "paseo-project-notes", "designs", "note-item-5", "login");
     expect(created.commit).toMatch(/^[0-9a-f]{12}$/);
 
     const baseline = await snapshotDesign({ key: "note-item-5", slug: "login", sourceDir: target, version: "v1.0" }, { env });
@@ -129,7 +129,7 @@ describe("DesignLibrary", () => {
     await writeFile(path.join(target, "reports", "r-keep01.md"), "# 保留");
     await writeFile(path.join(target, "reports.json"), JSON.stringify({ version: 1, reports: [] }));
 
-    const restored = await restoreDesignSnapshot({ key: "note-item-5", slug: "login", version: "v1.0", targetDir: target }, { root: path.join(root, "plugin-data", "project-notes", "designs") });
+    const restored = await restoreDesignSnapshot({ key: "note-item-5", slug: "login", version: "v1.0", targetDir: target }, { root: path.join(root, "plugin-data", "paseo-project-notes", "designs") });
     expect(restored.files).toContain("a1.html");
     expect(await readFile(path.join(target, "a1.html"), "utf8")).toContain("首页");
     expect(JSON.parse(await readFile(path.join(target, "workflow.json"), "utf8"))).toMatchObject({ state: "revising" });
@@ -195,7 +195,7 @@ describe("DesignLibrary", () => {
     expect((await readDesignFolders(env))["ws-622f6d5cd2b0"]).toMatchObject({ title: "项目插件", note: "V3 定稿" });
 
     const created = await createLibraryDesign("ws-622f6d5cd2b0", "新设计稿", env);
-    const dir = path.join(root, "plugin-data", "project-notes", "designs", created.key, created.slug);
+    const dir = path.join(root, "plugin-data", "paseo-project-notes", "designs", created.key, created.slug);
     const manifest = JSON.parse(await readFile(path.join(dir, "design.json"), "utf8"));
     expect(manifest.title).toBe("新设计稿");
     expect(manifest.stages).toEqual([{ id: "initial", title: "初始", kind: "custom", order: 1 }]);
@@ -220,7 +220,7 @@ describe("DesignLibrary", () => {
     const previous = process.env.PASEO_HOME;
     process.env.PASEO_HOME = root;
     try {
-      const designs = path.join(root, "plugin-data", "project-notes", "designs");
+      const designs = path.join(root, "plugin-data", "paseo-project-notes", "designs");
       const writeDesign = async (key: string, slug: string, manifest: Record<string, unknown>) => {
         const dir = path.join(designs, key, slug);
         await mkdir(dir, { recursive: true });
@@ -407,7 +407,7 @@ describe("design library hardening", () => {
       snapshotDesign({ key: "note-race", slug: "same", sourceDir: second, title: "第二版" }, { env }),
     ]);
     expect(results.every(result => /^[0-9a-f]{12}$/.test(result.commit))).toBe(true);
-    const target = path.join(root, "plugin-data", "project-notes", "designs", "note-race", "same");
+    const target = path.join(root, "plugin-data", "paseo-project-notes", "designs", "note-race", "same");
     const manifest = JSON.parse(await readFile(path.join(target, "design.json"), "utf8"));
     const page = await readFile(path.join(target, "a1.html"), "utf8");
     if (manifest.title === "第二版") expect(page).toContain("第二版");
@@ -419,7 +419,7 @@ describe("design library hardening", () => {
     directories.push(root);
     const env = { PASEO_HOME: root };
     const created = await createLibraryDesign("ws-rename", "原名", env);
-    const dir = path.join(root, "plugin-data", "project-notes", "designs", created.key, created.slug);
+    const dir = path.join(root, "plugin-data", "paseo-project-notes", "designs", created.key, created.slug);
     await writeFile(path.join(dir, "design.json"), JSON.stringify({ version: 1, title: "坏数据" }), "utf8");
     await expect(renameLibraryDesign(created.key, created.slug, "新名", env)).rejects.toThrow(/校验失败/);
     expect(JSON.parse(await readFile(path.join(dir, "design.json"), "utf8")).title).toBe("坏数据");
@@ -430,7 +430,7 @@ describe("design library hardening", () => {
     directories.push(root);
     const env = { PASEO_HOME: root };
     const created = await createLibraryDesign("ws-trash", "待删设计", env);
-    const library = new DesignLibrary(path.join(root, "plugin-data", "project-notes", "designs"));
+    const library = new DesignLibrary(path.join(root, "plugin-data", "paseo-project-notes", "designs"));
     const trashed = await library.trashDesign(created.key, created.slug, Date.UTC(2026, 0, 2, 3, 4, 5));
     expect(trashed.trashedTo).toMatch(/^\.trash\//);
     expect((await library.listDesigns()).filter(entry => entry.key === created.key)).toEqual([]);
@@ -451,7 +451,7 @@ describe("design library hardening", () => {
       await updateDesignKeyMeta("ws-poolkey", { poolId: "pool-design" });
       const meta = await readDesignMeta();
       expect(meta["ws-poolkey"]).toMatchObject({ poolId: "pool-design" });
-      const designDir = path.join(root, "plugin-data", "project-notes", "designs", "ws-poolkey", "fresh");
+      const designDir = path.join(root, "plugin-data", "paseo-project-notes", "designs", "ws-poolkey", "fresh");
       await mkdir(designDir, { recursive: true });
       await writeFile(path.join(designDir, "design.json"), JSON.stringify({ version: 1, title: "新设计", kind: "prototype", artboards: [{ id: "a", title: "页", file: "a.html", width: 390 }] }), "utf8");
       await writeFile(path.join(designDir, "a.html"), "<!doctype html><h1>页</h1>", "utf8");
@@ -472,7 +472,7 @@ describe("design library hardening", () => {
     const previous = process.env.PASEO_HOME;
     process.env.PASEO_HOME = root;
     try {
-      const designDir = path.join(root, "plugin-data", "project-notes", "designs", "note-task-9", "v6");
+      const designDir = path.join(root, "plugin-data", "paseo-project-notes", "designs", "note-task-9", "v6");
       await mkdir(designDir, { recursive: true });
       await writeFile(path.join(designDir, "design.json"), JSON.stringify({ version: 1, title: "V6", kind: "prototype", artboards: [{ id: "a", title: "页", file: "a.html", width: 390 }] }), "utf8");
       await writeFile(path.join(designDir, "a.html"), "<!doctype html><h1>页</h1>", "utf8");

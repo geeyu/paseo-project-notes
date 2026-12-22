@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { readFile, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build } from "esbuild";
+import { PLUGIN_ID, pluginDataRoot } from "../server/store";
 
 // The registry installs exactly what is committed: a Git install runs the manifest build with production
 // dependencies only, so the CLI bundle must not need anything from devDependencies.
@@ -12,6 +14,8 @@ const packageOf = (input: string) => /(?:^|\/)node_modules\/((?:@[^/]+\/)?[^/]+)
 describe("packaging", () => {
   it("installs production dependencies from the lockfile, then builds the CLI", async () => {
     const manifest = await json("paseo-plugin.json"), pkg = await json("package.json");
+    expect(manifest.id).toBe("paseo-project-notes");
+    expect(PLUGIN_ID).toBe(manifest.id);
     expect(manifest.build).toEqual([["npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], ["npm", "run", "build"]]);
     expect(Object.keys(pkg.dependencies).sort()).toEqual([
       "chokidar",
@@ -129,6 +133,24 @@ describe("packaging", () => {
       const bundle = await readFile(join(root, "server", "generated", `${chunk.name}-chunk.txt`), "utf8");
       const requires = [...new Set([...bundle.matchAll(/require\("([^"]+)"\)/g)].map(match => match[1]!))];
       expect(requires.filter(dep => !allowed.has(dep))).toEqual([]);
+    }
+  });
+
+  it("defaults pluginDataRoot to paseo-project-notes while preserving legacy project-notes upgrades", async () => {
+    const home = await mkdtemp(join(tmpdir(), "ppn-data-root-"));
+    try {
+      const env = { PASEO_HOME: home };
+      expect(pluginDataRoot(env)).toBe(join(home, "plugin-data", "paseo-project-notes"));
+
+      const legacy = join(home, "plugin-data", "project-notes");
+      await mkdir(legacy, { recursive: true });
+      expect(pluginDataRoot(env)).toBe(legacy);
+
+      const canonical = join(home, "plugin-data", "paseo-project-notes");
+      await mkdir(canonical, { recursive: true });
+      expect(pluginDataRoot(env)).toBe(canonical);
+    } finally {
+      await rm(home, { recursive: true, force: true });
     }
   });
 });

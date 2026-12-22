@@ -38,7 +38,7 @@ Commands:
 
 Common: --json for machine-readable output; --project accepts inbox, a prj_... ID, absolute path, or project name.
 Body limit: 32000 characters. --body-file reads regular files; - reads standard input. Both are limited to 96000 bytes. Times use UTC.
-Data directory: $PASEO_HOME/plugin-data/project-notes/boards (the same files as the plugin UI).
+Data directory: $PASEO_HOME/plugin-data/paseo-project-notes/boards (the same files as the plugin UI).
 
 Examples:
   node bin/notes.mjs add --project inbox --title "Task to organize" --body-file - <<'EOF'
@@ -95,7 +95,7 @@ Snapshots
 
 \u901A\u7528\uFF1A--json \u673A\u5668\u53EF\u8BFB\u8F93\u51FA\uFF1B--project \u63A5\u53D7 inbox\u3001prj_\u2026 ID\u3001\u7EDD\u5BF9\u8DEF\u5F84\u6216\u9879\u76EE\u540D\u79F0\u3002
 \u6B63\u6587\u6700\u591A 32000 \u5B57\uFF1A--body-file \u53EA\u8BFB\u666E\u901A\u6587\u4EF6\uFF0C- \u8BFB\u6807\u51C6\u8F93\u5165\uFF0C\u90FD\u4E0D\u8D85\u8FC7 96000 \u5B57\u8282\u3002\u65F6\u95F4\u6309 UTC \u663E\u793A\u3002
-\u6570\u636E\u76EE\u5F55\uFF1A$PASEO_HOME/plugin-data/project-notes/boards\uFF08\u4E0E\u63D2\u4EF6\u754C\u9762\u540C\u4E00\u4EFD\u6587\u4EF6\uFF09\u3002
+\u6570\u636E\u76EE\u5F55\uFF1A$PASEO_HOME/plugin-data/paseo-project-notes/boards\uFF08\u4E0E\u63D2\u4EF6\u754C\u9762\u540C\u4E00\u4EFD\u6587\u4EF6\uFF09\u3002
 
 \u793A\u4F8B\uFF1A
   node bin/notes.mjs add --project inbox --title "\u5F85\u6574\u7406\u7684\u4EFB\u52A1" --body-file - <<'EOF'

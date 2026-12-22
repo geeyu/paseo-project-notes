@@ -1,5 +1,6 @@
 import { t } from "../shared/text";
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -99,8 +100,25 @@ export function paseoHome(env: Record<string, string | undefined> = process.env)
   return path.resolve(home);
 }
 
+export const PLUGIN_ID = "paseo-project-notes";
+export const LEGACY_PLUGIN_ID = "project-notes";
+
+/**
+ * Single source of truth for the plugin's data directory.
+ * Defaults to `$PASEO_HOME/plugin-data/paseo-project-notes`, while transparently keeping
+ * `$PASEO_HOME/plugin-data/project-notes` for existing installations until migrated.
+ */
+export function pluginDataRoot(env: Record<string, string | undefined> = process.env): string {
+  const base = path.join(paseoHome(env), "plugin-data");
+  const current = path.join(base, PLUGIN_ID);
+  if (existsSync(current)) return current;
+  const legacy = path.join(base, LEGACY_PLUGIN_ID);
+  if (existsSync(legacy)) return legacy;
+  return current;
+}
+
 export function defaultStorageRoot(env: Record<string, string | undefined> = process.env): string {
-  return path.join(paseoHome(env), "plugin-data", "project-notes", "boards");
+  return path.join(pluginDataRoot(env), "boards");
 }
 
 const SCHEMA_SQL = `

@@ -1,5 +1,5 @@
 {
-  "id": "project-notes",
+  "id": "paseo-project-notes",
   "name": "项目",
   "description": "按需求池和模块整理任务、提示词与想法：类型与子任务、自动整理标题属性、关联文件预览、启动时交给智能体，完成即归档工作区。",
   "icon": "assets/icon.png",

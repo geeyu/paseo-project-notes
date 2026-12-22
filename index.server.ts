@@ -8,8 +8,7 @@ import type { PluginHandlerContext, PluginServerContext, PluginSubscriptionConte
 import type { PluginCleanup, PluginRpcContract, PluginSubscriptionContract } from "@getpaseo/plugin";
 import { z } from "zod";
 import { ActiveAgentDirectory } from "./server/active-agents";
-import { BoardStore } from "./server/store";
-import { defaultStorageRoot } from "./server/store";
+import { BoardStore, defaultStorageRoot, PLUGIN_ID, pluginDataRoot } from "./server/store";
 import { readMediaList, saveMedia, saveMediaFromPath } from "./server/media";
 import { readFilePreview } from "./server/files";
 import { fileReferences, readFileRpc } from "./shared/files";
@@ -36,7 +35,7 @@ import { probeProject } from "./server/enhance";
 import { promptEnvironmentRpc } from "./shared/enhance";
 import { composerAttachmentsRpc, composerCapabilitiesRpc, composerSearchRpc, notesDeferred } from "./shared/composer";
 import { DeferredSend } from "./server/deferred-send";
-import { daemonHome, readSendCapabilitiesFromPaseo } from "./server/steerable-providers";
+import { readSendCapabilitiesFromPaseo } from "./server/steerable-providers";
 import { QuickPrompts } from "./server/quick";
 import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
@@ -77,7 +76,7 @@ export default function contribute(server: PluginServerContext) {
     if (request.labels[ENABLED_LABEL] !== "true" && !(await isInitializedForWorkspace(request.cwd, designKey))) return;
     return { ...request, tools: [...request.tools, ...canvasTools] };
   }) : () => undefined;
-  const locales = createLocaleService(server, { pluginId: "project-notes", builtins: BUILTIN_CATALOGS });
+  const locales = createLocaleService(server, { pluginId: PLUGIN_ID, builtins: BUILTIN_CATALOGS });
   const store = new BoardStore();
   const projects = new ProjectDirectory();
   const dashboard = new DashboardService(store, projects);
@@ -96,7 +95,7 @@ export default function contribute(server: PluginServerContext) {
   // the boards, kept across reloads. It plans a send now again from the daemon's provider config. After a reload it has
   // no daemon API until a call brings one, so every handler hands it over and delivery resumes with the next board or
   // picker read.
-  const deferred = new DeferredSend({ file: join(daemonHome(), "plugin-data", "project-notes", "deferred-send.json"), capabilities: paseo => readSendCapabilitiesFromPaseo(paseo) });
+  const deferred = new DeferredSend({ file: join(pluginDataRoot(), "deferred-send.json"), capabilities: paseo => readSendCapabilitiesFromPaseo(paseo) });
   const organizer = new AutoOrganizer(store);
   const wake = createAgentWatcher(launches, deferred);
   const stopHooks = wake.attach(server);

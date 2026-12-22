@@ -35,7 +35,7 @@ import { loadLocaleFromDisk } from "./i18n-server";
 export class CliError extends Error { constructor(message: string, readonly exitCode = 2) { super(message); } }
 
 export interface ReportCliDeps {
-  /** 数据根，默认 `$PASEO_HOME/plugin-data/project-notes`。 */
+  /** 数据根，默认 `$PASEO_HOME/plugin-data/paseo-project-notes`（兼容旧目录 `project-notes`）。 */
   root?: string;
   /** 测试用：替代真实的子进程启动，返回实际监听的 host/port。 */
   ensureHub?: (options: { root: string; host: string; port?: number }) => Promise<{ host: string; port: number; reused?: boolean }>;

@@ -5,7 +5,7 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { AnalyzeInput, AnalyzeResult } from "../shared/analyze";
 import { inferFields, type InferResult } from "../shared/infer";
 import { renderTemplate, WorkflowError } from "../shared/workflows";
-import { paseoHome } from "./store";
+import { pluginDataRoot } from "./store";
 import { DEFAULT_WORKFLOW_CONFIG } from "./workflows";
 import { loadLaunchOptions } from "./launch";
 
@@ -159,7 +159,7 @@ export class AnalyzeService {
 
   constructor(
     private readonly paseo: Paseo,
-    cwd = join(paseoHome(), "plugin-data", "project-notes", "analyze"),
+    cwd = join(pluginDataRoot(), "analyze"),
     private readonly resolveAgent?: () => Promise<AnalyzeInput["agent"]>,
     private readonly resolveTemplate?: () => Promise<string>,
   ) {
