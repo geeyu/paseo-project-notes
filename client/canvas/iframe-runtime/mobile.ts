@@ -349,18 +349,22 @@ document.addEventListener("touchcancel", lift, { capture: true, passive: false }
 
 document.addEventListener("pointerdown", (event) => {
   if (!annotate) return;
-  interactPointer = Boolean(event.metaKey || event.ctrlKey || interactHeld);
+  const mod = Boolean(event.metaKey || event.ctrlKey);
+  if (!mod && interactHeld) interactHeld = false;
+  interactPointer = mod;
 }, true);
 
 document.addEventListener("pointermove", (event) => {
   if (!annotate || drag || pinch) return;
-  if (event.metaKey || event.ctrlKey || interactHeld) {
+  const mod = Boolean(event.metaKey || event.ctrlKey);
+  if (mod) {
     if (hovered) {
       hovered = null;
       drawAnnotate();
     }
     return;
   }
+  if (interactHeld) interactHeld = false;
   const el = target(document.elementFromPoint(event.clientX, event.clientY));
   if (el === hovered) return;
   hovered = el;
@@ -381,7 +385,7 @@ document.addEventListener("click", (event) => {
     event.stopPropagation();
     return;
   }
-  const passthrough = Boolean(event.metaKey || event.ctrlKey || interactHeld || interactPointer);
+  const passthrough = Boolean(event.metaKey || event.ctrlKey || interactPointer);
   if (annotate && passthrough) {
     interactPointer = true;
     queueMicrotask(() => { interactPointer = false; });

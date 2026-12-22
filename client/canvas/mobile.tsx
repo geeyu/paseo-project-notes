@@ -486,11 +486,15 @@ function MobileCanvasPanelBody({
     setSavingDraft(true);
     setDraftError(null);
     try {
-      await callRpc(addComment, { workspaceId, slug, body, anchor: pending.anchor });
+      const { comment } = await callRpc(addComment, { workspaceId, slug, body, anchor: pending.anchor });
       if (activeSlugRef.current !== slug) return;
       setDraft(null);
-      // The new comment changed the design's version, so this reads the design back with its pins.
-      await loadDesign(slug);
+      // Append the new comment in place without reloading the design or disturbing the active artboard frame.
+      setView((previous) =>
+        previous && previous.slug === slug
+          ? { ...previous, view: { ...previous.view, comments: [...previous.view.comments, comment] } }
+          : previous,
+      );
     } catch (failure) {
       if (activeSlugRef.current === slug) setDraftError(describeError(failure));
     } finally {
@@ -545,9 +549,23 @@ function MobileCanvasPanelBody({
     setCommentsError(null);
     try {
       await paseo.agents.ref(agentId).send(commentsPrompt(slug, current.manifest, batch, current.directory));
-      await callRpc(markCommentsSent, { workspaceId, slug, ids: batch.map((comment) => comment.id) });
+      const sentIds = batch.map((comment) => comment.id);
+      await callRpc(markCommentsSent, { workspaceId, slug, ids: sentIds });
       if (activeSlugRef.current !== slug) return;
-      await loadDesign(slug);
+      const sentSet = new Set(sentIds);
+      setView((previous) =>
+        previous && previous.slug === slug
+          ? {
+              ...previous,
+              view: {
+                ...previous.view,
+                comments: previous.view.comments.map((comment) =>
+                  sentSet.has(comment.id) ? { ...comment, status: "sent" as const } : comment,
+                ),
+              },
+            }
+          : previous,
+      );
       setCommentsOpen(false);
       const message = t("sent", { count: batch.length });
       toast.show(message, { variant: "success" });

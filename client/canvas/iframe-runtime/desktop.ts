@@ -98,7 +98,7 @@ function isInteractActive(): boolean {
 }
 
 function isInteractEvent(event: { metaKey?: boolean; ctrlKey?: boolean }): boolean {
-  return Boolean(event.metaKey || event.ctrlKey || hostInteractHeld || localInteractHeld);
+  return Boolean(event.metaKey || event.ctrlKey);
 }
 
 function setLocalInteract(next: boolean, notifyHost = true): void {
@@ -974,7 +974,11 @@ window.addEventListener("message", (event) => {
 document.addEventListener("mousemove", (event) => {
   if (tweakNames.length && mode !== "hand" && !isOurs(event.target)) hoverTweaks(event.target);
   const modHeld = Boolean(event.metaKey || event.ctrlKey);
-  if (modHeld !== localInteractHeld) setLocalInteract(modHeld);
+  if (modHeld) {
+    if (!localInteractHeld) setLocalInteract(true);
+  } else if (localInteractHeld || hostInteractHeld) {
+    clearInteract(true);
+  }
   if (mode === "preview" || isInteractActive()) {
     if (editing) return;
     const jump = parseLinkTarget(event.target, isOurs);
@@ -1005,9 +1009,10 @@ for (const type of ["mousedown", "mouseup", "pointerdown", "pointerup", "dblclic
       if (isInteractEvent(event as MouseEvent)) {
         interactPointer = true;
         cancelPick();
-        if ((event as MouseEvent).metaKey || (event as MouseEvent).ctrlKey) setLocalInteract(true);
+        setLocalInteract(true);
         return;
       }
+      if (localInteractHeld || hostInteractHeld) clearInteract(true);
       interactPointer = false;
     } else if (type === "pointerup" || type === "mouseup" || type === "dblclick") {
       if (isInteractEvent(event as MouseEvent) || interactPointer) return;

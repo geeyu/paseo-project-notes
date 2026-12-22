@@ -448,4 +448,68 @@ describe("desktop three-column design workspace", () => {
     expect(labels(renderer)).toEqual(expect.arrayContaining(["复制链接", "打开"]));
     await act(async () => renderer.unmount());
   });
+
+  it("does not re-focus or remount the canvas when submitting a comment or when a background version poll arrives", async () => {
+    const focusCalls: string[] = [];
+    let mountCount = 0;
+    let destroyCount = 0;
+    let remoteVersion = "v1";
+    const createdComment = {
+      id: "c-new1",
+      number: 2,
+      body: "二级页按钮字号再大一点",
+      status: "pending" as const,
+      createdAt: 2,
+      anchor: { artboardId: "main-flow", dcId: "sub-btn", path: "body > button", tag: "button", text: "确定", html: "<button>", rect: { x: 12, y: 34, width: 80, height: 32 } },
+    };
+    const baseView = makeView();
+    let serverView = baseView;
+    host.handlers.set("project-notes.canvas.get_design", async () => serverView);
+    host.handlers.set("project-notes.canvas.get_design_version", async () => ({ version: remoteVersion }));
+    host.handlers.set("project-notes.canvas.add_comment", async () => {
+      remoteVersion = "v2";
+      serverView = makeView({ version: "v2", comments: [...baseView.comments, createdComment] });
+      return { comment: createdComment };
+    });
+    (globalThis as Record<string, unknown>).__paseoCanvasChunkV1 = {
+      mountCanvas: (options: { api: unknown; embedded?: boolean; embeddedWorkspace?: boolean }) => {
+        mountCount += 1;
+        host.mount = options;
+        return {
+          destroy: () => { destroyCount += 1; },
+          setTheme: () => undefined,
+          setAgentStatus: () => undefined,
+          focusBoard: (artboardId: string) => { focusCalls.push(artboardId); },
+          syncComments: () => undefined,
+        };
+      },
+    };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderer = await act(async () => create(canvasElement(client) as never, { createNodeMock: () => ({}) }));
+    await waitFor(() => allText(renderer).includes("把设计稿流转打通"));
+
+    // Select an artboard -> focuses once
+    await press(renderer, "端到端主线");
+    await waitFor(() => focusCalls.length === 1);
+    expect(focusCalls).toEqual(["main-flow"]);
+
+    // Submit a comment via canvas API -> updates drawer cache in-place, never re-focuses or remounts
+    const canvasApi = (host.mount as { api: { addComment(slug: string, body: string, anchor: typeof createdComment.anchor): Promise<unknown> } }).api;
+    await act(async () => {
+      await canvasApi.addComment(entry.slug, createdComment.body, createdComment.anchor);
+    });
+    // Simulate background version poll returning v2 and refetching get_design
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["project-notes", "canvas-design", `pn:key:${entry.key}`, entry.slug] });
+    });
+    await waitFor(() => {
+      const cached = client.getQueryData<{ version?: string; comments?: Array<{ id: string }> }>(["project-notes", "canvas-design", `pn:key:${entry.key}`, entry.slug]);
+      return cached?.version === "v2" && Boolean(cached.comments?.some(c => c.id === "c-new1"));
+    });
+
+    expect(focusCalls).toEqual(["main-flow"]);
+    expect(mountCount).toBe(1);
+    expect(destroyCount).toBe(0);
+    await act(async () => renderer.unmount());
+  });
 });

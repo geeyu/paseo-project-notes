@@ -116,7 +116,7 @@ export function useMobileDesign({ callRpc, workspaceId, initialSlug, initialRepo
   }
 
   const current = view && view.slug === activeSlug ? view.view : null;
-  const artboards = useMemo(() => (current?.manifest ? current.artboards : []), [current]);
+  const artboards = useMemo(() => (current?.manifest ? current.artboards : []), [current?.manifest, current?.artboards]);
   const stages = current?.stages ?? [];
   const reports = current?.reports ?? [];
   const workflow = current?.workflow;

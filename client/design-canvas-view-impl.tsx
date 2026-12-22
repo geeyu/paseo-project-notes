@@ -5,6 +5,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Platform, View } from "react-native";
 import type { CanvasApi, CanvasHandle } from "./canvas/canvas";
 import { loadCanvasChunk } from "./canvas/load-canvas-chunk";
+import type { DesignView } from "../shared/canvas/rpc";
+import { currentLanguage } from "../shared/i18n";
 import { pickZip } from "./canvas/files";
 import { useCanvasTranslate } from "./canvas/translations";
 import {
@@ -167,10 +169,33 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
     listDesigns: () => latest.current.callRpc(listDesigns, { workspaceId }),
     getDesign: (slug) => latest.current.callRpc(getDesign, { workspaceId, slug }),
     getDesignVersion: async (slug) => (await latest.current.callRpc(getDesignVersion, { workspaceId, slug })).version,
-    addComment: async (slug, body, anchor) => (await latest.current.callRpc(addComment, { workspaceId, slug, body, anchor })).comment,
-    updateComment: async (slug, id, patch) => (await latest.current.callRpc(updateComment, { workspaceId, slug, id, ...patch })).comment,
-    deleteComment: async (slug, id) => { await latest.current.callRpc(deleteComment, { workspaceId, slug, id }); },
-    markSent: async (slug, ids) => { await latest.current.callRpc(markCommentsSent, { workspaceId, slug, ids }); },
+    addComment: async (slug, body, anchor) => {
+      const { comment } = await latest.current.callRpc(addComment, { workspaceId, slug, body, anchor });
+      queryClient.setQueryData<DesignView>(["project-notes", "canvas-design", workspaceId, slug], previous =>
+        previous ? { ...previous, comments: [...previous.comments, comment] } : previous,
+      );
+      return comment;
+    },
+    updateComment: async (slug, id, patch) => {
+      const { comment } = await latest.current.callRpc(updateComment, { workspaceId, slug, id, ...patch });
+      queryClient.setQueryData<DesignView>(["project-notes", "canvas-design", workspaceId, slug], previous =>
+        previous ? { ...previous, comments: previous.comments.map(item => (item.id === comment.id ? comment : item)) } : previous,
+      );
+      return comment;
+    },
+    deleteComment: async (slug, id) => {
+      await latest.current.callRpc(deleteComment, { workspaceId, slug, id });
+      queryClient.setQueryData<DesignView>(["project-notes", "canvas-design", workspaceId, slug], previous =>
+        previous ? { ...previous, comments: previous.comments.filter(item => item.id !== id) } : previous,
+      );
+    },
+    markSent: async (slug, ids) => {
+      await latest.current.callRpc(markCommentsSent, { workspaceId, slug, ids });
+      const sentSet = new Set(ids);
+      queryClient.setQueryData<DesignView>(["project-notes", "canvas-design", workspaceId, slug], previous =>
+        previous ? { ...previous, comments: previous.comments.map(item => (sentSet.has(item.id) ? { ...item, status: "sent" as const } : item)) } : previous,
+      );
+    },
     moveElement: (slug, artboardId, dcId, style, expected) => latest.current.callRpc(moveElement, { workspaceId, slug, artboardId, dcId, style, expected }),
     editText: (slug, artboardId, target, before, after, expected) => latest.current.callRpc(editText, { workspaceId, slug, artboardId, target, before, after, expected }),
     saveTweaks: (slug, values) => latest.current.callRpc(saveTweaks, { workspaceId, slug, values }),
@@ -280,6 +305,7 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
     },
   }), [workspaceId, queryClient]);
 
+  const canvasLang = currentLanguage();
   const [canvasChunkState, setCanvasChunkState] = useState<{ state: "idle" | "loading" | "ready" | "error"; error?: string }>({ state: "idle" });
   const [canvasAttempt, setCanvasAttempt] = useState(0);
   useEffect(() => {
@@ -293,7 +319,7 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
       if (!live) return;
       handle = module.mountCanvas({
         host,
-        t: translate,
+        t: (key, values) => latest.current.translate(key, values),
         api,
         theme: theme.colors as never,
         fontSizes: undefined,
@@ -301,7 +327,7 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
         embeddedWorkspace: true,
         initialSlug: entry.slug,
         onSlugChange: () => undefined,
-        sendDisabledReason: effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent"),
+        sendDisabledReason: effectiveAgentId ? null : latest.current.translate(entry.live ? "noAgent" : "snapshotNoAgent"),
         ...(onEscape ? { onEscape: () => latest.current.onEscape?.() } : {}),
       });
       handleRef.current = handle;
@@ -314,9 +340,9 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
       handle?.destroy();
       handleRef.current = null;
     };
-    // Remount when another design or language is shown; theme changes are pushed below.
+    // Remount only when the design, language, or layout mode actually changes; never on transient callback identity churn.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, entry.key, entry.slug, translate, canvasAttempt, compact]);
+  }, [api, entry.key, entry.slug, canvasLang, canvasAttempt, compact]);
 
   useEffect(() => { handleRef.current?.setTheme(theme.colors as never, undefined); }, [theme]);
   // The review stream queues a send while the agent is working.

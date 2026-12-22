@@ -65,6 +65,7 @@ export interface CanvasHandle {
   expectNew(known: readonly string[]): void;
   focusBoard?(artboardId: string): void;
   revealComment?(commentId: string): void;
+  syncComments?(comments: readonly Comment[]): void;
   destroy(): void;
 }
 

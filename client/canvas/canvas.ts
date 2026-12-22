@@ -211,6 +211,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   let sending = false;
   /** While the agent draws a new design: the designs there were before, so the new one can be shown. */
   let expectingNew: Set<string> | null = null;
+  let pendingFocusBoardId: string | null = null;
   let spaceHeld = false;
   let interactHeld = false;
   let banner: HTMLDivElement | null = null;
@@ -353,7 +354,10 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
 
   function setView(next: View, byUser: boolean): void {
     view = next;
-    if (byUser) userMoved = true;
+    if (byUser) {
+      userMoved = true;
+      pendingFocusBoardId = null;
+    }
     applyView();
   }
 
@@ -443,6 +447,14 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       });
       if (board.frame) board.frame.style.height = `${rect.height}px`;
       if (board.picture) board.picture.style.height = `${rect.height}px`;
+    }
+    if (pendingFocusBoardId) {
+      const targetId = pendingFocusBoardId;
+      if (boards.get(targetId)?.placed) {
+        pendingFocusBoardId = null;
+        focusBoard(targetId);
+        return;
+      }
     }
     if (!userMoved) fit();
     else applyView();
@@ -633,18 +645,21 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     return board;
   }
 
-  function syncBoards(next: DesignView): void {
+  function syncBoards(next: DesignView): boolean {
+    let structureChanged = false;
     const wanted = new Set(next.artboards.map((artboard) => artboard.id));
     for (const [id, board] of boards) {
       if (!wanted.has(id)) {
         board.wrap.remove();
         boards.delete(id);
+        structureChanged = true;
       }
     }
     for (const artboard of next.artboards) {
       const existing = boards.get(artboard.id);
       if (!existing) {
         boards.set(artboard.id, createBoard(artboard));
+        structureChanged = true;
         continue;
       }
       const ours = existing.selfVersion !== null && artboard.version === existing.selfVersion;
@@ -654,24 +669,42 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
           existing.view.kind !== artboard.kind ||
           existing.view.html !== artboard.html ||
           existing.view.image !== artboard.image);
-      const resized = existing.view.width !== artboard.width || existing.view.height !== artboard.height;
+      const resized =
+        existing.view.width !== artboard.width ||
+        existing.view.height !== artboard.height ||
+        existing.view.x !== artboard.x ||
+        existing.view.y !== artboard.y ||
+        existing.view.group !== artboard.group;
+      const metaChanged =
+        resized ||
+        reload ||
+        existing.view.title !== artboard.title ||
+        existing.view.note !== artboard.note ||
+        existing.view.pairWith !== artboard.pairWith;
       existing.view = artboard;
-      refreshCompare(existing);
-      boardLabel(existing);
-      if (existing.frame) existing.frame.style.width = `${artboard.width}px`;
-      if (existing.picture) existing.picture.style.width = `${artboard.width}px`;
+      if (metaChanged) {
+        refreshCompare(existing);
+        boardLabel(existing);
+      }
+      if (resized && existing.frame) existing.frame.style.width = `${artboard.width}px`;
+      if (resized && existing.picture) existing.picture.style.width = `${artboard.width}px`;
       if (artboard.height) existing.height = artboard.height;
       if (reload) loadFrame(existing);
-      if (resized || reload) queueLayout();
+      if (resized || reload) structureChanged = true;
     }
-    queueLayout();
+    if (structureChanged) queueLayout();
     if (selection && !boards.has(selection.boardId)) selection = null;
-    renderTree();
+    if (structureChanged) renderTree();
+    return structureChanged;
   }
 
   function focusBoard(boardId: string): void {
     const board = boards.get(boardId);
-    if (!board?.placed) return;
+    if (!board?.placed) {
+      pendingFocusBoardId = boardId;
+      return;
+    }
+    pendingFocusBoardId = null;
     for (const other of boards.values()) other.wrap.classList.toggle("dc-focus", other === board);
     const { width, height } = viewportSize();
     const top = { ...board.placed, height: Math.min(board.placed.height, height / view.zoom) };
@@ -1625,6 +1658,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     updateNotice = null;
     queuedSend = false;
     clearBoards();
+    pendingFocusBoardId = null;
     userMoved = false;
     deliver.resetForDesignSwitch();
     renderPicker();
@@ -1672,12 +1706,17 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         next.error ?? (next.commentsError ? `${t("comments")}: ${next.commentsError}` : null),
         next.error ? "error" : "warn",
       );
-      if (next.manifest) syncBoards(next);
-      else clearBoards();
+      const tweaksChanged =
+        !previous ||
+        JSON.stringify(previous.tweakValues) !== JSON.stringify(next.tweakValues) ||
+        JSON.stringify(previous.manifest?.tweaks ?? []) !== JSON.stringify(next.manifest?.tweaks ?? []);
+      const boardsChanged = next.manifest ? syncBoards(next) : (clearBoards(), true);
       refreshComments();
-      tweaks.render();
-      tweaks.sendTweaks();
-      tweaks.sendTweakScan();
+      if (tweaksChanged || boardsChanged) {
+        tweaks.render();
+        tweaks.sendTweaks();
+        tweaks.sendTweakScan();
+      }
     } catch (error) {
       if (slug === wanted) showBanner(describeError(error));
     }
@@ -2042,6 +2081,10 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     },
     revealComment(commentId) {
       revealComment(commentId);
+    },
+    syncComments(next) {
+      comments = [...next];
+      refreshComments();
     },
     destroy() {
       destroyed = true;

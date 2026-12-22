@@ -380,4 +380,40 @@ describe("native mobile canvas viewer", () => {
     expect(send[0]!.props.disabled).toBe(true);
     expect(textOf(renderer)).toContain("这是归档快照，无法发送评论");
   });
+
+  it("submits a comment in place without reloading the design or remounting the artboard frame", async () => {
+    const original = handlers["project-notes.canvas.get_design"]!;
+    let getDesignCalls = 0;
+    handlers["project-notes.canvas.get_design"] = () => {
+      getDesignCalls += 1;
+      return { ...DESIGN, comments: [] };
+    };
+    let renderer!: ReactTestRenderer;
+    try {
+      renderer = await mount({});
+      expect(getDesignCalls).toBe(1);
+      await act(async () => {
+        renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "annotate").props.onPress();
+      });
+      const frameBefore = renderer.root.find(node => isType(node, "HtmlFrame"));
+      await act(async () => {
+        frameBefore.props.onMessage({
+          mark: "design-canvas/1",
+          type: "pick",
+          picked: { dcId: "title", path: "body > main", tag: "main", text: "标题", html: "<main>", rect: { x: 0, y: 0, width: 10, height: 10 } },
+          viewport: { x: 0, y: 0, width: 10, height: 10 },
+        });
+      });
+      const input = renderer.root.find(node => isType(node, "TextInput") && node.props.accessibilityLabel === "commentPlaceholder");
+      await act(async () => { input.props.onChangeText("二级页间距调整"); });
+      const submit = renderer.root.find(node => isPressable(node) && node.props.accessibilityLabel === "addComment");
+      await act(async () => { await submit.props.onPress(); });
+      expect(host.calls.some(call => call.name === "project-notes.canvas.add_comment")).toBe(true);
+      expect(getDesignCalls).toBe(1);
+      expect(textOf(renderer)).toContain("pendingSlot");
+    } finally {
+      handlers["project-notes.canvas.get_design"] = original;
+      if (renderer) await act(async () => renderer.unmount());
+    }
+  });
 });

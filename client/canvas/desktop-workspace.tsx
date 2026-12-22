@@ -55,7 +55,7 @@ export interface DesktopWorkspaceProps {
   canvasStatus?: { state: "idle" | "loading" | "ready" | "error"; error?: string };
   onRetryCanvas?(): void;
   /** Optional handle to the mounted canvas stage for transform-based focus and comment reveal. */
-  canvasHandleRef?: RefObject<{ focusBoard?(artboardId: string): void; revealComment?(commentId: string): void } | null>;
+  canvasHandleRef?: RefObject<{ focusBoard?(artboardId: string): void; revealComment?(commentId: string): void; syncComments?(comments: readonly DesignView["comments"][number][]): void } | null>;
 }
 
 /** Desktop three-column design workbench: catalogue, dual-mode stage and on-demand drawer over the live canvas. */
@@ -94,6 +94,7 @@ export function DesktopWorkspace({
 
   const [mode, setMode] = useState<Mode>({ kind: "overview" });
   const [selectedArtboard, setSelectedArtboard] = useState<string | null>(null);
+  const [boardFocusSeq, setBoardFocusSeq] = useState(0);
   const [baselineVersion, setBaselineVersion] = useState<string | null>(null);
   const [baselineMenuOpen, setBaselineMenuOpen] = useState(false);
   const [leftOpen, setLeftOpen] = useState(true);
@@ -110,6 +111,7 @@ export function DesktopWorkspace({
   const landed = useRef<string | null>(null);
 
   const [pendingCommentFocus, setPendingCommentFocus] = useState<string | null>(null);
+  const focusedSelectionRef = useRef<string | null>(null);
   // Escape closes only the confirmation card, never the surrounding design dialog.
   useEffect(() => {
     if (!confirm) return;
@@ -208,6 +210,7 @@ export function DesktopWorkspace({
     landed.current = landing;
     if (initialArtboardId && view.artboards.some(artboard => artboard.id === initialArtboardId)) {
       setSelectedArtboard(initialArtboardId);
+      setBoardFocusSeq(seq => seq + 1);
       setMode({ kind: "board" });
       return;
     }
@@ -221,17 +224,31 @@ export function DesktopWorkspace({
   }, [view, entry.slug, initialReportId, initialArtboardId]);
 
   // Bring the selected artboard or located comment into view through the canvas transform, never DOM scrollIntoView.
+  // Never re-focus on background version bumps (e.g. submitting a comment), which would yank the user's viewport.
   useEffect(() => {
-    if (mode.kind !== "board" || baselineVersion) return;
+    if (mode.kind !== "board" || baselineVersion) {
+      focusedSelectionRef.current = null;
+      return;
+    }
     const handle = canvasHandleRef?.current;
-    if (!handle) return;
+    if (!handle) {
+      focusedSelectionRef.current = null;
+      return;
+    }
     if (pendingCommentFocus) {
       handle.revealComment?.(pendingCommentFocus);
       setPendingCommentFocus(null);
       return;
     }
-    if (selectedArtboard) handle.focusBoard?.(selectedArtboard);
-  }, [mode.kind, baselineVersion, selectedArtboard, pendingCommentFocus, canvasHandleRef, canvasStatus?.state, view?.version]);
+    if (!selectedArtboard) {
+      focusedSelectionRef.current = null;
+      return;
+    }
+    const focusKey = `${workspaceId}:${entry.slug}:${selectedArtboard}:${boardFocusSeq}`;
+    if (focusedSelectionRef.current === focusKey) return;
+    focusedSelectionRef.current = focusKey;
+    handle.focusBoard?.(selectedArtboard);
+  }, [mode.kind, baselineVersion, selectedArtboard, boardFocusSeq, pendingCommentFocus, canvasHandleRef, canvasStatus?.state, workspaceId, entry.slug]);
 
   // Keep the current report/artboard valid while the design reloads.
   useEffect(() => {
@@ -401,11 +418,25 @@ export function DesktopWorkspace({
   const mutateComment = useCallback(async (id: string, action: "resolve" | "reopen" | "delete") => {
     if (!entry.slug) return;
     await runAction(`comment:${id}`, async () => {
-      if (action === "delete") await callRpc(deleteComment, { workspaceId, slug: entry.slug, id });
-      else await callRpc(updateComment, { workspaceId, slug: entry.slug, id, status: action === "resolve" ? "resolved" : "pending" });
-      await query.refetch();
+      let nextComments: DesignView["comments"] | null = null;
+      if (action === "delete") {
+        await callRpc(deleteComment, { workspaceId, slug: entry.slug, id });
+        queryClient.setQueryData<DesignView>([...designKey], previous => {
+          if (!previous) return previous;
+          nextComments = previous.comments.filter(comment => comment.id !== id);
+          return { ...previous, comments: nextComments };
+        });
+      } else {
+        const result = await callRpc(updateComment, { workspaceId, slug: entry.slug, id, status: action === "resolve" ? "resolved" : "pending" });
+        queryClient.setQueryData<DesignView>([...designKey], previous => {
+          if (!previous) return previous;
+          nextComments = previous.comments.map(comment => (comment.id === result.comment.id ? result.comment : comment));
+          return { ...previous, comments: nextComments };
+        });
+      }
+      if (nextComments) canvasHandleRef?.current?.syncComments?.(nextComments);
     });
-  }, [callRpc, entry.slug, query, runAction, workspaceId]);
+  }, [callRpc, canvasHandleRef, designKey, entry.slug, queryClient, runAction, workspaceId]);
 
   const tweakInFlight = useRef(false);
   const pendingTweaks = useRef<TweakValues | null>(null);
@@ -447,12 +478,20 @@ export function DesktopWorkspace({
   const sendPendingComments = useCallback(async () => {
     if (!entry.slug || !view?.manifest || !sendToAgent || pendingComments.length === 0) return;
     await runAction("send-comments", async () => {
+      const sentIds = pendingComments.map(comment => comment.id);
       await sendToAgent(commentsPrompt(entry.slug, view.manifest!, pendingComments, view.directory));
-      await callRpc(markCommentsSent, { workspaceId, slug: entry.slug, ids: pendingComments.map(comment => comment.id) });
-      await query.refetch();
-      setNotice(t("sent", { count: pendingComments.length }));
+      await callRpc(markCommentsSent, { workspaceId, slug: entry.slug, ids: sentIds });
+      const sentSet = new Set(sentIds);
+      let nextComments: DesignView["comments"] | null = null;
+      queryClient.setQueryData<DesignView>([...designKey], previous => {
+        if (!previous) return previous;
+        nextComments = previous.comments.map(comment => (sentSet.has(comment.id) ? { ...comment, status: "sent" as const } : comment));
+        return { ...previous, comments: nextComments };
+      });
+      if (nextComments) canvasHandleRef?.current?.syncComments?.(nextComments);
+      setNotice(t("sent", { count: sentIds.length }));
     });
-  }, [callRpc, entry.slug, pendingComments, query, runAction, sendToAgent, t, view, workspaceId]);
+  }, [callRpc, canvasHandleRef, designKey, entry.slug, pendingComments, queryClient, runAction, sendToAgent, t, view, workspaceId]);
 
   const askAgentDraft = useCallback(async () => {
     if (!entry.slug || !manifest || actionBusy) return;
@@ -487,6 +526,7 @@ export function DesktopWorkspace({
   const openBoard = (artboardId: string | null = null) => {
     setBaselineVersion(null);
     setSelectedArtboard(artboardId);
+    if (artboardId) setBoardFocusSeq(seq => seq + 1);
     setMode({ kind: "board" });
   };
   const openOverview = () => {
