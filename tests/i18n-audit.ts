@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, relative } from "node:path";
-import { catalogIds, isPluralForms, lookup, META_SECTION, placeholdersOf, splitId, type Catalog } from "../shared/i18n";
+import { catalogIds, lookup, META_SECTION, placeholdersOf, pluralBase, rawCatalogKeys, splitId, type Catalog } from "../shared/i18n";
 
 /**
  * Test helper for a plugin's text (lives with the tests; no entry imports it, so it is never bundled).
@@ -36,8 +36,8 @@ export function auditCatalogs(catalogs: { zh: Catalog; en: Catalog; others?: { r
       for (const key of Object.keys(entries)) {
         const id = `${section}.${key}`, message = (entries as Record<string, unknown>)[key];
         if (!splitId(id)) problems.push(`${name}: "${id}" is not a valid message id`);
-        else if (typeof message === "string") { if (!message.trim()) problems.push(`${name}: ${id} is empty`); }
-        else if (!isPluralForms(message)) problems.push(`${name}: ${id} must be text or plural forms with "other"`);
+        else if (typeof message !== "string") problems.push(`${name}: ${id} must be a string`);
+        else if (!message.trim()) problems.push(`${name}: ${id} is empty`);
       }
     }
   };
@@ -49,9 +49,17 @@ export function auditCatalogs(catalogs: { zh: Catalog; en: Catalog; others?: { r
   for (const id of zhIds) {
     const zh = lookup(catalogs.zh, id), en = lookup(catalogs.en, id);
     if (!zh || !en) continue;
-    if (placeholdersOf(zh).join() !== placeholdersOf(en).join()) problems.push(`${id}: placeholders differ (zh-CN {${placeholdersOf(zh).join("}, {")}}, en {${placeholdersOf(en).join("}, {")}})`);
-    const english = typeof en === "string" ? en : Object.values(en).join(" ");
-    if (CJK.test(english)) problems.push(`en ${id} contains CJK text: ${english.slice(0, 60)}`);
+    if (placeholdersOf(zh).join() !== placeholdersOf(en).join()) problems.push(`${id}: placeholders differ (zh-CN {{${placeholdersOf(zh).join("}}, {{")}}}, en {{${placeholdersOf(en).join("}}, {{")}}})`);
+    if (CJK.test(en)) problems.push(`en ${id} contains CJK text: ${en.slice(0, 60)}`);
+  }
+  for (const rawKey of rawCatalogKeys(catalogs.en)) {
+    const enVal = lookup(catalogs.en, rawKey);
+    if (enVal && CJK.test(enVal)) problems.push(`en ${rawKey} contains CJK text: ${enVal.slice(0, 60)}`);
+    const base = `${rawKey.split(".")[0]}.${pluralBase(rawKey.split(".")[1]!)}`;
+    const zhVal = lookup(catalogs.zh, base);
+    if (enVal && zhVal && placeholdersOf(enVal).join() !== placeholdersOf(zhVal).join()) {
+      problems.push(`${rawKey}: placeholders differ from zh-CN ${base}`);
+    }
   }
   for (const [language, catalog] of Object.entries(catalogs.others ?? {})) {
     shapes(language, catalog);

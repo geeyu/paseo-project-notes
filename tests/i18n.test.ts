@@ -1,23 +1,25 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { defineTranslations } from "@getpaseo/plugin/client";
 import { auditCatalogs, findMessageIds, findUntranslated, sourceFiles } from "./i18n-audit";
-import { bindTranslator, catalogIds, createTranslator } from "../shared/i18n";
-import { createLocaleService } from "../server/i18n-server";
+import { bindTranslator, catalogIds, checkCatalog, createTranslator, mergeCatalogs } from "../shared/i18n";
+import { loadLocaleFromDisk } from "../server/i18n-server";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import { BoardStore } from "../server/store";
 import { runCli } from "../server/cli";
 import { t } from "../shared/text";
 import zh from "../shared/locales/zh-CN.json";
 import en from "../shared/locales/en.json";
+import kitZh from "../shared/locales/kit/zh-CN.json";
+import kitEn from "../shared/locales/kit/en.json";
+import canvasEn from "../client/canvas/locales/en.json";
+import canvasZh from "../client/canvas/locales/zh-CN.json";
 
 const root = resolve(import.meta.dirname, "..");
 const homes: string[] = [];
-const stops: (() => void)[] = [];
 afterEach(async () => {
-  for (const stop of stops.splice(0)) stop();
   await Promise.all(homes.splice(0).map(home => rm(home, { recursive: true, force: true })));
   bindTranslator(createTranslator("zh-CN", BUILTIN_CATALOGS["zh-CN"]));
 });
@@ -30,17 +32,33 @@ describe("message catalogs", () => {
     const files = sourceFiles(root).filter(file => !/(server|shared)\/canvas\/(guide|repo|tools|check|prompts)\.ts$/.test(file));
     expect(findUntranslated(root, files)).toEqual([]);
   });
+
   it("uses every message and references only existing ids", () => {
     const named = findMessageIds(root, zh), ids = catalogIds(zh);
-    // No dynamic message prefixes: every call names a complete id.
     const dynamicPrefixes: string[] = [];
     expect(ids.filter(id => !named.has(id) && !dynamicPrefixes.some(prefix => id.startsWith(prefix)))).toEqual([]);
     expect([...named].filter(id => !ids.includes(id))).toEqual([]);
   });
-  it("renders English registration, settings and server/CLI output", async () => {
+
+  it("validates boot, full, and canvas resources natively with Paseo 0.22 defineTranslations", () => {
+    const { $meta: _e, ...enMain } = en;
+    const { $meta: _z, ...zhMain } = zh;
+    const { $meta: _ke, ...enKit } = kitEn;
+    const { $meta: _kz, ...zhKit } = kitZh;
+    const boot = defineTranslations({ resources: { en: { boot: enMain.boot, kitLazy: enKit.kitLazy, kitText: enKit.kitText }, "zh-CN": { boot: zhMain.boot, kitLazy: zhKit.kitLazy, kitText: zhKit.kitText } } });
+    const full = defineTranslations({ resources: { en: { ...enMain, ...enKit }, "zh-CN": { ...zhMain, ...zhKit } } });
+    const canvas = defineTranslations({ resources: { en: canvasEn, "zh-CN": canvasZh } });
+    expect(boot.message("boot.screenTitle")).toBeDefined();
+    expect(full.message("detail.historySummary", { count: 2 })).toBeDefined();
+    expect(canvas.message("panelTitle")).toBeDefined();
+  });
+
+  it("renders English registration, settings and server/CLI output via i18next", async () => {
     bindTranslator(createTranslator("en", BUILTIN_CATALOGS.en));
     expect(t("boot.screenTitle")).toBe("Project Notes");
     expect(t("boot.designTitle")).toBe("Designs");
+    expect(t("composer.projectVariables", { project: "Demo", count: 1 })).toBe("Demo · 1 variable");
+    expect(t("composer.projectVariables", { project: "Demo", count: 3 })).toBe("Demo · 3 variables");
     const output: string[] = [];
     await runCli(["--help"], { store: new BoardStore(await temporary()), loadProjects: async () => [], stdout: value => output.push(value), readStdin: async () => "", cwd: "/", env: {} });
     expect(output.join("")).toContain("--project");
@@ -48,47 +66,29 @@ describe("message catalogs", () => {
   });
 });
 
-it("serves English by device, switches Chinese, validates user languages and restores the choice", async () => {
+it("loads saved/device/custom languages on server & CLI via i18next with English fallback", async () => {
   const home = await temporary();
-  let language = "auto";
-  const observers = new Set<(state: any) => void>();
-  const handlers = new Map<string, (input: any) => Promise<any>>();
-  const server = {
-    handle(contract: { name: string }, handler: any) { handlers.set(contract.name, handler); },
-    registerSettings() { return {
-      read: async () => ({ status: "ready", values: { language } }),
-      subscribe(listener: (state: any) => void) { observers.add(listener); return () => { observers.delete(listener); }; },
-    }; },
-  } as unknown as PluginServerContext;
-  let service = createLocaleService(server, { pluginId: "project-notes", builtins: BUILTIN_CATALOGS, home });
-  stops.push(() => service.dispose());
-  await service.ready;
-  const catalog = async (device = "en-US") => {
-    const first = await handlers.get("i18n.catalog")!({ device, part: 0 });
-    let text = first.text;
-    for (let part = 1; part < first.parts; part++) text += (await handlers.get("i18n.catalog")!({ device, part, hash: first.hash })).text;
-    return { language: first.language, catalog: JSON.parse(text) };
-  };
-  const choose = (next: string) => { language = next; for (const observer of observers) observer({ status: "ready", values: { language } }); };
-  expect((await catalog()).catalog.boot.screenTitle).toBe(en.boot.screenTitle);
-  choose("zh-CN");
-  expect((await catalog()).catalog.boot.screenTitle).toBe(zh.boot.screenTitle);
-  const folder = join(home, "plugin-data/project-notes/locales");
+  const base = join(home, "plugin-data", "project-notes");
+  const folder = join(base, "locales");
   await mkdir(folder, { recursive: true });
-  await writeFile(join(folder, "ko.json"), JSON.stringify({ $meta: { name: "한국어" }, boot: { screenTitle: "프로젝트 노트", name: "{invalid}" } }));
-  const listed = await handlers.get("i18n.languages")!({ device: "en-US" });
-  const korean = listed.languages.find((item: any) => item.code === "ko");
-  expect(korean.coverage).toBeGreaterThan(0);
-  expect(korean.coverage).toBeLessThan(1);
-  expect(korean.issues).toHaveLength(1);
-  choose("ko");
-  const custom = await catalog();
-  expect(custom.language).toBe("ko");
-  expect(custom.catalog.boot.screenTitle).toBe("프로젝트 노트");
-  expect(custom.catalog.boot.name).toBe(en.boot.name);
-  await expect.poll(async () => JSON.parse(await readFile(join(home, "plugin-data/project-notes/i18n-state.json"), "utf8")).setting).toBe("ko");
-  service.dispose();
-  service = createLocaleService(server, { pluginId: "project-notes", builtins: BUILTIN_CATALOGS, home });
-  await service.ready;
-  expect((await catalog()).catalog.boot.screenTitle).toBe("프로젝트 노트");
+
+  await writeFile(join(base, "i18n-state.json"), JSON.stringify({ setting: "auto", device: "en-US" }));
+  expect(await loadLocaleFromDisk({ home })).toBe("en");
+  expect(t("boot.screenTitle")).toBe(en.boot.screenTitle);
+
+  await writeFile(join(base, "i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "en-US" }));
+  expect(await loadLocaleFromDisk({ home })).toBe("zh-CN");
+  expect(t("boot.screenTitle")).toBe(zh.boot.screenTitle);
+
+  const koRaw = { $meta: { name: "한국어" }, boot: { screenTitle: "프로젝트 노트", name: "{{invalid}}" } };
+  const ref = mergeCatalogs([...BUILTIN_CATALOGS.en, ...BUILTIN_CATALOGS["zh-CN"]]);
+  const checked = checkCatalog(koRaw, ref);
+  expect(checked.translated).toBe(1);
+  expect(checked.issues).toHaveLength(1);
+
+  await writeFile(join(folder, "ko.json"), JSON.stringify(koRaw));
+  await writeFile(join(base, "i18n-state.json"), JSON.stringify({ setting: "ko", device: "en-US" }));
+  expect(await loadLocaleFromDisk({ home })).toBe("ko");
+  expect(t("boot.screenTitle")).toBe("프로젝트 노트");
+  expect(t("boot.name")).toBe(en.boot.name);
 });

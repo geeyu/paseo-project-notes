@@ -2,9 +2,10 @@ import { createElement, useEffect, useState, type ComponentType, type ReactNode 
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import type { ClientChunkManifest, createClientChunkRpc } from "../shared/client-chunk";
-import { addDefaults, onTextChange, t, translator, type TextSource } from "../shared/i18n";
+import { addDefaults, t, translator, type TextSource } from "../shared/i18n";
 import { kitLazy } from "../shared/locales/kit/zh-CN.json";
 import { deleteCachedChunkText, evalChunkFactory, fetchChunkText } from "./chunk-runtime";
+import { useI18n } from "./i18n-client";
 import { toneColor } from "./kit";
 
 addDefaults({ kitLazy });
@@ -43,12 +44,11 @@ export function createChunkLoader(client: PluginClientContext, options: Options)
   return { load, peek: () => loaded, label };
 }
 
-/** Which text a view was drawn with; a change of language or catalog redraws lazy views from scratch. */
+/** Which text a view was drawn with; a change of Paseo's language redraws lazy views cleanly. */
 function useTextVersion(): string {
-  const [, setChanges] = useState(0);
-  useEffect(() => onTextChange(() => setChanges((value) => value + 1)), []);
+  const { language } = useI18n();
   const current = translator();
-  return `${current.language}:${current.hash}`;
+  return `${language}:${current.hash}`;
 }
 
 /** Ordinary function components: screens, panels and timeline renderers all accept these without Suspense. */

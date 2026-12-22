@@ -1,6 +1,4 @@
 import { createClientI18n, useI18n } from "./client/i18n-client";
-import { boot as bootEn } from "./shared/locales/en.json";
-import { boot as bootZh } from "./shared/locales/zh-CN.json";
 import { t } from "./shared/text";
 import type { PluginClientContext, PluginCommandCapabilities, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
@@ -67,8 +65,7 @@ function openNotes(host: PluginCommandCapabilities) {
   if (typeof host.openScreen === "function") host.openScreen({ screenId: "notes" }); else host.openSurface("notes");
 }
 export default function contribute(client: PluginClientContext) {
-  // Only views opened later need the full catalog; the resident stub draws boot text.
-  const i18n = createClientI18n(client, { pluginId: "project-notes", boot: { "zh-CN": { boot: bootZh }, en: { boot: bootEn } }, load: "lazy" });
+  const i18n = createClientI18n(client);
   const lazy = lazySurfaces(client, { rpc: getClientChunk, manifest: UI_CHUNK, label: () => t("boot.name"), text: i18n });
   // The prompt picker lives in its own small chunk so tapping「指令」never waits for the full board UI bundle.
   const lazyPrompt = lazySurfaces(client, { rpc: getClientChunk, manifest: PROMPT_CHUNK, label: () => t("boot.promptsTitle"), text: i18n });

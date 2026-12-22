@@ -190,7 +190,7 @@ describe("English views", () => {
     await act(async () => renderer?.unmount()); renderer = undefined; client.clear();
 
     for (const language of ["en", "ko"]) {
-      const layers = language === "ko" ? [{ composer: { noteContext: "{body}\n{title}\n출처 #{id}" } }, ...BUILTIN_CATALOGS.en] : BUILTIN_CATALOGS.en;
+      const layers = language === "ko" ? [{ composer: { noteContext: "{{body}}\n{{title}}\n출처 #{{id}}" } }, ...BUILTIN_CATALOGS.en] : BUILTIN_CATALOGS.en;
       bindTranslator(createTranslator(language, layers));
       expect(promptKey(noteContext(prompt, body))).not.toBe(legacyKey);
       expect(notePromptKey(prompt, body)).toBe(legacyKey);

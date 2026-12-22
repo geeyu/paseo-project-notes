@@ -54,7 +54,7 @@ describe("standalone CLI language", () => {
 
   it("uses a custom language and falls back to English for missing or invalid messages", async () => {
     const { env, deps, output } = await fixture({ setting: "ko", device: "zh-CN" }, {
-      ko: { $meta: { name: "한국어" }, cli: { empty: "일치하는 메모가 없습니다", optionNeedsValue: "{unknown} 값 필요" } },
+      ko: { $meta: { name: "한국어" }, cli: { empty: "일치하는 메모가 없습니다", optionNeedsValue: "{{unknown}} 값 필요" } },
     });
     expect(await loadCliLanguage(env)).toBe("ko");
     await runCli(["list"], deps);

@@ -6,8 +6,7 @@ import { Platform, View } from "react-native";
 import type { CanvasApi, CanvasHandle } from "./canvas/canvas";
 import { loadCanvasChunk } from "./canvas/load-canvas-chunk";
 import { pickZip } from "./canvas/files";
-import en from "./canvas/locales/en.json";
-import zhCN from "./canvas/locales/zh-CN.json";
+import { useCanvasTranslate } from "./canvas/translations";
 import {
   addComment,
   approveDesign,
@@ -35,7 +34,6 @@ import {
   updateComment,
 } from "../shared/canvas/rpc";
 import type { DesignLibraryEntryView } from "../shared/report";
-import { currentLanguage } from "../shared/i18n";
 import { getClientChunk } from "../shared/ui-chunk";
 import { readDashboardRpc } from "../shared/board";
 import { orchestrateRpc, type LaunchReceipt } from "../shared/launch";
@@ -46,18 +44,6 @@ import { MobileCanvasPanel } from "./canvas/mobile";
 import { DesktopWorkspace } from "./canvas/desktop-workspace";
 import type { DashboardData } from "./sync";
 import type { CallRpc } from "./canvas/types";
-
-const MESSAGES: Record<string, string> = zhCN as Record<string, string>;
-const MESSAGES_EN: Record<string, string> = en as Record<string, string>;
-
-/** The canvas's own vocabulary, interpolating `{{name}}` the way its translations expect. */
-function translate(key: string, values?: Record<string, string>): string {
-  const catalog = currentLanguage().toLowerCase().startsWith("en") ? MESSAGES_EN : MESSAGES;
-  const raw = catalog[key] ?? MESSAGES[key] ?? key;
-  if (!values) return raw;
-  return raw.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, name: string) => values[name] ?? "");
-}
-
 
 /** The synthetic workspace id the canvas server resolves to this design's folder (live repository or snapshot library). */
 export function canvasWorkspaceId(entry: Pick<DesignLibraryEntryView, "key" | "live">): string {
@@ -167,14 +153,15 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
 
 function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConnectionError, onEscape, compact = false, onClose, dialog = false, callRpc, initialReportId, initialArtboardId, onSwitchDesign, onRenameDesign }: DesignCanvasViewProps & { callRpc: CallRpc }) {
   const workspaceId = canvasWorkspaceId(entry);
+  const translate = useCanvasTranslate();
   const effectiveAgentId = currentAgentId ?? entry.agentId ?? null;
   const paseo = usePaseo();
   const agentStatus = useAgent(effectiveAgentId ?? "", agent => ({ status: agent.status }))?.status ?? null;
   const queryClient = useQueryClient();
   const hostRef = useRef<View>(null);
   const handleRef = useRef<CanvasHandle | null>(null);
-  const latest = useRef({ onEscape, callRpc, paseo, agentId: effectiveAgentId, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, noteProjectId: entry.noteProjectId ?? null, noteRepoId: entry.noteRepoId ?? null, openAgent, onConnectionError });
-  latest.current = { onEscape, callRpc, paseo, agentId: effectiveAgentId, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, noteProjectId: entry.noteProjectId ?? null, noteRepoId: entry.noteRepoId ?? null, openAgent, onConnectionError };
+  const latest = useRef({ onEscape, callRpc, paseo, translate, agentId: effectiveAgentId, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, noteProjectId: entry.noteProjectId ?? null, noteRepoId: entry.noteRepoId ?? null, openAgent, onConnectionError });
+  latest.current = { onEscape, callRpc, paseo, translate, agentId: effectiveAgentId, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, noteProjectId: entry.noteProjectId ?? null, noteRepoId: entry.noteRepoId ?? null, openAgent, onConnectionError };
 
   const api = useMemo<CanvasApi>(() => ({
     listDesigns: () => latest.current.callRpc(listDesigns, { workspaceId }),
@@ -204,13 +191,13 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
     publishDesign: (slug, title) => latest.current.callRpc(publishDesign, { workspaceId, slug, ...(title ? { title } : {}) }),
     handoffDesign: async (slug, reportUrl) => (await latest.current.callRpc(handoffDesign, { workspaceId, slug, ...(reportUrl ? { reportUrl } : {}) })).prompt,
     sendToAgent: async (text) => {
-      const { agentId, live } = latest.current;
-      if (!agentId) throw new Error(translate(live ? "noAgent" : "snapshotNoAgent"));
+      const { agentId, live, translate: tr } = latest.current;
+      if (!agentId) throw new Error(tr(live ? "noAgent" : "snapshotNoAgent"));
       await latest.current.paseo.agents.ref(agentId).send(text);
     },
     startDesign: async (brief) => {
-      const { agentId, live, paseo: current } = latest.current;
-      if (!agentId) throw new Error(translate(live ? "noAgent" : "snapshotNoAgent"));
+      const { agentId, live, paseo: current, translate: tr } = latest.current;
+      if (!agentId) throw new Error(tr(live ? "noAgent" : "snapshotNoAgent"));
       await current.agents.ref(agentId).send(newDesignPrompt(brief, ""));
     },
     startImplementation: async ({ title, prompt }) => {
@@ -325,7 +312,7 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
     };
     // Remount when another design or language is shown; theme changes are pushed below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, entry.key, entry.slug, currentLanguage(), canvasAttempt, compact]);
+  }, [api, entry.key, entry.slug, translate, canvasAttempt, compact]);
 
   useEffect(() => { handleRef.current?.setTheme(theme.colors as never, undefined); }, [theme]);
   // The review stream queues a send while the agent is working.

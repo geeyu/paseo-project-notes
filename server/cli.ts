@@ -12,7 +12,7 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { realpathSync } from "node:fs";
-import { open, realpath, readdir, stat, writeFile, type FileHandle } from "node:fs/promises";
+import { open, realpath, stat, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs as nodeParseArgs, promisify } from "node:util";
@@ -29,8 +29,8 @@ import {
   writeReportServerState, type ReportHubServerHandle, type ReportServerState,
 } from "./report-server";
 import { t } from "../shared/text";
-import { assembleCatalog, bindTranslator, checkCatalog, createTranslator, joinList, normalizeLanguage, resolveLanguage, type Catalog } from "../shared/i18n";
-import { BUILTIN_CATALOGS } from "./locales";
+import { joinList } from "../shared/i18n";
+import { loadLocaleFromDisk } from "./i18n-server";
 
 export class CliError extends Error { constructor(message: string, readonly exitCode = 2) { super(message); } }
 
@@ -547,54 +547,9 @@ export async function loadPaseoWorkspaces(env: Record<string, string | undefined
   }
 }
 
-/** Read only bounded regular files, so a malformed locale never blocks a terminal command. */
-async function localeJson(file: string, maxBytes: number): Promise<unknown> {
-  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
-  try {
-    const info = await handle.stat();
-    if (!info.isFile() || info.size > maxBytes) return null;
-    const buffer = Buffer.alloc(maxBytes + 1);
-    let total = 0;
-    while (total < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, null);
-      if (!bytesRead) break;
-      total += bytesRead;
-    }
-    return total > maxBytes ? null : JSON.parse(buffer.toString("utf8", 0, total));
-  } finally { await handle.close(); }
-}
-
-/** The standalone CLI follows the plugin's saved setting, then its most recent device language. */
+/** The standalone CLI follows the plugin's saved setting, then its most recent device or shell language. */
 export async function loadCliLanguage(env: Record<string, string | undefined>): Promise<string> {
-  const base = path.join(paseoHome(env), "plugin-data", "project-notes");
-  const builtins: Readonly<Record<string, readonly Catalog[]>> = BUILTIN_CATALOGS;
-  const english = builtins.en!, chinese = builtins["zh-CN"]!;
-  const reference = assembleCatalog([...english, ...chinese]);
-  const state = await localeJson(path.join(base, "i18n-state.json"), 16 * 1024).catch(() => null);
-  const saved = state && typeof state === "object" ? state as { setting?: unknown; device?: unknown } : {};
-  const setting = typeof saved.setting === "string" && saved.setting.length <= 40 ? saved.setting : undefined;
-  const device = normalizeLanguage(saved.device);
-  const folder = path.join(base, "locales"), filePattern = /^([A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8}){0,3})\.json$/;
-  const files = (await readdir(folder).catch(() => [])).filter(file => filePattern.test(file)).sort().slice(0, 40);
-  const customs = new Map<string, Catalog>();
-  for (const file of files) {
-    const code = normalizeLanguage(filePattern.exec(file)![1]);
-    if (!code || customs.has(code)) continue;
-    const raw = await localeJson(path.join(folder, file), 2 * 1024 * 1024).catch(() => null);
-    const checked = checkCatalog(raw, reference);
-    if (checked.translated > 0) customs.set(code, checked.catalog);
-  }
-  const language = resolveLanguage(setting, device, [...new Set([...Object.keys(builtins), ...customs.keys()])]);
-  const custom = customs.get(language);
-  const layers: Catalog[] = [], languages: string[] = [];
-  const add = (from: string, catalogs: readonly Catalog[]) => { for (const catalog of catalogs) { layers.push(catalog); languages.push(from); } };
-  if (custom) add(language, [custom]);
-  add(language, builtins[language] ?? []);
-  add("en", english);
-  add("zh-CN", chinese);
-  const catalog = assembleCatalog(layers, undefined, { language, languages });
-  bindTranslator(createTranslator(language, [catalog]));
-  return language;
+  return loadLocaleFromDisk({ env });
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<void> {
