@@ -6,6 +6,12 @@
     "api": 1
   },
   {
+    "name": "design",
+    "entry": "design-chunk.client.tsx",
+    "manifest": "DESIGN_CHUNK",
+    "api": 1
+  },
+  {
     "name": "ui",
     "entry": "ui-chunk.client.tsx",
     "manifest": "UI_CHUNK",

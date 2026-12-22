@@ -47,7 +47,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
   useAgent: () => ({ status: "idle" }),
 }));
 
-const { DesignCanvasView } = await import("../client/design-canvas-view");
+const { DesignCanvasView } = await import("../client/design-canvas-view-impl");
 const canvasMock = await import("../client/canvas/canvas");
 
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground"].map(key => [key, "#000000"])) } as never;

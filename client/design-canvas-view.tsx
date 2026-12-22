@@ -1,342 +1,113 @@
+import { createElement, useEffect, useState, type ComponentType } from "react";
+import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useAgent, usePaseo, useRpc } from "@getpaseo/plugin/client";
-import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Platform, View } from "react-native";
-import type { CanvasApi, CanvasHandle } from "./canvas/canvas";
-import { loadCanvasChunk } from "./canvas/load-canvas-chunk";
-import { pickZip } from "./canvas/files";
-import { useCanvasTranslate } from "./canvas/translations";
-import {
-  addComment,
-  approveDesign,
-  deleteComment,
-  deleteDesign,
-  discardRevision,
-  editText,
-  exportDesign,
-  getDesign,
-  getDesignVersion,
-  getReport,
-  handoffDesign,
-  importDesign,
-  listDesigns,
-  markCommentsSent,
-  moveArtboard,
-  moveElement,
-  publishDesign,
-  renameDesign,
-  resolveDecision,
-  saveTweaks,
-  startRevision,
-  submitReview,
-  syncRevisionToDev,
-  updateComment,
-} from "../shared/canvas/rpc";
+import { useRpc } from "@getpaseo/plugin/client";
 import type { DesignLibraryEntryView } from "../shared/report";
+import { DESIGN_CHUNK } from "../shared/generated/design-chunk-manifest";
 import { getClientChunk } from "../shared/ui-chunk";
-import { readDashboardRpc } from "../shared/board";
-import { orchestrateRpc, type LaunchReceipt } from "../shared/launch";
-import { newDesignPrompt } from "../shared/canvas/prompts";
-import { workflowsReadRpc, type WorkflowConfig } from "../shared/workflows";
-import { implementStage } from "./workflow-form";
-import { MobileCanvasPanel } from "./canvas/mobile";
-import { DesktopWorkspace } from "./canvas/desktop-workspace";
-import type { DashboardData } from "./sync";
+import { addDefaults, t } from "../shared/i18n";
+import { kitLazy } from "../shared/locales/kit/zh-CN.json";
+import { deleteCachedChunkText, evalChunkFactory, fetchChunkText } from "./chunk-runtime";
 import type { CallRpc } from "./canvas/types";
+import { toneColor } from "./kit";
+
+addDefaults({ kitLazy });
+
+export interface DesignCanvasViewProps {
+  theme: PluginTheme;
+  entry: DesignLibraryEntryView;
+  currentAgentId?: string | null;
+  compact?: boolean;
+  onClose?(): void;
+  dialog?: boolean;
+  openAgent?(agentId: string): void;
+  onConnectionError?(message: string | null): void;
+  onEscape?(): void;
+  rpc?: CallRpc;
+  initialReportId?: string | null;
+  initialArtboardId?: string | null;
+  onSwitchDesign?(): void;
+  onRenameDesign?(): void;
+}
 
 /** The synthetic workspace id the canvas server resolves to this design's folder (live repository or snapshot library). */
 export function canvasWorkspaceId(entry: Pick<DesignLibraryEntryView, "key" | "live">): string {
   return `${entry.live ? "pn:key" : "pn:snap"}:${entry.key}`;
 }
 
-/** New implementation agents get the setup of the agent the user started last (same rule as design-canvas). */
-async function defaultAgentConfig(paseo: ReturnType<typeof usePaseo>): Promise<{ provider: string; modeId?: string }> {
-  const { entries } = await paseo.agents.list({ sort: [{ key: "created_at", direction: "desc" }], page: { limit: 20 } });
-  const agent = entries.map(entry => entry.agent).find(candidate => !candidate.internal);
-  if (!agent) return { provider: "claude" };
-  return { provider: agent.model ? `${agent.provider}/${agent.model}` : agent.provider, ...(agent.currentModeId ? { modeId: agent.currentModeId } : {}) };
+type DesignViewComponent = ComponentType<DesignCanvasViewProps>;
+let loadedView: DesignViewComponent | null = null;
+let pendingView: Promise<DesignViewComponent> | null = null;
+let textHash: string | null = null;
+
+function mismatch(): Error {
+  return new Error(t("kitLazy.mismatch", { label: DESIGN_CHUNK.name }));
 }
 
-interface NoteOrigin {
-  projectId: string;
-  repoId?: string;
-}
-
-/** Finds the note's board project and repository without trusting the shape of a dashboard reply. */
-function findNoteOrigin(noteId: string, dashboard: unknown): NoteOrigin | null {
-  if (!dashboard || typeof dashboard !== "object" || !("boards" in dashboard) || !Array.isArray(dashboard.boards)) return null;
-  if ("unchanged" in dashboard && dashboard.unchanged === true) return null;
-  for (const board of dashboard.boards) {
-    if (!board || typeof board !== "object" || !("items" in board) || !Array.isArray(board.items)) continue;
-    for (const item of board.items) {
-      if (!item || typeof item !== "object") continue;
-      if (!("id" in item) || item.id !== noteId || !("deletedAt" in item) || item.deletedAt !== null) continue;
-      if (!("projectId" in item) || typeof item.projectId !== "string" || !item.projectId) continue;
-      const repoId = "repoId" in item && typeof item.repoId === "string" && item.repoId ? item.repoId : undefined;
-      return { projectId: item.projectId, ...(repoId ? { repoId } : {}) };
-    }
-  }
-  return null;
-}
-
-export interface DesignCanvasViewProps {
-  theme: PluginTheme;
-  entry: DesignLibraryEntryView;
-  /** The conversation currently open in front of the canvas; takes precedence over a stale library agentId. */
-  currentAgentId?: string | null;
-  /** Narrow phone layout: use the mobile viewer (artboard tabs and controls sized for touch). */
-  compact?: boolean;
-  /** Close button shown in the mobile viewer toolbar when embedding as a dialog. */
-  onClose?(): void;
-  /** Rendered inside a dialog (native Modal already provides a header). */
-  dialog?: boolean;
-  /** Opens the chat of a newly started implementation agent. */
-  openAgent?(agentId: string): void;
-  onConnectionError?(message: string | null): void;
-  /** Escape with nothing left for the canvas itself to cancel (e.g. closes the design dialog). */
-  onEscape?(): void;
-  /** RPC caller supplied by surfaces outside a contributed plugin surface (e.g. the chat footer). */
-  rpc?: CallRpc;
-  /** Opens this design directly on one attached report. */
-  initialReportId?: string | null;
-  /** Opens this design directly on one artboard (from a task detail's stage pill). */
-  initialArtboardId?: string | null;
-  /** Opens the design switcher (mobile overflow menu) when the host offers other designs. */
-  onSwitchDesign?(): void;
-  /** Renames the open design from the canvas top bar or overflow menu. */
-  onRenameDesign?(): void;
-}
-
-/**
- * The design canvas embedded in the project plugin's design page: same renderer, comments, run mode and
- * review stream as the design canvas plugin, mounted over the RPCs that live in this plugin now.
- */
-export function DesignCanvasView(props: DesignCanvasViewProps) {
-  if (props.rpc) return <DesignCanvasViewBody {...props} callRpc={props.rpc} />;
-  return <DesignCanvasViewWithHostRpc {...props} />;
-}
-
-function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
-  const callList = useRpc(listDesigns), callGet = useRpc(getDesign), callVersion = useRpc(getDesignVersion);
-  const callDashboard = useRpc(readDashboardRpc), callWorkflows = useRpc(workflowsReadRpc), callOrchestrate = useRpc(orchestrateRpc);
-  const callAddComment = useRpc(addComment), callUpdateComment = useRpc(updateComment), callDeleteComment = useRpc(deleteComment);
-  const callMarkSent = useRpc(markCommentsSent), callMoveElement = useRpc(moveElement), callEditText = useRpc(editText);
-  const callSaveTweaks = useRpc(saveTweaks), callMoveArtboard = useRpc(moveArtboard), callRename = useRpc(renameDesign);
-  const callDelete = useRpc(deleteDesign), callExport = useRpc(exportDesign), callImport = useRpc(importDesign);
-  const callPublish = useRpc(publishDesign), callHandoff = useRpc(handoffDesign);
-  const callSubmitReview = useRpc(submitReview), callApprove = useRpc(approveDesign), callStartRevision = useRpc(startRevision);
-  const callDiscardRevision = useRpc(discardRevision), callResolveDecision = useRpc(resolveDecision);
-  const callSyncRevisionToDev = useRpc(syncRevisionToDev), callGetReport = useRpc(getReport), callGetClientChunk = useRpc(getClientChunk);
-  const callRpc = useMemo<CallRpc>(() => {
-    const calls = new Map<unknown, (input: never) => Promise<unknown>>([
-      [listDesigns, callList], [getDesign, callGet], [getDesignVersion, callVersion],
-      [addComment, callAddComment], [updateComment, callUpdateComment], [deleteComment, callDeleteComment],
-      [markCommentsSent, callMarkSent], [moveElement, callMoveElement], [editText, callEditText],
-      [saveTweaks, callSaveTweaks], [moveArtboard, callMoveArtboard], [renameDesign, callRename],
-      [deleteDesign, callDelete], [exportDesign, callExport], [importDesign, callImport],
-      [publishDesign, callPublish], [handoffDesign, callHandoff],
-      [submitReview, callSubmitReview], [approveDesign, callApprove], [startRevision, callStartRevision],
-      [discardRevision, callDiscardRevision], [resolveDecision, callResolveDecision],
-      [syncRevisionToDev, callSyncRevisionToDev], [getReport, callGetReport],
-      [readDashboardRpc, callDashboard], [workflowsReadRpc, callWorkflows], [orchestrateRpc, callOrchestrate],
-      [getClientChunk, callGetClientChunk],
-    ]);
-    return ((contract: { name: string }, input: unknown) => {
-      const handler = calls.get(contract);
-      if (!handler) return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
-      return handler(input as never);
-    }) as CallRpc;
-  }, [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callSyncRevisionToDev, callGetReport, callDashboard, callWorkflows, callOrchestrate, callGetClientChunk]);
-  return <DesignCanvasViewBody {...props} callRpc={callRpc} />;
-}
-
-function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConnectionError, onEscape, compact = false, onClose, dialog = false, callRpc, initialReportId, initialArtboardId, onSwitchDesign, onRenameDesign }: DesignCanvasViewProps & { callRpc: CallRpc }) {
-  const workspaceId = canvasWorkspaceId(entry);
-  const translate = useCanvasTranslate();
-  const effectiveAgentId = currentAgentId ?? entry.agentId ?? null;
-  const paseo = usePaseo();
-  const agentStatus = useAgent(effectiveAgentId ?? "", agent => ({ status: agent.status }))?.status ?? null;
-  const queryClient = useQueryClient();
-  const hostRef = useRef<View>(null);
-  const handleRef = useRef<CanvasHandle | null>(null);
-  const latest = useRef({ onEscape, callRpc, paseo, translate, agentId: effectiveAgentId, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, noteProjectId: entry.noteProjectId ?? null, noteRepoId: entry.noteRepoId ?? null, openAgent, onConnectionError });
-  latest.current = { onEscape, callRpc, paseo, translate, agentId: effectiveAgentId, workspaceId: entry.workspaceId ?? null, live: entry.live === true, noteId: entry.noteId ?? null, noteProjectId: entry.noteProjectId ?? null, noteRepoId: entry.noteRepoId ?? null, openAgent, onConnectionError };
-
-  const api = useMemo<CanvasApi>(() => ({
-    listDesigns: () => latest.current.callRpc(listDesigns, { workspaceId }),
-    getDesign: (slug) => latest.current.callRpc(getDesign, { workspaceId, slug }),
-    getDesignVersion: async (slug) => (await latest.current.callRpc(getDesignVersion, { workspaceId, slug })).version,
-    addComment: async (slug, body, anchor) => (await latest.current.callRpc(addComment, { workspaceId, slug, body, anchor })).comment,
-    updateComment: async (slug, id, patch) => (await latest.current.callRpc(updateComment, { workspaceId, slug, id, ...patch })).comment,
-    deleteComment: async (slug, id) => { await latest.current.callRpc(deleteComment, { workspaceId, slug, id }); },
-    markSent: async (slug, ids) => { await latest.current.callRpc(markCommentsSent, { workspaceId, slug, ids }); },
-    moveElement: (slug, artboardId, dcId, style, expected) => latest.current.callRpc(moveElement, { workspaceId, slug, artboardId, dcId, style, expected }),
-    editText: (slug, artboardId, target, before, after, expected) => latest.current.callRpc(editText, { workspaceId, slug, artboardId, target, before, after, expected }),
-    saveTweaks: (slug, values) => latest.current.callRpc(saveTweaks, { workspaceId, slug, values }),
-    moveArtboard: async (slug, artboardId, position) => { await latest.current.callRpc(moveArtboard, { workspaceId, slug, artboardId, position }); },
-    renameDesign: async (slug, title) => { await latest.current.callRpc(renameDesign, { workspaceId, slug, title }); },
-    deleteDesign: async (slug) => {
-      const result = await latest.current.callRpc(deleteDesign, { workspaceId, slug });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
-      return result.trashedTo;
-    },
-    exportDesign: (slug) => latest.current.callRpc(exportDesign, { workspaceId, slug }),
-    importDesign: async (base64) => {
-      const result = await latest.current.callRpc(importDesign, { workspaceId, base64 });
-      void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
-      return result;
-    },
-    pickZip,
-    publishDesign: (slug, title) => latest.current.callRpc(publishDesign, { workspaceId, slug, ...(title ? { title } : {}) }),
-    handoffDesign: async (slug, reportUrl) => (await latest.current.callRpc(handoffDesign, { workspaceId, slug, ...(reportUrl ? { reportUrl } : {}) })).prompt,
-    sendToAgent: async (text) => {
-      const { agentId, live, translate: tr } = latest.current;
-      if (!agentId) throw new Error(tr(live ? "noAgent" : "snapshotNoAgent"));
-      await latest.current.paseo.agents.ref(agentId).send(text);
-    },
-    startDesign: async (brief) => {
-      const { agentId, live, paseo: current, translate: tr } = latest.current;
-      if (!agentId) throw new Error(tr(live ? "noAgent" : "snapshotNoAgent"));
-      await current.agents.ref(agentId).send(newDesignPrompt(brief, ""));
-    },
-    startImplementation: async ({ title, prompt }) => {
-      const { workspaceId, agentId, noteId, noteProjectId, noteRepoId, paseo: current, callRpc: rpc } = latest.current;
-      // An active conversation already has the design context: send the confirmed handoff to it, never open another Space/agent.
-      if (agentId) {
-        await current.agents.ref(agentId).send(prompt);
-        return "chat";
-      }
-      // A design that belongs to a note starts through the shared launch path: workflow stage, role preset, Space
-      // concurrency queue and the note/launch labels all come from the same orchestration the board uses.
-      if (noteId) {
-        let origin: NoteOrigin | null = noteProjectId ? { projectId: noteProjectId, ...(noteRepoId ? { repoId: noteRepoId } : {}) } : null;
-        if (!origin) {
-          for (const [, cached] of queryClient.getQueriesData<DashboardData>({ queryKey: ["project-notes", "dashboard"] })) {
-            origin = findNoteOrigin(noteId, cached);
-            if (origin) break;
-          }
-        }
-        if (!origin) {
-          try {
-            origin = findNoteOrigin(noteId, await rpc(readDashboardRpc, {}));
-          } catch {
-            origin = null;
-          }
-        }
-        if (origin) {
-          const config = await rpc(workflowsReadRpc, {}).then(result => result.config).catch(() => null);
-          const picked = config ? implementStage(config) : null;
-          let result: LaunchReceipt | undefined;
-          try {
-            result = await rpc(orchestrateRpc, {
-              launchId: `launch-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 11)}`,
-              sourceProjectId: origin.projectId,
-              itemId: noteId,
-              projectId: origin.projectId,
-              ...(origin.repoId ? { repoId: origin.repoId } : {}),
-              ...(picked ? { workflow: picked.workflow, stage: picked.stage } : {}),
-            });
-          } catch (error) {
-            const message = error instanceof Error ? error.message.trim() : String(error ?? "").trim();
-            throw new Error(translate("handoffFailed", { error: message || translate("handoffEmptyResult") }));
-          }
-          if (!result || typeof result !== "object") throw new Error(translate("handoffFailed", { error: translate("handoffEmptyResult") }));
-          if (result.error) throw new Error(result.error);
-          void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
-          if (result.stage === "queued") return "agent";
-          if (result.agentId) {
-            latest.current.openAgent?.(result.agentId);
-            return "agent";
-          }
-          if (result.stage === "rejected" || result.stage === "uncertain") throw new Error(translate("handoffFailed", { error: result.stage }));
-          return "agent";
-        }
-      }
-      // Designs not owned by a note (or a note that no longer exists) keep the unowned-canvas fallback.
-      // Same Space as the design task: a separate implementation page opens, the design stays here to look back at.
-      if (workspaceId) {
-        try {
-          const config = await defaultAgentConfig(current);
-          const agent = await current.workspaces.ref(workspaceId).agents.create({
-            config,
-            title: translate("implementationTitle", { title }),
-            // The label attaches the design tools, so the implementation agent can read the design and its comments.
-            labels: { "design-canvas/enabled": "true" },
-            prompt,
-          });
-          latest.current.openAgent?.(agent.id);
-          void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
-          return "agent";
-        } catch {
-          throw new Error(translate(latest.current.live ? "noAgent" : "snapshotNoAgent"));
-        }
-      }
-      throw new Error(translate(latest.current.live ? "noAgent" : "snapshotNoAgent"));
-    },
-  }), [workspaceId, queryClient]);
-
-  const [canvasChunkState, setCanvasChunkState] = useState<{ state: "idle" | "loading" | "ready" | "error"; error?: string }>({ state: "idle" });
-  const [canvasAttempt, setCanvasAttempt] = useState(0);
-  useEffect(() => {
-    if (Platform.OS !== "web" || compact) return;
-    const host = hostRef.current as unknown as HTMLElement | null;
-    if (!host) return;
-    let live = true;
-    let handle: CanvasHandle | null = null;
-    setCanvasChunkState({ state: "loading" });
-    loadCanvasChunk(latest.current.callRpc).then(module => {
-      if (!live) return;
-      handle = module.mountCanvas({
-        host,
-        t: translate,
-        api,
-        theme: theme.colors as never,
-        fontSizes: undefined,
-        embedded: true,
-        embeddedWorkspace: true,
-        initialSlug: entry.slug,
-        onSlugChange: () => undefined,
-        sendDisabledReason: effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent"),
-        ...(onEscape ? { onEscape: () => latest.current.onEscape?.() } : {}),
-      });
-      handleRef.current = handle;
-      setCanvasChunkState({ state: "ready" });
-    }, error => {
-      if (live) setCanvasChunkState({ state: "error", error: error instanceof Error ? error.message : String(error) });
+function loadDesignView(callRpc: CallRpc): Promise<DesignViewComponent> {
+  if (loadedView) return Promise.resolve(loadedView);
+  if (pendingView) return pendingView;
+  pendingView = fetchChunkText(callRpc, getClientChunk, DESIGN_CHUNK, mismatch)
+    .then((fetched) => {
+      textHash = fetched.hash;
+      const chunk = evalChunkFactory(fetched.code, DESIGN_CHUNK, mismatch, (name) => `Design chunk dependency unavailable: ${name}`);
+      const surfaces = chunk.createSurfaces(undefined, {}) as { DesignCanvasView?: unknown } | null | undefined;
+      if (!surfaces || typeof surfaces.DesignCanvasView !== "function") throw mismatch();
+      loadedView = surfaces.DesignCanvasView as DesignViewComponent;
+      return loadedView;
+    })
+    .catch((error) => {
+      if (textHash) deleteCachedChunkText(textHash);
+      pendingView = null;
+      throw error;
     });
-    return () => {
-      live = false;
-      handle?.destroy();
-      handleRef.current = null;
-    };
-    // Remount when another design or language is shown; theme changes are pushed below.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, entry.key, entry.slug, translate, canvasAttempt, compact]);
+  return pendingView;
+}
 
-  useEffect(() => { handleRef.current?.setTheme(theme.colors as never, undefined); }, [theme]);
-  // The review stream queues a send while the agent is working.
-  useEffect(() => { handleRef.current?.setAgentStatus(agentStatus as never); }, [agentStatus, api]);
+function LazyDesignCanvasBody(props: DesignCanvasViewProps & { chunkRpc: CallRpc }) {
+  const { chunkRpc, ...viewProps } = props;
+  const [state, setState] = useState<{ Component?: DesignViewComponent; error?: string }>(() => ({ Component: loadedView ?? undefined }));
+  const [attempt, setAttempt] = useState(0);
 
-  const readOnly = entry.live !== true || entry.archived === true;
-  if (Platform.OS !== "web" || compact) {
-    return <MobileCanvasPanel key={`${workspaceId}:${entry.slug}`} theme={theme} workspaceId={workspaceId} initialSlug={entry.slug}
-      readOnly={readOnly}
-      agentId={effectiveAgentId}
-      sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
-      openAgent={openAgent} onClose={onClose} t={translate} rpc={callRpc} onStartImplementation={api.startImplementation}
-      onSwitchDesign={onSwitchDesign} onRenameDesign={onRenameDesign}
-      {...(initialReportId ? { initialReportId } : {})}
-      {...(initialArtboardId ? { initialArtboardId } : {})} />;
-  }
-  return <DesktopWorkspace key={`${workspaceId}:${entry.slug}`} theme={theme} workspaceId={workspaceId} entry={entry} callRpc={callRpc} translate={translate} hostRef={hostRef}
-    canvasHandleRef={handleRef}
-    readOnly={readOnly}
-    agentId={effectiveAgentId} sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
-    openAgent={openAgent} onClose={onClose} onStartImplementation={api.startImplementation}
-    onRenameDesign={onRenameDesign}
-    sendToAgent={(text) => api.sendToAgent(text)}
-    canvasStatus={canvasChunkState} onRetryCanvas={() => setCanvasAttempt(value => value + 1)}
-    {...(initialReportId ? { initialReportId } : {})}
-    {...(initialArtboardId ? { initialArtboardId } : {})} />;
+  useEffect(() => {
+    if (state.Component) return;
+    let live = true;
+    loadDesignView(chunkRpc).then(
+      (Component) => { if (live) setState({ Component }); },
+      (error: unknown) => { if (live) setState({ error: error instanceof Error ? error.message : String(error) }); },
+    );
+    return () => { live = false; };
+  }, [attempt, chunkRpc, state.Component]);
+
+  if (state.Component) return createElement(state.Component, viewProps);
+  const colors = props.theme.colors;
+  return (
+    <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 16 }}>
+      {state.error ? (
+        <>
+          <Text style={{ color: colors.foreground }}>{t("kitLazy.failed", { label: DESIGN_CHUNK.name, error: state.error })}</Text>
+          <Pressable accessibilityRole="button" onPress={() => { setState({}); setAttempt((n) => n + 1); }}>
+            <Text style={{ color: toneColor(props.theme, "accent", "text") }}>{t("kitLazy.retry")}</Text>
+          </Pressable>
+        </>
+      ) : (
+        <>
+          <ActivityIndicator color={colors.foregroundMuted} />
+          <Text style={{ color: colors.foregroundMuted }}>{t("kitLazy.loading", { label: DESIGN_CHUNK.name })}</Text>
+        </>
+      )}
+    </View>
+  );
+}
+
+function LazyDesignCanvasHostRpc(props: DesignCanvasViewProps) {
+  const callChunk = useRpc(getClientChunk);
+  const chunkRpc = ((_contract: unknown, input: unknown) => callChunk(input as never)) as CallRpc;
+  return <LazyDesignCanvasBody {...props} chunkRpc={chunkRpc} />;
+}
+
+/** Lazy boundary for the design canvas workspace, keeping heavy desktop/mobile canvas code out of `ui-chunk`. */
+export function DesignCanvasView(props: DesignCanvasViewProps) {
+  if (props.rpc) return <LazyDesignCanvasBody {...props} chunkRpc={props.rpc} />;
+  return <LazyDesignCanvasHostRpc {...props} />;
 }

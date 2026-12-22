@@ -1,14 +1,8 @@
 import { z } from "zod";
 import { commentStatusSchema, editTextSchema, moveStyleSchema, rectSchema, type TextTarget, textTargetSchema } from "./design";
+import { PAGE_ZOOM_MAX, PAGE_ZOOM_MIN, PROTOCOL_MARK, RUNTIME_REV } from "./runtime-constants";
 
-/** Every message carries this marker, so the canvas ignores whatever else a design posts. */
-export const PROTOCOL_MARK = "design-canvas/1";
-
-/**
- * The handshake revision. v1 is a runtime that starts posting `ready` and nothing else, which stays
- * supported; v2 adds `hello`/`welcome` so each side learns what the other can do.
- */
-export const RUNTIME_REV = 2;
+export { PAGE_ZOOM_MAX, PAGE_ZOOM_MIN, PROTOCOL_MARK, RUNTIME_REV };
 
 /** Capability names a runtime and a host exchange; names neither side knows are ignored. */
 export const runtimeCapsSchema = z.array(z.string().min(1).max(40)).max(32);
@@ -61,8 +55,6 @@ export type LinkTitle = z.infer<typeof linkTitleSchema>;
 export const linkTitlesSchema = z.array(linkTitleSchema).max(200);
 
 /** A phone page zooms between 10% and 400%. */
-export const PAGE_ZOOM_MIN = 0.1;
-export const PAGE_ZOOM_MAX = 4;
 export const pageZoomSchema = z.number().min(PAGE_ZOOM_MIN).max(PAGE_ZOOM_MAX);
 
 export type ToRuntime =

@@ -1,13 +1,11 @@
-import { type Anchor, type Comment, type CommentStatus, isOpen, type MoveStyle, type TextTarget } from "../../shared/canvas/design";
-import { applyTweaksPrompt, commentsPrompt, tweaksPrompt } from "../../shared/canvas/prompts";
-import type { ArtboardView, DesignSummary, DesignView, PublishedReport } from "../../shared/canvas/rpc";
+import { type Comment, type CommentStatus, isOpen } from "../../shared/canvas/design";
+import { commentsPrompt } from "../../shared/canvas/prompts";
+import type { ArtboardView, DesignSummary, DesignView } from "../../shared/canvas/rpc";
 import {
   type CanvasMode,
   type FromRuntime,
   fromRuntimeSchema,
   HOST_CAPS,
-  type Picked,
-  type LayerNode,
   type LinkTitle,
   type Pin,
   PROTOCOL_MARK,
@@ -15,19 +13,8 @@ import {
   type RuntimeCommand,
   type Selection,
 } from "../../shared/canvas/runtime-protocol";
-import {
-  checkValue,
-  effectiveValue,
-  formatValue,
-  overrides,
-  prune,
-  type Tweak,
-  type TweakValue,
-  type TweakValues,
-  usesVariable,
-} from "../../shared/canvas/tweaks";
 import { fileToBase64 } from "./files";
-import { icon, type IconName } from "./icons";
+import { icon } from "./icons";
 import {
   bounds,
   centerOn,
@@ -35,149 +22,32 @@ import {
   fitView,
   layoutBoards,
   MAX_PAGE_HEIGHT,
-  type Placed,
   stepZoom,
   type View,
   zoomAt,
 } from "./layout";
 import { buildSrcdoc } from "./runtime";
-import { applyTheme, CANVAS_CSS, type PluginFontSizes, type ThemeColors } from "./styles";
+import { applyTheme, CANVAS_CSS } from "./styles";
 import { COMPARE_OPACITIES } from "../../shared/canvas/view";
 import { describeError } from "./types";
+import {
+  buildShortcutsModal,
+  createCanvasDom,
+  type AgentStatus,
+  type Board,
+  type CanvasApi,
+  type CanvasHandle,
+  type CanvasOptions,
+  type DesignList,
+  type Popover,
+  type Translate,
+} from "./canvas-dom";
+import { createDeliverController } from "./deliver-panel";
+import { createFeedController } from "./canvas-feeds";
+import { createCanvasHistory } from "./canvas-history";
+import { createTweaksController } from "./canvas-tweaks";
 
-export type Translate = (key: string, values?: Record<string, string>) => string;
-export type AgentStatus = "initializing" | "idle" | "running" | "error" | "closed" | null;
-
-/** The two change feeds the canvas subscribes to; each is polled over while it is down. */
-type FeedKind = "list" | "design";
-/** How long a failed feed waits before it is rebuilt, and the ceiling that wait doubles up to. */
-const FEED_RETRY_MIN = 1000;
-const FEED_RETRY_MAX = 30_000;
-
-export interface DesignList {
-  initialized: boolean;
-  designs: DesignSummary[];
-  version: string;
-}
-
-/** Everything the canvas needs from Paseo, so it can run against fakes in tests. */
-export interface CanvasApi {
-  listDesigns(): Promise<DesignList>;
-  getDesign(slug: string): Promise<DesignView>;
-  getDesignVersion(slug: string): Promise<string>;
-  /** Pushes the design list's version when designs change; without it the canvas polls. */
-  watchList?(onVersion: (version: string) => void, onError: (message: string) => void): () => void;
-  /** Pushes one design's version when its files change; without it the canvas polls. */
-  watchDesign?(slug: string, onVersion: (version: string) => void, onError: (message: string) => void): () => void;
-  addComment(slug: string, body: string, anchor: Anchor): Promise<Comment>;
-  updateComment(slug: string, id: string, patch: { body?: string; status?: CommentStatus }): Promise<Comment>;
-  deleteComment(slug: string, id: string): Promise<void>;
-  markSent(slug: string, ids: string[]): Promise<void>;
-  /** Writes a moved element's style into its page; rejects when the page changed since `expected`. */
-  moveElement(slug: string, artboardId: string, dcId: string, style: MoveStyle, expected: string): Promise<{ source: string; version: string }>;
-  /** Replaces one text node's text in its page; rejects when the page changed since `expected`. */
-  editText(slug: string, artboardId: string, target: TextTarget, before: string, after: string, expected: string): Promise<{ source: string; version: string }>;
-  /** Saves tweak values and returns each artboard's new version. */
-  saveTweaks(slug: string, values: TweakValues): Promise<{ values: TweakValues; versions: Record<string, string> }>;
-  /** Pins an artboard on the canvas, or with null returns it to the automatic layout. */
-  moveArtboard(slug: string, artboardId: string, position: { x: number; y: number } | null): Promise<void>;
-  /** Sends a message to the panel's agent, as if typed in its chat. */
-  sendToAgent(text: string): Promise<void>;
-  /** Sets the workspace up for the canvas and asks the agent for a new design. */
-  startDesign(brief: string): Promise<void>;
-  /** Gives a design a new title. */
-  renameDesign(slug: string, title: string): Promise<void>;
-  /** Moves a design to design/.trash/ and returns where it went. */
-  deleteDesign(slug: string): Promise<string>;
-  /** The design as a zip to share, and the name to save it under. */
-  exportDesign(slug: string): Promise<{ fileName: string; base64: string }>;
-  /** Unpacks an exported design (a zip, in base64) into this workspace. */
-  importDesign(base64: string): Promise<{ slug: string; title: string; kept: string[] }>;
-  /** Asks the user for a zip to import; null when they cancel. */
-  pickZip(): Promise<Blob | null>;
-  /** Publishes the design to report-hub, which returns the report it made of it. */
-  publishDesign(slug: string, title?: string): Promise<PublishedReport>;
-  /** The message that hands the design to an agent implementing it in the app. */
-  handoffDesign(slug: string, reportUrl?: string): Promise<string>;
-  /** Starts a separate implementation agent on the design; "chat" when only the current chat took it. */
-  startImplementation(input: { slug: string; title: string; prompt: string }): Promise<"agent" | "chat">;
-}
-
-export interface CanvasOptions {
-  host: HTMLElement;
-  t: Translate;
-  api: CanvasApi;
-  theme: ThemeColors;
-  /** Host text sizes; when absent the canvas uses its own. */
-  fontSizes?: PluginFontSizes;
-  initialSlug: string | null;
-  onSlugChange(slug: string | null): void;
-  /** How often to look for changes on disk. */
-  pollMs?: number;
-  /** Why comments cannot be sent to an agent (a snapshot without a live session); null when they can. */
-  sendDisabledReason?: string | null;
-  /** Escape pressed inside an artboard iframe, after the canvas itself had nothing left to cancel. */
-  onEscape?(): void;
-  /** Embedded in a workspace that already renders the design title and switcher in its own top bar. */
-  embedded?: boolean;
-  /** Embedded in the three-column desktop workbench: its right review panel replaces the canvas toolbar and DOM review side. */
-  embeddedWorkspace?: boolean;
-}
-
-export interface CanvasHandle {
-  setTheme(colors: ThemeColors, fontSizes?: PluginFontSizes): void;
-  setAgentStatus(status: AgentStatus): void;
-  /** Shows this design. */
-  select(slug: string): void;
-  /** Shows the next design that appears beside `known`, as after asking the agent for one. */
-  expectNew(known: readonly string[]): void;
-  /** Centers the viewport on one artboard using the canvas transform (never DOM scrollIntoView). */
-  focusBoard?(artboardId: string): void;
-  /** Centers the viewport on one comment pin and opens its popover. */
-  revealComment?(commentId: string): void;
-  destroy(): void;
-}
-
-interface Board {
-  view: ArtboardView;
-  wrap: HTMLDivElement;
-  label: HTMLDivElement;
-  frame: HTMLIFrameElement | null;
-  /** An image artboard's picture; it has no frame and takes no page messages. */
-  picture: HTMLImageElement | null;
-  /** The implementation image shown over this page, once the compare button has opened it. */
-  overlay: HTMLImageElement | null;
-  /** The image the overlay was last pointed at, so a different pairing starts closed. */
-  compareSource: string | null;
-  /** Which opacity of `COMPARE_OPACITIES` the overlay shows; 0 is closed. */
-  compare: number;
-  error: HTMLDivElement | null;
-  /** The fixed height, else the page's own height once it reports it. */
-  height: number;
-  ready: boolean;
-  placed: Placed | null;
-  /** The version our own last write produced, so the canvas does not reload a page it just edited. */
-  selfVersion: string | null;
-  /** Writes to this page, one after another. */
-  writing: Promise<void>;
-  /** The user is typing in this page, so it must not reload. */
-  editing: boolean;
-  /** How many of this page's elements each listed tweak drives, once the page has said. */
-  tweakCounts: Record<string, number> | null;
-  /** The page's named elements, once it has said while the Properties panel was open. */
-  layers: LayerNode[] | null;
-  /** On the label: how many elements of this page the hovered tweak drives. */
-  badge: HTMLSpanElement | null;
-}
-
-type UndoEntry =
-  | { kind: "element"; boardId: string; dcId: string; before: MoveStyle; after: MoveStyle }
-  | { kind: "text"; boardId: string; target: TextTarget; before: string; after: string }
-  | { kind: "artboard"; boardId: string; before: { x: number; y: number } | null; after: { x: number; y: number } | null };
-
-type Popover =
-  | { kind: "new"; boardId: string; picked: Picked; viewport: { x: number; y: number; width: number; height: number } }
-  | { kind: "existing"; id: string; boardId: string; viewport: { x: number; y: number; width: number; height: number }; editing: boolean };
+export type { AgentStatus, CanvasApi, CanvasHandle, CanvasOptions, DesignList, Translate };
 
 export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const { host, t, api } = options;
@@ -185,34 +55,8 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const doc = host.ownerDocument;
   const win = doc.defaultView;
   if (!win) throw new Error("The canvas needs a window");
-
-  function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
-    const node = doc.createElement(tag);
-    if (className) node.className = className;
-    if (text !== undefined) node.textContent = text;
-    return node;
-  }
-
-  function button(label: string, iconName: IconName | null, onClick: () => void, className = "dc-btn"): HTMLButtonElement {
-    const node = el("button", className);
-    node.type = "button";
-    node.innerHTML = iconName ? icon(iconName) : "";
-    if (label) {
-      if (className.includes("dc-icon")) {
-        // Our own tooltip: the native title one waits about a second and Paseo often never shows it.
-        // A trailing "(V)" or "（⌘/Ctrl+0）" becomes the shortcut shown beside the name.
-        const match = /^(.*?)\s*[(（]([^()（）]+)[)）]$/.exec(label);
-        node.dataset.tip = match ? match[1]! : label;
-        if (match) node.dataset.key = match[2]!;
-        node.setAttribute("aria-label", label);
-      } else node.append(doc.createTextNode(label));
-    }
-    node.addEventListener("click", (event) => {
-      event.stopPropagation();
-      onClick();
-    });
-    return node;
-  }
+  const dom = createCanvasDom(doc);
+  const { el, button } = dom;
 
   // ---- Structure ---------------------------------------------------------------------------
 
@@ -250,7 +94,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const overviewButton = button(t("overview"), null, () => restoreOverview(), "dc-btn");
   const guidesButton = button(t("guides"), "grid", () => setGuides(!guides), "dc-btn dc-icon");
   const shortcutsButton = button(`${t("shortcutsTitle")} (?)`, "help", () => openShortcuts(), "dc-btn dc-icon");
-  const deliverButton = button(t("deliver"), "send", () => toggleDeliverPanel(), "dc-btn dc-icon");
+  const deliverButton = button(t("deliver"), "send", () => deliver.toggle(), "dc-btn dc-icon");
   deliverButton.dataset.testid = "design-canvas-deliver";
   const status = el("span", "dc-status");
   // One toolbar button opens and closes the review stream.
@@ -301,10 +145,10 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const tweakList = el("div", "dc-tweaks");
   const tweakFoot = el("div", "dc-tweak-foot");
   const tweakActions = el("div", "dc-row dc-tweak-actions");
-  const resetButton = button(t("resetTweaks"), "reopen", () => void resetTweaks());
-  const applyButton = button(t("applyTweaks"), "check", () => void applyTweaks());
+  const resetButton = button(t("resetTweaks"), "reopen", () => void tweaks.reset());
+  const applyButton = button(t("applyTweaks"), "check", () => void tweaks.apply());
   tweakActions.append(resetButton, applyButton);
-  const suggestButton = button(t("suggestTweaks"), "sparkles", () => void suggestTweaks(), "dc-btn dc-primary");
+  const suggestButton = button(t("suggestTweaks"), "sparkles", () => void tweaks.suggest(), "dc-btn dc-primary");
   const tweakHint = el("span", "dc-hint");
   tweakFoot.append(tweakActions, suggestButton, tweakHint);
   tweaksSection.append(tweaksTitle, tweakList, tweakFoot);
@@ -346,9 +190,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   let view: View = { x: 48, y: 48, zoom: 1 };
   let userMoved = false;
   let mode: CanvasMode = "comment";
-  const undoStack: UndoEntry[] = [];
-  const redoStack: UndoEntry[] = [];
-  const pendingMoves = new Map<string, { board: Board; dcId: string; before: MoveStyle; after: MoveStyle; timer: ReturnType<typeof setTimeout> }>();
   let unmovableToastAt = 0;
   let guides = false;
   let showResolved = false;
@@ -363,32 +204,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   let selection: { boardId: string; node: Selection } | null = null;
   /** Tree rows the user folded: an artboard id, or artboard id and element id. */
   const folded = new Set<string>();
-  /** The tweak values on screen; ahead of the server's while a save is pending. */
-  let tweakValues: TweakValues = {};
-  let tweakSave: ReturnType<typeof setTimeout> | null = null;
-  let tweakSaving: Promise<void> = Promise.resolve();
-  let tweaksInFlight = 0;
-  let tweaksRendered = "";
-  /** The tweak whose elements the artboards are outlining, by its variable. */
-  let tweakShown: string | null = null;
-  let tweakDragging = false;
-  /** The tweaks driving the element under the pointer on an artboard. */
-  let tweakHoverNames: string[] = [];
-  const tweakRows = new Map<string, { row: HTMLElement; uses: HTMLElement; tweak: Tweak }>();
   let menu: HTMLDivElement | null = null;
-  /** The delivery panel the top bar button opens beside itself. */
-  let deliverPanel: { node: HTMLDivElement; anchor: HTMLElement } | null = null;
-  /** The latest report published for the design on screen; kept while a new publish fails. */
-  let report: PublishedReport | null = null;
-  let publishing = false;
-  let publishingError: string | null = null;
-  let handingOff = false;
-  let deliverRenaming = false;
-  let deliverAsking = false;
-  /** Bumped on design switch so an in-flight publish or handoff of the old design is ignored. */
-  let publishToken = 0;
-  let handoffToken = 0;
-  updateDeliverButton();
   let popover: { state: Popover; node: HTMLDivElement } | null = null;
   let agentStatus: AgentStatus = null;
   let sending = false;
@@ -400,6 +216,73 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   let modal: HTMLDivElement | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let layoutQueued = false;
+
+  const deliver = createDeliverController({
+    doc,
+    root,
+    deliverButton,
+    dom,
+    t,
+    api,
+    isDestroyed: () => destroyed,
+    getSlug: () => slug,
+    getDesign: () => design,
+    getList: () => list,
+    pendingCount: () => pending().length,
+    titleOf,
+    toast,
+    closeMenu,
+    exportFromMenu,
+    importFromFile,
+    renameDesignTo,
+    deleteDesignAction,
+  });
+
+  const history = createCanvasHistory({
+    api,
+    t,
+    boards,
+    getSlug: () => slug,
+    post,
+    toast,
+    loadDesign,
+    setBoardPosition,
+  });
+
+  const tweaks = createTweaksController({
+    doc,
+    dom,
+    t,
+    api,
+    boards,
+    side,
+    tweaksTitle,
+    tweakList,
+    tweakActions,
+    resetButton,
+    applyButton,
+    suggestButton,
+    tweakHint,
+    getSlug: () => slug,
+    getDesign: () => design,
+    getAgentStatus: () => agentStatus,
+    post,
+    broadcast,
+    toast,
+    fail,
+  });
+
+  const feeds = createFeedController({
+    doc,
+    api,
+    pollMs: options.pollMs ?? 1500,
+    isDestroyed: () => destroyed,
+    getSlug: () => slug,
+    getDesign: () => design,
+    isBusy: () => popoverEditing() || [...boards.values()].some((board) => board.editing),
+    loadList,
+    loadDesign,
+  });
 
   // ---- Small helpers -----------------------------------------------------------------------
 
@@ -612,7 +495,8 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     const size = artboard.height ? `${artboard.width} × ${artboard.height}` : `${artboard.width}`;
     // The count of what the hovered tweak drives sits by the name, where a long label can't push it off.
     board.badge = el("span", "dc-count");
-    const n = tweakShown && board.tweakCounts ? board.tweakCounts[tweakShown] ?? 0 : 0;
+    const shown = tweaks.getShown();
+    const n = shown && board.tweakCounts ? board.tweakCounts[shown] ?? 0 : 0;
     board.badge.textContent = String(n);
     board.badge.classList.toggle("dc-on", n > 0);
     board.label.append(el("b", "", artboard.title), board.badge, el("span", "", size));
@@ -796,382 +680,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   // ---- Delivery ----------------------------------------------------------------------------
 
   /** What the delivery panel and the top bar button say about the publish state. */
-  function deliverStateText(): string {
-    if (publishing) return t("deliverStatePublishing");
-    if (report) {
-      return report.versions === undefined ? t("deliverStatePublishedPlain") : t("deliverStatePublished", { version: String(report.versions) });
-    }
-    return t("deliverStateUnpublished");
-  }
-
-  function updateDeliverButton(): void {
-    const label = `${t("deliver")} · ${deliverStateText()}`;
-    deliverButton.dataset.tip = label;
-    deliverButton.setAttribute("aria-label", label);
-    deliverButton.title = label;
-    deliverButton.disabled = slug === null;
-  }
-
-  function toggleDeliverPanel(): void {
-    if (deliverPanel) {
-      closeDeliverPanel();
-      return;
-    }
-    openDeliverPanel();
-  }
-
-  function closeDeliverPanel(returnFocus = true): void {
-    if (!deliverPanel) return;
-    deliverPanel.node.remove();
-    deliverPanel = null;
-    deliverRenaming = false;
-    deliverAsking = false;
-    if (returnFocus) deliverButton.focus();
-  }
-
-  function currentSummary(): DesignSummary | null {
-    const wanted = slug;
-    if (!wanted) return null;
-    const known = list?.designs.find((summary) => summary.slug === wanted);
-    if (known) return known;
-    return {
-      slug: wanted,
-      title: design?.manifest?.title ?? wanted,
-      kind: design?.manifest?.kind ?? null,
-      artboards: design?.artboards.length ?? 0,
-      openComments: pending().length,
-      error: design?.error ?? null,
-    };
-  }
-
-  /** A button with an optional busy state, for the panel's actions. */
-  function deliverActionButton(
-    label: string,
-    iconName: IconName | null,
-    onClick: () => void,
-    className: string,
-    testid: string,
-    busy?: string,
-  ): HTMLButtonElement {
-    const node = el("button", className);
-    node.type = "button";
-    node.dataset.testid = testid;
-    if (busy !== undefined) {
-      node.disabled = true;
-      node.setAttribute("aria-busy", "true");
-      node.append(el("span", "dc-spinner"), doc.createTextNode(busy));
-    } else {
-      if (iconName) node.insertAdjacentHTML("beforeend", icon(iconName));
-      node.append(doc.createTextNode(label));
-    }
-    node.addEventListener("click", (event) => {
-      event.stopPropagation();
-      onClick();
-    });
-    return node;
-  }
-
-  /** A link in the panel that opens a report, a report page or a PDF in a new tab. */
-  function panelLink(label: string, iconName: IconName, url: string, testid: string): HTMLAnchorElement {
-    const link = el("a", "dc-deliver-pill-link");
-    link.href = url;
-    link.target = "_blank";
-    link.rel = "noreferrer";
-    link.dataset.testid = testid;
-    const mark = el("span", "dc-deliver-pill-icon");
-    mark.innerHTML = icon(iconName);
-    link.append(mark, doc.createTextNode(label));
-    return link;
-  }
-
-  function openDeliverPanel(): void {
-    if (slug === null) return;
-    closeMenu();
-    closeDeliverPanel(false);
-    deliverRenaming = false;
-    deliverAsking = false;
-    const node = el("div", "dc-deliver");
-    node.setAttribute("role", "dialog");
-    node.setAttribute("aria-label", t("deliver"));
-    node.tabIndex = -1;
-    node.dataset.testid = "design-canvas-deliver-panel";
-    node.addEventListener("pointerdown", (event) => event.stopPropagation());
-    node.addEventListener("keydown", (event) => {
-      event.stopPropagation();
-      if (event.key === "Escape") {
-        event.preventDefault();
-        closeDeliverPanel();
-        return;
-      }
-      if (event.key !== "Tab") return;
-      const focusable = [...node.querySelectorAll<HTMLElement>("button:not(:disabled), a[href], input:not(:disabled)")];
-      if (focusable.length === 0) {
-        event.preventDefault();
-        return;
-      }
-      const first = focusable[0]!;
-      const last = focusable[focusable.length - 1]!;
-      const active = doc.activeElement;
-      if (event.shiftKey && (active === first || active === node)) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && active === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    });
-    root.append(node);
-    deliverPanel = { node, anchor: deliverButton };
-    renderDeliverPanel();
-    const box = root.getBoundingClientRect();
-    const at = deliverButton.getBoundingClientRect();
-    const width = node.offsetWidth;
-    const height = node.offsetHeight;
-    node.style.left = `${Math.max(8, Math.min(at.right - box.left - width, box.width - width - 8))}px`;
-    node.style.top = `${Math.max(8, Math.min(at.bottom - box.top + 6, box.height - height - 8))}px`;
-    node.focus({ preventScroll: true });
-  }
-
-  function renderDeliverPanel(focusTestId?: string): void {
-    if (!deliverPanel) return;
-    const node = deliverPanel.node;
-    const active = doc.activeElement as HTMLElement | null;
-    const keepFocus = focusTestId ?? (active && node.contains(active) ? active.dataset.testid ?? null : null);
-    node.innerHTML = "";
-
-    const summary = currentSummary();
-    const headingTitle = summary ? titleOf(summary) : design?.manifest?.title ?? slug ?? "";
-
-    // Header: title, publish state, close.
-    const head = el("div", "dc-deliver-head");
-    head.append(el("span", "dc-deliver-title", t("deliver")));
-    head.append(el("span", `dc-deliver-status${publishing ? " dc-publishing" : report ? " dc-published" : ""}`, deliverStateText()));
-    head.append(el("span", "dc-spacer"));
-    const close = button(t("close"), "close", () => closeDeliverPanel(), "dc-btn dc-icon");
-    close.dataset.testid = "design-canvas-deliver-close";
-    head.append(close);
-    node.append(head);
-
-    const drafts = pending().length;
-    if (drafts > 0) {
-      const note = el("div", "dc-deliver-drafts", t("deliverPendingDrafts", { count: String(drafts) }));
-      note.dataset.testid = "design-canvas-deliver-drafts";
-      node.append(note);
-    }
-
-    const body = el("div", "dc-deliver-body");
-
-    // Hand the design over: independent of publishing.
-    const handBlock = el("section", "dc-deliver-block dc-deliver-handoff");
-    handBlock.dataset.testid = "design-canvas-handoff-block";
-    handBlock.append(el("div", "dc-deliver-block-title", t("deliverHandoffTitle")));
-    handBlock.append(el("p", "dc-deliver-desc", t("deliverHandoffDesc")));
-    const handRow = el("div", "dc-deliver-actions");
-    handRow.append(
-      deliverActionButton(
-        t("deliverHandoffAction"),
-        "sparkles",
-        () => void handOffToAgent(report?.url),
-        "dc-btn dc-primary",
-        "design-canvas-handoff",
-        handingOff ? t("deliverHandingOff") : undefined,
-      ),
-    );
-    handBlock.append(handRow);
-    body.append(handBlock);
-
-    // Publish a snapshot: show the last good report while retrying after a failure.
-    const publishBlock = el("section", "dc-deliver-block dc-deliver-publish");
-    publishBlock.dataset.testid = "design-canvas-publish-block";
-    publishBlock.append(el("div", "dc-deliver-block-title", t("deliverPublishTitle")));
-    publishBlock.append(el("p", "dc-deliver-desc", t("deliverPublishDesc")));
-    const publishRow = el("div", "dc-deliver-actions");
-    publishRow.append(
-      deliverActionButton(
-        report ? t("deliverRepublish") : t("deliverPublish"),
-        report ? "reopen" : "upload",
-        () => void publishFromPanel(),
-        "dc-btn dc-deliver-publish",
-        "design-canvas-publish",
-        publishing ? t("deliverPublishing") : undefined,
-      ),
-    );
-    publishBlock.append(publishRow);
-    if (publishingError) {
-      const error = el("div", "dc-deliver-error", publishingError);
-      error.setAttribute("role", "alert");
-      error.dataset.testid = "design-canvas-publish-error";
-      publishBlock.append(error);
-    }
-    const published = report;
-    if (published) {
-      const url = el("a", "dc-deliver-link");
-      url.href = published.url;
-      url.target = "_blank";
-      url.rel = "noreferrer";
-      url.dataset.testid = "design-canvas-report-link";
-      const mark = el("span", "dc-deliver-link-icon");
-      mark.innerHTML = icon("download");
-      url.append(mark, el("span", "dc-deliver-link-url", published.url));
-      publishBlock.append(url);
-      const links = el("div", "dc-deliver-links");
-      links.append(deliverActionButton(t("copyReportLink"), "reopen", () => void copyLink(published.url), "dc-deliver-pill-link", "design-canvas-copy-link"));
-      if (published.versions !== undefined) links.append(panelLink(t("versionHistory"), "reopen", published.url, "design-canvas-versions-link"));
-      if (published.compareUrl) links.append(panelLink(t("implementationCompare"), "layers", published.compareUrl, "design-canvas-compare-link"));
-      if (published.pdfUrl) links.append(panelLink(t("exportPdf"), "download", published.pdfUrl, "design-canvas-pdf-link"));
-      publishBlock.append(links);
-    }
-    body.append(publishBlock);
-
-    // Secondary actions for the design itself.
-    const secondary = el("div", "dc-deliver-secondary");
-    secondary.dataset.testid = "design-canvas-deliver-secondary";
-    secondary.append(el("div", "dc-deliver-secondary-head", t("deliverManage")));
-    if (deliverRenaming && summary) {
-      const row = el("div", "dc-deliver-rename");
-      const field = el("input", "dc-deliver-field");
-      field.value = headingTitle;
-      field.dataset.testid = "design-canvas-rename-field";
-      field.setAttribute("aria-label", t("renameDesign"));
-      let finished = false;
-      const finish = (keep: boolean) => {
-        if (finished) return;
-        finished = true;
-        const title = field.value.trim();
-        deliverRenaming = false;
-        if (keep && title && title !== headingTitle) {
-          renderDeliverPanel();
-          void renameDesignTo(summary, title);
-        } else renderDeliverPanel("design-canvas-rename");
-      };
-      field.addEventListener("keydown", (event) => {
-        event.stopPropagation();
-        if (event.key === "Enter") {
-          event.preventDefault();
-          finish(true);
-        } else if (event.key === "Escape") {
-          event.preventDefault();
-          finish(false);
-        }
-      });
-      field.addEventListener("blur", () => finish(true));
-      row.append(field);
-      secondary.append(row);
-    } else if (deliverAsking && summary) {
-      const row = el("div", "dc-deliver-confirm");
-      const mark = el("span", "dc-deliver-confirm-icon");
-      mark.innerHTML = icon("alert");
-      row.append(mark, el("span", "dc-deliver-confirm-text", t("deleteDesignTitle", { title: headingTitle })));
-      const no = button(t("cancel"), null, () => {
-        deliverAsking = false;
-        renderDeliverPanel("design-canvas-delete");
-      }, "dc-btn dc-mini");
-      no.dataset.testid = "design-canvas-delete-cancel";
-      const yes = button(t("deleteConfirm"), null, () => void deleteDesignAction(summary, yes), "dc-btn dc-mini dc-mini-danger");
-      yes.dataset.testid = "design-canvas-delete-confirm";
-      row.append(no, yes);
-      secondary.append(row);
-      setTimeout(() => yes.focus(), 0);
-    } else {
-      const tools = el("div", "dc-deliver-tools");
-      tools.append(
-        deliverActionButton(t("deliverExportZip"), "download", () => {
-          if (summary) void exportFromMenu(summary);
-        }, "dc-btn dc-deliver-tool", "design-canvas-export"),
-        deliverActionButton(t("importDesign"), "upload", () => {
-          closeDeliverPanel(false);
-          void importFromFile();
-        }, "dc-btn dc-deliver-tool", "design-canvas-import"),
-        deliverActionButton(t("renameDesign"), "edit", () => {
-          deliverRenaming = true;
-          deliverAsking = false;
-          renderDeliverPanel("design-canvas-rename-field");
-        }, "dc-btn dc-deliver-tool", "design-canvas-rename"),
-        deliverActionButton(t("deleteDesign"), "trash", () => {
-          deliverAsking = true;
-          deliverRenaming = false;
-          renderDeliverPanel("design-canvas-delete-confirm");
-        }, "dc-btn dc-deliver-tool dc-deliver-tool-danger", "design-canvas-delete"),
-      );
-      secondary.append(tools);
-    }
-    body.append(secondary);
-    node.append(body);
-
-    if (keepFocus) {
-      const next = node.querySelector<HTMLElement>(`[data-testid="${keepFocus}"]`);
-      if (next) {
-        next.focus({ preventScroll: true });
-        if (next.tagName === "INPUT") (next as HTMLInputElement).select();
-      }
-    }
-  }
-
-  /** Publishes a new snapshot without replacing the last good report until it succeeds. */
-  async function publishFromPanel(): Promise<void> {
-    if (!slug || publishing) return;
-    const wanted = slug;
-    const title = design?.manifest?.title;
-    const token = ++publishToken;
-    publishing = true;
-    publishingError = null;
-    updateDeliverButton();
-    renderDeliverPanel("design-canvas-publish");
-    try {
-      const next = await api.publishDesign(wanted, title);
-      if (destroyed || slug !== wanted || token !== publishToken) return;
-      report = next;
-      toast(t("published", { url: next.url }));
-    } catch (error) {
-      if (destroyed || slug !== wanted || token !== publishToken) return;
-      const message = describeError(error);
-      // The one failure worth its own words: nothing is installed to publish with.
-      publishingError = t(/report-hub was not found/.test(message) ? "hubUnavailable" : "publishFailed", { error: message });
-    } finally {
-      if (token === publishToken) {
-        publishing = false;
-        updateDeliverButton();
-        renderDeliverPanel("design-canvas-publish");
-      }
-    }
-  }
-
-  /** Hands the design to a fresh agent that implements it, or to this chat when one cannot start. */
-  async function handOffToAgent(reportUrl?: string): Promise<void> {
-    if (!slug || handingOff) return;
-    const wanted = slug;
-    const title = design?.manifest?.title ?? wanted;
-    const token = ++handoffToken;
-    handingOff = true;
-    renderDeliverPanel("design-canvas-handoff");
-    try {
-      const prompt = reportUrl === undefined ? await api.handoffDesign(wanted) : await api.handoffDesign(wanted, reportUrl);
-      if (destroyed || slug !== wanted || token !== handoffToken) return;
-      const via = await api.startImplementation({ slug: wanted, title, prompt });
-      if (destroyed || slug !== wanted || token !== handoffToken) return;
-      toast(t(via === "agent" ? "implementationStarted" : "implementationSent"));
-    } catch (error) {
-      if (destroyed || slug !== wanted || token !== handoffToken) return;
-      toast(t("handoffFailed", { error: describeError(error) }));
-    } finally {
-      if (token === handoffToken) {
-        handingOff = false;
-        renderDeliverPanel("design-canvas-handoff");
-      }
-    }
-  }
-
-  async function copyLink(url: string): Promise<void> {
-    try {
-      const clipboard = doc.defaultView?.navigator.clipboard;
-      if (!clipboard) throw new Error("No clipboard");
-      await clipboard.writeText(url);
-      toast(t("linkCopied"));
-    } catch {
-      toast(t("linkCopyFailed"));
-    }
-  }
-
   // ---- Pins and comments -------------------------------------------------------------------
 
   function visibleComments(): Comment[] {
@@ -1269,7 +777,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     const open = comments.filter(isOpen).length;
     streamCount.textContent = String(open);
     streamCount.hidden = open === 0;
-    renderTweakButtons();
+    tweaks.renderButtons();
   }
 
   function commentCard(comment: Comment): HTMLElement {
@@ -1581,7 +1089,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     if (options.embeddedWorkspace) { side.hidden = true; return; }
     side.hidden = !open;
     panelButton.classList.toggle("dc-on", open);
-    sendTweakScan();
+    tweaks.sendTweakScan();
     sendLayers();
     renderTree();
     if (open) renderSide();
@@ -1749,12 +1257,12 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     else if (meta && key === "-") zoomStep(-1);
     else if (meta && key === "0") fit();
     else if (shift && (key === "G" || key === "g")) setGuides(!guides);
-    else if (meta && (key === "z" || key === "Z")) void (shift ? redo() : undo());
+    else if (meta && (key === "z" || key === "Z")) void (shift ? history.redo() : history.undo());
     else if (!meta && !shift && key === "p") togglePreview();
     else if (!meta && key === "?") openShortcuts();
     else if (key === "Escape") {
       if (menu) closeMenu();
-      else if (deliverPanel) closeDeliverPanel();
+      else if (deliver.isOpen()) deliver.close();
       else if (modal) closeModal();
       else if (popover) closePopover();
       else if (mode === "preview") setMode("comment");
@@ -1765,120 +1273,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       } else return false;
     } else return false;
     return true;
-  }
-
-  // ---- Moving ------------------------------------------------------------------------------
-
-  /**
-   * Runs one write to a page after earlier writes to it, keeping the page's source hash current.
-   * On failure it puts the page back with `revert` and reloads the design.
-   */
-  function writePage(
-    board: Board,
-    write: (expected: string) => Promise<{ source: string; version: string }>,
-    revert: () => void,
-    errors: { conflict: string; failed: string },
-  ): Promise<boolean> {
-    const run = async (): Promise<boolean> => {
-      if (!slug) return false;
-      try {
-        const result = await write(board.view.source);
-        board.view = { ...board.view, source: result.source };
-        board.selfVersion = result.version;
-        return true;
-      } catch (error) {
-        revert();
-        const message = describeError(error);
-        toast(/changed on disk/.test(message) ? t(errors.conflict, { file: board.view.file }) : t(errors.failed, { error: message }));
-        void loadDesign();
-        return false;
-      }
-    };
-    const next = board.writing.then(run, run);
-    board.writing = next.then(() => undefined);
-    return next;
-  }
-
-  /** Writes one element's style. */
-  function writeElement(board: Board, dcId: string, style: MoveStyle, revert: MoveStyle): Promise<boolean> {
-    return writePage(
-      board,
-      (expected) => api.moveElement(slug!, board.view.id, dcId, style, expected),
-      () => post(board, { type: "set-style", dcId, style: revert }),
-      { conflict: "moveConflict", failed: "moveFailed" },
-    );
-  }
-
-  /** Writes one text node's text, which the page shows already. */
-  function writeText(board: Board, target: TextTarget, from: string, to: string): Promise<boolean> {
-    return writePage(
-      board,
-      (expected) => api.editText(slug!, board.view.id, target, from, to, expected),
-      () => post(board, { type: "set-text", target, text: from }),
-      { conflict: "textConflict", failed: "textFailed" },
-    );
-  }
-
-  async function textEdited(board: Board, target: TextTarget, before: string, after: string): Promise<void> {
-    if (await writeText(board, target, before, after)) {
-      undoStack.push({ kind: "text", boardId: board.view.id, target, before, after });
-      redoStack.length = 0;
-    }
-  }
-
-  /** Nudges arrive one per key press: merge them and write once the keys go quiet. */
-  function queueMove(board: Board, dcId: string, before: MoveStyle, after: MoveStyle): void {
-    const key = `${board.view.id}\u0000${dcId}`;
-    const existing = pendingMoves.get(key);
-    if (existing) clearTimeout(existing.timer);
-    const entry = { board, dcId, before: existing?.before ?? before, after, timer: setTimeout(() => void flush(key), 250) };
-    pendingMoves.set(key, entry);
-  }
-
-  async function flush(key: string): Promise<void> {
-    const entry = pendingMoves.get(key);
-    if (!entry) return;
-    pendingMoves.delete(key);
-    if (await writeElement(entry.board, entry.dcId, entry.after, entry.before)) {
-      undoStack.push({ kind: "element", boardId: entry.board.view.id, dcId: entry.dcId, before: entry.before, after: entry.after });
-      redoStack.length = 0;
-    }
-  }
-
-  async function applyEntry(entry: UndoEntry, side: "before" | "after"): Promise<boolean> {
-    const board = boards.get(entry.boardId);
-    if (!board || !slug) return false;
-    if (entry.kind === "element") {
-      const style = entry[side];
-      post(board, { type: "set-style", dcId: entry.dcId, style: style as Record<string, string> });
-      return writeElement(board, entry.dcId, style, side === "before" ? entry.after : entry.before);
-    }
-    if (entry.kind === "text") {
-      const [from, to] = side === "before" ? [entry.after, entry.before] : [entry.before, entry.after];
-      post(board, { type: "set-text", target: entry.target, text: to });
-      return writeText(board, entry.target, from, to);
-    }
-    const position = entry[side];
-    try {
-      await api.moveArtboard(slug, entry.boardId, position);
-      setBoardPosition(board, position);
-      return true;
-    } catch (error) {
-      toast(t("moveFailed", { error: describeError(error) }));
-      return false;
-    }
-  }
-
-  async function undo(): Promise<void> {
-    const entry = undoStack.pop();
-    if (!entry) return;
-    if (await applyEntry(entry, "before")) redoStack.push(entry);
-  }
-
-  async function redo(): Promise<void> {
-    const entry = redoStack.pop();
-    if (!entry) return;
-    if (await applyEntry(entry, "after")) undoStack.push(entry);
   }
 
   function setBoardPosition(board: Board, position: { x: number; y: number } | null): void {
@@ -1925,8 +1319,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       setBoardPosition(board, after);
       api.moveArtboard(slug, board.view.id, after).then(
         () => {
-          undoStack.push({ kind: "artboard", boardId: board.view.id, before, after });
-          redoStack.length = 0;
+          history.recordArtboardMove(board.view.id, before, after);
         },
         (error) => {
           setBoardPosition(board, before);
@@ -1937,290 +1330,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     board.label.addEventListener("pointermove", move);
     board.label.addEventListener("pointerup", up);
     board.label.addEventListener("pointercancel", up);
-  }
-
-  // ---- Tweaks ------------------------------------------------------------------------------
-
-  function declaredTweaks(): Tweak[] {
-    return design?.manifest?.tweaks ?? [];
-  }
-
-  /** Variables this design's pages were given, so a tweak that goes away is cleared too. */
-  const sentVars = new Set<string>();
-
-  function sendTweaks(board?: Board): void {
-    const vars: Record<string, string> = Object.fromEntries([...sentVars].map((name) => [name, ""]));
-    Object.assign(vars, overrides(declaredTweaks(), tweakValues));
-    for (const name of Object.keys(vars)) sentVars.add(name);
-    if (board) post(board, { type: "tweaks", vars });
-    else broadcast({ type: "tweaks", vars });
-  }
-
-  function colorHex(value: string): string | null {
-    const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(value);
-    if (short) return `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}`.toLowerCase();
-    return /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : null;
-  }
-
-  function tweakRow(tweak: Tweak): HTMLElement {
-    const row = el("div", "dc-tweak");
-    row.dataset.tweak = tweak.id;
-    const head = el("div", "dc-tweak-head");
-    const valueLabel = el("span", "dc-tweak-value");
-    head.append(el("span", "dc-tweak-name", tweak.label), valueLabel);
-    row.append(head);
-    const show = (value: TweakValue) => {
-      valueLabel.textContent = tweak.type === "toggle" ? "" : formatValue(tweak, value);
-      row.classList.toggle("dc-changed", value !== tweak.default);
-    };
-    const value = effectiveValue(tweak, tweakValues);
-    show(value);
-    const change = (next: TweakValue) => {
-      const checked = setTweak(tweak, next);
-      if (checked !== null) show(checked);
-      return checked;
-    };
-    if (tweak.type === "color") {
-      const wrap = el("div", "dc-tweak-color");
-      const swatch = el("input");
-      swatch.type = "color";
-      swatch.value = colorHex(String(value)) ?? "#000000";
-      const field = el("input", "dc-input");
-      field.value = String(value);
-      field.spellcheck = false;
-      swatch.addEventListener("input", () => {
-        field.value = swatch.value;
-        change(swatch.value);
-      });
-      field.addEventListener("change", () => {
-        const checked = change(field.value.trim());
-        if (checked === null) field.value = String(effectiveValue(tweak, tweakValues));
-        else swatch.value = colorHex(String(checked)) ?? swatch.value;
-      });
-      wrap.append(swatch, field);
-      row.append(wrap);
-    } else if (tweak.type === "range") {
-      const range = el("input", "dc-range");
-      range.type = "range";
-      range.min = String(tweak.min);
-      range.max = String(tweak.max);
-      range.step = String(tweak.step ?? "any");
-      range.value = String(value);
-      range.addEventListener("input", () => change(Number(range.value)));
-      row.append(range);
-    } else if (tweak.type === "toggle") {
-      const label = el("label", "dc-switch");
-      const box = el("input");
-      box.type = "checkbox";
-      box.checked = value === true;
-      box.addEventListener("change", () => change(box.checked));
-      label.append(box, el("span"));
-      head.append(label);
-    } else if (tweak.options.length <= 4) {
-      const group = el("div", "dc-segments");
-      const buttons = tweak.options.map((option) => {
-        const node = button(option.label, null, () => {
-          if (change(option.value) === null) return;
-          for (const other of buttons) other.classList.toggle("dc-on", other === node);
-        }, "dc-segment");
-        node.classList.toggle("dc-on", option.value === value);
-        return node;
-      });
-      group.append(...buttons);
-      row.append(group);
-    } else {
-      const select = el("select", "dc-select");
-      for (const option of tweak.options) {
-        const node = el("option", "", option.label);
-        node.value = option.value;
-        select.append(node);
-      }
-      select.value = String(value);
-      select.addEventListener("change", () => change(select.value));
-      row.append(select);
-    }
-    // What this tweak drives: counted by each page, outlined on hover.
-    const uses = el("div", "dc-tweak-uses");
-    row.append(uses);
-    tweakRows.set(tweak.var, { row, uses, tweak });
-    row.addEventListener("mouseenter", () => showTweak(tweak.var));
-    row.addEventListener("mouseleave", () => {
-      if (!tweakDragging) showTweak(null);
-    });
-    row.addEventListener("pointerdown", (event) => {
-      if ((event.target as HTMLElement).closest("input")) tweakDragging = true;
-    });
-    return row;
-  }
-
-  function renderTweakButtons(): void {
-    const tweaks = declaredTweaks();
-    const changed = Object.keys(prune(tweaks, tweakValues)).length > 0;
-    const running = agentStatus === "running" || agentStatus === "initializing";
-    resetButton.disabled = !changed;
-    applyButton.disabled = !changed || running;
-    tweakActions.hidden = tweaks.length === 0;
-    suggestButton.disabled = !slug || !design?.manifest || running;
-    tweakHint.textContent = running ? t("agentBusy") : tweaks.length ? t("tweaksHint") : "";
-  }
-
-  /** Rebuilds the panel when the tweaks or their values changed; a control being dragged is left alone. */
-  function renderTweaks(force = false): void {
-    const tweaks = declaredTweaks();
-    tweaksTitle.textContent = `${t("sectionTweaks")} · ${tweaks.length}`;
-    const signature = JSON.stringify([tweaks, tweakValues, design?.artboards.map((artboard) => artboard.version)]);
-    if (force || signature !== tweaksRendered) {
-      tweaksRendered = signature;
-      tweakList.innerHTML = "";
-      tweakRows.clear();
-      if (tweaks.length === 0) tweakList.append(el("div", "dc-side-empty", t("tweaksEmpty")));
-      for (const tweak of tweaks) tweakList.append(tweakRow(tweak));
-      renderUses();
-    }
-    renderTweakButtons();
-  }
-
-  function countText(kind: "elements" | "artboards" | "openComments", n: number): string {
-    return t(`${kind}_${n === 1 ? "one" : "other"}`, { count: String(n) });
-  }
-
-  /** Each tweak's reach, as the pages counted it; before they say, a quick look at their CSS. */
-  function renderUses(): void {
-    for (const { row, uses, tweak } of tweakRows.values()) {
-      const reported = [...boards.values()].filter((board) => board.tweakCounts && tweak.var in board.tweakCounts);
-      let total = 0;
-      let onBoards = 0;
-      for (const board of reported) {
-        const n = board.tweakCounts![tweak.var]!;
-        total += n;
-        if (n > 0) onBoards++;
-      }
-      const unused = reported.length
-        ? total === 0
-        : !design?.artboards.some((artboard) => artboard.html !== null && usesVariable(artboard.html, tweak.var));
-      uses.className = unused ? "dc-tweak-warn" : "dc-tweak-uses";
-      uses.textContent = unused
-        ? t("tweakUnused", { var: tweak.var })
-        : reported.length
-          ? `${countText("elements", total)} · ${countText("artboards", onBoards)}`
-          : "";
-      row.classList.toggle("dc-linked", tweakHoverNames.includes(tweak.var));
-    }
-  }
-
-  function tweaksVisible(): boolean {
-    return !side.hidden && declaredTweaks().length > 0;
-  }
-
-  /** Tells the pages which variables the open panel lists, or [] when it is closed. */
-  function sendTweakScan(board?: Board): void {
-    const names = tweaksVisible() ? declaredTweaks().map((tweak) => tweak.var) : [];
-    if (!names.length) {
-      tweakHoverNames = [];
-      showTweak(null);
-    }
-    if (board) post(board, { type: "tweak-scan", names });
-    else broadcast({ type: "tweak-scan", names });
-  }
-
-  function refreshBadges(): void {
-    for (const board of boards.values()) {
-      if (!board.badge) continue;
-      const n = tweakShown && board.tweakCounts ? board.tweakCounts[tweakShown] ?? 0 : 0;
-      board.badge.textContent = String(n);
-      board.badge.classList.toggle("dc-on", n > 0);
-    }
-  }
-
-  /** Outlines on every artboard what a tweak drives; null clears. */
-  function showTweak(name: string | null): void {
-    if (tweakShown === name) return;
-    tweakShown = name;
-    broadcast({ type: "tweak-show", name });
-    refreshBadges();
-  }
-
-  function setTweak(tweak: Tweak, value: TweakValue): TweakValue | null {
-    const checked = checkValue(tweak, value);
-    if (checked === null) return null;
-    tweakValues = { ...tweakValues, [tweak.id]: checked };
-    // The panel shows this value already; don't rebuild it under the pointer.
-    tweaksRendered = JSON.stringify([declaredTweaks(), tweakValues, design?.artboards.map((artboard) => artboard.version)]);
-    sendTweaks();
-    renderTweakButtons();
-    if (tweakSave) clearTimeout(tweakSave);
-    tweakSave = setTimeout(() => {
-      tweakSave = null;
-      void persistTweaks();
-    }, 400);
-    return checked;
-  }
-
-  /** Saves the values on screen, after earlier saves. */
-  function persistTweaks(): Promise<boolean> {
-    if (tweakSave) {
-      clearTimeout(tweakSave);
-      tweakSave = null;
-    }
-    const wanted = slug;
-    if (!wanted) return Promise.resolve(false);
-    const values = prune(declaredTweaks(), tweakValues);
-    tweaksInFlight++;
-    const run = async (): Promise<boolean> => {
-      try {
-        const result = await api.saveTweaks(wanted, values);
-        if (slug === wanted) {
-          for (const [id, version] of Object.entries(result.versions)) {
-            const board = boards.get(id);
-            if (board) board.selfVersion = version;
-          }
-        }
-        return true;
-      } catch (error) {
-        toast(t("tweaksSaveFailed", { error: describeError(error) }));
-        return false;
-      } finally {
-        tweaksInFlight--;
-      }
-    };
-    const next = tweakSaving.then(run, run);
-    tweakSaving = next.then(() => undefined);
-    return next;
-  }
-
-  async function resetTweaks(): Promise<void> {
-    tweakValues = {};
-    sendTweaks();
-    renderTweaks(true);
-    await persistTweaks();
-  }
-
-  /** The page's CSS is the agent's, so writing values into the design is the agent's job. */
-  async function applyTweaks(): Promise<void> {
-    if (!slug || !design?.manifest) return;
-    applyButton.disabled = true;
-    try {
-      await persistTweaks();
-      await api.sendToAgent(applyTweaksPrompt(slug, design.manifest, tweakValues, design.directory));
-      toast(t("tweaksApplying"));
-    } catch (error) {
-      fail(error);
-    } finally {
-      renderTweakButtons();
-    }
-  }
-
-  async function suggestTweaks(): Promise<void> {
-    if (!slug || !design) return;
-    suggestButton.disabled = true;
-    try {
-      await api.sendToAgent(tweaksPrompt(slug, design.manifest, design.directory));
-      toast(t("tweaksAsked"));
-    } catch (error) {
-      fail(error);
-    } finally {
-      renderTweakButtons();
-    }
   }
 
   // ---- Designs -----------------------------------------------------------------------------
@@ -2254,7 +1363,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
 
   function openMenu(): void {
     closeMenu();
-    closeDeliverPanel(false);
+    deliver.close(false);
     menu = el("div", "dc-menu");
     menu.setAttribute("role", "menu");
     menu.dataset.testid = "design-canvas-menu";
@@ -2371,11 +1480,11 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       await api.renameDesign(summary.slug, title);
       if (list) list = { ...list, designs: list.designs.map((d) => (d.slug === summary.slug ? { ...d, title } : d)) };
       renderPicker();
-      renderDeliverPanel();
+      deliver.render();
       await loadList();
     } catch (error) {
       fail(error);
-      renderDeliverPanel();
+      deliver.render();
     }
   }
 
@@ -2384,11 +1493,11 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     confirm.disabled = true;
     try {
       const where = await api.deleteDesign(summary.slug);
-      deliverAsking = false;
+      deliver.clearAsking();
       toast(t("designDeleted", { title: titleOf(summary), path: where }));
       if (slug === summary.slug) await selectDesign(null);
       await loadList();
-      renderDeliverPanel();
+      deliver.render();
     } catch (error) {
       confirm.disabled = false;
       fail(error);
@@ -2488,70 +1597,10 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   /** The modal every shortcut the canvas handles is listed in, opened from the ? key or its button. */
   function openShortcuts(): void {
     closeModal();
-    const groups: Array<[string, Array<[string, string]>]> = [
-      [
-        t("shortcutsTools"),
-        [
-          ["P", t("toolRun")],
-          ["?", t("shortcutsTitle")],
-        ],
-      ],
-      [
-        t("shortcutsView"),
-        [
-          ["⌘/Ctrl +", t("shortcutZoomIn")],
-          ["⌘/Ctrl −", t("shortcutZoomOut")],
-          ["⌘/Ctrl 0", t("shortcutFit")],
-          ["Shift+G", t("shortcutGuides")],
-          [t("keySpace"), t("shortcutPan")],
-        ],
-      ],
-      [
-        t("shortcutsEdit"),
-        [
-          ["⌘/Ctrl Z", t("undo")],
-          ["⇧⌘/Ctrl Z", t("redo")],
-          [t("keyEnter"), t("shortcutEditText")],
-          ["↑ ↓ ← →", t("shortcutNudge")],
-          ["Esc", t("shortcutEscape")],
-        ],
-      ],
-      [t("shortcutsRun"), [[t("keyHover"), t("shortcutRun")]]],
-    ];
-    modal = el("div", "dc-modal");
-    modal.dataset.testid = "design-canvas-shortcuts";
-    modal.addEventListener("pointerdown", (event) => {
-      if (event.target === modal) closeModal();
-    });
-    const card = el("div", "dc-card dc-shortcuts");
-    card.setAttribute("role", "dialog");
-    card.setAttribute("aria-modal", "true");
-    const titleId = "dc-shortcuts-title";
-    card.setAttribute("aria-labelledby", titleId);
-    const head = el("div", "dc-shortcuts-head");
-    const title = el("h2", "", t("shortcutsTitle"));
-    title.id = titleId;
-    const close = button(t("close"), "close", closeModal, "dc-btn dc-icon");
-    head.append(title, close);
-    const body = el("div", "dc-shortcuts-groups");
-    for (const [name, rows] of groups) {
-      const group = el("div", "dc-shortcuts-group");
-      group.append(el("h3", "", name));
-      for (const [keys, action] of rows) {
-        const row = el("div", "dc-shortcut");
-        const column = el("span", "dc-keys");
-        const kbd = el("kbd");
-        kbd.textContent = keys;
-        column.append(kbd);
-        row.append(column, el("span", "", action));
-        group.append(row);
-      }
-      body.append(group);
-    }
-    card.append(head, body);
-    modal.append(card);
+    const built = buildShortcutsModal(dom, t, closeModal);
+    modal = built.modal;
     root.append(modal);
-    close.focus();
+    built.close.focus();
   }
 
   async function selectDesign(next: string | null): Promise<void> {
@@ -2559,36 +1608,15 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     slug = next;
     options.onSlugChange(next);
     design = null;
-    // A reload skipped while editing belonged to the design being left.
-    latestVersion = null;
-    clearTimeout(quietTimer ?? undefined);
-    quietTimer = null;
-    // A rebuild underway belongs to the design being left.
-    clearFeedRetry("design");
-    designFeed();
-    if (feedDown.design) retryFeed("design");
+    feeds.onDesignSelected();
     comments = [];
-    // Undo entries name artboards of the design they came from, so they must not outlive it.
-    undoStack.length = 0;
-    redoStack.length = 0;
-    tweakValues = {};
-    sentVars.clear();
-    tweaksRendered = "";
-    tweakShown = null;
-    tweakHoverNames = [];
+    history.clear();
+    tweaks.onDesignSwitched();
     updateNotice = null;
     queuedSend = false;
     clearBoards();
     userMoved = false;
-    // The report on screen belongs to the design it was published from.
-    report = null;
-    publishing = false;
-    publishingError = null;
-    handingOff = false;
-    publishToken++;
-    handoffToken++;
-    closeDeliverPanel(false);
-    updateDeliverButton();
+    deliver.resetForDesignSwitch();
     renderPicker();
     renderSide();
     if (!next) return;
@@ -2628,7 +1656,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         };
       }
       // Values the user is still changing win over the saved ones.
-      if (!tweakSave && tweaksInFlight === 0) tweakValues = next.tweakValues;
+      tweaks.onDesignLoaded(next.tweakValues);
       // The design reads fine when only its comments do not; say so without failing the canvas.
       showBanner(
         next.error ?? (next.commentsError ? `${t("comments")}: ${next.commentsError}` : null),
@@ -2637,9 +1665,9 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       if (next.manifest) syncBoards(next);
       else clearBoards();
       refreshComments();
-      renderTweaks();
-      sendTweaks();
-      sendTweakScan();
+      tweaks.render();
+      tweaks.sendTweaks();
+      tweaks.sendTweakScan();
     } catch (error) {
       if (slug === wanted) showBanner(describeError(error));
     }
@@ -2667,180 +1695,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       await selectDesign(slugs[0] ?? null);
     } else if (changed) {
       await loadDesign();
-    }
-  }
-
-  // ---- Change feed -------------------------------------------------------------------------
-
-  /** Whether a feed has failed since it last spoke; polling covers a feed that is down. */
-  const feedDown = { list: !api.watchList, design: !api.watchDesign };
-  let tickTimer: ReturnType<typeof setInterval> | null = null;
-  let stopListFeed: (() => void) | null = null;
-  let stopDesignFeed: (() => void) | null = null;
-  /** The version a feed last pushed for the design on screen. */
-  let latestVersion: string | null = null;
-  let quietTimer: ReturnType<typeof setTimeout> | null = null;
-  let ticking = false;
-  let tickCount = 0;
-  /** The version the list feed pushed last; its hash covers more than `list_designs` does. */
-  let feedListVersion: string | null = null;
-  /** Rebuilding a feed is paced: 1s, 2s, 4s … capped at `FEED_RETRY_MAX`. */
-  const feedRetry: Record<FeedKind, { timer: ReturnType<typeof setTimeout> | null; step: number }> = {
-    list: { timer: null, step: 0 },
-    design: { timer: null, step: 0 },
-  };
-
-  /** Reloading under an open comment box or while the user types in a page would lose their work. */
-  function busy(): boolean {
-    return popoverEditing() || [...boards.values()].some((board) => board.editing);
-  }
-
-  function startPolling(): void {
-    if (tickTimer || destroyed) return;
-    tickTimer = setInterval(() => void tick(), options.pollMs ?? 1500);
-    void tick();
-  }
-
-  function stopPolling(): void {
-    clearInterval(tickTimer ?? undefined);
-    tickTimer = null;
-  }
-
-  function syncPolling(): void {
-    if (feedDown.list || feedDown.design) startPolling();
-    else stopPolling();
-  }
-
-  function feedAlive(kind: FeedKind): void {
-    feedDown[kind] = false;
-    clearFeedRetry(kind);
-    syncPolling();
-  }
-
-  function clearFeedRetry(kind: FeedKind): void {
-    const retry = feedRetry[kind];
-    clearTimeout(retry.timer ?? undefined);
-    retry.timer = null;
-    retry.step = 0;
-  }
-
-  /** Polling only covers a failed feed; rebuilding it is what brings live updates back. */
-  function retryFeed(kind: FeedKind): void {
-    const retry = feedRetry[kind];
-    if (retry.timer || destroyed) return;
-    const delay = Math.min(FEED_RETRY_MIN * 2 ** retry.step, FEED_RETRY_MAX);
-    retry.step += 1;
-    retry.timer = setTimeout(() => {
-      retry.timer = null;
-      if (destroyed) return;
-      if (kind === "list") listFeed();
-      else designFeed();
-      confirmFeed(kind);
-    }, delay);
-  }
-
-  /**
-   * A rebuilt feed cannot vouch for itself: one read over the API says the daemon answers again,
-   * which ends both the polling and the retries once it does.
-   */
-  function confirmFeed(kind: FeedKind): void {
-    if (kind === "list") {
-      void loadList().then(
-        () => {
-          if (!destroyed) feedAlive("list");
-        },
-        () => retryFeed("list"),
-      );
-      return;
-    }
-    const wanted = slug;
-    if (!wanted) return;
-    void api.getDesignVersion(wanted).then(
-      (version) => {
-        if (destroyed || slug !== wanted) return;
-        feedAlive("design");
-        latestVersion = version;
-        if (!design || version === design.version) return;
-        if (busy()) retryWhenQuiet();
-        else void loadDesign().catch(() => {});
-      },
-      () => {
-        if (!destroyed && slug === wanted) retryFeed("design");
-      },
-    );
-  }
-
-  function feedFailed(kind: FeedKind, message: string): void {
-    if (!feedDown[kind]) console.warn(`[design-canvas] live updates failed: ${message}`);
-    feedDown[kind] = true;
-    syncPolling();
-    retryFeed(kind);
-  }
-
-  function listFeed(): void {
-    stopListFeed?.();
-    stopListFeed = null;
-    if (!api.watchList) return;
-    stopListFeed = api.watchList(
-      (version) => {
-        if (destroyed) return;
-        feedAlive("list");
-        // The feed hashes every workspace it watches, so its version never matches `list_designs`;
-        // a version it has not pushed before is what says the list may have changed.
-        if (version === feedListVersion) return;
-        feedListVersion = version;
-        void loadList().catch(() => {});
-      },
-      (message) => feedFailed("list", message),
-    );
-  }
-
-  function designFeed(): void {
-    stopDesignFeed?.();
-    stopDesignFeed = null;
-    if (!slug || !api.watchDesign) return;
-    const wanted = slug;
-    stopDesignFeed = api.watchDesign(
-      wanted,
-      (version) => {
-        if (destroyed || slug !== wanted) return;
-        feedAlive("design");
-        latestVersion = version;
-        if (!design || version === design.version) return;
-        if (busy()) retryWhenQuiet();
-        else void loadDesign().catch(() => {});
-      },
-      (message) => feedFailed("design", message),
-    );
-  }
-
-  /** A change that arrived while the user was editing loads once the editing ends. */
-  function retryWhenQuiet(): void {
-    if (quietTimer || destroyed) return;
-    quietTimer = setTimeout(() => {
-      quietTimer = null;
-      if (destroyed) return;
-      if (busy()) {
-        retryWhenQuiet();
-        return;
-      }
-      if (latestVersion && latestVersion !== design?.version) void loadDesign().catch(() => {});
-    }, 1000);
-  }
-
-  async function tick(): Promise<void> {
-    if (ticking || destroyed || doc.hidden) return;
-    ticking = true;
-    try {
-      if (tickCount++ % 3 === 0) await loadList();
-      if (slug && design && !popoverEditing() && ![...boards.values()].some((board) => board.editing)) {
-        const version = await api.getDesignVersion(slug);
-        if (!destroyed && version !== design.version) await loadDesign();
-      }
-    } catch {
-      // A failed poll is retried on the next tick.
-    } finally {
-      ticking = false;
     }
   }
 
@@ -2875,10 +1729,11 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         post(board, { type: "guides", on: guides });
         post(board, { type: "zoom", zoom: view.zoom });
         post(board, { type: "link-titles", entries: linkTitles() });
-        sendTweaks(board);
-        sendTweakScan(board);
+        tweaks.sendTweaks(board);
+        tweaks.sendTweakScan(board);
         sendLayers(board);
-        if (tweakShown) post(board, { type: "tweak-show", name: tweakShown });
+        const shown = tweaks.getShown();
+        if (shown) post(board, { type: "tweak-show", name: shown });
         sendPins();
         resize(board, message.height);
         break;
@@ -2904,10 +1759,10 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         if (!handleKey(message.key, message.meta, message.shift) && message.key === "Escape") options.onEscape?.();
         break;
       case "moved":
-        if (mode === "comment" || mode === "move") queueMove(board, message.dcId, message.before, message.after);
+        if (mode === "comment" || mode === "move") history.queueMove(board, message.dcId, message.before, message.after);
         break;
       case "text-edited":
-        if (mode === "comment" || mode === "move") void textEdited(board, message.target, message.before, message.after);
+        if (mode === "comment" || mode === "move") void history.textEdited(board, message.target, message.before, message.after);
         break;
       case "editing":
         board.editing = message.on;
@@ -2915,12 +1770,11 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         break;
       case "tweak-uses":
         board.tweakCounts = message.counts;
-        renderUses();
-        refreshBadges();
+        tweaks.renderUses();
+        tweaks.refreshBadges();
         break;
       case "tweak-hover":
-        tweakHoverNames = message.names;
-        renderUses();
+        tweaks.onHoverNames(message.names);
         break;
       case "uneditable": {
         const now = Date.now();
@@ -3076,20 +1930,13 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   // A press anywhere else, or into an artboard (which takes focus), closes the design menu.
   const closeMenuOutside = (event: PointerEvent) => {
     const target = event.target as Node;
-    if (deliverPanel && !deliverPanel.node.contains(target) && !deliverPanel.anchor.contains(target)) closeDeliverPanel(false);
+    if (deliver.isOpen() && !deliver.contains(target)) deliver.close(false);
     if (menu && !menu.contains(target) && !picker.contains(target)) closeMenu();
   };
   doc.addEventListener("pointerdown", closeMenuOutside, true);
   win.addEventListener("blur", closeMenu);
   // A slider dragged past its row keeps the outlines until it is let go.
-  const endTweakDrag = (event: PointerEvent) => {
-    if (!tweakDragging) return;
-    tweakDragging = false;
-    // The pointer was captured by the slider: show whichever tweak it is over now.
-    const row = (doc.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null)?.closest?.(".dc-tweak");
-    const over = [...tweakRows.values()].find((entry) => entry.row === row);
-    showTweak(over ? over.tweak.var : null);
-  };
+  const endTweakDrag = (event: PointerEvent) => tweaks.onPointerUp(event);
   win.addEventListener("pointerup", endTweakDrag);
   resolvedBox.addEventListener("change", () => {
     showResolved = resolvedBox.checked;
@@ -3108,9 +1955,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   if (!options.embeddedWorkspace) setSide(host.clientWidth >= 900);
   renderSide();
   applyView();
-  listFeed();
-  designFeed();
-  syncPolling();
+  feeds.start();
 
   function renderStatus(): void {
     status.innerHTML = "";
@@ -3157,14 +2002,8 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     },
     destroy() {
       destroyed = true;
-      for (const key of [...pendingMoves.keys()]) void flush(key);
-      stopListFeed?.();
-      stopDesignFeed?.();
-      stopPolling();
-      clearFeedRetry("list");
-      clearFeedRetry("design");
-      clearTimeout(quietTimer ?? undefined);
-      quietTimer = null;
+      history.flushAll();
+      feeds.destroy();
       if (toastTimer) clearTimeout(toastTimer);
       resizeObserver.disconnect();
       win.removeEventListener("message", onMessage);
