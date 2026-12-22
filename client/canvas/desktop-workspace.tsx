@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { openExternalUrl, usePaseo } from "@getpaseo/plugin/client";
+import { usePaseo } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { copyText, Icon, useToast } from "@getpaseo/plugin/client/react-native";
@@ -20,14 +20,16 @@ import {
 } from "../../shared/canvas/view";
 import type { DesignLibraryEntryView } from "../../shared/report";
 import { DesktopDecisionCard, DesktopOverview } from "./desktop-overview";
+import { DesktopPresent } from "./desktop-present";
 import { DesktopReport, FONT } from "./desktop-report";
 import { describeError, type CallRpc } from "./types";
 import { toneColor } from "../kit";
+import { openExternalLink } from "../open-url";
 import { approveDesignRpc, discardRevisionRpc, handoffDesignRpc, publishDesignRpc, resolveDecisionRpc, startRevisionRpc, syncRevisionToDevRpc } from "./workflow-actions";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 type TranslateMessages = (key: string, values?: Record<string, string>) => string;
-type Mode = { kind: "overview" } | { kind: "board" } | { kind: "report"; id: string };
+type Mode = { kind: "overview" } | { kind: "present" } | { kind: "board" } | { kind: "report"; id: string };
 type DrawerTab = "comments" | "decisions" | "baselines" | "tweaks";
 type ConfirmKind = "approve" | "sync" | "discard";
 
@@ -118,6 +120,7 @@ export function DesktopWorkspace({
   const [mode, setMode] = useState<Mode>({ kind: "overview" });
   const [selectedArtboard, setSelectedArtboard] = useState<string | null>(null);
   const [boardFocusSeq, setBoardFocusSeq] = useState(0);
+  const [presentFocusSeq, setPresentFocusSeq] = useState(0);
   const [baselineVersion, setBaselineVersion] = useState<string | null>(null);
   const [baselineMenuOpen, setBaselineMenuOpen] = useState(false);
   const [leftOpen, setLeftOpen] = useState(true);
@@ -135,6 +138,22 @@ export function DesktopWorkspace({
 
   const [pendingCommentFocus, setPendingCommentFocus] = useState<string | null>(null);
   const focusedSelectionRef = useRef<string | null>(null);
+  // Escape closes open header menus before reaching the outer dialog.
+  useEffect(() => {
+    if (!baselineMenuOpen && !moreOpen) return;
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      setBaselineMenuOpen(false);
+      setMoreOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [baselineMenuOpen, moreOpen]);
+
   // Escape closes only the confirmation card, never the surrounding design dialog.
   useEffect(() => {
     if (!confirm) return;
@@ -399,7 +418,7 @@ export function DesktopWorkspace({
 
   const openShareUrl = useCallback(async (url: string) => {
     try {
-      await openExternalUrl(url);
+      await openExternalLink(url);
     } catch {
       await copyUrl(url);
     }
@@ -547,6 +566,21 @@ export function DesktopWorkspace({
     setSelectedArtboard(artboardId);
     if (artboardId) setBoardFocusSeq(seq => seq + 1);
     setMode({ kind: "board" });
+  };
+  const openPresent = (artboardId: string | null = null) => {
+    setBaselineVersion(null);
+    const firstId = artboardId ?? selectedArtboard ?? displayedView?.artboards[0]?.id ?? null;
+    setSelectedArtboard(firstId);
+    if (artboardId) setPresentFocusSeq(seq => seq + 1);
+    setMode({ kind: "present" });
+  };
+  const selectCatalogArtboard = (artboardId: string) => {
+    if (mode.kind === "present" && !baselineVersion) {
+      setSelectedArtboard(artboardId);
+      setPresentFocusSeq(seq => seq + 1);
+      return;
+    }
+    openBoard(artboardId);
   };
   const openOverview = () => {
     setBaselineVersion(null);
@@ -712,30 +746,36 @@ export function DesktopWorkspace({
   const reports = view?.reports ?? [];
   const topBarPadding = needsMacTrafficLightPadding(fullscreen) ? { paddingLeft: 80, paddingRight: 14 } : { paddingHorizontal: 14 };
 
+  const menuOpen = baselineMenuOpen || moreOpen;
+  const closeMenus = () => { setBaselineMenuOpen(false); setMoreOpen(false); };
+  const dropdownShadow = { boxShadow: "0px 12px 32px rgba(15, 23, 42, 0.18)" } as object;
+
   return (
-    <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 50, ...topBarPadding, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+    <View style={{ flex: 1, minHeight: 0, position: "relative" as never, backgroundColor: colors.surface0 }}>
+      {menuOpen ? <Pressable testID="topbar-menu-backdrop" accessibilityRole="button" accessibilityLabel={t("close")} onPress={closeMenus}
+        style={{ position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 45 }} /> : null}
+      <View style={{ position: "relative" as never, zIndex: 50, overflow: "visible" as never, flexDirection: "row", alignItems: "center", gap: 8, minHeight: 50, ...topBarPadding, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
         <Icon name="Palette" size={16} color={accentMark} />
         <Text numberOfLines={1} style={{ flexShrink: 1, maxWidth: 400, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{manifest?.title ?? entry.title ?? t("panelTitle")}</Text>
         {statusLabel ? <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 9, backgroundColor: toneColor(theme, statusTone, "soft"), borderWidth: 1, borderColor: toneColor(theme, statusTone, "line") }}>
           <Text style={{ color: toneColor(theme, statusTone, "text"), fontSize: FONT.meta, fontWeight: "600" }}>{statusLabel}</Text>
         </View> : null}
-        {workflow ? <View style={{ position: "relative" as never }}>
-          <Pressable accessibilityRole="button" accessibilityLabel={t("desktopBaselinePicker")} onPress={() => setBaselineMenuOpen(value => !value)}
-            style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 30, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: baselineVersion ? colors.accent : colors.border, backgroundColor: colors.surface0 }}>
+        {workflow ? <View style={{ position: "relative" as never, zIndex: baselineMenuOpen ? 60 : 1 }}>
+          <Pressable accessibilityRole="button" accessibilityLabel={t("desktopBaselinePicker")} onPress={() => { setMoreOpen(false); setBaselineMenuOpen(value => !value); }}
+            style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 30, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: baselineVersion || baselineMenuOpen ? colors.accent : colors.border, backgroundColor: colors.surface0 }}>
             <Text numberOfLines={1} style={{ color: baselineVersion ? accentText : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{baselineLabel}</Text>
             <Text style={{ color: muted, fontSize: FONT.meta }}>▾</Text>
           </Pressable>
-          {baselineMenuOpen ? <View style={{ position: "absolute" as never, top: 34, left: 0, minWidth: 240, padding: 4, gap: 2, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, zIndex: 30 }}>
+          {baselineMenuOpen ? <View testID="baseline-dropdown" style={{ position: "absolute" as never, top: 36, left: 0, minWidth: 248, padding: 6, gap: 2, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, zIndex: 60, ...dropdownShadow }}>
             <Pressable accessibilityRole="button" accessibilityLabel={t("desktopBaselineWorkingOption", { version: workflow.workingVersion })}
               onPress={() => { setBaselineVersion(null); setBaselineMenuOpen(false); }}
-              style={{ paddingHorizontal: 8, minHeight: 30, justifyContent: "center", borderRadius: 6, backgroundColor: baselineVersion === null ? colors.surface2 : "transparent" }}>
+              style={{ paddingHorizontal: 10, minHeight: 32, justifyContent: "center", borderRadius: 6, backgroundColor: baselineVersion === null ? colors.surface2 : "transparent" }}>
               <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: baselineVersion === null ? "600" : "400" }}>{t("desktopBaselineWorkingOption", { version: workflow.workingVersion })}</Text>
             </Pressable>
             {[...workflow.baselines].reverse().map(baseline => (
               <Pressable key={baseline.version} accessibilityRole="button" accessibilityLabel={t("desktopBaselineOption", { version: baseline.version })}
                 onPress={() => { setBaselineVersion(baseline.version); setBaselineMenuOpen(false); }}
-                style={{ paddingHorizontal: 8, minHeight: 30, justifyContent: "center", borderRadius: 6, backgroundColor: baselineVersion === baseline.version ? colors.surface2 : "transparent" }}>
+                style={{ paddingHorizontal: 10, minHeight: 32, justifyContent: "center", borderRadius: 6, backgroundColor: baselineVersion === baseline.version ? colors.surface2 : "transparent" }}>
                 <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: baselineVersion === baseline.version ? "600" : "400" }}>{t("desktopBaselineOption", { version: baseline.version })}</Text>
               </Pressable>
             ))}
@@ -743,41 +783,49 @@ export function DesktopWorkspace({
         </View> : null}
         <View style={{ flex: 1 }} />
         {actionBusy ? <Text style={{ color: muted, fontSize: FONT.meta }}>{t("loading")}</Text> : null}
-        {!isReadOnly && workflow?.state === "drafting" && starter ? <Pressable accessibilityRole="button" accessibilityLabel={t("actionConfirmDesign")} disabled={actionBusy !== null} onPress={() => { setActionError(null); setConfirm("approve"); }}
+        <Pressable accessibilityRole="button" accessibilityLabel={t("desktopPresentShort")}
+          onPress={() => { closeMenus(); if (mode.kind === "present") openBoard(selectedArtboard); else openPresent(); }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1,
+            borderColor: mode.kind === "present" ? toneColor(theme, "accent", "line") : colors.border,
+            backgroundColor: mode.kind === "present" ? toneColor(theme, "accent", "soft") : colors.surface1 }}>
+          <Icon name="Presentation" size={14} color={mode.kind === "present" ? accentMark : colors.foregroundMuted} />
+          <Text style={{ color: mode.kind === "present" ? accentText : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopPresentShort")}</Text>
+        </Pressable>
+        {!isReadOnly && workflow?.state === "drafting" && starter ? <Pressable accessibilityRole="button" accessibilityLabel={t("actionConfirmDesign")} disabled={actionBusy !== null} onPress={() => { closeMenus(); setActionError(null); setConfirm("approve"); }}
           style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, opacity: actionBusy ? 0.5 : 1 }}>
           <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("actionConfirmDesign")}</Text>
         </Pressable> : null}
-        <Pressable accessibilityRole="button" accessibilityLabel={t("desktopDrawerToggle")} onPress={() => setDrawerOpen(value => !value)}
+        <Pressable accessibilityRole="button" accessibilityLabel={t("desktopDrawerToggle")} onPress={() => { closeMenus(); setDrawerOpen(value => !value); }}
           style={{ flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: drawerOpen ? colors.accent : colors.border, backgroundColor: drawerOpen ? colors.surface2 : colors.surface1 }}>
           <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopDrawerToggle")}</Text>
           {countBadge(openComments.length, "warning")}
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={t("desktopShare")} disabled={!manifest || actionBusy !== null} onPress={() => void publishAction()}
+        <Pressable accessibilityRole="button" accessibilityLabel={t("desktopShare")} disabled={!manifest || actionBusy !== null} onPress={() => { closeMenus(); void publishAction(); }}
           style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, opacity: manifest ? 1 : 0.5 }}>
           <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopShare")}</Text>
         </Pressable>
-        <Pressable accessibilityRole="button" accessibilityLabel={primary.label} disabled={primary.disabled || !workflow} onPress={primary.onPress}
+        <Pressable accessibilityRole="button" accessibilityLabel={primary.label} disabled={primary.disabled || !workflow} onPress={() => { closeMenus(); primary.onPress(); }}
           style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, backgroundColor: colors.accent, opacity: primary.disabled || !workflow ? 0.5 : 1 }}>
           <Text style={{ color: colors.accentForeground, fontSize: FONT.small, fontWeight: "600" }}>{primary.label}</Text>
         </Pressable>
-        <View style={{ position: "relative" as never }}>
-          <Pressable accessibilityRole="button" accessibilityLabel={t("more")} onPress={() => setMoreOpen(value => !value)}
-            style={{ minHeight: 30, minWidth: 30, alignItems: "center", justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+        <View style={{ position: "relative" as never, zIndex: moreOpen ? 60 : 1 }}>
+          <Pressable accessibilityRole="button" accessibilityLabel={t("more")} onPress={() => { setBaselineMenuOpen(false); setMoreOpen(value => !value); }}
+            style={{ minHeight: 30, minWidth: 30, alignItems: "center", justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: moreOpen ? colors.accent : colors.border, backgroundColor: colors.surface1 }}>
             <Icon name="MoreHorizontal" size={16} color={colors.foregroundMuted} />
           </Pressable>
-          {moreOpen ? <View style={{ position: "absolute" as never, top: 34, right: 0, minWidth: 200, padding: 4, gap: 2, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, zIndex: 30 }}>
+          {moreOpen ? <View testID="more-dropdown" style={{ position: "absolute" as never, top: 36, right: 0, minWidth: 200, padding: 6, gap: 2, borderRadius: 10, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, zIndex: 60, ...dropdownShadow }}>
             {onRenameDesign ? <Pressable accessibilityRole="button" accessibilityLabel={t("renameDesign")} onPress={() => { setMoreOpen(false); onRenameDesign(); }}
-              style={{ paddingHorizontal: 8, minHeight: 32, justifyContent: "center", borderRadius: 6 }}>
+              style={{ paddingHorizontal: 10, minHeight: 32, justifyContent: "center", borderRadius: 6 }}>
               <Text style={{ color: colors.foreground, fontSize: FONT.small }}>{t("renameDesign")}</Text>
             </Pressable> : null}
             {!isReadOnly && workflow?.state === "approved" ? <Pressable accessibilityRole="button" accessibilityLabel={t("desktopStartRevision")} disabled={actionBusy !== null}
               onPress={() => { setMoreOpen(false); void startRevisionAction(); }}
-              style={{ paddingHorizontal: 8, minHeight: 32, justifyContent: "center", borderRadius: 6 }}>
+              style={{ paddingHorizontal: 10, minHeight: 32, justifyContent: "center", borderRadius: 6 }}>
               <Text style={{ color: colors.foreground, fontSize: FONT.small }}>{t("desktopStartRevision")}</Text>
             </Pressable> : null}
             {!isReadOnly && workflow?.state === "revising" ? <Pressable accessibilityRole="button" accessibilityLabel={t("menuDiscardRevision")} disabled={actionBusy !== null}
               onPress={() => { setMoreOpen(false); setActionError(null); setConfirm("discard"); }}
-              style={{ paddingHorizontal: 8, minHeight: 32, justifyContent: "center", borderRadius: 6 }}>
+              style={{ paddingHorizontal: 10, minHeight: 32, justifyContent: "center", borderRadius: 6 }}>
               <Text style={{ color: danger, fontSize: FONT.small }}>{t("menuDiscardRevision")}</Text>
             </Pressable> : null}
           </View> : null}
@@ -829,6 +877,9 @@ export function DesktopWorkspace({
               leading: <Icon name="FileText" size={14} color={mode.kind === "overview" && !baselineVersion ? accentMark : muted} />,
               trailing: countBadge(openDecisionList.length, "warning"),
             })}
+            {navRow("present", t("desktopPresentMode"), mode.kind === "present" && !baselineVersion, () => openPresent(), {
+              leading: <Icon name="Presentation" size={14} color={mode.kind === "present" && !baselineVersion ? accentMark : muted} />,
+            })}
             {navRow("all", t("desktopAllArtboards"), mode.kind === "board" && !baselineVersion && selectedArtboard === null, () => openBoard(null), {
               leading: <Icon name="LayoutGrid" size={14} color={mode.kind === "board" && !baselineVersion && selectedArtboard === null ? accentMark : muted} />,
             })}
@@ -852,7 +903,7 @@ export function DesktopWorkspace({
               }
               if (artboards.length === 1) {
                 const artboard = artboards[0]!;
-                const active = mode.kind === "board" && !baselineVersion && selectedArtboard === artboard.id;
+                const active = (mode.kind === "board" || mode.kind === "present") && !baselineVersion && selectedArtboard === artboard.id;
                 const artboardParsed = splitChapterNumber(artboard.title);
                 const num = artboardParsed.num ?? stageParsed.num;
                 const displayLabel = artboardParsed.num ? artboardParsed.label : artboard.title;
@@ -860,7 +911,7 @@ export function DesktopWorkspace({
                 const artboardChange = workflow ? pendingChangeOf(artboard.id, workflow.pendingChanges) : undefined;
                 if (artboardChange) combinedMarks.add(artboardChange.kind);
                 const artboardComments = openByArtboard.get(artboard.id) ?? 0;
-                return navRow(`board:${artboard.id}`, artboard.title, active, () => openBoard(artboard.id), {
+                return navRow(`board:${artboard.id}`, artboard.title, active, () => selectCatalogArtboard(artboard.id), {
                   displayLabel,
                   leading: num ? chapterIndex(num, active) : <Icon name="Frame" size={13} color={active ? accentMark : muted} />,
                   trailing: (combinedMarks.size > 0 || artboardComments > 0) ? <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
@@ -871,7 +922,7 @@ export function DesktopWorkspace({
               }
               return <View key={stage.id} style={{ gap: 2, marginTop: 8 }}>
                 <Pressable accessibilityRole="button" accessibilityLabel={stage.title}
-                  onPress={() => openBoard(artboards[0]?.id ?? null)}
+                  onPress={() => { const first = artboards[0]?.id; if (first) selectCatalogArtboard(first); else openBoard(null); }}
                   style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 26, paddingHorizontal: 10, borderRadius: 6, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
                   {stageParsed.num ? chapterIndex(stageParsed.num, false) : null}
                   <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{stageParsed.label}</Text>
@@ -880,10 +931,10 @@ export function DesktopWorkspace({
                 </Pressable>
                 <View style={{ marginLeft: 16, paddingLeft: 8, borderLeftWidth: 1, borderLeftColor: colors.border, gap: 2 }}>
                   {artboards.map(artboard => {
-                    const active = mode.kind === "board" && !baselineVersion && selectedArtboard === artboard.id;
+                    const active = (mode.kind === "board" || mode.kind === "present") && !baselineVersion && selectedArtboard === artboard.id;
                     const change = workflow ? pendingChangeOf(artboard.id, workflow.pendingChanges) : undefined;
                     const artboardComments = openByArtboard.get(artboard.id) ?? 0;
-                    return navRow(`board:${artboard.id}`, artboard.title, active, () => openBoard(artboard.id), {
+                    return navRow(`board:${artboard.id}`, artboard.title, active, () => selectCatalogArtboard(artboard.id), {
                       compact: true,
                       trailing: (change || artboardComments > 0) ? <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                         {change ? markBadge(change.kind) : null}
@@ -898,10 +949,10 @@ export function DesktopWorkspace({
             {other.length > 0 ? <View style={{ gap: 2, marginTop: groups.length > 0 ? 8 : 0 }}>
               {groups.length > 0 ? <Text style={{ paddingHorizontal: 10, marginBottom: 2, color: muted, fontSize: 11, fontWeight: "600" }}>{t("catalogOther")}</Text> : null}
               {other.map(artboard => {
-                const active = mode.kind === "board" && !baselineVersion && selectedArtboard === artboard.id;
+                const active = (mode.kind === "board" || mode.kind === "present") && !baselineVersion && selectedArtboard === artboard.id;
                 const change = workflow ? pendingChangeOf(artboard.id, workflow.pendingChanges) : undefined;
                 const artboardComments = openByArtboard.get(artboard.id) ?? 0;
-                return navRow(`other:${artboard.id}`, artboard.title, active, () => openBoard(artboard.id), {
+                return navRow(`other:${artboard.id}`, artboard.title, active, () => selectCatalogArtboard(artboard.id), {
                   leading: <Icon name="Frame" size={13} color={active ? accentMark : muted} />,
                   trailing: (change || artboardComments > 0) ? <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                     {change ? markBadge(change.kind) : null}
@@ -950,7 +1001,18 @@ export function DesktopWorkspace({
                 <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopBackToWorking")}</Text>
               </Pressable>
             </View> : null}
-            <View style={{ flex: 1, minHeight: 0, alignItems: "center" }}>
+            {displayedView && mode.kind === "present" ? (
+              <DesktopPresent
+                theme={theme}
+                view={displayedView}
+                t={t}
+                openByArtboard={openByArtboard}
+                focusArtboardId={selectedArtboard}
+                focusSeq={presentFocusSeq}
+                onActiveArtboardChange={setSelectedArtboard}
+                onAnnotateArtboard={id => openBoard(id)}
+              />
+            ) : <View style={{ flex: 1, minHeight: 0, alignItems: "center" }}>
               <View style={{ width: "100%", maxWidth: 860, flex: 1, minHeight: 0, overflow: "scroll" as never }}>
                 {!displayedView ? <View style={{ padding: 24 }}><Text style={{ color: baselineQuery.isError ? danger : muted, fontSize: FONT.small }}>
                   {baselineQuery.isError ? t("desktopBaselineLoadFailed", { error: describeError(baselineQuery.error) }) : query.isError ? t("error", { error: describeError(query.error) }) : query.isPending || baselineQuery.isPending ? t("loading") : t("desktopNoDesign")}
@@ -963,7 +1025,7 @@ export function DesktopWorkspace({
                         openBoard(first?.id ?? null);
                       }} onOpenReport={openReport} onResolveDecision={resolveDecisionAction} />}
               </View>
-            </View>
+            </View>}
           </View> : null}
           {confirmCard}
         </View>

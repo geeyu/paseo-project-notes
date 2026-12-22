@@ -320,6 +320,9 @@ describe("single-design share workbench", () => {
 
     const html = await readFile(path.join(built.dir, "index.html"), "utf8");
     expect(html).toContain("00 总览与决策");
+    expect(html).toContain("演讲模式（逐页连播）");
+    expect(html).toContain('id="view-deck"');
+    expect(html).toMatch(/<iframe class="deck-frame"[^>]*sandbox="allow-scripts"/);
     expect(html).toContain("01 概念与边界");
     expect(html).toContain("02 关键页面");
     expect(html).toContain("首页");

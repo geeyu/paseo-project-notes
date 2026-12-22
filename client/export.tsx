@@ -1,7 +1,8 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
+import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
+import { openExternalLink } from "./open-url";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
@@ -185,7 +186,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
 
   const openInBrowser = async (url: string) => {
     try {
-      await openExternalUrl(url);
+      await openExternalLink(url);
     } catch (failure) {
       toast.show(t("launchUi.openFailed", { error: errorMessage(failure, "") }), { variant: "error" });
     }

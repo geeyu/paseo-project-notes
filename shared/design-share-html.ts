@@ -19,7 +19,7 @@ const DESIGN_SHARE_FRAME_MARKER = "/*design-share-frame/1*/";
 export const DESIGN_SHARE_FRAME_SCRIPT = [
   DESIGN_SHARE_FRAME_MARKER,
   "(function(){if(!window.parent||window.parent===window)return;",
-  "var M='design-share/1',last=-1,raf=0;",
+  "var M='design-share/1',last=-1,timer=0;",
   "function measure(){",
   "var b=document.body,d=document.documentElement;if(!b)return 0;",
   "var bottom=0,ch=b.children;",
@@ -36,14 +36,14 @@ export const DESIGN_SHARE_FRAME_SCRIPT = [
   "if(contentH>0&&bh<=window.innerHeight+extra+4&&dh<=window.innerHeight+extra+4)return contentH;",
   "return Math.ceil(Math.max(contentH,bh,dh));",
   "}",
-  "function send(){raf=0;var h=measure();if(!h||Math.abs(h-last)<2)return;last=h;try{window.parent.postMessage({mark:M,type:'size',height:h},'*');}catch(e){}}",
-  "function schedule(){if(!raf)raf=requestAnimationFrame(send);}",
-  "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',schedule);else schedule();",
-  "window.addEventListener('load',schedule);window.addEventListener('resize',schedule);",
+  "function send(){if(timer){clearTimeout(timer);timer=0;}var h=measure();if(!h||Math.abs(h-last)<2)return;last=h;try{window.parent.postMessage({mark:M,type:'size',height:h},'*');}catch(e){}}",
+  "function schedule(){if(!timer)timer=setTimeout(send,16);}",
+  "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',send);else send();",
+  "window.addEventListener('load',function(){send();setTimeout(send,120);});window.addEventListener('resize',schedule);",
   "if(document.fonts&&document.fonts.ready)document.fonts.ready.then(schedule).catch(function(){});",
   "if(typeof ResizeObserver==='function'){var ro=new ResizeObserver(schedule);if(document.documentElement)ro.observe(document.documentElement);if(document.body)ro.observe(document.body);}",
   "if(typeof MutationObserver==='function'){var mo=new MutationObserver(schedule);mo.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,characterData:true});}",
-  "window.addEventListener('message',function(ev){if(ev.data&&ev.data.mark===M&&ev.data.type==='ping'){last=-1;schedule();}});",
+  "window.addEventListener('message',function(ev){if(ev.data&&ev.data.mark===M&&ev.data.type==='ping'){last=-1;send();}});",
   "document.addEventListener('keydown',function(ev){if(ev.key!=='ArrowLeft'&&ev.key!=='ArrowRight')return;var tag=(ev.target&&ev.target.tagName)||'';if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;try{window.parent.postMessage({mark:M,type:'nav',delta:ev.key==='ArrowRight'?1:-1},'*');}catch(e){}});",
   "})();",
 ].join("");
@@ -70,6 +70,15 @@ const L = {
   navEmpty: "本章暂无画板", // i18n-ignore
   attachedReports: "内附报告", // i18n-ignore
   navOverview: "00 总览与决策", // i18n-ignore
+  navDeck: "演讲模式（逐页连播）", // i18n-ignore
+  modeDeck: "演讲模式", // i18n-ignore
+  modeSingle: "单页模式", // i18n-ignore
+  deckHint: "从上到下连贯浏览 · ← / → 切页 · 可直接点击原型交互", // i18n-ignore
+  deckCountPrefix: "共 ", // i18n-ignore
+  deckCountSuffix: " 页画板", // i18n-ignore
+  deckOpenSingle: "单页查看", // i18n-ignore
+  deckViewOverview: "查看总览与决策", // i18n-ignore
+  deckDirUp: "演讲 · 目录 ▴", // i18n-ignore
   overviewGoal: "设计目标", // i18n-ignore
   overviewSummary: "概要", // i18n-ignore
   overviewAudience: "目标用户", // i18n-ignore
@@ -186,9 +195,69 @@ function renderNavGroup(groups: StageGroup[], design: ReportDesign): string {
   ${design.reports.map(report => `<button type="button" class="nav-report" data-goto="report" data-id="${escapeHtml(report.id)}"><span class="nav-label">${escapeHtml(report.title)}</span><span class="nav-kind">${escapeHtml(REPORT_KIND_LABEL[report.kind] ?? report.kind)}</span></button>`).join("")}
 </div>`
     : "";
-  return `<button type="button" class="nav-overview active" data-goto="overview"><span class="nav-label">${L.navOverview}</span></button>
+  return `<button type="button" class="nav-overview" data-goto="overview"><span class="nav-label">${L.navOverview}</span></button>
+<button type="button" class="nav-deck active" data-goto="deck"><span class="nav-label">${L.navDeck}</span></button>
 ${stageMarkup}
 ${reports}`;
+}
+
+function isNearDuplicateSubtitle(stageTitle: string, boardTitle: string): boolean {
+  const a = stageTitle.replace(/^\d{2}[\s.、·:-]+/, "").trim();
+  const b = boardTitle.replace(/^\d{2}[\s.、·:-]+/, "").trim();
+  if (!a || !b) return true;
+  if (a === b || a.includes(b) || b.includes(a)) return true;
+  const prefix = Math.min(a.length, b.length, 6);
+  return prefix >= 4 && a.slice(0, prefix) === b.slice(0, prefix);
+}
+
+function renderDeckHtml(design: ReportDesign, groups: StageGroup[]): string {
+  const ordered: Array<{ artboard: ReportArtboard; stageTitle: string | null }> = [];
+  for (const group of groups) {
+    for (const artboard of group.artboards) {
+      ordered.push({
+        artboard,
+        stageTitle: group.stage.title && !isNearDuplicateSubtitle(group.stage.title, artboard.title) ? group.stage.title : null,
+      });
+    }
+  }
+  const total = ordered.length;
+  const overview = design.overview;
+  const summary = overview?.goal ?? overview?.summary ?? design.description ?? "";
+  const hasOverview = Boolean(summary || (design.workflow?.decisions?.length ?? 0) > 0 || (overview?.inScope?.length ?? 0) > 0);
+  const hero = `<header class="deck-hero">
+  <div class="deck-hero-main">
+    <div class="deck-hero-title-row"><h2>${escapeHtml(design.title || L.stageFallback)}</h2><span class="tag tag-success">${L.deckCountPrefix}${total}${L.deckCountSuffix}</span></div>
+    ${summary ? `<p class="deck-hero-desc">${escapeHtml(summary)}</p>` : ""}
+    <div class="deck-hero-hint">${L.deckHint}</div>
+  </div>
+  ${hasOverview ? `<button type="button" class="pill-btn" data-goto="overview">${L.deckViewOverview}</button>` : ""}
+</header>`;
+  if (!total) return `${hero}<div class="empty-state">${L.emptyOverview}</div>`;
+  const frameLoading = total <= 12 ? "" : ' loading="lazy"';
+  const cards = ordered.map(({ artboard, stageTitle }, index) => {
+    const src = artboardSrc(artboard, design);
+    const num = `${String(index + 1).padStart(2, "0")} / ${String(total).padStart(2, "0")}`;
+    return `<article class="deck-card" id="deck-card-${escapeHtml(artboard.id)}" data-deck-board="${escapeHtml(artboard.id)}">
+  <div class="deck-card-head">
+    <span class="deck-num">${num}</span>
+    <div class="deck-card-meta">
+      <h3>${escapeHtml(artboard.title)}</h3>
+      ${stageTitle ? `<div class="deck-card-sub">${escapeHtml(stageTitle)}</div>` : ""}
+      ${artboard.note ? `<div class="deck-card-note">${escapeHtml(artboard.note)}</div>` : ""}
+    </div>
+    <div class="deck-card-actions">
+      <button type="button" class="pill-btn" data-single-board="${escapeHtml(artboard.id)}">${L.deckOpenSingle}</button>
+      <a class="pill-btn" href="${escapeHtml(src)}" target="_blank" rel="noopener">${L.openNewWindow}</a>
+    </div>
+  </div>
+  <div class="deck-stage-wrap" data-deck-wrap="${escapeHtml(artboard.id)}">
+    <div class="deck-frame-scale" data-deck-scale="${escapeHtml(artboard.id)}">
+      <iframe class="deck-frame" title="${escapeHtml(artboard.title)}" sandbox="allow-scripts"${frameLoading} src="${escapeHtml(src)}" data-board-id="${escapeHtml(artboard.id)}"></iframe>
+    </div>
+  </div>
+</article>`;
+  }).join("\n");
+  return `${hero}\n${cards}`;
 }
 
 function renderOverviewHtml(design: ReportDesign, groups: StageGroup[]): string {
@@ -314,6 +383,7 @@ export function renderDesignShareHtml(snapshot: ExportSnapshot, design: ReportDe
 :root { color-scheme: light dark; --bg:#f6f7f9; --surface:#ffffff; --ink:#1c2430; --muted:#647083; --line:#e4e7ec; --accent:#2f6f4e; --accent-soft:#eaf3ee; --accent-line:#b7d4c4; --warn:#b45309; --warn-soft:#fdf3e7; --info:#2563eb; --info-soft:#eaf1ff; --shadow:0 10px 30px rgba(16,24,40,.08); }
 @media (prefers-color-scheme: dark) { :root { --bg:#11151c; --surface:#181e28; --ink:#e8edf4; --muted:#9aa7b8; --line:#2a3442; --accent:#7fb597; --accent-soft:#1c2b24; --accent-line:#355446; --warn:#f2b45c; --warn-soft:#32271a; --info:#8ab1ff; --info-soft:#1c2740; --shadow:0 10px 30px rgba(0,0,0,.35); } }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 html, body { margin:0; padding:0; width:100%; height:100%; }
 body { background:var(--bg); color:var(--ink); font:14px/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; display:grid; grid-template-columns:248px minmax(0,1fr); grid-template-rows:52px minmax(0,1fr); overflow:hidden; }
 button { font:inherit; color:inherit; cursor:pointer; }
@@ -334,15 +404,16 @@ a.pill-btn { text-decoration:none; color:inherit; }
 .sidebar { grid-column:1; grid-row:2; overflow:auto; background:var(--surface); border-right:1px solid var(--line); padding:10px 8px 24px; }
 .sidebar.collapsed { display:none; }
 body.sidebar-collapsed { grid-template-columns:0 minmax(0,1fr); }
-.nav-overview, .nav-board, .nav-report { display:flex; width:100%; align-items:center; gap:8px; text-align:left; border:0; background:transparent; padding:8px 10px; border-radius:8px; font-size:13px; color:var(--ink); }
-.nav-overview { font-weight:600; margin-bottom:10px; border:1px solid var(--line); background:var(--bg); }
-.nav-board:hover, .nav-report:hover, .nav-overview:hover { background:var(--bg); }
-.nav-overview.active, .nav-board.active, .nav-report.active { background:var(--accent-soft); color:var(--accent); font-weight:600; }
+.nav-overview, .nav-deck, .nav-board, .nav-report { display:flex; width:100%; align-items:center; gap:8px; text-align:left; border:0; background:transparent; padding:8px 10px; border-radius:8px; font-size:13px; color:var(--ink); }
+.nav-overview, .nav-deck { font-weight:600; margin-bottom:6px; border:1px solid var(--line); background:var(--bg); }
+.nav-deck { margin-bottom:10px; }
+.nav-board:hover, .nav-report:hover, .nav-overview:hover, .nav-deck:hover { background:var(--bg); }
+.nav-overview.active, .nav-deck.active, .nav-board.active, .nav-report.active { background:var(--accent-soft); border-color:var(--accent-line); color:var(--accent); font-weight:600; }
 .nav-label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .nav-kind { font-size:11px; color:var(--muted); }
 .nav-stage { margin:12px 4px 0; }
 .nav-stage-title { font-size:11px; font-weight:650; letter-spacing:.04em; color:var(--muted); padding:4px 6px; }
-.nav-stage-summary { font-size:11px; color:var(--muted); padding:0 6px 4px; }
+.nav-stage-summary { font-size:11px; color:var(--muted); padding:0 6px 4px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .nav-empty { font-size:12px; color:var(--muted); padding:4px 10px; }
 .main { grid-column:2; grid-row:2; overflow:hidden; position:relative; min-width:0; }
 .view { display:none; height:100%; overflow:auto; }
@@ -398,6 +469,27 @@ body.sidebar-collapsed { grid-template-columns:0 minmax(0,1fr); }
 #frame-scale { position:relative; overflow:hidden; background:var(--surface); border:1px solid var(--line); box-shadow:var(--shadow); flex-shrink:0; }
 .stage-wrap.phone #frame-scale { border-radius:28px; border:6px solid var(--surface); box-shadow:0 18px 50px rgba(16,24,40,.16), 0 0 0 1px var(--line); }
 #stage-frame { position:absolute; top:0; left:0; border:0; background:#fff; transform-origin:top left; display:block; }
+.deck-wrap { max-width:1320px; margin:0 auto; padding:24px 28px 64px; display:flex; flex-direction:column; gap:24px; }
+.deck-hero { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px; padding:16px 20px; background:var(--surface); border:1px solid var(--line); border-radius:14px; }
+.deck-hero-main { flex:1; min-width:240px; display:flex; flex-direction:column; gap:5px; }
+.deck-hero-title-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.deck-hero h2 { margin:0; font-size:16px; font-weight:650; }
+.deck-hero-desc { margin:0; font-size:13px; color:var(--muted); line-height:1.6; }
+.deck-hero-hint { font-size:11.5px; color:var(--muted); }
+.deck-card { background:var(--surface); border:1px solid var(--line); border-radius:14px; overflow:hidden; box-shadow:var(--shadow); scroll-margin-top:20px; }
+.deck-card-head { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--surface); }
+.deck-num { display:inline-flex; align-items:center; padding:2px 8px; border-radius:6px; background:var(--accent-soft); border:1px solid var(--accent-line); color:var(--accent); font-size:11.5px; font-weight:700; font-variant-numeric:tabular-nums; flex-shrink:0; }
+.deck-card-meta { flex:1; min-width:0; }
+.deck-card-meta h3 { margin:0; font-size:14px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.deck-card-sub, .deck-card-note { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.deck-card-actions { display:flex; align-items:center; gap:6px; flex-shrink:0; }
+.deck-card-actions .pill-btn { min-height:28px; padding:0 9px; font-size:12px; }
+.deck-stage-wrap { width:100%; display:flex; justify-content:center; align-items:flex-start; overflow-x:hidden; background:#fff; }
+.deck-stage-wrap.actual { overflow-x:auto; justify-content:flex-start; }
+.deck-stage-wrap.phone { padding:22px 14px; background:var(--bg); }
+.deck-frame-scale { position:relative; overflow:hidden; flex-shrink:0; background:#fff; }
+.deck-stage-wrap.phone .deck-frame-scale { border-radius:26px; border:6px solid var(--surface); box-shadow:0 16px 42px rgba(16,24,40,.16), 0 0 0 1px var(--line); }
+.deck-frame { position:absolute; top:0; left:0; border:0; background:#fff; transform-origin:top left; display:block; }
 .report-wrap { max-width:860px; margin:0 auto; padding:24px 28px 48px; }
 .prose { background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:22px 26px; line-height:1.72; }
 .prose h1, .prose h2, .prose h3, .prose h4 { line-height:1.35; margin:1.15em 0 .5em; }
@@ -436,10 +528,13 @@ body.sidebar-collapsed { grid-template-columns:0 minmax(0,1fr); }
   .sidebar { display:none !important; }
   .main { height:calc(100% - 48px); }
   .topbar .title-wrap h1 { font-size:14px; }
-  .top-actions .hide-mobile { display:none; }
+  .hide-mobile, .top-actions .hide-mobile { display:none !important; }
   .mobile-only { display:inline; }
   .pill-btn { min-height:30px; padding:0 8px; font-size:12px; }
   .overview-wrap, .report-wrap { padding:16px 12px 86px; }
+  .deck-wrap { padding:14px 10px 86px; gap:16px; }
+  .deck-card-head { flex-wrap:wrap; padding:10px 12px; }
+  .deck-card-actions { width:100%; justify-content:flex-end; }
   .canvas-scroll { padding:14px 10px 82px; }
   .board-bar { padding:8px 12px; }
   #board-note { max-width:52vw; }
@@ -455,11 +550,15 @@ body.sidebar-collapsed { grid-template-columns:0 minmax(0,1fr); }
 }
 </style>
 </head>
-<body data-view="overview">
+<body data-view="deck">
 <header class="topbar">
   <button type="button" id="nav-toggle" class="icon-btn hide-mobile" aria-label="${L.navToggleLabel}" title="${L.directory}">≡</button>
   <div class="title-wrap"><h1 id="share-title">${escapeHtml(title)}</h1><span id="status-badge" class="badge ${status.tone}">${escapeHtml(status.label)}</span></div>
   <div class="top-actions">
+    ${allBoards.length ? `<div class="top-actions hide-mobile">
+      <button type="button" class="pill-btn active" id="mode-deck" data-goto="deck">${L.modeDeck}</button>
+      <button type="button" class="pill-btn" id="mode-single" data-goto="single">${L.modeSingle}</button>
+    </div>` : ""}
     <div id="zoom-controls" class="top-actions hide-mobile">
       <button type="button" class="pill-btn active" id="zoom-fit" data-zoom="fit">${L.zoomFit}</button>
       <button type="button" class="pill-btn" id="zoom-actual" data-zoom="actual">${L.zoomActual}</button>
@@ -472,6 +571,9 @@ body.sidebar-collapsed { grid-template-columns:0 minmax(0,1fr); }
   <nav aria-label="${L.directoryLabel}">${nav}</nav>
 </aside>
 <main class="main" id="main">
+  <section class="view" id="view-deck" data-view="deck">
+    <div class="deck-wrap" id="deck-wrap">${renderDeckHtml(design, groups)}</div>
+  </section>
   <section class="view" id="view-overview" data-view="overview">
     <div class="overview-wrap">${renderOverviewHtml(design, groups)}</div>
   </section>
@@ -515,12 +617,16 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   var data = window.__SHARE__ || { title: "", boards: [], reports: [] };
   var boards = data.boards || [];
   var reports = data.reports || [];
-  var state = { view: "overview", boardId: null, reportId: null, zoom: "fit" };
+  var state = { view: "deck", boardId: boards[0] ? boards[0].id : null, reportId: null, zoom: "fit" };
   var measuredHeights = Object.create(null);
   var frame = document.getElementById("stage-frame");
   var frameScale = document.getElementById("frame-scale");
   var stageWrap = document.getElementById("stage-wrap");
   var canvasScroll = document.getElementById("canvas-scroll");
+  var deckView = document.getElementById("view-deck");
+  var modeDeckBtn = document.getElementById("mode-deck");
+  var modeSingleBtn = document.getElementById("mode-single");
+  var suppressSpyUntil = 0;
   var boardTitle = document.getElementById("board-title");
   var boardNote = document.getElementById("board-note");
   var boardPos = document.getElementById("board-pos");
@@ -558,10 +664,14 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
       var id = el.getAttribute("data-id");
       var active = false;
       if (kind === "overview") active = state.view === "overview";
-      else if (kind === "board") active = state.view === "board" && id === state.boardId;
+      else if (kind === "deck") active = state.view === "deck";
+      else if (kind === "single") active = state.view === "board";
+      else if (kind === "board") active = (state.view === "board" || state.view === "deck") && id === state.boardId;
       else if (kind === "report") active = state.view === "report" && id === state.reportId;
       if (active) el.classList.add("active"); else el.classList.remove("active");
     }
+    if (modeDeckBtn) modeDeckBtn.classList.toggle("active", state.view === "deck");
+    if (modeSingleBtn) modeSingleBtn.classList.toggle("active", state.view === "board");
   }
   function showView(view) {
     state.view = view;
@@ -572,19 +682,22 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     }
     document.body.setAttribute("data-view", view);
     var isBoard = view === "board";
-    if (zoomFit) zoomFit.hidden = !isBoard;
-    if (zoomActual) zoomActual.hidden = !isBoard;
+    var isZoomable = view === "board" || view === "deck";
+    if (zoomFit) zoomFit.hidden = !isZoomable;
+    if (zoomActual) zoomActual.hidden = !isZoomable;
     if (openBoard) openBoard.hidden = !isBoard;
     markActive();
     updateMobileBar();
   }
   function updateMobileBar() {
     var index = boardIndex(state.boardId);
-    if (mPrev) mPrev.disabled = state.view !== "board" || index <= 0;
-    if (mNext) mNext.disabled = state.view !== "board" || index < 0 || index >= boards.length - 1;
+    var inSlides = state.view === "board" || state.view === "deck";
+    if (mPrev) mPrev.disabled = !inSlides || index <= 0;
+    if (mNext) mNext.disabled = !inSlides || index < 0 || index >= boards.length - 1;
     if (mDir) {
       var label = "${L.dirDown}";
-      if (state.view === "board" && index >= 0 && boards.length) label = (index + 1) + "/" + boards.length + "${L.dirUpSuffix}";
+      if (inSlides && index >= 0 && boards.length) label = (index + 1) + "/" + boards.length + "${L.dirUpSuffix}";
+      else if (state.view === "deck") label = "${L.deckDirUp}";
       else if (state.view === "report") label = "${L.reportDirUp}";
       else label = "${L.overviewDirUp}";
       mDir.textContent = label;
@@ -595,8 +708,72 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     try { history.replaceState(null, "", hash); }
     catch (err) { location.hash = hash; }
   }
-  function requestFrameSize() {
-    try { if (frame && frame.contentWindow) frame.contentWindow.postMessage({ mark: "design-share/1", type: "ping" }, "*"); } catch (err) { /* ignore */ }
+  function requestFrameSize(targetFrame) {
+    var f = targetFrame || frame;
+    try { if (f && f.contentWindow) f.contentWindow.postMessage({ mark: "design-share/1", type: "ping" }, "*"); } catch (err) { /* ignore */ }
+  }
+  function findByAttr(attr, value) {
+    var list = document.querySelectorAll("[" + attr + "]");
+    for (var i = 0; i < list.length; i += 1) if (list[i].getAttribute(attr) === value) return list[i];
+    return null;
+  }
+  function layoutDeckCard(board) {
+    var wrap = findByAttr("data-deck-wrap", board.id);
+    var scaleBox = findByAttr("data-deck-scale", board.id);
+    var iframe = wrap ? wrap.querySelector("iframe.deck-frame") : null;
+    if (!wrap || !scaleBox || !iframe) return;
+    var width = board.width || 1440;
+    var isPhone = width <= 520;
+    var baseHeight = board.height || (isPhone ? 844 : 760);
+    var measured = measuredHeights[board.id] || 0;
+    var height = Math.min(24000, Math.max(baseHeight, measured));
+    iframe.style.width = width + "px";
+    iframe.style.height = height + "px";
+    if (state.zoom === "actual") {
+      wrap.classList.remove("phone");
+      wrap.classList.add("actual");
+      iframe.style.transform = "none";
+      scaleBox.style.width = width + "px";
+      scaleBox.style.height = height + "px";
+      return;
+    }
+    var rect = wrap.getBoundingClientRect();
+    var padX = isPhone ? 28 : 0;
+    var availW = Math.max(240, (rect.width || 960) - padX);
+    var scale = Math.min(1, availW / width);
+    scale = Math.max(scale, 0.25);
+    wrap.classList.remove("actual");
+    if (isPhone) wrap.classList.add("phone"); else wrap.classList.remove("phone");
+    iframe.style.transform = scale === 1 ? "none" : "scale(" + scale + ")";
+    scaleBox.style.width = Math.round(width * scale) + "px";
+    scaleBox.style.height = Math.round(height * scale) + "px";
+  }
+  function layoutDeck() {
+    if (state.view !== "deck") return;
+    for (var i = 0; i < boards.length; i += 1) layoutDeckCard(boards[i]);
+  }
+  function scrollDeckToBoard(id, smooth) {
+    var card = findByAttr("data-deck-board", id);
+    if (!card) return;
+    suppressSpyUntil = Date.now() + 650;
+    state.boardId = id;
+    markActive();
+    updateMobileBar();
+    if (typeof card.scrollIntoView === "function") {
+      card.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
+    }
+  }
+  function selectDeck(boardId, pushHash) {
+    var targetId = boardId && boardIndex(boardId) >= 0 ? boardId : (state.boardId && boardIndex(state.boardId) >= 0 ? state.boardId : (boards[0] ? boards[0].id : null));
+    state.boardId = targetId;
+    showView("deck");
+    document.title = data.title;
+    if (pushHash) setHash(targetId ? "#deck=" + encodeURIComponent(targetId) : "#deck");
+    layoutDeck();
+    var deckFrames = document.querySelectorAll("iframe.deck-frame");
+    for (var i = 0; i < deckFrames.length; i += 1) requestFrameSize(deckFrames[i]);
+    if (boardId) scrollDeckToBoard(boardId, true);
+    if (mobileDrawer) mobileDrawer.hidden = true;
   }
   function layoutBoard() {
     var board = currentBoard();
@@ -636,6 +813,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (zoomFit) zoomFit.classList.toggle("active", zoom === "fit");
     if (zoomActual) zoomActual.classList.toggle("active", zoom === "actual");
     layoutBoard();
+    layoutDeck();
   }
   function selectBoard(id, pushHash) {
     var index = boardIndex(id);
@@ -664,9 +842,17 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   }
   function step(delta) {
     var index = boardIndex(state.boardId);
-    if (state.view !== "board" || index < 0) return;
+    if (index < 0 && boards.length) index = 0;
+    if ((state.view !== "board" && state.view !== "deck") || index < 0) return;
     var next = index + delta;
-    if (next >= 0 && next < boards.length) selectBoard(boards[next].id, true);
+    if (next >= 0 && next < boards.length) {
+      if (state.view === "deck") {
+        scrollDeckToBoard(boards[next].id, true);
+        setHash("#deck=" + encodeURIComponent(boards[next].id));
+      } else {
+        selectBoard(boards[next].id, true);
+      }
+    }
   }
   function selectOverview(pushHash) {
     state.boardId = null;
@@ -805,14 +991,21 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   }
 
   document.addEventListener("click", function (event) {
-    var target = event.target && event.target.closest ? event.target.closest("[data-goto], [data-zoom]") : null;
+    var target = event.target && event.target.closest ? event.target.closest("[data-goto], [data-zoom], [data-single-board]") : null;
     if (!target) return;
+    var singleBoard = target.getAttribute("data-single-board");
+    if (singleBoard) { selectBoard(singleBoard, true); return; }
     var zoom = target.getAttribute("data-zoom");
     if (zoom) { setZoom(zoom); return; }
     var kind = target.getAttribute("data-goto");
     var id = target.getAttribute("data-id") || "";
     if (kind === "overview") selectOverview(true);
-    else if (kind === "board") selectBoard(id, true);
+    else if (kind === "deck") selectDeck(null, true);
+    else if (kind === "single") selectBoard(state.boardId || (boards[0] && boards[0].id) || "", true);
+    else if (kind === "board") {
+      if (state.view === "deck") { scrollDeckToBoard(id, true); setHash("#deck=" + encodeURIComponent(id)); if (mobileDrawer) mobileDrawer.hidden = true; }
+      else selectBoard(id, true);
+    }
     else if (kind === "report") selectReport(id, true);
   });
   if (prevBtn) prevBtn.addEventListener("click", function () { step(-1); });
@@ -826,6 +1019,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   if (navToggle) navToggle.addEventListener("click", function () {
     document.body.classList.toggle("sidebar-collapsed");
     layoutBoard();
+    layoutDeck();
   });
   var commentsToggle = document.getElementById("comments-toggle");
   if (commentsToggle && commentsDrawer) commentsToggle.addEventListener("click", function () { commentsDrawer.hidden = !commentsDrawer.hidden; });
@@ -833,7 +1027,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   if (commentsClose && commentsDrawer) commentsClose.addEventListener("click", function () { commentsDrawer.hidden = true; });
   function handleKey(event) {
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    if (state.view !== "board") return;
+    if (state.view !== "board" && state.view !== "deck") return;
     var tag = (event.target && event.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     event.preventDefault();
@@ -841,11 +1035,21 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   }
   document.addEventListener("keydown", handleKey);
   // Keys pressed while focus sits inside the artboard still flip pages; opaque frames report size and nav via postMessage.
-  function bindFrameKeys() {
-    try { if (frame.contentWindow) frame.contentWindow.addEventListener("keydown", handleKey); } catch (err) { /* opaque frame */ }
+  function bindFrameKeys(targetFrame) {
+    var f = targetFrame || frame;
+    try { if (f && f.contentWindow) f.contentWindow.addEventListener("keydown", handleKey); } catch (err) { /* opaque frame */ }
+  }
+  function findSourceFrame(source) {
+    if (frame && source === frame.contentWindow) return frame;
+    var list = document.querySelectorAll("iframe.deck-frame");
+    for (var i = 0; i < list.length; i += 1) {
+      if (list[i].contentWindow === source) return list[i];
+    }
+    return null;
   }
   window.addEventListener("message", function (event) {
-    if (!frame || event.source !== frame.contentWindow) return;
+    var sourceFrame = findSourceFrame(event.source);
+    if (!sourceFrame) return;
     var payload = event.data;
     if (!payload || payload.mark !== "design-share/1") return;
     if (payload.type === "nav" && (payload.delta === -1 || payload.delta === 1)) {
@@ -853,23 +1057,60 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
       return;
     }
     if (payload.type === "size" && typeof payload.height === "number" && isFinite(payload.height) && payload.height > 0) {
-      var boardId = frame.getAttribute("data-board-id");
+      var boardId = sourceFrame.getAttribute("data-board-id");
       if (!boardId) return;
       var next = Math.min(24000, Math.max(120, Math.ceil(payload.height)));
       if (measuredHeights[boardId] !== next) {
         measuredHeights[boardId] = next;
         if (state.view === "board" && state.boardId === boardId) layoutBoard();
+        if (state.view === "deck") {
+          var idx = boardIndex(boardId);
+          if (idx >= 0) layoutDeckCard(boards[idx]);
+        }
       }
     }
   });
-  frame.addEventListener("load", function () { bindFrameKeys(); requestFrameSize(); });
-  bindFrameKeys();
-  requestFrameSize();
-  window.addEventListener("resize", function () { layoutBoard(); });
+  frame.addEventListener("load", function () { bindFrameKeys(frame); requestFrameSize(frame); });
+  bindFrameKeys(frame);
+  requestFrameSize(frame);
+  var deckFrames = document.querySelectorAll("iframe.deck-frame");
+  for (var di = 0; di < deckFrames.length; di += 1) {
+    (function (df) {
+      df.addEventListener("load", function () { bindFrameKeys(df); requestFrameSize(df); });
+    })(deckFrames[di]);
+  }
+  if (deckView) {
+    var spyRaf = 0;
+    deckView.addEventListener("scroll", function () {
+      if (spyRaf || state.view !== "deck" || Date.now() < suppressSpyUntil) return;
+      spyRaf = requestAnimationFrame(function () {
+        spyRaf = 0;
+        var topLine = deckView.getBoundingClientRect().top + 96;
+        var current = boards[0] ? boards[0].id : null;
+        for (var i = 0; i < boards.length; i += 1) {
+          var el = findByAttr("data-deck-board", boards[i].id);
+          if (!el) continue;
+          if (el.getBoundingClientRect().top <= topLine) current = boards[i].id;
+          else break;
+        }
+        if (current && current !== state.boardId) {
+          state.boardId = current;
+          markActive();
+          updateMobileBar();
+        }
+      });
+    }, { passive: true });
+  }
+  window.addEventListener("resize", function () { layoutBoard(); layoutDeck(); });
   window.addEventListener("hashchange", function () { routeFromHash(); });
   function routeFromHash() {
     var hash = (location.hash || "").replace(/^#/, "");
     if (hash === "overview") { selectOverview(false); return true; }
+    if (hash === "deck") { selectDeck(null, false); return true; }
+    if (hash.indexOf("deck=") === 0) {
+      var deckBoard = decodeURIComponent(hash.slice(5));
+      if (boardIndex(deckBoard) >= 0) { selectDeck(deckBoard, false); return true; }
+    }
     if (hash.indexOf("board=") === 0) {
       var board = decodeURIComponent(hash.slice(6));
       if (boardIndex(board) >= 0) { selectBoard(board, false); return true; }
@@ -881,8 +1122,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     return false;
   }
   if (!routeFromHash()) {
-    if (boards.length > 1) selectOverview(false);
-    else if (boards.length === 1) selectBoard(boards[0].id, false);
+    if (boards.length >= 1) selectDeck(null, false);
     else selectOverview(false);
   }
   if (zoomFit) zoomFit.classList.toggle("active", state.zoom === "fit");

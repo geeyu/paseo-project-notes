@@ -327,6 +327,8 @@ describe("report server state safety", () => {
     expect(await rebindHubForConfig(root, { mode: "lan", allowAllInterfaces: true }, deps)).toEqual({ changed: true, bindHost: "0.0.0.0" });
     expect(stopped).toEqual([root]);
     expect(started).toEqual([{ root, host: lanHost, port: 18788, allowAllInterfaces: true }]);
+    // Custom mode automatically enables all-interface binding so VPN/virtual/proxy origins can reach the hub.
+    expect(await rebindHubForConfig(root, { mode: "custom", customOrigin: "https://share.example.com" }, deps)).toEqual({ changed: true, bindHost: "0.0.0.0" });
   });
 });
 

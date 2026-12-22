@@ -609,10 +609,10 @@ export async function ensureHubServer(options: EnsureHubOptions): Promise<HubSta
   if (existing && existing.host === host && existingBind === desiredBind && (port === undefined || port === 0 || existing.port === port) && await verifyReportServer(existing.host, existing.port, 800, { bindHost: existingBind, expectedPid: existing.pid })) {
     return { host: existing.host, bindHost: existingBind, port: existing.port, reused: true };
   }
-  if (existing) await stopHubProcess(root).catch(() => undefined);
-  await mkdir(root, { recursive: true });
   const script = options.cliPath ?? process.argv[1];
   if (!script || !/\.[cm]?[jt]s$/.test(script) || !(await stat(script).then(s => s.isFile(), () => false))) throw new Error("无法定位 notes CLI 入口，不能启动局域网服务"); // i18n-ignore
+  if (existing) await stopHubProcess(root).catch(() => undefined);
+  await mkdir(root, { recursive: true });
   const readyFile = path.join(tmpdir(), `pn-report-ready-${randomUUID()}.json`);
   const hostArgs = host === "127.0.0.1" ? ["--host", host, "--local"] : ["--host", host, ...(allowAllInterfaces ? ["--all-interfaces"] : [])];
   const targetPort = port === undefined ? await pickReportPort(desiredBind) : port;
@@ -664,7 +664,7 @@ export interface RebindHubOptions {
 export async function rebindHubForConfig(root: string, config: ShareHostConfig, options: RebindHubOptions = {}): Promise<{ changed: boolean; bindHost: string | null }> {
   const state = await readReportServerState(root);
   if (!state) return { changed: false, bindHost: null };
-  const allowAll = config.allowAllInterfaces === true;
+  const allowAll = config.allowAllInterfaces === true || config.mode === "custom";
   let host = state.host;
   if (config.mode === "local") host = "127.0.0.1";
   else if (config.mode === "lan") {

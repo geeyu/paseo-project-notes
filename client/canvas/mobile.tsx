@@ -1,6 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { openExternalUrl, usePaseo } from "@getpaseo/plugin/client";
+import { usePaseo } from "@getpaseo/plugin/client";
 import { copyText, HtmlFrameHandle, useToast } from "@getpaseo/plugin/client/ui";
+import { openExternalLink } from "../open-url";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, SafeAreaView, Text, View } from "react-native";
 import {
@@ -431,7 +432,7 @@ function MobileCanvasPanelBody({
   /** Opens report share links via Paseo's unified link policy; falls back to copying if opening fails. */
   async function openUrl(url: string) {
     try {
-      await openExternalUrl(url);
+      await openExternalLink(url);
     } catch {
       await copyLink(url);
     }

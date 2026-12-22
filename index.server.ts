@@ -41,7 +41,7 @@ import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
 import { designLibraryCleanRpc, designLibraryListRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc, reportExportRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "./shared/report-rpc";
 import { cleanDesign, renameLibraryDesign, updateDesignMeta } from "./server/design-library";
-import { listExportRecords, reportRoot, stopExport } from "./server/report";
+import { listExportRecords, reportRoot, reviveServingHub, stopExport } from "./server/report";
 import { listShareHostCandidates, readReportServerState, readShareConfig, rebindHubForConfig, stopHubProcess, writeShareConfig } from "./server/report-server";
 import { registerHandlers as registerCanvasHandlers } from "./server/canvas/handlers";
 import { designKeyFor, isInitializedForWorkspace, keyFromDirectory } from "./server/canvas/paths";
@@ -59,12 +59,18 @@ export function disposeReportHub(): Promise<void> {
   return stopHubProcess(reportRoot()).catch(() => undefined);
 }
 
+async function stopReportHubIfIdle(): Promise<void> {
+  const root = reportRoot();
+  const serving = (await listExportRecords({ root }).catch(() => [])).some(record => record.status === "serving");
+  if (!serving) await disposeReportHub();
+}
+
 let beforeExitHooked = false;
 
 function ensureBeforeExitHook(): void {
   if (beforeExitHooked) return;
   beforeExitHooked = true;
-  process.once("beforeExit", () => { void disposeReportHub(); });
+  process.once("beforeExit", () => { void stopReportHubIfIdle(); });
 }
 
 export default function contribute(server: PluginServerContext) {
@@ -100,13 +106,21 @@ export default function contribute(server: PluginServerContext) {
   const wake = createAgentWatcher(launches, deferred);
   const stopHooks = wake.attach(server);
   const { watchAgents } = wake;
+  let hubRevived = false;
+  const reviveHubOnce = (paseo: PluginHandlerContext["paseo"] | undefined) => {
+    if (hubRevived || !paseo) return;
+    hubRevived = true;
+    void notesCliPath(paseo).catch(() => null)
+      .then(cliPath => reviveServingHub({ root: reportRoot(), ...(cliPath ? { cliPath } : {}) }))
+      .catch(() => { hubRevived = false; });
+  };
   // A heterogeneous passthrough: every handler observes the deferred-send ledger before running and forwards
   // subscription cleanup functions so Paseo 0.22+ async subscriptions stay open until signal abort.
   function handle<I extends z.ZodType, O extends z.ZodType>(contract: PluginRpcContract<I, O>, handler: (input: z.output<I>, context: PluginHandlerContext) => z.input<O> | Promise<z.input<O>>): void;
   function handle<I extends z.ZodType, E extends z.ZodType>(contract: PluginSubscriptionContract<I, E>, handler: (input: z.output<I>, context: PluginSubscriptionContext<z.input<E>>) => void | PluginCleanup | Promise<void | PluginCleanup>): void;
   function handle(contract: PluginRpcContract<z.ZodType, z.ZodType> | PluginSubscriptionContract<z.ZodType, z.ZodType>, handler: (input: never, context: never) => unknown): void {
-    if ("event" in contract) server.handle(contract, (input, context) => { deferred.use(context?.paseo); watchAgents(context?.paseo); return handler(input as never, context as never) as void | PluginCleanup | Promise<void | PluginCleanup>; });
-    else server.handle(contract, (input, context) => { deferred.use(context?.paseo); watchAgents(context?.paseo); return handler(input as never, context as never) as never; });
+    if ("event" in contract) server.handle(contract, (input, context) => { deferred.use(context?.paseo); watchAgents(context?.paseo); reviveHubOnce(context?.paseo); return handler(input as never, context as never) as void | PluginCleanup | Promise<void | PluginCleanup>; });
+    else server.handle(contract, (input, context) => { deferred.use(context?.paseo); watchAgents(context?.paseo); reviveHubOnce(context?.paseo); return handler(input as never, context as never) as never; });
   }
   const wrappedServer = Object.assign(Object.create(Object.getPrototypeOf(server) ?? Object.prototype), server, { handle }) as PluginServerContext;
   registerCanvasHandlers(wrappedServer, undefined, {
@@ -299,8 +313,10 @@ export default function contribute(server: PluginServerContext) {
     return result;
   });
   handle(reportExportRpc, (input, { paseo }) => runReportExport(input, { paseo, cliPath: notesCliPath }));
-  handle(reportListRpc, async () => {
+  handle(reportListRpc, async (_input, { paseo }) => {
     const root = reportRoot();
+    const cliPath = (await notesCliPath(paseo).catch(() => null)) ?? undefined;
+    await reviveServingHub({ root, ...(cliPath ? { cliPath } : {}) }).catch(() => undefined);
     const [records, shareConfig, state] = await Promise.all([listExportRecords({ root }), readShareConfig(root), readReportServerState(root)]);
     const hubBindHost = state ? state.bindHost ?? (state.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0") : null;
     return { exports: records.sort((a, b) => b.createdAt.localeCompare(a.createdAt)), shareConfig, hostCandidates: listShareHostCandidates(), hubBindHost };
@@ -370,13 +386,12 @@ export default function contribute(server: PluginServerContext) {
     return result;
   });
   ensureBeforeExitHook();
-  const stopReportHub = () => disposeReportHub();
   return async () => {
     stopCanvasHook();
     for (const off of stopHooks.splice(0)) { try { off(); } catch { /* already released */ } }
     wake.stop();
     await locales.ready.catch(() => undefined);
     locales.dispose(); activeAgents.stop(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop(); store.close();
-    await stopReportHub();
+    await stopReportHubIfIdle();
   };
 }

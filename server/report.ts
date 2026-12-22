@@ -14,7 +14,7 @@ import { injectDesignShareFrameScript } from "../shared/design-share-html";
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
 import { atomicWriteJson } from "./atomic-io";
 import { assertSafeSegment, copyDesignTree, DesignLibrary, readDesignState } from "./design-library";
-import { ensureHubServer, listShareHostCandidates, readShareConfig, selectReportHost, stopHubProcess } from "./report-server";
+import { ensureHubServer, listShareHostCandidates, readReportServerState, readShareConfig, selectReportHost, stopHubProcess, verifyReportServer } from "./report-server";
 import { BoardStore, paseoHome, pluginDataRoot } from "./store";
 
 /** A design file over this size is left out of an export bundle; a single copy will never bloat a share. */
@@ -829,7 +829,7 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
     host,
     ...(port !== undefined ? { port } : {}),
   });
-  const allowAllInterfaces = options.allowAllInterfaces ?? savedConfig.allowAllInterfaces === true;
+  const allowAllInterfaces = options.allowAllInterfaces ?? (savedConfig.allowAllInterfaces === true || savedConfig.mode === "custom");
   const hub = await (options.ensureHub ?? ensureHubServer)({
     root, host,
     ...(port !== undefined ? { port } : {}),
@@ -855,6 +855,37 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
     } : {}),
   };
   return published;
+}
+
+/** Ensures the detached share hub is alive whenever exports.json still has active `serving` records. */
+export async function reviveServingHub(options: { root?: string; cliPath?: string; ensureHub?: PublishReportOptions["ensureHub"] } = {}): Promise<boolean> {
+  if (!options.cliPath && !options.ensureHub) return false;
+  const root = recordRoot(options);
+  const serving = (await listExportRecords({ root })).filter(record => record.status === "serving");
+  if (serving.length === 0) return false;
+  const existing = await readReportServerState(root);
+  const existingBind = existing ? existing.bindHost ?? (existing.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0") : null;
+  if (existing && existingBind && await verifyReportServer(existing.host, existing.port, 500, { bindHost: existingBind, expectedPid: existing.pid }).catch(() => false)) {
+    return true;
+  }
+  const savedConfig = await readShareConfig(root);
+  const local = savedConfig.mode === "local";
+  let host: string;
+  try {
+    host = selectReportHost({ local });
+  } catch {
+    host = "127.0.0.1";
+  }
+  const preferredPort = serving.find(record => typeof record.port === "number" && record.port > 0)?.port;
+  const allowAllInterfaces = savedConfig.allowAllInterfaces === true || savedConfig.mode === "custom";
+  await (options.ensureHub ?? ensureHubServer)({
+    root,
+    host,
+    ...(preferredPort ? { port: preferredPort } : {}),
+    ...(allowAllInterfaces ? { allowAllInterfaces: true } : {}),
+    ...(options.cliPath ? { cliPath: options.cliPath } : {}),
+  });
+  return true;
 }
 
 /** Marks an export stopped; when it was the last serving export the hub process is stopped too. */

@@ -570,4 +570,30 @@ describe("desktop three-column design workspace", () => {
     expect(barAfter.findAll(node => is(node, "Pressable")).map(node => String(node.props.accessibilityLabel ?? "")).slice(-2)).toEqual(["退出全屏", "关闭"]);
     await act(async () => renderer.unmount());
   });
+
+  it("elevates top-bar dropdowns above the stage, dismisses on outside press, and switches to continuous presentation mode", async () => {
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView());
+    const renderer = await mount();
+
+    // Top bar sits on an elevated stacking layer so dropdowns never clip behind the toolbar or notice bar.
+    const bar = renderer.root.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.minHeight === 50)[0]!;
+    expect((bar.props.style as Record<string, unknown>).zIndex).toBeGreaterThanOrEqual(50);
+
+    // Opening the baseline dropdown mounts the click-away backdrop and clicking it closes the menu.
+    await press(renderer, "基线版本");
+    expect(renderer.root.findAll(node => node.props?.testID === "baseline-dropdown")).toHaveLength(1);
+    const backdrop = renderer.root.find(node => node.props?.testID === "topbar-menu-backdrop");
+    await act(async () => { backdrop.props.onPress(); });
+    expect(renderer.root.findAll(node => node.props?.testID === "baseline-dropdown")).toHaveLength(0);
+
+    // Switching to Presentation Mode renders every artboard sequentially as cards and allows jumping to canvas annotation.
+    await press(renderer, "演讲模式（逐页连播）");
+    expect(renderer.root.findAll(node => node.props?.testID === "present-card-concept-map")).toHaveLength(1);
+    expect(renderer.root.findAll(node => node.props?.testID === "present-card-main-flow")).toHaveLength(1);
+    expect(allText(renderer)).toContain("01 / 02");
+    expect(allText(renderer)).toContain("02 / 02");
+    await press(renderer, "去画布标注：端到端主线");
+    expect(renderer.root.findAll(node => node.props?.testID === "present-card-main-flow")).toHaveLength(0);
+    await act(async () => renderer.unmount());
+  });
 });
