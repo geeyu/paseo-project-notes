@@ -1,13 +1,16 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { mkdir, readFile, realpath, stat, unlink } from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import getPort, { clearLockedPorts, portNumbers } from "get-port";
+import ipaddr from "ipaddr.js";
+import { LRUCache } from "lru-cache";
 import mime from "mime";
+import sirv from "sirv";
 import { z } from "zod";
 import {
   exportRecordSchema, shareHostConfigSchema, type ShareHostCandidate, type ShareHostConfig,
@@ -37,12 +40,14 @@ export interface HostSelectionOptions {
 /** Virtual/tunnel adapters (utun, VPN, AWDL, bridge) are not reachable by other LAN devices. */
 const VIRTUAL_INTERFACE = /^(utun|tun|tap|ppp|awdl|llw|bridge|vmnet|vboxnet|docker|veth|zt|wg)/i;
 
+function ipv4Range(address: string): string | null {
+  if (!ipaddr.IPv4.isValid(address)) return null;
+  return ipaddr.IPv4.parse(address).range();
+}
+
 function isPrivateIPv4(address: string): boolean {
-  const octets = address.split(".").map(Number);
-  if (octets.length !== 4 || octets.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
-  const a = octets[0] ?? -1;
-  const b = octets[1] ?? -1;
-  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+  const range = ipv4Range(address);
+  return range === "private" || range === "carrierGradeNat";
 }
 
 function firstLanIPv4(ifaces: ReturnType<typeof networkInterfaces> = networkInterfaces()): string | null {
@@ -50,7 +55,7 @@ function firstLanIPv4(ifaces: ReturnType<typeof networkInterfaces> = networkInte
   for (const [name, entries] of Object.entries(ifaces)) {
     if (VIRTUAL_INTERFACE.test(name)) continue;
     for (const entry of entries ?? []) {
-      if (entry.internal || entry.family !== "IPv4" || entry.address.startsWith("169.254.")) continue;
+      if (entry.internal || entry.family !== "IPv4" || ipv4Range(entry.address) === "linkLocal") continue;
       candidates.push({ address: entry.address, name, private: isPrivateIPv4(entry.address) });
     }
   }
@@ -59,7 +64,7 @@ function firstLanIPv4(ifaces: ReturnType<typeof networkInterfaces> = networkInte
 
 export function assertBindHost(host: string): string {
   const value = host.trim();
-  if (FORBIDDEN_HOSTS.has(value) || !net.isIPv4(value)) throw new Error(`拒绝监听非具体 IPv4 地址：${value || "(空)"}`); // i18n-ignore
+  if (FORBIDDEN_HOSTS.has(value) || !ipaddr.IPv4.isValid(value)) throw new Error(`拒绝监听非具体 IPv4 地址：${value || "(空)"}`); // i18n-ignore
   return value;
 }
 
@@ -125,6 +130,31 @@ function sendText(res: ServerResponse, status: number, text: string, extra?: Rec
 
 type DirResolver = (shareId: string) => Promise<string | null> | string | null;
 
+const sirvCache = new LRUCache<string, ReturnType<typeof sirv>>({ max: 64 });
+
+function staticHandlerFor(rootReal: string): ReturnType<typeof sirv> {
+  let handler = sirvCache.get(rootReal);
+  if (!handler) {
+    handler = sirv(rootReal, {
+      dev: true,
+      etag: false,
+      dotfiles: false,
+      extensions: ["html"],
+      setHeaders: (res, pathname) => {
+        applyBaseHeaders(res);
+        const type = mimeType(pathname);
+        res.setHeader("Content-Type", type);
+        if (type.startsWith("text/html")) {
+          const topLevel = pathname === "/" || pathname === "/index.html";
+          res.setHeader("Content-Security-Policy", topLevel ? HTML_TOP_CSP : HTML_FRAME_CSP);
+        }
+      },
+    });
+    sirvCache.set(rootReal, handler);
+  }
+  return handler;
+}
+
 function createRequestHandler(resolveDir: DirResolver) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     applyBaseHeaders(res);
@@ -183,29 +213,22 @@ function createRequestHandler(resolveDir: DirResolver) {
     let info = await stat(real).catch(() => null);
     let file = real;
     if (info?.isDirectory()) {
-      // No directory listing: a folder only serves its own index.html.
+      // No directory listing: a folder only serves its own index.html, confined inside rootReal.
       const index = await realpath(path.join(real, "index.html")).catch(() => null);
       if (!index || !isInside(rootReal, index)) { sendText(res, 404, "Not Found\n"); return; }
       info = await stat(index).catch(() => null);
       file = index;
     }
     if (!info?.isFile()) { sendText(res, 404, "Not Found\n"); return; }
-    const type = mimeType(file);
-    res.statusCode = 200;
-    res.setHeader("Content-Type", type);
-    res.setHeader("Content-Length", String(info.size));
-    if (type.startsWith("text/html")) {
-      const topLevel = segments.length === 0 || (segments.length === 1 && segments[0] === "index.html");
-      res.setHeader("Content-Security-Policy", topLevel ? HTML_TOP_CSP : HTML_FRAME_CSP);
+    const relPath = path.relative(rootReal, file).split(path.sep).map(encodeURIComponent).join("/");
+    const serve = staticHandlerFor(rootReal);
+    const originalUrl = req.url;
+    req.url = `/${relPath}`;
+    try {
+      serve(req, res, () => sendText(res, 404, "Not Found\n"));
+    } finally {
+      req.url = originalUrl;
     }
-    if (method === "HEAD") { res.end(); return; }
-    const stream = createReadStream(file);
-    stream.once("error", () => {
-      if (!res.headersSent) sendText(res, 404, "Not Found\n");
-      else res.destroy();
-    });
-    res.once("close", () => stream.destroy());
-    stream.pipe(res);
   };
 }
 
@@ -243,30 +266,23 @@ function validatePort(port: number | undefined): number {
   return value;
 }
 
-/** Whether a port can be bound on one concrete host right now. */
-export function isPortFree(host: string, port: number): Promise<boolean> {
-  return new Promise(resolve => {
-    const probe = net.createServer();
-    probe.once("error", () => resolve(false));
-    probe.once("listening", () => {
-      probe.close(() => resolve(true));
-      probe.unref();
-    });
-    probe.listen(port, host);
-  });
+/** Whether a port can be bound on one concrete host right now, via `get-port`. */
+export async function isPortFree(host: string, port: number): Promise<boolean> {
+  clearLockedPorts();
+  const picked = await getPort({ host, port }).catch(() => -1);
+  return picked === port;
 }
 
-/** Port free on the actual bind address and loopback, so the share URL is always reachable locally. */
+/** Port free on the actual bind address and loopback, via `get-port`, so the share URL is always reachable locally. */
 async function pickReportPort(bindHost: string, start = DEFAULT_REPORT_PORT, end = REPORT_PORT_MAX): Promise<number> {
-  const targets = [...new Set([bindHost, "127.0.0.1"])];
-  for (let port = start; port <= end; port += 1) {
-    let free = true;
-    for (const target of targets) {
-      if (!(await isPortFree(target, port))) { free = false; break; }
-    }
-    if (free) return port;
-  }
-  throw new Error(`端口 ${start}-${end} 均已被占用`); // i18n-ignore
+  clearLockedPorts();
+  // Omitting `host` lets `get-port` verify every local interface (loopback, LAN, and 0.0.0.0) in one pass.
+  const picked = await getPort({
+    ...(bindHost === "127.0.0.1" ? { host: "127.0.0.1" } : {}),
+    port: portNumbers(start, end),
+  }).catch(() => -1);
+  if (picked < start || picked > end) throw new Error(`端口 ${start}-${end} 均已被占用`); // i18n-ignore
+  return picked;
 }
 
 /** First port in [start, end] free on the concrete host and loopback. */
@@ -411,7 +427,7 @@ export function listShareHostCandidates(ifaces: ReturnType<typeof networkInterfa
   const seen = new Set<string>();
   for (const [name, entries] of Object.entries(ifaces)) {
     for (const entry of entries ?? []) {
-      if (entry.internal || entry.family !== "IPv4" || entry.address.startsWith("169.254.") || seen.has(entry.address)) continue;
+      if (entry.internal || entry.family !== "IPv4" || ipv4Range(entry.address) === "linkLocal" || seen.has(entry.address)) continue;
       seen.add(entry.address);
       if (VIRTUAL_INTERFACE.test(name)) {
         virtual.push({ address: entry.address, kind: "virtual", label: `虚拟网卡 ${name}` }); // i18n-ignore
