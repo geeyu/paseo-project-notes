@@ -16,13 +16,13 @@ vi.mock("react-native", () => ({
   SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Image: "Image", ScrollView: "ScrollView",
   Platform: { OS: "ios" },
   StyleSheet: { hairlineWidth: 1 },
-  Linking: { openURL: async () => undefined },
   PanResponder: { create: () => ({ panHandlers: {} }) },
 }));
 
 vi.mock("@getpaseo/plugin/client", () => {
   const cache = new Map<string, (input: unknown) => Promise<unknown>>();
   return {
+    openExternalUrl: async () => undefined,
     usePaseo: () => ({ agents: { ref: () => ({ send: async (text: string) => { host.sent.push(text); }, reload: async () => undefined }) } }),
     useRpc: (contract: { name: string }) => {
       if (!cache.has(contract.name)) cache.set(contract.name, async (input: unknown) => {

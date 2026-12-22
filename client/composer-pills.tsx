@@ -45,7 +45,6 @@ const promptProbes = new WeakMap<object, PromptProbe>();
  * the send itself (`actions`, the quick chunk) comes with the first press.
  */
 export function contributePromptPills(client: PluginClientContext, PromptPopover: ComponentType<PluginButtonContentProps & { quick?: QuickEntry }>, services: { directory: AgentDirectory; quick: QuickStore }, actions: () => Promise<QuickActions>) {
-  if (typeof client.addComposerPill !== "function") return { stop: () => undefined, setPromptCount: () => undefined };
   const { directory, quick: store } = services;
   function DesignIcon({ theme, size }: PluginButtonIconProps) {
     return <Icon name="Palette" color={markColor(theme.colors.surface0, GREEN[0], GREEN[1])} size={size} />;
@@ -72,9 +71,9 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     // A chunk that will not load sent nothing (pressing again is safe); a lost answer is the sender's to word.
     send: (request, hooks) => actions().then(loaded => loaded.quickSend(request, hooks), (error: unknown) => { throw new Error(hooks.notSent(error instanceof Error ? error.message.slice(0, 300) : String(error))); }),
     notice: message => showComposerNotice(client.paseo, message),
-    openManager: () => { if (typeof client.openScreen === "function") client.openScreen({ screenId: "notes", params: { view: "quick" } }); else client.openSurface("notes"); },
+    openManager: () => client.openScreen({ screenId: "notes", params: { view: "quick" } }),
     fill,
-    openFill: (agentId, entry) => { if (typeof client.openScreen === "function") client.openScreen({ screenId: "prompts", params: { agentId, projectId: entry.projectId, itemId: entry.itemId } }); else client.openSurface("prompts"); },
+    openFill: (agentId, entry) => client.openScreen({ screenId: "prompts", params: { agentId, projectId: entry.projectId, itemId: entry.itemId } }),
     icons: { send: mark("Zap", VIOLET), ask: mark("Zap", AMBER), fill: mark("Braces", VIOLET) },
   });
   // Paseo's pill row is one line that neither wraps nor scrolls: separate one-tap pills would squeeze every plugin's
@@ -91,14 +90,12 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   // Space-level shortcut (opened by workspaceId), never bound to whichever agent happened to register last.
   const headers = new Map<string, { registration: PluginButtonRegistration }>();
   const ensureHeader = (workspaceId: string) => {
-    if (typeof client.addHeaderButton !== "function") return;
     if (headers.has(workspaceId)) return;
     const registration = client.addHeaderButton({ id: "note-latest-design", workspaceId,
       button: { title: t("boot.latestDesignTitle"), icon: DesignIcon, behavior: { kind: "action", onPress: () => openLatestDesignDialog(workspaceId) } } });
     headers.set(workspaceId, { registration });
   };
   const pruneHeaders = () => {
-    if (typeof client.addHeaderButton !== "function") return;
     for (const [workspaceId, entry] of [...headers]) {
       if (![...places.values()].some(workspace => workspace === workspaceId)) { entry.registration.remove(); headers.delete(workspaceId); }
     }

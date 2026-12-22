@@ -1,6 +1,6 @@
 import { createClientI18n, useI18n } from "./client/i18n-client";
 import { t } from "./shared/text";
-import type { PluginClientContext, PluginCommandCapabilities, PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { createChunkLoader, lazySurfaces } from "./client/lazy-chunk";
 import { getClientChunk } from "./shared/ui-chunk";
@@ -61,9 +61,6 @@ function NotesSidebar({ currentScreen, openScreen, directory, theme }: PluginSid
   </View> : undefined;
   return <SidebarRow label={t("boot.screenTitle")} icon="NotebookPen" active={currentScreen?.screenId === "notes"} trailing={trailing} onPress={() => openScreen({ screenId: "notes" })} />;
 }
-function openNotes(host: PluginCommandCapabilities) {
-  if (typeof host.openScreen === "function") host.openScreen({ screenId: "notes" }); else host.openSurface("notes");
-}
 export default function contribute(client: PluginClientContext) {
   const i18n = createClientI18n(client);
   const lazy = lazySurfaces(client, { rpc: getClientChunk, manifest: UI_CHUNK, label: () => t("boot.name"), text: i18n });
@@ -85,37 +82,31 @@ export default function contribute(client: PluginClientContext) {
   const PromptScreen = lazyPrompt("prompts"), NotesWorkspacePanel = withServices(lazy("project-notes"));
   const removers: (() => void)[] = [];
   const own = (remove: () => void) => { removers.push(remove); };
-  if (typeof client.addScreen === "function") {
-    own(client.addScreen({ id: "notes", title: () => t("boot.screenTitle"), Component: NotesSurface }));
-    own(client.addScreen({ id: "prompts", title: () => t("boot.promptsTitle"), Component: PromptScreen }));
-  } else {
-    own(client.addSurface("notes", NotesSurface));
-    own(client.addSurface("prompts", props => <PromptScreen {...props} params={{}} />));
-  }
+  own(client.addScreen({ id: "notes", title: () => t("boot.screenTitle"), Component: NotesSurface }));
+  own(client.addScreen({ id: "prompts", title: () => t("boot.promptsTitle"), Component: PromptScreen }));
   const Sidebar = (props: PluginSidebarItemProps) => <NotesSidebar {...props} directory={services.directory} />;
-  if (typeof client.addSidebarHeaderItem === "function") {
-    own(client.addSidebarHeaderItem({ id: "notes", title: t("boot.screenTitle"), Component: Sidebar }));
-  } else {
-    own(client.addSidebarItem({ id: "notes", title: t("boot.screenTitle"), icon: "NotebookPen", surface: "notes" }));
-  }
-  if (typeof client.addChatFooterItem === "function") {
-    own(client.addChatFooterItem({ id: "note", Component: props => <ChatNoteFooter {...props} client={client} directory={services.directory} /> }));
-  }
-  // The Explorer only on web: Paseo 0.13 phones host Explorer tabs too, but a closed Explorer stays mounted there, so the board
-  // would keep polling out of sight.
-  own(client.addWorkspacePanel({ id: "project-notes", title: t("boot.name"), icon: "NotebookPen", context: "workspace", locations: Platform.OS === "web" ? ["workspace", "explorer"] : ["workspace"], Component: NotesWorkspacePanel }));
-  own(i18n.localized(() => client.addCommandCenterItem({ id: "open-notes", title: t("boot.openNotes"), icon: "NotebookPen", context: "global", keywords: ["notes", "tasks", "prompts", "ideas", t("boot.keywordBrand"), t("boot.keywordNotes")], onSelect: openNotes })));
-  own(i18n.localized(() => client.addCommandCenterItem({ id: "open-project-notes", title: t("boot.openProjects"), icon: "NotebookPen", context: "workspace", keywords: ["notes", t("boot.keywordProjects"), t("boot.keywordTasks")], onSelect({ openPanel }) { openPanel("project-notes"); } })));
+  own(client.addSidebarHeaderItem({ id: "notes", title: t("boot.screenTitle"), Component: Sidebar }));
+  own(client.addChatFooterItem({ id: "note", Component: props => <ChatNoteFooter {...props} client={client} directory={services.directory} /> }));
+  // Explorer only on web: phones host Explorer as an overlay, keeping desktop Explorer boards focused with a safe minWidth.
+  own(client.addWorkspacePanel({ id: "project-notes", title: t("boot.name"), icon: "NotebookPen", minWidth: 360, locations: Platform.OS === "web" ? ["workspace", "explorer"] : ["workspace"], Component: NotesWorkspacePanel }));
+  // Paseo 0.22 native actions: exposed in Settings → Shortcuts and bound directly to Command Center items.
+  own(i18n.localized(() => [
+    client.addAction({ id: "open-notes", title: t("boot.openNotes"), icon: "NotebookPen", context: "global", run({ openScreen }) { openScreen({ screenId: "notes" }); } }),
+    client.addCommandCenterItem({ id: "open-notes", action: "open-notes", keywords: ["notes", "tasks", "prompts", "ideas", t("boot.keywordBrand"), t("boot.keywordNotes")] }),
+    client.addAction({ id: "open-project-notes", title: t("boot.openProjects"), icon: "NotebookPen", context: "workspace", run({ workspaceLayout }) { workspaceLayout.open({ panelId: "project-notes" }); } }),
+    client.addCommandCenterItem({ id: "open-project-notes", action: "open-project-notes", keywords: ["notes", t("boot.keywordProjects"), t("boot.keywordTasks")] }),
+    client.addAction({ id: "open-prompts", title: t("boot.promptsTitle"), icon: "Terminal", context: "agent", run({ agent, openScreen }) { openScreen({ screenId: "prompts", params: { agentId: agent.id } }); } }),
+    client.addCommandCenterItem({ id: "open-prompts", action: "open-prompts", keywords: ["prompt", "prompts", t("boot.promptsTitle")] }),
+  ]));
   own(i18n.localized(() => client.addSlashCommand({ name: "notes", description: t("boot.notesDescription"), argumentHint: t("boot.notesArgument"), context: "workspace", async onSubmit(context) {
-    if (!context.args.trim()) { context.openPanel("project-notes"); return; }
+    if (!context.args.trim()) { context.workspaceLayout.open({ panelId: "project-notes" }); return; }
     await (await actions()).captureNote(context.args);
     showComposerNotice(context.paseo, t("boot.noteSaved"));
   } })));
   own(i18n.localized(() => client.addSlashCommand({ name: "prompt", description: t("boot.promptDescription"), argumentHint: t("boot.promptArgument"), context: "agent", onSubmit(context) {
-    if (typeof context.openScreen === "function") context.openScreen({ screenId: "prompts", params: { agentId: context.agent.id, query: context.args.trim().slice(0, 300) } });
-    else context.openSurface("prompts");
+    context.openScreen({ screenId: "prompts", params: { agentId: context.agent.id, query: context.args.trim().slice(0, 300) } });
   } })));
-  if (typeof client.addAttachmentSource === "function") own(i18n.localized(() => client.addAttachmentSource(notesAttachmentSource())));
+  own(i18n.localized(() => client.addAttachmentSource(notesAttachmentSource())));
   const pills = contributePromptPills(client, lazyPrompt("prompt-popover"), services, actions);
   services.setPromptCount = pills.setPromptCount;
   let stopped = false;

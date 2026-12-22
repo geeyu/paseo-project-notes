@@ -322,7 +322,7 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
         t: (key, values) => latest.current.translate(key, values),
         api,
         theme: theme.colors as never,
-        fontSizes: undefined,
+        fontSizes: theme.fontSize,
         embedded: true,
         embeddedWorkspace: true,
         initialSlug: entry.slug,
@@ -344,7 +344,7 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, entry.key, entry.slug, canvasLang, canvasAttempt, compact]);
 
-  useEffect(() => { handleRef.current?.setTheme(theme.colors as never, undefined); }, [theme]);
+  useEffect(() => { handleRef.current?.setTheme(theme.colors as never, theme.fontSize); }, [theme]);
   // The review stream queues a send while the agent is working.
   useEffect(() => { handleRef.current?.setAgentStatus(agentStatus as never); }, [agentStatus, api]);
 

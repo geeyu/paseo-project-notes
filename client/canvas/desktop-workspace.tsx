@@ -1,9 +1,9 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { usePaseo } from "@getpaseo/plugin/client";
+import { openExternalUrl, usePaseo } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { copyText, Icon, useToast } from "@getpaseo/plugin/client/react-native";
-import { Linking, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, Text, TextInput, View } from "react-native";
 import type { AttachedReportMeta, DesignWorkflowFile } from "../../shared/canvas/design";
 import { deleteComment, getDesign, getDesignVersion, getReport, markCommentsSent, saveTweaks, updateComment, type DesignView } from "../../shared/canvas/rpc";
 import { commentsPrompt } from "../../shared/canvas/prompts";
@@ -375,12 +375,8 @@ export function DesktopWorkspace({
   }, []);
 
   const openShareUrl = useCallback(async (url: string) => {
-    if (Platform?.OS === "web") {
-      if (typeof window !== "undefined") window.open(url, "_blank", "noopener,noreferrer");
-      return;
-    }
     try {
-      await Linking.openURL(url);
+      await openExternalUrl(url);
     } catch {
       await copyUrl(url);
     }

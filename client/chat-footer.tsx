@@ -16,10 +16,8 @@ import { Badge, Banner, Button, InlineInput, SearchField, hairline, radius, rela
 import type { CallRpc } from "./canvas/types";
 import { DesignDialog, TaskDialog, closeOwnerDialog, openDesignDialog, openTaskDialog, useSpaceDialog } from "./design-popover";
 
-/** Paseo 0.21+ chat footer props (official `PluginChatFooterItemProps` since 0.22). */
+/** Paseo 0.22 chat footer props (`PluginChatFooterItemProps`). */
 export type ChatFooterProps = PluginChatFooterItemProps;
-/** The footer's type words; 0.21 scales interface text through `theme.fontSize`, older hosts omit it. */
-type SizedTheme = PluginTheme & { fontSize?: { readonly sm: number; readonly base: number } };
 type WorkType = (typeof workTypeSchema.options)[number];
 
 const TYPE_LABEL = { requirement: "boot.chatFooterRequirement", bug: "boot.chatFooterBug", chore: "boot.chatFooterChore" } as const;
@@ -157,7 +155,7 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const { colors } = theme;
   const accentText = toneColor(theme, "accent", "text");
   const accentMark = toneColor(theme, "accent", "mark");
-  const fontSize = (theme as SizedTheme).fontSize;
+  const fontSize = theme.fontSize;
   const small = Math.max(12, fontSize?.sm ?? 12), base = Math.max(13, fontSize?.base ?? 13);
   if (!workspaceId) return null;
   const row = { flexDirection: "row" as const, alignItems: "center" as const, gap: 7, minHeight: 30, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 };
@@ -229,7 +227,7 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
 }) {
   useI18n({ full: open });
   const { colors } = theme;
-  const sized = (theme as SizedTheme).fontSize;
+  const sized = theme.fontSize;
   const meta = Math.max(12, sized?.sm ?? 12), base = Math.max(13, sized?.base ?? 14);
   const accentText = toneColor(theme, "accent", "text");
   const accentMark = toneColor(theme, "accent", "mark");

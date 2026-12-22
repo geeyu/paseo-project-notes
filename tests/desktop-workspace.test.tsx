@@ -16,7 +16,7 @@ const host = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
-  Platform: { OS: "web" }, Linking: { openURL: async () => undefined }, StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1440, height: 900 }),
+  Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1440, height: 900 }),
 }));
 vi.mock("../client/canvas/canvas", () => ({
   mountCanvas: (options: { api: unknown }) => {
@@ -32,6 +32,7 @@ vi.mock("@getpaseo/plugin/client/react-native", () => ({
   useToast: () => ({ show: (message: string, options?: { variant?: string }) => { host.toasts.push({ message, ...(options?.variant ? { variant: options.variant } : {}) }); } }),
 }));
 vi.mock("@getpaseo/plugin/client", () => ({
+  openExternalUrl: async () => undefined,
   useRpc: (contract: PluginRpcContract) => async (input: unknown) => {
     host.calls.push({ name: contract.name, input });
     const parsed = await contract.input.parseAsync(input);

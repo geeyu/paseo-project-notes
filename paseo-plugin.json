@@ -10,8 +10,14 @@
     "assets/screenshot-phone.png"
   ],
   "requirements": {
-    "paseo": ">=0.22.1",
-    "app": ">=0.19.2"
+    "paseo": ">=0.22.2",
+    "app": ">=0.22.2"
+  },
+  "translations": {
+    "en": {
+      "name": "Project Notes",
+      "description": "Manage tasks, reusable prompts, ideas, and interactive design canvases across projects, with one-click agent launches and built-in read-only LAN sharing."
+    }
   },
   "build": [
     [

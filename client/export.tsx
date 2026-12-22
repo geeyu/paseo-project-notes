@@ -1,10 +1,10 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useRpc } from "@getpaseo/plugin/client";
+import { openExternalUrl, useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Linking, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import {
   defaultShareHostConfig, formatShareUrl, isShareHostUsable, toReportExportRpcInput,
   type ExportRecord, type ReportExportResult, type ShareHostCandidate, type ShareHostConfig,
@@ -184,12 +184,8 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
   };
 
   const openInBrowser = async (url: string) => {
-    if (Platform?.OS === "web") {
-      if (typeof window !== "undefined") window.open(url, "_blank", "noopener,noreferrer");
-      return;
-    }
     try {
-      await Linking.openURL(url);
+      await openExternalUrl(url);
     } catch (failure) {
       toast.show(t("launchUi.openFailed", { error: errorMessage(failure, "") }), { variant: "error" });
     }

@@ -6,7 +6,7 @@ Open Project Notes from the sidebar, the workspace panel, or the Command Center.
 
 ## Setup
 
-Requires Paseo **0.22.1** or later on the daemon and **0.19.2** or later on the app. No accounts, tokens or external private tools are needed. Installing from Git runs the manifest build (`npm ci --omit=dev --ignore-scripts && npm run build`) so the host needs Node.js 22+ and npm access to the public registry. Starting work requires a configured provider in Paseo; available models and agent profiles come directly from Paseo.
+Requires Paseo **0.22.2** or later on both the daemon and the Mobile/Desktop App. No accounts, tokens or external private tools are needed. Installing from Git runs the manifest build (`npm ci --omit=dev --ignore-scripts && npm run build`) so the host needs Node.js 22+ and npm access to the public registry. Starting work requires a configured provider in Paseo; available models and agent profiles come directly from Paseo.
 
 ## Languages
 
@@ -17,7 +17,7 @@ English and Simplified Chinese are built in. The device language is used unless 
 - Filter by project directory, needs-attention, work type (`requirement`, `bug`, `chore`) and priority directly in the collapsible filter bar; pin, flag, search and move notes across projects.
 - Deletion moves notes to trash. Permanent deletion and emptying trash require confirmation and remove history snapshots too.
 - Visible boards synchronize every 8 seconds (30 seconds after a quiet minute); hidden boards pause polling.
-- Prompt templates replace literal `{{variables}}`. On web and macOS desktop, the composer pill can fill, append or replace drafts with undo; copy remains available everywhere.
+- Prompt templates replace literal `{{variables}}`. Across desktop, web, mobile and split panes, Paseo's native composer API fills, appends or replaces drafts with undo; copy remains available everywhere.
 - Sending checks live agent status (including unloaded sessions) and confirms before interrupting a running turn or pending approval. Deferred sends queue safely on the plugin server and deliver automatically when the turn finishes, even while the app is closed.
 
 ## One-tap prompts

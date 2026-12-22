@@ -16,11 +16,11 @@ const host = vi.hoisted(() => ({
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
   Platform: { get OS() { return host.os; } },
-  Linking: { openURL: (url: string) => host.openURL(url) },
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 900, height: 700, scale: 1, fontScale: 1 }),
   AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
 }));
 vi.mock("@getpaseo/plugin/client", () => ({
+  openExternalUrl: (url: string) => host.openURL(url),
   useRpc: (contract: PluginRpcContract) => async (input: unknown) => {
     const parsed = await contract.input.parseAsync(input);
     host.calls.push({ name: contract.name, input: parsed });
@@ -286,7 +286,7 @@ describe("share manager", () => {
     await act(async () => renderer.unmount());
   });
 
-  it("opens a share link with Linking.openURL on native and toasts when it fails", async () => {
+  it("opens a share link with Paseo openExternalUrl and toasts when it fails", async () => {
     host.handlers.set("project-notes.report.list", async () => listResult([servingRecord()]));
     const renderer = await mount();
     const opened: string[] = [];

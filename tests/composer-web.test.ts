@@ -1,79 +1,149 @@
+import { act, createElement } from "react";
+import { create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-const platform = vi.hoisted(() => ({ OS: "web" }));
-vi.mock("react-native", () => ({ SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: platform }));
-import { findComposerDraft } from "../client/web";
+import type { PluginComposer, PluginComposerSelector } from "@getpaseo/plugin/client";
 
-class NativeTextarea {
-  text = "";
-  get value() { return this.text; }
-  set value(value: string) { this.text = value; }
+const state = vi.hoisted(() => ({
+  composers: [] as PluginComposer[],
+  selectors: [] as PluginComposerSelector[],
+}));
+
+vi.mock("@getpaseo/plugin/client", () => ({
+  useComposers: (selector: PluginComposerSelector) => {
+    state.selectors.push(selector);
+    return state.composers;
+  },
+}));
+
+import { draftFromComposer, useComposerDraft, type ComposerDraft } from "../client/web";
+
+function makeStore(initial = "") {
+  let prompt = initial;
+  let connected = true;
+  let failSet = false;
+  const setCalls: string[] = [];
+  const snapshot = (): PluginComposer | null => {
+    if (!connected) return null;
+    const currentPrompt = prompt;
+    return {
+      context: "agent",
+      prompt: currentPrompt,
+      attachments: [],
+      agent: { provider: "codex", model: null, mode: null, thinking: null, options: {}, metadata: {} },
+      setPrompt(text: string) {
+        if (failSet) throw new Error("composer unavailable");
+        setCalls.push(text);
+        prompt = text;
+      },
+      insertText() {},
+      focus: async () => {},
+      addAttachment() {},
+      removeAttachment() {},
+      setProvider: async () => {},
+      setModel: async () => {},
+      setMode: async () => {},
+      setThinking: async () => {},
+      setOptions: async () => {},
+      setMetadata: async () => {},
+    };
+  };
+  return {
+    get prompt() { return prompt; },
+    set prompt(value: string) { prompt = value; },
+    get connected() { return connected; },
+    set connected(value: boolean) { connected = value; },
+    set failSet(value: boolean) { failSet = value; },
+    setCalls,
+    snapshot,
+  };
 }
-class Input extends NativeTextarea {
-  disabled = false; readOnly = false; isConnected = true; visible = true;
-  dispatchEvent = vi.fn(() => true);
-  getClientRects() { return { length: this.visible ? 1 : 0 }; }
-  ownerDocument = { defaultView: { HTMLTextAreaElement: NativeTextarea, Event: class { constructor(readonly type: string, readonly options: { bubbles: boolean }) {} } } };
-}
-let inputs: Input[];
+
+let renderer: ReactTestRenderer | undefined;
+
 beforeEach(() => {
-  platform.OS = "web";
-  inputs = [new Input()];
-  vi.stubGlobal("document", { querySelectorAll: vi.fn(() => inputs) });
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  state.composers = [];
+  state.selectors = [];
 });
-afterEach(() => vi.unstubAllGlobals());
 
-describe("web composer drafts", () => {
-  it("uses the native value setter and bubbling input event, then restores the previous draft", () => {
-    const input = inputs[0]!, reactSetter = vi.fn();
-    Object.defineProperty(input, "value", { get: () => input.text, set: reactSetter });
-    input.text = "原草稿";
-    const draft = findComposerDraft()!;
+afterEach(async () => {
+  await act(async () => renderer?.unmount());
+  renderer = undefined;
+});
+
+describe("Paseo 0.22 native composer drafts", () => {
+  it("writes via PluginComposer.setPrompt and restores the previous draft across immutable snapshots", () => {
+    const store = makeStore("原草稿");
+    const draft = draftFromComposer(store.snapshot);
+    expect(draft.read()).toBe("原草稿");
     const undo = draft.fill("新提示词", draft.read()!, "replace")!;
-    expect(input.value).toBe("新提示词");
-    expect(reactSetter).not.toHaveBeenCalled();
-    expect(input.dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: "input", options: { bubbles: true } }));
+    expect(store.prompt).toBe("新提示词");
+    expect(store.setCalls).toEqual(["新提示词"]);
     expect(undo.undo()).toBe(true);
-    expect(input.value).toBe("原草稿");
+    expect(store.prompt).toBe("原草稿");
     expect(undo.undo()).toBe(false);
   });
+
   it("appends with a blank line and never overwrites an intervening edit", () => {
-    const input = inputs[0]!;
-    input.value = "已有草稿";
-    const draft = findComposerDraft()!;
+    const store = makeStore("已有草稿");
+    const draft = draftFromComposer(store.snapshot);
     expect(draft.fill("新提示词", "过时的草稿", "replace")).toBeNull();
-    const undo = draft.fill("新提示词", input.value, "append")!;
-    expect(input.value).toBe("已有草稿\n\n新提示词");
-    input.value += "，用户又改了";
+    const undo = draft.fill("新提示词", store.prompt, "append")!;
+    expect(store.prompt).toBe("已有草稿\n\n新提示词");
+    store.prompt += "，用户又改了";
     expect(undo.undo()).toBe(false);
-    expect(input.value).toContain("用户又改了");
+    expect(store.prompt).toContain("用户又改了");
   });
-  it("does not restore after sending or switching the composer", () => {
-    const input = inputs[0]!, draft = findComposerDraft()!;
+
+  it("refuses undo after sending, disconnecting, or throwing", () => {
+    const store = makeStore("");
+    const draft = draftFromComposer(store.snapshot);
     const undo = draft.fill("提示词", "", "replace")!;
-    input.value = "";
+    store.prompt = "";
     expect(undo.undo()).toBe(false);
-    input.value = "提示词";
-    inputs = [new Input()];
+    store.prompt = "提示词";
+    store.connected = false;
     expect(draft.read()).toBeNull();
     expect(undo.undo()).toBe(false);
+    store.connected = true;
+    store.failSet = true;
+    expect(draft.fill("新内容", "提示词", "replace")).toBeNull();
   });
-  it("hides native, absent, readonly, invisible and ambiguous composer targets", () => {
-    for (const os of ["ios", "android", "macos"]) {
-      platform.OS = os;
-      expect(findComposerDraft()).toBeNull();
+
+  it("selects { agentId } or { focused: true } via useComposers and hides absent or ambiguous targets", async () => {
+    let latest: ComposerDraft | null = null;
+    function Probe({ agentId }: { agentId?: string }) {
+      latest = useComposerDraft(agentId);
+      return null;
     }
-    platform.OS = "web";
-    const input = inputs[0]!;
-    input.readOnly = true; expect(findComposerDraft()).toBeNull();
-    input.readOnly = false; input.visible = false; expect(findComposerDraft()).toBeNull();
-    input.visible = true; inputs.push(new Input()); expect(findComposerDraft()).toBeNull();
-    inputs = []; expect(findComposerDraft()).toBeNull();
-    vi.stubGlobal("document", undefined); expect(findComposerDraft()).toBeNull();
-  });
-  it("revalidates the native gate and candidate identity before changing a captured draft", () => {
-    const draft = findComposerDraft()!;
-    platform.OS = "ios";
-    expect(draft.fill("提示词", "", "replace")).toBeNull();
-    expect(draft.read()).toBeNull();
+
+    const store = makeStore("初始草稿");
+    state.composers = [store.snapshot()!];
+    await act(async () => { renderer = create(createElement(Probe, { agentId: "agent-1" })); });
+    expect(state.selectors.at(-1)).toEqual({ agentId: "agent-1" });
+    expect(latest!.read()).toBe("初始草稿");
+
+    // Simulates Paseo re-rendering with an immutable snapshot after setPrompt.
+    const undo = latest!.fill("填入内容", "初始草稿", "replace")!;
+    state.composers = [store.snapshot()!];
+    await act(async () => { renderer!.update(createElement(Probe, { agentId: "agent-1" })); });
+    expect(latest!.read()).toBe("填入内容");
+    expect(undo.undo()).toBe(true);
+    expect(store.prompt).toBe("初始草稿");
+
+    // Without agentId, falls back to the focused composer selector.
+    state.composers = [store.snapshot()!];
+    await act(async () => { renderer!.update(createElement(Probe)); });
+    expect(state.selectors.at(-1)).toEqual({ focused: true });
+    expect(latest).not.toBeNull();
+
+    // Absent or ambiguous (>1) composer targets hide the draft handle.
+    state.composers = [];
+    await act(async () => { renderer!.update(createElement(Probe)); });
+    expect(latest).toBeNull();
+
+    state.composers = [store.snapshot()!, store.snapshot()!];
+    await act(async () => { renderer!.update(createElement(Probe)); });
+    expect(latest).toBeNull();
   });
 });

@@ -45,7 +45,7 @@ vi.mock("@getpaseo/plugin/client/react-native", async () => {
   const FlatList = ({ data, renderItem, ListEmptyComponent, ...props }: any) => h("FlatList", props, data.length ? data.map((item: any, index: number) => h("Row", { key: index }, renderItem({ item, index }))) : ListEmptyComponent);
   return { Icon: "Icon", Modal, FlatList, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async (text: string) => { host.copies.push(text); }, useToast: () => ({ show: (message: string) => host.toasts.push(message) }) };
 });
-vi.mock("../client/web", () => ({ findComposerDraft: () => null }));
+vi.mock("../client/web", () => ({ useComposerDraft: () => null }));
 vi.mock("../client/motion", () => ({ Breathe: ({ children }: { children: unknown }) => children, Flash: () => null, useChangeCount: () => 0 }));
 
 // These imports deliberately happen before beforeEach binds English, catching frozen translated constants.

@@ -1,8 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { usePaseo } from "@getpaseo/plugin/client";
+import { openExternalUrl, usePaseo } from "@getpaseo/plugin/client";
 import { copyText, HtmlFrameHandle, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Linking, Pressable, SafeAreaView, Text, View } from "react-native";
+import { Pressable, SafeAreaView, Text, View } from "react-native";
 import {
   type Anchor,
   type Comment,
@@ -428,10 +428,10 @@ function MobileCanvasPanelBody({
     for (const artboard of artboards) postCommand(artboard, { type: "annotate", on: annotate });
   }, [annotate, artboards]);
 
-  /** The report's extra pages open in the browser; a phone without a handler keeps the link copyable. */
+  /** Opens report share links via Paseo's unified link policy; falls back to copying if opening fails. */
   async function openUrl(url: string) {
     try {
-      await Linking.openURL(url);
+      await openExternalUrl(url);
     } catch {
       await copyLink(url);
     }

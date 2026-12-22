@@ -12,7 +12,7 @@ import { filterCachedPrompts, readPromptCache, writePromptCache } from "./compos
 import { checkPromptSend, promptSource, serverCheck, type SendCheck } from "./composer-send";
 import { DeferredList, useDeferredQueue } from "./deferred";
 import { onItsWayLabel, notePromptKey, promptRecord, rememberUnanswered, requestId, settleRequest, unansweredId } from "./deferred-state";
-import { findComposerDraft, type ComposerDraft, type ComposerUndo } from "./web";
+import { useComposerDraft, type ComposerUndo } from "./web";
 import type { QuickEntry } from "../shared/quick";
 import { quickNoteRpc } from "../shared/quick-settings";
 
@@ -40,7 +40,10 @@ export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", 
   const [selected, setSelected] = useState<ComposerNote | null>(initialNote), [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false), [busyKey, setBusyKey] = useState<string | null>(null), [error, setError] = useState<string | null>(null), [confirmation, setConfirmation] = useState<SendCheck | null>(null);
   const sending = useRef(false), [delivered, setDelivered] = useState(false), [deliveredKeys, setDeliveredKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [draft, setDraft] = useState<ComposerDraft | null>(() => presentation === "popover" ? findComposerDraft() : null);
+  const resolvedDraft = useComposerDraft(agentId);
+  const [draftLost, setDraftLost] = useState(false);
+  useEffect(() => { setDraftLost(false); }, [resolvedDraft]);
+  const draft = draftLost ? null : resolvedDraft;
   const [insertChoice, setInsertChoice] = useState<string | null>(null), [undo, setUndo] = useState<ComposerUndo | null>(null);
   // The ledger's record of what this picker sent or queued, followed until it is settled.
   const deferred = useDeferredQueue(host.id, agentId), [queuedId, setQueuedId] = useState<string | null>(null);
@@ -199,7 +202,7 @@ export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", 
   const copy = () => copyValue(rendered.text);
   const fillDraft = async (mode?: "replace" | "append") => {
     const previous = draft?.read();
-    if (previous == null) { setDraft(null); setInsertChoice(null); await copy(); return; }
+    if (previous == null) { setDraftLost(true); setInsertChoice(null); await copy(); return; }
     if (!mode && previous) { setInsertChoice(previous); return; }
     const receipt = draft!.fill(rendered.text, insertChoice ?? previous, mode ?? "replace");
     setInsertChoice(null);
@@ -213,7 +216,6 @@ export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", 
   };
   const choose = (item: ComposerNote | null) => {
     setSelected(item); setValues({}); setConfirmation(null); setError(null); setDelivered(false); setInsertChoice(null); setQueuedId(null);
-    setDraft(presentation === "popover" ? findComposerDraft() : null);
   };
   return <View testID="prompt-picker" style={{
     width: desktopPopover ? desktopPopover.width : "100%",

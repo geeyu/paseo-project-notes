@@ -10,7 +10,7 @@ const host = vi.hoisted(() => ({ copies: [] as string[], toasts: [] as string[],
 vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressable", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: { OS: "web" }, StyleSheet: { create: <T,>(value: T) => value, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 390, height: 844 }), AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) } }));
 vi.mock("@getpaseo/plugin/client", () => ({ usePaseo: () => ({ agents: { ref: () => ({ refresh: host.refresh, send: host.send }) } }), useRpc: (rpc: PluginRpcContract) => host.rpc.get(rpc.name) }));
 vi.mock("@getpaseo/plugin/client/react-native", () => ({ Icon: "Icon", ScrollView: "ScrollView", Modal: "Modal", TextInput: "TextInput", copyText: async (text: string) => { host.copies.push(text); }, useToast: () => ({ show: (message: string) => host.toasts.push(message) }) }));
-vi.mock("../client/web", () => ({ findComposerDraft: () => host.draft }));
+vi.mock("../client/web", () => ({ useComposerDraft: () => host.draft }));
 // The queue rows' breathing and flash (kit motion) are drawn by Animated; here only what they wrap matters.
 vi.mock("../client/motion", () => ({ Breathe: ({ children }: { children: unknown }) => children, Flash: () => null, useChangeCount: () => 0 }));
 import { PromptPicker, PromptPopover, PromptScreen } from "../client/composer";

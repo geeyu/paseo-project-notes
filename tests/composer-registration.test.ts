@@ -40,38 +40,47 @@ function host() {
   const unsubscribe = vi.fn(), release = vi.fn(async () => {});
   const subscription = { subscribe: vi.fn(value => { observer = value; return unsubscribe; }), release };
   const list = vi.fn(async () => ({ entries: [{ agent: { id: "agent-1", workspaceId: "workspace-1", status: "closed" } }], subscription }));
-  const pills: any[] = [], slashes: any[] = [], screens: any[] = [], headerButtons: any[] = [];
+  const pills: any[] = [], slashes: any[] = [], screens: any[] = [], headerButtons: any[] = [], actions: any[] = [], commandCenterItems: any[] = [], panels: any[] = [];
   const removers: ReturnType<typeof vi.fn>[] = [];
   const removal = () => { const remove = vi.fn(); removers.push(remove); return remove; };
   const client = {
     paseo: { agents: { list } }, rpc: vi.fn(async (..._args: unknown[]) => ({})), openScreen: vi.fn(),
-    addScreen: vi.fn(screen => { screens.push({ ...screen, title: typeof screen.title === "function" ? screen.title({}) : screen.title }); return removal(); }), addSurface: vi.fn(removal), addSidebarHeaderItem: vi.fn(removal), addSidebarItem: vi.fn(removal),
-    addWorkspacePanel: vi.fn(removal), addCommandCenterItem: vi.fn(removal), addAttachmentSource: vi.fn(removal), addChatFooterItem: vi.fn(removal),
+    addScreen: vi.fn(screen => { screens.push({ ...screen, title: typeof screen.title === "function" ? screen.title({}) : screen.title }); return removal(); }), addSidebarHeaderItem: vi.fn(removal),
+    addWorkspacePanel: vi.fn(panel => { panels.push(panel); return removal(); }),
+    addAction: vi.fn(action => { actions.push(action); return removal(); }),
+    addCommandCenterItem: vi.fn(item => { commandCenterItems.push(item); return removal(); }),
+    addAttachmentSource: vi.fn(removal), addChatFooterItem: vi.fn(removal),
     addSlashCommand: vi.fn(command => { slashes.push(command); return removal(); }),
     addComposerPill: vi.fn(pill => { const registration = { update: vi.fn(), remove: vi.fn() }; pills.push({ ...pill, registration }); return registration; }),
     addHeaderButton: vi.fn(button => { const registration = { update: vi.fn(), remove: vi.fn() }; headerButtons.push({ ...button, registration }); return registration; }),
   };
-  return { client, pills, slashes, screens, headerButtons, removers, observer: () => observer, unsubscribe, release, subscription };
+  return { client, pills, slashes, screens, headerButtons, actions, commandCenterItems, panels, removers, observer: () => observer, unsubscribe, release, subscription };
 }
 describe("composer contributions", () => {
-  it("registers named screens and preserves the legacy registration path", async () => {
+  it("registers Paseo 0.22 native screens, panels, actions, and command center items", async () => {
     const modern = host(); const stop = contribute(modern.client as unknown as PluginClientContext);
     await Promise.resolve();
     expect(modern.screens.map(screen => [screen.id, screen.title])).toEqual([["notes", "项目"], ["prompts", "指令库"]]);
-    expect(modern.client.addSurface).not.toHaveBeenCalled();
     expect(modern.client.addSidebarHeaderItem).toHaveBeenCalledTimes(1);
     expect(modern.client.addAttachmentSource).toHaveBeenCalledTimes(1);
     expect(modern.client.addChatFooterItem).toHaveBeenCalledTimes(1);
+    expect(modern.panels).toEqual([expect.objectContaining({ id: "project-notes", minWidth: 360 })]);
+    expect(modern.actions.map(action => [action.id, action.context])).toEqual([
+      ["open-notes", "global"],
+      ["open-project-notes", "workspace"],
+      ["open-prompts", "agent"],
+    ]);
+    expect(modern.commandCenterItems.map(item => [item.id, item.action])).toEqual([
+      ["open-notes", "open-notes"],
+      ["open-project-notes", "open-project-notes"],
+      ["open-prompts", "open-prompts"],
+    ]);
+    const workspaceLayout = { open: vi.fn() };
+    modern.actions.find(action => action.id === "open-project-notes").run({ workspaceLayout });
+    expect(workspaceLayout.open).toHaveBeenCalledWith({ panelId: "project-notes" });
     stop(); stop();
-    expect(modern.removers).toHaveLength(10);
+    expect(modern.removers).toHaveLength(14);
     for (const remove of modern.removers) expect(remove).toHaveBeenCalledTimes(1);
-    const legacy = host();
-    Object.assign(legacy.client, { addScreen: undefined, addSidebarHeaderItem: undefined, addAttachmentSource: undefined, addComposerPill: undefined, addHeaderButton: undefined });
-    contribute(legacy.client as unknown as PluginClientContext)();
-    expect(legacy.client.addSurface).toHaveBeenCalledTimes(2);
-    expect(legacy.client.addSidebarItem).toHaveBeenCalledTimes(1);
-    expect(legacy.removers).toHaveLength(9);
-    for (const remove of legacy.removers) expect(remove).toHaveBeenCalledTimes(1);
   });
   it("releases the remaining registrations even if one remover throws", async () => {
     const h = host(), stop = contribute(h.client as unknown as PluginClientContext);
@@ -84,7 +93,7 @@ describe("composer contributions", () => {
   });
   it("opens /prompt without sending and saves /notes text as an inbox idea without navigation", async () => {
     const h = host(), stop = contribute(h.client as unknown as PluginClientContext);
-    const context = { ...h.client, args: "评审", agent: { id: "agent-1" }, openScreen: vi.fn(), openPanel: vi.fn() };
+    const context = { ...h.client, args: "评审", agent: { id: "agent-1" }, openScreen: vi.fn(), workspaceLayout: { open: vi.fn() } };
     await h.slashes.find(command => command.name === "prompt").onSubmit(context);
     expect(context.openScreen).toHaveBeenCalledWith({ screenId: "prompts", params: { agentId: "agent-1", query: "评审" } });
     // At start only the one-tap list and the prompt-library count are probed; /prompt itself calls nothing.
@@ -96,10 +105,10 @@ describe("composer contributions", () => {
     await h.slashes.find(command => command.name === "notes").onSubmit({ ...context, args: "重做搜索体验\n保留筛选条件" });
     expect(chunkLoads.count).toBe(1);
     expect(h.client.rpc.mock.calls[0]![1]).toMatchObject({ projectId: "__inbox__", operation: { type: "create", fields: { kind: "idea", title: "重做搜索体验", body: "重做搜索体验\n保留筛选条件" } } });
-    expect(context.openPanel).not.toHaveBeenCalled();
+    expect(context.workspaceLayout.open).not.toHaveBeenCalled();
     expect(toast).toHaveBeenCalledWith("已记到项目");
     await h.slashes.find(command => command.name === "notes").onSubmit({ ...context, args: "  " });
-    expect(context.openPanel).toHaveBeenCalledWith("project-notes");
+    expect(context.workspaceLayout.open).toHaveBeenCalledWith({ panelId: "project-notes" });
     removeNotice(); stop();
   });
   const services = (h: ReturnType<typeof host>) => ({ directory: createAgentDirectory(h.client.paseo as never), quick: createQuickStore(h.client as never) });
