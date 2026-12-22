@@ -34,24 +34,32 @@ export function useEscape(close: () => void, enabled = true) {
   }, [close, enabled]);
 }
 
-/** Centered desktop modal shell: safe top clearance from macOS traffic lights, backdrop and capture-phase Esc. */
-export function DesktopDesignModalShell({ theme, title, onClose, disabled = false, maxWidth = 1440, children }: {
+/** Centered desktop modal shell with optional edge-to-edge fullscreen expansion and capture-phase Esc. */
+export function DesktopDesignModalShell({ theme, title, onClose, disabled = false, fullscreen = false, maxWidth = 1440, children }: {
   theme: PluginTheme;
   title: string;
   onClose(): void;
   /** Pause backdrop and Esc dismissal while a nested dialog is open. */
   disabled?: boolean;
+  /** Expand edge-to-edge across the Paseo window instead of the centered floating frame. */
+  fullscreen?: boolean;
   maxWidth?: number;
   children: ReactNode;
 }) {
   const { colors } = theme;
   useEscape(onClose, !disabled);
-  return portal(<View style={{ position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 2147483000, alignItems: "center", justifyContent: "center", paddingTop: 44, paddingBottom: 20, paddingHorizontal: 24 }}>
+  const outerPadding = fullscreen
+    ? { paddingTop: 0, paddingBottom: 0, paddingHorizontal: 0 }
+    : { paddingTop: 44, paddingBottom: 20, paddingHorizontal: 24 };
+  const frameStyle = fullscreen
+    ? { width: "100%", maxWidth: "100%", height: "100%", minHeight: 0, borderRadius: 0, borderWidth: 0, backgroundColor: colors.surface0, overflow: "hidden" }
+    : { width: "100%", maxWidth, height: "100%", minHeight: 520, borderRadius: 14, borderWidth: hairline, borderColor: colors.border,
+      backgroundColor: colors.surface0, overflow: "hidden", boxShadow: "0px 24px 64px rgba(15, 23, 42, 0.28)" };
+  return portal(<View style={{ position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 2147483000, alignItems: "center", justifyContent: "center", ...outerPadding }}>
     <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={() => { if (!disabled) onClose(); }}
-      style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(15, 23, 42, 0.48)" }} />
-    <View {...({ role: "dialog", "aria-modal": "true", "aria-label": title } as object)}
-      style={{ width: "100%", maxWidth, height: "100%", minHeight: 520, borderRadius: 14, borderWidth: hairline, borderColor: colors.border,
-        backgroundColor: colors.surface0, overflow: "hidden", boxShadow: "0px 24px 64px rgba(15, 23, 42, 0.28)" } as object}>
+      style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: fullscreen ? colors.surface0 : "rgba(15, 23, 42, 0.48)" }} />
+    <View {...({ role: "dialog", "aria-modal": "true", "aria-label": title, "data-fullscreen": fullscreen ? "true" : "false" } as object)}
+      style={frameStyle as object}>
       {children}
     </View>
   </View>);

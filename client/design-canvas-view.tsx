@@ -28,6 +28,8 @@ export interface DesignCanvasViewProps {
   initialArtboardId?: string | null;
   onSwitchDesign?(): void;
   onRenameDesign?(): void;
+  fullscreen?: boolean;
+  onToggleFullscreen?(): void;
 }
 
 /** The synthetic workspace id the canvas server resolves to this design's folder (live repository or snapshot library). */

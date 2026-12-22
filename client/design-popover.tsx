@@ -60,6 +60,8 @@ type DesignPopoverProps = PluginHostProps & {
   openScreen?(input: PluginOpenScreenInput): void;
   openAgent?(agentId: string): void;
   fill?: boolean;
+  fullscreen?: boolean;
+  onToggleFullscreen?(): void;
   /** RPC caller supplied by surfaces outside a contributed plugin surface (e.g. the chat footer). */
   rpc?: CallRpc;
 };
@@ -79,7 +81,7 @@ function DesignPopoverWithHostRpc(props: DesignPopoverProps) {
   return <DesignPopoverBody {...props} callRpc={callRpc} />;
 }
 
-function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId, currentAgentId, close, openScreen, openAgent, fill = false, onClose, callRpc, rpc }: DesignPopoverProps & { callRpc: CallRpc }) {
+function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId, currentAgentId, close, openScreen, openAgent, fill = false, fullscreen = false, onToggleFullscreen, onClose, callRpc, rpc }: DesignPopoverProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
   const query = useQuery({
     queryKey: ["project-notes", "design-library", "list", mode, mode === "latest" ? (workspaceId ?? "") : ""],
@@ -117,7 +119,10 @@ function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId
     </Pressable>
   ) : null;
   const desktopHeader = singleLayer ? null : (
-    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", minHeight: 44, paddingHorizontal: 12, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 4, minHeight: 44, paddingHorizontal: 12, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
+      {onToggleFullscreen ? <Pressable accessibilityRole="button" accessibilityLabel={fullscreen ? t("spacePanelUi.exitFullscreen") : t("spacePanelUi.fullscreen")} onPress={onToggleFullscreen} hitSlop={8} style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}>
+        <Icon name={fullscreen ? "Minimize2" : "Maximize2"} size={15} color={colors.foregroundMuted} />
+      </Pressable> : null}
       <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={closeDialog} hitSlop={8} style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}>
         <Icon name="X" size={16} color={colors.foregroundMuted} />
       </Pressable>
@@ -180,7 +185,7 @@ function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId
       </Pressable>
     </View> : null}
     <View style={{ flex: 1, minHeight: 0 }}>
-      <DesignCanvasView theme={theme} entry={entry} currentAgentId={currentAgentId} openAgent={openAgent} onEscape={close} compact={singleLayer} onClose={closeDialog} dialog={fill} rpc={rpc} onSwitchDesign={canSwitch ? () => setPicking(true) : undefined} />
+      <DesignCanvasView theme={theme} entry={entry} currentAgentId={currentAgentId} openAgent={openAgent} onEscape={close} compact={singleLayer} onClose={closeDialog} dialog={fill} fullscreen={fullscreen} onToggleFullscreen={onToggleFullscreen} rpc={rpc} onSwitchDesign={canSwitch ? () => setPicking(true) : undefined} />
     </View>
   </View>;
 }
@@ -198,13 +203,15 @@ export function DesignDialog({ theme, host, layout, itemId, mode = "design", wor
   useI18n({ full: true });
   const colors = theme.colors;
   const singleLayer = Platform.OS !== "web" || layout.compact === true;
-  const body = <DesignPopover theme={theme} host={host} layout={layout} itemId={itemId} mode={mode} workspaceId={workspaceId} currentAgentId={currentAgentId} close={closeDesignDialog} openScreen={openScreen} openAgent={openAgent} fill onClose={closeDesignDialog} rpc={rpc} />;
+  const [fullscreen, setFullscreen] = useState(false);
+  const toggleFullscreen = () => setFullscreen(value => !value);
+  const body = <DesignPopover theme={theme} host={host} layout={layout} itemId={itemId} mode={mode} workspaceId={workspaceId} currentAgentId={currentAgentId} close={closeDesignDialog} openScreen={openScreen} openAgent={openAgent} fill fullscreen={fullscreen} onToggleFullscreen={singleLayer ? undefined : toggleFullscreen} onClose={closeDesignDialog} rpc={rpc} />;
   if (singleLayer) {
     return <RNModal visible animationType="slide" onRequestClose={closeDesignDialog} transparent={false}>
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>{body}</SafeAreaView>
     </RNModal>;
   }
-  return <DesktopDesignModalShell theme={theme} title={t("boot.designTitle")} onClose={closeDesignDialog}>{body}</DesktopDesignModalShell>;
+  return <DesktopDesignModalShell theme={theme} title={t("boot.designTitle")} onClose={closeDesignDialog} fullscreen={fullscreen}>{body}</DesktopDesignModalShell>;
 }
 
 /** Bottom sheet at 90% of the screen; drag the handle (or tap it) to expand to full height. */

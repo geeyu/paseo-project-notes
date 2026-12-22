@@ -35,6 +35,12 @@ export function useRpc(contract) {
 export function useWorkspace(_workspaceId, select) {
   return select({ id: "wks_fixture", projectId: "prj_web", projectDisplayName: "web-app", cwd: "/home/user/projects/web-app" });
 }
+export function useComposers() {
+  return [];
+}
+export async function openExternalUrl(url) {
+  globalThis.__openedUrls = [...(globalThis.__openedUrls ?? []), url];
+}
 
 // ── Toasts ──────────────────────────────────────────────────────────────────────────────────────────────
 const toastListeners = new Set();

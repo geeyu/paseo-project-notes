@@ -108,6 +108,10 @@ export interface DesignCanvasViewProps {
   onSwitchDesign?(): void;
   /** Renames the open design from the canvas top bar or overflow menu. */
   onRenameDesign?(): void;
+  /** Whether the surrounding desktop modal is currently expanded fullscreen. */
+  fullscreen?: boolean;
+  /** Toggles fullscreen mode on the surrounding desktop design modal. */
+  onToggleFullscreen?(): void;
 }
 
 /**
@@ -153,7 +157,7 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
   return <DesignCanvasViewBody {...props} callRpc={callRpc} />;
 }
 
-function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConnectionError, onEscape, compact = false, onClose, dialog = false, callRpc, initialReportId, initialArtboardId, onSwitchDesign, onRenameDesign }: DesignCanvasViewProps & { callRpc: CallRpc }) {
+function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConnectionError, onEscape, compact = false, onClose, dialog = false, callRpc, initialReportId, initialArtboardId, onSwitchDesign, onRenameDesign, fullscreen, onToggleFullscreen }: DesignCanvasViewProps & { callRpc: CallRpc }) {
   const workspaceId = canvasWorkspaceId(entry);
   const translate = useCanvasTranslate();
   const effectiveAgentId = currentAgentId ?? entry.agentId ?? null;
@@ -371,6 +375,7 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
     agentId={effectiveAgentId} sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
     openAgent={openAgent} onClose={onClose} onStartImplementation={api.startImplementation}
     onRenameDesign={onRenameDesign}
+    fullscreen={fullscreen} onToggleFullscreen={onToggleFullscreen}
     sendToAgent={(text) => api.sendToAgent(text)}
     canvasStatus={canvasChunkState} onRetryCanvas={() => setCanvasAttempt(value => value + 1)}
     {...(initialReportId ? { initialReportId } : {})}

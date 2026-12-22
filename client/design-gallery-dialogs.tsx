@@ -319,8 +319,10 @@ export function DesignCanvasOverlayHost({ theme, focus, designs, pending, compac
   const updateMeta = useRpc(designLibraryUpdateMetaRpc);
   const { width } = useWindowDimensions();
   const [renameTarget, setRenameTarget] = useState<{ design: DesignLibraryEntryView; title: string } | null>(null);
+  const [fullscreen, setFullscreen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => { if (!focus) setFullscreen(false); }, [focus]);
   const design = focus ? resolveDesign(focus, designs) : null;
   useEffect(() => {
     if (!focus) { setRenameTarget(null); setError(null); }
@@ -371,14 +373,14 @@ export function DesignCanvasOverlayHost({ theme, focus, designs, pending, compac
   };
   const canvas = <DesignCanvasView theme={theme} entry={design} compact={desktop ? false : narrow} openAgent={openAgent}
     initialReportId={focus.reportId ?? null} initialArtboardId={focus.artboardId ?? null}
-    onClose={onClose} {...(desktop ? { onEscape: onClose } : {})}
+    onClose={onClose} {...(desktop ? { onEscape: onClose, fullscreen, onToggleFullscreen: () => setFullscreen(value => !value) } : {})}
     {...(design.kind === "report" ? {} : { onRenameDesign: () => { setError(null); setRenameTarget({ design, title: design.title }); } })} />;
   const rename = <DesignRenameModal theme={theme} target={renameTarget} error={error} busy={busy}
     onClose={() => setRenameTarget(null)}
     onTitleChange={title => setRenameTarget(current => current ? { ...current, title } : current)}
     onSave={() => void saveRename()} />;
   if (desktop) {
-    return <DesktopDesignModalShell theme={theme} title={design.title} onClose={onClose} disabled={renameTarget !== null}>
+    return <DesktopDesignModalShell theme={theme} title={design.title} onClose={onClose} fullscreen={fullscreen} disabled={renameTarget !== null}>
       <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{canvas}</View>
       {rename}
     </DesktopDesignModalShell>;

@@ -513,4 +513,61 @@ describe("desktop three-column design workspace", () => {
     expect(destroyCount).toBe(0);
     await act(async () => renderer.unmount());
   });
+
+  it("collapses single-page stages into one clean row without duplicate badges, hides empty reports, and toggles fullscreen", async () => {
+    const singleStages = [
+      { id: "s1", title: "01 业务流程图与全角色交互", kind: "flow", order: 0 },
+      { id: "s2", title: "02 系统架构图", kind: "concept", order: 1 },
+    ];
+    const mixedArtboards = [
+      { id: "a1", title: "01 业务流程图与全角色交互", file: "a1.html", width: 1440, stageId: "s1", group: "01 业务流程图与全角色交互" },
+      { id: "a2", title: "总架构图", file: "a2.html", width: 1440, stageId: "s2", group: "02 系统架构图" },
+      { id: "a3", title: "隔离边界图", file: "a3.html", width: 1440, stageId: "s2", group: "02 系统架构图" },
+    ];
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView({
+      stages: singleStages,
+      artboards: mixedArtboards.map(artboardView),
+      manifest: { version: 1, title: "完整系统设计", kind: "prototype", overview: { goal: "清晰目录", inScope: [] }, stages: singleStages, artboards: mixedArtboards },
+      reports: [],
+      workflow: {
+        ...workflowBase,
+        state: "in_review",
+        pendingChanges: [
+          { artboardId: "a1", stageId: "s1", kind: "modified", summary: "更新流程" },
+          { artboardId: "a2", stageId: "s2", kind: "modified", summary: "更新架构" },
+        ],
+      },
+    }));
+    const onToggleFullscreen = vi.fn();
+    const onClose = vi.fn();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderer = await act(async () => create(canvasElement(client, entry, { fullscreen: false, onToggleFullscreen, onClose }) as never, { createNodeMock: () => ({}) }));
+    await waitFor(() => allText(renderer).includes("清晰目录"));
+    expect(allText(renderer)).toContain("清晰目录");
+    // Switch to whiteboard so overview stage cards are not counted alongside sidebar rows.
+    await press(renderer, "全部画板（白板鸟瞰）");
+
+    // Single-artboard stage s1 renders only ONE clickable row (never duplicate stage + artboard rows) and one 改 badge.
+    const s1Buttons = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "01 业务流程图与全角色交互");
+    expect(s1Buttons).toHaveLength(1);
+    const modBadges = renderer.root.findAll(node => is(node, "Text") && node.props.children === "改");
+    expect(modBadges).toHaveLength(2); // one for a1, one for a2 (none duplicated on stage headers)
+
+    // Multi-artboard stage s2 keeps its group header plus its two child rows.
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["02 系统架构图", "总架构图", "隔离边界图"]));
+    // Empty reports section is hidden instead of rendering "内附报告（0）".
+    expect(allText(renderer)).not.toContain("内附报告（0）");
+
+    // Top bar shows Fullscreen toggle before Close, and Close stays the last button.
+    const bar = renderer.root.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.minHeight === 50)[0]!;
+    const barLabels = bar.findAll(node => is(node, "Pressable")).map(node => String(node.props.accessibilityLabel ?? ""));
+    expect(barLabels.slice(-2)).toEqual(["全屏", "关闭"]);
+    await press(renderer, "全屏");
+    expect(onToggleFullscreen).toHaveBeenCalledTimes(1);
+
+    await act(async () => { renderer.update(canvasElement(client, entry, { fullscreen: true, onToggleFullscreen, onClose }) as never); });
+    const barAfter = renderer.root.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.minHeight === 50)[0]!;
+    expect(barAfter.findAll(node => is(node, "Pressable")).map(node => String(node.props.accessibilityLabel ?? "")).slice(-2)).toEqual(["退出全屏", "关闭"]);
+    await act(async () => renderer.unmount());
+  });
 });

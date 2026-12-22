@@ -1065,6 +1065,8 @@
     "closeConfirm": "Confirm closing Space",
     "cancel": "Cancel",
     "close": "Close",
+    "fullscreen": "Fullscreen",
+    "exitFullscreen": "Exit fullscreen",
     "sheetExpandCollapse": "Expand or collapse",
     "logTitle": "Recent archive log",
     "archivedPages": "{{count}} archived pages",

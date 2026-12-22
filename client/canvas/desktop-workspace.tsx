@@ -49,6 +49,10 @@ export interface DesktopWorkspaceProps {
   initialArtboardId?: string | null;
   onStartImplementation?(input: { slug: string; title: string; prompt: string }): Promise<"agent" | "chat">;
   onRenameDesign?(): void;
+  /** Whether the surrounding desktop modal is expanded fullscreen. */
+  fullscreen?: boolean;
+  /** Toggles fullscreen mode on the surrounding desktop design modal. */
+  onToggleFullscreen?(): void;
   /** Sends a prompt to the linked design agent (used by the review panel to send pending comments). */
   sendToAgent?(text: string): Promise<void>;
   /** State of the lazily loaded desktop canvas chunk. */
@@ -56,6 +60,23 @@ export interface DesktopWorkspaceProps {
   onRetryCanvas?(): void;
   /** Optional handle to the mounted canvas stage for transform-based focus and comment reveal. */
   canvasHandleRef?: RefObject<{ focusBoard?(artboardId: string): void; revealComment?(commentId: string): void; syncComments?(comments: readonly DesignView["comments"][number][]): void } | null>;
+}
+
+/** Splits a leading two-digit chapter index (e.g. `01 业务流程图`) so sidebar numbers align cleanly in a tabular column. */
+function splitChapterNumber(title: string): { num: string | null; label: string } {
+  const trimmed = title.trim();
+  const match = /^(\d{2})[\s.、·:-]+(.+)$/.exec(trimmed);
+  return match ? { num: match[1]!, label: match[2]!.trim() } : { num: null, label: trimmed };
+}
+
+/** Reserves space for macOS traffic-light window controls when fullscreen inside windowed Paseo Desktop. */
+function needsMacTrafficLightPadding(fullscreen: boolean): boolean {
+  if (!fullscreen || typeof window === "undefined" || typeof navigator === "undefined") return false;
+  if (!(window as { paseoDesktop?: unknown }).paseoDesktop) return false;
+  if (!/Mac/i.test(navigator.platform || navigator.userAgent)) return false;
+  const nativeFull = Boolean(typeof document !== "undefined" && document.fullscreenElement)
+    || (typeof window.screen !== "undefined" && window.innerWidth === window.screen.width && window.innerHeight === window.screen.height);
+  return !nativeFull;
 }
 
 /** Desktop three-column design workbench: catalogue, dual-mode stage and on-demand drawer over the live canvas. */
@@ -75,6 +96,8 @@ export function DesktopWorkspace({
   initialArtboardId,
   onStartImplementation,
   onRenameDesign,
+  fullscreen = false,
+  onToggleFullscreen,
   sendToAgent,
   canvasStatus,
   onRetryCanvas,
@@ -630,30 +653,72 @@ export function DesktopWorkspace({
     </View>
   ) : null;
 
-  const rowButton = (key: string, label: string, active: boolean, onPress: () => void, trailing?: ReactNode) => (
+  const navRow = (
+    key: string,
+    label: string,
+    active: boolean,
+    onPress: () => void,
+    options?: {
+      displayLabel?: string;
+      leading?: ReactNode;
+      trailing?: ReactNode;
+      compact?: boolean;
+    },
+  ) => (
     <Pressable key={key} accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
-      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 30, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 7,
-        backgroundColor: active ? colors.surface2 : pressed ? colors.surface1 : "transparent", borderWidth: active ? 1 : 0, borderColor: colors.border })}>
-      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: FONT.small, fontWeight: active ? "600" : "400" }}>{label}</Text>
-      {trailing}
+      style={({ pressed }) => ({
+        position: "relative" as never,
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 8,
+        minHeight: options?.compact ? 30 : 34,
+        paddingHorizontal: 10,
+        paddingVertical: options?.compact ? 4 : 6,
+        borderRadius: 8,
+        backgroundColor: active ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : "transparent",
+      })}>
+      {active ? <View style={{ position: "absolute" as never, left: 2, width: 3, height: 14, borderRadius: 2, backgroundColor: accentMark }} /> : null}
+      {options?.leading}
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: active ? colors.foreground : colors.foreground, fontSize: FONT.small, fontWeight: active ? "600" : "400" }}>
+        {options?.displayLabel ?? label}
+      </Text>
+      {options?.trailing}
     </Pressable>
   );
-  const countBadge = (count: number, tone: string = muted) => count > 0
-    ? <View style={{ minWidth: 18, paddingHorizontal: 5, paddingVertical: 1, borderRadius: 9, backgroundColor: colors.surface2 }}><Text style={{ color: tone, fontSize: FONT.meta, fontWeight: "600" }}>{count}</Text></View>
+  const chapterIndex = (num: string, active: boolean) => (
+    <Text style={{ width: 18, color: active ? accentText : muted, fontSize: FONT.meta, fontWeight: active ? "700" : "600", fontVariant: ["tabular-nums"] }}>
+      {num}
+    </Text>
+  );
+  const countBadge = (count: number, tone: "warning" | "neutral" = "neutral") => count > 0
+    ? <View style={{ minWidth: 20, height: 18, paddingHorizontal: 6, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: tone === "warning" ? toneColor(theme, "warning", "soft") : colors.surface2 }}>
+      <Text style={{ color: tone === "warning" ? toneColor(theme, "warning", "text") : muted, fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{count}</Text>
+    </View>
     : null;
   const commentBadge = (count: number) => count > 0
-    ? <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 9, backgroundColor: colors.surface2 }}><Text style={{ color: warning, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopCommentBadge", { count })}</Text></View>
+    ? <View style={{ height: 18, paddingHorizontal: 5, borderRadius: 5, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, "warning", "soft") }}>
+      <Text style={{ color: toneColor(theme, "warning", "text"), fontSize: 10.5, fontWeight: "600" }}>{t("desktopCommentBadge", { count })}</Text>
+    </View>
     : null;
-  const markBadge = (kind: "added" | "modified" | "deprecated") =>
-    <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 9, backgroundColor: colors.surface2 }}><Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t(changeMarkKey(kind))}</Text></View>;
+  const markBadge = (kind: "added" | "modified" | "deprecated") => {
+    const tone = kind === "added" ? "success" : kind === "deprecated" ? "danger" : "info";
+    return <View key={kind} style={{ height: 18, paddingHorizontal: 5, borderRadius: 5, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, tone, "soft"), borderWidth: 1, borderColor: toneColor(theme, tone, "line") }}>
+      <Text style={{ color: toneColor(theme, tone, "text"), fontSize: 10.5, fontWeight: "600" }}>{t(changeMarkKey(kind))}</Text>
+    </View>;
+  };
+
+  const statusTone = isReadOnly ? "neutral" : workflow?.state === "in_review" ? "warning" : workflow?.state === "approved" ? "success" : "accent";
+  const totalArtboards = displayedView?.artboards.length ?? 0;
+  const reports = view?.reports ?? [];
+  const topBarPadding = needsMacTrafficLightPadding(fullscreen) ? { paddingLeft: 80, paddingRight: 14 } : { paddingHorizontal: 14 };
 
   return (
     <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 50, paddingHorizontal: 14, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 50, ...topBarPadding, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
         <Icon name="Palette" size={16} color={accentMark} />
-        <Text numberOfLines={1} style={{ maxWidth: 260, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{manifest?.title ?? entry.title ?? t("panelTitle")}</Text>
-        {statusLabel ? <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: 9, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
-          <Text style={{ color: isReadOnly ? muted : workflow?.state === "in_review" ? warning : workflow?.state === "approved" ? success : accentText, fontSize: FONT.meta, fontWeight: "600" }}>{statusLabel}</Text>
+        <Text numberOfLines={1} style={{ flexShrink: 1, maxWidth: 400, color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{manifest?.title ?? entry.title ?? t("panelTitle")}</Text>
+        {statusLabel ? <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 9, backgroundColor: toneColor(theme, statusTone, "soft"), borderWidth: 1, borderColor: toneColor(theme, statusTone, "line") }}>
+          <Text style={{ color: toneColor(theme, statusTone, "text"), fontSize: FONT.meta, fontWeight: "600" }}>{statusLabel}</Text>
         </View> : null}
         {workflow ? <View style={{ position: "relative" as never }}>
           <Pressable accessibilityRole="button" accessibilityLabel={t("desktopBaselinePicker")} onPress={() => setBaselineMenuOpen(value => !value)}
@@ -685,7 +750,7 @@ export function DesktopWorkspace({
         <Pressable accessibilityRole="button" accessibilityLabel={t("desktopDrawerToggle")} onPress={() => setDrawerOpen(value => !value)}
           style={{ flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: drawerOpen ? colors.accent : colors.border, backgroundColor: drawerOpen ? colors.surface2 : colors.surface1 }}>
           <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopDrawerToggle")}</Text>
-          {countBadge(openComments.length, warning)}
+          {countBadge(openComments.length, "warning")}
         </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={t("desktopShare")} disabled={!manifest || actionBusy !== null} onPress={() => void publishAction()}
           style={{ minHeight: 30, justifyContent: "center", paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1, opacity: manifest ? 1 : 0.5 }}>
@@ -717,12 +782,16 @@ export function DesktopWorkspace({
             </Pressable> : null}
           </View> : null}
         </View>
-        {onClose ? <>
+        {onToggleFullscreen || onClose ? <>
           <View style={{ width: 1, height: 18, backgroundColor: colors.border }} />
-          <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={onClose}
+          {onToggleFullscreen ? <Pressable accessibilityRole="button" accessibilityLabel={fullscreen ? t("desktopExitFullscreen") : t("desktopFullscreen")} onPress={onToggleFullscreen}
+            style={({ pressed }) => ({ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: 8, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
+            <Icon name={fullscreen ? "Minimize2" : "Maximize2"} size={15} color={colors.foregroundMuted} />
+          </Pressable> : null}
+          {onClose ? <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={onClose}
             style={({ pressed }) => ({ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: 8, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
             <Icon name="X" size={16} color={colors.foregroundMuted} />
-          </Pressable>
+          </Pressable> : null}
         </> : null}
       </View>
 
@@ -744,56 +813,117 @@ export function DesktopWorkspace({
       </View> : null}
 
       <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
-        <View style={{ width: leftOpen ? 240 : 40, borderRightWidth: 1, borderRightColor: colors.border, backgroundColor: colors.surface1, paddingVertical: 8, gap: 4 }}>
-          <Pressable accessibilityRole="button" accessibilityLabel={leftOpen ? t("desktopCollapseCatalog") : t("desktopExpandCatalog")} onPress={() => setLeftOpen(value => !value)}
-            style={{ minHeight: 32, paddingHorizontal: 10, justifyContent: "center", alignItems: "flex-start" }}>
-            <Icon name={leftOpen ? "PanelLeftClose" : "PanelLeftOpen"} size={17} color={muted} />
-          </Pressable>
-          {leftOpen ? <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, paddingHorizontal: 6, gap: 2 }}>
-            {rowButton("overview", t("catalogOverview"), mode.kind === "overview" && !baselineVersion, openOverview, countBadge(openDecisionList.length, warning))}
-            {rowButton("all", t("desktopAllArtboards"), mode.kind === "board" && !baselineVersion && selectedArtboard === null, () => openBoard(null))}
+        <View style={{ width: leftOpen ? 268 : 44, borderRightWidth: 1, borderRightColor: colors.border, backgroundColor: colors.surface1 }}>
+          <View style={{ height: 44, flexDirection: "row", alignItems: "center", justifyContent: leftOpen ? "space-between" : "center", paddingHorizontal: leftOpen ? 12 : 0, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+            {leftOpen ? <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <Text style={{ color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{t("directoryCatalog")}</Text>
+              {totalArtboards > 0 ? <Text style={{ color: muted, fontSize: 11, fontVariant: ["tabular-nums"], opacity: 0.8 }}>{t("overviewStageMeta", { count: totalArtboards })}</Text> : null}
+            </View> : null}
+            <Pressable accessibilityRole="button" accessibilityLabel={leftOpen ? t("desktopCollapseCatalog") : t("desktopExpandCatalog")} onPress={() => setLeftOpen(value => !value)}
+              style={({ pressed }) => ({ width: 28, height: 28, borderRadius: 6, alignItems: "center", justifyContent: "center", backgroundColor: pressed ? colors.surface2 : "transparent" })}>
+              <Icon name={leftOpen ? "PanelLeftClose" : "PanelLeftOpen"} size={16} color={muted} />
+            </Pressable>
+          </View>
+          {leftOpen ? <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, paddingHorizontal: 8, paddingVertical: 10, gap: 2 }}>
+            {navRow("overview", t("catalogOverview"), mode.kind === "overview" && !baselineVersion, openOverview, {
+              leading: <Icon name="FileText" size={14} color={mode.kind === "overview" && !baselineVersion ? accentMark : muted} />,
+              trailing: countBadge(openDecisionList.length, "warning"),
+            })}
+            {navRow("all", t("desktopAllArtboards"), mode.kind === "board" && !baselineVersion && selectedArtboard === null, () => openBoard(null), {
+              leading: <Icon name="LayoutGrid" size={14} color={mode.kind === "board" && !baselineVersion && selectedArtboard === null ? accentMark : muted} />,
+            })}
+
+            {(groups.length > 0 || other.length > 0) ? <>
+              <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 8, marginHorizontal: 6 }} />
+              <Text style={{ paddingHorizontal: 10, marginBottom: 4, color: muted, fontSize: 11, fontWeight: "600" }}>{t("overviewStagesTitle")}</Text>
+            </> : null}
+
             {groups.map(({ stage, artboards }) => {
-              const comments = artboards.reduce((sum, artboard) => sum + (openByArtboard.get(artboard.id) ?? 0), 0);
-              const marks = new Set<string>();
-              for (const artboard of artboards) {
-                const change = workflow ? pendingChangeOf(artboard.id, workflow.pendingChanges) : undefined;
-                if (change) marks.add(change.kind);
-              }
+              const stageParsed = splitChapterNumber(stage.title);
+              const stageOnlyMarks = new Set<"added" | "modified" | "deprecated">();
               for (const change of workflow?.pendingChanges ?? []) {
-                if (change.stageId === stage.id && !change.artboardId) marks.add(change.kind);
+                if (change.stageId === stage.id && !change.artboardId) stageOnlyMarks.add(change.kind);
               }
-              return <View key={stage.id} style={{ gap: 1, marginTop: 4 }}>
-                <Pressable accessibilityRole="button" accessibilityLabel={stage.title} disabled={artboards.length === 0}
+              if (artboards.length === 0) {
+                return <View key={stage.id} style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 30, paddingHorizontal: 10, opacity: 0.45 }}>
+                  {stageParsed.num ? chapterIndex(stageParsed.num, false) : null}
+                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: muted, fontSize: FONT.small }}>{stageParsed.label}</Text>
+                </View>;
+              }
+              if (artboards.length === 1) {
+                const artboard = artboards[0]!;
+                const active = mode.kind === "board" && !baselineVersion && selectedArtboard === artboard.id;
+                const artboardParsed = splitChapterNumber(artboard.title);
+                const num = artboardParsed.num ?? stageParsed.num;
+                const displayLabel = artboardParsed.num ? artboardParsed.label : artboard.title;
+                const combinedMarks = new Set<"added" | "modified" | "deprecated">(stageOnlyMarks);
+                const artboardChange = workflow ? pendingChangeOf(artboard.id, workflow.pendingChanges) : undefined;
+                if (artboardChange) combinedMarks.add(artboardChange.kind);
+                const artboardComments = openByArtboard.get(artboard.id) ?? 0;
+                return navRow(`board:${artboard.id}`, artboard.title, active, () => openBoard(artboard.id), {
+                  displayLabel,
+                  leading: num ? chapterIndex(num, active) : <Icon name="Frame" size={13} color={active ? accentMark : muted} />,
+                  trailing: (combinedMarks.size > 0 || artboardComments > 0) ? <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                    {[...combinedMarks].map(kind => markBadge(kind))}
+                    {commentBadge(artboardComments)}
+                  </View> : undefined,
+                });
+              }
+              return <View key={stage.id} style={{ gap: 2, marginTop: 8 }}>
+                <Pressable accessibilityRole="button" accessibilityLabel={stage.title}
                   onPress={() => openBoard(artboards[0]?.id ?? null)}
-                  style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28, paddingHorizontal: 8, borderRadius: 6, opacity: artboards.length ? 1 : 0.5 }}>
-                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{stage.title}</Text>
-                  {[...marks].map(kind => markBadge(kind as "added" | "modified" | "deprecated"))}
-                  {commentBadge(comments)}
-                  <Text style={{ color: muted, fontSize: FONT.meta }}>{`· ${t("overviewStageMeta", { count: artboards.length })}`}</Text>
+                  style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 26, paddingHorizontal: 10, borderRadius: 6, backgroundColor: pressed ? colors.surface2 : "transparent" })}>
+                  {stageParsed.num ? chapterIndex(stageParsed.num, false) : null}
+                  <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{stageParsed.label}</Text>
+                  {[...stageOnlyMarks].map(kind => markBadge(kind))}
+                  <Text style={{ color: muted, fontSize: 11, fontVariant: ["tabular-nums"], opacity: 0.75 }}>{artboards.length}</Text>
                 </Pressable>
-                {artboards.map(artboard => {
-                  const change = workflow ? pendingChangeOf(artboard.id, workflow.pendingChanges) : undefined;
-                  return rowButton(`board:${artboard.id}`, artboard.title, mode.kind === "board" && !baselineVersion && selectedArtboard === artboard.id, () => openBoard(artboard.id),
-                    <>
-                      {change ? markBadge(change.kind) : null}
-                      {commentBadge(openByArtboard.get(artboard.id) ?? 0)}
-                    </>);
-                })}
+                <View style={{ marginLeft: 16, paddingLeft: 8, borderLeftWidth: 1, borderLeftColor: colors.border, gap: 2 }}>
+                  {artboards.map(artboard => {
+                    const active = mode.kind === "board" && !baselineVersion && selectedArtboard === artboard.id;
+                    const change = workflow ? pendingChangeOf(artboard.id, workflow.pendingChanges) : undefined;
+                    const artboardComments = openByArtboard.get(artboard.id) ?? 0;
+                    return navRow(`board:${artboard.id}`, artboard.title, active, () => openBoard(artboard.id), {
+                      compact: true,
+                      trailing: (change || artboardComments > 0) ? <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                        {change ? markBadge(change.kind) : null}
+                        {commentBadge(artboardComments)}
+                      </View> : undefined,
+                    });
+                  })}
+                </View>
               </View>;
             })}
-            {other.length > 0 ? <View style={{ gap: 1, marginTop: 4 }}>
-              <Text style={{ paddingHorizontal: 8, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{t("catalogOther")}</Text>
-              {other.map(artboard => rowButton(`other:${artboard.id}`, artboard.title, mode.kind === "board" && !baselineVersion && selectedArtboard === artboard.id, () => openBoard(artboard.id),
-                <>
-                  {workflow && pendingChangeOf(artboard.id, workflow.pendingChanges) ? markBadge(pendingChangeOf(artboard.id, workflow.pendingChanges)!.kind) : null}
-                  {commentBadge(openByArtboard.get(artboard.id) ?? 0)}
-                </>))}
+
+            {other.length > 0 ? <View style={{ gap: 2, marginTop: groups.length > 0 ? 8 : 0 }}>
+              {groups.length > 0 ? <Text style={{ paddingHorizontal: 10, marginBottom: 2, color: muted, fontSize: 11, fontWeight: "600" }}>{t("catalogOther")}</Text> : null}
+              {other.map(artboard => {
+                const active = mode.kind === "board" && !baselineVersion && selectedArtboard === artboard.id;
+                const change = workflow ? pendingChangeOf(artboard.id, workflow.pendingChanges) : undefined;
+                const artboardComments = openByArtboard.get(artboard.id) ?? 0;
+                return navRow(`other:${artboard.id}`, artboard.title, active, () => openBoard(artboard.id), {
+                  leading: <Icon name="Frame" size={13} color={active ? accentMark : muted} />,
+                  trailing: (change || artboardComments > 0) ? <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                    {change ? markBadge(change.kind) : null}
+                    {commentBadge(artboardComments)}
+                  </View> : undefined,
+                });
+              })}
             </View> : null}
-            <View style={{ marginTop: 8, gap: 1 }}>
-              <Text style={{ paddingHorizontal: 8, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{t("catalogReports", { count: view?.reports.length ?? 0 })}</Text>
-              {(view?.reports ?? []).map(report => rowButton(`report:${report.id}`, report.title, mode.kind === "report" && !baselineVersion && mode.id === report.id, () => openReport(report.id),
-                <Text style={{ color: muted, fontSize: FONT.meta }}>{reportKindLabel(report.kind)}</Text>))}
-            </View>
+
+            {reports.length > 0 ? <>
+              <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 8, marginHorizontal: 6 }} />
+              <Text style={{ paddingHorizontal: 10, marginBottom: 4, color: muted, fontSize: 11, fontWeight: "600" }}>{t("catalogReports", { count: reports.length })}</Text>
+              {reports.map(report => {
+                const active = mode.kind === "report" && !baselineVersion && mode.id === report.id;
+                return navRow(`report:${report.id}`, report.title, active, () => openReport(report.id), {
+                  leading: <Icon name="FileCheck2" size={14} color={active ? accentMark : muted} />,
+                  trailing: <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: colors.surface2 }}>
+                    <Text style={{ color: muted, fontSize: 10.5, fontWeight: "500" }}>{reportKindLabel(report.kind)}</Text>
+                  </View>,
+                });
+              })}
+            </> : null}
           </View> : null}
         </View>
 
@@ -850,7 +980,7 @@ export function DesktopWorkspace({
               return <Pressable key={tab} accessibilityRole="tab" accessibilityLabel={label} onPress={() => setDrawerTab(tab)}
                 style={{ flex: 1, minHeight: 30, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, borderRadius: 7, backgroundColor: active ? colors.surface2 : "transparent", borderWidth: 1, borderColor: active ? colors.border : "transparent" }}>
                 <Text style={{ color: active ? colors.foreground : muted, fontSize: FONT.small, fontWeight: active ? "600" : "400" }}>{label}</Text>
-                {countBadge(badge, tab === "comments" || tab === "decisions" ? warning : muted)}
+                {countBadge(badge, tab === "comments" || tab === "decisions" ? "warning" : "neutral")}
               </Pressable>;
             })}
             <Pressable accessibilityRole="button" accessibilityLabel={t("desktopDrawerClose")} onPress={() => setDrawerOpen(false)} style={{ width: 28, height: 28, alignItems: "center", justifyContent: "center" }}>
