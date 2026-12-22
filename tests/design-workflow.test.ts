@@ -15,7 +15,7 @@ import {
   type DesignDecision,
   type Manifest,
 } from "../shared/canvas/design";
-import { overviewContentOf } from "../shared/canvas/view";
+import { groupRevisionRounds, overviewContentOf } from "../shared/canvas/view";
 import {
   approveDesign as approveDesignRpc,
   deleteDesign,
@@ -32,7 +32,7 @@ import contribute from "../index.server";
 import { registerHandlers } from "../server/canvas/handlers";
 import * as store from "../server/canvas/store";
 import { createDesignTools } from "../server/canvas/tools";
-import { DesignLibrary, designLibraryRoot, listDesignTrash, needsDevSyncFor, restoreDesignSnapshot } from "../server/design-library";
+import { captureRevisionSnapshot, DesignLibrary, designLibraryRoot, listDesignTrash, listRevisionSnapshots, needsDevSyncFor, resolveRevisionSnapshotDir, restoreDesignSnapshot } from "../server/design-library";
 import { DesignStatusService } from "../server/design-status";
 import { designDir, designRoot } from "../server/canvas/paths";
 const PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>首页</title></head><body><main data-dc-id="main"><h1 data-dc-id="title">首页标题</h1></main></body></html>`;
@@ -935,5 +935,99 @@ describe("design status and design library enrichment", () => {
       if (previousHome === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previousHome;
       if (previousRepo === undefined) delete process.env.PASEO_DESIGN_REPO; else process.env.PASEO_DESIGN_REPO = previousRepo;
     }
+  });
+
+  it("captures per-round revision snapshots on resolve/review, prunes old snapshots, and serves them read-only via getDesign", async () => {
+    const root = await tempDir("pn-revisions-");
+    const dir = await seedDesign(root, "checkout");
+    const anchor = {
+      artboardId: "home",
+      dcId: "title",
+      path: "body > main > h1",
+      tag: "h1",
+      text: "首页标题",
+      html: "<h1>首页标题</h1>",
+      rect: { x: 0, y: 0, width: 120, height: 32 },
+    };
+
+    const t1 = Date.parse("2026-12-22T09:00:00.000Z");
+    const t2 = Date.parse("2026-12-22T09:10:00.000Z");
+    const c1 = await store.addComment(root, "checkout", "把标题改成「第一轮新版」", anchor, t1);
+    const c2 = await store.addComment(root, "checkout", "把标题改成「第二轮终版」", anchor, t2);
+
+    // Round 1 edit + resolve via design_resolve_comments tool automatically captures a snapshot.
+    await writeFile(path.join(dir, "home.html"), PAGE.replace("首页标题", "第一轮新版"));
+    let clock = t1 + 30_000;
+    const tools = createDesignTools(() => clock);
+    const resolveTool = tools.find((tool) => tool.name === "design_resolve_comments")!;
+    const submitTool = tools.find((tool) => tool.name === "design_submit_review")!;
+    const toolCtx = { agent: { id: "agent-1", cwd: root }, paseo: {} } as never;
+
+    const versionBeforeSnapshot = await store.designVersion(root, "checkout");
+    const r1Res = await resolveTool.execute({ slug: "checkout", resolutions: [{ comment: c1.number, note: "标题已改为第一轮新版" }] }, toolCtx);
+    const rev1Id = (r1Res.structuredContent as { revisionId?: string }).revisionId!;
+    expect(rev1Id).toMatch(/^r-\d{8}-\d{6}-[a-f0-9]{4}$/);
+
+    // Subsequent submitReview without HTML edits deduplicates and does not create a duplicate revision folder.
+    clock += 10_000;
+    await submitTool.execute({ slug: "checkout" }, toolCtx);
+    expect((await listRevisionSnapshots(dir)).map((r) => r.id)).toEqual([rev1Id]);
+
+    // Revisions directory is excluded from designVersion hashing and zip export.
+    const versionAfterSnap = await store.designVersion(root, "checkout");
+    expect(versionAfterSnap).not.toBe(versionBeforeSnapshot); // comments.json & workflow.json changed, but re-snapshotting same files must not change version:
+    await captureRevisionSnapshot(dir, { trigger: "manual", now: clock + 20_000 });
+    expect(await store.designVersion(root, "checkout")).toBe(versionAfterSnap);
+
+    // Round 2 edit + resolve captures a second distinct snapshot.
+    await writeFile(path.join(dir, "home.html"), PAGE.replace("首页标题", "第二轮终版"));
+    clock = t2 + 30_000;
+    const r2Res = await resolveTool.execute({ slug: "checkout", resolutions: [{ comment: c2.number, note: "标题已改为第二轮终版" }] }, toolCtx);
+    const rev2Id = (r2Res.structuredContent as { revisionId?: string }).revisionId!;
+    expect(rev2Id).not.toBe(rev1Id);
+
+    // Path traversal is rejected strictly.
+    expect(await resolveRevisionSnapshotDir(dir, "../baselines")).toBeNull();
+    expect(await resolveRevisionSnapshotDir(dir, rev1Id)).toBe(path.join(dir, "revisions", rev1Id));
+
+    // getDesign({ baselineVersion: rev1Id }) returns the historical round-1 HTML while live view returns round-2 HTML.
+    const rpcHandlers = new Map<string, (input: unknown, context: unknown) => Promise<unknown>>();
+    const mockServer = {
+      handle: (contract: { name: string }, handler: (input: unknown, context: unknown) => Promise<unknown>) => {
+        rpcHandlers.set(contract.name, handler);
+      },
+    };
+    const mockPaseo = { workspaces: { ref: () => ({ refresh: async () => undefined, directory: root }) } };
+    registerHandlers(mockServer as never, () => clock);
+    const getHandler = rpcHandlers.get(getDesign.name)!;
+
+    const liveView = (await getHandler({ workspaceId: "wks-1", slug: "checkout" }, { paseo: mockPaseo })) as {
+      artboards: Array<{ id: string; html: string | null }>;
+      comments: Array<{ status: string; number: number; resolution?: string; resolvedAt?: number; createdAt: number; id: string; body: string; anchor: typeof anchor }>;
+      revisions: Array<{ id: string; commentNumbers: number[]; createdAt: string; commit: string; trigger: "resolve" | "review" | "manual" }>;
+    };
+    expect(liveView.artboards[0]!.html).toContain("第二轮终版");
+    expect(liveView.revisions.map((r) => r.id)).toContain(rev1Id);
+    expect(liveView.revisions.map((r) => r.id)).toContain(rev2Id);
+
+    const rev1View = (await getHandler({ workspaceId: "wks-1", slug: "checkout", baselineVersion: rev1Id }, { paseo: mockPaseo })) as {
+      artboards: Array<{ id: string; html: string | null }>;
+    };
+    expect(rev1View.artboards[0]!.html).toContain("第一轮新版");
+    expect(rev1View.artboards[0]!.html).not.toContain("第二轮终版");
+
+    // groupRevisionRounds groups resolved comments with their backing snapshots, newest first.
+    const rounds = groupRevisionRounds(liveView.comments as never, liveView.revisions);
+    expect(rounds[0]!.snapshot?.id).toBe(rev2Id);
+    expect(rounds[0]!.comments.map((c) => c.number)).toEqual([2]);
+    const round1 = rounds.find((r) => r.snapshot?.id === rev1Id)!;
+    expect(round1.comments.map((c) => c.number)).toEqual([1]);
+
+    // Pruning respects maxKeep.
+    for (let i = 0; i < 4; i += 1) {
+      await writeFile(path.join(dir, "home.html"), PAGE.replace("首页标题", `第${i + 3}轮`));
+      await captureRevisionSnapshot(dir, { trigger: "manual", now: clock + (i + 1) * 60_000, maxKeep: 3 });
+    }
+    expect(await listRevisionSnapshots(dir)).toHaveLength(3);
   });
 });

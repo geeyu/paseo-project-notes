@@ -306,6 +306,19 @@ export const designBaselineSchema = z.object({
 });
 export type DesignBaseline = z.infer<typeof designBaselineSchema>;
 
+export const REVISIONS_DIR = "revisions";
+export const revisionIdSchema = z.string().regex(/^r-[a-z0-9-]{4,30}$/);
+
+export const designRevisionSnapshotSchema = z.object({
+  id: revisionIdSchema,
+  createdAt: z.string(),
+  commit: z.string().min(7).max(64),
+  trigger: z.enum(["resolve", "review", "manual"]).default("resolve"),
+  commentNumbers: z.array(z.number().int().min(1)).max(200).default([]),
+  summary: z.string().max(500).optional(),
+});
+export type DesignRevisionSnapshot = z.infer<typeof designRevisionSnapshotSchema>;
+
 export const designWorkflowFileSchema = z.object({
   version: z.literal(1),
   state: designLifecycleStateSchema,

@@ -12,6 +12,8 @@ import {
   blockingOpenDecisions,
   changeMarkKey,
   groupArtboardsByStage,
+  groupRevisionRounds,
+  isRevisionSnapshotId,
   isStarterPlaceholderDesign,
   needsDevSyncOf,
   openDecisionsOf,
@@ -72,6 +74,14 @@ function splitChapterNumber(title: string): { num: string | null; label: string 
   return match ? { num: match[1]!, label: match[2]!.trim() } : { num: null, label: trimmed };
 }
 
+function formatShortTime(ts: number | null | undefined): string {
+  if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) return "";
+  const d = new Date(ts);
+  if (Number.isNaN(d.getTime())) return "";
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 /** Reserves space for macOS traffic-light window controls when fullscreen inside windowed Paseo Desktop. */
 function needsMacTrafficLightPadding(fullscreen: boolean): boolean {
   if (!fullscreen || typeof window === "undefined" || typeof navigator === "undefined") return false;
@@ -129,7 +139,8 @@ export function DesktopWorkspace({
   const [drawerTab, setDrawerTab] = useState<DrawerTab>("comments");
   const [confirm, setConfirm] = useState<ConfirmKind | null>(null);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [commentFilter, setCommentFilter] = useState<"pending" | "current" | "all">("pending");
+  const [commentFilter, setCommentFilter] = useState<"pending" | "resolved" | "current" | "all">("pending");
+  const [roundExpanded, setRoundExpanded] = useState<Record<string, boolean>>({});
   const [tweakDraft, setTweakDraft] = useState<TweakValues>({});
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -236,16 +247,37 @@ export function DesktopWorkspace({
     return counts;
   }, [view?.comments]);
   const openComments = useMemo(() => (view?.comments ?? []).filter(comment => comment.status !== "resolved"), [view?.comments]);
+  const resolvedComments = useMemo(
+    () => (view?.comments ?? [])
+      .filter(comment => comment.status === "resolved")
+      .sort((a, b) => (b.resolvedAt ?? b.createdAt) - (a.resolvedAt ?? a.createdAt) || (b.number ?? 0) - (a.number ?? 0)),
+    [view?.comments],
+  );
+  const revisionRounds = useMemo(
+    () => groupRevisionRounds(view?.comments ?? [], view?.revisions ?? []),
+    [view?.comments, view?.revisions],
+  );
+  const snapshotRounds = useMemo(
+    () => revisionRounds.filter(round => round.snapshot !== null),
+    [revisionRounds],
+  );
+  const activeRevisionRound = useMemo(
+    () => (baselineVersion && isRevisionSnapshotId(baselineVersion)
+      ? revisionRounds.find(round => round.snapshot?.id === baselineVersion) ?? null
+      : null),
+    [baselineVersion, revisionRounds],
+  );
   const pendingComments = useMemo(() => (view?.comments ?? []).filter(comment => comment.status === "pending").sort((a, b) => (a.number ?? 0) - (b.number ?? 0)), [view?.comments]);
   const shownComments = useMemo(() => {
     const all = view?.comments ?? [];
+    if (commentFilter === "resolved") return resolvedComments;
     const list = commentFilter === "pending"
       ? openComments
       : commentFilter === "current" && selectedArtboard
         ? all.filter(comment => comment.anchor.artboardId === selectedArtboard)
         : all;
     return [...list].sort((a, b) => (a.number ?? 0) - (b.number ?? 0));
-  }, [commentFilter, openComments, selectedArtboard, view?.comments]);
+  }, [commentFilter, openComments, resolvedComments, selectedArtboard, view?.comments]);
 
   const formatAnchorChip = useCallback((anchor: { dcId?: string; tag: string; text: string; rect: { width: number; height: number } }) => {
     const clip = (s: string, max: number) => {
@@ -264,6 +296,13 @@ export function DesktopWorkspace({
     return snippet ? `<${anchor.tag}> ${snippet}` : `<${anchor.tag}>`;
   }, [t]);
   const tweaks = useMemo<Tweak[]>(() => manifest?.tweaks ?? [], [manifest?.tweaks]);
+  const drawerTabs = useMemo<DrawerTab[]>(
+    () => (tweaks.length > 0 ? ["comments", "decisions", "baselines", "tweaks"] : ["comments", "decisions", "baselines"]),
+    [tweaks.length],
+  );
+  useEffect(() => {
+    if (drawerTab === "tweaks" && tweaks.length === 0) setDrawerTab("comments");
+  }, [drawerTab, tweaks.length]);
   const changedTweaks = useMemo(() => Object.keys(prune(tweaks, tweakDraft)).length, [tweaks, tweakDraft]);
   useEffect(() => { setTweakDraft(view?.tweakValues ?? {}); }, [view?.version, view?.tweakValues]);
 
@@ -644,7 +683,12 @@ export function DesktopWorkspace({
   })();
 
   const baselineLabel = (() => {
-    if (baselineVersion) return t("desktopViewingBaseline", { version: baselineVersion });
+    if (baselineVersion) {
+      if (isRevisionSnapshotId(baselineVersion)) {
+        return t("desktopViewingRevision", { round: activeRevisionRound?.round ?? 1 });
+      }
+      return t("desktopViewingBaseline", { version: baselineVersion });
+    }
     if (!workflow) return "";
     if (workflow.state === "approved") return t("desktopCurrentBaseline", { version: workflow.activeBaseline ?? workflow.workingVersion });
     if (workflow.state === "revising") return t("desktopWorkingRevision", { version: workflow.workingVersion });
@@ -861,6 +905,21 @@ export function DesktopWorkspace({
                 <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: baselineVersion === baseline.version ? "600" : "400" }}>{t("desktopBaselineOption", { version: baseline.version })}</Text>
               </Pressable>
             ))}
+            {snapshotRounds.length > 0 ? <>
+              <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 4, marginHorizontal: 6 }} />
+              <Text style={{ paddingHorizontal: 10, paddingVertical: 2, color: muted, fontSize: 11, fontWeight: "600" }}>{t("desktopBaselineRevisionsHeading")}</Text>
+              {snapshotRounds.slice(0, 6).map(round => {
+                const snapId = round.snapshot!.id;
+                const optionLabel = t("desktopRevisionOption", { round: round.round, time: formatShortTime(round.at) });
+                return (
+                  <Pressable key={snapId} accessibilityRole="button" accessibilityLabel={optionLabel}
+                    onPress={() => { setBaselineVersion(snapId); setMode({ kind: "present" }); setBaselineMenuOpen(false); }}
+                    style={{ paddingHorizontal: 10, minHeight: 32, justifyContent: "center", borderRadius: 6, backgroundColor: baselineVersion === snapId ? colors.surface2 : "transparent" }}>
+                    <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: baselineVersion === snapId ? "600" : "400" }}>{optionLabel}</Text>
+                  </Pressable>
+                );
+              })}
+            </> : null}
           </View> : null}
         </View> : null}
         <View style={{ flex: 1 }} />
@@ -1110,7 +1169,23 @@ export function DesktopWorkspace({
           ) : null}
           {!showCanvas ? <View style={{ position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, backgroundColor: colors.surface0 }}>
             {baselineVersion ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, paddingVertical: 7, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-              <Text style={{ flex: 1, color: accentText, fontSize: FONT.small, fontWeight: "600" }}>{t("desktopBaselineBanner", { version: baselineVersion })}</Text>
+              <Text numberOfLines={1} style={{ flex: 1, color: accentText, fontSize: FONT.small, fontWeight: "600" }}>
+                {isRevisionSnapshotId(baselineVersion) && activeRevisionRound
+                  ? t("desktopRevisionBanner", { round: activeRevisionRound.round, time: formatShortTime(activeRevisionRound.at) })
+                  : t("desktopBaselineBanner", { version: baselineVersion })}
+              </Text>
+              <View style={{ flexDirection: "row", gap: 2, padding: 2, borderRadius: 7, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+                <Pressable accessibilityRole="button" accessibilityLabel={t("desktopSnapshotViewOverview")}
+                  onPress={() => setMode({ kind: "overview" })}
+                  style={{ minHeight: 24, paddingHorizontal: 8, justifyContent: "center", borderRadius: 5, backgroundColor: mode.kind !== "present" ? colors.surface2 : "transparent" }}>
+                  <Text style={{ color: mode.kind !== "present" ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: mode.kind !== "present" ? "600" : "400" }}>{t("desktopSnapshotViewOverview")}</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" accessibilityLabel={t("desktopSnapshotViewPresent")}
+                  onPress={() => setMode({ kind: "present" })}
+                  style={{ minHeight: 24, paddingHorizontal: 8, justifyContent: "center", borderRadius: 5, backgroundColor: mode.kind === "present" ? colors.surface2 : "transparent" }}>
+                  <Text style={{ color: mode.kind === "present" ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: mode.kind === "present" ? "600" : "400" }}>{t("desktopSnapshotViewPresent")}</Text>
+                </Pressable>
+              </View>
               <Pressable accessibilityRole="button" accessibilityLabel={t("desktopBackToWorking")} onPress={() => setBaselineVersion(null)}
                 style={{ minHeight: 28, justifyContent: "center", paddingHorizontal: 8, borderRadius: 7, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
                 <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopBackToWorking")}</Text>
@@ -1121,7 +1196,7 @@ export function DesktopWorkspace({
                 theme={theme}
                 view={displayedView}
                 t={t}
-                openByArtboard={openByArtboard}
+                openByArtboard={baselineVersion ? new Map() : openByArtboard}
                 focusArtboardId={selectedArtboard}
                 focusSeq={presentFocusSeq}
                 onActiveArtboardChange={setSelectedArtboard}
@@ -1146,18 +1221,18 @@ export function DesktopWorkspace({
           {confirmCard}
         </View>
 
-        {drawerOpen ? <View style={{ width: 340, borderLeftWidth: 1, borderLeftColor: colors.border, backgroundColor: colors.surface1 }}>
+        {drawerOpen ? <View style={{ width: 368, borderLeftWidth: 1, borderLeftColor: colors.border, backgroundColor: colors.surface1 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 4, padding: 8, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-            {(["comments", "decisions", "baselines", "tweaks"] as const).map(tab => {
+            {drawerTabs.map(tab => {
               const label = tab === "comments" ? t("desktopTabComments") : tab === "decisions" ? t("desktopTabDecisions") : tab === "baselines" ? t("desktopTabBaselines") : t("desktopTabTweaks");
               const active = drawerTab === tab;
-              const badge = tab === "comments" ? (view?.comments.filter(comment => comment.status !== "resolved").length ?? 0)
+              const badge = tab === "comments" ? openComments.length
                 : tab === "decisions" ? openDecisionList.length
-                  : tab === "baselines" ? workflow?.baselines.length ?? 0
+                  : tab === "baselines" ? (workflow?.baselines.length ?? 0) + revisionRounds.length
                     : changedTweaks;
               return <Pressable key={tab} accessibilityRole="tab" accessibilityLabel={label} onPress={() => setDrawerTab(tab)}
-                style={{ flex: 1, minHeight: 30, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, borderRadius: 7, backgroundColor: active ? colors.surface2 : "transparent", borderWidth: 1, borderColor: active ? colors.border : "transparent" }}>
-                <Text style={{ color: active ? colors.foreground : muted, fontSize: FONT.small, fontWeight: active ? "600" : "400" }}>{label}</Text>
+                style={{ flexGrow: 1, flexShrink: 0, flexBasis: "auto" as never, paddingHorizontal: 6, minHeight: 30, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 4, borderRadius: 7, backgroundColor: active ? colors.surface2 : "transparent", borderWidth: 1, borderColor: active ? colors.border : "transparent" }}>
+                <Text numberOfLines={1} style={{ color: active ? colors.foreground : muted, fontSize: FONT.small, fontWeight: active ? "600" : "400" }}>{label}</Text>
                 {countBadge(badge, tab === "comments" || tab === "decisions" ? "warning" : "neutral")}
               </Pressable>;
             })}
@@ -1169,16 +1244,18 @@ export function DesktopWorkspace({
             {drawerTab === "comments" ? <>
               <View style={{ flexDirection: "row", gap: 4, padding: 3, borderRadius: 8, backgroundColor: colors.surface0 }}>
                 {([
-                  { key: "pending" as const, label: t("desktopCommentsFilterPending") },
-                  ...(selectedArtboard ? [{ key: "current" as const, label: t("desktopCommentsFilterCurrent") }] : []),
-                  { key: "all" as const, label: t("desktopCommentsFilterAll") },
+                  { key: "pending" as const, label: t("desktopCommentsFilterPending"), count: openComments.length },
+                  { key: "resolved" as const, label: t("desktopCommentsFilterResolved"), count: resolvedComments.length },
+                  ...(selectedArtboard ? [{ key: "current" as const, label: t("desktopCommentsFilterCurrent"), count: 0 }] : []),
+                  { key: "all" as const, label: t("desktopCommentsFilterAll"), count: 0 },
                 ]).map(filter => (
                   <Pressable key={filter.key} accessibilityRole="button" accessibilityLabel={filter.label}
                     accessibilityState={{ selected: commentFilter === filter.key }} onPress={() => setCommentFilter(filter.key)}
-                    style={{ flex: 1, minHeight: 28, alignItems: "center", justifyContent: "center", borderRadius: 6, backgroundColor: commentFilter === filter.key ? colors.surface2 : "transparent" }}>
-                    <Text style={{ color: commentFilter === filter.key ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: commentFilter === filter.key ? "600" : "400" }}>
+                    style={{ flex: 1, minHeight: 28, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 3, borderRadius: 6, backgroundColor: commentFilter === filter.key ? colors.surface2 : "transparent" }}>
+                    <Text numberOfLines={1} style={{ color: commentFilter === filter.key ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: commentFilter === filter.key ? "600" : "400" }}>
                       {filter.label}
                     </Text>
+                    {filter.count > 0 ? <Text style={{ color: muted, fontSize: 10.5, fontVariant: ["tabular-nums"] }}>{filter.count}</Text> : null}
                   </Pressable>
                 ))}
               </View>
@@ -1186,7 +1263,8 @@ export function DesktopWorkspace({
                 const artboard = view.artboards.find(candidate => candidate.id === comment.anchor.artboardId);
                 const statusText = comment.status === "resolved" ? t("status_resolved") : comment.status === "sent" ? t("status_sent") : t("status_pending");
                 const anchorLabel = formatAnchorChip(comment.anchor);
-                return <View key={comment.id} style={{ padding: 8, gap: 5, borderRadius: 8, backgroundColor: colors.surface0 }}>
+                const resolvedTime = formatShortTime(comment.resolvedAt);
+                return <View key={comment.id} style={{ padding: 9, gap: 6, borderRadius: 8, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border }}>
                   <Pressable accessibilityRole="button" accessibilityLabel={t("desktopCommentLocate", { number: comment.number ?? 0 })}
                     onPress={() => { setPendingCommentFocus(comment.id); openBoard(comment.anchor.artboardId); }}
                     style={{ gap: 4 }}>
@@ -1200,6 +1278,17 @@ export function DesktopWorkspace({
                     </View>
                     <Text style={{ color: colors.foreground, fontSize: FONT.small, lineHeight: 18 }}>{comment.body}</Text>
                   </Pressable>
+                  {comment.resolution ? (
+                    <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 2, borderRadius: 6, backgroundColor: toneColor(theme, "success", "soft"), borderWidth: 1, borderColor: toneColor(theme, "success", "line") }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                        <Text style={{ color: toneColor(theme, "success", "text"), fontSize: 11, fontWeight: "600" }}>{t("desktopCommentResolutionLabel")}</Text>
+                        {resolvedTime ? <Text style={{ color: muted, fontSize: 10.5, fontVariant: ["tabular-nums"] }}>{resolvedTime}</Text> : null}
+                      </View>
+                      <Text style={{ color: colors.foreground, fontSize: FONT.meta, lineHeight: 17 }}>{comment.resolution}</Text>
+                    </View>
+                  ) : comment.status === "resolved" && resolvedTime ? (
+                    <Text style={{ color: muted, fontSize: 11 }}>{t("desktopCommentResolvedAt", { time: resolvedTime })}</Text>
+                  ) : null}
                   <View style={{ flexDirection: "row", gap: 6 }}>
                     {!isReadOnly ? <Pressable accessibilityRole="button" accessibilityLabel={comment.status === "resolved" ? t("reopen") : t("resolve")}
                       onPress={() => void mutateComment(comment.id, comment.status === "resolved" ? "reopen" : "resolve")}
@@ -1284,24 +1373,98 @@ export function DesktopWorkspace({
               </>}
             </> : null}
             {drawerTab === "baselines" && workflow ? <>
-              {workflow.baselines.length === 0 ? <Text style={{ color: muted, fontSize: FONT.small }}>{t("historyEmpty")}</Text>
-                : [...workflow.baselines].reverse().map(baseline => (
-                  <View key={baseline.version} style={{ padding: 8, gap: 3, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                      <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{baseline.version}</Text>
-                      {baseline.version === activeBaseline ? <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("historyCurrent")}</Text> : null}
-                      <View style={{ flex: 1 }} />
-                      <Pressable accessibilityRole="button" accessibilityLabel={t("desktopViewBaseline")} onPress={() => { setBaselineVersion(baseline.version); setMode({ kind: "overview" }); }}
-                        style={{ paddingHorizontal: 6, minHeight: 24, justifyContent: "center", borderRadius: 6, borderWidth: 1, borderColor: colors.border }}>
-                        <Text style={{ color: accentText, fontSize: FONT.meta }}>{t("desktopViewBaseline")}</Text>
-                      </Pressable>
+              {workflow.baselines.length === 0 && revisionRounds.length === 0 ? (
+                <Text style={{ color: muted, fontSize: FONT.small }}>{t("desktopHistoryEmpty")}</Text>
+              ) : <>
+                {workflow.baselines.length > 0 ? <View style={{ gap: 6 }}>
+                  <Text style={{ color: muted, fontSize: 11, fontWeight: "600" }}>{t("desktopHistoryBaselinesSection", { count: workflow.baselines.length })}</Text>
+                  {[...workflow.baselines].reverse().map(baseline => (
+                    <View key={baseline.version} style={{ padding: 9, gap: 4, borderRadius: 8, borderWidth: 1, borderColor: baselineVersion === baseline.version ? colors.accent : colors.border, backgroundColor: colors.surface0 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                        <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{baseline.version}</Text>
+                        {baseline.version === activeBaseline ? <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("historyCurrent")}</Text> : null}
+                        <View style={{ flex: 1 }} />
+                        <Pressable accessibilityRole="button" accessibilityLabel={t("desktopViewBaseline")} onPress={() => { setBaselineVersion(baseline.version); setMode({ kind: "overview" }); }}
+                          style={{ paddingHorizontal: 7, minHeight: 24, justifyContent: "center", borderRadius: 6, borderWidth: 1, borderColor: colors.border }}>
+                          <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopViewBaseline")}</Text>
+                        </Pressable>
+                      </View>
+                      <Text style={{ color: muted, fontSize: FONT.meta }}>{`${new Date(baseline.approvedAt).toLocaleString()} · ${t("desktopCommit", { commit: baseline.commit.slice(0, 7) })}`}</Text>
+                      {baseline.note ? <Text style={{ color: colors.foreground, fontSize: FONT.small, lineHeight: 18 }}>{baseline.note}</Text> : null}
+                      {baseline.changes.length > 0 ? <Text style={{ color: muted, fontSize: FONT.meta, lineHeight: 17 }}>{baseline.changes.map(change => change.summary).join("; ")}</Text> : null}
+                      {baseline.syncedAgentIds.length > 0 ? <Text style={{ color: muted, fontSize: FONT.meta }}>{t("historySynced", { count: baseline.syncedAgentIds.length })}</Text> : null}
                     </View>
-                    <Text style={{ color: muted, fontSize: FONT.meta }}>{`${new Date(baseline.approvedAt).toLocaleString()} · ${t("desktopCommit", { commit: baseline.commit.slice(0, 7) })}`}</Text>
-                    {baseline.note ? <Text style={{ color: colors.foreground, fontSize: FONT.small, lineHeight: 18 }}>{baseline.note}</Text> : null}
-                    {baseline.changes.length > 0 ? <Text style={{ color: muted, fontSize: FONT.meta, lineHeight: 17 }}>{baseline.changes.map(change => change.summary).join("; ")}</Text> : null}
-                    {baseline.syncedAgentIds.length > 0 ? <Text style={{ color: muted, fontSize: FONT.meta }}>{t("historySynced", { count: baseline.syncedAgentIds.length })}</Text> : null}
-                  </View>
-                ))}
+                  ))}
+                </View> : null}
+
+                {revisionRounds.length > 0 ? <View style={{ gap: 8, marginTop: workflow.baselines.length > 0 ? 6 : 0 }}>
+                  <Text style={{ color: muted, fontSize: 11, fontWeight: "600" }}>{t("desktopHistoryRoundsSection", { count: revisionRounds.length })}</Text>
+                  {snapshotRounds.length === 0 ? (
+                    <View style={{ padding: 8, borderRadius: 7, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border }}>
+                      <Text style={{ color: muted, fontSize: 11.5, lineHeight: 17 }}>{t("desktopHistoryNoSnapshotHint")}</Text>
+                    </View>
+                  ) : null}
+                  {revisionRounds.map((round, roundIndex) => {
+                    const snap = round.snapshot;
+                    const viewing = Boolean(snap && baselineVersion === snap.id);
+                    const expanded = roundExpanded[round.id] ?? roundIndex < 2;
+                    const title = round.comments.length === 0 && snap?.trigger === "review"
+                      ? t("desktopHistoryRoundReview", { round: round.round })
+                      : t("desktopHistoryRoundTitle", { round: round.round });
+                    const hasBody = round.comments.length > 0 || Boolean(snap?.summary);
+                    return (
+                      <View key={round.id} style={{ padding: 9, gap: 6, borderRadius: 8, borderWidth: 1, borderColor: viewing ? colors.accent : colors.border, backgroundColor: colors.surface0 }}>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                          <Pressable accessibilityRole="button" accessibilityLabel={title}
+                            onPress={() => { if (hasBody) setRoundExpanded(prev => ({ ...prev, [round.id]: !expanded })); }}
+                            style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 5 }}>
+                            {hasBody ? <Icon name={expanded ? "ChevronDown" : "ChevronRight"} size={13} color={muted} /> : null}
+                            <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{title}</Text>
+                            {round.comments.length > 0 ? (
+                              <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 9, backgroundColor: toneColor(theme, "success", "soft") }}>
+                                <Text style={{ color: toneColor(theme, "success", "text"), fontSize: 10.5, fontWeight: "600" }}>{t("desktopHistoryRoundCount", { count: round.comments.length })}</Text>
+                              </View>
+                            ) : null}
+                          </Pressable>
+                          {snap ? (
+                            <Pressable accessibilityRole="button" accessibilityLabel={`${title} · ${t("desktopHistoryViewSnapshot")}`}
+                              onPress={() => { setBaselineVersion(snap.id); setMode({ kind: "present" }); }}
+                              style={{ paddingHorizontal: 7, minHeight: 24, justifyContent: "center", borderRadius: 6, borderWidth: 1, borderColor: viewing ? colors.accent : colors.border, backgroundColor: viewing ? toneColor(theme, "accent", "soft") : colors.surface1 }}>
+                              <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{viewing ? t("desktopHistoryViewingSnapshot") : t("desktopHistoryViewSnapshot")}</Text>
+                            </Pressable>
+                          ) : null}
+                        </View>
+                        <Text style={{ color: muted, fontSize: 11, fontVariant: ["tabular-nums"] }}>
+                          {snap ? `${formatShortTime(round.at)} · ${t("desktopCommit", { commit: snap.commit.slice(0, 7) })}` : formatShortTime(round.at)}
+                        </Text>
+                        {expanded && round.comments.length > 0 ? (
+                          <View style={{ gap: 6 }}>
+                            {round.comments.map(comment => {
+                              const board = view?.artboards.find(candidate => candidate.id === comment.anchor.artboardId);
+                              return (
+                                <Pressable key={comment.id} accessibilityRole="button" accessibilityLabel={t("desktopCommentLocate", { number: comment.number ?? 0 })}
+                                  onPress={() => { setPendingCommentFocus(comment.id); openBoard(comment.anchor.artboardId); }}
+                                  style={{ paddingTop: 6, gap: 2, borderTopWidth: 1, borderTopColor: colors.border }}>
+                                  <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
+                                    <Text style={{ color: colors.foreground, fontSize: 11.5, fontWeight: "600" }}>{`#${comment.number}`}</Text>
+                                    <Text numberOfLines={1} style={{ flex: 1, color: accentText, fontSize: 11.5 }}>{board?.title ?? comment.anchor.artboardId}</Text>
+                                  </View>
+                                  <Text numberOfLines={1} style={{ color: muted, fontSize: 11.5 }}>{comment.body}</Text>
+                                  {comment.resolution ? (
+                                    <Text style={{ color: colors.foreground, fontSize: FONT.meta, lineHeight: 17 }}>{`✓ ${comment.resolution}`}</Text>
+                                  ) : null}
+                                </Pressable>
+                              );
+                            })}
+                          </View>
+                        ) : expanded && snap?.summary ? (
+                          <Text style={{ color: colors.foreground, fontSize: FONT.meta, lineHeight: 17 }}>{snap.summary}</Text>
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                </View> : null}
+              </>}
             </> : null}
           </View>
           {drawerTab === "comments" && !isReadOnly && sendToAgent && !sendDisabledReason && pendingComments.length > 0 ? (

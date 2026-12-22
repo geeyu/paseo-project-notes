@@ -333,12 +333,41 @@ After each round run design_check and fix every error to 0, then call design_sub
     }),
     async execute({ slug, resolutions }, { agent, paseo }) {
       const designKey = await currentKey(paseo, agent);
-      const result = await store.resolveComments(agent.cwd, slug, resolutions, now(), designKey);
+      const ts = now();
+      const result = await store.resolveComments(agent.cwd, slug, resolutions, ts, designKey);
+
+      let revisionId: string | undefined;
+      if (result.resolved.length > 0) {
+        const summary = resolutions
+          .map((item) => item.note.trim())
+          .filter(Boolean)
+          .slice(0, 3)
+          .join("；")
+          .slice(0, 480);
+        const snapshot = await store
+          .captureRevisionSnapshot(
+            agent.cwd,
+            slug,
+            {
+              trigger: "resolve",
+              commentNumbers: result.resolved,
+              ...(summary ? { summary } : {}),
+              now: ts,
+            },
+            designKey,
+          )
+          .catch(() => null);
+        revisionId = snapshot?.id;
+      }
 
       const parts: string[] = [];
       if (result.resolved.length) parts.push(`Resolved ${result.resolved.map((n) => `#${n}`).join(", ")}.`);
       if (result.unknown.length) parts.push(`No such comments: ${result.unknown.join(", ")}.`);
-      return { text: parts.join(" "), structuredContent: result, isError: result.resolved.length === 0 };
+      return {
+        text: parts.join(" "),
+        structuredContent: revisionId ? { ...result, revisionId } : result,
+        isError: result.resolved.length === 0,
+      };
     },
   });
 
@@ -519,8 +548,9 @@ After each round run design_check and fix every error to 0, then call design_sub
     async execute({ slug }, { agent, paseo }) {
       const designKey = await currentKey(paseo, agent);
       try {
-        const workflow = await store.submitReview(agent.cwd, slug, new Date(now()).toISOString(), designKey);
-  
+        const ts = now();
+        const workflow = await store.submitReview(agent.cwd, slug, new Date(ts).toISOString(), designKey);
+        await store.captureRevisionSnapshot(agent.cwd, slug, { trigger: "review", now: ts }, designKey).catch(() => null);
         return text(`"${slug}" is now ${workflow.state}.`, { workflow });
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));

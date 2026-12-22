@@ -175,7 +175,8 @@ describe("desktop three-column design workspace", () => {
 
     // Right review panel: decision tab resolves one decision.
     await press(renderer, "评审面板");
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["批注", "决策", "基线历史"]));
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["批注", "决策", "修订历史"]));
+    expect(labels(renderer)).not.toContain("样式");
     await press(renderer, "决策");
     expect(allText(renderer)).toContain("首屏默认落点");
     const option = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "第一张画板")[0]!;
@@ -363,8 +364,8 @@ describe("desktop three-column design workspace", () => {
     });
     const renderer = await mount();
     await press(renderer, "评审面板");
-    expect(labels(renderer)).toEqual(expect.arrayContaining(["批注", "决策", "基线历史", "微调"]));
-    await press(renderer, "微调");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["批注", "决策", "修订历史", "样式"]));
+    await press(renderer, "样式");
     expect(labels(renderer)).toEqual(expect.arrayContaining(["圆角: 小", "圆角: 大", "密度 +", "密度 -"]));
     await press(renderer, "圆角: 大");
     await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.save_tweaks"));
@@ -607,6 +608,83 @@ describe("desktop three-column design workspace", () => {
     expect(allText(renderer)).toContain("02 / 02");
     await press(renderer, "去画布标注：端到端主线");
     expect(renderer.root.findAll(node => node.props?.testID === "present-card-main-flow")).toHaveLength(0);
+    await act(async () => renderer.unmount());
+  });
+
+  it("shows resolved comment resolutions, groups revision rounds in 修订历史, and previews auto-captured revision snapshots", async () => {
+    const rev1Id = "r-20261222-101500-abcd";
+    const resolvedComments = [
+      {
+        id: "c-res1",
+        number: 1,
+        body: "状态机里补上退款中节点",
+        status: "resolved" as const,
+        createdAt: Date.parse("2026-12-22T09:00:00.000Z"),
+        resolvedAt: Date.parse("2026-12-22T09:10:00.000Z"),
+        resolution: "已在主流程图中补充「退款中」节点及超时回滚连线",
+        anchor: { artboardId: "main-flow", dcId: "flow-node", path: "body > main", tag: "rect", text: "状态机", html: "<rect>", rect: { x: 0, y: 0, width: 100, height: 40 } },
+      },
+      {
+        id: "c-res2",
+        number: 2,
+        body: "接口卡片里补全错误码表",
+        status: "resolved" as const,
+        createdAt: Date.parse("2026-12-22T10:00:00.000Z"),
+        resolvedAt: Date.parse("2026-12-22T10:15:00.000Z"),
+        resolution: "已新增 403/409 错误码对照表并标注幂等语义",
+        anchor: { artboardId: "concept-map", dcId: "err-card", path: "body > main", tag: "div", text: "错误码", html: "<div>", rect: { x: 0, y: 0, width: 100, height: 40 } },
+      },
+    ];
+    const revisions = [
+      {
+        id: rev1Id,
+        createdAt: "2026-12-22T10:15:00.000Z",
+        commit: "1234567890ab",
+        trigger: "resolve" as const,
+        commentNumbers: [2],
+        summary: "已新增 403/409 错误码对照表并标注幂等语义",
+      },
+    ];
+    host.handlers.set("project-notes.canvas.get_design", async input => {
+      const request = input as { baselineVersion?: string };
+      if (request.baselineVersion === rev1Id) {
+        return makeView({
+          workflow: { ...workflowBase, state: "drafting", activeBaseline: null, baselines: [], decisions: [] },
+          comments: resolvedComments,
+          revisions,
+          artboards: [{ ...artboardView(artboardsMeta[0]!), title: "快照旧版概念图" }],
+        });
+      }
+      return makeView({
+        workflow: { ...workflowBase, state: "drafting", activeBaseline: null, baselines: [], decisions: [] },
+        comments: resolvedComments,
+        revisions,
+      });
+    });
+
+    const renderer = await mount();
+    await press(renderer, "评审面板");
+    // Styles (tweaks) tab is hidden when no tweaks are declared.
+    expect(labels(renderer)).not.toContain("样式");
+    // Switch comments filter to 已解决 and verify resolution text renders.
+    await press(renderer, "已解决");
+    expect(allText(renderer)).toContain("✓ 改动结果");
+    expect(allText(renderer)).toContain("已新增 403/409 错误码对照表并标注幂等语义");
+    expect(allText(renderer)).toContain("已在主流程图中补充「退款中」节点及超时回滚连线");
+
+    // Switch to 修订历史 tab and verify both rounds appear (round 2 backed by snapshot, round 1 from legacy resolved comments).
+    await press(renderer, "修订历史");
+    expect(allText(renderer)).toContain("迭代修订记录（2 轮）");
+    expect(allText(renderer)).toContain("第 2 轮修订");
+    expect(allText(renderer)).toContain("第 1 轮修订");
+
+    // Clicking 查看当时版本 loads the revision snapshot read-only in presentation mode.
+    await press(renderer, "第 2 轮修订 · 查看当时版本");
+    await waitFor(() => host.calls.some(call => call.name === "project-notes.canvas.get_design" && (call.input as { baselineVersion?: string }).baselineVersion === rev1Id));
+    await waitFor(() => allText(renderer).includes("快照旧版概念图"));
+    expect(allText(renderer)).toContain("正在查看第 2 轮修订快照");
+    await press(renderer, "返回工作版");
+    expect(allText(renderer)).not.toContain("正在查看第 2 轮修订快照");
     await act(async () => renderer.unmount());
   });
 });

@@ -118,6 +118,7 @@ function makeDesign(options: { workflow?: Partial<DesignView["workflow"]>; devAg
     workflow: workflow(options.workflow),
     reports: options.reports ?? REPORTS,
     devAgents: options.devAgents ?? [],
+    revisions: [],
     comments: options.comments ?? [],
     artboards: ARTBOARDS.map((artboard) => ({
       ...artboard,

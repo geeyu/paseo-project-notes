@@ -30,7 +30,8 @@ import {
   updateComment,
   watchDesign,
 } from "../../shared/canvas/rpc";
-import { assertSafeSegment, designLibraryRoot, restoreDesignSnapshot, snapshotDesign, trashLibraryDesign } from "../design-library";
+import { assertSafeSegment, designLibraryRoot, listRevisionSnapshots, resolveRevisionSnapshotDir, restoreDesignSnapshot, snapshotDesign, trashLibraryDesign } from "../design-library";
+import { revisionIdSchema } from "../../shared/canvas/design";
 import {
   ITEM_LABEL,
   resolveTaskDevAgents,
@@ -216,7 +217,23 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       await store.refreshGuide(root).catch(() => {});
     }
     if (baselineVersion) {
-      const liveWorkflow = await store.readWorkflow(root, slug);
+      const liveDir = designDir(root, slug);
+      const [liveWorkflow, liveRevisions] = await Promise.all([
+        store.readWorkflow(root, slug),
+        listRevisionSnapshots(liveDir).catch(() => []),
+      ]);
+      if (revisionIdSchema.safeParse(baselineVersion).success) {
+        const revisionDir = await resolveRevisionSnapshotDir(liveDir, baselineVersion);
+        if (!revisionDir) throw new Error(`找不到修订快照 ${baselineVersion}`); // i18n-ignore
+        const snapshot = await store.viewDesignFromDir(revisionDir, slug, liveDir);
+        return {
+          ...snapshot,
+          directory: liveDir,
+          devAgents: [],
+          revisions: liveRevisions,
+          workflow: liveWorkflow,
+        };
+      }
       const baseline = liveWorkflow.baselines.find((candidate) => candidate.version === baselineVersion);
       if (!baseline) throw new Error(`找不到基线 ${baselineVersion}`); // i18n-ignore
       const key = libraryKeyFor(root, workspaceId);
@@ -226,13 +243,14 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       if (!(await stat(baselineDir).catch(() => null))?.isDirectory()) {
         throw new Error(`找不到基线 ${baselineVersion} 的文件快照`); // i18n-ignore
       }
-      const snapshot = await store.viewDesignFromDir(baselineDir, slug, designDir(root, slug));
+      const snapshot = await store.viewDesignFromDir(baselineDir, slug, liveDir);
       const idx = liveWorkflow.baselines.findIndex((candidate) => candidate.version === baseline.version);
       const historyBaselines = idx >= 0 ? liveWorkflow.baselines.slice(0, idx + 1) : [baseline];
       return {
         ...snapshot,
-        directory: designDir(root, slug),
+        directory: liveDir,
         devAgents: [],
+        revisions: liveRevisions,
         workflow: {
           ...snapshot.workflow,
           state: "approved" as const,

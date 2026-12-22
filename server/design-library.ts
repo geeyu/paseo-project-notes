@@ -5,10 +5,14 @@ import path from "node:path";
 import { LRUCache } from "lru-cache";
 import {
   commentsFileSchema,
+  type DesignRevisionSnapshot,
+  designRevisionSnapshotSchema,
   type DesignWorkflowFile,
   defaultWorkflow,
   designWorkflowFileSchema,
   manifestSchema,
+  REVISIONS_DIR,
+  revisionIdSchema,
   reportsFileSchema,
   type AttachedReportMeta,
 } from "../shared/canvas/design";
@@ -25,6 +29,10 @@ import { pluginDataRoot } from "./store";
 
 const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const BASELINES_DIR = "baselines";
+const REVISION_META_FILE = ".revision.json";
+const REVISION_CONTENT_IGNORE = new Set(["comments.json", "workflow.json", "reports.json"]);
+const DEFAULT_MAX_REVISIONS = 20;
+const REVISION_MERGE_WINDOW_MS = 3 * 60 * 1000;
 const TRASH_DIR = ".trash";
 
 interface CachedJsonFile {
@@ -181,7 +189,7 @@ export async function copyDesignTree(sourceDir: string, targetDir: string, optio
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (entry.name.startsWith(".")) continue;
-      if (prefix === "" && (entry.name === BASELINES_DIR || exclude.has(entry.name))) continue;
+      if (prefix === "" && (entry.name === BASELINES_DIR || entry.name === REVISIONS_DIR || exclude.has(entry.name))) continue;
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const from = path.join(currentSource, entry.name);
       const to = path.join(currentTarget, entry.name);
@@ -208,7 +216,7 @@ async function workingFiles(dir: string, prefix = "", out: string[] = []): Promi
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const entry of entries) {
     if (entry.name.startsWith(".")) continue;
-    if (prefix === "" && entry.name === BASELINES_DIR) continue;
+    if (prefix === "" && (entry.name === BASELINES_DIR || entry.name === REVISIONS_DIR)) continue;
     if (entry.isSymbolicLink()) continue;
     const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
     const full = path.join(dir, entry.name);
@@ -226,8 +234,12 @@ export interface FingerprintResult {
 }
 
 /** Content fingerprint: same files and bytes → same 12-hex commit, independent of paths and mtimes. */
-export async function fingerprintDesignDir(dir: string): Promise<FingerprintResult> {
-  const files = await workingFiles(dir);
+export async function fingerprintDesignDir(
+  dir: string,
+  options: { excludeTopLevel?: ReadonlySet<string> } = {},
+): Promise<FingerprintResult> {
+  const excluded = options.excludeTopLevel;
+  const files = (await workingFiles(dir)).filter(relative => !excluded?.has(relative.split("/")[0]!));
   files.sort();
   const hash = createHash("sha256");
   let latest = 0;
@@ -239,6 +251,125 @@ export async function fingerprintDesignDir(dir: string): Promise<FingerprintResu
     if (info.mtimeMs > latest) latest = info.mtimeMs;
   }
   return { commit: hash.digest("hex").slice(0, 12), files, updatedAt: latest ? new Date(latest).toISOString() : null };
+}
+
+function formatRevisionId(timestampMs: number): string {
+  const d = new Date(timestampMs);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}-${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`;
+  return `r-${stamp}-${randomUUID().slice(0, 4)}`;
+}
+
+/** Lists auto-captured per-round revision snapshots under `<designDir>/revisions/`, oldest first. */
+export async function listRevisionSnapshots(dir: string): Promise<DesignRevisionSnapshot[]> {
+  const root = path.join(path.resolve(dir), REVISIONS_DIR);
+  const entries = await readdir(root, { withFileTypes: true }).catch(() => []);
+  const snapshots: DesignRevisionSnapshot[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith(".") || !revisionIdSchema.safeParse(entry.name).success) continue;
+    const metaPath = path.join(root, entry.name, REVISION_META_FILE);
+    const raw = await readFile(metaPath, "utf8").catch(() => null);
+    if (!raw) continue;
+    try {
+      const parsed = designRevisionSnapshotSchema.safeParse(JSON.parse(raw));
+      if (parsed.success && parsed.data.id === entry.name) snapshots.push(parsed.data);
+    } catch {
+      // Ignore malformed revision metadata instead of failing design load.
+    }
+  }
+  snapshots.sort((a, b) => (Date.parse(a.createdAt) || 0) - (Date.parse(b.createdAt) || 0) || a.id.localeCompare(b.id));
+  return snapshots;
+}
+
+/** Resolves `<designDir>/revisions/<revisionId>` strictly inside the revisions folder, or null if absent/invalid. */
+export async function resolveRevisionSnapshotDir(dir: string, revisionId: string): Promise<string | null> {
+  if (!revisionIdSchema.safeParse(revisionId).success) return null;
+  const revisionsRoot = path.resolve(dir, REVISIONS_DIR);
+  const target = path.resolve(revisionsRoot, revisionId);
+  if (!isInside(revisionsRoot, target) || target === revisionsRoot) return null;
+  const info = await stat(target).catch(() => null);
+  return info?.isDirectory() ? target : null;
+}
+
+export interface CaptureRevisionInput {
+  trigger?: "resolve" | "review" | "manual";
+  commentNumbers?: readonly number[];
+  summary?: string;
+  now?: number;
+  maxKeep?: number;
+}
+
+/**
+ * Captures a lightweight read-only snapshot of a design's working tree into `<designDir>/revisions/<id>/`.
+ * Deduplicates consecutive review snapshots with identical page content, merges multi-call resolves within
+ * the same 3-minute round window, and prunes oldest snapshots beyond `maxKeep`.
+ */
+export async function captureRevisionSnapshot(dir: string, input: CaptureRevisionInput = {}): Promise<DesignRevisionSnapshot | null> {
+  const resolved = path.resolve(dir);
+  const info = await stat(resolved).catch(() => null);
+  if (!info?.isDirectory()) return null;
+  return withPathLock(externalLockFile(resolved, "revisions"), async () => {
+    const fingerprint = await fingerprintDesignDir(resolved, { excludeTopLevel: REVISION_CONTENT_IGNORE });
+    if (fingerprint.files.length === 0) return null;
+
+    const trigger = input.trigger ?? "resolve";
+    const nowMs = input.now ?? Date.now();
+    const createdAt = new Date(nowMs).toISOString();
+    const commentNumbers = [...new Set((input.commentNumbers ?? []).filter((n) => Number.isInteger(n) && n >= 1))].sort((a, b) => a - b);
+    const summary = input.summary?.trim() ? input.summary.trim().slice(0, 500) : undefined;
+    const maxKeep = Math.max(1, Math.min(100, Math.trunc(input.maxKeep ?? DEFAULT_MAX_REVISIONS)));
+
+    const existing = await listRevisionSnapshots(resolved);
+    const latest = existing.at(-1);
+    const revisionsRoot = path.join(resolved, REVISIONS_DIR);
+
+    if (latest && latest.commit === fingerprint.commit) {
+      if (trigger === "review") return latest;
+      const latestAt = Date.parse(latest.createdAt) || 0;
+      if (trigger === "resolve" && Math.abs(nowMs - latestAt) <= REVISION_MERGE_WINDOW_MS) {
+        const mergedNumbers = [...new Set([...latest.commentNumbers, ...commentNumbers])].sort((a, b) => a - b);
+        const mergedSummary = [latest.summary, summary].filter(Boolean).join("; ").slice(0, 500) || undefined;
+        const updated: DesignRevisionSnapshot = designRevisionSnapshotSchema.parse({
+          ...latest,
+          commentNumbers: mergedNumbers,
+          ...(mergedSummary ? { summary: mergedSummary } : {}),
+        });
+        await atomicWriteJson(path.join(revisionsRoot, latest.id, REVISION_META_FILE), updated);
+        return updated;
+      }
+    }
+
+    const id = formatRevisionId(nowMs);
+    const record: DesignRevisionSnapshot = designRevisionSnapshotSchema.parse({
+      id,
+      createdAt,
+      commit: fingerprint.commit,
+      trigger,
+      commentNumbers,
+      ...(summary ? { summary } : {}),
+    });
+    const target = path.join(revisionsRoot, id);
+    await mkdir(revisionsRoot, { recursive: true });
+    const staging = path.join(revisionsRoot, `.tmp-${id}-${randomUUID().slice(0, 6)}`);
+    try {
+      await copyDesignTree(resolved, staging);
+      await writeFile(path.join(staging, REVISION_META_FILE), `${JSON.stringify(record, null, 2)}\n`, "utf8");
+      await rename(staging, target);
+    } catch (error) {
+      await rm(staging, { recursive: true, force: true }).catch(() => undefined);
+      throw error;
+    }
+
+    // Prune oldest snapshots above retention budget.
+    const nextList = [...existing, record];
+    if (nextList.length > maxKeep) {
+      const obsolete = nextList.slice(0, nextList.length - maxKeep);
+      for (const old of obsolete) {
+        await rm(path.join(revisionsRoot, old.id), { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+    return record;
+  });
 }
 
 export interface SnapshotDesignInput {
@@ -689,7 +820,7 @@ export interface RestoreDesignSnapshotInput {
   targetDir: string;
 }
 
-const PRESERVED_ON_RESTORE = new Set([BASELINES_DIR, "workflow.json", "comments.json", "reports.json", "reports"]);
+const PRESERVED_ON_RESTORE = new Set([BASELINES_DIR, REVISIONS_DIR, "workflow.json", "comments.json", "reports.json", "reports"]);
 
 /**
  * Replaces a live design folder's working files with `<baselines/<version>/`, keeping the live

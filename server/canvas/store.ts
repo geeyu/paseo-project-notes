@@ -22,6 +22,7 @@ import {
   designBaselineSchema,
   type DesignDecision,
   designDecisionSchema,
+  type DesignRevisionSnapshot,
   defaultWorkflow,
   designWorkflowFileSchema,
   EMPTY_COMMENTS,
@@ -33,6 +34,7 @@ import {
   nextMinorVersion,
   normalizeStages,
   README_FILE,
+  REVISIONS_DIR,
   type RevisionChangeItem,
   revisionChangeItemSchema,
   REPORTS_DIR,
@@ -64,6 +66,11 @@ import { inlineHtml } from "./inline";
 import { parseMarkdown } from "./markdown";
 import { designDir, designRoot, resolveInside } from "./paths";
 import { externalLockFile, withPathLock } from "../path-lock";
+import {
+  captureRevisionSnapshot as captureDesignRevisionSnapshot,
+  listRevisionSnapshots,
+  type CaptureRevisionInput,
+} from "../design-library";
 import { ensureDesign, type EnsureDesignOptions } from "./repo";
 import { readZip, writeZip, type ZipEntry } from "./zip";
 
@@ -938,7 +945,7 @@ async function walk(dir: string, out: string[]): Promise<void> {
   }
   for (const entry of entries) {
     if (out.length >= MAX_VERSIONED_FILES) return;
-    if (entry.name === "baselines") continue;
+    if (entry.name === "baselines" || entry.name === REVISIONS_DIR) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) await walk(full, out);
     else if (entry.isFile()) out.push(full);
@@ -1176,13 +1183,23 @@ export function viewDesign(root: string, slug: string, designKey?: string): Prom
   return viewDesignFromDir(designDir(root, slug, designKey), slug, designRoot(root, designKey));
 }
 
+export function captureRevisionSnapshot(
+  root: string,
+  slug: string,
+  input: CaptureRevisionInput = {},
+  designKey?: string,
+): Promise<DesignRevisionSnapshot | null> {
+  return captureDesignRevisionSnapshot(designDir(root, slug, designKey), input);
+}
+
 /** Renders one design directly from a folder (live working dir or `baselines/<version>/`). */
 export async function viewDesignFromDir(dir: string, slug: string, directory: string): Promise<DesignView> {
-  const [read, version, workflow, reports] = await Promise.all([
+  const [read, version, workflow, reports, revisions] = await Promise.all([
     readManifestFromDir(dir, slug),
     designVersionFromDir(dir),
     readWorkflowFromDir(dir).catch(() => defaultWorkflow()),
     readReportsFromDir(dir).catch(() => ({ version: 1 as const, reports: [] })),
+    listRevisionSnapshots(dir).catch(() => []),
   ]);
   let comments: Comment[] = [];
   let commentsError: string | null = null;
@@ -1195,7 +1212,7 @@ export async function viewDesignFromDir(dir: string, slug: string, directory: st
   if (!read.manifest) {
     return {
       slug, directory, manifest: null, error: read.error, commentsError,
-      artboards: [], comments, tweakValues: {}, version, stages, workflow, reports: reports.reports, devAgents: [],
+      artboards: [], comments, tweakValues: {}, version, stages, workflow, reports: reports.reports, devAgents: [], revisions,
     };
   }
   const artboards = await Promise.all(
@@ -1207,7 +1224,7 @@ export async function viewDesignFromDir(dir: string, slug: string, directory: st
   );
   return {
     slug, directory, manifest: read.manifest, error: null, commentsError,
-    artboards, comments, tweakValues, version, stages, workflow, reports: reports.reports, devAgents: [],
+    artboards, comments, tweakValues, version, stages, workflow, reports: reports.reports, devAgents: [], revisions,
   };
 }
 

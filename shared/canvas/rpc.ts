@@ -10,6 +10,7 @@ import {
   designBaselineSchema,
   designDecisionSchema,
   designKindSchema,
+  designRevisionSnapshotSchema,
   designWorkflowFileSchema,
   editTextSchema,
   moveStyleSchema,
@@ -91,6 +92,8 @@ export const designViewSchema = z.object({
   reports: z.array(attachedReportMetaSchema),
   /** Active implementation agents of the linked task, with the latest baseline each synced. */
   devAgents: z.array(devAgentSchema),
+  /** Auto-captured per-round revision snapshots under revisions/, sorted oldest to newest. */
+  revisions: z.array(designRevisionSnapshotSchema).default([]),
 });
 export type DesignView = z.infer<typeof designViewSchema>;
 
