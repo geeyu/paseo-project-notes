@@ -18,7 +18,7 @@ import { pluginDataRoot } from "./store";
 
 /**
  * The design library: every design lives in one flat library under
- * `plugin-data/paseo-project-notes/designs/<key>/<slug>/` (with automatic legacy fallback to `project-notes/`).
+ * `plugin-data/paseo-project-notes/designs/<key>/<slug>/`.
  * Baselines are plain file snapshots in `<designDir>/baselines/<version>/`; no git repository or external mount is involved.
  * Archiving a note or space never touches it; cleanDesign() is the only deletion path.
  */

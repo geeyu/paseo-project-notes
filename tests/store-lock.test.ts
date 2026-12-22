@@ -187,8 +187,8 @@ describe("bin/notes.mjs processes and the plugin store", () => {
 
   it("keeps history out of default CLI JSON and fetches it only for show --history", async () => {
     const home = await temp("project-notes-cli-history-");
-    await mkdir(join(home, "plugin-data/project-notes"), { recursive: true });
-    await writeFile(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
+    await mkdir(join(home, "plugin-data/paseo-project-notes"), { recursive: true });
+    await writeFile(join(home, "plugin-data/paseo-project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
     const env = { ...process.env, PASEO_HOME: home, PATH: `${bin}:${process.env.PATH}` };
     const json = async (...args: string[]) => JSON.parse((await run(process.execPath, [cli, ...args, "--json"], { env })).stdout);
     const created = await json("add", "--project", "inbox", "--title", "命令行历史", "--body", "原来的完整正文");
@@ -203,7 +203,7 @@ describe("bin/notes.mjs processes and the plugin store", () => {
     expect(human).toContain("第 1 版"); expect(human).toContain("原来的完整正文");
 
     // Simulate missing history row directly in SQLite and verify CLI warns clearly.
-    const db = new DatabaseSync(join(home, "plugin-data", "project-notes", "boards", "boards.sqlite"));
+    const db = new DatabaseSync(join(home, "plugin-data", "paseo-project-notes", "boards", "boards.sqlite"));
     db.prepare("DELETE FROM item_history WHERE item_id = ?").run(created.itemId);
     db.close();
     expect(await json("show", created.itemId, "--history")).toMatchObject({ body: "现在的正文", history: [], historyMissing: true, historyMissingCount: 1 });
@@ -213,10 +213,10 @@ describe("bin/notes.mjs processes and the plugin store", () => {
 
   it("serializes concurrent CLI processes and in-process writes, and the dashboard sees every CLI write", async () => {
     const home = await temp("project-notes-cli-home-");
-    await mkdir(join(home, "plugin-data/project-notes"), { recursive: true });
-    await writeFile(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
+    await mkdir(join(home, "plugin-data/paseo-project-notes"), { recursive: true });
+    await writeFile(join(home, "plugin-data/paseo-project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
     const env = { ...process.env, PASEO_HOME: home, PATH: `${bin}:${process.env.PATH}` };
-    const store = new BoardStore(join(home, "plugin-data", "project-notes", "boards"));
+    const store = new BoardStore(join(home, "plugin-data", "paseo-project-notes", "boards"));
     stores.push(store);
     const projects = { projects: { list: async () => ({ projects: [] }), subscribe: () => () => {} } };
     const dashboard = new DashboardService(store, new ProjectDirectory());
@@ -229,7 +229,7 @@ describe("bin/notes.mjs processes and the plugin store", () => {
     expect(board.items).toHaveLength(10);
     expect(board.revision).toBe(10);
     expect(new Set(board.items.map(item => item.title)).size).toBe(10);
-    const boardsDir = join(home, "plugin-data", "project-notes", "boards");
+    const boardsDir = join(home, "plugin-data", "paseo-project-notes", "boards");
     expect((await readdir(boardsDir)).filter(name => name.endsWith(".lock") || name.endsWith(".tmp"))).toEqual([]);
     const next = await dashboard.read(projects as never, first.revision);
     expect(next.unchanged).toBeFalsy();

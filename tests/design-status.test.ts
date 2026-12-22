@@ -147,8 +147,8 @@ describe("design status", () => {
   it("follows design-meta.json explicit rebinding and unbinding of noteId", async () => {
     const root = await home();
     await seedDesign(root);
-    const metaFile = join(root, "plugin-data", "project-notes", "design-meta.json");
-    await mkdir(join(root, "plugin-data", "project-notes"), { recursive: true });
+    const metaFile = join(root, "plugin-data", "paseo-project-notes", "design-meta.json");
+    await mkdir(join(root, "plugin-data", "paseo-project-notes"), { recursive: true });
     const previous = process.env.PASEO_HOME;
     process.env.PASEO_HOME = root;
     try {

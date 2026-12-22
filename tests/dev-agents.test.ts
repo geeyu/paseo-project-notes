@@ -42,7 +42,7 @@ describe("resolveTaskDevAgents", () => {
     const previous = process.env.PASEO_HOME;
     process.env.PASEO_HOME = home;
     try {
-      const designs = path.join(home, "plugin-data", "project-notes", "designs");
+      const designs = path.join(home, "plugin-data", "paseo-project-notes", "designs");
       const dir = path.join(designs, key, "checkout");
       await mkdir(dir, { recursive: true });
       await writeFile(path.join(dir, "design.json"), JSON.stringify({

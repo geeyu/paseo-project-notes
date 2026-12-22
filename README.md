@@ -134,7 +134,7 @@ node bin/notes.mjs report list
 
 ## 如何升级
 
-插件数据保存在 `$PASEO_HOME/plugin-data/paseo-project-notes/`（默认 `~/.paseo/plugin-data/paseo-project-notes/`；若本机已有旧版 `$PASEO_HOME/plugin-data/project-notes/` 数据目录则会自动兼容沿用），与插件源码目录完全分离。**升级或卸载插件均不会删除你的看板、设计库和配置数据。**
+插件数据保存在 `$PASEO_HOME/plugin-data/paseo-project-notes/`（默认 `~/.paseo/plugin-data/paseo-project-notes/`），与插件源码目录完全分离。**升级或卸载插件均不会删除你的看板、设计库和配置数据。**
 
 ### 从 Git 安装的升级方式
 
@@ -167,7 +167,7 @@ paseo plugin reload paseo-project-notes
 paseo plugin ls paseo-project-notes
 ```
 
-> 兼容性提示：看板数据格式为版本 4（兼容自动读取并迁移版本 1–3），升级后请勿直接回滚至 0.15.x 旧版；如需备份，请将整个 `$PASEO_HOME/plugin-data/paseo-project-notes/`（或旧版 `project-notes/`）目录一并备份。
+> 兼容性提示：看板数据格式为版本 4（兼容自动读取并迁移版本 1–3），升级后请勿直接回滚至 0.15.x 旧版；如需备份，请将整个 `$PASEO_HOME/plugin-data/paseo-project-notes/` 目录一并备份。
 
 ### 卸载
 

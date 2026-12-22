@@ -5,7 +5,7 @@ import path from "node:path";
 import { isBinaryFileSync } from "isbinaryfile";
 import mime from "mime";
 import { basename, FILE_IMAGE_MAX_BYTES, FILE_TEXT_PREVIEW_BYTES, type FilePreview } from "../shared/files";
-import { LEGACY_PLUGIN_ID, paseoHome, PLUGIN_ID } from "./store";
+import { paseoHome, pluginDataRoot } from "./store";
 
 /**
  * Overrides for developer dotfiles and code extensions that IANA/`mime` either lacks or maps to a non-text
@@ -108,11 +108,7 @@ export async function readFilePreview(raw: string, options: FilePreviewOptions =
       .map(candidate => realpath(candidate).catch(() => path.resolve(candidate))),
   );
   if (paseoConfigReals.includes(real)) throw new Error(`拒绝读取敏感文件：${basename(file)}`); // i18n-ignore
-  const rootCandidates = [
-    path.join(paseoHome(options.env), "plugin-data", PLUGIN_ID),
-    path.join(paseoHome(options.env), "plugin-data", LEGACY_PLUGIN_ID),
-    ...(options.allowedRoots ?? []),
-  ];
+  const rootCandidates = [pluginDataRoot(options.env), ...(options.allowedRoots ?? [])];
   const roots = await Promise.all(rootCandidates.map(async root => realpath(root).catch(() => path.resolve(root))));
   const explicit = new Set<string>();
   for (const candidate of options.explicitPaths ?? []) {

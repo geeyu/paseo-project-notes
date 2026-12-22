@@ -1,4 +1,4 @@
-import { constants, existsSync, readFileSync } from "node:fs";
+import { constants, readFileSync } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -70,16 +70,6 @@ function envLanguage(env: Record<string, string | undefined>): string {
 }
 
 const DEFAULT_PLUGIN_ID = "paseo-project-notes";
-const LEGACY_PLUGIN_ID = "project-notes";
-
-function resolvePluginDataDir(home: string, pluginId: string): string {
-  const target = join(home, "plugin-data", pluginId);
-  if (pluginId === DEFAULT_PLUGIN_ID && !existsSync(target)) {
-    const legacy = join(home, "plugin-data", LEGACY_PLUGIN_ID);
-    if (existsSync(legacy)) return legacy;
-  }
-  return target;
-}
 
 /** Loads and binds the active server/CLI language via `i18next`, with English fallback for missing keys/plurals. */
 export async function loadLocaleFromDisk(options: {
@@ -95,7 +85,7 @@ export async function loadLocaleFromDisk(options: {
   const chinese = builtins[SOURCE_LANGUAGE] ?? [];
   const reference: Catalog = mergeCatalogs([...english, ...chinese]);
   const env = options.env ?? process.env;
-  const base = resolvePluginDataDir(options.home ?? paseoHome(env), pluginId);
+  const base = join(options.home ?? paseoHome(env), "plugin-data", pluginId);
   const folder = join(base, "locales");
 
   const state = await readBoundedJson(join(base, "i18n-state.json"), 16 * 1024).catch(() => null);
@@ -128,7 +118,7 @@ export async function loadLocaleFromDisk(options: {
 export function createLocaleService(_server: PluginServerContext, options: LocaleOptions): LocaleService {
   const builtins = options.builtins ?? BUILTIN_CATALOGS;
   const home = options.home ?? paseoHome();
-  const base = resolvePluginDataDir(home, options.pluginId);
+  const base = join(home, "plugin-data", options.pluginId);
   const folder = join(base, "locales");
   let active = SOURCE_LANGUAGE;
 

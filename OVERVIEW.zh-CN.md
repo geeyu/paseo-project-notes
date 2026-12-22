@@ -37,6 +37,6 @@
 
 ## 数据、命令行与隐私
 
-- 全部数据保存在 `$PASEO_HOME/plugin-data/paseo-project-notes/`（默认 `~/.paseo`，并自动兼容沿用旧版 `plugin-data/project-notes/`），与插件目录独立，升级或卸载均不丢失数据。
+- 全部数据保存在 `$PASEO_HOME/plugin-data/paseo-project-notes/`（默认 `~/.paseo`），与插件目录独立，升级或卸载均不丢失数据。
 - `node bin/notes.mjs --help` 查看全部 CLI 命令，支持读写看板、查询项目与管理分享；私密或长正文请用 `--body-file -` 从标准输入传入，避免暴露在命令行参数中。
 - 本地看板以 JSON 保存，未做额外静态加密，请勿存放密码或 API Key。导出与分享会自动裁剪 Agent 配置、Provider 密钥与本机路径占位符，只读服务仅允许 `GET/HEAD` 与随机 128-bit 分享路径。

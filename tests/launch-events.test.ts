@@ -110,9 +110,9 @@ let home = "";
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "project-notes-launch-events-"));
   process.env.PASEO_HOME = home;
-  await mkdir(join(home, "plugin-data/project-notes"), { recursive: true });
-  await writeFile(join(home, "plugin-data/project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
-  await writeFile(join(home, "plugin-data/project-notes/workflows.json"), JSON.stringify({ revision: 1, space: { mode: "per-pool", isolation: "local", concurrent: 1 } }));
+  await mkdir(join(home, "plugin-data/paseo-project-notes"), { recursive: true });
+  await writeFile(join(home, "plugin-data/paseo-project-notes/i18n-state.json"), JSON.stringify({ setting: "zh-CN", device: "zh-CN" }));
+  await writeFile(join(home, "plugin-data/paseo-project-notes/workflows.json"), JSON.stringify({ revision: 1, space: { mode: "per-pool", isolation: "local", concurrent: 1 } }));
 });
 afterEach(async () => { await rm(home, { recursive: true, force: true }); });
 
@@ -140,7 +140,7 @@ describe("agent event driven queue", () => {
     h.agents[0]!.status = "idle";
     for (const listener of h.agentListeners) listener({ kind: "upsert", agent: { id: h.agents[0]!.id, status: "idle", archivedAt: null } });
 
-    const journal = join(home, "plugin-data/project-notes/launches/launch-events-0002.json");
+    const journal = join(home, "plugin-data/paseo-project-notes/launches/launch-events-0002.json");
     await vi.waitFor(async () => {
       const record = JSON.parse(await readFile(journal, "utf8"));
       expect(record.stage).toBe("started");
@@ -154,7 +154,7 @@ describe("agent event driven queue", () => {
     const h = fakePaseo();
     const created = await new BoardStore().write({ projectId: "__inbox__", requestId: "events-seed-queued", operation: { type: "create", fields } });
     const itemId = created.itemId;
-    const projectNotes = join(home, "plugin-data", "project-notes");
+    const projectNotes = join(home, "plugin-data", "paseo-project-notes");
     await writeFile(join(projectNotes, "spaces.json"), JSON.stringify({
       version: 1,
       entries: { "pool:__inbox__": { key: "pool:__inbox__", workspaceId: "wks_queued", title: "随手记", projectId: "__inbox__", poolId: "__inbox__", isolation: "local", state: "active", createdAt: now, updatedAt: now } },

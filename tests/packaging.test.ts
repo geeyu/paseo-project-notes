@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { PLUGIN_ID, pluginDataRoot } from "../server/store";
@@ -136,21 +135,7 @@ describe("packaging", () => {
     }
   });
 
-  it("defaults pluginDataRoot to paseo-project-notes while preserving legacy project-notes upgrades", async () => {
-    const home = await mkdtemp(join(tmpdir(), "ppn-data-root-"));
-    try {
-      const env = { PASEO_HOME: home };
-      expect(pluginDataRoot(env)).toBe(join(home, "plugin-data", "paseo-project-notes"));
-
-      const legacy = join(home, "plugin-data", "project-notes");
-      await mkdir(legacy, { recursive: true });
-      expect(pluginDataRoot(env)).toBe(legacy);
-
-      const canonical = join(home, "plugin-data", "paseo-project-notes");
-      await mkdir(canonical, { recursive: true });
-      expect(pluginDataRoot(env)).toBe(canonical);
-    } finally {
-      await rm(home, { recursive: true, force: true });
-    }
+  it("resolves pluginDataRoot directly under plugin-data/paseo-project-notes", () => {
+    expect(pluginDataRoot({ PASEO_HOME: "/srv/paseo" })).toBe("/srv/paseo/plugin-data/paseo-project-notes");
   });
 });

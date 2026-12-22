@@ -30,7 +30,7 @@ const publishedReportSchema = z.object({
 async function harness() {
   const root = await mkdtemp(path.join(tmpdir(), "pn-report-cli-"));
   directories.push(root);
-  const dataRoot = path.join(root, "plugin-data", "project-notes");
+  const dataRoot = path.join(root, "plugin-data", "paseo-project-notes");
   await mkdir(dataRoot, { recursive: true });
   const output: string[] = [];
   let hubCalls = 0;

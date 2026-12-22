@@ -68,7 +68,7 @@ describe("message catalogs", () => {
 
 it("loads saved/device/custom languages on server & CLI via i18next with English fallback", async () => {
   const home = await temporary();
-  const base = join(home, "plugin-data", "project-notes");
+  const base = join(home, "plugin-data", "paseo-project-notes");
   const folder = join(base, "locales");
   await mkdir(folder, { recursive: true });
 

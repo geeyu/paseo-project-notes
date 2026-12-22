@@ -63,7 +63,7 @@ beforeAll(async () => {
   saved = { home: process.env.PASEO_HOME };
   const base = await mkdtemp(path.join(tmpdir(), "pn-canvas-fusion-"));
   home = path.join(base, "home");
-  designsRoot = path.join(home, "plugin-data", "project-notes", "designs");
+  designsRoot = path.join(home, "plugin-data", "paseo-project-notes", "designs");
   process.env.PASEO_HOME = home;
   await writeDesign(path.join(designsRoot, LIVE_KEY), "result-page", MANIFEST);
   await writeDesign(path.join(designsRoot, SNAPSHOT_KEY), "login", { ...MANIFEST, title: "统一登录失败提示" });
