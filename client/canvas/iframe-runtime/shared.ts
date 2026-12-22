@@ -14,6 +14,15 @@ export interface LinkDestination {
   message: { type: "navigate"; file: string } | { type: "navigate"; artboard: string };
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const LAYOUT_CONTAINERS = new Set([
+  "html", "body", "main", "section", "article", "nav", "header", "footer", "aside",
+  "form", "table", "thead", "tbody", "tfoot", "ul", "ol", "dl", "figure", "fieldset", "dialog",
+]);
+const INTERACTIVE_CONTROL_SELECTOR = 'button, a, label, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"]';
+const SVG_SHAPE_TAGS = new Set(["rect", "polygon", "circle", "ellipse", "path"]);
+const SVG_TEXT_CHILD_TAGS = new Set(["tspan", "textpath"]);
+
 export function postRuntime(message: Record<string, unknown>): void {
   message.mark = PROTOCOL_MARK;
   try {
@@ -37,10 +46,270 @@ export function viewRect(el: Element): RectBox {
   return { x: r.left, y: r.top, width: r.width, height: r.height };
 }
 
+function isSvgElement(el: Element): boolean {
+  return el.namespaceURI === SVG_NS;
+}
+
+function boxSize(el: Element): { width: number; height: number } {
+  const r = el.getBoundingClientRect();
+  return { width: Math.max(0, r.width), height: Math.max(0, r.height) };
+}
+
+function hasUniqueDcId(el: Element): string | null {
+  const id = el.getAttribute("data-dc-id");
+  if (!id || id.length > 120) return null;
+  try {
+    return document.querySelectorAll(`[data-dc-id="${CSS.escape(id)}"]`).length === 1 ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves a clicked/hovered DOM or SVG node into the most precise reviewable target:
+ * - Never blindly escalates to huge layout wrappers (`<main>`, `<section>`, diagram `<div data-dc-id>`)
+ *   just because an ancestor carries `data-dc-id`.
+ * - Normalizes tiny sub-parts: `<tspan>` -> `<text>`, tiny icon `<svg>` (<=48px) -> icon/button,
+ *   and children inside compact interactive controls (`<button>`, `<a>`, `<label>`, etc.) -> control.
+ * - Snaps to a compact non-layout `[data-dc-id]` component only when closely wrapping (<=2 levels,
+ *   <=320x120 and area <=32,000px²), or when `preferNamed` (Alt key) is explicitly requested.
+ */
+export function resolveCommentTarget(
+  raw: EventTarget | null,
+  isOurs: (node: Node | null) => boolean,
+  preferNamed = false,
+): Element | null {
+  if (!(raw instanceof Element) || isOurs(raw) || raw === document.documentElement) return null;
+
+  if (preferNamed) {
+    const named = raw.closest("[data-dc-id]");
+    if (named && named !== document.documentElement && !isOurs(named)) return named;
+    return raw;
+  }
+
+  let current: Element = raw;
+  const rawTag = current.tagName.toLowerCase();
+
+  // 1. SVG text sub-elements (<tspan>, <textPath>) belong to their parent <text>.
+  if (isSvgElement(current) && SVG_TEXT_CHILD_TAGS.has(rawTag)) {
+    const parentText = current.closest("text");
+    if (parentText && !isOurs(parentText)) current = parentText;
+  }
+
+  // 2. Inside an <svg>: tiny icon SVGs collapse to the icon (and then any wrapping control),
+  //    while diagram SVGs (>48px) stay precise on the exact node/text/shape under the pointer.
+  const ownerSvg = isSvgElement(current) ? current.closest("svg") : null;
+  if (ownerSvg && !isOurs(ownerSvg)) {
+    const svgBox = boxSize(ownerSvg);
+    const isSmallIcon = svgBox.width > 0 && svgBox.height > 0 && svgBox.width <= 48 && svgBox.height <= 48;
+    if (isSmallIcon) {
+      current = ownerSvg;
+    } else {
+      // Compact named <g data-dc-id="..."> node group inside a diagram SVG is a single diagram node.
+      const namedGroup = current.closest("g[data-dc-id]");
+      if (namedGroup && ownerSvg.contains(namedGroup) && !isOurs(namedGroup)) {
+        const gBox = boxSize(namedGroup);
+        if (gBox.width > 0 && gBox.height > 0 && gBox.width <= 340 && gBox.height <= 180) {
+          return namedGroup;
+        }
+      }
+      return current;
+    }
+  }
+
+  // 3. Compact interactive controls (<button>, <a>, <label>, tabs) absorb inner icon/span clicks.
+  const control = current.closest(INTERACTIVE_CONTROL_SELECTOR);
+  if (control && control !== document.documentElement && control !== document.body && !isOurs(control)) {
+    const cBox = boxSize(control);
+    if (cBox.width <= 480 && cBox.height <= 140) {
+      return control;
+    }
+  }
+
+  // 4. Only snap to a nearby [data-dc-id] when it is itself a small atomic component, never a big container.
+  let ancestor: Element | null = current;
+  for (let depth = 0; ancestor && depth <= 2; depth += 1, ancestor = ancestor.parentElement) {
+    if (ancestor === document.body || ancestor === document.documentElement || isOurs(ancestor)) break;
+    if (!ancestor.hasAttribute("data-dc-id")) continue;
+    if (depth === 0) return ancestor;
+    const tag = ancestor.tagName.toLowerCase();
+    if (LAYOUT_CONTAINERS.has(tag)) break;
+    const aBox = boxSize(ancestor);
+    if (aBox.width > 0 && aBox.height > 0 && aBox.width <= 320 && aBox.height <= 120 && aBox.width * aBox.height <= 32_000) {
+      return ancestor;
+    }
+    break;
+  }
+
+  return current;
+}
+
+/**
+ * Extracts readable text for a picked element. For SVG shapes (`<rect>`, `<polygon>`, `<circle>`,
+ * `<ellipse>`, `<path>`) whose own `textContent` is empty because SVG labels live in sibling `<text>`
+ * elements, gathers sibling `<text>` nodes whose bounding-box centers fall inside the shape.
+ */
+export function extractElementText(el: Element, max = 200): string {
+  const direct = clipText((el as HTMLElement).innerText || el.textContent, max);
+  if (direct) return direct;
+
+  if (!isSvgElement(el) || !SVG_SHAPE_TAGS.has(el.tagName.toLowerCase())) return "";
+  const svg = el.closest("svg");
+  if (!svg) return "";
+  const box = el.getBoundingClientRect();
+  if (box.width < 14 || box.height < 12) return "";
+
+  const hits: Array<{ top: number; left: number; text: string }> = [];
+  const texts = svg.querySelectorAll("text");
+  for (let i = 0; i < texts.length; i += 1) {
+    const node = texts[i]!;
+    const label = clipText(node.textContent, 120);
+    if (!label) continue;
+    const r = node.getBoundingClientRect();
+    if (r.width <= 0 && r.height <= 0) continue;
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    if (cx >= box.left - 2 && cx <= box.right + 2 && cy >= box.top - 2 && cy <= box.bottom + 2) {
+      hits.push({ top: r.top, left: r.left, text: label });
+    }
+  }
+  if (!hits.length) return "";
+  hits.sort((a, b) => Math.round(a.top / 8) - Math.round(b.top / 8) || a.left - b.left);
+  return clipText(hits.map((item) => item.text).join(" · "), max);
+}
+
+/**
+ * Builds an ordered expansion chain starting at `start` up to its meaningful enclosing containers.
+ * For flat SVG diagrams where `<text>` and card `<rect>` are siblings inside `<svg>`, inserts visually
+ * enclosing SVG shapes (smallest enclosing area first, e.g. node box -> swimlane) before stepping to `<svg>`.
+ */
+export function buildSelectionChain(start: Element, isOurs: (node: Node | null) => boolean): Element[] {
+  const chain: Element[] = [start];
+  const seen = new Set<Element>([start]);
+
+  const rectSimilar = (a: DOMRect, b: DOMRect): boolean =>
+    Math.abs(a.left - b.left) < 4 &&
+    Math.abs(a.top - b.top) < 4 &&
+    Math.abs(a.width - b.width) < 6 &&
+    Math.abs(a.height - b.height) < 6;
+
+  const pushIfDistinct = (candidate: Element): void => {
+    if (seen.has(candidate) || isOurs(candidate) || candidate === document.documentElement || candidate === document.body) return;
+    const prev = chain[chain.length - 1]!;
+    const prevRect = prev.getBoundingClientRect();
+    const nextRect = candidate.getBoundingClientRect();
+    if (nextRect.width <= 0 || nextRect.height <= 0) return;
+    // Keep same-size ancestor only if it introduces a named data-dc-id that prev lacks.
+    if (rectSimilar(prevRect, nextRect) && (!candidate.hasAttribute("data-dc-id") || prev.hasAttribute("data-dc-id"))) {
+      seen.add(candidate);
+      return;
+    }
+    seen.add(candidate);
+    chain.push(candidate);
+  };
+
+  if (isSvgElement(start) && start.tagName.toLowerCase() !== "svg") {
+    const svg = start.closest("svg");
+    if (svg) {
+      const base = start.getBoundingClientRect();
+      const baseArea = Math.max(1, base.width * base.height);
+      const enclosing: Array<{ el: Element; area: number }> = [];
+      const shapes = svg.querySelectorAll("rect, polygon, circle, ellipse");
+      for (let i = 0; i < shapes.length; i += 1) {
+        const shape = shapes[i]!;
+        if (shape === start || seen.has(shape)) continue;
+        const r = shape.getBoundingClientRect();
+        const area = r.width * r.height;
+        if (area <= baseArea * 1.15) continue;
+        if (
+          r.left <= base.left + 4 &&
+          r.top <= base.top + 4 &&
+          r.right >= base.right - 4 &&
+          r.bottom >= base.bottom - 4
+        ) {
+          enclosing.push({ el: shape, area });
+        }
+      }
+      enclosing.sort((a, b) => a.area - b.area);
+      for (const item of enclosing) pushIfDistinct(item.el);
+    }
+  }
+
+  for (let up = start.parentElement; up && up !== document.body && up !== document.documentElement; up = up.parentElement) {
+    pushIfDistinct(up);
+  }
+  return chain;
+}
+
+/**
+ * Collects readable text inside a freeform viewport rectangle (both HTML leaves and SVG `<text>`).
+ */
+export function extractRegionText(viewBox: RectBox, isOurs: (node: Node | null) => boolean, max = 200): string {
+  const right = viewBox.x + viewBox.width;
+  const bottom = viewBox.y + viewBox.height;
+  const hits: Array<{ top: number; left: number; text: string }> = [];
+  const seenText = new Set<string>();
+
+  const intersects = (r: DOMRect): boolean =>
+    r.width > 0 &&
+    r.height > 0 &&
+    r.right >= viewBox.x &&
+    r.left <= right &&
+    r.bottom >= viewBox.y &&
+    r.top <= bottom;
+
+  const pushHit = (r: DOMRect, rawText: string | null | undefined): void => {
+    const text = clipText(rawText, 120);
+    if (!text || seenText.has(text)) return;
+    seenText.add(text);
+    hits.push({ top: r.top, left: r.left, text });
+  };
+
+  // 1. SVG <text> elements intersecting the box.
+  const svgTexts = document.querySelectorAll("svg text");
+  for (let i = 0; i < svgTexts.length; i += 1) {
+    const node = svgTexts[i]!;
+    if (isOurs(node)) continue;
+    const r = node.getBoundingClientRect();
+    if (intersects(r)) pushHit(r, node.textContent);
+  }
+
+  // 2. HTML visible text nodes intersecting the box.
+  if (document.body && typeof document.createTreeWalker === "function") {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent || isOurs(parent) || isSvgElement(parent)) continue;
+      const tag = parent.tagName.toLowerCase();
+      if (tag === "script" || tag === "style" || tag === "noscript") continue;
+      const text = clipText(node.nodeValue, 120);
+      if (!text) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const r = range.getBoundingClientRect();
+      if (intersects(r)) pushHit(r, text);
+    }
+  }
+
+  if (!hits.length) return "";
+  hits.sort((a, b) => Math.round(a.top / 10) - Math.round(b.top / 10) || a.left - b.left);
+  return clipText(hits.map((item) => item.text).join(" · "), max);
+}
+
+/**
+ * Computes a compact, stable CSS selector for `el`. Stops early at the nearest unique `#id` or
+ * unique `[data-dc-id="..."]` ancestor so both DOM pin lookup and AI comment prompts carry the
+ * named module context alongside the exact child path.
+ */
 export function cssPath(el: Element): string {
   const parts: string[] = [];
   let node: Element | null = el;
   while (node && node.nodeType === 1 && node !== document.body && node !== document.documentElement) {
+    const uniqueDcId = hasUniqueDcId(node);
+    if (uniqueDcId) {
+      parts.unshift(`[data-dc-id="${CSS.escape(uniqueDcId)}"]`);
+      return parts.join(" > ");
+    }
     if (node.id && document.querySelectorAll(`#${CSS.escape(node.id)}`).length === 1) {
       parts.unshift(`#${CSS.escape(node.id)}`);
       return parts.join(" > ");

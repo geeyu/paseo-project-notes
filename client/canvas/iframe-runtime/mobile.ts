@@ -1,5 +1,5 @@
 import { PAGE_ZOOM_MAX, PAGE_ZOOM_MIN, PROTOCOL_MARK } from "../../../shared/canvas/runtime-constants";
-import { clamp, clipText, createHandshake, cssPath, handleInteractClick, parseLinkTarget, postRuntime, viewRect } from "./shared";
+import { clamp, createHandshake, cssPath, extractElementText, handleInteractClick, parseLinkTarget, postRuntime, resolveCommentTarget, viewRect } from "./shared";
 
 /**
  * Mobile / read-only artboard iframe runtime. Compiled by esbuild to a self-contained minified IIFE
@@ -142,11 +142,7 @@ function setAnnotate(on: boolean): void {
 }
 
 function target(el: Element | null): Element | null {
-  if (!el || el.nodeType !== 1 || isOurs(el)) return null;
-  if (el === document.documentElement) return null;
-  const named = el.closest("[data-dc-id]");
-  if (named && named !== document.documentElement) return named;
-  return el;
+  return resolveCommentTarget(el, isOurs, false);
 }
 
 function describeAnchor(el: Element): Record<string, unknown> {
@@ -154,7 +150,7 @@ function describeAnchor(el: Element): Record<string, unknown> {
   const info: Record<string, unknown> = {
     path: cssPath(el),
     tag: el.tagName.toLowerCase(),
-    text: clipText((el as HTMLElement).innerText || el.textContent, 100),
+    text: extractElementText(el, 100),
     html: String(el.outerHTML || "").slice(0, 600),
     rect: {
       x: (r.left - panX) / zoom,

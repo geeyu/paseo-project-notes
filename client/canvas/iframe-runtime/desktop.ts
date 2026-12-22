@@ -1,12 +1,16 @@
 import { PROTOCOL_MARK } from "../../../shared/canvas/runtime-constants";
 import { COMMENT_CURSOR } from "../cursors";
 import {
+  buildSelectionChain,
   clipText,
   createHandshake,
   cssPath,
+  extractElementText,
+  extractRegionText,
   handleInteractClick,
   parseLinkTarget,
   postRuntime,
+  resolveCommentTarget,
   viewRect,
   type LinkDestination,
   type RectBox,
@@ -52,13 +56,28 @@ let guides = false;
 let scale = 1;
 let hovered: Element | null = null;
 let picked: Element | null = null;
+let pickedRegion: RectBox | null = null;
+let pickChain: Element[] = [];
+let pickIndex = 0;
+let lastClickView: { x: number; y: number } | null = null;
 let host: HTMLElement | null = null;
 let layer: HTMLElement | null = null;
 let hoverBox: HTMLElement | null = null;
 let pickBox: HTMLElement | null = null;
+let marqueeBox: HTMLElement | null = null;
 let grid: HTMLElement | null = null;
 let selBox: HTMLElement | null = null;
 let selected: Element | null = null;
+let marquee: {
+  startX: number;
+  startY: number;
+  curX: number;
+  curY: number;
+  pointerId: number;
+  captured: boolean;
+  active: boolean;
+  rawTarget: EventTarget | null;
+} | null = null;
 let drag: {
   el: Element | null;
   base: BasePos | null;
@@ -164,13 +183,8 @@ function pageRect(el: Element): RectBox {
   return { x: r.left + window.scrollX, y: r.top + window.scrollY, width: r.width, height: r.height };
 }
 
-function target(el: EventTarget | null, exact: boolean): Element | null {
-  if (!(el instanceof Element) || isOurs(el) || el === document.documentElement) return null;
-  if (!exact) {
-    const named = el.closest("[data-dc-id]");
-    if (named && named !== document.documentElement) return named;
-  }
-  return el;
+function target(el: EventTarget | null, preferNamed: boolean): Element | null {
+  return resolveCommentTarget(el, isOurs, preferNamed);
 }
 
 function movable(el: EventTarget | null): Element | null {
@@ -415,13 +429,59 @@ function describe(el: Element): Record<string, unknown> {
   const info: Record<string, unknown> = {
     path: cssPath(el),
     tag: el.tagName.toLowerCase(),
-    text: clipText((el as HTMLElement).innerText || el.textContent, 200),
+    text: extractElementText(el, 200),
     html: String(el.outerHTML || "").slice(0, 1200),
     rect: pageRect(el),
   };
   const dcId = el.getAttribute("data-dc-id");
   if (dcId) info.dcId = dcId.slice(0, 120);
   return info;
+}
+
+function describeRegion(viewBox: RectBox, pageBox: RectBox, rawTarget: EventTarget | null): Record<string, unknown> {
+  const rect: RectBox = {
+    x: Math.round(pageBox.x),
+    y: Math.round(pageBox.y),
+    width: Math.round(pageBox.width),
+    height: Math.round(pageBox.height),
+  };
+  const cx = viewBox.x + viewBox.width / 2;
+  const cy = viewBox.y + viewBox.height / 2;
+  const centerEl = document.elementFromPoint(cx, cy) ?? (rawTarget instanceof Element ? rawTarget : null);
+  const namedAncestor = centerEl && !isOurs(centerEl) ? centerEl.closest("[data-dc-id]") : null;
+  const dcId = namedAncestor?.getAttribute("data-dc-id")?.slice(0, 120);
+  const context = dcId
+    ? `[data-dc-id="${dcId}"]`
+    : centerEl && !isOurs(centerEl) && centerEl !== document.documentElement && centerEl !== document.body
+      ? centerEl.tagName.toLowerCase()
+      : "page";
+  return {
+    path: `region@${context} (${rect.x},${rect.y} ${rect.width}x${rect.height})`,
+    tag: "region",
+    text: extractRegionText(viewBox, isOurs, 200),
+    html: `<!-- region ${context}: ${rect.x},${rect.y} ${rect.width}x${rect.height} -->`,
+    rect,
+  };
+}
+
+function popoverViewportFor(el: Element, clickPoint: { x: number; y: number } | null): RectBox {
+  const r = viewRect(el);
+  if (clickPoint && (r.width > 420 || r.height > 260)) {
+    const x = Math.min(Math.max(clickPoint.x - 12, r.x), Math.max(r.x, r.x + r.width - 24));
+    const y = Math.min(Math.max(clickPoint.y - 12, r.y), Math.max(r.y, r.y + r.height - 24));
+    return { x, y, width: 24, height: 24 };
+  }
+  return r;
+}
+
+function emitPick(el: Element): void {
+  postRuntime({
+    type: "pick",
+    picked: describe(el),
+    viewport: popoverViewportFor(el, lastClickView),
+    canExpand: pickIndex + 1 < pickChain.length,
+    canShrink: pickIndex > 0,
+  });
 }
 
 function findPinElement(pin: PinData): Element | null {
@@ -661,6 +721,8 @@ function ensureLayer(): void {
     ".box{position:absolute;pointer-events:none;border-radius:3px;box-sizing:border-box;display:none}",
     ".hover{border:1.5px solid #d97757;background:rgba(217,119,87,.08)}",
     ".pick{border:2px solid #d97757;background:rgba(217,119,87,.12)}",
+    ".pick.region{border-style:dashed;background:rgba(217,119,87,.11)}",
+    ".marquee{border:2px dashed #d97757;background:rgba(217,119,87,.14)}",
     ".hover.move{border-color:#0d99ff;background:transparent}",
     ".sel{border:1.5px solid #0d99ff;border-radius:0}",
     ".sel i{position:absolute;width:8px;height:8px;margin:-4px 0 0 -4px;background:#fff;border:1.5px solid #0d99ff;box-sizing:border-box}",
@@ -691,6 +753,8 @@ function ensureLayer(): void {
   hoverBox.className = "box hover";
   pickBox = document.createElement("div");
   pickBox.className = "box pick";
+  marqueeBox = document.createElement("div");
+  marqueeBox.className = "box marquee";
   hintBox = document.createElement("div");
   hintBox.className = "hint";
   hintTag = document.createElement("div");
@@ -708,6 +772,7 @@ function ensureLayer(): void {
   root.appendChild(selBox);
   root.appendChild(hoverBox);
   root.appendChild(pickBox);
+  root.appendChild(marqueeBox);
   root.appendChild(hintBox);
   root.appendChild(hintTag);
   root.appendChild(layer);
@@ -728,15 +793,39 @@ function place(box: HTMLElement | null, rect: RectBox | null, border: number): v
 function render(): void {
   frameQueued = false;
   ensureLayer();
-  if (!layer || !grid || !hoverBox || !pickBox || !selBox || !hintBox || !hintTag || !veil) return;
+  if (!layer || !grid || !hoverBox || !pickBox || !marqueeBox || !selBox || !hintBox || !hintTag || !veil) return;
   const preview = mode === "preview";
   const interact = isInteractActive();
   grid.style.display = guides && !preview ? "block" : "none";
-  const hovering = (mode === "comment" || mode === "move") && !interact && hovered && hovered.isConnected && hovered !== selected && !drag && !editing;
+  const hovering = (mode === "comment" || mode === "move") && !interact && hovered && hovered.isConnected && hovered !== selected && !drag && !marquee?.active && !editing;
   const pointed = layerHover && layerHover.isConnected && layerHover !== selected ? layerHover : null;
   hoverBox.className = `box hover${mode === "move" || pointed ? " move" : ""}`;
   place(hoverBox, pointed ? pageRect(pointed) : hovering ? pageRect(hovered!) : null, 1.5);
-  place(pickBox, picked && picked.isConnected ? pageRect(picked) : null, 2);
+  const selectedRegionPin = !picked && !pickedRegion && selectedId
+    ? pins.find((pin) => pin.id === selectedId && pin.path?.startsWith("region@")) ?? null
+    : null;
+  if (pickedRegion) {
+    pickBox.className = "box pick region";
+    place(pickBox, pickedRegion, 2);
+  } else if (picked && picked.isConnected) {
+    pickBox.className = "box pick";
+    place(pickBox, pageRect(picked), 2);
+  } else if (selectedRegionPin) {
+    pickBox.className = "box pick region";
+    place(pickBox, selectedRegionPin.rect, 1.5);
+  } else {
+    pickBox.className = "box pick";
+    place(pickBox, null, 2);
+  }
+  if (marquee && marquee.active) {
+    const x1 = Math.min(marquee.startX, marquee.curX) + window.scrollX;
+    const y1 = Math.min(marquee.startY, marquee.curY) + window.scrollY;
+    const w = Math.abs(marquee.curX - marquee.startX);
+    const h = Math.abs(marquee.curY - marquee.startY);
+    place(marqueeBox, { x: x1, y: y1, width: w, height: h }, 2);
+  } else {
+    place(marqueeBox, null, 2);
+  }
   const boxed = editing ? editing.span : (mode === "move" || mode === "comment") && selected && selected.isConnected ? selected : null;
   selBox.className = `box sel${editing ? " text" : ""}`;
   place(selBox, boxed ? pageRect(boxed) : null, 1.5);
@@ -900,8 +989,8 @@ window.addEventListener("message", (event) => {
     hovered = null;
     hintEl = null;
     hintDest = null;
-    if (mode !== "move" && mode !== "comment") { selected = null; drag = null; endEdit(true); }
-    else if (mode !== "move") drag = null;
+    if (mode !== "move" && mode !== "comment") { selected = null; drag = null; marquee = null; picked = null; pickedRegion = null; pickChain = []; pickIndex = 0; endEdit(true); }
+    else if (mode !== "move") { drag = null; marquee = null; }
     showToolCursor();
   } else if (data.type === "set-style") {
     const styled = typeof data.dcId === "string" ? document.querySelector(`[data-dc-id="${CSS.escape(data.dcId)}"]`) : null;
@@ -927,8 +1016,24 @@ window.addEventListener("message", (event) => {
   } else if (data.type === "clear-selection") {
     cancelPick();
     picked = null;
+    pickedRegion = null;
+    pickChain = [];
+    pickIndex = 0;
+    marquee = null;
     selected = null;
     endEdit(true);
+  } else if (data.type === "pick-step") {
+    if (mode === "comment" && pickChain.length > 0) {
+      const delta = data.delta === -1 ? -1 : 1;
+      const nextIdx = Math.max(0, Math.min(pickChain.length - 1, pickIndex + delta));
+      if (nextIdx !== pickIndex && pickChain[nextIdx]?.isConnected) {
+        pickIndex = nextIdx;
+        picked = pickChain[pickIndex]!;
+        pickedRegion = null;
+        hovered = null;
+        emitPick(picked);
+      }
+    }
   } else if (data.type === "layers") {
     layersOn = Boolean(data.on);
     layersAt = 0;
@@ -990,7 +1095,7 @@ document.addEventListener("mousemove", (event) => {
     }
     return;
   }
-  if ((mode !== "comment" && mode !== "move") || editing) return;
+  if ((mode !== "comment" && mode !== "move") || editing || marquee?.active) return;
   const next = mode === "move" ? movable(event.target) : target(event.target, event.altKey);
   if (next !== hovered) { hovered = next; schedule(); }
 }, true);
@@ -1041,27 +1146,24 @@ window.addEventListener("pointerdown", (event) => {
   if (mode === "comment") cancelPick();
   suppressClick = false;
   endEdit(true);
-  const el = movable(event.target);
-  try { window.focus(); } catch { /* ignore */ }
   if (mode === "comment") {
-    if (!el) return;
+    try { window.focus(); } catch { /* ignore */ }
     event.preventDefault();
     event.stopPropagation();
-    selected = el;
-    hovered = null;
-    hintEl = null;
-    hintDest = null;
-    schedule();
-    const commentBase = baseOf(el);
-    const commentKeys = commentBase && commentBase.kind === "position" ? ["left", "top"] : ["translate"];
-    drag = {
-      el, base: commentBase, x: event.clientX, y: event.clientY, moved: false,
-      before: commentBase ? inlineOf(el, commentKeys) : null,
-      refuse: !commentBase ? "unit" : null,
+    marquee = {
+      startX: event.clientX,
+      startY: event.clientY,
+      curX: event.clientX,
+      curY: event.clientY,
+      pointerId: event.pointerId,
+      captured: false,
+      active: false,
+      rawTarget: event.target,
     };
-    if (commentBase) try { el.setPointerCapture(event.pointerId); } catch { /* ignore */ }
     return;
   }
+  const el = movable(event.target);
+  try { window.focus(); } catch { /* ignore */ }
   selected = el;
   hovered = null;
   schedule();
@@ -1077,6 +1179,29 @@ window.addEventListener("pointerdown", (event) => {
 }, true);
 
 window.addEventListener("pointermove", (event) => {
+  if (marquee) {
+    const dx = event.clientX - marquee.startX;
+    const dy = event.clientY - marquee.startY;
+    marquee.curX = event.clientX;
+    marquee.curY = event.clientY;
+    if (!marquee.active && Math.hypot(dx, dy) >= 8) {
+      marquee.active = true;
+      if (!marquee.captured) {
+        try {
+          document.documentElement.setPointerCapture(marquee.pointerId);
+          marquee.captured = true;
+        } catch { /* ignore */ }
+      }
+      cancelPick();
+      hovered = null;
+      picked = null;
+      pickedRegion = null;
+      pickChain = [];
+      pickIndex = 0;
+    }
+    if (marquee.active) schedule();
+    return;
+  }
   if (!drag) return;
   const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
   if (!drag.moved && Math.abs(dx) + Math.abs(dy) < 3) return;
@@ -1092,6 +1217,46 @@ window.addEventListener("pointermove", (event) => {
 }, true);
 
 function endDrag(event: PointerEvent): void {
+  if (marquee) {
+    const done = marquee;
+    marquee = null;
+    if (done.captured) {
+      try { document.documentElement.releasePointerCapture(done.pointerId); } catch { /* ignore */ }
+    }
+    if (done.active) {
+      suppressClick = true;
+      const viewBox: RectBox = {
+        x: Math.min(done.startX, event.clientX),
+        y: Math.min(done.startY, event.clientY),
+        width: Math.abs(event.clientX - done.startX),
+        height: Math.abs(event.clientY - done.startY),
+      };
+      if (viewBox.width >= 10 && viewBox.height >= 10) {
+        const pageBox: RectBox = {
+          x: viewBox.x + window.scrollX,
+          y: viewBox.y + window.scrollY,
+          width: viewBox.width,
+          height: viewBox.height,
+        };
+        picked = null;
+        pickedRegion = pageBox;
+        pickChain = [];
+        pickIndex = 0;
+        hovered = null;
+        schedule();
+        postRuntime({
+          type: "pick",
+          picked: describeRegion(viewBox, pageBox, done.rawTarget),
+          viewport: viewBox,
+          canExpand: false,
+          canShrink: false,
+        });
+      } else {
+        schedule();
+      }
+      return;
+    }
+  }
   if (!drag) return;
   const done = drag;
   drag = null;
@@ -1129,13 +1294,18 @@ document.addEventListener("click", (event) => {
     if (dragged || event.detail > 1) return;
     const el = target(event.target, event.altKey);
     if (!el) return;
+    lastClickView = { x: event.clientX, y: event.clientY };
     picked = el;
+    pickedRegion = null;
+    selected = null;
+    pickChain = buildSelectionChain(el, isOurs);
+    pickIndex = 0;
     schedule();
     cancelPick();
     pickTimer = window.setTimeout(() => {
       pickTimer = 0;
       if (mode !== "comment" || !el.isConnected) return;
-      postRuntime({ type: "pick", picked: describe(el), viewport: viewRect(el) });
+      emitPick(el);
     }, 220);
     return;
   }

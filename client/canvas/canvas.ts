@@ -921,7 +921,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     const screen = toScreen(popover.state.boardId, popover.state.viewport);
     if (!screen) return;
     const { width, height } = viewportSize();
-    const boxWidth = 300;
+    const boxWidth = 320;
     const boxHeight = popover.node.offsetHeight || 160;
     const left = Math.min(Math.max(8, screen.x), Math.max(8, width - boxWidth - 8));
     let top = screen.y + screen.height + 8;
@@ -973,18 +973,69 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     return wrap;
   }
 
+  function formatPickedTarget(picked: Popover extends infer _ ? { dcId?: string; tag: string; text: string; rect: { width: number; height: number } } : never): string {
+    const clip = (value: string, max: number): string => {
+      const flat = value.replace(/\s+/g, " ").trim();
+      return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+    };
+    if (picked.tag === "region") {
+      const snippet = clip(picked.text, 18);
+      return snippet ? `${t("commentRegion")} · ${snippet}` : t("commentRegion");
+    }
+    if (picked.dcId) return picked.dcId;
+    const snippet = clip(picked.text, 22);
+    return snippet ? `<${picked.tag}> ${snippet}` : `<${picked.tag}>`;
+  }
+
+  let carryDraft: string | null = null;
+
+  function stepPick(boardId: string, delta: 1 | -1): void {
+    const board = boards.get(boardId);
+    if (!board) return;
+    const area = popover?.node.querySelector<HTMLTextAreaElement>(".dc-textarea");
+    carryDraft = area?.value ?? null;
+    post(board, { type: "pick-step", delta });
+  }
+
   function renderPopover(): void {
     if (!popover) return;
     const { state, node } = popover;
     node.innerHTML = "";
     if (state.kind === "new") {
       const head = el("div", "dc-popover-head");
-      const target = state.picked.dcId ? state.picked.dcId : `<${state.picked.tag}>`;
-      head.append(el("b", "", t("newComment")), el("span", "", target));
+      const targetText = formatPickedTarget(state.picked);
+      const targetSpan = el("span", "dc-popover-target", targetText);
+      targetSpan.title = state.picked.dcId || state.picked.text || state.picked.path;
+      const sizeSpan = el("span", "dc-popover-size", `${Math.round(state.picked.rect.width)}×${Math.round(state.picked.rect.height)}`);
+      head.append(el("b", "", t("newComment")), targetSpan, sizeSpan);
+      if (state.canExpand || state.canShrink) {
+        const stepper = el("span", "dc-popover-step");
+        const up = el("button", "dc-step-btn", "↑");
+        up.type = "button";
+        up.title = t("commentExpandTarget");
+        up.setAttribute("aria-label", t("commentExpandTarget"));
+        up.dataset.testid = "design-canvas-pick-expand";
+        up.disabled = !state.canExpand;
+        up.addEventListener("click", () => stepPick(state.boardId, 1));
+        const down = el("button", "dc-step-btn", "↓");
+        down.type = "button";
+        down.title = t("commentShrinkTarget");
+        down.setAttribute("aria-label", t("commentShrinkTarget"));
+        down.dataset.testid = "design-canvas-pick-shrink";
+        down.disabled = !state.canShrink;
+        down.addEventListener("click", () => stepPick(state.boardId, -1));
+        stepper.append(up, down);
+        head.append(stepper);
+      }
       const draftKey = `${state.boardId}:${state.picked.dcId ?? state.picked.path}`;
+      const initialDraft = carryDraft !== null ? carryDraft : (commentDrafts.get(draftKey) ?? "");
+      if (carryDraft !== null) {
+        if (carryDraft) commentDrafts.set(draftKey, carryDraft);
+        carryDraft = null;
+      }
       node.append(
         head,
-        composer(commentDrafts.get(draftKey) ?? "", t("addComment"), async (text) => {
+        composer(initialDraft, t("addComment"), async (text) => {
           if (!slug) return;
           const comment = await api.addComment(slug, text, { artboardId: state.boardId, ...state.picked });
           commentDrafts.delete(draftKey);
@@ -992,6 +1043,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
           closePopover();
           refreshComments();
         }, closePopover, {
+          focus: true,
           onInput: (value) => {
             if (value) commentDrafts.set(draftKey, value);
             else commentDrafts.delete(draftKey);
@@ -1791,7 +1843,16 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         resize(board, message.height);
         break;
       case "pick":
-        if (mode === "comment" && !board.editing) openPopover({ kind: "new", boardId: board.view.id, picked: message.picked, viewport: message.viewport });
+        if (mode === "comment" && !board.editing) {
+          openPopover({
+            kind: "new",
+            boardId: board.view.id,
+            picked: message.picked,
+            viewport: message.viewport,
+            canExpand: message.canExpand,
+            canShrink: message.canShrink,
+          });
+        }
         break;
       case "pin":
         openPopover({ kind: "existing", id: message.id, boardId: board.view.id, viewport: message.viewport, editing: false });

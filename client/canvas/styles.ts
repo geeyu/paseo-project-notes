@@ -220,11 +220,18 @@ export const CANVAS_CSS = `
 .dc-row { display: flex; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 10px; }
 .dc-hint { color: var(--dc-muted); font-size: var(--dc-font-sm, 12px); margin-right: auto; }
 .dc-modal { position: absolute; inset: 0; z-index: 20; display: grid; place-items: center; background: rgba(0,0,0,.35); padding: 24px; }
-.dc-popover { position: absolute; z-index: 10; width: 300px; padding: 12px; border-radius: 8px; background: var(--dc-surface);
+.dc-popover { position: absolute; z-index: 10; width: 320px; padding: 12px; border-radius: 8px; background: var(--dc-surface);
   border: 1px solid var(--dc-border); box-shadow: 0 10px 28px color-mix(in srgb, var(--dc-fg) 18%, transparent); }
 .dc-popover .dc-textarea { min-height: 72px; }
-.dc-popover-head { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; color: var(--dc-muted); font-size: var(--dc-font-sm, 12px); }
-.dc-popover-head b { color: var(--dc-fg); }
+.dc-popover-head { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; color: var(--dc-muted); font-size: var(--dc-font-sm, 12px); min-width: 0; }
+.dc-popover-head b { color: var(--dc-fg); flex: none; }
+.dc-popover-target { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-popover-size { flex: none; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; opacity: 0.75; }
+.dc-popover-step { flex: none; display: inline-flex; gap: 2px; align-items: center; }
+.dc-step-btn { width: 20px; height: 20px; padding: 0; border-radius: 4px; border: 1px solid var(--dc-border);
+  background: var(--dc-bg); color: var(--dc-fg); font-size: 11px; line-height: 18px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.dc-step-btn:hover:not(:disabled) { border-color: var(--dc-accent); color: var(--dc-accent); }
+.dc-step-btn:disabled { opacity: 0.35; cursor: default; }
 .dc-popover-body { white-space: pre-wrap; margin: 4px 0 8px; }
 .dc-resolution { margin: 0 0 8px; padding: 8px; border-radius: 8px; background: color-mix(in srgb, var(--dc-success) 12%, var(--dc-bg));
   font-size: var(--dc-font-sm, 12px); }

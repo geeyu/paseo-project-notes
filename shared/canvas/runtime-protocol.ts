@@ -104,6 +104,8 @@ export type ToRuntime =
   | { mark: typeof PROTOCOL_MARK; type: "link-titles"; entries: LinkTitle[] }
   /** Host modifier key (Cmd/Ctrl) held in Comment/Move mode: temporarily pass clicks through to interact. */
   | { mark: typeof PROTOCOL_MARK; type: "interact-hold"; on: boolean }
+  /** Step the active comment pick up (+1) or down (-1) the element granularity chain. */
+  | { mark: typeof PROTOCOL_MARK; type: "pick-step"; delta: 1 | -1 }
   /** Answers a runtime's `hello`; the canvas sends it at the revision and with the caps it offers. */
   | { mark: typeof PROTOCOL_MARK; type: "welcome"; rev: number; caps: string[] };
 
@@ -140,7 +142,15 @@ export const fromRuntimeSchema = z.discriminatedUnion("type", [
    * `viewport` is the element's box in the iframe's viewport, for placing the comment box. The phone
    * viewer's annotate pick also carries the same fields as `anchor`: the comment it will become.
    */
-  z.object({ ...base, type: z.literal("pick"), picked: pickedSchema, viewport: rectSchema, anchor: pickedSchema.optional() }),
+  z.object({
+    ...base,
+    type: z.literal("pick"),
+    picked: pickedSchema,
+    viewport: rectSchema,
+    anchor: pickedSchema.optional(),
+    canExpand: z.boolean().optional(),
+    canShrink: z.boolean().optional(),
+  }),
   z.object({ ...base, type: z.literal("pin"), id: z.string(), viewport: rectSchema }),
   z.object({
     ...base,

@@ -96,7 +96,14 @@ export type UndoEntry =
   | { kind: "artboard"; boardId: string; before: { x: number; y: number } | null; after: { x: number; y: number } | null };
 
 export type Popover =
-  | { kind: "new"; boardId: string; picked: Picked; viewport: { x: number; y: number; width: number; height: number } }
+  | {
+      kind: "new";
+      boardId: string;
+      picked: Picked;
+      viewport: { x: number; y: number; width: number; height: number };
+      canExpand?: boolean;
+      canShrink?: boolean;
+    }
   | { kind: "existing"; id: string; boardId: string; viewport: { x: number; y: number; width: number; height: number }; editing: boolean };
 
 export interface CanvasDomHelpers {
@@ -197,6 +204,8 @@ export function buildShortcutsModal(
     [
       t("shortcutsTools"),
       [
+        [t("keyDrag"), t("shortcutMarquee")],
+        [`Alt + ${t("keyClick")}`, t("shortcutSnapNamed")],
         [`⌘/Ctrl + ${t("keyClick")}`, t("shortcutInteract")],
         ["P", t("toolRun")],
         ["?", t("shortcutsTitle")],
