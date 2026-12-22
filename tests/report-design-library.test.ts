@@ -330,6 +330,12 @@ describe("single-design share workbench", () => {
     expect(html).toContain("可用性评审");
     expect(html).toMatch(/<iframe id="stage-frame"[^>]*sandbox="allow-scripts"/);
     expect(html).not.toContain("allow-same-origin");
+    expect(html).toContain("measuredHeights");
+    expect(html).toContain("design-share/1");
+    expect(html).not.toContain("else if (board.height) scale = Math.min(scale, availH / height)");
+    const copiedPay = await readFile(path.join(built.dir, "designs", "cashier", "pay.html"), "utf8");
+    expect(copiedPay).toContain("design-share-frame/1");
+    expect(await readFile(path.join(source, "pay.html"), "utf8")).not.toContain("design-share-frame/1");
     expect(html).not.toContain("${L.emptyOverview}");
     expect(html).toContain("<iframe");
     expect(html).toContain('id="stage-frame"');

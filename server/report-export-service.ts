@@ -64,7 +64,7 @@ export async function runReportExport(input: ReportExportRpcInput, deps: { paseo
   if (!record?.url) throw new Error(t("reportExport.errorRecordMissing"));
   return {
     id: record.id,
-    url: record.url,
+    url: published.url || record.url,
     title: record.title,
     dir: record.dir,
     createdAt: record.createdAt,

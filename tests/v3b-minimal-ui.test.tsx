@@ -67,7 +67,7 @@ async function mount(element: ReactNode) {
 }
 
 describe("minimal task editor", () => {
-  const pools = [{ id: "pool_a", name: "AI伴学", repoIds: ["repo_1"] }];
+  const pools = [{ id: "pool_a", name: "Web 应用", repoIds: ["repo_1"] }];
   const repos = [{ id: "repo_1", name: "web-app" }];
 
   it("creates a task with an inline Agent picker and no deadline, tags, fold or locked-project bar", async () => {
@@ -84,7 +84,7 @@ describe("minimal task editor", () => {
     expect(tree).not.toContain("所属项目");
     expect(tree).toContain("执行 Agent");
     expect(tree).toContain("默认（跟随 Paseo）");
-    expect(tree).toContain("AI伴学");
+    expect(tree).toContain("Web 应用");
 
     await act(async () => { renderer.root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("补证书下载入口"); });
     await press(renderer, "执行 Agent");
@@ -103,7 +103,7 @@ describe("minimal task editor", () => {
     host.handlers.set("project-notes.launch-options", async () => ({
       projects: [], project: null, providers: [],
       agents: [
-        { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
+        { id: "implementation", name: "实现", provider: "omp", model: "acme/model-fast", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
         { id: "review", name: "审查", provider: "omp", model: "m", modeId: "plan", thinkingOptionId: null, notes: "用于代码审查" },
         { id: "gemini-hydrogen", name: "Gemini 4 Hydrogen", provider: "gemini", model: "m", modeId: null, thinkingOptionId: null },
         { id: "gemini-neon", name: "Gemini 4 Neon", provider: "gemini", model: "m", modeId: null, thinkingOptionId: null },
@@ -119,7 +119,7 @@ describe("minimal task editor", () => {
     const tree = textOf(renderer);
     expect(tree).toContain("默认（跟随 Paseo）");
     expect(tree).toContain("自动使用 Paseo 默认配置");
-    expect(tree).toContain("deepseek-v4.1-flash · Oh My Pi · Full access · Max");
+    expect(tree).toContain("model-fast · Oh My Pi · Full access · Max");
     expect(tree).toContain("用于写代码、改代码、修 bug");
     expect(tree).toContain("用于代码审查");
     for (const name of ["实现", "审查", "Gemini 4 Hydrogen", "Gemini 4 Neon", "nameless"]) expect(tree).toContain(name);
@@ -165,7 +165,7 @@ describe("minimal task editor", () => {
       pools, repos, onCancel: vi.fn(), onSave: vi.fn(), onCopyDraft: vi.fn(), onLoadLatest: vi.fn(),
     } as never));
     const tree = textOf(renderer);
-    expect(tree).toContain("AI伴学");
+    expect(tree).toContain("Web 应用");
     expect(tree).not.toContain("未命名项目");
     expect(tree).not.toContain("截止日期");
     expect(tree).not.toContain("标签");
@@ -182,12 +182,12 @@ describe("minimal filter panel", () => {
   it("only offers pool, work type and priority — no content, status, Space or tag wall", async () => {
     const store = createNotesUiStore();
     const onManagePools = vi.fn();
-    const renderer = await mount(createElement(NotesUiProvider, { store, children: createElement(FilterPanel, { theme, pools: [{ id: "pool_a", name: "AI伴学" }, { id: "pool_b", name: "web-app" }], onManagePools }) }));
+    const renderer = await mount(createElement(NotesUiProvider, { store, children: createElement(FilterPanel, { theme, pools: [{ id: "pool_a", name: "Web 应用" }, { id: "pool_b", name: "web-app" }], onManagePools }) }));
     const tree = textOf(renderer);
     expect(tree).toContain("归属项目");
     expect(tree).toContain("类型");
     expect(tree).toContain("优先级");
-    expect(tree).toContain("AI伴学");
+    expect(tree).toContain("Web 应用");
     expect(tree).toContain("web-app");
     expect(tree).not.toContain("内容");
     expect(tree).not.toContain("任务状态");
@@ -197,7 +197,7 @@ describe("minimal filter panel", () => {
     const ids = renderer.root.findAll(node => typeof node.props.testID === "string").map(node => node.props.testID as string);
     expect(ids).toEqual(expect.arrayContaining(["filter-pool-all", "filter-worktype-all", "filter-priority-all"]));
     expect(ids.some(id => id.startsWith("filter-tag") || id.startsWith("filter-status") || id.startsWith("filter-kind"))).toBe(false);
-    await press(renderer, "AI伴学");
+    await press(renderer, "Web 应用");
     expect(store.getState().filters.poolId).toBe("pool_a");
     await press(renderer, "缺陷");
     expect(store.getState().filters.workType).toBe("bug");

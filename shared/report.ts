@@ -699,7 +699,7 @@ export const reportIncludeInputSchema = z.object({
 });
 export type ReportIncludeInput = z.infer<typeof reportIncludeInputSchema>;
 
-/** How the bundle is shared: the built-in LAN server, an offline folder, or a configured remote report-hub. */
+/** How the bundle is shared: the built-in LAN server, an offline folder, or a configured remote server. */
 export const reportShareModeSchema = z.enum(["lan", "static", "remote"]);
 export type ReportShareMode = z.infer<typeof reportShareModeSchema>;
 
@@ -709,7 +709,7 @@ export type ShareHostMode = z.infer<typeof shareHostModeSchema>;
 
 export const shareHostConfigSchema = z.object({
   mode: shareHostModeSchema,
-  /** Bare IP/host (`100.100.1.1`, `100.100.1.1:18788`) or origin (`https://share.example.com`). */
+  /** Bare IP/host (`100.64.0.10`, `100.64.0.10:18788`) or origin (`https://share.example.com`). */
   customOrigin: z.string().trim().max(500).refine(value => value === "" || !/[\s\u0000-\u001f]/.test(value), "customOrigin 不能包含空白字符").optional(), // i18n-ignore
   /** Listen on every interface instead of only the selected LAN address; opt-in, default false. */
   allowAllInterfaces: z.boolean().optional(),
@@ -744,6 +744,9 @@ function sharePath(url: URL): string {
 }
 
 function formatCustomShareUrl(url: URL, origin: string, port: string): string | null {
+  const pathPart = sharePath(url);
+  const joinPrefix = (prefix: string) =>
+    prefix && (pathPart === prefix || pathPart.startsWith(`${prefix}/`)) ? pathPart : `${prefix}${pathPart}`;
   const withScheme = /^https?:\/\//i.test(origin);
   if (withScheme) {
     let parsed: URL;
@@ -752,7 +755,7 @@ function formatCustomShareUrl(url: URL, origin: string, port: string): string | 
     if (!isShareHostUsable(parsed.hostname)) return null;
     const parsedPort = parsed.port || (parsed.protocol === "http:" && /^\d+\.\d+\.\d+\.\d+$/.test(parsed.hostname) ? port : "");
     const prefix = parsed.pathname.replace(/\/+$/, "");
-    return `${parsed.protocol}//${parsed.hostname}${parsedPort ? `:${parsedPort}` : ""}${prefix}${sharePath(url)}`;
+    return `${parsed.protocol}//${parsed.hostname}${parsedPort ? `:${parsedPort}` : ""}${joinPrefix(prefix)}`;
   }
   const trimmed = origin.replace(/^\/+/, "").replace(/\/+$/, "");
   const slash = trimmed.indexOf("/");
@@ -763,7 +766,7 @@ function formatCustomShareUrl(url: URL, origin: string, port: string): string | 
   const host = match[1]!;
   if (!isShareHostUsable(host)) return null;
   const chosenPort = match[2] ?? port;
-  return `http://${host}${chosenPort ? `:${chosenPort}` : ""}${prefix}${sharePath(url)}`;
+  return `http://${host}${chosenPort ? `:${chosenPort}` : ""}${joinPrefix(prefix)}`;
 }
 
 /**

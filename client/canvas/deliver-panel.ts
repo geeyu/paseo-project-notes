@@ -160,11 +160,19 @@ export function createDeliverController(deps: DeliverDeps): DeliverController {
       const next = await api.publishDesign(wanted, title);
       if (deps.isDestroyed() || deps.getSlug() !== wanted || token !== publishToken) return;
       report = next;
-      deps.toast(t("published", { url: next.url }));
+      let copied = false;
+      try {
+        const clipboard = doc.defaultView?.navigator.clipboard;
+        if (clipboard?.writeText) {
+          await clipboard.writeText(next.url);
+          copied = true;
+        }
+      } catch { /* URL stays visible in the panel */ }
+      deps.toast(t(copied ? "publishedCopied" : "published", { url: next.url }));
     } catch (error) {
       if (deps.isDestroyed() || deps.getSlug() !== wanted || token !== publishToken) return;
       const message = describeError(error);
-      publishingError = t(/report-hub was not found/.test(message) ? "hubUnavailable" : "publishFailed", { error: message });
+      publishingError = t(/not found|unavailable/i.test(message) ? "hubUnavailable" : "publishFailed", { error: message });
     } finally {
       if (token === publishToken) {
         publishing = false;

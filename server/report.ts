@@ -4,16 +4,17 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import {
-  exportRecordSchema, exportSnapshotSchema, isSafeRelativeFile, renderDesignPlayerHtml, renderReportIndexHtml,
+  exportRecordSchema, exportSnapshotSchema, formatShareUrl, isSafeRelativeFile, renderDesignPlayerHtml, renderReportIndexHtml,
   reportExportRequestSchema, reportNoteSchema, sanitizeLocalPaths,
   type ExportRecord, type ExportSnapshot, type ReportArtboard, type ReportAttachedReport, type ReportComment, type ReportDesign,
   type ReportExportRequest, type ReportExportRequestInput, type ReportLaunch, type ReportNote, type ReportOverview, type ReportStage,
   type ReportSpacePage, type ReportWorkflow,
 } from "../shared/report";
+import { injectDesignShareFrameScript } from "../shared/design-share-html";
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
 import { atomicWriteJson } from "./atomic-io";
 import { assertSafeSegment, copyDesignTree, DesignLibrary, readDesignState } from "./design-library";
-import { ensureHubServer, readShareConfig, selectReportHost, stopHubProcess } from "./report-server";
+import { ensureHubServer, listShareHostCandidates, readShareConfig, selectReportHost, stopHubProcess } from "./report-server";
 import { BoardStore, paseoHome } from "./store";
 
 /** A design file over this size is left out of an export bundle; a single copy will never bloat a share. */
@@ -724,6 +725,20 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
       maxTotalBytes: EXPORT_DESIGN_MAX_TOTAL_BYTES,
     });
   }
+  // Instrument only the exported HTML copies (never source designs or library snapshots) so the sandboxed
+  // share viewer can resize each iframe to its full rendered height instead of clipping at a fixed height.
+  for (const design of designs) {
+    for (const artboard of design.artboards) {
+      if (artboard.kind === "image" || !/\.html?$/i.test(artboard.file) || !isSafeRelativeFile(artboard.file)) continue;
+      const rel = artboard.relPath ?? (design.exportPath ? `${design.exportPath}/${artboard.file}` : "");
+      if (!rel || rel.startsWith("/") || rel.includes("..")) continue;
+      const target = path.join(exportDir, rel);
+      const html = await readFile(target, "utf8").catch(() => null);
+      if (html === null) continue;
+      const next = injectDesignShareFrameScript(html);
+      if (next !== html) await writeFile(target, next, "utf8");
+    }
+  }
   const snapshot = exportSnapshotSchema.parse(sanitizeLocalPaths({
     version: 1,
     id,
@@ -821,9 +836,12 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
     ...(allowAllInterfaces ? { allowAllInterfaces: true } : {}),
     ...(options.cliPath ? { cliPath: options.cliPath } : {}),
   });
-  const url = `http://${hub.host}:${hub.port}/s/${result.record.shareId}/`;
-  const updated = await updateExportRecord(result.record.id, { host: hub.host, port: hub.port, url, status: "serving" }, { root });
+  const rawUrl = `http://${hub.host}:${hub.port}/s/${result.record.shareId}/`;
+  const updated = await updateExportRecord(result.record.id, { host: hub.host, port: hub.port, url: rawUrl, status: "serving" }, { root });
   if (!updated) throw new Error("导出记录写入失败"); // i18n-ignore
+  const url = options.host === undefined && options.local === undefined
+    ? formatShareUrl(rawUrl, savedConfig, listShareHostCandidates())
+    : rawUrl;
   const design = result.snapshot.designs[0];
   const published: PublishedDesignReport = {
     id: result.record.id,

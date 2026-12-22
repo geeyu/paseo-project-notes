@@ -4,7 +4,7 @@ import { type PublishedReport, publishedReportSchema } from "../../shared/canvas
 import {
   publishReport, reportRoot, type PublishedDesignReport, type PublishReportOptions,
 } from "../report";
-import { designDir } from "./paths";
+import { designDir, designKeyFor } from "./paths";
 
 /** Overrides where the project-notes CLI is found when the LAN hub needs to be spawned. */
 export const PROJECT_NOTES_CLI_ENV = "PROJECT_NOTES_CLI";
@@ -22,6 +22,8 @@ export interface PublishToHubOptions {
   loadBoard?: PublishReportOptions["loadBoard"];
   loadSpacePages?: PublishReportOptions["loadSpacePages"];
   loadLaunches?: PublishReportOptions["loadLaunches"];
+  /** Design library key (e.g. `note-<id>` or `ws-<hash>`); defaults to `designKeyFor(root)`. */
+  key?: string;
   host?: string;
   local?: boolean;
   port?: number;
@@ -68,9 +70,10 @@ export async function publishToHub(
   }
   const env = options.env ?? process.env;
   const cliPath = await resolveCliPath(readConfig, options);
+  const key = options.key ?? designKeyFor(root) ?? undefined;
   const published = await (options.publish ?? publishReport)({
     root: options.root ?? reportRoot(env),
-    request: { scope: "design", designDir: directory, slug, title: title?.trim() || slug },
+    request: { scope: "design", designDir: directory, ...(key ? { key } : {}), slug, title: title?.trim() || slug },
     env,
     ...(options.now ? { now: options.now } : {}),
     ...(options.library ? { library: options.library } : {}),

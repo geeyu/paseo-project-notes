@@ -53,7 +53,7 @@ const DESIGN = {
   error: null,
   commentsError: null,
   tweakValues: {},
-  manifest: { version: 1, title: "拍照诊断结果页改版", kind: "prototype", artboards: [{ id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 }] },
+  manifest: { version: 1, title: "结果页改版", kind: "prototype", artboards: [{ id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 }] },
   stages: [{ id: "pages", title: "04 页面", kind: "screens", order: 0 }],
   workflow: { version: 1, state: "drafting", activeBaseline: null, workingVersion: "v1.0", pendingChanges: [], baselines: [], decisions: [], updatedAt: "2026-12-19T00:00:00.000Z" },
   reports: [],
@@ -63,7 +63,7 @@ const DESIGN = {
 };
 
 const handlers: Record<string, (input: unknown) => unknown> = {
-  "project-notes.canvas.list_designs": () => ({ initialized: true, designs: [{ slug: "result-page", title: "拍照诊断结果页改版", kind: "prototype", artboards: 1, openComments: 1, error: null }], version: "v1" }),
+  "project-notes.canvas.list_designs": () => ({ initialized: true, designs: [{ slug: "result-page", title: "结果页改版", kind: "prototype", artboards: 1, openComments: 1, error: null }], version: "v1" }),
   "project-notes.canvas.get_design_version": () => ({ version: "v1" }),
   "project-notes.canvas.get_design": () => DESIGN,
   "project-notes.canvas.publish_design": () => ({ url: "http://report", version: 1 }),
@@ -101,7 +101,7 @@ describe("native mobile canvas viewer", () => {
   it("renders the phone viewer for a live design with one compact top bar, directory and primary action", async () => {
     const renderer = await mount({});
     const tree = textOf(renderer);
-    expect(tree).toContain("拍照诊断结果页改版");
+    expect(tree).toContain("结果页改版");
     expect(tree).toContain("1/1");
     expect(tree).toContain("directoryCatalog");
     expect(labels(renderer)).toEqual(expect.arrayContaining(["more", "catalog", "comments", "actionConfirmDesign"]));

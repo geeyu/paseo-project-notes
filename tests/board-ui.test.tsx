@@ -619,7 +619,7 @@ describe("manual Agent pick", () => {
   it("expands the Agent list inline in the desktop detail and starts with the selected profile", async () => {
     host.handlers.set("project-notes.launch-options", async () => ({ projects: [], project: null, providers: [],
       agents: [
-        { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
+        { id: "implementation", name: "实现", provider: "omp", model: "acme/model-fast", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
         { id: "review", name: "审查", provider: "cursor", model: "composer-2.5", modeId: "agent", thinkingOptionId: "high", notes: "用于代码审查与方案复核" },
       ] }));
     host.handlers.set("project-notes.orchestrate", async (input: { launchId: string }) => ({ launchId: input.launchId, stage: "started", workspaceId: "wks_1", agentId: "agent-9", error: null, replayed: false }));
@@ -631,7 +631,7 @@ describe("manual Agent pick", () => {
     await advance(0);
     expect(texts(root)).toContain("默认（跟随 Paseo）");
     expect(texts(root)).toContain("自动使用 Paseo 默认配置");
-    expect(texts(root)).toContain("deepseek-v4.1-flash · Oh My Pi · Full access · Max");
+    expect(texts(root)).toContain("model-fast · Oh My Pi · Full access · Max");
     expect(texts(root)).toContain("用于写代码、改代码、修 bug");
     expect(texts(root)).toContain("composer-2.5 · Cursor · Agent · High");
     expect(texts(root)).toContain("用于代码审查与方案复核");
@@ -901,5 +901,47 @@ describe("project scope and quick filters", () => {
       type: "create",
       fields: { kind: "task", priority: "high", poolId: "prj_git" },
     });
+  });
+
+  it("shares a design directly from the gallery card, applies shareConfig, and copies the link to clipboard", async () => {
+    const shareId = "c".repeat(32);
+    host.handlers.set("project-notes.design-library.list", async () => ({
+      designs: [{
+        key: "note-task-1", slug: "home", title: "首页改版", commit: "abc1234", createdAt: now, updatedAt: now,
+        archived: false, live: true, artboards: ["默认态"], artboardRefs: [{ id: "a", title: "默认态", file: "a.html" }], poolId: "prj_git",
+      }],
+      attachedReports: [],
+    }));
+    host.handlers.set("project-notes.report.list", async () => ({
+      exports: [],
+      shareConfig: { mode: "custom", customOrigin: "100.64.0.10" },
+      hostCandidates: [{ address: "192.168.1.20", kind: "lan", label: "LAN" }],
+    }));
+    host.handlers.set("project-notes.report.export", async () => ({
+      id: "exp-gallery-1",
+      url: `http://192.168.1.20:18788/s/${shareId}/`,
+      title: "首页改版",
+      dir: "/tmp/export",
+      createdAt: now,
+      snapshotAt: now,
+      shareId,
+      host: "192.168.1.20",
+      port: 18788,
+      status: "serving",
+    }));
+    const root = await mount();
+    await press(root, "设计");
+    await advance(0);
+    const shareBtn = root.find(node => is(node, "Pressable") && node.props.testID === "design-share-note-task-1-home");
+    await act(async () => { await shareBtn.props.onPress(); });
+    await advance(0);
+    expect(host.calls.find(call => call.method === "project-notes.report.export")?.input).toMatchObject({
+      scope: { kind: "design", key: "note-task-1", slug: "home" },
+      mode: "lan",
+    });
+    expect(host.copies).toEqual([`http://100.64.0.10:18788/s/${shareId}/`]);
+    expect(host.toasts.at(-1)).toBe("分享链接已生成并复制到剪贴板");
+    // Does not open the single-design modal when clipboard copy succeeds.
+    expect(root.findAll(node => is(node, "Modal") && node.props.title === "分享设计")).toHaveLength(0);
   });
 });

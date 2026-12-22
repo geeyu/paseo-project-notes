@@ -21,7 +21,7 @@ const host = vi.hoisted(() => ({
 
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
-  Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1200, height: 800 }),
+  Platform: { OS: "web" }, Linking: { openURL: async () => undefined }, StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1200, height: 800 }),
 }));
 vi.mock("../client/canvas/canvas", () => ({
   mountCanvas: (options: { api: typeof host.api }) => {
@@ -31,7 +31,11 @@ vi.mock("../client/canvas/canvas", () => ({
 }));
 vi.mock("../client/canvas/files", () => ({ pickZip: async () => null }));
 vi.mock("../client/canvas/mobile", () => ({ MobileCanvasPanel: () => null }));
-vi.mock("@getpaseo/plugin/client/react-native", () => ({ Icon: "Icon" }));
+vi.mock("@getpaseo/plugin/client/react-native", () => ({
+  Icon: "Icon",
+  copyText: async () => undefined,
+  useToast: () => ({ show: () => undefined, error: () => undefined }),
+}));
 vi.mock("@getpaseo/plugin/client", () => ({
   useRpc: (contract: PluginRpcContract) => async (input: unknown) => {
     host.calls.push({ name: contract.name, input });

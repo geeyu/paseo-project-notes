@@ -10,11 +10,13 @@ const host = vi.hoisted(() => ({
   handlers: new Map<string, (input: unknown) => Promise<unknown>>(),
   mount: null as null | { api: unknown; embedded?: boolean },
   sends: [] as string[],
+  copied: [] as string[],
+  toasts: [] as Array<{ message: string; variant?: string }>,
 }));
 
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
-  Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1440, height: 900 }),
+  Platform: { OS: "web" }, Linking: { openURL: async () => undefined }, StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1440, height: 900 }),
 }));
 vi.mock("../client/canvas/canvas", () => ({
   mountCanvas: (options: { api: unknown }) => {
@@ -24,7 +26,11 @@ vi.mock("../client/canvas/canvas", () => ({
 }));
 vi.mock("../client/canvas/files", () => ({ pickZip: async () => null }));
 vi.mock("../client/canvas/mobile", () => ({ MobileCanvasPanel: () => null }));
-vi.mock("@getpaseo/plugin/client/react-native", () => ({ Icon: "Icon" }));
+vi.mock("@getpaseo/plugin/client/react-native", () => ({
+  Icon: "Icon",
+  copyText: async (text: string) => { host.copied.push(text); },
+  useToast: () => ({ show: (message: string, options?: { variant?: string }) => { host.toasts.push({ message, ...(options?.variant ? { variant: options.variant } : {}) }); } }),
+}));
 vi.mock("@getpaseo/plugin/client", () => ({
   useRpc: (contract: PluginRpcContract) => async (input: unknown) => {
     host.calls.push({ name: contract.name, input });
@@ -108,6 +114,8 @@ beforeEach(() => {
   host.handlers.clear();
   host.mount = null;
   host.sends.length = 0;
+  host.copied.length = 0;
+  host.toasts.length = 0;
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   host.handlers.set("project-notes.canvas.get_design_version", async () => ({ version: "v1" }));
   (globalThis as Record<string, unknown>).__paseoCanvasChunkV1 = {
@@ -423,6 +431,21 @@ describe("desktop three-column design workspace", () => {
       if (call.name !== "project-notes.canvas.get_design" || typeof call.input !== "object" || call.input === null) return false;
       return "slug" in call.input && call.input.slug === "other-ui" && "baselineVersion" in call.input && call.input.baselineVersion === "v1.0";
     })).toBe(false);
+    await act(async () => renderer.unmount());
+  });
+
+  it("shares directly from the top bar, copies the full link to clipboard, toasts, and renders the notice without clipping", async () => {
+    const shareUrl = `http://100.64.0.10:18788/s/${"a".repeat(32)}/`;
+    host.handlers.set("project-notes.canvas.get_design", async () => makeView());
+    host.handlers.set("project-notes.canvas.publish_design", async () => ({ id: "exp-1", url: shareUrl, title: "项目插件设计稿", artboards: [] }));
+    const renderer = await mount();
+    await press(renderer, "外发只读");
+    await waitFor(() => host.copied.length > 0);
+    expect(host.copied).toEqual([shareUrl]);
+    expect(host.toasts.at(-1)).toEqual({ message: "分享链接已复制到剪贴板", variant: "success" });
+    const noticeText = renderer.root.findAll(node => is(node, "Text") && String(node.props.children ?? "").includes(shareUrl))[0]!;
+    expect(noticeText.props.numberOfLines).toBeUndefined();
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["复制链接", "打开"]));
     await act(async () => renderer.unmount());
   });
 });

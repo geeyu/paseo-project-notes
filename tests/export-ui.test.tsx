@@ -9,6 +9,7 @@ const host = vi.hoisted(() => ({
   calls: [] as { name: string; input: unknown }[],
   os: "web",
   openURL: (async (_url: string) => undefined) as (url: string) => Promise<void>,
+  copied: [] as string[],
   toasts: [] as { message: string; variant?: string }[],
 }));
 
@@ -30,7 +31,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
 }));
 vi.mock("@getpaseo/plugin/client/react-native", () => {
   const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: ReactNode }) => open ? createElement("Modal", { title }, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
-  return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async () => undefined,
+  return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async (text: string) => { host.copied.push(text); },
     useToast: () => ({ show: (message: string, options?: { variant?: string }) => { host.toasts.push({ message, ...(options?.variant ? { variant: options.variant } : {}) }); } }) };
 });
 
@@ -56,13 +57,13 @@ const servingRecord = (patch: Record<string, unknown> = {}) => ({
 });
 const defaultCandidates = [
   { address: "192.168.1.2", kind: "lan", label: "局域网 en0" },
-  { address: "100.100.1.1", kind: "virtual", label: "虚拟网卡 utun4" },
+  { address: "100.64.0.10", kind: "virtual", label: "虚拟网卡 utun4" },
   { address: "127.0.0.1", kind: "local", label: "本机" },
 ];
 const listResult = (exports: unknown, extra: Record<string, unknown> = {}) => ({ exports, shareConfig: { mode: "lan" }, hostCandidates: defaultCandidates, ...extra });
 
 beforeEach(() => {
-  host.handlers.clear(); host.calls.length = 0; host.os = "web"; host.openURL = async () => undefined; host.toasts.length = 0;
+  host.handlers.clear(); host.calls.length = 0; host.os = "web"; host.openURL = async () => undefined; host.copied.length = 0; host.toasts.length = 0;
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   host.handlers.set("project-notes.report.list", async () => listResult([]));
   host.handlers.set("project-notes.report.share-config", async input => input);
@@ -90,14 +91,14 @@ async function mount(extra: Record<string, unknown> = {}) {
 describe("displayShareUrl", () => {
   const share = `http://192.168.1.2:18788/s/${"a".repeat(32)}/`;
   it("rewrites to the remote web host and keeps loopback and native links on the LAN address", () => {
-    vi.stubGlobal("location", { hostname: "100.100.1.1" });
-    expect(displayShareUrl(share)).toBe(`http://100.100.1.1:18788/s/${"a".repeat(32)}/`);
+    vi.stubGlobal("location", { hostname: "100.64.0.10" });
+    expect(displayShareUrl(share)).toBe(`http://100.64.0.10:18788/s/${"a".repeat(32)}/`);
     vi.stubGlobal("location", { hostname: "localhost" });
     expect(displayShareUrl(share)).toBe(share);
     vi.stubGlobal("location", { hostname: "127.0.0.1" });
     expect(displayShareUrl(share)).toBe(share);
     host.os = "ios";
-    vi.stubGlobal("location", { hostname: "100.100.1.1" });
+    vi.stubGlobal("location", { hostname: "100.64.0.10" });
     expect(displayShareUrl(share)).toBe(share);
   });
 
@@ -107,8 +108,8 @@ describe("displayShareUrl", () => {
       expect(displayShareUrl(share)).not.toContain(`http://${hostname}`);
       if (hostname !== "localhost") expect(displayShareUrl(share)).toBe(share);
     }
-    expect(displayShareUrl(`http://app:18788/s/${"a".repeat(32)}/`, { mode: "lan" }, [{ address: "100.100.1.1", kind: "lan", label: "局域网" }]))
-      .toBe(`http://100.100.1.1:18788/s/${"a".repeat(32)}/`);
+    expect(displayShareUrl(`http://app:18788/s/${"a".repeat(32)}/`, { mode: "lan" }, [{ address: "100.64.0.10", kind: "lan", label: "局域网" }]))
+      .toBe(`http://100.64.0.10:18788/s/${"a".repeat(32)}/`);
     expect(displayShareUrl(`http://app:18788/s/${"a".repeat(32)}/`, { mode: "local" }))
       .toBe(`http://127.0.0.1:18788/s/${"a".repeat(32)}/`);
   });
@@ -116,15 +117,15 @@ describe("displayShareUrl", () => {
   it("formats share links for the configured address mode and candidates", async () => {
     host.handlers.set("project-notes.report.list", async () => listResult([servingRecord()], {
       shareConfig: { mode: "lan" },
-      hostCandidates: [{ address: "100.100.1.1", kind: "lan", label: "局域网 en0" }, { address: "127.0.0.1", kind: "local", label: "本机" }],
+      hostCandidates: [{ address: "100.64.0.10", kind: "lan", label: "局域网 en0" }, { address: "127.0.0.1", kind: "local", label: "本机" }],
     }));
     const renderer = await mount();
-    expect(textOf(renderer)).toContain(`http://100.100.1.1:18788/s/${"a".repeat(32)}`);
+    expect(textOf(renderer)).toContain(`http://100.64.0.10:18788/s/${"a".repeat(32)}`);
     expect(textOf(renderer)).not.toContain("http://192.168.1.2");
     await act(async () => renderer.unmount());
 
     const single = await mount({ singleDesign: { key: "note-1", slug: "home", title: "首页改版" } });
-    expect(textOf(single)).toContain(`http://100.100.1.1:18788/s/${"a".repeat(32)}`);
+    expect(textOf(single)).toContain(`http://100.64.0.10:18788/s/${"a".repeat(32)}`);
     expect(textOf(single)).not.toContain("http://192.168.1.2");
     expect(textOf(single)).not.toContain("http://app");
     await act(async () => single.unmount());
@@ -143,17 +144,17 @@ describe("displayShareUrl", () => {
     expect(tree).toContain("局域网 (192.168.1.2)");
     expect(tree).toContain("本机 (127.0.0.1)");
     expect(tree).toContain("自定义地址");
-    expect(tree).toContain("100.100.1.1");
+    expect(tree).toContain("100.64.0.10");
 
     await press(renderer, "本机 (127.0.0.1)");
     await flush();
     expect(host.calls.find(call => call.name === "project-notes.report.share-config")!.input).toEqual({ mode: "local" });
     expect(textOf(renderer)).toContain(`http://127.0.0.1:18788/s/${"a".repeat(32)}`);
 
-    await press(renderer, "100.100.1.1");
+    await press(renderer, "100.64.0.10");
     await flush();
-    expect(host.calls.filter(call => call.name === "project-notes.report.share-config").at(-1)!.input).toEqual({ mode: "custom", customOrigin: "100.100.1.1" });
-    expect(textOf(renderer)).toContain(`http://100.100.1.1:18788/s/${"a".repeat(32)}`);
+    expect(host.calls.filter(call => call.name === "project-notes.report.share-config").at(-1)!.input).toEqual({ mode: "custom", customOrigin: "100.64.0.10" });
+    expect(textOf(renderer)).toContain(`http://100.64.0.10:18788/s/${"a".repeat(32)}`);
 
     await press(renderer, "自定义地址");
     await flush();
@@ -248,6 +249,8 @@ describe("share manager", () => {
     });
     expect(textOf(renderer)).toContain(`http://192.168.1.2:18788/s/${"a".repeat(32)}`);
     expect(textOf(renderer)).not.toContain("生成分享链接");
+    expect(host.copied).toEqual([`http://192.168.1.2:18788/s/${"a".repeat(32)}/`]);
+    expect(host.toasts.at(-1)).toEqual({ message: "分享链接已生成并复制到剪贴板", variant: "success" });
     await act(async () => renderer.unmount());
 
     const second = await mount({ singleDesign: { key: "note-1", slug: "home", title: "首页改版" } });

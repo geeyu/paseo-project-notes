@@ -1,8 +1,8 @@
 # V1 方案与契约：设计稿数据模型、状态机与 RPC 协议
 
 > 状态：V1 方案稿（待确认后施工）  
-> 对应概念稿：[design-workflow-concepts.md](file:///Users/geeyu/.paseo/worktrees/2sd24x7c/calm-panda/docs/design-workflow-concepts.md)  
-> 配套页面规格：[v2-pages-and-interactions.md](file:///Users/geeyu/.paseo/worktrees/2sd24x7c/calm-panda/docs/v2-pages-and-interactions.md)  
+> 对应概念稿：[design-workflow-concepts.md](./design-workflow-concepts.md)  
+> 配套页面规格：[v2-pages-and-interactions.md](./v2-pages-and-interactions.md)  
 > 衔接代码基线：`shared/canvas/design.ts`、`shared/canvas/rpc.ts`、`shared/launch.ts`、`shared/report.ts`、`shared/report-rpc.ts`、`server/design-library.ts`
 
 ---

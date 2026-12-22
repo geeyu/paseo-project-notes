@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { inferFields, type InferInput } from "../shared/infer";
 
-const pools = [{ id: "pool-ai", name: "AI 伴学" }, { id: "pool-ops", name: "运维" }];
+const pools = [{ id: "pool-ai", name: "Web 应用" }, { id: "pool-ops", name: "运维" }];
 
 function input(overrides: Partial<InferInput> = {}): InferInput {
   return { body: "", kind: "task", pools, knownTags: [], ...overrides };
@@ -52,7 +52,7 @@ describe("inferFields", () => {
   });
 
   it("fills the pool on one unique pool hit", () => {
-    const result = inferFields(input({ body: "AI 伴学里的任务需要排期" }));
+    const result = inferFields(input({ body: "Web 应用里的任务需要排期" }));
     expect(result.poolId).toBe("pool-ai");
   });
 

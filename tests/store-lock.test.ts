@@ -144,7 +144,7 @@ import { pathToFileURL } from "node:url";
 const { TaxonomyStore } = await import(pathToFileURL(process.argv[2]).href);
 const store = new TaxonomyStore(process.argv[3], { waitMs: 5000, staleMs: 60000 });
 await writeFile(process.argv[4], "ready");
-const result = await store.read([{ id: "__inbox__", name: "收集箱" }, { id: "prj_web", name: "AI 伴学" }]);
+const result = await store.read([{ id: "__inbox__", name: "收集箱" }, { id: "prj_web", name: "Web 应用" }]);
 console.log(JSON.stringify({ revision: result.revision, pools: result.pools.map(pool => [pool.id, pool.name]) }));
 `);
     const held = await acquireFileLock(join(home, "taxonomy.json.lock"), { waitMs: 5_000, staleMs: 60_000 });
@@ -164,7 +164,7 @@ console.log(JSON.stringify({ revision: result.revision, pools: result.pools.map(
       expect(b.proc.exitCode).toBeNull();
       await held.release();
       await Promise.all([a.closed, b.closed]);
-      const expected = { revision: 1, pools: [["__inbox__", "收集箱"], ["prj_web", "AI 伴学"]] };
+      const expected = { revision: 1, pools: [["__inbox__", "收集箱"], ["prj_web", "Web 应用"]] };
       expect(JSON.parse(a.output().trim())).toEqual(expected);
       expect(JSON.parse(b.output().trim())).toEqual(expected);
       expect(JSON.parse(await readFile(join(home, "taxonomy.json"), "utf8"))).toMatchObject({ revision: 1, pools: expected.pools.map(([id, name]) => expect.objectContaining({ id, name })) });

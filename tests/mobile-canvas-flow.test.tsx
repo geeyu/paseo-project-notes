@@ -209,7 +209,7 @@ const handlers: Record<string, (input: never) => unknown> = {
     current = { ...current, workflow: { ...current.workflow, state: "approved", workingVersion: current.workflow.activeBaseline ?? "v1.0", pendingChanges: [] } };
     return { workflow: current.workflow };
   },
-  "project-notes.canvas.publish_design": () => ({ id: "pub-1", url: "http://report-hub/p/1", title: "项目插件重设计", artboards: [], snapshotCreated: true }),
+  "project-notes.canvas.publish_design": () => ({ id: "pub-1", url: "http://192.168.1.20:18788/s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/", title: "项目插件重设计", artboards: [], snapshotCreated: true }),
   "project-notes.canvas.handoff_design": () => ({ prompt: "按设计实现首页" }),
   "project-notes.canvas.add_comment": () => ({ comment: { id: "c-bbbb", number: 2, body: "意见", anchor: { artboardId: "a1", path: "body", tag: "body", text: "", html: "", rect: { x: 0, y: 0, width: 1, height: 1 } }, status: "pending", createdAt: 1 } }),
   "project-notes.canvas.mark_comments_sent": () => ({}),

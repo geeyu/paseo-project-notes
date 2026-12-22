@@ -1,6 +1,6 @@
 import { t } from "../shared/text";
 import { useRpc, useWorkspace, type PluginScreenProps, type PluginSurfaceProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { FlatList, Icon, Modal, ScrollView } from "@getpaseo/plugin/client/react-native";
+import { FlatList, Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type ReactNode } from "react";
 import { currentLanguage } from "../shared/i18n";
@@ -10,7 +10,8 @@ import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot, type NoteKind, type TaskStatus } from "../shared/board";
 import { DetailMarkButtons, NoteDetail, detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail";
 import { WideSheet } from "./wide-sheet";
-import type { AttachedReportSummary, DesignLibraryEntryView } from "../shared/report";
+import { defaultShareHostConfig, toReportExportRpcInput, type AttachedReportSummary, type DesignLibraryEntryView, type ExportRecord, type ShareHostCandidate, type ShareHostConfig } from "../shared/report";
+import { reportExportRpc, reportListRpc } from "../shared/report-rpc";
 import { EditorForm, editorFor } from "./editor";
 import { ActionMenu, Banner, Button, Chip, ChipBar, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, space, toneColor, withAlpha, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
@@ -24,7 +25,7 @@ import { type Pool } from "../shared/taxonomy";
 import { DesignGallery } from "./design-gallery";
 import { DesignCanvasOverlayHost, DesignCardMenu, NewDesignDialog } from "./design-gallery-dialogs";
 import { OnboardingGuide } from "./onboarding";
-import { ExportPanel } from "./export";
+import { copyShareUrl, displayShareUrl, ExportPanel } from "./export";
 import { TaxonomyManager } from "./taxonomy";
 import { ArchivePanel } from "./archive";
 import { SpacePanel, notePagePill } from "./space-panel";
@@ -119,6 +120,10 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const [designCardMenu, setDesignCardMenu] = useState<DesignLibraryEntryView | null>(null);
   const [designCreateOpen, setDesignCreateOpen] = useState(false);
   const [exportPreset, setExportPreset] = useState<{ key: string; slug: string; title: string } | null>(null);
+  const [sharingDesignKey, setSharingDesignKey] = useState<string | null>(null);
+  const toast = useToast();
+  const exportReport = useRpc(reportExportRpc);
+  const listReports = useRpc(reportListRpc);
   const readDetailWorkflows = useRpc(workflowsReadRpc);
   const detailWorkflows = useQuery({
     queryKey: ["project-notes", "workflows", currentLanguage()],
@@ -271,6 +276,38 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const activeTasks = useMemo(() => activeItems.filter(item => item.kind === "task"), [activeItems]);
   const openDesignCreate = () => setDesignCreateOpen(true);
   const openDesignExport = (design: DesignLibraryEntryView) => { setExportPreset({ key: design.key, slug: design.slug, title: design.title }); setExportOpen(true); };
+  const shareDesignQuick = async (design: DesignLibraryEntryView) => {
+    const busyId = `${design.key}/${design.slug}`;
+    if (sharingDesignKey) return;
+    setSharingDesignKey(busyId);
+    try {
+      type ReportListCache = { exports: ExportRecord[]; shareConfig: ShareHostConfig; hostCandidates: ShareHostCandidate[] };
+      let listData = queryClient.getQueryData<ReportListCache>(["project-notes", "report", "exports"]);
+      if (!listData) listData = await listReports({}).catch(() => undefined);
+      const shareConfig = listData?.shareConfig ?? defaultShareHostConfig();
+      const hostCandidates = listData?.hostCandidates ?? [];
+      const result = await exportReport(toReportExportRpcInput({
+        scope: { kind: "design", key: design.key, slug: design.slug },
+        title: design.title,
+        mode: "lan",
+        ...(shareConfig.mode === "local" ? { local: true } : {}),
+      }));
+      void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
+      const formatted = displayShareUrl(result.url, shareConfig, hostCandidates);
+      const copied = await copyShareUrl(formatted);
+      if (copied) {
+        toast.show(t("reportExport.doneAndCopiedToast"), { variant: "success" });
+      } else {
+        openDesignExport(design);
+        toast.show(t("reportExport.doneToast"), { variant: "success" });
+      }
+    } catch (failure) {
+      const message = errorText(failure);
+      toast.show(t("reportExport.shareFailedToast", { message }), { variant: "error" });
+    } finally {
+      setSharingDesignKey(null);
+    }
+  };
   const openExportPlain = () => { setExportPreset(null); setExportOpen(true); };
   const clearDesignFilters = () => { setSearch(""); resetViewFilters(); };
   const createLabel = view === "design" ? t("designGallery.createDesign") : t("board.create", { kind: kindNoun(kind) });
@@ -500,8 +537,8 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const compactTaskControlsHidden = Boolean(sheetItem && sheetItem.kind === "task" && !sheetItem.deletedAt && detailTab === "designs");
   let content: ReactNode;
   if (view === "design") content = <DesignGallery theme={theme} designs={rawDesigns} attachedReports={attachedReports} poolFilterId={filters.poolId} needle={needle} searchText={search} width={width}
-    loading={designLibrary.isPending} error={designLibrary.isError ? errorText(designLibrary.error) : null} onRetry={() => void designLibrary.refetch()}
-    poolNameOf={designPoolName} onOpen={openDesignEntry} onMore={setDesignCardMenu} onShare={openDesignExport} onCreate={openDesignCreate} onClearFilters={clearDesignFilters}
+    loading={designLibrary.isPending} error={designLibrary.isError ? errorText(designLibrary.error) : null} sharingKey={sharingDesignKey} onRetry={() => void designLibrary.refetch()}
+    poolNameOf={designPoolName} onOpen={openDesignEntry} onMore={setDesignCardMenu} onShare={design => void shareDesignQuick(design)} onCreate={openDesignCreate} onClearFilters={clearDesignFilters}
     onOpenReport={openDesignAttachedReport} />;
   else if (board.isPending) content = boardView ? <View style={{ flex: 1, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: 50 }}>{STATUSES.map(status => <View key={status} style={{ flex: 1 }}><Skeleton theme={theme} rows={3} /></View>)}</View> : <Skeleton theme={theme} rows={6} />;
   else if (!board.data) content = <EmptyState theme={theme} icon="CloudOff" tone="danger" title={t("board.readFailed")} message={errorText(board.error)} action={{ label: t("board.retry"), icon: "RefreshCw", onPress: () => void refresh() }} />;

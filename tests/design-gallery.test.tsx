@@ -53,11 +53,11 @@ const { DesignGallery, designMatchesSearch } = await import("../client/design-ga
 const { DesignCanvasOverlayHost, DesignCardMenu, NewDesignDialog } = await import("../client/design-gallery-dialogs");
 
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground"].map(key => [key, "#000000"])) } as never;
-const poolNameOf = (design: { poolId?: string | null; poolName?: string }) => design.poolName ?? (design.poolId === "prj_web" ? "AI 伴学" : design.poolId === "prj_checkout" ? "教研云" : "");
+const poolNameOf = (design: { poolId?: string | null; poolName?: string }) => design.poolName ?? (design.poolId === "prj_web" ? "Web 应用" : design.poolId === "prj_checkout" ? "管理平台" : "");
 const design = (patch: Record<string, unknown>) => ({
   key: "note-task-1", slug: "home", title: "首页改版", commit: "", createdAt: "2026-12-17T00:00:00.000Z", updatedAt: "2026-12-18T00:00:00.000Z",
   archived: false, live: true, artboards: ["结果页", "诊断页"], artboardRefs: [{ id: "a", title: "结果页", file: "a.html" }, { id: "b", title: "诊断页", file: "b.html" }],
-  poolId: "prj_web", poolName: "AI 伴学", ...patch,
+  poolId: "prj_web", poolName: "Web 应用", ...patch,
 });
 const is = (node: ReactTestInstance, type: string) => (node.type as unknown) === type;
 const labels = (renderer: ReactTestRenderer) => renderer.root.findAll(node => is(node, "Pressable")).map(node => String(node.props.accessibilityLabel ?? ""));
@@ -103,14 +103,14 @@ describe("DesignGallery", () => {
     expect(share.props.accessibilityLabel).toBe("分享中：首页改版");
     await act(async () => { share.props.onPress(); });
     expect(onShare).toHaveBeenCalledWith(entry);
-    expect(designMatchesSearch(entry, "信息层级", "AI 伴学")).toBe(true);
+    expect(designMatchesSearch(entry, "信息层级", "Web 应用")).toBe(true);
     await act(async () => renderer.unmount());
   });
   it("filters by status and project with live counts and opens the canvas in one tap", async () => {
     const opened: string[] = [];
     const designs = [
       design({ slug: "home", title: "首页改版", lifecycleState: "in_review" }),
-      design({ key: "note-task-2", slug: "flow", title: "拍照诊断核心链路架构", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", poolId: "prj_checkout", poolName: "教研云", artboards: ["业务流程图"], artboardRefs: [{ id: "f", title: "业务流程图", file: "f.html" }], stageTitles: ["业务流程图", "数据模型"] }),
+      design({ key: "note-task-2", slug: "flow", title: "核心链路架构", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", poolId: "prj_checkout", poolName: "管理平台", artboards: ["业务流程图"], artboardRefs: [{ id: "f", title: "业务流程图", file: "f.html" }], stageTitles: ["业务流程图", "数据模型"] }),
       design({ key: "note-task-3", slug: "old", title: "已归档设计", archived: true }),
       design({ key: "reports", slug: "legacy", title: "历史报告", kind: "report" }),
       design({ key: "ws-7", slug: "solo", title: "独立探索", lifecycleState: "drafting", poolId: null, poolName: undefined, artboards: [], artboardRefs: [] }),
@@ -119,32 +119,32 @@ describe("DesignGallery", () => {
     const renderer = await render(createElement(DesignGallery, props));
     expect(labels(renderer)).toEqual(expect.arrayContaining(["全部 3", "待确认 1", "已确认 1", "修订中 0", "草稿 1"]));
     expect(labels(renderer)).toContain("打开设计白板：首页改版");
-    expect(labels(renderer)).toContain("打开设计白板：拍照诊断核心链路架构");
+    expect(labels(renderer)).toContain("打开设计白板：核心链路架构");
     expect(labels(renderer)).not.toContain("打开设计白板：已归档设计");
     expect(labels(renderer)).not.toContain("打开设计白板：历史报告");
     expect(JSON.stringify(renderer.toJSON())).toContain("未分类");
 
     await press(renderer, "待确认 1");
     expect(labels(renderer)).toContain("打开设计白板：首页改版");
-    expect(labels(renderer)).not.toContain("打开设计白板：拍照诊断核心链路架构");
+    expect(labels(renderer)).not.toContain("打开设计白板：核心链路架构");
     await press(renderer, "打开设计白板：首页改版");
     expect(opened).toEqual(["home"]);
     await act(async () => renderer.unmount());
 
     const projectFiltered = await render(createElement(DesignGallery, { ...props, poolFilterId: "prj_checkout" }));
     expect(labels(projectFiltered)).toEqual(expect.arrayContaining(["全部 1", "已确认 1", "待确认 0"]));
-    expect(labels(projectFiltered)).toContain("打开设计白板：拍照诊断核心链路架构");
+    expect(labels(projectFiltered)).toContain("打开设计白板：核心链路架构");
     expect(labels(projectFiltered)).not.toContain("打开设计白板：首页改版");
     await act(async () => projectFiltered.unmount());
   });
 
   it("searches titles, projects, linked tasks and all artboard/stage titles, and clears filters from the empty state", async () => {
     const cleared = vi.fn();
-    const designs = [design({ title: "首页改版", noteTitle: "拍照诊断接口重构", stageTitles: ["业务流程图"] })];
-    expect(designMatchesSearch(designs[0] as never, "业务流程图", "AI 伴学")).toBe(true);
-    expect(designMatchesSearch(design({ summary: "一句话真实概要" }) as never, "一句话", "AI 伴学")).toBe(true);
-    expect(designMatchesSearch(designs[0] as never, "拍照诊断接口重构", "AI 伴学")).toBe(true);
-    expect(designMatchesSearch(designs[0] as never, "支付", "AI 伴学")).toBe(false);
+    const designs = [design({ title: "首页改版", noteTitle: "核心接口重构", stageTitles: ["业务流程图"] })];
+    expect(designMatchesSearch(designs[0] as never, "业务流程图", "Web 应用")).toBe(true);
+    expect(designMatchesSearch(design({ summary: "一句话真实概要" }) as never, "一句话", "Web 应用")).toBe(true);
+    expect(designMatchesSearch(designs[0] as never, "核心接口重构", "Web 应用")).toBe(true);
+    expect(designMatchesSearch(designs[0] as never, "支付", "Web 应用")).toBe(false);
     const renderer = await render(createElement(DesignGallery, { theme, designs, poolFilterId: null, needle: "支付", searchText: "支付", width: 390, poolNameOf,
       onOpen: () => undefined, onMore: () => undefined, onShare: () => undefined, onCreate: () => undefined, onClearFilters: cleared }));
     expect(JSON.stringify(renderer.toJSON())).toContain("没有匹配「支付」的设计");
@@ -225,11 +225,11 @@ describe("DesignCardMenu", () => {
     host.handlers.set("project-notes.design-list.clean", async () => ({ removed: [], commit: null }));
     host.handlers.set("project-notes.design-library.clean", async () => ({ removed: ["note-task-1/home"], commit: null }));
     const renderer = await render(createElement(DesignCardMenu, { theme, design: design({ lifecycleState: "in_review" }), pools: [
-      { id: "prj_web", name: "AI 伴学", color: "blue", order: 0, createdAt: "" }, { id: "prj_checkout", name: "教研云", color: "violet", order: 1, createdAt: "" },
+      { id: "prj_web", name: "Web 应用", color: "blue", order: 0, createdAt: "" }, { id: "prj_checkout", name: "管理平台", color: "violet", order: 1, createdAt: "" },
     ] as never, tasks: [], poolNameOf, onClose, onOpenCanvas: () => undefined, onExport: () => undefined }));
     expect(labels(renderer)).toEqual(expect.arrayContaining(["打开画布", "重命名", "更改归属项目", "关联任务", "分享", "删除设计"]));
     await press(renderer, "更改归属项目");
-    await press(renderer, "教研云");
+    await press(renderer, "管理平台");
     expect(host.calls.find(call => call.name === "project-notes.design-library.update-meta")!.input).toMatchObject({ key: "note-task-1", slug: "home", poolId: "prj_checkout" });
     expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());
@@ -268,8 +268,8 @@ describe("NewDesignDialog", () => {
     }));
     host.handlers.set("project-notes.design-library.start-design", async () => ({ agentId: "agent-1", workspaceId: "wks-1", noteId: "task-1" }));
     const renderer = await render(createElement(NewDesignDialog, { theme, open: true, defaultPoolId: "prj_web", pools: [
-      { id: "prj_web", name: "AI 伴学", repoIds: ["prj_web"], color: "blue", order: 0, createdAt: "" },
-    ] as never, tasks: [{ id: "task-1", projectId: "prj_web", kind: "task", title: "拍照诊断接口重构", body: "", status: "doing", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: "prj_web", repoId: null, workType: "requirement", completedAt: null, revision: 1, createdAt: "", updatedAt: "", deletedAt: null }] as never,
+      { id: "prj_web", name: "Web 应用", repoIds: ["prj_web"], color: "blue", order: 0, createdAt: "" },
+    ] as never, tasks: [{ id: "task-1", projectId: "prj_web", kind: "task", title: "核心接口重构", body: "", status: "doing", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: "prj_web", repoId: null, workType: "requirement", completedAt: null, revision: 1, createdAt: "", updatedAt: "", deletedAt: null }] as never,
     openAgent, onClose }));
     const brief = renderer.root.findAll(node => is(node, "TextInput") && node.props.accessibilityLabel === "你想让 Agent 设计什么？")[0]!;
     await act(async () => { brief.props.onChangeText("设计错题本导出 PDF 的手机端流程"); });
@@ -290,7 +290,7 @@ describe("NewDesignDialog", () => {
     host.handlers.set("project-notes.launch-options", async () => ({
       projects: [], project: null, providers: [],
       agents: [
-        { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
+        { id: "implementation", name: "实现", provider: "omp", model: "acme/model-fast", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
         { id: "review", name: "审查", provider: "cursor", model: "composer-2.5", modeId: "agent", thinkingOptionId: "high", notes: "用于代码审查与方案复核" },
       ],
     }));
@@ -303,7 +303,7 @@ describe("NewDesignDialog", () => {
     await press(renderer, "执行 Agent");
     expect(tree()).toContain("默认（跟随 Paseo）");
     expect(tree()).toContain("自动使用 Paseo 默认配置");
-    expect(tree()).toContain("deepseek-v4.1-flash · Oh My Pi · Full access · Max");
+    expect(tree()).toContain("model-fast · Oh My Pi · Full access · Max");
     expect(tree()).toContain("用于写代码、改代码、修 bug");
     expect(tree()).toContain("composer-2.5 · Cursor · Agent · High");
     await press(renderer, "审查");

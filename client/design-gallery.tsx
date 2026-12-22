@@ -65,8 +65,8 @@ function BoardPill({ theme, label, tone }: { theme: PluginTheme; label: string; 
   </View>;
 }
 
-function GalleryCard({ theme, design, poolName, sharing, onOpen, onMore, onShare }: {
-  theme: PluginTheme; design: DesignLibraryEntryView; poolName: string; sharing: boolean;
+function GalleryCard({ theme, design, poolName, sharing, shareBusy, onOpen, onMore, onShare }: {
+  theme: PluginTheme; design: DesignLibraryEntryView; poolName: string; sharing: boolean; shareBusy?: boolean;
   onOpen(design: DesignLibraryEntryView): void; onMore(design: DesignLibraryEntryView): void; onShare(design: DesignLibraryEntryView): void;
 }) {
   const { colors } = theme;
@@ -78,7 +78,7 @@ function GalleryCard({ theme, design, poolName, sharing, onOpen, onMore, onShare
   const titles = (design.artboards?.length ? design.artboards : design.artboardRefs?.map(artboard => artboard.title) ?? []).filter(Boolean);
   const boards = titles.slice(0, 4);
   const extra = Math.max(0, titles.length - boards.length);
-  const shareLabel = sharing ? t("designGallery.sharing") : t("designGallery.exportShare");
+  const shareLabel = shareBusy ? t("reportExport.exporting") : sharing ? t("designGallery.sharing") : t("designGallery.exportShare");
   const openLabel = t("designLibrary.openWhiteboard", { title: design.title });
   return <View style={{ position: "relative", borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
     <Pressable testID={`design-card-${design.key}-${design.slug}`} accessibilityRole="button" accessibilityLabel={openLabel}
@@ -108,10 +108,11 @@ function GalleryCard({ theme, design, poolName, sharing, onOpen, onMore, onShare
           <Text numberOfLines={1} style={{ flexShrink: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{time}</Text></> : null}
       </View>
       <Pressable testID={`design-share-${design.key}-${design.slug}`} accessibilityRole="button" accessibilityLabel={sharing ? t("designGallery.shareCardActive", { title: design.title }) : t("designGallery.shareCard", { title: design.title })}
+        disabled={Boolean(shareBusy)}
         hitSlop={{ top: 6, bottom: 6 }} onPress={() => onShare(design)}
         style={({ pressed }) => ({ flexShrink: 0, height: 30, paddingHorizontal: 10, borderRadius: 8, borderWidth: hairline,
           borderColor: sharing ? toneColor(theme, "accent", "line") : colors.border, backgroundColor: sharing ? toneColor(theme, "accent", "soft") : colors.surface1,
-          flexDirection: "row", alignItems: "center", gap: 4, opacity: pressed ? 0.75 : 1 })}>
+          flexDirection: "row", alignItems: "center", gap: 4, opacity: shareBusy ? 0.6 : pressed ? 0.75 : 1 })}>
         <Icon name="Share2" size={12} color={sharing ? accentMark : colors.foregroundMuted} />
         <Text style={{ color: sharing ? accentText : colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{shareLabel}</Text>
       </Pressable>
@@ -135,6 +136,7 @@ export interface DesignGalleryProps {
   width: number;
   loading?: boolean;
   error?: string | null;
+  sharingKey?: string | null;
   onRetry?(): void;
   poolNameOf(design: DesignLibraryEntryView): string;
   onOpen(design: DesignLibraryEntryView): void;
@@ -146,7 +148,7 @@ export interface DesignGalleryProps {
 }
 
 /** The design view inside 项目: full-width row cards that show the real summary and artboards before opening. */
-export function DesignGallery({ theme, designs, attachedReports = [], poolFilterId, needle, searchText, loading = false, error = null, onRetry, poolNameOf, onOpen, onMore, onShare, onCreate, onClearFilters, onOpenReport }: DesignGalleryProps) {
+export function DesignGallery({ theme, designs, attachedReports = [], poolFilterId, needle, searchText, loading = false, error = null, sharingKey = null, onRetry, poolNameOf, onOpen, onMore, onShare, onCreate, onClearFilters, onOpenReport }: DesignGalleryProps) {
   const { colors } = theme;
   const listReports = useRpc(reportListRpc);
   const reports = useQuery({ queryKey: ["project-notes", "report", "exports"], queryFn: () => listReports({}), retry: false, staleTime: 10_000, refetchOnWindowFocus: false });
@@ -243,9 +245,9 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
                 <Icon name="ChevronRight" size={16} color={colors.foregroundMuted} />
               </Pressable>)}
               {visibleReportDesigns.map(design => <GalleryCard key={`${design.key}/${design.slug}`} theme={theme} design={design} poolName={poolNameOf(design)}
-                sharing={sharingOf(design)} onOpen={onOpen} onMore={onMore} onShare={onShare} />)}
+                sharing={sharingOf(design)} shareBusy={sharingKey === `${design.key}/${design.slug}`} onOpen={onOpen} onMore={onMore} onShare={onShare} />)}
               {visibleLegacyReports.map(design => <GalleryCard key={`${design.key}/${design.slug}`} theme={theme} design={design} poolName={poolNameOf(design)}
-                sharing={sharingOf(design)} onOpen={onOpen} onMore={onMore} onShare={onShare} />)}
+                sharing={sharingOf(design)} shareBusy={sharingKey === `${design.key}/${design.slug}`} onOpen={onOpen} onMore={onMore} onShare={onShare} />)}
             </View>
             : visibleDesigns.length === 0
               ? <View style={{ flex: 1, justifyContent: "center" }}><EmptyState theme={theme} icon="Search" tone="violet"
@@ -253,7 +255,7 @@ export function DesignGallery({ theme, designs, attachedReports = [], poolFilter
                   message={t("designGallery.noMatchesHint")} action={{ label: t("designGallery.clearFilters"), onPress: clearAll }} /></View>
               : <View style={{ width: "100%", maxWidth: 920, alignSelf: "center", gap: 10 }}>
                 {visibleDesigns.map(design => <GalleryCard key={`${design.key}/${design.slug}`} theme={theme} design={design} poolName={poolNameOf(design)}
-                  sharing={sharingOf(design)} onOpen={onOpen} onMore={onMore} onShare={onShare} />)}
+                  sharing={sharingOf(design)} shareBusy={sharingKey === `${design.key}/${design.slug}`} onOpen={onOpen} onMore={onMore} onShare={onShare} />)}
               </View>}
     </ScrollView>
   </View>;

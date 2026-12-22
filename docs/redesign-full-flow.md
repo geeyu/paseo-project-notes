@@ -8,7 +8,7 @@
 | 问题 | 现状证据 |
 | --- | --- |
 | 每个任务都新建一个 Space | `launch.ts:342` 每次 `launch/orchestrate` 都 `workspaces.create`（worktree 或 directory）；同一仓库多任务 → 多个 Space、多个 worktree，上下文与工作区都散了 |
-| 私有流程写死在插件里 | 中控提示词在 `shared/locales/zh-CN.json:579-582`（写死 `skill://zhongkong-architect`、`notes.mjs update --status doing`、omp 子 agent 规则）；整理提示词在 `analyze.prompt`（`:501`） |
+| 私有流程写死在插件里 | 编排提示词与技能约定曾硬编码在 locale 与代码里，无法按团队/个人定制 |
 | 角色/模型写死 | `orchestrate.ts:33-35` 按 id `"implementation"` + provider `"omp"` 选预设；普通会话取「第一个 ready 的 Agent」 |
 | 技能不可配置 | 技能名只出现在提示词文本里，插件不知道技能目录，也不校验技能是否存在 |
 | 转发即泄私 | 插件目录里既有通用代码又有个人提示词/技能约定；别人拿到要么带着我的私有流程，要么什么都没有 |
@@ -30,11 +30,11 @@
 
 - **Space 归属仓库（或需求池，可配）**：一个仓库一个长期 Space，任务启动只在这个 Space 里**新开页面**（`workspace.agents.create`），不再 `workspaces.create`。
 - **任务归属需求池**：不变。
-- **Page 归属任务**：`agent.labels["project-notes.item-id"]`；一个任务可有多页（设计页、实现页、中控页）。
+- **Page 归属任务**：`agent.labels["project-notes.item-id"]`；一个任务可有多页（设计页、实现页、评审页）。
 - **Space 生命周期与任务联动**：Space 状态由 Space 内活跃任务聚合推导——有活跃任务 → active；无活跃任务（全部完成或删除）→ Space 自动归档并记「任务全部结束」。任务重新打开 / 从回收站恢复 / 同 Space 起新任务 → 自动解档复用同一个 Space（找不到才新建并绑定）。仓库解绑 / 需求池删除 / 用户显式「关闭 Space」也归档 Space 并记入同一份归档日志，需二次确认。任务完成时同步归档该任务的页面（agent）。
 - **需求池绑定有序仓库列表**：taxonomy.json 里 `pool.repoIds`，第一个为默认；默认仓库解析顺序：显式指定 → 手记 repoId → 需求池绑定顺序 → 第一个项目。已移除二级分组（模块）概念。
 - **设计产物**：仍归 design-canvas，但绑定从「Space 级单值 metadata」改成「按任务的 key」，见 2.1.1；快照存 `plugin-data/project-notes/designs`（独立 git 仓库，`note-<itemId>/`），任务/Space 归档不影响回看（设计稿列表 + 复用 design-canvas 白板）。
-- **导出分享**：内置 report-hub 快照导出（可交互 HTML），局域网只读服务给出分享 URL；不依赖外部 report-hub 命令。
+- **导出分享**：内置快照导出（可交互 HTML），局域网只读服务给出分享 URL；不依赖外部私有工具。
 
 ### 2.1.1 跨插件设计命名空间（与 design-canvas 的契约）
 
@@ -93,18 +93,18 @@
   },
   "skills": {
     "roots": ["~/.agents/skills", "$PASEO_HOME/plugin-data/project-notes/skills"],
-    "default": ["zhongkong-architect"]
+    "default": ["architect"]
   },
   "workflows": {
     "orchestrate": {
-      "name": "中控推进",
+      "name": "自动推进",
       "stages": [
         {
           "id": "run",
           "agent": "role:orchestrator",
-          "skills": ["zhongkong-architect"],
+          "skills": ["architect"],
           "syncNote": true,
-          "prompt": "【中控模式】\n你是这条手记的中控……",
+          "prompt": "【编排模式】\n请按任务说明推进这条需求……",
           "labels": {}
         }
       ]
@@ -181,7 +181,7 @@ flowchart LR
 | W2 | 设置页 UI（空间 / 角色 / 工作流 / 模板技能；导入导出） | `client/settings.tsx` |
 | S1 | Space 复用：`spaces.json` 绑定、`launch` 改为找/建 Space 并新开页面；`concurrent: 1` 排队 | `server/launch.ts`、`server/spaces.ts`、`shared/launch.ts` |
 | S2 | 联动生命周期：任务 done/删除/恢复联动页面归档与 Space 聚合状态（自动归档/解档），归档日志同一次写入 | `server/lifecycle.ts` |
-| O1 | 中控/整理改为配置化：移除 locale 中的私有提示词，走模板 + 角色 + 技能注入 | `server/orchestrate.ts`、`server/analyze.ts` |
+| O1 | 编排/整理改为配置化：移除 locale 中的私有提示词，走模板 + 角色 + 技能注入 | `server/orchestrate.ts`、`server/analyze.ts` |
 | O2 | 设计阶段接入工作流 stage（跨插件 label 保留代码约定，流程可配） | `server/orchestrate.ts` |
 | P1 | 分享清理：`shared/` 通用化、README、导出工作流 | `shared/`、`README.md` |
 
@@ -189,5 +189,5 @@ flowchart LR
 
 - 同一需求池连续启动 3 个任务：只出现 1 个 Space，里面 3 个页面（agent），各自 label 指向不同任务；`spaces.json` 只有 1 条。
 - 未配置个人工作流时可用通用默认启动；设置页选角色后启动使用所选 Agent 配置；把 `~/.agents/skills` 指向的私有技能删掉后启动前报「技能缺失」。
-- 转发/复制插件目录给另一台机器：`plugin-data` 不随行；默认工作流不含 `zhongkong-architect`、`notes.mjs` 私有文案（仅作为模板变量占位）。
+- 转发/复制插件目录给另一台机器：`plugin-data` 不随行；默认工作流不含个人私有技能或写死文案（仅作为模板变量占位）。
 - 同 Space `concurrent: 1` 时第二个任务排队，前一个页面 idle 后自动新开页面；调成 2 后两页并行。

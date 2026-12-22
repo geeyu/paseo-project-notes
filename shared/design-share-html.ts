@@ -9,6 +9,56 @@ import { escapeHtml, safeJsonForScript } from "./html-utils";
 
 const REPORT_KIND_LABEL: Record<string, string> = { research: "调研", review: "评审", verify: "验证", note: "备注" }; // i18n-ignore
 
+const DESIGN_SHARE_FRAME_MARKER = "/*design-share-frame/1*/";
+
+/**
+ * Lightweight inline script injected into copied HTML artboards inside an export bundle so the sandboxed
+ * viewer (`sandbox="allow-scripts"`, opaque origin) can size each artboard to its real document height
+ * without truncating tall pages or triggering `100vh` resize loops. No-ops when opened directly in a tab.
+ */
+export const DESIGN_SHARE_FRAME_SCRIPT = [
+  DESIGN_SHARE_FRAME_MARKER,
+  "(function(){if(!window.parent||window.parent===window)return;",
+  "var M='design-share/1',last=-1,raf=0;",
+  "function measure(){",
+  "var b=document.body,d=document.documentElement;if(!b)return 0;",
+  "var bottom=0,ch=b.children;",
+  "for(var i=0;i<ch.length;i+=1){",
+  "var el=ch[i];if(!el||el.tagName==='SCRIPT'||el.tagName==='STYLE')continue;",
+  "var cs=getComputedStyle(el);if(cs.display==='none'||cs.position==='fixed')continue;",
+  "var r=el.getBoundingClientRect(),mb=parseFloat(cs.marginBottom)||0;",
+  "var end=r.bottom+window.scrollY+mb;if(end>bottom)bottom=end;",
+  "}",
+  "var bs=getComputedStyle(b),pb=parseFloat(bs.paddingBottom)||0;",
+  "var extra=(parseFloat(bs.paddingTop)||0)+pb+(parseFloat(bs.borderTopWidth)||0)+(parseFloat(bs.borderBottomWidth)||0);",
+  "var contentH=bottom>0?Math.ceil(bottom+pb):0;",
+  "var bh=b.scrollHeight,dh=d?d.scrollHeight:0;",
+  "if(contentH>0&&bh<=window.innerHeight+extra+4&&dh<=window.innerHeight+extra+4)return contentH;",
+  "return Math.ceil(Math.max(contentH,bh,dh));",
+  "}",
+  "function send(){raf=0;var h=measure();if(!h||Math.abs(h-last)<2)return;last=h;try{window.parent.postMessage({mark:M,type:'size',height:h},'*');}catch(e){}}",
+  "function schedule(){if(!raf)raf=requestAnimationFrame(send);}",
+  "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',schedule);else schedule();",
+  "window.addEventListener('load',schedule);window.addEventListener('resize',schedule);",
+  "if(document.fonts&&document.fonts.ready)document.fonts.ready.then(schedule).catch(function(){});",
+  "if(typeof ResizeObserver==='function'){var ro=new ResizeObserver(schedule);if(document.documentElement)ro.observe(document.documentElement);if(document.body)ro.observe(document.body);}",
+  "if(typeof MutationObserver==='function'){var mo=new MutationObserver(schedule);mo.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,characterData:true});}",
+  "window.addEventListener('message',function(ev){if(ev.data&&ev.data.mark===M&&ev.data.type==='ping'){last=-1;schedule();}});",
+  "document.addEventListener('keydown',function(ev){if(ev.key!=='ArrowLeft'&&ev.key!=='ArrowRight')return;var tag=(ev.target&&ev.target.tagName)||'';if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;try{window.parent.postMessage({mark:M,type:'nav',delta:ev.key==='ArrowRight'?1:-1},'*');}catch(e){}});",
+  "})();",
+].join("");
+
+/** Injects the read-only auto-height script into an exported copy of an artboard HTML file (idempotent). */
+export function injectDesignShareFrameScript(html: string): string {
+  if (html.includes(DESIGN_SHARE_FRAME_MARKER)) return html;
+  const snippet = `<script>${DESIGN_SHARE_FRAME_SCRIPT}</script>`;
+  const closingBody = /<\/body>/i;
+  if (closingBody.test(html)) return html.replace(closingBody, `${snippet}</body>`);
+  const closingHtml = /<\/html>/i;
+  if (closingHtml.test(html)) return html.replace(closingHtml, `${snippet}</html>`);
+  return `${html}${snippet}`;
+}
+
 // Labels inside the offline share page are report data, always in Chinese regardless of plugin language.
 const L = {
   stageFallback: "画板", // i18n-ignore
@@ -264,7 +314,7 @@ export function renderDesignShareHtml(snapshot: ExportSnapshot, design: ReportDe
 :root { color-scheme: light dark; --bg:#f6f7f9; --surface:#ffffff; --ink:#1c2430; --muted:#647083; --line:#e4e7ec; --accent:#2f6f4e; --accent-soft:#eaf3ee; --accent-line:#b7d4c4; --warn:#b45309; --warn-soft:#fdf3e7; --info:#2563eb; --info-soft:#eaf1ff; --shadow:0 10px 30px rgba(16,24,40,.08); }
 @media (prefers-color-scheme: dark) { :root { --bg:#11151c; --surface:#181e28; --ink:#e8edf4; --muted:#9aa7b8; --line:#2a3442; --accent:#7fb597; --accent-soft:#1c2b24; --accent-line:#355446; --warn:#f2b45c; --warn-soft:#32271a; --info:#8ab1ff; --info-soft:#1c2740; --shadow:0 10px 30px rgba(0,0,0,.35); } }
 * { box-sizing: border-box; }
-html, body { margin:0; padding:0; height:100%; }
+html, body { margin:0; padding:0; width:100%; height:100%; }
 body { background:var(--bg); color:var(--ink); font:14px/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; display:grid; grid-template-columns:248px minmax(0,1fr); grid-template-rows:52px minmax(0,1fr); overflow:hidden; }
 button { font:inherit; color:inherit; cursor:pointer; }
 .topbar { grid-column:1 / -1; display:flex; align-items:center; gap:12px; padding:0 16px; background:var(--surface); border-bottom:1px solid var(--line); z-index:20; min-height:52px; }
@@ -466,6 +516,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   var boards = data.boards || [];
   var reports = data.reports || [];
   var state = { view: "overview", boardId: null, reportId: null, zoom: "fit" };
+  var measuredHeights = Object.create(null);
   var frame = document.getElementById("stage-frame");
   var frameScale = document.getElementById("frame-scale");
   var stageWrap = document.getElementById("stage-wrap");
@@ -544,12 +595,17 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     try { history.replaceState(null, "", hash); }
     catch (err) { location.hash = hash; }
   }
+  function requestFrameSize() {
+    try { if (frame && frame.contentWindow) frame.contentWindow.postMessage({ mark: "design-share/1", type: "ping" }, "*"); } catch (err) { /* ignore */ }
+  }
   function layoutBoard() {
     var board = currentBoard();
     if (!board || state.view !== "board") return;
     var width = board.width || 1440;
     var isPhone = width <= 520;
-    var height = board.height || (isPhone ? 844 : 900);
+    var baseHeight = board.height || (isPhone ? 844 : 900);
+    var measured = measuredHeights[board.id] || 0;
+    var height = Math.min(24000, Math.max(baseHeight, measured));
     frame.style.width = width + "px";
     frame.style.height = height + "px";
     if (state.zoom === "actual") {
@@ -566,8 +622,8 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     var availW = Math.max(200, rect.width - padX);
     var availH = Math.max(200, rect.height - padY);
     var scale = Math.min(1, availW / width);
-    if (isPhone) scale = Math.min(scale, availH / height);
-    else if (board.height) scale = Math.min(scale, availH / height);
+    // Single-screen phone mockups fit inside the viewport; tall desktop and mobile pages fit width and scroll vertically.
+    if (isPhone && height <= baseHeight + 24) scale = Math.min(scale, availH / height);
     scale = Math.max(scale, 0.25);
     stageWrap.classList.remove("actual");
     if (isPhone) stageWrap.classList.add("phone"); else stageWrap.classList.remove("phone");
@@ -590,6 +646,8 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (frame.getAttribute("data-board-id") !== id) {
       frame.setAttribute("data-board-id", id);
       frame.src = board.src;
+    } else {
+      requestFrameSize();
     }
     boardTitle.textContent = board.title;
     boardNote.textContent = board.note || "";
@@ -782,12 +840,31 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     step(event.key === "ArrowRight" ? 1 : -1);
   }
   document.addEventListener("keydown", handleKey);
-  // Keys pressed while focus sits inside the artboard still flip pages; cross-origin frames are left alone.
+  // Keys pressed while focus sits inside the artboard still flip pages; opaque frames report size and nav via postMessage.
   function bindFrameKeys() {
     try { if (frame.contentWindow) frame.contentWindow.addEventListener("keydown", handleKey); } catch (err) { /* opaque frame */ }
   }
-  frame.addEventListener("load", bindFrameKeys);
+  window.addEventListener("message", function (event) {
+    if (!frame || event.source !== frame.contentWindow) return;
+    var payload = event.data;
+    if (!payload || payload.mark !== "design-share/1") return;
+    if (payload.type === "nav" && (payload.delta === -1 || payload.delta === 1)) {
+      step(payload.delta);
+      return;
+    }
+    if (payload.type === "size" && typeof payload.height === "number" && isFinite(payload.height) && payload.height > 0) {
+      var boardId = frame.getAttribute("data-board-id");
+      if (!boardId) return;
+      var next = Math.min(24000, Math.max(120, Math.ceil(payload.height)));
+      if (measuredHeights[boardId] !== next) {
+        measuredHeights[boardId] = next;
+        if (state.view === "board" && state.boardId === boardId) layoutBoard();
+      }
+    }
+  });
+  frame.addEventListener("load", function () { bindFrameKeys(); requestFrameSize(); });
   bindFrameKeys();
+  requestFrameSize();
   window.addEventListener("resize", function () { layoutBoard(); });
   window.addEventListener("hashchange", function () { routeFromHash(); });
   function routeFromHash() {

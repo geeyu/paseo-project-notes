@@ -12,7 +12,7 @@ const RUNTIME_LABELS: Record<string, string> = { omp: "Oh My Pi", cursor: "Curso
 const MODE_LABELS: Record<string, string> = { full: "Full access", "full-access": "Full access", agent: "Agent", ask: "Ask", write: "Write" };
 const THINKING_LABELS: Record<string, string> = { max: "Max", high: "High", medium: "Medium", low: "Low" };
 
-/** The model id without its provider prefix: `xwv5/deepseek-v4.1-flash` → `deepseek-v4.1-flash`. */
+/** The model id without its provider prefix: `acme/model-fast` → `model-fast`. */
 export function modelLabel(model: string | null | undefined): string | null {
   const value = model?.trim();
   if (!value) return null;

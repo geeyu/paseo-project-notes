@@ -1,8 +1,8 @@
 # V2/V3 完整流程与页面交互规格（5 大核心页面 · 手机端优先）
 
 > 状态：V2/V3 交互与页面规格稿（待确认后出高保真画板 / 进入施工）  
-> 对应概念稿：[design-workflow-concepts.md](file:///Users/geeyu/.paseo/worktrees/2sd24x7c/calm-panda/docs/design-workflow-concepts.md)  
-> 对应数据契约：[v1-design-data-contract.md](file:///Users/geeyu/.paseo/worktrees/2sd24x7c/calm-panda/docs/v1-design-data-contract.md)
+> 对应概念稿：[design-workflow-concepts.md](./design-workflow-concepts.md)  
+> 对应数据契约：[v1-design-data-contract.md](./v1-design-data-contract.md)
 
 ---
 
@@ -234,7 +234,7 @@
 ┌──────────────────────────────────────────────┐
 │ [需求] 项目插件设计稿与手机端重构              │
 │ 🎨 设计待确认 · 2 待拍板    🔵 设计页运行中    │  ← 最多两枚语义胶囊
-│ AI 伴学 · 5 分钟前                           │
+│ Web 应用 · 5 分钟前                           │
 └──────────────────────────────────────────────┘
 ```
 

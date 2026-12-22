@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { analyzeWithDeps, type AnalyzeAgentRequest, type AnalyzeDeps } from "../server/analyze";
 import type { AnalyzeInput } from "../shared/analyze";
 
-const pools = [{ id: "pool-ai", name: "AI 伴学" }];
+const pools = [{ id: "pool-ai", name: "Web 应用" }];
 
 function input(overrides: Partial<AnalyzeInput> = {}): AnalyzeInput {
   return {
@@ -31,7 +31,7 @@ function aiJson(overrides: Record<string, unknown> = {}) {
     title: "AI 整理后的标题",
     workType: "chore",
     priority: "normal",
-    poolName: "AI 伴学",
+    poolName: "Web 应用",
     ...overrides,
   });
 }

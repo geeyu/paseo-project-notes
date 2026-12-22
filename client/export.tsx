@@ -39,6 +39,25 @@ export function displayShareUrl(rawUrl: string, config?: ShareHostConfig, candid
   }
 }
 
+/** Copies a share link via Paseo's clipboard helper with a Web Clipboard API fallback. */
+export async function copyShareUrl(url: string): Promise<boolean> {
+  if (!url) return false;
+  try {
+    if (typeof copyText === "function") {
+      await copyText(url);
+      return true;
+    }
+  } catch { /* fall through to web clipboard */ }
+  try {
+    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (clipboard?.writeText) {
+      await clipboard.writeText(url);
+      return true;
+    }
+  } catch { /* clipboard unavailable */ }
+  return false;
+}
+
 /** Share manager: active LAN shares in the global entry, or one design's share card. */
 export function ExportPanel({ theme, open, onClose, singleDesign = null }: { theme: PluginTheme; open: boolean; onClose(): void; singleDesign?: { key: string; slug: string; title: string } | null }) {
   const { colors } = theme;
@@ -87,7 +106,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
   }, [open, reportsQuery.data?.shareConfig.mode, reportsQuery.data?.shareConfig.customOrigin]);
   const serving = records.filter(record => record.status === "serving");
   const matchesSingle = (record: ExportRecord) => single !== null && record.scope === "design" && record.designSlug === single.slug && (record.designKey ? record.designKey === single.key : true);
-  const runningSingle = single ? serving.find(matchesSingle) : undefined;
+  const runningSingle = single ? [...serving].reverse().find(matchesSingle) : undefined;
   const currentSingle = runningSingle ?? (single && created && (created.status === "serving" || created.url.startsWith("file://")) ? created : null);
   const refreshRecords = () => void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
   const formatForPanel = (rawUrl: string | undefined | null) => rawUrl ? displayShareUrl(rawUrl, shareConfig, hostCandidates) : "";
@@ -136,7 +155,9 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
       const result = await exportReport(toReportExportRpcInput({ scope: { kind: "design", key: single.key, slug: single.slug }, mode, ...(mode === "lan" && shareConfig.mode === "local" ? { local: true } : {}) }));
       setCreated(result);
       refreshRecords();
-      toast.show(t("reportExport.doneToast"), { variant: "success" });
+      const formatted = formatForPanel(result.url);
+      const copied = mode === "lan" && formatted ? await copyShareUrl(formatted) : false;
+      toast.show(copied ? t("reportExport.doneAndCopiedToast") : t("reportExport.doneToast"), { variant: "success" });
     } catch (failure) {
       setError(errorMessage(failure, t("reportExport.failed")));
     } finally {
@@ -175,7 +196,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
   };
 
   const shareActions = (url: string, id: string, canStop: boolean) => <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-    <Button theme={theme} label={t("reportExport.copy")} icon="Copy" size="sm" onPress={() => { void copyText(url); toast.show(t("reportExport.copied"), { variant: "success" }); }} />
+    <Button theme={theme} label={t("reportExport.copy")} icon="Copy" size="sm" onPress={() => { void copyShareUrl(url); toast.show(t("reportExport.copied"), { variant: "success" }); }} />
     <Button theme={theme} label={t("reportExport.openInBrowser")} icon="ExternalLink" size="sm" onPress={() => void openInBrowser(url)} />
     {canStop ? <Button theme={theme} label={stopBusy === id ? t("reportExport.stopping") : t("reportExport.stop")} icon="Square" size="sm" tone="danger"
       busy={stopBusy === id} disabled={stopBusy !== null} onPress={() => void stopOne(id)} /> : null}

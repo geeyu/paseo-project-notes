@@ -354,12 +354,12 @@ describe("share address configuration", () => {
   it("lists every non-loopback IPv4 candidate plus loopback with physical LAN first", () => {
     const candidates = listShareHostCandidates({
       en0: [{ address: "192.168.1.20", netmask: "255.255.255.0", family: "IPv4", mac: "x", internal: false, cidr: "192.168.1.20/24" }],
-      utun4: [{ address: "100.100.1.1", netmask: "255.255.255.255", family: "IPv4", mac: "x", internal: false, cidr: "100.100.1.1/32" }],
+      utun4: [{ address: "100.64.0.10", netmask: "255.255.255.255", family: "IPv4", mac: "x", internal: false, cidr: "100.64.0.10/32" }],
       lo0: [{ address: "127.0.0.1", netmask: "255.0.0.0", family: "IPv4", mac: "x", internal: true, cidr: "127.0.0.1/8" }],
     } as never);
     expect(candidates.map(candidate => [candidate.address, candidate.kind])).toEqual([
       ["192.168.1.20", "lan"],
-      ["100.100.1.1", "virtual"],
+      ["100.64.0.10", "virtual"],
       ["127.0.0.1", "local"],
     ]);
     expect(candidates[0]?.label).toContain("en0");

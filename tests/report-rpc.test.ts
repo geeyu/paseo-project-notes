@@ -104,26 +104,27 @@ describe("formatShareUrl", () => {
   const shareId = "a".repeat(32);
   const raw = `http://192.168.1.2:18788/s/${shareId}/`;
   const candidates = [
-    { address: "10.92.0.5", kind: "lan" as const, label: "局域网 en0" },
-    { address: "100.100.1.1", kind: "virtual" as const, label: "虚拟网卡 utun4" },
+    { address: "192.168.1.10", kind: "lan" as const, label: "局域网 en0" },
+    { address: "100.64.0.10", kind: "virtual" as const, label: "虚拟网卡 utun4" },
     { address: "127.0.0.1", kind: "local" as const, label: "本机" },
   ];
 
   it("switches between LAN, loopback and custom origins without ever producing an internal host", () => {
-    expect(formatShareUrl(raw, { mode: "lan" }, candidates)).toBe(`http://10.92.0.5:18788/s/${shareId}/`);
+    expect(formatShareUrl(raw, { mode: "lan" }, candidates)).toBe(`http://192.168.1.10:18788/s/${shareId}/`);
     expect(formatShareUrl(raw, { mode: "local" }, candidates)).toBe(`http://127.0.0.1:18788/s/${shareId}/`);
-    expect(formatShareUrl(raw, { mode: "custom", customOrigin: "100.100.1.1" }, candidates)).toBe(`http://100.100.1.1:18788/s/${shareId}/`);
-    expect(formatShareUrl(raw, { mode: "custom", customOrigin: "100.100.1.1:19000" }, candidates)).toBe(`http://100.100.1.1:19000/s/${shareId}/`);
-    expect(formatShareUrl(raw, { mode: "custom", customOrigin: "http://100.100.1.1" }, candidates)).toBe(`http://100.100.1.1:18788/s/${shareId}/`);
+    expect(formatShareUrl(raw, { mode: "custom", customOrigin: "100.64.0.10" }, candidates)).toBe(`http://100.64.0.10:18788/s/${shareId}/`);
+    expect(formatShareUrl(raw, { mode: "custom", customOrigin: "100.64.0.10:19000" }, candidates)).toBe(`http://100.64.0.10:19000/s/${shareId}/`);
+    expect(formatShareUrl(raw, { mode: "custom", customOrigin: "http://100.64.0.10" }, candidates)).toBe(`http://100.64.0.10:18788/s/${shareId}/`);
     expect(formatShareUrl(raw, { mode: "custom", customOrigin: "https://share.example.com" }, candidates)).toBe(`https://share.example.com/s/${shareId}/`);
     expect(formatShareUrl(raw, { mode: "custom", customOrigin: "https://share.example.com/design/" }, candidates)).toBe(`https://share.example.com/design/s/${shareId}/`);
-    expect(formatShareUrl(`http://app:18788/s/${shareId}/`, { mode: "lan" }, candidates)).toBe(`http://10.92.0.5:18788/s/${shareId}/`);
-    expect(formatShareUrl(`http://app:18788/s/${shareId}/`, { mode: "custom", customOrigin: "app" }, candidates)).toBe(`http://10.92.0.5:18788/s/${shareId}/`);
+    expect(formatShareUrl(`https://share.example.com/design/s/${shareId}/`, { mode: "custom", customOrigin: "https://share.example.com/design/" }, candidates)).toBe(`https://share.example.com/design/s/${shareId}/`);
+    expect(formatShareUrl(`http://app:18788/s/${shareId}/`, { mode: "lan" }, candidates)).toBe(`http://192.168.1.10:18788/s/${shareId}/`);
+    expect(formatShareUrl(`http://app:18788/s/${shareId}/`, { mode: "custom", customOrigin: "app" }, candidates)).toBe(`http://192.168.1.10:18788/s/${shareId}/`);
     expect(formatShareUrl("file:///tmp/export/index.html", { mode: "lan" }, candidates)).toBe("file:///tmp/export/index.html");
   });
 
   it("falls back to a usable raw host when no candidates are supplied", () => {
     expect(formatShareUrl(raw, { mode: "lan" }, [])).toBe(raw);
-    expect(formatShareUrl(`http://100.100.1.1:18788/s/${shareId}/`, { mode: "lan" }, [])).toBe(`http://100.100.1.1:18788/s/${shareId}/`);
+    expect(formatShareUrl(`http://100.64.0.10:18788/s/${shareId}/`, { mode: "lan" }, [])).toBe(`http://100.64.0.10:18788/s/${shareId}/`);
   });
 });

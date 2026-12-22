@@ -188,7 +188,11 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
       return result;
     },
     pickZip,
-    publishDesign: (slug, title) => latest.current.callRpc(publishDesign, { workspaceId, slug, ...(title ? { title } : {}) }),
+    publishDesign: async (slug, title) => {
+      const result = await latest.current.callRpc(publishDesign, { workspaceId, slug, ...(title ? { title } : {}) });
+      void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
+      return result;
+    },
     handoffDesign: async (slug, reportUrl) => (await latest.current.callRpc(handoffDesign, { workspaceId, slug, ...(reportUrl ? { reportUrl } : {}) })).prompt,
     sendToAgent: async (text) => {
       const { agentId, live, translate: tr } = latest.current;
@@ -318,13 +322,19 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
   // The review stream queues a send while the agent is working.
   useEffect(() => { handleRef.current?.setAgentStatus(agentStatus as never); }, [agentStatus, api]);
 
+  const mobileRpc: CallRpc = useMemo(() => (async (contract, input) => {
+    const result = await latest.current.callRpc(contract, input);
+    if (contract.name === publishDesign.name) void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
+    return result;
+  }) as CallRpc, [queryClient]);
+
   const readOnly = entry.live !== true || entry.archived === true;
   if (Platform.OS !== "web" || compact) {
     return <MobileCanvasPanel key={`${workspaceId}:${entry.slug}`} theme={theme} workspaceId={workspaceId} initialSlug={entry.slug}
       readOnly={readOnly}
       agentId={effectiveAgentId}
       sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
-      openAgent={openAgent} onClose={onClose} t={translate} rpc={callRpc} onStartImplementation={api.startImplementation}
+      openAgent={openAgent} onClose={onClose} t={translate} rpc={mobileRpc} onStartImplementation={api.startImplementation}
       onSwitchDesign={onSwitchDesign} onRenameDesign={onRenameDesign}
       {...(initialReportId ? { initialReportId } : {})}
       {...(initialArtboardId ? { initialArtboardId } : {})} />;

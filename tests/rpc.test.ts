@@ -72,7 +72,7 @@ function fakePaseo() {
     config: { get: vi.fn(async () => ({ requestId: "r", config: {
       plugins: { "project-notes": { source: "directory" as const, path: "/plugin" } },
       daemon: { agentProfiles: [
-        { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "  用于写代码、改代码、修 bug  " },
+        { id: "implementation", name: "实现", provider: "omp", model: "acme/model-fast", modeId: "full", thinkingOptionId: "max", notes: "  用于写代码、改代码、修 bug  " },
         { id: "review", name: "审查", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high", description: "用于代码审查与方案复核", featureValues: { fast: true } },
       ] },
     } })) },
@@ -183,7 +183,7 @@ describe("configuration RPCs", () => {
   it("validates a pool's repository bindings against the current projects", async () => {
     const { call } = host(fakePaseo());
     const base = await call(readTaxonomyRpc, {});
-    const withPool = await call(writeTaxonomyRpc, { expectedRevision: base.revision, operation: { type: "pool.create", name: "AI 伴学" } });
+    const withPool = await call(writeTaxonomyRpc, { expectedRevision: base.revision, operation: { type: "pool.create", name: "Web 应用" } });
     const poolId = withPool.pools[0]!.id;
     await expect(call(writeTaxonomyRpc, { expectedRevision: withPool.revision, operation: { type: "pool.update", id: poolId, repoIds: ["prj_missing"] } })).rejects.toThrow(/仓库/);
     const bound = await call(writeTaxonomyRpc, { expectedRevision: withPool.revision, operation: { type: "pool.update", id: poolId, repoIds: ["prj_git"] } });
@@ -301,14 +301,14 @@ describe("launch RPCs", () => {
     expect(none.projects.map(p => p.kind)).toEqual(["git", "non_git"]);
     // Agent 配置 are global Paseo settings: the new-note dialog reads them without a project.
     expect(none.agents).toEqual([
-      { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
+      { id: "implementation", name: "实现", provider: "omp", model: "acme/model-fast", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
       { id: "review", name: "审查", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high", notes: "用于代码审查与方案复核" },
     ]);
     const options = await call(launchOptionsRpc, { projectId: "prj_git" });
     expect(options.providers.map(p => p.id)).toEqual(["claude", "gemini"]);
     expect(options.providers[0]!.models).toEqual([{ id: "m1", label: "Model 1", isDefault: true, thinkingOptions: [{ id: "high", label: "High" }], defaultThinkingOptionId: "high" }]);
     expect(options.agents).toEqual([
-      { id: "implementation", name: "实现", provider: "omp", model: "xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
+      { id: "implementation", name: "实现", provider: "omp", model: "acme/model-fast", modeId: "full", thinkingOptionId: "max", notes: "用于写代码、改代码、修 bug" },
       { id: "review", name: "审查", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high", notes: "用于代码审查与方案复核" },
     ]);
     expect(paseo.providers.waitForReady).not.toHaveBeenCalled();
@@ -534,7 +534,7 @@ describe("launch RPCs", () => {
   it("hands a filed task to one omp session that orchestrates with its own subagents", async () => {
     const paseo = fakePaseo();
     paseo.catalog = { entries: [{ ...ready("omp"), label: "Oh My Pi", models: [
-      { id: "xwv5/deepseek-v4.1-flash", label: "deepseek-v4.1-flash", isDefault: true, thinkingOptions: [{ id: "max", label: "Max" }], defaultThinkingOptionId: "max" },
+      { id: "acme/model-fast", label: "model-fast", isDefault: true, thinkingOptions: [{ id: "max", label: "Max" }], defaultThinkingOptionId: "max" },
     ], modes: [{ id: "full", label: "Full Access" }], defaultModeId: "full" }] } as never;
     const { call } = host(paseo);
     const created = await call(writeBoardRpc, { projectId: "prj_git", requestId: "orchestrate-seed", operation: { type: "create", fields } });
@@ -543,11 +543,11 @@ describe("launch RPCs", () => {
     expect(accepted).toMatchObject({ stage: "prepared", replayed: false });
     expect(await settle(call, "launch-orchestrate-01")).toMatchObject({ stage: "started" });
     expect(paseo.log.workspaces[0]!.source).toMatchObject({ kind: "worktree", projectId: "prj_git", cwd: "/repo/git" });
-    expect(paseo.log.agents[0]!.config).toEqual({ provider: "omp/xwv5/deepseek-v4.1-flash", modeId: "full", thinkingOptionId: "max" });
+    expect(paseo.log.agents[0]!.config).toEqual({ provider: "omp/acme/model-fast", modeId: "full", thinkingOptionId: "max" });
     const prompt = String(paseo.log.agents[0]!.prompt);
     expect(prompt).toContain(`node "/plugin/bin/notes.mjs" update ${itemId} --status doing`);
     expect(prompt).toContain(`【任务】#${itemId.slice(0, 8)}`);
-    expect(prompt).not.toContain("zhongkong-architect");
+    expect(prompt).not.toContain("skill://");
     expect(paseo.log.agents[0]!.labels).toEqual({ "project-notes.launch-id": "launch-orchestrate-01", "project-notes.item-id": itemId });
   });
 

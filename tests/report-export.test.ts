@@ -56,7 +56,7 @@ function makeBoard(): { board: BoardSnapshot; comments: Record<string, Array<{ i
     projectId: "prj_web",
     kind: "task",
     title: "接入新版登录页",
-    body: "正文引用了 /Users/geeyu/secret/app 和 C:\\Users\\dev\\work 以及 file:///Users/geeyu/private/x",
+    body: "正文引用了 /Users/alice/secret/app 和 C:\\Users\\dev\\work 以及 file:///Users/alice/private/x",
     status: "doing",
     priority: "high",
     pinned: true,
@@ -88,7 +88,7 @@ function makeBoard(): { board: BoardSnapshot; comments: Record<string, Array<{ i
   return {
     board,
     comments: {
-      [note.id]: [{ id: "note-comment-1", body: "这条评论应导出 /Users/geeyu/comment/path", author: "reviewer" }],
+      [note.id]: [{ id: "note-comment-1", body: "这条评论应导出 /Users/alice/comment/path", author: "reviewer" }],
     },
   };
 }
@@ -136,7 +136,10 @@ describe("buildExport", () => {
     expect(snapshot.designs[0].comments).toEqual([expect.objectContaining({ id: "c-1", number: 1, body: "标题再大一点", status: "pending", artboardId: "a1" })]);
 
     const copied = path.join(built.dir, "designs", "login");
-    expect(await readFile(path.join(copied, "a1.html"), "utf8")).toBe("<!doctype html><script>window.__interactive = 1;</script><link rel=\"stylesheet\" href=\"design.css\"><h1>登录</h1>");
+    const copiedPage = await readFile(path.join(copied, "a1.html"), "utf8");
+    expect(copiedPage).toContain("<!doctype html><script>window.__interactive = 1;</script><link rel=\"stylesheet\" href=\"design.css\"><h1>登录</h1>");
+    expect(copiedPage).toContain("design-share-frame/1");
+    expect(await readFile(path.join(source, "a1.html"), "utf8")).toBe("<!doctype html><script>window.__interactive = 1;</script><link rel=\"stylesheet\" href=\"design.css\"><h1>登录</h1>");
     expect(await readFile(path.join(copied, "design.css"), "utf8")).toBe("body { color: #111; }");
     expect(await readFile(path.join(copied, "references", "logo.svg"), "utf8")).toBe("<svg></svg>");
     await expect(stat(path.join(copied, ".secret"))).rejects.toThrow();
@@ -190,7 +193,7 @@ describe("buildExport", () => {
     expect(note.comments[0]).toMatchObject({ id: "note-comment-1", body: "这条评论应导出 <local-path>", author: "reviewer" });
     expect(note.body).toContain("<local-path>");
     const raw = JSON.stringify(snapshot);
-    expect(raw).not.toContain("/Users/geeyu");
+    expect(raw).not.toContain("/Users/alice");
     expect(raw).not.toContain("C:\\\\Users");
     expect(raw).not.toContain("file:///");
     expect(raw).not.toContain("sk-secret-should-not-leak");

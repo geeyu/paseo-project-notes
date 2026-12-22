@@ -58,8 +58,8 @@ describe("design stage brief", () => {
       templates: { designDoc: "设计说明：{title}（{pool}）" },
       workflows: { default: "custom", items: { custom: { name: "自定义", stages: [{ id: "run", role: "orchestrator", labels: { "design-canvas/enabled": "true" } }] } } },
     });
-    const prompt = orchestrationInput({ ...input, workflow: "custom" }, item(childId, "画流程", "正文"), options, null, null, config, { pool: "AI 伴学" }).prompt;
-    expect(prompt.endsWith("\n\n设计说明：画流程（AI 伴学）")).toBe(true);
+    const prompt = orchestrationInput({ ...input, workflow: "custom" }, item(childId, "画流程", "正文"), options, null, null, config, { pool: "Web 应用" }).prompt;
+    expect(prompt.endsWith("\n\n设计说明：画流程（Web 应用）")).toBe(true);
     const plain = orchestrationInput({ ...input, workflow: "custom" }, item(childId, "画流程", "正文"), options, null, null, { ...config, templates: { ...config.templates, designDoc: "  " } }).prompt;
     expect(plain).not.toContain("设计说明");
     const direct = orchestrationInput({ ...input, workflow: "direct" }, item(childId, "直接做", "正文"), options, null, null, DEFAULT_WORKFLOW_CONFIG).prompt;
@@ -98,10 +98,10 @@ describe("design stage brief", () => {
       workflows: { default: "custom", items: { custom: { name: "自定义", stages: [{ id: "run", role: "orchestrator", syncNote: true, labels: { "design-canvas/enabled": "true" } }] } } },
     });
     const title = "超长正文的任务";
-    const prompt = orchestrationInput({ ...input, workflow: "custom" }, item(childId, title, "长".repeat(40_000)), options, "/plugin/bin/notes.mjs", null, config, { pool: "AI 伴学" }).prompt;
+    const prompt = orchestrationInput({ ...input, workflow: "custom" }, item(childId, title, "长".repeat(40_000)), options, "/plugin/bin/notes.mjs", null, config, { pool: "Web 应用" }).prompt;
     expect(prompt.length).toBeLessThanOrEqual(32_000);
     expect(prompt.startsWith(`先同步手记：${childId}｜${title}\n`)).toBe(true);
-    expect(prompt).toContain("—— 设计阶段要求 ——\n标题：超长正文的任务｜池：AI 伴学\n正文摘要：");
+    expect(prompt).toContain("—— 设计阶段要求 ——\n标题：超长正文的任务｜池：Web 应用\n正文摘要：");
     expect(prompt.endsWith("\n设计说明结尾")).toBe(true);
   });
 });
@@ -170,16 +170,16 @@ describe("configured workflow stages", () => {
     });
     const task = item(childId, "实现登录", "详细正文");
     const withReview = { ...options, agents: [...options.agents, { id: "review", name: "审查", provider: "omp", model: "m", modeId: null, thinkingOptionId: null }] };
-    const launch = orchestrationInput({ ...input, workflow: "custom" }, task, withReview, "/plugin/bin/notes.mjs", null, config, { pool: "AI 伴学", poolId: "pool-ai" });
-    expect(launch).toMatchObject({ profileId: "review", defId: "custom", workflowStage: "run", workflowVersion: 1, poolId: "pool-ai", poolName: "AI 伴学", labels: { "design-canvas/enabled": "true" } });
+    const launch = orchestrationInput({ ...input, workflow: "custom" }, task, withReview, "/plugin/bin/notes.mjs", null, config, { pool: "Web 应用", poolId: "pool-ai" });
+    expect(launch).toMatchObject({ profileId: "review", defId: "custom", workflowStage: "run", workflowVersion: 1, poolId: "pool-ai", poolName: "Web 应用", labels: { "design-canvas/enabled": "true" } });
     expect(launch.prompt).toContain(`node "/plugin/bin/notes.mjs" update ${childId} --status doing`);
-    expect(launch.prompt).toContain("【自定义】AI 伴学 · 实现登录\n详细正文");
+    expect(launch.prompt).toContain("【自定义】Web 应用 · 实现登录\n详细正文");
     // Default skillMode is "pointer" (progressive disclosure): injects the verified SKILL.md path instead of dumping the body.
     expect(launch.prompt).toContain(`- demo: ${join(root, "demo", "SKILL.md")}`);
     expect(launch.prompt).not.toContain("SKILL_BODY_MARKER");
     // Explicit inline mode embeds the full SKILL.md body.
     const inlineConfig = mergeWorkflowConfig(config, { skills: { mode: "inline" } });
-    const inlineLaunch = orchestrationInput({ ...input, workflow: "custom" }, task, withReview, "/plugin/bin/notes.mjs", null, inlineConfig, { pool: "AI 伴学", poolId: "pool-ai" });
+    const inlineLaunch = orchestrationInput({ ...input, workflow: "custom" }, task, withReview, "/plugin/bin/notes.mjs", null, inlineConfig, { pool: "Web 应用", poolId: "pool-ai" });
     expect(inlineLaunch.prompt).toContain("[skill: demo]\nSKILL_BODY_MARKER");
   });
 

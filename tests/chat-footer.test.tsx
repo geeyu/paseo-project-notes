@@ -63,7 +63,7 @@ function mount(options: { workspaceId?: string | null; note?: ChatNote | null; i
     if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: options.items ?? [task] }] };
     if (contract.name === "project-notes.bind-workspace") return bind();
     if (contract.name === "project-notes.bind-new-note") return { launchId: "bind-new-1", stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: "00000000-0000-4000-8000-000000000002", error: null, replayed: false };
-    if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: [{ id: "__inbox__", name: "AI伴学", color: "blue", repoIds: [], createdAt: "2026-01-01T00:00:00.000Z" }] };
+    if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: [{ id: "__inbox__", name: "Web 应用", color: "blue", repoIds: [], createdAt: "2026-01-01T00:00:00.000Z" }] };
     if (contract.name === "project-notes.space-draft") return { title: "登录页点不动了", body: "登录页点不动了，一直转圈", workType: "bug" };
     throw new Error(`unexpected ${contract.name}`);
   });
@@ -130,7 +130,7 @@ describe("chat footer", () => {
     expect(body.props.defaultValue).toBe("登录页点不动了，一直转圈");
     expect(body.props.placeholder).toBe("补充背景、目标或验收要点（选填）");
     await act(async () => { title.props.onChangeText("Safari 下登录页一直转圈"); });
-    await press(tree, "AI伴学");
+    await press(tree, "Web 应用");
     await press(tree, "创建并绑定");
     expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.bind-new-note" }), {
       workspaceId: "wks_1", title: "Safari 下登录页一直转圈", body: "登录页点不动了，一直转圈", workType: "bug", poolId: "__inbox__",
@@ -145,7 +145,7 @@ describe("chat footer", () => {
     const rpc = vi.fn(async (contract: { name: string }, input?: { refine?: boolean }) => {
       if (contract.name === "project-notes.workspace-note") return { note: null };
       if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: boardItems }] };
-      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: [{ id: "pool-1", name: "AI伴学", color: "blue", repoIds: [], createdAt: "2026-01-01T00:00:00.000Z" }] };
+      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: [{ id: "pool-1", name: "Web 应用", color: "blue", repoIds: [], createdAt: "2026-01-01T00:00:00.000Z" }] };
       if (contract.name === "project-notes.bind-new-note") return { launchId: "bind-new-2", stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: "00000000-0000-4000-8000-000000000003", error: null, replayed: false };
       if (contract.name === "project-notes.space-draft") {
         if (input?.refine === false) return { title: "快速标题", body: "对话原始正文", workType: "requirement", poolId: null };
@@ -176,7 +176,7 @@ describe("chat footer", () => {
       expect(text(tree)).not.toContain("AI 正在润色标题与归类");
       // Owned native input keeps its own typed value instead of resetting to the AI title.
       expect(tree.root.findAll(node => node.props.accessibilityLabel === "任务标题").at(-1)!.props.defaultValue).toBe("快速标题");
-      expect(text(tree)).toContain("AI伴学");
+      expect(text(tree)).toContain("Web 应用");
 
       // Close and reopen after a newly created task arrives: switching to 绑定已有任务 shows the fresh task.
       const modal = tree.root.findAll(node => (node.type as unknown) === "Modal" || typeof node.props.onOpenChange === "function")

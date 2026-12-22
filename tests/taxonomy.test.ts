@@ -13,16 +13,16 @@ async function root() { const value = await mkdtemp(join(tmpdir(), "project-note
 describe("library tree", () => {
   it("turns existing boards into pools once, keeping the board id as the pool id", async () => {
     const dir = await root(), tree = new TaxonomyStore(dir);
-    const first = await tree.read([{ id: "__inbox__", name: "收集箱" }, { id: "prj_web", name: "AI 伴学" }]);
-    expect(first.pools.map(pool => [pool.id, pool.name])).toEqual([["__inbox__", "收集箱"], ["prj_web", "AI 伴学"]]);
+    const first = await tree.read([{ id: "__inbox__", name: "收集箱" }, { id: "prj_web", name: "Web 应用" }]);
+    expect(first.pools.map(pool => [pool.id, pool.name])).toEqual([["__inbox__", "收集箱"], ["prj_web", "Web 应用"]]);
     // A second read is a no-op, not another copy of every pool.
-    const second = await tree.read([{ id: "__inbox__", name: "收集箱" }, { id: "prj_web", name: "AI 伴学" }]);
+    const second = await tree.read([{ id: "__inbox__", name: "收集箱" }, { id: "prj_web", name: "Web 应用" }]);
     expect(second.pools).toHaveLength(2);
     expect(second.revision).toBe(first.revision);
   });
 
   it("keeps a deleted pool deleted while its board file still exists", async () => {
-    const dir = await root(), tree = new TaxonomyStore(dir), boards = [{ id: "__inbox__", name: "收集箱" }, { id: "prj_web", name: "AI 伴学" }];
+    const dir = await root(), tree = new TaxonomyStore(dir), boards = [{ id: "__inbox__", name: "收集箱" }, { id: "prj_web", name: "Web 应用" }];
     const seeded = await tree.read([...boards]);
     const removed = await tree.write(seeded.revision, value => applyTaxonomyOperation(value, { type: "pool.delete", id: "prj_web" }));
     expect(removed.pools.map(pool => pool.id)).toEqual(["__inbox__"]);
@@ -33,7 +33,7 @@ describe("library tree", () => {
 
   it("renames and deletes pools and drops a retired format's modules", async () => {
     const dir = await root(), tree = new TaxonomyStore(dir);
-    const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "AI 伴学" }));
+    const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "Web 应用" }));
     const poolId = base.pools[0]!.id;
     const renamed = await tree.write(base.revision, value => applyTaxonomyOperation(value, { type: "pool.update", id: poolId, name: "教研" }));
     expect(renamed.pools[0]!.name).toBe("教研");
@@ -43,7 +43,7 @@ describe("library tree", () => {
 
   it("binds an ordered repository list to a pool and writes it without modules", async () => {
     const dir = await root(), tree = new TaxonomyStore(dir);
-    const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "AI 伴学" }));
+    const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "Web 应用" }));
     const poolId = base.pools[0]!.id;
     const bound = await tree.write(base.revision, value => applyTaxonomyOperation(value, { type: "pool.update", id: poolId, repoIds: ["prj_web", "prj_checkout", "prj_web"] }));
     expect(bound.pools[0]!.repoIds).toEqual(["prj_web", "prj_checkout"]);
@@ -57,7 +57,7 @@ describe("library tree", () => {
 
   it("reads a legacy taxonomy file keeping its pool repository bindings", async () => {
     const dir = await root();
-    await writeFile(join(dir, "taxonomy.json"), JSON.stringify({ revision: 3, pools: [{ id: "pool:a", name: "AI 伴学", color: "blue", order: 0, createdAt: "2026-01-01T00:00:00.000Z", repoIds: ["prj_web"] }],
+    await writeFile(join(dir, "taxonomy.json"), JSON.stringify({ revision: 3, pools: [{ id: "pool:a", name: "Web 应用", color: "blue", order: 0, createdAt: "2026-01-01T00:00:00.000Z", repoIds: ["prj_web"] }],
       modules: [{ id: "m", poolId: "pool:a", name: "训练营", order: 0, createdAt: "2026-01-01T00:00:00.000Z" }],
       filters: [{ id: "filter:1", name: "本池缺陷", poolId: "pool:a", moduleId: "m", workType: "bug", status: null }] }), "utf8");
     const tree = new TaxonomyStore(dir);
@@ -69,7 +69,7 @@ describe("library tree", () => {
 
   it("saves and deletes custom views without touching pools", async () => {
     const dir = await root(), tree = new TaxonomyStore(dir);
-    const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "AI 伴学" }));
+    const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "Web 应用" }));
     const poolId = base.pools[0]!.id;
     const saved = await tree.write(base.revision, value => applyTaxonomyOperation(value, { type: "filter.create", filter: { name: "本池缺陷", poolId, workType: "bug", status: null } }));
     expect(saved.filters).toHaveLength(1);
@@ -106,7 +106,7 @@ describe("library tree", () => {
 describe("filing a task", () => {
   it("stores pool and type, and leaves legacy boards unchanged", async () => {
     const dir = await root(), store = new BoardStore(dir), tree = new TaxonomyStore(dir);
-    const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "AI 伴学" }));
+    const base = await tree.write(0, value => applyTaxonomyOperation(value, { type: "pool.create", name: "Web 应用" }));
     const poolId = base.pools[0]!.id;
     const fields: NoteFields = { kind: "task", title: "第 3 期", body: "", status: "todo", priority: "normal", pinned: false, poolId, workType: "requirement" };
     const created = await store.write({ projectId: "__inbox__", requestId: "tree-create", operation: { type: "create", fields } });

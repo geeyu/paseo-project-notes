@@ -59,7 +59,7 @@ export const launchReceiptSchema = z.object({
   workflowVersion: z.number().int().nullable().optional(),
 });
 export const launchRpc = defineRpc({ name: "project-notes.launch", input: launchInputSchema, output: launchReceiptSchema });
-/** One-click 中控: one omp session orchestrates with its own subagents; the server picks the project preset. */
+/** One-click orchestration: launches a task session using the configured workflow and project preset. */
 export const orchestrateRpc = defineRpc({
   name: "project-notes.orchestrate",
   input: z.object({

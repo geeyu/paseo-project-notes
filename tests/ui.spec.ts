@@ -89,10 +89,10 @@ test("detail: meta sits above the body, the mixed action box is gone, and the mo
   const [metaBox, bodyBox] = await Promise.all([meta.boundingBox(), body.boundingBox()]);
   expect(metaBox!.y).toBeLessThan(bodyBox!.y);
   await expect(scope.getByTestId("detail-properties")).toHaveCount(0);
-  await expect(meta.getByText("AI 伴学", { exact: true })).toBeVisible();
+  await expect(meta.getByText("Web 应用", { exact: true })).toBeVisible();
   await expect(meta.getByText("已置顶", { exact: true })).toHaveCount(0);
   await expect(meta.getByText("重点", { exact: true })).toHaveCount(0);
-  await scope.getByRole("button", { name: "归属项目：AI 伴学", exact: true }).click();
+  await scope.getByRole("button", { name: "归属项目：Web 应用", exact: true }).click();
   const moveDialog = page.getByRole("dialog", { name: "移动到项目" });
   await expect(moveDialog).toBeVisible();
   await moveDialog.getByRole("button", { name: "取消", exact: true }).click();
@@ -210,12 +210,12 @@ test("orchestrate: one click hands the task to a session with stage-verb CTA", a
 test("library: a pool filters its tasks and a new task is filed there", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "the pool filter chips live in the desktop filter bar");
   await open(page);
-  await page.getByTestId("filter-pool-list").getByRole("button", { name: /^AI 伴学/ }).click();
+  await page.getByTestId("filter-pool-list").getByRole("button", { name: /^Web 应用/ }).click();
   await expect(button(page, "弱网时给购物车加上重试提示")).toBeVisible();
   await expect(button(page, "复核 checkout-service 压测报告")).toHaveCount(0);
   await button(page, "新建任务").click();
-  const dialog = page.getByRole("dialog", { name: /AI 伴学/ });
-  await expect(dialog.getByText("AI 伴学", { exact: true }).first()).toBeVisible();
+  const dialog = page.getByRole("dialog", { name: /Web 应用/ });
+  await expect(dialog.getByText("Web 应用", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("检查项")).toHaveCount(0);
 });
 
@@ -277,17 +277,17 @@ test("design gallery: project view shows a square gallery, status filters, searc
   if (desktop) {
     await expect(page.getByRole("tab", { name: /^设计/ })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("tab", { name: "全部 6", exact: true })).toBeVisible();
-    await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
+    await expect(button(page, "打开设计白板：核心链路架构")).toBeVisible();
     await expect(button(page, "打开设计白板：统一登录失败提示")).toHaveCount(0);
     await page.getByRole("tab", { name: "已确认 2", exact: true }).click();
-    await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
-    await expect(button(page, "打开设计白板：拍照诊断结果页改版")).toHaveCount(0);
+    await expect(button(page, "打开设计白板：核心链路架构")).toBeVisible();
+    await expect(button(page, "打开设计白板：结果页改版")).toHaveCount(0);
     await page.getByRole("tab", { name: "全部 6", exact: true }).click();
     await page.getByRole("textbox", { name: "搜索设计、摘要、画板" }).fill("链路");
-    await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
+    await expect(button(page, "打开设计白板：核心链路架构")).toBeVisible();
     await expect(button(page, "打开设计白板：项目插件全端体验重构")).toHaveCount(0);
     await page.getByRole("textbox", { name: "搜索设计、摘要、画板" }).fill("");
-    await page.getByTestId("filter-pool-list").getByRole("button", { name: /^AI 伴学/ }).click();
+    await page.getByTestId("filter-pool-list").getByRole("button", { name: /^Web 应用/ }).click();
     await expect(page.getByRole("tab", { name: "全部 2", exact: true })).toBeVisible();
     await expect(button(page, "打开设计白板：项目插件全端体验重构")).toHaveCount(0);
   } else {
@@ -303,21 +303,21 @@ test("design gallery: project view shows a square gallery, status filters, searc
     await expect(page.getByTestId("filter-worktype-bug")).toHaveCount(0);
     await expect(page.getByTestId("filter-priority-high")).toHaveCount(0);
   }
-  await button(page, "更多操作：拍照诊断核心链路架构").click();
+  await button(page, "更多操作：核心链路架构").click();
   await expect(page.getByRole("button", { name: "打开画布", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "重命名", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "关联任务", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "存储与保留", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "分享", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "更改归属项目", exact: true }).click();
-  await page.getByRole("button", { name: "教研云", exact: true }).click();
+  await page.getByRole("button", { name: "管理平台", exact: true }).click();
   await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.design-library.update-meta").length).toBe(1);
   expect((await calls(page)).at(-1)!.input).toMatchObject({ key: "note-preview-3", slug: "flow", poolId: "prj_checkout" });
   await expect.poll(() => toasts(page)).toContain("设计信息已更新");
   if (desktop) {
     await page.getByTestId("filter-pool-all").click();
   }
-  await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
+  await expect(button(page, "打开设计白板：核心链路架构")).toBeVisible();
 });
 
 test("design gallery: deleting a card confirms inline inside one modal", async ({ page }) => {
@@ -345,10 +345,10 @@ test("design gallery: new design submits a brief and starts a design agent", asy
 test("design gallery: a card tap opens the full canvas and closing returns to the gallery", async ({ page }, info) => {
   test.skip(info.project.name !== "mobile", "the phone fullscreen canvas path");
   await open(page, "&view=design");
-  await button(page, "打开设计白板：拍照诊断核心链路架构").click();
+  await button(page, "打开设计白板：核心链路架构").click();
   await expect(page.getByRole("button", { name: "返回" })).toBeVisible();
   await page.getByRole("button", { name: "返回" }).click();
-  await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
+  await expect(button(page, "打开设计白板：核心链路架构")).toBeVisible();
 });
 
 test("more menu: project settings is gone", async ({ page }, info) => {
@@ -390,16 +390,18 @@ test("sessions: an ended session offers restart and an archived one restores wit
   expect((await calls(page)).some(call => call.method === "project-notes.launch-restore")).toBe(true);
 });
 
-test("design gallery: row cards show summaries and the active sharing state", async ({ page }, info) => {
+test("design gallery: row cards show summaries, copy share link in one click, and manage sharing from card menu", async ({ page }, info) => {
   test.skip(info.project.name !== "desktop", "one layout check is enough");
   await open(page, "&view=design");
-  await expect(page.getByText("梳理拍照识题、错因分析与结果页状态机，约定超时降级策略。", { exact: true })).toBeVisible();
+  await expect(page.getByText("梳理请求输入、核心处理与结果页状态机，约定超时降级策略。", { exact: true })).toBeVisible();
   await expect(page.getByTestId("design-share-note-preview-3-flow")).toContainText("分享中");
   await page.getByTestId("design-share-note-preview-3-flow").click();
+  await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.report.export").length).toBe(1);
+  await button(page, "更多操作：核心链路架构").click();
+  await page.getByRole("button", { name: "分享", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "分享设计" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText("分享中", { exact: true })).toBeVisible();
-  await expect(dialog.getByText(`http://10.92.35.247:18788/s/${"a".repeat(32)}/`)).toBeVisible();
   await expect(dialog.getByRole("button", { name: "生成分享链接", exact: true })).toHaveCount(0);
   await dialog.getByRole("button", { name: "停止分享", exact: true }).click();
   await expect.poll(() => toasts(page)).toContain("已停止分享，链接已失效");
@@ -413,7 +415,7 @@ test("share manager: lists only active shares, has no global export form, and st
   const dialog = page.getByRole("dialog", { name: "分享管理" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText("1 个进行中", { exact: true })).toBeVisible();
-  await expect(dialog.getByText("拍照诊断核心链路架构", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("核心链路架构", { exact: true })).toBeVisible();
   await expect(dialog.getByText("分享中", { exact: true })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "停止分享", exact: true })).toBeVisible();
   await expect(dialog.getByText("整个看板", { exact: true })).toHaveCount(0);

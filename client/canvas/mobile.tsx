@@ -463,7 +463,7 @@ function MobileCanvasPanelBody({
       await copyLink(report.url);
     } catch (failure) {
       const message = describeError(failure);
-      const text = /report-hub was not found/.test(message) ? t("hubUnavailable") : t("publishFailed", { error: message });
+      const text = /not found|unavailable/i.test(message) ? t("hubUnavailable") : t("publishFailed", { error: message });
       setPublishError(text);
       toast.error(text);
     } finally {

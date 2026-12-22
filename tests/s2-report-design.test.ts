@@ -3,9 +3,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { publishToHub } from "../server/canvas/publish";
-import { designDir } from "../server/canvas/paths";
+import { designDir, designKeyFor } from "../server/canvas/paths";
 import { designLibraryRoot, listDesigns, resolveDesignFolder } from "../server/design-library";
 import { buildExport, listExportRecords, reportRoot } from "../server/report";
+import { writeShareConfig } from "../server/report-server";
 
 const directories: string[] = [];
 
@@ -112,6 +113,22 @@ describe("in-process canvas publish", () => {
       const exported = path.join(dataRoot, "exports", published.id, "snapshot.json");
       const snapshot = JSON.parse(await readFile(exported, "utf8"));
       expect(snapshot.designs[0].title).toBe("登录发布");
+      const records = await listExportRecords({ root: dataRoot });
+      expect(records[0]).toMatchObject({ designKey: designKeyFor(workspaceRoot), designSlug: "login" });
+
+      // Respects saved customOrigin share-config when publishing without an explicit host override.
+      await writeShareConfig(dataRoot, { mode: "custom", customOrigin: "100.64.0.10" });
+      const custom = await publishToHub(workspaceRoot, "login", "登录发布", undefined, {
+        env,
+        root: dataRoot,
+        key: "note-custom-1",
+        port: 18788,
+        ensureHub: async ({ host, port }) => ({ host, port: port ?? 18788, reused: false }),
+        now: () => new Date("2026-03-04T05:06:08.000Z"),
+      });
+      expect(custom.url).toMatch(/^http:\/\/100\.64\.0\.10:18788\/s\/[a-f0-9]{32}\/$/);
+      const after = await listExportRecords({ root: dataRoot });
+      expect(after.find(record => record.id === custom.id)).toMatchObject({ designKey: "note-custom-1", designSlug: "login" });
     } finally {
       if (saved === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = saved;
     }

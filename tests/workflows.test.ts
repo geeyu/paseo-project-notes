@@ -14,7 +14,7 @@ describe("workflow templates", () => {
   it("renders placeholders in one pass without re-expanding substituted bodies", () => {
     expect(renderTemplate("【任务】{title}\n{body}", { title: "标题", body: "正文里的 {title} 不再展开" }))
       .toBe("【任务】标题\n正文里的 {title} 不再展开");
-    expect(renderTemplate("{{pool.name}}", { "pool.name": "AI 伴学" })).toBe("AI 伴学");
+    expect(renderTemplate("{{pool.name}}", { "pool.name": "Web 应用" })).toBe("Web 应用");
     expect(() => renderTemplate("未知变量 {nope}", {})).toThrow(WorkflowError);
   });
 
@@ -28,7 +28,8 @@ describe("workflow templates", () => {
 
   it("ships only generic defaults: no private skill or prompt text", () => {
     const raw = JSON.stringify(DEFAULT_WORKFLOW_CONFIG);
-    expect(raw).not.toContain("zhongkong-architect");
+    expect(DEFAULT_WORKFLOW_CONFIG.skills.default).toEqual([]);
+    expect(raw).not.toContain("skill://");
     expect(raw).not.toContain("notes.mjs");
     expect(raw).toContain("{cli}");
     expect(raw).toContain("{itemId}");
@@ -57,10 +58,10 @@ describe("workflow templates", () => {
 
   it("renders the design-stage brief only for design stages with a non-blank template", () => {
     const stage = { id: "design", role: "designer", labels: { "design-canvas/enabled": "true" } };
-    const vars = { id: "00000000", itemId: "00000000-0000-4000-8000-000000000001", title: "登录流程", body: "正文", pool: "AI 伴学", cli: "/bin/notes.mjs" };
+    const vars = { id: "00000000", itemId: "00000000-0000-4000-8000-000000000001", title: "登录流程", body: "正文", pool: "Web 应用", cli: "/bin/notes.mjs" };
     const config = mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { templates: { designDoc: "设计：{title}/{id}/{pool}/{cli}\n{body}" } });
     expect(designDocTemplate(config, stage)).toBe("设计：{title}/{id}/{pool}/{cli}\n{body}");
-    expect(renderStageDesignDoc(config, stage, vars)).toBe("设计：登录流程/00000000/AI 伴学//bin/notes.mjs\n正文");
+    expect(renderStageDesignDoc(config, stage, vars)).toBe("设计：登录流程/00000000/Web 应用//bin/notes.mjs\n正文");
     expect(renderStageDesignDoc(config, { id: "run", role: "orchestrator" }, vars)).toBe("");
     expect(renderStageDesignDoc(mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, { templates: { designDoc: "  " } }), stage, vars)).toBe("");
     expect(templatePlaceholderCount("{body} {title} {{body}} {parent.body}", "body")).toBe(2);

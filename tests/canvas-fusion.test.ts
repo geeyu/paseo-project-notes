@@ -18,7 +18,7 @@ const SNAPSHOT_KEY = "note-00000000-0000-4000-8000-000000000002";
 const PAGE = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>结果页</title></head><body><main data-dc-id="result"><h1 data-dc-id="title">诊断结果</h1></main></body></html>`;
 const MANIFEST = {
   version: 1,
-  title: "拍照诊断结果页改版",
+  title: "结果页改版",
   kind: "prototype",
   artboards: [{ id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 }],
 };
@@ -78,12 +78,12 @@ describe("fused canvas server paths", () => {
   it("opens a live design in the design repository by pn:key", async () => {
     const listed = await call<{ initialized: boolean; designs: Array<{ slug: string; title: string; artboards: number }>; version: string }>(listDesigns, { workspaceId: `pn:key:${LIVE_KEY}` });
     expect(listed.initialized).toBe(true);
-    expect(listed.designs).toMatchObject([{ slug: "result-page", title: "拍照诊断结果页改版", artboards: 1 }]);
+    expect(listed.designs).toMatchObject([{ slug: "result-page", title: "结果页改版", artboards: 1 }]);
     expect(listed.version).toBeTruthy();
 
     const design = await call<{ directory: string; manifest: { title: string }; artboards: Array<{ id: string; html: string | null }>; comments: unknown[] }>(getDesign, { workspaceId: `pn:key:${LIVE_KEY}`, slug: "result-page" });
     expect(design.directory).toBe(path.join(designsRoot, LIVE_KEY));
-    expect(design.manifest.title).toBe("拍照诊断结果页改版");
+    expect(design.manifest.title).toBe("结果页改版");
     expect(design.artboards[0]).toMatchObject({ id: "default" });
     expect(design.artboards[0]!.html).toContain('data-dc-id="title"');
 

@@ -238,7 +238,7 @@ const reportUrlSchema = z
   .max(2000)
   .refine((value) => /^https?:\/\/[^\s]+$/i.test(value), "must be an http(s) URL");
 
-/** What `report-hub publish-design --json` prints, and so what a published design looks like. */
+/** Shape returned when publishing a design to the built-in share server. */
 export const publishedReportSchema = z.object({
   id: z.string(),
   url: reportUrlSchema,
@@ -252,7 +252,7 @@ export const publishedReportSchema = z.object({
       png: z.string().nullable(),
     }),
   ),
-  /** The snapshot this publish made or reused; report-hub from before snapshots sent none. */
+  /** The snapshot commit this publish created or reused, if snapshotting was enabled. */
   snapshot: z.string().optional(),
   /** Whether this publish made a snapshot, or reused the latest one because nothing changed. */
   snapshotCreated: z.boolean().optional(),
@@ -267,7 +267,7 @@ export const publishedReportSchema = z.object({
 });
 export type PublishedReport = z.infer<typeof publishedReportSchema>;
 
-/** Publishes the design to report-hub, which keeps it with screenshots and a shareable report page. */
+/** Publishes the design through the built-in share server, creating a snapshot and shareable read-only page. */
 export const publishDesign = defineRpc({
   name: "project-notes.canvas.publish_design",
   input: designInput.extend({ title: z.string().trim().min(1).max(200).optional() }),

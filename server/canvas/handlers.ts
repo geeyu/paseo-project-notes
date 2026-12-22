@@ -375,7 +375,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(publishDesign, async ({ workspaceId, slug, title }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    return publishToHub(root, slug, title, () => paseo.config.get());
+    const key = libraryKeyFor(root, workspaceId) ?? undefined;
+    return publishToHub(root, slug, title, () => paseo.config.get(), { ...(key ? { key } : {}) });
   });
 
   server.handle(handoffDesign, async ({ workspaceId, slug, reportUrl }, { paseo }) => {

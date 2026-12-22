@@ -2,8 +2,8 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Icon } from "@getpaseo/plugin/client/react-native";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { copyText, Icon, useToast } from "@getpaseo/plugin/client/react-native";
+import { Linking, Platform, Pressable, Text, TextInput, View } from "react-native";
 import type { AttachedReportMeta, DesignWorkflowFile } from "../../shared/canvas/design";
 import { deleteComment, getDesign, getDesignVersion, getReport, markCommentsSent, saveTweaks, updateComment, type DesignView } from "../../shared/canvas/rpc";
 import { commentsPrompt } from "../../shared/canvas/prompts";
@@ -83,6 +83,7 @@ export function DesktopWorkspace({
   const colors = theme.colors;
   const paseo = usePaseo();
   const queryClient = useQueryClient();
+  const toast = typeof useToast === "function" ? useToast() : null;
   const t = useCallback<Translate>((key, values) => translate(key, values ? Object.fromEntries(Object.entries(values).map(([name, value]) => [name, String(value)])) : undefined), [translate]);
   const muted = colors.foregroundMuted;
   const accentText = toneColor(theme, "accent", "text");
@@ -105,6 +106,7 @@ export function DesktopWorkspace({
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [publishedUrl, setPublishedUrl] = useState<string | null>(null);
   const landed = useRef<string | null>(null);
 
   const [pendingCommentFocus, setPendingCommentFocus] = useState<string | null>(null);
@@ -254,6 +256,7 @@ export function DesktopWorkspace({
     setActionBusy(key);
     setActionError(null);
     setNotice(null);
+    setPublishedUrl(null);
     try {
       await work();
       refreshCaches();
@@ -338,16 +341,45 @@ export function DesktopWorkspace({
     });
   }, [callRpc, entry.slug, runAction, t, updateCachedWorkflow, workspaceId]);
 
+  const copyUrl = useCallback(async (url: string): Promise<boolean> => {
+    try {
+      if (typeof copyText === "function") {
+        await copyText(url);
+        return true;
+      }
+    } catch { /* fall through to browser clipboard */ }
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+        return true;
+      }
+    } catch { /* clipboard unavailable */ }
+    return false;
+  }, []);
+
+  const openShareUrl = useCallback(async (url: string) => {
+    if (Platform?.OS === "web") {
+      if (typeof window !== "undefined") window.open(url, "_blank", "noopener,noreferrer");
+      return;
+    }
+    try {
+      await Linking.openURL(url);
+    } catch {
+      await copyUrl(url);
+    }
+  }, [copyUrl]);
+
   const publishAction = useCallback(async () => {
     if (!entry.slug || !manifest) return;
     await runAction("publish", async () => {
       const result = await publishDesignRpc(callRpc, { workspaceId, slug: entry.slug, title: manifest.title });
-      setNotice(t("published", { url: result.url }));
-      try {
-        if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) await navigator.clipboard.writeText(result.url);
-      } catch { /* the URL stays visible in the notice */ }
+      void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
+      const copied = await copyUrl(result.url);
+      setPublishedUrl(result.url);
+      setNotice(copied ? t("publishedCopied", { url: result.url }) : t("published", { url: result.url }));
+      toast?.show(copied ? t("publishedCopiedToast") : t("published", { url: result.url }), { variant: "success" });
     });
-  }, [callRpc, entry.slug, manifest, runAction, t, workspaceId]);
+  }, [callRpc, copyUrl, entry.slug, manifest, queryClient, runAction, t, toast, workspaceId]);
 
   const startImplementationAction = useCallback(async () => {
     if (!entry.slug || !manifest) return;
@@ -432,6 +464,7 @@ export function DesktopWorkspace({
     setActionBusy("draft");
     setActionError(null);
     setNotice(null);
+    setPublishedUrl(null);
     try {
       await paseo.agents.ref(entry.agentId).send(starterDraftPrompt(manifest.title, entry.slug));
       setNotice(t("starterDraftSent"));
@@ -657,9 +690,21 @@ export function DesktopWorkspace({
         </> : null}
       </View>
 
-      {notice || actionError ? <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 12, paddingVertical: 5, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
-        <Text selectable numberOfLines={2} style={{ flex: 1, color: actionError ? danger : colors.foreground, fontSize: FONT.meta }}>{actionError ?? notice}</Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={() => { setNotice(null); setActionError(null); }}><Text style={{ color: muted, fontSize: FONT.meta }}>×</Text></Pressable>
+      {notice || actionError ? <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, paddingHorizontal: 12, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+        <Text selectable style={{ flex: 1, minWidth: 180, color: actionError ? danger : colors.foreground, fontSize: FONT.meta }}>{actionError ?? notice}</Text>
+        {!actionError && publishedUrl ? <>
+          <Pressable accessibilityRole="button" accessibilityLabel={t("copyReportLink")}
+            onPress={() => { void copyUrl(publishedUrl).then(ok => { if (ok) toast?.show(t("publishedCopiedToast"), { variant: "success" }); }); }}
+            style={{ minHeight: 24, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+            <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("copyReportLink")}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel={t("openReportLink")}
+            onPress={() => void openShareUrl(publishedUrl)}
+            style={{ minHeight: 24, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+            <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("openReportLink")}</Text>
+          </Pressable>
+        </> : null}
+        <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={() => { setNotice(null); setPublishedUrl(null); setActionError(null); }}><Text style={{ color: muted, fontSize: FONT.meta }}>×</Text></Pressable>
       </View> : null}
 
       <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
