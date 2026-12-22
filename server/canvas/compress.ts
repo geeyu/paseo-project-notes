@@ -1,7 +1,12 @@
-import { spawn } from "node:child_process";
-import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { imageSize as probeImageSize } from "image-size";
+import { atomicWriteFile } from "../atomic-io";
+
+const execFileAsync = promisify(execFile);
 
 /** A reference image is compressed below this, so a screenshot stays light in the design repository. */
 export const MAX_REFERENCE_BYTES = 500 * 1024;
@@ -16,7 +21,6 @@ export interface CompressedImage {
   /** The WebP file that was written, at the path the caller gave. */
   file: string;
   bytes: number;
-  /** 0 when the sips fallback was used; its output has no quality setting. */
   quality: number;
   width: number;
   height: number;
@@ -27,17 +31,23 @@ interface ImageSize {
   height: number;
 }
 
-function run(command: string, args: readonly string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  // The end is a process event, so the promise is built from the child's own callbacks.
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (data: Buffer) => (stdout += data.toString()));
-    child.stderr.on("data", (data: Buffer) => (stderr += data.toString()));
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code: code ?? -1, stdout, stderr }));
-  });
+type SharpFn = (typeof import("sharp"))["default"];
+let cachedSharp: Promise<SharpFn> | null = null;
+
+/**
+ * Loads `sharp` from `node_modules` at runtime without letting CJS bundlers inline `sharp/dist/sharp.mjs`
+ * (which calls `createRequire(import.meta.url)` and fails when bundled to CJS by the Paseo host).
+ */
+function loadSharp(): Promise<SharpFn> {
+  return (cachedSharp ??= (async () => {
+    const pkg = "sharp";
+    if (typeof require === "function") {
+      const mod = require(pkg) as { default?: SharpFn } | SharpFn;
+      return typeof mod === "function" ? mod : mod.default!;
+    }
+    const mod = (await import(pkg)) as { default?: SharpFn };
+    return mod.default!;
+  })());
 }
 
 export function dimensionsFromBytes(bytes: Uint8Array): ImageSize | null {
@@ -52,115 +62,74 @@ export function dimensionsFromBytes(bytes: Uint8Array): ImageSize | null {
   return null;
 }
 
-/** A file's pixel size: `image-size` reads standard headers cleanly, with `sips` fallback for macOS formats like HEIC. */
-async function imageSize(file: string): Promise<ImageSize | null> {
-  const bytes = await readFile(file).catch(() => null);
-  const parsed = bytes ? dimensionsFromBytes(bytes) : null;
-  if (parsed) return parsed;
-  const sips = await run("sips", ["-g", "pixelWidth", "-g", "pixelHeight", file]).catch(() => null);
-  if (sips?.code === 0) {
-    const width = /pixelWidth:\s*(\d+)/.exec(sips.stdout);
-    const height = /pixelHeight:\s*(\d+)/.exec(sips.stdout);
-    if (width && height) return { width: Number(width[1]), height: Number(height[1]) };
+/** macOS-only HEIC decode fallback when prebuilt libvips does not include libheif. */
+async function decodeViaSips(input: string): Promise<Buffer | null> {
+  if (process.platform !== "darwin") return null;
+  const dir = await mkdtemp(path.join(tmpdir(), "pn-heic-"));
+  const pngPath = path.join(dir, "decoded.png");
+  try {
+    await execFileAsync("sips", ["-s", "format", "png", input, "--out", pngPath]);
+    return await readFile(pngPath);
+  } catch {
+    return null;
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
   }
-  return null;
-}
-
-async function hasCwebp(): Promise<boolean> {
-  return run("cwebp", ["-version"]).then(
-    (result) => result.code === 0,
-    () => false,
-  );
-}
-
-async function encodeCwebp(input: string, output: string, width: number | null, quality: number): Promise<boolean> {
-  const args = ["-quiet", "-m", "6", "-q", String(quality)];
-  if (width !== null) args.push("-resize", String(width), "0");
-  args.push(input, "-o", output);
-  const result = await run("cwebp", args).catch(() => null);
-  return result?.code === 0;
-}
-
-async function sipsEncode(input: string, output: string, width: number | null, format: "webp" | "png"): Promise<boolean> {
-  const args = ["-s", "format", format];
-  if (width !== null) args.push("--resampleWidth", String(width));
-  args.push(input, "--out", output);
-  const result = await run("sips", args).catch(() => null);
-  return result?.code === 0;
 }
 
 /**
- * Compresses `input` (PNG, JPEG, WebP or HEIC) to the WebP at `output`, at most 2048 px wide and
- * normally under 500 KB: quality steps down first, then the width halves. The caller names the
- * output, so the same image always lands on the same file.
+ * Compresses `input` (PNG, JPEG, WebP, GIF, AVIF, or macOS HEIC) to the WebP at `output` in memory via `sharp`
+ * (libvips), at most 2048 px wide and normally under 500 KB: quality steps down first, then width halves.
  */
 export async function compressToWebp(input: string, output: string): Promise<CompressedImage> {
-  const source = await imageSize(input);
-  if (!source) throw new Error(`Could not read the size of ${input}; is it a PNG, JPEG, WebP or HEIC image?`);
-  /** cwebp has no HEIC decoder, and may fail on other inputs; sips takes over from there. */
-  let withCwebp = await hasCwebp();
-  await mkdir(path.dirname(output), { recursive: true });
+  const sharp = await loadSharp();
+  let sourceBytes: Buffer = await readFile(input);
 
-  type Candidate = { file: string; bytes: number; quality: number };
+  let sourceWidth = 0;
+  try {
+    const meta = await sharp(sourceBytes).rotate().metadata();
+    sourceWidth = meta.width ?? 0;
+  } catch {
+    const converted = await decodeViaSips(input);
+    if (converted) {
+      sourceBytes = converted;
+      const meta = await sharp(sourceBytes).metadata().catch(() => null);
+      sourceWidth = meta?.width ?? 0;
+    }
+  }
+  if (!sourceWidth) {
+    sourceWidth = dimensionsFromBytes(sourceBytes)?.width ?? 0;
+  }
+  if (!sourceWidth) {
+    throw new Error(`Could not read the size of ${input}; is it a PNG, JPEG, WebP or HEIC image?`);
+  }
+
+  type Candidate = { data: Buffer; quality: number; width: number; height: number };
   let best: Candidate | null = null;
 
-  const startWidth = Math.min(source.width, MAX_WIDTH);
+  const startWidth = Math.min(sourceWidth, MAX_WIDTH);
   for (let width = startWidth; width >= MIN_WIDTH; width = Math.floor(width / 2)) {
-    const resize = source.width > width ? width : null;
-    const qualities = withCwebp ? QUALITIES : [0];
-    for (const quality of qualities) {
-      const temporary = `${output}.${process.pid}-${width}-${quality}.tmp`;
-      let encoded = withCwebp && (await encodeCwebp(input, temporary, resize, quality));
-      let encodedQuality = quality;
-      if (!encoded) {
-        // sips reads HEIC and other formats cwebp does not; a temporary PNG lets cwebp finish the job.
-        const converted = `${temporary}.source.png`;
-        const readable = await sipsEncode(input, converted, resize, "png");
-        if (readable) {
-          encoded = await encodeCwebp(converted, temporary, null, quality);
-          await rm(converted, { force: true });
-        }
-        if (!encoded) {
-          withCwebp = false;
-          encoded = await sipsEncode(input, temporary, resize, "webp");
-          encodedQuality = 0;
-        }
+    for (const quality of QUALITIES) {
+      const pipeline = sharp(sourceBytes).rotate();
+      if (width < sourceWidth) {
+        pipeline.resize({ width, withoutEnlargement: true });
       }
-      if (!encoded) {
-        await rm(temporary, { force: true });
-        continue;
+      const { data, info } = await pipeline.webp({ quality, effort: 6 }).toBuffer({ resolveWithObject: true });
+      if (data.length === 0) continue;
+      if (!best || data.length < best.data.length) {
+        best = { data, quality, width: info.width, height: info.height };
       }
-      const info = await stat(temporary).catch(() => null);
-      if (!info?.isFile() || info.size === 0) {
-        await rm(temporary, { force: true });
-        continue;
+      if (data.length <= MAX_REFERENCE_BYTES) {
+        await atomicWriteFile(output, data);
+        return { file: output, bytes: data.length, quality, width: info.width, height: info.height };
       }
-      if (best && best.bytes <= info.size) {
-        await rm(temporary, { force: true });
-        continue;
-      }
-      if (best) await rm(best.file, { force: true });
-      best = { file: temporary, bytes: info.size, quality: encodedQuality };
-      if (info.size <= MAX_REFERENCE_BYTES) {
-        await rename(temporary, output);
-        const bytes = await readFile(output);
-        const dimensions = dimensionsFromBytes(bytes);
-        if (!dimensions) throw new Error(`The WebP for ${input} is not readable: ${output}`);
-        return { file: output, bytes: info.size, quality: encodedQuality, ...dimensions };
-      }
-      // sips has no quality setting, so its next step is a smaller width, not a lower quality.
-      if (!withCwebp) break;
     }
   }
 
   if (!best) throw new Error(`Could not encode ${input} as WebP`);
-  if (best.bytes > HARD_MAX_BYTES) {
-    await rm(best.file, { force: true });
-    throw new Error(`${input} stays ${Math.round(best.bytes / 1024)} KB at its smallest WebP, over the ${HARD_MAX_BYTES / 1024 / 1024} MB limit`);
+  if (best.data.length > HARD_MAX_BYTES) {
+    throw new Error(`${input} stays ${Math.round(best.data.length / 1024)} KB at its smallest WebP, over the ${HARD_MAX_BYTES / 1024 / 1024} MB limit`);
   }
-  await rename(best.file, output);
-  const bytes = await readFile(output);
-  const dimensions = dimensionsFromBytes(bytes);
-  if (!dimensions) throw new Error(`The WebP for ${input} is not readable: ${output}`);
-  return { file: output, bytes: best.bytes, quality: best.quality, ...dimensions };
+  await atomicWriteFile(output, best.data);
+  return { file: output, bytes: best.data.length, quality: best.quality, width: best.width, height: best.height };
 }

@@ -1,8 +1,10 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkPages, htmlUsesCssVariable } from "../server/canvas/check";
+import { compressToWebp, dimensionsFromBytes, MAX_REFERENCE_BYTES } from "../server/canvas/compress";
 import { inlineHtml } from "../server/canvas/inline";
 
 describe("AST-backed canvas inlineHtml (parse5 + css-tree + magic-string)", () => {
@@ -131,5 +133,34 @@ describe("AST-backed canvas checkPages & htmlUsesCssVariable", () => {
     expect(findings.find((f) => f.rule === "network-css")?.line).toBe(6);
     expect(findings.find((f) => f.rule === "image-alt")?.line).toBe(10);
     expect(findings.find((f) => f.rule === "network-fetch")?.line).toBe(12);
+  });
+});
+
+describe("cross-platform image compression (sharp)", () => {
+  let root = "";
+  afterEach(async () => {
+    if (root) await rm(root, { recursive: true, force: true });
+    root = "";
+  });
+
+  it("compresses oversized PNG screenshots in memory to WebP <= 2048px and <= 500 KB with no temp files", async () => {
+    root = await mkdtemp(path.join(tmpdir(), "pn-compress-"));
+    const input = path.join(root, "shot.png");
+    const output = path.join(root, "out", "ref.webp");
+    const png = await sharp({
+      create: { width: 2400, height: 1200, channels: 4, background: { r: 34, g: 120, b: 210, alpha: 1 } },
+    }).png().toBuffer();
+    await writeFile(input, png);
+
+    const compressed = await compressToWebp(input, output);
+    expect(compressed.file).toBe(output);
+    expect(compressed.width).toBe(2048);
+    expect(compressed.height).toBe(1024);
+    expect(compressed.bytes).toBeLessThanOrEqual(MAX_REFERENCE_BYTES);
+    expect(compressed.quality).toBe(82);
+
+    const outBytes = await readFile(output);
+    expect(dimensionsFromBytes(outBytes)).toEqual({ width: 2048, height: 1024 });
+    expect(await readdir(path.dirname(output))).toEqual(["ref.webp"]);
   });
 });
