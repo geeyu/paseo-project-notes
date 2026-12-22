@@ -7,7 +7,7 @@ import { readPref } from "./prefs";
 import { mergeDashboard, patchDashboard, pollInterval, type DashboardData } from "./sync";
 import type { ScopeSelection } from "./taxonomy";
 
-export type ViewState = { selection: ScopeSelection; boardLayout: boolean };
+export type ViewState = { selection: ScopeSelection; boardLayout: boolean; filterBarOpen: boolean };
 
 /** The last place this host was left in: reopening the plugin returns there instead of to 全部任务. */
 export function readViewState(hostId: string): Partial<ViewState> | null {
@@ -16,7 +16,11 @@ export function readViewState(hostId: string): Partial<ViewState> | null {
     if (!raw) return null;
     const value = JSON.parse(raw) as Partial<ViewState>;
     const okSelection = value.selection && typeof value.selection === "object" && ["all", "needs", "doing", "bugs", "pool", "filter"].includes(value.selection.kind);
-    return { ...(okSelection ? { selection: value.selection } : {}), ...(typeof value.boardLayout === "boolean" ? { boardLayout: value.boardLayout } : {}) };
+    return {
+      ...(okSelection ? { selection: value.selection } : {}),
+      ...(typeof value.boardLayout === "boolean" ? { boardLayout: value.boardLayout } : {}),
+      ...(typeof value.filterBarOpen === "boolean" ? { filterBarOpen: value.filterBarOpen } : {}),
+    };
   } catch { return null; }
 }
 

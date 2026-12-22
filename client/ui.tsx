@@ -17,7 +17,6 @@ export const KIND_ICONS: Record<NoteKind, string> = { task: "CheckSquare", promp
 export const KIND_TONES: Record<NoteKind, Hue> = { task: "blue", prompt: "violet", idea: "amber" };
 export const STATUSES: TaskStatus[] = ["todo", "doing", "done"];
 export const STATUS_LABELS: Record<TaskStatus, string> = { get todo() { return t("ui.todo"); }, get doing() { return t("ui.doing"); }, get done() { return t("ui.done"); } };
-export const NEXT_STATUS: Record<TaskStatus, TaskStatus> = { todo: "doing", doing: "done", done: "todo" };
 /** Grey → blue → green, like running and done everywhere else in Paseo's plugins. */
 export const STATUS_TONES: Record<TaskStatus, Tone> = { todo: "neutral", doing: "info", done: "success" };
 /** 重点 is red and 置顶 amber: attention colors, which the kit keeps out of project marks. */
@@ -125,12 +124,11 @@ export function ScopeMark({ theme, project, size = 18 }: { theme: PluginTheme; p
   </View>;
 }
 
-/** Task status glyph that advances 待办 → 进行中 → 已完成 (→ 待办) on tap. */
-export function StatusToggle({ theme, item, onPress, disabled = false }: { theme: PluginTheme; item: BoardItem; onPress: () => void; disabled?: boolean }) {
-  return <Pressable accessibilityRole="button" accessibilityLabel={t("ui.moveStatus", { title: item.title, status: STATUS_LABELS[NEXT_STATUS[item.status]] })} aria-disabled={disabled} disabled={disabled} onPress={onPress} hitSlop={10}
-    style={state => ({ width: 20, height: 20, alignItems: "center", justifyContent: "center", borderRadius: radius.full, backgroundColor: hover(state).hovered && !disabled ? theme.colors.surface2 : "transparent", opacity: disabled ? 0.5 : hover(state).pressed ? 0.7 : 1, transform: hover(state).pressed && !disabled ? [{ scale: 0.94 }] : undefined })}>
-    <StatusGlyph theme={theme} status={item.status} />
-  </Pressable>;
+/** Read-only status glyph holder matching SelectBox dimensions so card and row alignment stays steady. */
+function CardStatusIndicator({ theme, status, testID }: { theme: PluginTheme; status: TaskStatus; testID: string }) {
+  return <View testID={testID} accessibilityLabel={STATUS_LABELS[status]} style={[touch.ignore, { width: 20, height: 20, alignItems: "center", justifyContent: "center" }]}>
+    <StatusGlyph theme={theme} status={status} />
+  </View>;
 }
 
 const metaText = (theme: PluginTheme) => ({ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 });
@@ -201,8 +199,9 @@ function SelectBox({ theme, item, selected, onPress }: { theme: PluginTheme; ite
 }
 
 /**
- * Board card: status glyph (the one inline action), title, a short excerpt and the colored meta, then what the agents
- * it started are doing (pressing that opens the agent). Tap elsewhere opens the detail.
+ * Board card: read-only status glyph (status changes happen deliberately in detail/bulk with completion confirmation),
+ * title, a short excerpt and the colored meta, then what the agents it started are doing (pressing that opens the
+ * agent). Tap elsewhere opens the detail.
  */
 export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, selected = false, onSelect, pagePill, compact = false, hasLaunch = false }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; selected?: boolean; onSelect?: () => void; pagePill?: { stage: string; status: string; queuedPosition?: number } | null; compact?: boolean; hasLaunch?: boolean }) {
   const { colors } = theme, [hovered, setHovered] = useState(false), trashed = item.deletedAt !== null;
@@ -216,7 +215,7 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
   </View> : null;
   return <View {...(Platform.OS === "web" ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {})}>
     <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={colors.surface1} hovered={colors.surface2} style={{ borderWidth: 1, borderColor: selected ? toneColor(theme, KIND_TONES[item.kind], "line") : colors.border }}>
-      <View style={{ paddingTop: space.md - 2, paddingLeft: space.md - 2 }}>{selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} />}</View>
+      <View style={[touch.through, { paddingTop: space.md - 2, paddingLeft: space.md - 2 }]}>{selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : <CardStatusIndicator theme={theme} status={item.status} testID={`note-status-${item.id}`} />}</View>
       <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: onMore ? 40 : space.md }]}>
         <NoteText theme={theme} item={item} project={project} previewLines={compact ? 0 : 2} />
         {!trashed ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
@@ -238,7 +237,7 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
  */
 export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, onSelect }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; onSelect?: () => void }) {
   const { colors } = theme, trashed = item.deletedAt !== null, task = item.kind === "task" && !trashed;
-  const leading = selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : task ? <StatusToggle theme={theme} item={item} disabled={busy} onPress={() => actions.status(item, NEXT_STATUS[item.status])} /> : <KindIcon theme={theme} kind={item.kind} />;
+  const leading = selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : task ? <CardStatusIndicator theme={theme} status={item.status} testID={`note-status-${item.id}`} /> : <KindIcon theme={theme} kind={item.kind} />;
   const trailing = trashed ? <View style={{ marginVertical: -space.xs }}><Button theme={theme} label={t("ui.restore")} icon="RotateCcw" size="sm" tone="success" disabled={busy} accessibilityLabel={t("ui.restoreTitle", { title: item.title })} onPress={() => actions.restore(item)} /></View>
     : <View style={{ flexDirection: "row", alignItems: "center", marginVertical: -space.xs, marginRight: -space.xs }}>
       {task ? null : <IconButton theme={theme} icon="Copy" size="sm" label={t("ui.copyTitle", { title: item.title })} onPress={() => actions.copy(item)} />}

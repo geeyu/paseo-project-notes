@@ -96,7 +96,8 @@ afterEach(async () => {
 describe("English views", () => {
   it("renders board actions and editor labels in English while preserving user content", async () => {
     await mount(createElement(NotesSurface, props));
-    expect(buttons()).toEqual(expect.arrayContaining(["New task", "Board", "List", "task", "Designs", "Commands", "Ideas", "Views", "More actions", "用户原始标题: Move to In progress"]));
+    expect(buttons()).toEqual(expect.arrayContaining(["New task", "Board", "List", "task", "Designs", "Commands", "Ideas", "Views", "More actions", "Project: All tasks", "Requirement", "Bug", "Chore", "Important"]));
+    expect(buttons()).not.toContain("用户原始标题: Move to In progress");
     expect(buttons()).not.toContain("Project settings");
     expect(texts()).toContain("用户原始标题");
     expect(texts()).toContain("To do");

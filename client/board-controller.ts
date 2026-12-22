@@ -49,6 +49,10 @@ export interface NotesServices {
 
 export type HostProps = PluginSurfaceProps & { services?: NotesServices; params?: PluginScreenProps["params"] };
 export type Sheet = { mode: "detail"; key: string } | { mode: "editor"; editor: Editor; returnTo: string | null };
+export type DoneConfirmation =
+  | { kind: "single"; item: BoardItem }
+  | { kind: "bulk"; items: BoardItem[] }
+  | { kind: "editor"; projectId: string; id: string; expectedRevision: number; fields: NoteFields; returnTo: string | null };
 export type BoardView = NoteKind | "design";
 export interface DesignFocusRequest {
   design?: DesignLibraryEntryView;
@@ -99,7 +103,8 @@ export function useBoardController({ host, navigation, services, params, default
   const [designFocus, setDesignFocus] = useState<DesignFocusRequest | null>(null);
   const [exportOpen, setExportOpen] = useState(false);
   const [boardLayout, setBoardLayout] = useState(initialView?.boardLayout ?? true);
-  const [filterPanelOpen, setFilterPanelOpen] = useState(false);
+  const [filterBarOpen, setFilterBarOpen] = useState(initialView?.filterBarOpen ?? true);
+  const [confirmDone, setConfirmDone] = useState<DoneConfirmation | null>(null);
   const [spaceOpen, setSpaceOpen] = useState(false);
   const [spaceTarget, setSpaceTarget] = useState<SpacePanelTarget | undefined>(undefined);
   const [archiveTab, setArchiveTab] = useState<ArchiveTab | null>(null);
@@ -238,8 +243,8 @@ export function useBoardController({ host, navigation, services, params, default
     setSheet({ mode: "detail", key: itemKey(item) });
   }, [params, allItems, poolOf, setFilters]);
   useEffect(() => {
-    writePref(`project-notes.view.${host.id}`, JSON.stringify({ selection, boardLayout }));
-  }, [host.id, selection, boardLayout]);
+    writePref(`project-notes.view.${host.id}`, JSON.stringify({ selection, boardLayout, filterBarOpen }));
+  }, [host.id, selection, boardLayout, filterBarOpen]);
   const [needsTick, setNeedsTick] = useState(0);
   const foreground = useForeground();
   useEffect(() => foreground && launches?.directory ? launches.directory.subscribe(() => setNeedsTick(value => value + 1)) : undefined, [foreground, launches?.directory]);
@@ -390,6 +395,23 @@ export function useBoardController({ host, navigation, services, params, default
     } catch (error) { if (mounted.current) setOperationError(errorText(error)); }
   };
   const updateDraft = (fields: Partial<Editor["fields"]>) => setSheet(current => current?.mode === "editor" ? { ...current, editor: { ...current.editor, fields: { ...current.editor.fields, ...fields } } } : current);
+  const commitEdit = async (projectId: string, id: string, expectedRevision: number, fields: NoteFields, returnTo: string | null) => {
+    if (savingEditorRef.current) return;
+    savingEditorRef.current = true;
+    setSavingEditor(true);
+    try {
+      const result = await perform(projectId, { type: "update", id, expectedRevision, fields });
+      if (!result || !mounted.current) return;
+      setOperationError(null);
+      setFilters({ kind: fields.kind, includeTrash: false });
+      if (fields.kind === "task") openSection(`status:${fields.status}`);
+      setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
+      toast.show(t("board.saved"), { variant: "success" });
+    } finally {
+      savingEditorRef.current = false;
+      if (mounted.current) setSavingEditor(false);
+    }
+  };
   const save = async (start = false, override?: NoteFields, askAgent = false, workflowId?: string, profileId?: string) => {
     if (sheet?.mode !== "editor") return;
     const { editor: draft, returnTo } = sheet;
@@ -423,42 +445,42 @@ export function useBoardController({ host, navigation, services, params, default
       });
       return;
     }
-    if (savingEditorRef.current) return;
-    savingEditorRef.current = true;
-    setSavingEditor(true);
-    try {
-      const result = await perform(draft.projectId, { type: "update", id: draft.original!.id, expectedRevision: draft.original!.revision, fields });
-      if (!result || !mounted.current) return;
-      setOperationError(null);
-      setFilters({ kind: fields.kind, includeTrash: false });
-      if (fields.kind === "task") openSection(`status:${fields.status}`);
-      setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
-      toast.show(t("board.saved"), { variant: "success" });
-    } finally {
-      savingEditorRef.current = false;
-      if (mounted.current) setSavingEditor(false);
+    if (draft.original!.kind === "task" && draft.original!.status !== "done" && fields.status === "done") {
+      setConfirmDone({ kind: "editor", projectId: draft.projectId, id: draft.original!.id, expectedRevision: draft.original!.revision, fields, returnTo });
+      return;
     }
+    await commitEdit(draft.projectId, draft.original!.id, draft.original!.revision, fields, returnTo);
   };
-  // Web shortcuts, ignored while typing: n creates, f toggles the filter panel, Escape clears filters.
+  const resetViewFilters = useCallback(() => {
+    setFilters({ poolId: null, workType: "all", priority: "all" });
+    setSelection({ kind: "all" });
+  }, [setFilters]);
+  // Web shortcuts, ignored while typing: n creates, f toggles the filter bar, Escape clears active filters.
   useEffect(() => {
-    if (Platform?.OS !== "web" || typeof window === "undefined" || sheet !== null || designFocus !== null || designView || exportOpen || spaceOpen || archiveTab !== null || manageOpen) return;
+    if (Platform?.OS !== "web" || typeof window === "undefined" || sheet !== null || confirmDone !== null || designFocus !== null || designView || exportOpen || spaceOpen || archiveTab !== null || manageOpen) return;
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
       if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
       if (event.key === "n") { event.preventDefault(); openCreate(); }
-      else if (event.key === "f") { event.preventDefault(); setFilterPanelOpen(value => !value); }
-      else if (event.key === "Escape") clearFilters();
+      else if (event.key === "f") { event.preventDefault(); setFilterBarOpen(value => !value); }
+      else if (event.key === "Escape") resetViewFilters();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sheet, designFocus, designView, exportOpen, spaceOpen, archiveTab, manageOpen, clearFilters]);
+  }, [sheet, confirmDone, designFocus, designView, exportOpen, spaceOpen, archiveTab, manageOpen, resetViewFilters]);
   const selectedItems = useMemo(() => selectedItemsOf(activeItems, selectedIds), [activeItems, selectedIds]);
   const toggleSelect = (id: string) => setSelectedIds(current => { const next = new Set(current ?? []); if (next.has(id)) next.delete(id); else next.add(id); return next; });
-  const bulkChange = async (fields: (item: BoardItem) => Partial<NoteFields>) => {
-    if (bulkBusy || !selectedItems.length) return;
-    const done = await runBulkBoardOperations({ items: selectedItems, perform, setBusy: setBulkBusy, operationOf: item => ({ type: "update", id: item.id, expectedRevision: item.revision, fields: fields(item) }) });
+  const bulkChange = async (fields: (item: BoardItem) => Partial<NoteFields>, targets: BoardItem[] = selectedItems) => {
+    if (bulkBusy || !targets.length) return;
+    const done = await runBulkBoardOperations({ items: targets, perform, setBusy: setBulkBusy, operationOf: item => ({ type: "update", id: item.id, expectedRevision: item.revision, fields: fields(item) }) });
     if (done) { setSelectedIds(null); toast.show(t("library.updated", { count: done }), { variant: "success" }); }
+  };
+  const requestBulkDone = () => {
+    if (bulkBusy) return;
+    const pending = selectedItems.filter(item => item.kind === "task" && item.status !== "done");
+    if (!pending.length) return;
+    setConfirmDone({ kind: "bulk", items: pending });
   };
   const bulkDelete = async () => {
     if (bulkBusy || !selectedItems.length) return;
@@ -508,6 +530,38 @@ export function useBoardController({ host, navigation, services, params, default
     queryClient, hostId: host.id, openAgent, setOperationError, setPendingKey,
   });
 
+  const commitStatus = (item: BoardItem, next: TaskStatus) => {
+    // Another write is already on the wire: keep the tap from painting an optimistic state the single-write lock
+    // will immediately discard.
+    if (inFlight.current) return;
+    // Show the new status at once; the write confirms it (and a failure brings the stored board back).
+    const at = new Date().toISOString();
+    queryClient.setQueryData<DashboardData>(queryKey, current => current && {
+      ...current,
+      boards: current.boards.map(entry => entry.projectId !== item.projectId ? entry : {
+        ...entry,
+        items: entry.items.map(value => value.id !== item.id ? value : { ...value, status: next, updatedAt: at, completedAt: next === "done" ? at : null }),
+      }),
+    });
+    void perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields: { status: next } }, itemKey(item)).then(result => {
+      if (!result) { void queryClient.invalidateQueries({ queryKey }); return; }
+      void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] });
+      if (!mounted.current) return;
+      if (next === "done") { toast.show(t("lifecycle.archivedToast"), { variant: "success" }); return; }
+      if (item.status === "done") { toast.show(t("lifecycle.restoredToast"), { variant: "success" }); return; }
+      // On the board the card visibly changes column; in a list it may leave a collapsed section.
+      if (!boardView && sheet === null) toast.show(t("board.movedStatus", { status: STATUS_LABELS[next] }), { variant: "success" });
+    });
+  };
+  const submitConfirmDone = async () => {
+    const pending = confirmDone;
+    if (!pending) return;
+    setConfirmDone(null);
+    if (pending.kind === "single") { commitStatus(pending.item, "done"); return; }
+    if (pending.kind === "bulk") { await bulkChange(() => ({ status: "done" }), pending.items); return; }
+    await commitEdit(pending.projectId, pending.id, pending.expectedRevision, pending.fields, pending.returnTo);
+  };
+
   // Stable row callbacks that always run the latest handlers, so memoized rows skip unrelated re-renders.
   const latest = useRef<NoteActions>(null as unknown as NoteActions);
   latest.current = {
@@ -526,27 +580,10 @@ export function useBoardController({ host, navigation, services, params, default
       toast.show(t("board.restoredKind", { kind: KIND_LABELS[item.kind] }), { variant: "success" });
     }),
     status: (item, next) => {
-      // Another write is already on the wire: keep the tap from painting an optimistic state the single-write lock
-      // will immediately discard.
-      if (inFlight.current) return;
-      // Show the new status at once; the write confirms it (and a failure brings the stored board back).
-      const at = new Date().toISOString();
-      queryClient.setQueryData<DashboardData>(queryKey, current => current && {
-        ...current,
-        boards: current.boards.map(entry => entry.projectId !== item.projectId ? entry : {
-          ...entry,
-          items: entry.items.map(value => value.id !== item.id ? value : { ...value, status: next, updatedAt: at, completedAt: next === "done" ? at : null }),
-        }),
-      });
-      void perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields: { status: next } }, itemKey(item)).then(result => {
-        if (!result) { void queryClient.invalidateQueries({ queryKey }); return; }
-        void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] });
-        if (!mounted.current) return;
-        if (next === "done") { toast.show(t("lifecycle.archivedToast"), { variant: "success" }); return; }
-        if (item.status === "done") { toast.show(t("lifecycle.restoredToast"), { variant: "success" }); return; }
-        // On the board the card visibly changes column; in a list it may leave a collapsed section.
-        if (!boardView && sheet === null) toast.show(t("board.movedStatus", { status: STATUS_LABELS[next] }), { variant: "success" });
-      });
+      if (inFlight.current || item.status === next) return;
+      // Completing a task archives its Space/session per TaskLifecycle, so always require explicit confirmation first.
+      if (item.kind === "task" && next === "done") { setConfirmDone({ kind: "single", item }); return; }
+      commitStatus(item, next);
     },
     update: (item, fields) => void perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields }, itemKey(item)),
   };
@@ -571,7 +608,7 @@ export function useBoardController({ host, navigation, services, params, default
     boardLayout, setBoardLayout, compact, width, visible, kind, counts, kindCounts, activeItems, trashedItems, allItems, visibleItems, scoped, byStatus,
     boardView, mobileBoard, showPool,
     projects, repos, projectOf, projectName, poolOf, poolById, poolLabel, asProject, repoIdsFor, reposFor, defaultRepoFor, knownTags,
-    search, setSearch, needle, settledSearch, clearFilters, filterPanelOpen, setFilterPanelOpen,
+    search, setSearch, needle, settledSearch, clearFilters, resetViewFilters, filterBarOpen, setFilterBarOpen, confirmDone, setConfirmDone, submitConfirmDone,
     spaceEntries, spaceMode, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel,
     designs, designIds, designLibrary, rawDesigns, designFocus, setDesignFocus, openDesignEntry, closeDesignFocus, openDesign, openDesignArtboard, openDesignReport,
     view, designView, switchView,
@@ -583,7 +620,7 @@ export function useBoardController({ host, navigation, services, params, default
     launchItem, launchOpen, closeLaunch, chooseAgent,
     bindItem, setBindItem, purgeItem, setPurgeItem, purging, confirmPurge, actionPurge, actionEmptyTrash,
     operationError, setOperationError, pendingKey, selectedIds, setSelectedIds, selectedItems, toggleSelect,
-    moving, setMoving, bulkBusy, bulkChange, bulkDelete, moveSelected, cardMenu, setCardMenu,
+    moving, setMoving, bulkBusy, bulkChange, requestBulkDone, bulkDelete, moveSelected, cardMenu, setCardMenu,
     launches, openAgent, openWorkspace, quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, quickNote, changeQuick, quickFor,
     restoreVersion, repairHistory, unbindWorkspaceFrom, openDetail, startNote, actions, filing,
     unavailable, unavailableText,

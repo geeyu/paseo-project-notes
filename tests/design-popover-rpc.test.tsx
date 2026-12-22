@@ -192,6 +192,33 @@ describe("DesignPopover RPC routing", () => {
     await act(async () => tree.unmount());
   });
 
+  it("asks for confirmation in TaskDialog before marking a task done", async () => {
+    probe.platform = "web";
+    const writes: unknown[] = [];
+    const external = vi.fn(async (contract: PluginRpcContract, input: unknown) => {
+      if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: [{ id: "task-1", projectId: "prj_x", kind: "task", title: "登录页崩溃", body: "点不动", status: "doing", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: null, repoId: null, workType: "bug", completedAt: null, revision: 1, createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z", deletedAt: null }] }] };
+      if (contract.name === "project-notes.write") { writes.push(input); return { board: { projectId: "prj_x", revision: 2, items: [] }, itemId: "task-1", replayed: false }; }
+      throw new Error(`unexpected ${contract.name}: ${JSON.stringify(input)}`);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = await act(async () => create(createElement(QueryClientProvider, { client },
+      createElement(TaskDialog, { ...props, layout: { compact: false, platform: "web" as const }, rpc: external as unknown as CallRpc }))));
+    await vi.waitFor(() => {
+      expect(tree.root.findAll(node => node.props.accessibilityLabel === "已完成").length).toBeGreaterThan(0);
+    });
+    await act(async () => tree.root.find(node => node.props.accessibilityLabel === "已完成").props.onPress());
+    expect(writes).toHaveLength(0);
+    expect(tree.root.findAll(node => node.props.testID === "task-dialog-confirm-done")).toHaveLength(1);
+    await act(async () => tree.root.find(node => node.props.testID === "confirm-done-cancel").props.onPress());
+    expect(writes).toHaveLength(0);
+    expect(tree.root.findAll(node => node.props.testID === "task-dialog-confirm-done")).toHaveLength(0);
+    await act(async () => tree.root.find(node => node.props.accessibilityLabel === "已完成").props.onPress());
+    await act(async () => tree.root.find(node => node.props.testID === "confirm-done-submit").props.onPress());
+    expect(writes).toHaveLength(1);
+    expect(writes[0]).toMatchObject({ projectId: "prj_x", operation: { type: "update", id: "task-1", fields: { status: "done" } } });
+    await act(async () => tree.unmount());
+  });
+
   it("stays strictly scoped to the current task or Space in latest mode and never crosses Spaces", async () => {
     probe.workspaceDesignKey = null;
     probe.designs = [

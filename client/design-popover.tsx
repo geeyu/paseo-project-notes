@@ -313,12 +313,20 @@ function TaskDialogBody({ theme, host, layout, itemId, openScreen, callRpc }: Ta
   const query = useQuery({ queryKey: ["project-notes", "task-dialog", host.id, itemId], queryFn: () => callRpc(readDashboardRpc, {}), staleTime: 5_000, refetchOnWindowFocus: false, retry: false });
   const item = query.data && !query.data.unchanged ? query.data.boards.flatMap(board => board.items).find(entry => entry.id === itemId) ?? null : null;
   const [busy, setBusy] = useState(false);
+  const [confirmDone, setConfirmDone] = useState(false);
+  useEffect(() => { setConfirmDone(false); }, [itemId, item?.status]);
   const change = async (patch: { status?: BoardItem["status"]; priority?: BoardItem["priority"] }) => {
     if (!item || busy) return;
     setBusy(true);
     try { await callRpc(writeBoardRpc, { projectId: item.projectId, requestId: `dialog-${item.id}-${Date.now()}`, operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: patch } }); await query.refetch(); }
     catch { /* refresh shows the latest state */ }
     finally { setBusy(false); }
+  };
+  const onPressStatus = (status: BoardItem["status"]) => {
+    if (!item || busy || status === item.status) return;
+    if (status === "done") { setConfirmDone(true); return; }
+    setConfirmDone(false);
+    void change({ status });
   };
   // The native bottom sheet already draws the handle and close button; a second 48px header only pushes the task down.
   const native = Platform.OS !== "web";
@@ -332,12 +340,20 @@ function TaskDialogBody({ theme, host, layout, itemId, openScreen, callRpc }: Ta
     : <View style={{ paddingBottom: space.lg }}>
       <View style={{ paddingHorizontal: space.lg, paddingTop: native ? space.sm : space.md, paddingBottom: space.md, gap: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
         <Text selectable style={{ color: colors.foreground, fontSize: 18, lineHeight: 25, fontWeight: "600" }}>{item.title}</Text>
-        <View style={{ flexDirection: "row", gap: space.xs }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
           {(["todo", "doing", "done"] as const).map(status => <Button key={status} theme={theme} label={t(status === "todo" ? "boot.chatFooterTodo" : status === "doing" ? "boot.chatFooterDoing" : "boot.chatFooterDone")}
-            size="sm" variant={item.status === status ? "primary" : "secondary"} disabled={busy} onPress={() => void change({ status })} />)}
+            size="sm" variant={item.status === status ? "primary" : "secondary"} disabled={busy} onPress={() => onPressStatus(status)} />)}
           <Button theme={theme} label={t("ui.priority")} icon="Flag" size="sm" variant={item.priority === "high" ? "primary" : "secondary"} disabled={busy} onPress={() => void change({ priority: item.priority === "high" ? "normal" : "high" })} />
           {openScreen ? <Button theme={theme} label={t("boot.backToNotesLabel")} icon="ArrowUpRight" size="sm" onPress={() => { closeDesignDialog(); openScreen({ screenId: "notes", params: { itemId } }); }} /> : null}
         </View>
+        {confirmDone ? <View testID="task-dialog-confirm-done" style={{ gap: space.sm, paddingTop: space.xs }}>
+          <Banner theme={theme} tone="warning" message={t("board.confirmDoneWarning", { title: item.title })} />
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+            <Button theme={theme} label={t("board.cancel")} size="sm" disabled={busy} onPress={() => setConfirmDone(false)} testID="confirm-done-cancel" />
+            <Button theme={theme} label={t("board.confirmDoneAction")} icon="Check" size="sm" tone="warning" variant="secondary" busy={busy}
+              onPress={() => { setConfirmDone(false); void change({ status: "done" }); }} testID="confirm-done-submit" />
+          </View>
+        </View> : null}
       </View>
       <View style={{ padding: space.lg, gap: space.md }}>
         {item.body ? <NoteBody theme={theme} body={readableBody(item.body)} hostId={host.id} /> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body, lineHeight: 22 }}>{t("detail.noBody")}</Text>}

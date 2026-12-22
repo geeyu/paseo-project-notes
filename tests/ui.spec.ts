@@ -70,17 +70,14 @@ test("create: 创建并开始 writes a doing task and starts it without launch s
   expect(created).toMatchObject({ status: "doing", repoId: "prj_web", body: "登录页点击提交没有反应，需要修复" });
 });
 
-test("create: a new card is visible even when a type filter or search would hide it", async ({ page }) => {
+test("create: a new card stays visible under an active type filter when created from the filter bar", async ({ page }) => {
   await open(page);
-  await page.getByRole("button", { name: "筛选", exact: true }).click();
   await page.getByTestId("filter-worktype-requirement").click();
-  await page.getByRole("button", { name: "应用筛选", exact: true }).click();
-  await page.getByRole("textbox", { name: "搜索任务" }).fill("找不到我");
   await button(page, "新建任务").click();
   const dialog = page.getByRole("dialog", { name: "新建任务" });
-  await dialog.getByRole("textbox", { name: "正文" }).fill("修复登录页崩溃");
+  await dialog.getByRole("textbox", { name: "正文" }).fill("补充导出进度提示");
   await dialog.getByRole("button", { name: "创建", exact: true }).click();
-  await expect(button(page, "修复登录页崩溃")).toBeVisible();
+  await expect(button(page, "补充导出进度提示")).toBeVisible();
 });
 
 test("detail: meta sits above the body, the mixed action box is gone, and the more menu holds the secondary actions", async ({ page }, info) => {
@@ -151,16 +148,17 @@ test("edit: from the detail sheet, one update with the item's revision, back to 
   expect(updated[0]!.input.operation).toMatchObject({ type: "update", expectedRevision: 1, fields: { title: "整理 2.0 迁移后的发布清单与回滚步骤", kind: "task", status: "todo" } });
 });
 
-test("status: the glyph advances a task with one write and does not open the card", async ({ page }) => {
+test("status: card glyphs are read-only and marking a task done in detail requires confirmation", async ({ page }) => {
   await open(page);
-  await button(page, "整理 2.0 迁移后的发布清单：移到进行中").click();
-  await expect(button(page, "整理 2.0 迁移后的发布清单：移到已完成")).toBeVisible();
-  await expect(page.getByRole("dialog")).toHaveCount(0);
-  const changed = await writes(page);
-  expect(changed.map(call => call.input.operation)).toEqual([expect.objectContaining({ type: "update", expectedRevision: 1, fields: { status: "doing" } })]);
-  // In the detail sheet the same change is one tap on the status control.
+  await expect(page.getByRole("button", { name: /移到进行中|移到已完成/ })).toHaveCount(0);
   await button(page, "整理 2.0 迁移后的发布清单").click();
+  await page.getByRole("tablist", { name: "状态", exact: true }).getByRole("tab", { name: "进行中", exact: true }).click();
+  await expect.poll(async () => (await writes(page)).length).toBe(1);
+  expect((await writes(page))[0]!.input.operation).toMatchObject({ expectedRevision: 1, fields: { status: "doing" } });
   await page.getByRole("tablist", { name: "状态", exact: true }).getByRole("tab", { name: "已完成", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "确认标记完成" })).toBeVisible();
+  expect(await writes(page)).toHaveLength(1);
+  await page.getByTestId("confirm-done-submit").click();
   await expect.poll(async () => (await writes(page)).length).toBe(2);
   expect((await writes(page))[1]!.input.operation).toMatchObject({ expectedRevision: 2, fields: { status: "done" } });
 });
@@ -263,14 +261,16 @@ test("phone: status tabs page through 进行中 / 待办 / 已完成 on tinted g
   expect(new Set(grounds as string[]).size).toBe(3);
   await done.click();
   await expect(done).toHaveAttribute("aria-selected", "true");
-  // The toolbar filter button opens a scrollable modal with only pool, type and priority.
+  // The filter bar sits directly below the toolbar by default and collapses/expands from the filter button.
+  await expect(page.getByTestId("filter-bar")).toBeVisible();
+  await expect(page.getByTestId("project-scope")).toBeVisible();
+  await expect(page.getByTestId("quick-needs")).toBeVisible();
+  await expect(page.getByTestId("filter-worktype-bug")).toBeVisible();
+  await expect(page.getByTestId("filter-priority-high")).toBeVisible();
   await button(page, "筛选").click();
-  await expect(page.getByTestId("filter-panel")).toBeVisible();
-  await expect(page.getByTestId("filter-pool-all")).toBeVisible();
-  await expect(page.getByRole("button", { name: "应用筛选", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "今天", exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "应用筛选", exact: true }).click();
-  await expect(page.getByTestId("filter-panel")).toHaveCount(0);
+  await expect(page.getByTestId("filter-bar")).toHaveCount(0);
+  await button(page, "筛选").click();
+  await expect(page.getByTestId("filter-bar")).toBeVisible();
 });
 
 test("design gallery: project view shows a square gallery, status filters, search and card actions", async ({ page }, info) => {
@@ -301,11 +301,10 @@ test("design gallery: project view shows a square gallery, status filters, searc
     await expect(page.getByRole("button", { name: /^灵感 \(\d+\)$/ })).toBeVisible();
     await expect(page.getByRole("button", { name: /^指令 \(\d+\)$/ })).toBeVisible();
     await page.getByRole("button", { name: /^设计 \(\d+\)$/ }).click();
-    await button(page, "筛选").click();
-    await expect(page.getByTestId("filter-pool-all")).toBeVisible();
-    await expect(page.getByTestId("filter-worktype-all")).toHaveCount(0);
-    await expect(page.getByTestId("filter-priority-all")).toHaveCount(0);
-    await page.getByRole("button", { name: "应用筛选", exact: true }).click();
+    await expect(page.getByTestId("filter-bar")).toBeVisible();
+    await expect(page.getByTestId("project-scope")).toBeVisible();
+    await expect(page.getByTestId("filter-worktype-bug")).toHaveCount(0);
+    await expect(page.getByTestId("filter-priority-high")).toHaveCount(0);
   }
   await button(page, "更多操作：拍照诊断核心链路架构").click();
   await expect(page.getByRole("button", { name: "打开画布", exact: true })).toBeVisible();

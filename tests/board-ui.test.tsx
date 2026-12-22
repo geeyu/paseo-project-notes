@@ -211,12 +211,12 @@ describe("NotesSurface polling", () => {
       return { board: serverBoard, itemId, replayed: false };
     });
     const callsBefore = dashboardCalls().length;
-    await press(root, "上线检查：移到进行中");
+    await press(root, "上线检查");
+    await press(root, "进行中");
     expect(host.calls.find(call => call.method === "project-notes.write")!.input).toMatchObject({ projectId: "prj_git", operation: { type: "update", id: itemId, expectedRevision: 1, fields: { status: "doing" } } });
     expect(dashboardCalls()).toHaveLength(callsBefore);
-    // The card now shows 进行中: its status glyph offers the next step.
-    expect(root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "上线检查：移到进行中")).toHaveLength(0);
-    expect(root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "上线检查：移到已完成")).toHaveLength(1);
+    // The card now shows 进行中 via its read-only glyph.
+    expect(root.find(node => is(node, "View") && node.props.testID === `note-status-${itemId}`).props.accessibilityLabel).toBe("进行中");
     await advance(8_000);
     expect(dashboardCalls()).toHaveLength(callsBefore + 1);
   });
@@ -270,36 +270,62 @@ describe("unavailable boards", () => {
 });
 
 describe("NotesSurface actions", () => {
-  it("advances a task from its status glyph with one write, ignoring taps while that write is in flight", async () => {
+  it("keeps card and row status glyphs read-only and ignores duplicate detail status writes in flight", async () => {
     let release: () => void = () => {};
     applyWrites();
     const apply = host.handlers.get("project-notes.write")!;
     host.handlers.set("project-notes.write", input => new Promise(resolve => { release = () => resolve(apply(input)); }));
     const root = await mount();
-    const toggle = pressables(root, "上线检查：移到进行中")[0]!;
-    await act(async () => { toggle.props.onPress(); toggle.props.onPress(); });
+    // Cards and rows display a read-only status glyph with no one-tap status cycling Pressable.
+    const glyph = () => root.find(node => is(node, "View") && node.props.testID === `note-status-${itemId}`);
+    expect(glyph().props.accessibilityLabel).toBe("待办");
+    expect(glyph().findAll(node => is(node, "Pressable"))).toHaveLength(0);
+    expect(root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").includes("移到"))).toHaveLength(0);
+
+    await press(root, "上线检查");
+    const doingTab = root.find(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "进行中");
+    await act(async () => { doingTab.props.onPress(); doingTab.props.onPress(); });
     expect(writes()).toHaveLength(1);
-    // The card already shows the next status, and its glyph stays disabled until the write settles.
-    expect(pressables(root, "上线检查：移到已完成")[0]!.props.disabled).toBe(true);
+    expect(glyph().props.accessibilityLabel).toBe("进行中");
     await act(async () => { release(); });
     await advance(0);
     expect(writes()).toHaveLength(1);
-    expect(pressables(root, "上线检查：移到已完成")).toHaveLength(1);
+    expect(glyph().props.accessibilityLabel).toBe("进行中");
   });
 
-  it("shows the next status as soon as the glyph is tapped, before the write answers", async () => {
+  it("requires explicit confirmation before marking a task done from detail, bulk bar, or editor", async () => {
     applyWrites();
-    const apply = host.handlers.get("project-notes.write")!;
-    let release: () => void = () => {};
-    host.handlers.set("project-notes.write", input => new Promise(resolve => { release = () => resolve(apply(input)); }));
     const root = await mount();
-    await press(root, "上线检查：移到进行中");
-    expect(pressables(root, "上线检查：移到进行中")).toHaveLength(0);
-    expect(pressables(root, "上线检查：移到已完成")).toHaveLength(1);
-    expect(writes()).toHaveLength(1);
-    await act(async () => { release(); });
+    // 1) Detail StatusSegmented -> 已完成 requires confirmation warning that Space will end.
+    await press(root, "上线检查");
+    const doneTab = () => root.find(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "已完成");
+    await act(async () => doneTab().props.onPress());
+    expect(writes()).toHaveLength(0);
+    expect(texts(root).some(text => text.includes("会自动结束并归档关联的 Space"))).toBe(true);
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "confirm-done-cancel").props.onPress());
+    expect(writes()).toHaveLength(0);
+
+    // 2) Editor save with status=done also asks for confirmation.
+    await press(root, "编辑");
+    const editorDoneTab = root.findAll(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "已完成").at(-1)!;
+    await act(async () => editorDoneTab.props.onPress());
+    await press(root, "保存");
+    expect(writes()).toHaveLength(0);
+    expect(texts(root).some(text => text.includes("会自动结束并归档关联的 Space"))).toBe(true);
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "confirm-done-cancel").props.onPress());
+    await press(root, "取消");
+    await press(root, "关闭");
+
+    // 3) Bulk bar 标记完成 requires confirmation, then commits on confirm.
+    await press(root, "多选");
+    await press(root, "选择：上线检查");
+    await press(root, "标记完成");
+    expect(writes()).toHaveLength(0);
+    expect(texts(root).some(text => text.includes("将选中的 1 项任务标记为已完成"))).toBe(true);
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "confirm-done-submit").props.onPress());
     await advance(0);
-    expect(pressables(root, "上线检查：移到已完成")).toHaveLength(1);
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0]!.input.operation).toMatchObject({ type: "update", id: itemId, fields: { status: "done" } });
   });
 
   it("creates a note from the same form as edit: title and body, closes before the write returns", async () => {
@@ -466,8 +492,12 @@ describe("NotesSurface actions", () => {
   it("retains the last server revision and requests only locally written projects on the next poll", async () => {
     applyWrites();
     const root = await mount();
-    await press(root, "上线检查：移到进行中"); await advance(0);
-    await press(root, "上线检查：移到已完成"); await advance(0);
+    await press(root, "上线检查");
+    await press(root, "进行中"); await advance(0);
+    const doneTab = root.find(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "已完成");
+    await act(async () => doneTab.props.onPress());
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "confirm-done-submit").props.onPress());
+    await advance(0);
     await advance(8_000);
     expect(dashboardCalls().at(-1)!.input).toEqual({ revision: "rev-1", refreshProjectIds: ["prj_git"] });
     await advance(8_000);
@@ -628,9 +658,9 @@ describe("colour semantics", () => {
   it("draws an in-progress card's status glyph in blue", async () => {
     serverBoard = { ...board(1), items: [{ ...board(1).items[0]!, status: "doing" }] };
     const root = await mount();
-    const toggle = pressables(root, "上线检查：移到已完成")[0]!;
+    const indicator = root.find(node => is(node, "View") && node.props.testID === `note-status-${itemId}`);
     const flat = (style: unknown): Record<string, unknown> => Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
-    const ring = toggle.findAll(node => is(node, "View") && flat(node.props.style).borderWidth !== undefined)[0]!;
+    const ring = indicator.findAll(node => is(node, "View") && flat(node.props.style).borderWidth !== undefined)[0]!;
     expect(flat(ring.props.style).borderColor).toBe(hue(theme, "blue"));
   });
 });
@@ -705,32 +735,36 @@ describe("desktop primary actions", () => {
 });
 
 describe("minimal settings and filter entry points", () => {
-  it("removes project settings from the more menu and opens filters as a scrollable modal with reset/apply", async () => {
+  it("removes project settings from the more menu and shows a collapsible filter bar below the toolbar", async () => {
     const root = await mount();
     await press(root, "更多操作");
     expect(texts(root)).not.toContain("项目设置");
     expect(root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "项目设置")).toHaveLength(0);
     await press(root, "更多操作");
+    // Dedicated filter bar is visible below the toolbar by default with high-frequency controls inline.
+    expect(root.findAll(node => node.props.testID === "filter-bar")).toHaveLength(1);
+    expect(root.find(node => node.props.testID === "project-scope")).toBeDefined();
+    expect(root.find(node => node.props.testID === "quick-needs")).toBeDefined();
+    expect(root.find(node => node.props.testID === "filter-worktype-requirement")).toBeDefined();
+    expect(root.find(node => node.props.testID === "filter-worktype-bug")).toBeDefined();
+    expect(root.find(node => node.props.testID === "filter-worktype-chore")).toBeDefined();
+    expect(root.find(node => node.props.testID === "filter-priority-high")).toBeDefined();
+    // Clicking the filter toggle collapses and re-expands the bar.
     await press(root, "筛选");
-    const panel = root.find(node => node.props.testID === "filter-panel");
-    expect(panel).toBeDefined();
-    // The panel sits inside a ScrollView modal, not squeezing the board.
-    expect(root.findAll(node => is(node, "ScrollView") && node.findAll(child => child.props.testID === "filter-panel").length > 0).length).toBeGreaterThan(0);
-    await press(root, "应用筛选");
-    expect(root.findAll(node => node.props.testID === "filter-panel")).toHaveLength(0);
+    expect(root.findAll(node => node.props.testID === "filter-bar")).toHaveLength(0);
+    await press(root, "筛选");
+    expect(root.findAll(node => node.props.testID === "filter-bar")).toHaveLength(1);
   });
 
-  it("exposes project management from the more menu and from the filter panel on phones", async () => {
+  it("exposes project management from the more menu and from the filter bar project scope", async () => {
     const root = await mount();
     await press(root, "更多操作");
     await press(root, "项目管理");
     expect(texts(root)).toContain("为任务分类归属，并配置默认关联的代码仓库。");
 
     await press(root, "关闭");
-    await press(root, "筛选");
-    expect(root.findAll(node => node.props.testID === "filter-panel")).toHaveLength(1);
-    await press(root, "管理");
-    expect(root.findAll(node => node.props.testID === "filter-panel")).toHaveLength(0);
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "project-scope").props.onPress());
+    await press(root, "项目管理");
     expect(texts(root)).toContain("为任务分类归属，并配置默认关联的代码仓库。");
   });
 
@@ -812,48 +846,46 @@ describe("pool name input", () => {
 });
 
 describe("project scope and quick filters", () => {
-  it("shows 全部项目 in design and non-task views and syncs the filter panel project scope", async () => {
+  it("shows 全部项目 in design and non-task views and syncs the filter bar project scope", async () => {
     const root = await mount();
     await press(root, "设计");
     await advance(0);
-    const scope = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("项目："))[0]!;
+    const scope = root.find(node => is(node, "Pressable") && node.props.testID === "project-scope");
     expect(scope.props.accessibilityLabel).toBe("项目：全部项目");
     await act(async () => scope.props.onPress());
     await press(root, "Git 项目");
     await press(root, "任务");
     await advance(0);
-    expect(root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "项目：Git 项目").length).toBeGreaterThan(0);
-    await press(root, "筛选");
-    expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git").props.accessibilityState).toMatchObject({ selected: true });
-    await press(root, "全部");
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "project-scope").props.accessibilityLabel).toBe("项目：Git 项目");
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "quick-clear").props.onPress());
     await act(async () => { await Promise.resolve(); });
-    const scopeAfter = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("项目："))[0]!;
-    expect(scopeAfter.props.accessibilityLabel).toBe("项目：全部任务");
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "project-scope").props.accessibilityLabel).toBe("项目：全部任务");
   });
 
-  it("shows the project scope entry and 需要处理 / 缺陷 quick chips on phones", async () => {
+  it("shows the full inline filter bar with project scope, 需要处理, type and priority chips on phones", async () => {
     const root = await mount(true);
+    expect(root.findAll(node => node.props.testID === "filter-bar")).toHaveLength(1);
     expect(root.findAll(node => node.props.testID === "project-scope").length).toBeGreaterThan(0);
     const needs = root.find(node => node.props.testID === "quick-needs");
-    const bugs = root.find(node => node.props.testID === "quick-bugs");
+    const bug = root.find(node => node.props.testID === "filter-worktype-bug");
     expect(needs).toBeDefined();
-    expect(bugs).toBeDefined();
+    expect(bug).toBeDefined();
     await act(async () => needs.props.onPress());
     expect(texts(root).join("\n")).not.toContain("上线检查");
-    await act(async () => bugs.props.onPress());
+    await act(async () => needs.props.onPress());
+    await act(async () => bug.props.onPress());
     await act(async () => { await Promise.resolve(); });
     expect(texts(root).join("\n")).not.toContain("上线检查");
   });
 
-  it("preserves active filters after creating a new task until explicitly cleared", async () => {
+  it("preserves active filters after creating a new task and shows them when the filter bar is collapsed", async () => {
     applyWrites();
     const root = await mount();
-    await press(root, "筛选");
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "project-scope").props.onPress());
     await press(root, "Git 项目");
     await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "filter-priority-high").props.onPress());
-    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "filter-apply").props.onPress());
-    expect(root.findAll(node => is(node, "View") && node.props.testID === "active-filter-pool").length).toBe(1);
-    expect(root.findAll(node => is(node, "View") && node.props.testID === "active-filter-priority").length).toBe(1);
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-priority-high").props.accessibilityState).toMatchObject({ selected: true });
+    expect(root.findAll(node => is(node, "Pressable") && node.props.testID === "quick-clear")).toHaveLength(1);
 
     await press(root, "新建任务");
     const body = root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文");
@@ -861,9 +893,12 @@ describe("project scope and quick filters", () => {
     await press(root, "创建");
     await advance(0);
 
-    // Active pool and priority filters stay visible above the board after task creation.
-    expect(root.findAll(node => is(node, "View") && node.props.testID === "active-filter-pool").length).toBe(1);
-    expect(root.findAll(node => is(node, "View") && node.props.testID === "active-filter-priority").length).toBe(1);
+    // Active pool and priority filters stay active after task creation and remain visible if the filter bar is collapsed.
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "project-scope").props.accessibilityLabel).toBe("项目：Git 项目");
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-priority-high").props.accessibilityState).toMatchObject({ selected: true });
+    await press(root, "筛选");
+    expect(root.findAll(node => is(node, "View") && node.props.testID === "active-filter-pool")).toHaveLength(1);
+    expect(root.findAll(node => is(node, "View") && node.props.testID === "active-filter-priority")).toHaveLength(1);
     expect(writes().at(-1)!.input.operation).toMatchObject({
       type: "create",
       fields: { kind: "task", priority: "high", poolId: "prj_git" },

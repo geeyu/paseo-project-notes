@@ -44,13 +44,14 @@ export function ScopeSelect({ theme, pools, filters, stats, needsCount, value, o
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{title}</Text>
       {count !== undefined ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{count}</Text> : null}
     </Pressable>;
+  const active = value.kind !== "all";
   return <>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("taxonomyUi.scopeSelect", { name: label })} accessibilityState={{ expanded: open, disabled }} disabled={disabled} onPress={() => setOpen(true)}
-      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 32, maxWidth: compact ? 132 : 220, paddingHorizontal: space.sm, borderRadius: radius.md,
-        borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1, opacity: disabled ? 0.55 : 1 })}>
-      <Icon name="FolderTree" size={14} color={colors.foregroundMuted} />
-      <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{label}</Text>
-      <Icon name="ChevronDown" size={13} color={colors.foregroundMuted} />
+    <Pressable testID="project-scope" accessibilityRole="button" accessibilityLabel={t("taxonomyUi.scopeSelect", { name: label })} accessibilityState={{ expanded: open, disabled, selected: active }} disabled={disabled} onPress={() => setOpen(true)}
+      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 30, maxWidth: compact ? 148 : 220, paddingHorizontal: space.sm, borderRadius: radius.full,
+        borderWidth: hairline, borderColor: active ? toneColor(theme, "accent", "line") : colors.border, backgroundColor: active ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1, opacity: disabled ? 0.55 : 1 })}>
+      <Icon name="FolderTree" size={13} color={active ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
+      <Text numberOfLines={1} style={{ color: active ? toneColor(theme, "accent", "text") : colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{label}</Text>
+      <Icon name="ChevronDown" size={13} color={active ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
     </Pressable>
     <Modal title={t("taxonomyUi.scopeTitle")} open={open} onOpenChange={setOpen}>
       <Modal.Content contentContainerStyle={{ padding: space.md, gap: 2 }}>
