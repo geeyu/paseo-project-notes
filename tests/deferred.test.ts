@@ -219,4 +219,115 @@ describe("project-notes.deferred RPCs", () => {
       await cleanup();
     });
   });
+
+  describe("Paseo 0.22 native AgentQueue delegation", () => {
+    function nativeTarget(provider: string, status = "running", permissions: { id: string }[] = []) {
+      const agent = { id: "agent-1", provider, status, pendingPermissions: permissions, activeTurn: status === "running" ? { turnId: "turn-1" } : null, archivedAt: null as string | null, lastUserMessageAt: "2026-10-12T09:00:00.000Z" };
+      const sent: unknown[][] = [];
+      const queueItems: Array<{ id: string; text: string }> = [];
+      const listeners = new Set<(state: { held: boolean; items: Array<{ id: string }> }) => void>();
+      const emit = () => {
+        const snapshot = { held: false, items: queueItems.map(item => ({ id: item.id })) };
+        for (const fn of listeners) fn(snapshot);
+      };
+      const withdrawn: string[] = [];
+      const promoted: Array<{ messageId: string; behavior: string }> = [];
+      let dispatchingId: string | null = null;
+
+      const paseo = {
+        agents: {
+          ref: () => ({
+            refresh: async () => ({ agent: { ...agent } }),
+            send: async (text: string, options: { activeTurnBehavior: string; messageId: string }) => {
+              sent.push([text, options]);
+              if (options.activeTurnBehavior === "queue" && agent.status === "running") {
+                queueItems.push({ id: options.messageId, text });
+                emit();
+              }
+            },
+            timeline: { refetch: async () => ({ entries: [] }) },
+            queue: {
+              list: async () => ({ held: false, items: queueItems.map(item => ({ id: item.id })) }),
+              withdraw: async (messageId: string) => {
+                if (dispatchingId === messageId) return { withdrawn: false as const, reason: "already_dispatching" as const };
+                const idx = queueItems.findIndex(item => item.id === messageId);
+                if (idx === -1) return { withdrawn: false as const, reason: "not_found" as const };
+                const [item] = queueItems.splice(idx, 1);
+                withdrawn.push(messageId);
+                emit();
+                return { withdrawn: true as const, item: { id: item!.id } };
+              },
+              promote: async (messageId: string, behavior: "steer" | "interrupt") => {
+                const idx = queueItems.findIndex(item => item.id === messageId);
+                if (idx === -1) return { promoted: false as const, reason: "not_found" as const };
+                queueItems.splice(idx, 1);
+                promoted.push({ messageId, behavior });
+                emit();
+                return { promoted: true as const, dispatchedIds: [messageId] };
+              },
+              subscribe: (listener: (state: { held: boolean; items: Array<{ id: string }> }) => void) => {
+                listeners.add(listener);
+                return () => { listeners.delete(listener); };
+              },
+            },
+          }),
+        },
+      };
+      return {
+        agent, sent, queueItems, withdrawn, promoted,
+        setDispatching: (id: string | null) => { dispatchingId = id; },
+        dispatchAll: () => { queueItems.splice(0); Object.assign(agent, { status: "idle", activeTurn: null }); emit(); },
+        paseo: paseo as unknown as PaseoApi,
+      };
+    }
+
+    it("delegates plain follow-ups to Paseo native AgentQueue and settles automatically via queue.subscribe", async () => {
+      const { call, cleanup } = await plugin();
+      const a = nativeTarget("example-provider", "running");
+      const queued = await call(notesDeferred.enqueue, { agentId: "agent-1", text: "等这轮完", messageId: "native-001" }, a.paseo);
+      expect(queued).toMatchObject({ messageId: "native-001", state: "queued" });
+      expect(a.sent).toEqual([["等这轮完", { activeTurnBehavior: "queue", messageId: "native-001" }]]);
+      expect(a.queueItems.map(i => i.id)).toEqual(["native-001"]);
+
+      // Daemon finishes active turn and dispatches the native queue entry: subscription settles ledger immediately.
+      a.dispatchAll();
+      await vi.waitFor(async () => {
+        const listed = await call(notesDeferred.list, { agentId: "agent-1" }, a.paseo);
+        expect(listed).toMatchObject([{ messageId: "native-001", state: "sent" }]);
+      });
+      await cleanup();
+    });
+
+    it("withdraws from native AgentQueue on cancel and rejects when already_dispatching", async () => {
+      const { call, cleanup } = await plugin();
+      const a = nativeTarget("example-provider", "running");
+      await call(notesDeferred.enqueue, { agentId: "agent-1", text: "可取消", messageId: "native-002" }, a.paseo);
+      a.setDispatching("native-002");
+      await expect(call(notesDeferred.cancel, { messageId: "native-002" }, a.paseo)).rejects.toThrow("来不及取消");
+
+      a.setDispatching(null);
+      expect(await call(notesDeferred.cancel, { messageId: "native-002" }, a.paseo)).toMatchObject({ messageId: "native-002", state: "canceled" });
+      expect(a.withdrawn).toEqual(["native-002"]);
+      await cleanup();
+    });
+
+    it("promotes native AgentQueue entries on resume(..., { now: true }) and holds approval-blocked messages locally", async () => {
+      const home = await mkdtemp(join(tmpdir(), "notes-native-queue-"));
+      homes.push(home);
+      const ledger = new DeferredSend({ file: join(home, "deferred-send.json"), capabilities: () => ({ steerable: ["codex"], slashSteerable: [] }) });
+      try {
+        const a = nativeTarget("codex", "running");
+        await ledger.enqueue({ agentId: "agent-1", text: "立刻插话", messageId: "native-003" }, a.paseo as never);
+        expect(await ledger.resume("native-003", a.paseo as never, { now: true })).toMatchObject({ messageId: "native-003", state: "sent" });
+        expect(a.promoted).toEqual([{ messageId: "native-003", behavior: "steer" }]);
+
+        // When permissions are pending, message stays plugin-queued so it never cancels approvals.
+        const b = nativeTarget("codex", "running", [{ id: "perm-1" }]);
+        await ledger.enqueue({ agentId: "agent-2", text: "等审批完", messageId: "native-004" }, b.paseo as never);
+        expect(b.sent).toEqual([]);
+      } finally {
+        ledger.stop();
+      }
+    });
+  });
 });

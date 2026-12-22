@@ -36,7 +36,7 @@ import { probeProject } from "./server/enhance";
 import { promptEnvironmentRpc } from "./shared/enhance";
 import { composerAttachmentsRpc, composerCapabilitiesRpc, composerSearchRpc, notesDeferred } from "./shared/composer";
 import { DeferredSend } from "./server/deferred-send";
-import { daemonHome, readSendCapabilities } from "./server/steerable-providers";
+import { daemonHome, readSendCapabilitiesFromPaseo } from "./server/steerable-providers";
 import { QuickPrompts } from "./server/quick";
 import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
@@ -96,7 +96,7 @@ export default function contribute(server: PluginServerContext) {
   // the boards, kept across reloads. It plans a send now again from the daemon's provider config. After a reload it has
   // no daemon API until a call brings one, so every handler hands it over and delivery resumes with the next board or
   // picker read.
-  const deferred = new DeferredSend({ file: join(daemonHome(), "plugin-data", "project-notes", "deferred-send.json"), capabilities: readSendCapabilities });
+  const deferred = new DeferredSend({ file: join(daemonHome(), "plugin-data", "project-notes", "deferred-send.json"), capabilities: paseo => readSendCapabilitiesFromPaseo(paseo) });
   const organizer = new AutoOrganizer(store);
   const wake = createAgentWatcher(launches, deferred);
   const stopHooks = wake.attach(server);
@@ -152,8 +152,8 @@ export default function contribute(server: PluginServerContext) {
   handle(promptEnvironmentRpc, ({ projectId }, { paseo }) => probeProject(projectId, paseo, projects));
   handle(composerSearchRpc, (input, { paseo }) => composer.search(paseo, input.query, input.promptsOnly));
   handle(composerAttachmentsRpc, (input, { paseo }) => composer.attachments(paseo, input.query));
-  handle(composerCapabilitiesRpc, async () => {
-    const { steerable, slashSteerable, bases } = await readSendCapabilities();
+  handle(composerCapabilitiesRpc, async (_input, context) => {
+    const { steerable, slashSteerable, bases } = await readSendCapabilitiesFromPaseo(context?.paseo);
     return { steerableProviders: steerable, slashSteerableProviders: slashSteerable, bases };
   });
   handle(notesDeferred.send, (input, { paseo }) => deferred.send(input, paseo));

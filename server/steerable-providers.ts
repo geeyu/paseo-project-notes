@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 
-/** Built-in providers that implement steering in Paseo 0.11 (the same list as the client's `send-plan.ts`). */
+/** Built-in providers that implement steering in Paseo (the same list as the client's `send-plan.ts`). */
 export const STEERING_BASES: readonly string[] = ["claude", "codex", "pi", "opencode", "omp"];
 /** Built-in providers whose steering also takes slash commands (the client's `SLASH_STEERING_PROVIDERS`). */
 export const SLASH_STEERING_BASES: readonly string[] = ["claude"];
@@ -57,22 +57,55 @@ export interface SendCapabilities {
   bases?: Record<string, string>;
 }
 
+export interface PaseoConfigReader {
+  config?: {
+    get?: () => Promise<{ config?: unknown }>;
+  };
+}
+
+/** Extract `SendCapabilities` from any Paseo daemon config object (live RPC response or `config.json`). */
+export function capabilitiesFromConfig(config: unknown): SendCapabilities {
+  return {
+    steerable: [...new Set([...STEERING_BASES, ...steerableFromConfig(config)])],
+    slashSteerable: [...new Set([...SLASH_STEERING_BASES, ...slashSteerableFromConfig(config)])],
+    bases: providerBasesFromConfig(config),
+  };
+}
+
 /**
- * The daemon's send capabilities. Same config read and the same guarantees as `readSteerableProviders()`. Pass all
- * three fields through to `sendPlan()`; an RPC schema must keep `bases`.
+ * The daemon's send capabilities from `$PASEO_HOME/config.json`.
+ * Pass all three fields through to `sendPlan()`; an RPC schema must keep `bases`.
  */
 export async function readSendCapabilities(env: Readonly<Record<string, string | undefined>> = process.env, home = homedir()): Promise<SendCapabilities> {
   const fallback = { steerable: [...STEERING_BASES], slashSteerable: [...SLASH_STEERING_BASES], bases: {} };
   try {
     const text = await readFile(join(daemonHome(env, home), "config.json"), "utf8");
     if (text.length > MAX_CONFIG_BYTES) return fallback;
-    const config = JSON.parse(text);
-    return {
-      steerable: [...new Set([...STEERING_BASES, ...steerableFromConfig(config)])],
-      slashSteerable: [...new Set([...SLASH_STEERING_BASES, ...slashSteerableFromConfig(config)])],
-      bases: providerBasesFromConfig(config),
-    };
+    return capabilitiesFromConfig(JSON.parse(text));
   } catch {
     return fallback;
   }
+}
+
+/**
+ * Reads send capabilities natively through Paseo 0.22's `paseo.config.get()` RPC first (reflecting live in-memory
+ * daemon config and working on remote hosts), falling back to `$PASEO_HOME/config.json` when the RPC is unavailable.
+ */
+export async function readSendCapabilitiesFromPaseo(
+  paseo?: PaseoConfigReader | null,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  home = homedir(),
+): Promise<SendCapabilities> {
+  const getConfig = paseo?.config?.get;
+  if (typeof getConfig === "function") {
+    try {
+      const response = await getConfig.call(paseo!.config);
+      if (response && typeof response === "object" && "config" in response && response.config && typeof response.config === "object") {
+        return capabilitiesFromConfig(response.config);
+      }
+    } catch {
+      // Fall back to local config.json when the daemon config RPC is unavailable or unpermitted.
+    }
+  }
+  return readSendCapabilities(env, home);
 }

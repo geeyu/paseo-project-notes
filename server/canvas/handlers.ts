@@ -40,7 +40,7 @@ import {
 import { externalLockFile, withPathLock } from "../path-lock";
 import { DeferredSend } from "../deferred-send";
 import { paseoHome } from "../store";
-import { readSendCapabilities } from "../steerable-providers";
+import { readSendCapabilitiesFromPaseo } from "../steerable-providers";
 import type { WorkflowConfig } from "../../shared/workflows";
 import { DEFAULT_WORKFLOW_CONFIG, formatSkillGuidance, resolveHandoffSkills } from "../workflows";
 import { designDir, designKeyFor, designRoot } from "./paths";
@@ -194,7 +194,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   const launchRecords = (): Promise<DevAgentLaunchRecord[]> => (options.launchRecords ? options.launchRecords() : scanLaunchRecords()).catch(() => []);
   const deferredSend: Pick<DeferredSend, "enqueue"> = options.deferredSend ?? new DeferredSend({
     file: path.join(paseoHome(), "plugin-data", "project-notes", "deferred-send.json"),
-    capabilities: readSendCapabilities,
+    capabilities: (paseo) => readSendCapabilitiesFromPaseo(paseo),
   });
 
   server.handle(listDesigns, async ({ workspaceId }, { paseo }) => {

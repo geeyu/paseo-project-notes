@@ -27,3 +27,25 @@ it("exposes the configured custom provider's distinct ordinary and slash steerin
     expect(result.steerableProviders).not.toContain("other-helper");
   } finally { await cleanup(); }
 });
+
+it("prefers Paseo 0.22 native paseo.config.get() RPC over local config.json when connected", async () => {
+  const handlers = new Map<string, (input: unknown, context?: unknown) => Promise<unknown>>();
+  const server = { handle: (contract: PluginRpcContract, handler: (input: unknown, context?: unknown) => Promise<unknown>) => handlers.set(contract.name, handler) };
+  const cleanup = contribute(server as unknown as PluginServerContext);
+  try {
+    const mockPaseo = {
+      config: {
+        get: async () => ({
+          requestId: "req-1",
+          config: { agents: { providers: { "remote-claude": { extends: "claude" }, "remote-codex": { extends: "codex" } } } },
+        }),
+      },
+    };
+    const result = composerCapabilitiesRpc.output.parse(await handlers.get(composerCapabilitiesRpc.name)!({}, { paseo: mockPaseo }));
+    expect(result.steerableProviders).toContain("remote-claude");
+    expect(result.steerableProviders).toContain("remote-codex");
+    expect(result.slashSteerableProviders).toContain("remote-claude");
+    expect(result.slashSteerableProviders).not.toContain("remote-codex");
+    expect(result.bases).toMatchObject({ "remote-claude": "claude", "remote-codex": "codex" });
+  } finally { await cleanup(); }
+});

@@ -36,6 +36,8 @@ export interface SendTarget {
    * and Paseo 0.11 never sets `attentionReason: "permission"` while one waits.
    */
   pendingPermissions?: number;
+  /** Optional Paseo agent capability flags (e.g. `supportsSteering`) when exposed by the host snapshot. */
+  capabilities?: Readonly<Record<string, boolean | undefined>> | null;
 }
 
 /**
@@ -134,8 +136,11 @@ export function isActive(agent: Pick<SendTarget, "status"> | null | undefined): 
   return agent?.status === "running" || agent?.status === "initializing" || agent?.status === "waiting";
 }
 
-export function canSteer(agent: Pick<SendTarget, "provider" | "status"> | null | undefined, steerable: Steerable = STEERING_PROVIDERS, options: Pick<SendPlanOptions, "text" | "slash" | "slashSteerable" | "bases" | "structured"> = {}): boolean {
-  if (!agent || !isActive(agent) || !(has(STEERING_PROVIDERS, agent.provider) || has(steerable, agent.provider))) return false;
+export function canSteer(agent: Pick<SendTarget, "provider" | "status" | "capabilities"> | null | undefined, steerable: Steerable = STEERING_PROVIDERS, options: Pick<SendPlanOptions, "text" | "slash" | "slashSteerable" | "bases" | "structured"> = {}): boolean {
+  if (!agent || !isActive(agent)) return false;
+  if (agent.capabilities?.supportsSteering === false) return false;
+  const capable = agent.capabilities?.supportsSteering === true || has(STEERING_PROVIDERS, agent.provider) || has(steerable, agent.provider);
+  if (!capable) return false;
   const effect = commandEffect(agent.provider, options);
   return effect === null || effect === "steer";
 }
