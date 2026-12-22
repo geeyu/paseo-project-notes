@@ -1,5 +1,6 @@
 import { t } from "../shared/text";
 import { createHash } from "node:crypto";
+import pTimeout from "p-timeout";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { getInboxDescription, INBOX_PROJECT_ID, type BoardProject, type DashboardUpdate, type UnavailableBoard } from "../shared/board";
 import type { BoardStore } from "./store";
@@ -12,9 +13,8 @@ const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** Rejects after `ms`; the underlying call keeps running but no longer holds the RPC. */
 export function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(message)), ms); });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  if (!Number.isFinite(ms)) return promise;
+  return pTimeout(promise, { milliseconds: Math.max(0, ms), message: new Error(message) });
 }
 
 /**

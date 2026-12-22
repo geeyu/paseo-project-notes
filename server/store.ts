@@ -149,7 +149,26 @@ CREATE TABLE IF NOT EXISTS migrated_files (
   content_sha256 TEXT NOT NULL,
   migrated_at TEXT NOT NULL
 );
+CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+  project_id UNINDEXED,
+  item_id UNINDEXED,
+  title,
+  body,
+  tokenize = 'trigram'
+);
 `;
+
+function ftsQuoteTerm(term: string): string {
+  return `"${term.replace(/"/g, '""')}"`;
+}
+
+function syncFtsItem(db: DatabaseSync, projectId: string, item: Pick<BoardItem, "id" | "title" | "body" | "deletedAt">): void {
+  db.prepare("DELETE FROM items_fts WHERE project_id = ? AND item_id = ?").run(projectId, item.id);
+  if (item.deletedAt === null) {
+    db.prepare("INSERT INTO items_fts (project_id, item_id, title, body) VALUES (?, ?, ?, ?)")
+      .run(projectId, item.id, item.title, item.body);
+  }
+}
 
 function stripItem(item: StoredItem): BoardItem {
   const { history: _history, historyKeys: _keys, ...clean } = item;
@@ -285,6 +304,25 @@ export class BoardStore {
         db!.exec("PRAGMA synchronous = FULL;");
         db!.exec("PRAGMA foreign_keys = ON;");
         db!.exec(SCHEMA_SQL);
+        const versionRow = db!.prepare("PRAGMA user_version").get() as { user_version?: number } | undefined;
+        if ((versionRow?.user_version ?? 0) < 2) {
+          db!.exec("BEGIN IMMEDIATE");
+          try {
+            db!.exec("DELETE FROM items_fts");
+            const existing = db!.prepare("SELECT project_id, item_id, item_json FROM items WHERE deleted_at IS NULL")
+              .all() as Array<{ project_id: string; item_id: string; item_json: string }>;
+            const insertFts = db!.prepare("INSERT INTO items_fts (project_id, item_id, title, body) VALUES (?, ?, ?, ?)");
+            for (const row of existing) {
+              const parsed = JSON.parse(row.item_json) as { title?: string; body?: string };
+              insertFts.run(row.project_id, row.item_id, parsed.title ?? "", parsed.body ?? "");
+            }
+            db!.exec("PRAGMA user_version = 2");
+            db!.exec("COMMIT");
+          } catch (migrationError) {
+            try { db!.exec("ROLLBACK"); } catch { /* already rolled back */ }
+            throw migrationError;
+          }
+        }
       });
       const after = await stat(target, { bigint: true });
       this.db = db;
@@ -427,12 +465,15 @@ export class BoardStore {
         "INSERT INTO boards (project_id, revision, token, approx_bytes, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET revision = excluded.revision, token = excluded.token, approx_bytes = excluded.approx_bytes, updated_at = excluded.updated_at",
       ).run(doc.projectId, doc.revision, token, approxBytes, nowIso);
       db.prepare("DELETE FROM items WHERE project_id = ?").run(doc.projectId);
+      db.prepare("DELETE FROM items_fts WHERE project_id = ?").run(doc.projectId);
       const insertItem = db.prepare(
         "INSERT INTO items (project_id, item_id, position, item_json, history_keys_json, deleted_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
       );
+      const insertFts = db.prepare("INSERT INTO items_fts (project_id, item_id, title, body) VALUES (?, ?, ?, ?)");
       for (const [position, item] of doc.items.entries()) {
         const clean = stripItem(item);
         insertItem.run(doc.projectId, item.id, position, JSON.stringify(clean), JSON.stringify(item.historyKeys ?? []), item.deletedAt, item.updatedAt);
+        if (clean.deletedAt === null) insertFts.run(doc.projectId, clean.id, clean.title, clean.body);
       }
 
       db.prepare("DELETE FROM item_history WHERE project_id = ?").run(doc.projectId);
@@ -778,12 +819,15 @@ export class BoardStore {
         const pos = minRow?.min_pos !== null && minRow?.min_pos !== undefined ? minRow.min_pos - 1 : 0;
         db.prepare("INSERT INTO items (project_id, item_id, position, item_json, history_keys_json, deleted_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
           .run(input.projectId, created.id, pos, JSON.stringify(stripItem(created)), JSON.stringify(created.historyKeys ?? []), created.deletedAt, created.updatedAt);
+        syncFtsItem(db, input.projectId, created);
       } else if (op.type === "purge" || op.type === "emptyTrash") {
         const delItem = db.prepare("DELETE FROM items WHERE project_id = ? AND item_id = ?");
         const delHist = db.prepare("DELETE FROM item_history WHERE project_id = ? AND item_id = ?");
+        const delFts = db.prepare("DELETE FROM items_fts WHERE project_id = ? AND item_id = ?");
         for (const id of purgedIds) {
           delItem.run(input.projectId, id);
           delHist.run(input.projectId, id);
+          delFts.run(input.projectId, id);
         }
         const purgedSet = new Set(purgedIds);
         const updItem = db.prepare("UPDATE items SET item_json = ?, updated_at = ? WHERE project_id = ? AND item_id = ?");
@@ -797,6 +841,7 @@ export class BoardStore {
         const updated = items.find(x => x.id === itemId)!;
         db.prepare("UPDATE items SET item_json = ?, history_keys_json = ?, deleted_at = ?, updated_at = ? WHERE project_id = ? AND item_id = ?")
           .run(JSON.stringify(stripItem(updated)), JSON.stringify(updated.historyKeys ?? []), updated.deletedAt, updated.updatedAt, input.projectId, updated.id);
+        syncFtsItem(db, input.projectId, updated);
       }
 
       if (historyCandidate) {
@@ -830,5 +875,169 @@ export class BoardStore {
     this.cache.set(input.projectId, { snapshot: result.board, token: result.token });
     this.names.set(this.boardFile(input.projectId), input.projectId);
     return { board: result.board, itemId: result.itemId, replayed: result.replayed };
+  }
+
+  /**
+   * Synchronizes any unmigrated legacy JSON boards and returns the eligible project IDs within
+   * overview byte budgets, plus whether any non-inbox board has active candidate items.
+   */
+  async prepareSearchScope(inboxProjectId: string, promptsOnly: boolean): Promise<{
+    eligibleProjectIds: string[];
+    unavailableCount: number;
+    hasNonInboxCandidates: boolean;
+  }> {
+    let files;
+    try { files = await readdir(this.root, { withFileTypes: true }); }
+    catch (e) { if (missing(e)) { this.close(); this.cache.clear(); this.names.clear(); return { eligibleProjectIds: [], unavailableCount: 0, hasNonInboxCandidates: false }; } throw e; }
+
+    let unavailableCount = 0;
+    const legacyNames = files.filter(file => file.isFile() && BOARD_FILE.test(file.name)).map(file => file.name).sort();
+    for (const name of legacyNames) {
+      try {
+        await this.importLegacyFile(name, OVERVIEW);
+      } catch (error) {
+        if (error instanceof BoardTooLarge) { unavailableCount++; continue; }
+        throw error;
+      }
+    }
+
+    if (this.queues.size > 0) {
+      await Promise.all([...this.queues.values()].map(p => p.catch(() => {})));
+    }
+
+    const db = await this.openDb(false, OVERVIEW);
+    if (!db) return { eligibleProjectIds: [], unavailableCount, hasNonInboxCandidates: false };
+
+    const rows = db.prepare("SELECT project_id, approx_bytes FROM boards ORDER BY approx_bytes ASC, project_id ASC")
+      .all() as Array<{ project_id: string; approx_bytes: number }>;
+    const eligibleProjectIds: string[] = [];
+    let total = 0;
+    for (const row of rows) {
+      if (row.approx_bytes > this.options.maxFileBytes || total + row.approx_bytes > this.options.maxTotalBytes) {
+        unavailableCount++;
+      } else {
+        total += row.approx_bytes;
+        eligibleProjectIds.push(row.project_id);
+      }
+    }
+
+    const nonInbox = eligibleProjectIds.filter(id => id !== inboxProjectId);
+    let hasNonInboxCandidates = false;
+    if (nonInbox.length > 0) {
+      const placeholders = nonInbox.map(() => "?").join(", ");
+      const sql = promptsOnly
+        ? `SELECT 1 AS hit FROM items WHERE deleted_at IS NULL AND project_id IN (${placeholders}) AND json_extract(item_json, '$.kind') = 'prompt' LIMIT 1`
+        : `SELECT 1 AS hit FROM items WHERE deleted_at IS NULL AND project_id IN (${placeholders}) LIMIT 1`;
+      hasNonInboxCandidates = Boolean(db.prepare(sql).get(...nonInbox));
+    }
+    return { eligibleProjectIds, unavailableCount, hasNonInboxCandidates };
+  }
+
+  /**
+   * Full-text search backed by SQLite FTS5 (`trigram` + `bm25`). Queries >= 3 characters use the
+   * FTS5 trigram index directly; shorter 1–2 character terms use indexed SQL substring matching.
+   * Project-name matching is combined with FTS content matching so every whitespace-separated term
+   * matches either the item's title/body or its project name.
+   */
+  async searchItems(options: {
+    query: string;
+    eligibleProjectIds: readonly string[];
+    promptsOnly: boolean;
+    projectNames: ReadonlyMap<string, string>;
+    fallbackProjectName: string;
+  }): Promise<{ matches: Array<{ item: BoardItem; rank: number }>; allActive: BoardItem[] | null }> {
+    if (options.eligibleProjectIds.length === 0) return { matches: [], allActive: [] };
+    const db = await this.openDb(false, OVERVIEW);
+    if (!db) return { matches: [], allActive: [] };
+
+    const eligibleSet = new Set(options.eligibleProjectIds);
+    const placeholders = options.eligibleProjectIds.map(() => "?").join(", ");
+    const kindClause = options.promptsOnly ? " AND json_extract(item_json, '$.kind') = 'prompt'" : "";
+    const needle = options.query.trim().toLocaleLowerCase();
+    const terms = needle ? needle.split(/\s+/).filter(Boolean) : [];
+
+    if (terms.length === 0) {
+      const rows = db.prepare(`SELECT item_json FROM items WHERE deleted_at IS NULL AND project_id IN (${placeholders})${kindClause}`)
+        .all(...options.eligibleProjectIds) as Array<{ item_json: string }>;
+      return {
+        matches: rows.map(r => ({ item: JSON.parse(r.item_json) as BoardItem, rank: 0 })),
+        allActive: null,
+      };
+    }
+
+    // Per term, collect matched item keys (`projectId\0itemId`) from SQLite FTS5 / instr + project-name matches.
+    let intersection: Map<string, number> | null = null;
+    for (const term of terms) {
+      const termRanks = new Map<string, number>();
+
+      // 1. Content matches via SQLite FTS5 trigram (>= 3 codepoints) or SQL instr (< 3 codepoints).
+      const cpLength = Array.from(term).length;
+      if (cpLength >= 3) {
+        const ftsRows = db.prepare(
+          `SELECT project_id, item_id, bm25(items_fts, 0, 0, 3.0, 1.5) AS rank FROM items_fts WHERE items_fts MATCH ?`,
+        ).all(ftsQuoteTerm(term)) as Array<{ project_id: string; item_id: string; rank: number }>;
+        for (const row of ftsRows) {
+          if (!eligibleSet.has(row.project_id)) continue;
+          termRanks.set(`${row.project_id}\0${row.item_id}`, row.rank);
+        }
+      } else {
+        const subRows = db.prepare(
+          `SELECT project_id, item_id FROM items_fts WHERE instr(lower(title), ?) > 0 OR instr(lower(body), ?) > 0`,
+        ).all(term, term) as Array<{ project_id: string; item_id: string }>;
+        for (const row of subRows) {
+          if (!eligibleSet.has(row.project_id)) continue;
+          termRanks.set(`${row.project_id}\0${row.item_id}`, -1);
+        }
+      }
+
+      // 2. Project-name matches: any active item inside a project whose display name includes `term`.
+      const nameMatchedProjects = options.eligibleProjectIds.filter(projectId => {
+        const name = (options.projectNames.get(projectId) ?? options.fallbackProjectName).toLocaleLowerCase();
+        return name.includes(term);
+      });
+      if (nameMatchedProjects.length > 0) {
+        const npPlaceholders = nameMatchedProjects.map(() => "?").join(", ");
+        const pRows = db.prepare(
+          `SELECT project_id, item_id FROM items WHERE deleted_at IS NULL AND project_id IN (${npPlaceholders})${kindClause}`,
+        ).all(...nameMatchedProjects) as Array<{ project_id: string; item_id: string }>;
+        for (const row of pRows) {
+          const key = `${row.project_id}\0${row.item_id}`;
+          if (!termRanks.has(key)) termRanks.set(key, -0.5);
+        }
+      }
+
+      if (intersection === null) {
+        intersection = termRanks;
+      } else {
+        const next = new Map<string, number>();
+        for (const [key, prevRank] of intersection) {
+          const rank = termRanks.get(key);
+          if (rank !== undefined) next.set(key, prevRank + rank);
+        }
+        intersection = next;
+      }
+      if (intersection.size === 0) break;
+    }
+
+    if (!intersection || intersection.size === 0) {
+      // Only load active rows when the caller may run a typo-tolerant Fuse fallback (>= 3 chars).
+      if (needle.length >= 3) {
+        const rows = db.prepare(`SELECT item_json FROM items WHERE deleted_at IS NULL AND project_id IN (${placeholders})${kindClause}`)
+          .all(...options.eligibleProjectIds) as Array<{ item_json: string }>;
+        return { matches: [], allActive: rows.map(r => JSON.parse(r.item_json) as BoardItem) };
+      }
+      return { matches: [], allActive: [] };
+    }
+
+    const lookup = db.prepare(`SELECT item_json FROM items WHERE project_id = ? AND item_id = ? AND deleted_at IS NULL${kindClause}`);
+    const matches: Array<{ item: BoardItem; rank: number }> = [];
+    for (const [key, rank] of intersection) {
+      const sep = key.indexOf("\0");
+      const projectId = key.slice(0, sep);
+      const itemId = key.slice(sep + 1);
+      const row = lookup.get(projectId, itemId) as { item_json: string } | undefined;
+      if (row) matches.push({ item: JSON.parse(row.item_json) as BoardItem, rank });
+    }
+    return { matches, allActive: null };
   }
 }

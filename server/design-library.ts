@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { BigIntStats, Stats } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { LRUCache } from "lru-cache";
 import {
   commentsFileSchema,
   type DesignWorkflowFile,
@@ -33,8 +34,8 @@ interface CachedJsonFile {
   mtimeNs: bigint;
 }
 
-/** Parsed metadata JSON keyed by path and stat identity; a metadata read never touches page HTML or images. */
-const jsonCache = new Map<string, CachedJsonFile>();
+/** Bounded LRU cache for parsed metadata JSON keyed by path and stat identity; never grows unbounded. */
+const jsonCache = new LRUCache<string, CachedJsonFile>({ max: 500 });
 
 function clearJsonCache(file: string): void {
   jsonCache.delete(path.resolve(file));
@@ -65,8 +66,8 @@ async function readJsonCached(file: string): Promise<{ value: unknown; mtimeMs: 
   return { value, mtimeMs, mtimeNs };
 }
 
-/** Latest full content fingerprint, kept only for snapshot/approve work; list reads never hash bytes. */
-const fingerprintCache = new Map<string, { commit: string; updatedAt: string | null }>();
+/** Bounded LRU cache for latest full content fingerprints used by snapshot/approve work. */
+const fingerprintCache = new LRUCache<string, { commit: string; updatedAt: string | null }>({ max: 200 });
 
 function sortEntries(entries: Array<{ entry: DesignLibraryEntry; updatedNs: bigint }>): DesignLibraryEntry[] {
   return entries

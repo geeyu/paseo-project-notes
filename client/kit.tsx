@@ -1,9 +1,13 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/react-native";
+import { colord, extend } from "colord";
+import a11yPlugin from "colord/plugins/a11y";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type StyleProp, type TextInput as NativeTextInput, type ViewStyle } from "react-native";
-import { addDefaults, t } from "../shared/i18n";
+import { addDefaults, currentLanguage, t } from "../shared/i18n";
 import { kitTime, kitUi } from "../shared/locales/kit/zh-CN.json";
+
+extend([a11yPlugin]);
 
 /**
  * Paseo-native UI kit. Every plugin in this collection carries an identical copy (plugins install
@@ -32,22 +36,17 @@ export const aria = (attributes: Record<string, boolean | string | undefined>): 
 
 /** Semantic tones, or any palette hue for categories (e.g. `tone="violet"` for prompts). */
 export type Tone = "neutral" | "accent" | "info" | "success" | "warning" | "danger" | Hue;
-function luminance(color: string): number | null {
-  const short = /^#([a-f\d])([a-f\d])([a-f\d])$/i.exec(color);
-  const hex = short ? short.slice(1).map(part => part + part).join("") : /^#([a-f\d]{6})(?:[a-f\d]{2})?$/i.exec(color)?.[1];
-  if (!hex) return null;
-  const [r, g, b] = [0, 2, 4].map(offset => { const channel = parseInt(hex.slice(offset, offset + 2), 16) / 255; return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4; });
-  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
-}
-/** WCAG contrast ratio; unknown color formats count as readable. */
+/** WCAG contrast ratio via `colord` a11y plugin; unknown color formats count as readable. */
 export function contrast(a: string, b: string): number {
-  const x = luminance(a), y = luminance(b);
-  return x === null || y === null ? 21 : (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  const ca = colord(a), cb = colord(b);
+  return !ca.isValid() || !cb.isValid() ? 21 : ca.contrast(cb);
 }
 export const isDarkTheme = (theme: PluginTheme) => contrast(theme.colors.surface0, "#ffffff") > contrast(theme.colors.surface0, "#000000");
-/** `#rrggbb` + alpha → `#rrggbbaa`; other formats are returned unchanged. */
+/** Applies alpha to a CSS color (hex/rgb/hsl) via `colord`; `"transparent"` and unrecognized tokens pass through unchanged. */
 export function withAlpha(color: string, alpha: number): string {
-  return /^#[0-9a-f]{6}$/i.test(color) ? `${color}${Math.round(Math.min(1, Math.max(0, alpha)) * 255).toString(16).padStart(2, "0")}` : color;
+  if (color === "transparent") return color;
+  const parsed = colord(color);
+  return parsed.isValid() ? parsed.alpha(Math.min(1, Math.max(0, alpha))).toHex() : color;
 }
 
 /**
@@ -454,7 +453,15 @@ export function ActionMenu({ theme, title, open, onClose, actions }: { theme: Pl
   </Modal>;
 }
 
-/** just now / 5 minutes ago / 3 hours ago / yesterday 14:20 / Sep 20 / Sep 20, 2025 (刚刚 / 5 分钟前 / … in Chinese) */
+function formatClock(date: Date, lang: string): string {
+  try {
+    return new Intl.DateTimeFormat(lang, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
+  } catch {
+    return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  }
+}
+
+/** Localized relative timestamp backed by standard `Intl.RelativeTimeFormat` and `Intl.DateTimeFormat`. */
 export function relativeTime(value: string | number | Date | null | undefined, now = Date.now()): string {
   if (value === null || value === undefined || value === "") return "";
   const date = value instanceof Date ? value : new Date(value);
@@ -462,15 +469,35 @@ export function relativeTime(value: string | number | Date | null | undefined, n
   if (!Number.isFinite(time)) return "";
   const seconds = Math.round((now - time) / 1000);
   if (seconds < 45) return t("kitTime.justNow");
-  if (seconds < 3600) return t("kitTime.minutesAgo", { count: Math.max(1, Math.round(seconds / 60)) });
+  const lang = currentLanguage() || "zh-CN";
+  const rtf = typeof Intl !== "undefined" && typeof Intl.RelativeTimeFormat === "function"
+    ? (() => { try { return new Intl.RelativeTimeFormat(lang, { numeric: "auto" }); } catch { return null; } })()
+    : null;
+  if (seconds < 3600) {
+    const count = Math.max(1, Math.round(seconds / 60));
+    return rtf ? rtf.format(-count, "minute") : t("kitTime.minutesAgo", { count });
+  }
   const today = new Date(now), sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
-  const clock = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-  if (sameDay(date, today)) return seconds < 6 * 3600 ? t("kitTime.hoursAgo", { count: Math.round(seconds / 3600) }) : t("kitTime.todayAt", { time: clock });
+  const clock = formatClock(date, lang);
+  if (sameDay(date, today)) {
+    if (seconds < 6 * 3600) {
+      const count = Math.round(seconds / 3600);
+      return rtf ? rtf.format(-count, "hour") : t("kitTime.hoursAgo", { count });
+    }
+    return t("kitTime.todayAt", { time: clock });
+  }
   const yesterday = new Date(now - 86_400_000);
   if (sameDay(date, yesterday)) return t("kitTime.yesterdayAt", { time: clock });
-  const month = t("kitTime.months").split("|")[date.getMonth()] ?? String(date.getMonth() + 1);
-  return date.getFullYear() === today.getFullYear()
-    ? t("kitTime.monthDay", { month, day: date.getDate() })
-    : t("kitTime.yearMonthDay", { year: date.getFullYear(), month, day: date.getDate() });
+  try {
+    const options: Intl.DateTimeFormatOptions = date.getFullYear() === today.getFullYear()
+      ? { month: "short", day: "numeric" }
+      : { year: "numeric", month: "short", day: "numeric" };
+    return new Intl.DateTimeFormat(lang, options).format(date);
+  } catch {
+    const month = t("kitTime.months").split("|")[date.getMonth()] ?? String(date.getMonth() + 1);
+    return date.getFullYear() === today.getFullYear()
+      ? t("kitTime.monthDay", { month, day: date.getDate() })
+      : t("kitTime.yearMonthDay", { year: date.getFullYear(), month, day: date.getDate() });
+  }
 }
 

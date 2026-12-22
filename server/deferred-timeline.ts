@@ -1,3 +1,4 @@
+import pTimeout from "p-timeout";
 import type { DeferredMessage, DeferredPaseo } from "./deferred-ledger";
 
 export const READ_TIMEOUT_MS = 15_000;
@@ -18,11 +19,11 @@ export function errorText(error: unknown): string {
 
 /** `work`, or `timeout()` after `ms`. The timer is cleared as soon as `work` settles. */
 export function within<T>(work: Promise<T>, ms: number, timeout: () => Error): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(timeout()), ms);
+  if (!Number.isFinite(ms)) return work;
+  return pTimeout(work, {
+    milliseconds: Math.max(0, ms),
+    fallback: () => { throw timeout(); },
   });
-  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
 }
 
 /** Wait for `work` at most `ms`; it keeps running afterwards. */

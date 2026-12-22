@@ -2,6 +2,7 @@ import { t } from "../shared/text";
 import { open, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import { isBinaryFileSync } from "isbinaryfile";
 import mime from "mime";
 import { basename, FILE_IMAGE_MAX_BYTES, FILE_TEXT_PREVIEW_BYTES, type FilePreview } from "../shared/files";
 import { paseoHome } from "./store";
@@ -41,7 +42,7 @@ function mimeOf(file: string): string {
 }
 
 function looksBinary(sample: Buffer): boolean {
-  return sample.subarray(0, 4096).includes(0);
+  return sample.length > 0 && isBinaryFileSync(sample, sample.length);
 }
 
 export interface FilePreviewOptions {

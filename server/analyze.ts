@@ -9,6 +9,7 @@ import { paseoHome } from "./store";
 import { DEFAULT_WORKFLOW_CONFIG } from "./workflows";
 import { loadLaunchOptions } from "./launch";
 
+import pTimeout from "p-timeout";
 import { t } from "../shared/text";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -93,9 +94,7 @@ function parseMessage(text: string): unknown {
 
 /** A helper agent that never starts must not hold the dialog open; the caller falls back to local inference. */
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(t("analyze.timeout"))), ms); });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  return pTimeout(promise, { milliseconds: ms, message: new Error(t("analyze.timeout")) });
 }
 
 function uniqueName<T extends { id: string; name: string }>(entries: readonly T[], name: string | null | undefined): T | null {
