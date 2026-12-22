@@ -208,10 +208,9 @@ test("orchestrate: one click hands the task to a session with stage-verb CTA", a
 
 
 test("library: a pool filters its tasks and a new task is filed there", async ({ page }, info) => {
-  test.skip(info.project.name !== "desktop", "the pool scope selector lives in the desktop toolbar");
+  test.skip(info.project.name !== "desktop", "the pool filter chips live in the desktop filter bar");
   await open(page);
-  await page.getByRole("button", { name: /项目：/ }).click();
-  await page.getByRole("menuitem", { name: "AI 伴学" }).click();
+  await page.getByTestId("filter-pool-list").getByRole("button", { name: /^AI 伴学/ }).click();
   await expect(button(page, "弱网时给购物车加上重试提示")).toBeVisible();
   await expect(button(page, "复核 checkout-service 压测报告")).toHaveCount(0);
   await button(page, "新建任务").click();
@@ -221,10 +220,9 @@ test("library: a pool filters its tasks and a new task is filed there", async ({
 });
 
 test("library: a pool name follows the typed Chinese text and creates the pool", async ({ page }, info) => {
-  test.skip(info.project.name !== "desktop", "the pool manager opens from the desktop scope selector");
+  test.skip(info.project.name !== "desktop", "the pool manager opens from the desktop filter bar");
   await open(page);
-  await page.getByRole("button", { name: /项目：/ }).click();
-  await page.getByRole("dialog", { name: "选择项目" }).getByRole("button", { name: /项目管理/ }).click();
+  await page.getByTestId("filter-manage-pools").click();
   const manager = page.getByRole("dialog", { name: "项目管理" });
   await manager.getByRole("button", { name: "新建项目", exact: true }).click();
   const field = manager.getByRole("textbox", { name: "项目名称" });
@@ -263,7 +261,7 @@ test("phone: status tabs page through 进行中 / 待办 / 已完成 on tinted g
   await expect(done).toHaveAttribute("aria-selected", "true");
   // The filter bar sits directly below the toolbar by default and collapses/expands from the filter button.
   await expect(page.getByTestId("filter-bar")).toBeVisible();
-  await expect(page.getByTestId("project-scope")).toBeVisible();
+  await expect(page.getByTestId("filter-pool-all")).toBeVisible();
   await expect(page.getByTestId("quick-needs")).toBeVisible();
   await expect(page.getByTestId("filter-worktype-bug")).toBeVisible();
   await expect(page.getByTestId("filter-priority-high")).toBeVisible();
@@ -289,8 +287,7 @@ test("design gallery: project view shows a square gallery, status filters, searc
     await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
     await expect(button(page, "打开设计白板：项目插件全端体验重构")).toHaveCount(0);
     await page.getByRole("textbox", { name: "搜索设计、摘要、画板" }).fill("");
-    await page.getByRole("button", { name: /项目：/ }).click();
-    await page.getByRole("menuitem", { name: "AI 伴学" }).click();
+    await page.getByTestId("filter-pool-list").getByRole("button", { name: /^AI 伴学/ }).click();
     await expect(page.getByRole("tab", { name: "全部 2", exact: true })).toBeVisible();
     await expect(button(page, "打开设计白板：项目插件全端体验重构")).toHaveCount(0);
   } else {
@@ -302,7 +299,7 @@ test("design gallery: project view shows a square gallery, status filters, searc
     await expect(page.getByRole("button", { name: /^指令 \(\d+\)$/ })).toBeVisible();
     await page.getByRole("button", { name: /^设计 \(\d+\)$/ }).click();
     await expect(page.getByTestId("filter-bar")).toBeVisible();
-    await expect(page.getByTestId("project-scope")).toBeVisible();
+    await expect(page.getByTestId("filter-pool-all")).toBeVisible();
     await expect(page.getByTestId("filter-worktype-bug")).toHaveCount(0);
     await expect(page.getByTestId("filter-priority-high")).toHaveCount(0);
   }
@@ -318,8 +315,7 @@ test("design gallery: project view shows a square gallery, status filters, searc
   expect((await calls(page)).at(-1)!.input).toMatchObject({ key: "note-preview-3", slug: "flow", poolId: "prj_checkout" });
   await expect.poll(() => toasts(page)).toContain("设计信息已更新");
   if (desktop) {
-    await button(page, "项目：AI 伴学").click();
-    await page.getByRole("menuitem", { name: "全部项目" }).click();
+    await page.getByTestId("filter-pool-all").click();
   }
   await expect(button(page, "打开设计白板：拍照诊断核心链路架构")).toBeVisible();
 });

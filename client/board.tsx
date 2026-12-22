@@ -25,7 +25,7 @@ import { DesignGallery } from "./design-gallery";
 import { DesignCanvasOverlayHost, DesignCardMenu, NewDesignDialog } from "./design-gallery-dialogs";
 import { OnboardingGuide } from "./onboarding";
 import { ExportPanel } from "./export";
-import { ScopeSelect, TaxonomyManager } from "./taxonomy";
+import { TaxonomyManager } from "./taxonomy";
 import { ArchivePanel } from "./archive";
 import { SpacePanel, notePagePill } from "./space-panel";
 import { BOARD_MIN_WIDTH, COMPACT_BELOW, useBoardController, useBoardDashboard, type BoardView, type HostProps, type NotesServices } from "./board-controller";
@@ -50,54 +50,6 @@ export function NotesWorkspacePanel(props: PluginWorkspacePanelProps & { service
 }
 
 /** Moves one or several tasks to a pool; pressing a pool commits at once. */
-/** Project-scope dropdown for views where the scope is only a project pool (design / commands / ideas / phone). */
-function ProjectScopeSelect({ theme, pools, value, counts, onChange, onManage, compact = false, disabled = false }: {
-  theme: PluginTheme;
-  pools: readonly Pool[];
-  value: string | null;
-  counts: { pool: ReadonlyMap<string, number>; all: number };
-  onChange(poolId: string | null): void;
-  onManage(): void;
-  compact?: boolean;
-  disabled?: boolean;
-}) {
-  const { colors } = theme;
-  const [open, setOpen] = useState(false);
-  const active = value ? pools.find(pool => pool.id === value) ?? null : null;
-  const label = active?.name ?? t("library.allProjects");
-  const row = (key: string, name: string, count: number, selected: boolean, onPick: () => void, leading: string, indent = false) =>
-    <Pressable key={key} accessibilityRole="menuitem" accessibilityLabel={name} accessibilityState={{ selected }}
-      onPress={() => { onPick(); setOpen(false); }}
-      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingVertical: space.xs + 2, paddingHorizontal: space.sm,
-        paddingLeft: indent ? space.xl : space.sm, borderRadius: radius.sm, backgroundColor: selected ? toneColor(theme, "accent", "soft") : pressed ? colors.surface1 : "transparent" })}>
-      <Icon name={leading} size={14} color={selected ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
-      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{name}</Text>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{count}</Text>
-    </Pressable>;
-  const selected = value !== null;
-  return <>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("taxonomyUi.scopeSelect", { name: label })} accessibilityState={{ expanded: open, disabled, selected }} disabled={disabled} onPress={() => setOpen(true)} testID="project-scope"
-      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 30, maxWidth: compact ? 148 : 220, paddingHorizontal: space.sm, borderRadius: radius.full,
-        borderWidth: hairline, borderColor: selected ? toneColor(theme, "accent", "line") : colors.border, backgroundColor: selected ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1, opacity: disabled ? 0.55 : 1 })}>
-      <Icon name="FolderTree" size={13} color={selected ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
-      <Text numberOfLines={1} style={{ color: selected ? toneColor(theme, "accent", "text") : colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{label}</Text>
-      <Icon name="ChevronDown" size={13} color={selected ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
-    </Pressable>
-    <Modal title={t("taxonomyUi.scopeTitle")} open={open} onOpenChange={setOpen}>
-      <Modal.Content contentContainerStyle={{ padding: space.md, gap: 2 }}>
-        {row("all", t("library.allProjects"), counts.all, value === null, () => onChange(null), "ListChecks")}
-        {pools.map(pool => row(`pool:${pool.id}`, pool.name, counts.pool.get(pool.id) ?? 0, value === pool.id, () => onChange(pool.id), "Folder", true))}
-        <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} />
-        <Pressable accessibilityRole="button" accessibilityLabel={t("library.manage")} onPress={() => { setOpen(false); onManage(); }}
-          style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 38, paddingHorizontal: space.sm, borderRadius: radius.sm, backgroundColor: pressed ? colors.surface1 : "transparent" })}>
-          <Icon name="Settings2" size={14} color={toneColor(theme, "accent", "mark")} />
-          <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.small, fontWeight: "600" }}>{t("library.manage")}</Text>
-        </Pressable>
-      </Modal.Content>
-    </Modal>
-  </>;
-}
-
 function MoveDialog({ theme, open, count, pools, onClose, onMove }: {
   theme: PluginTheme; open: boolean; count: number; pools: readonly Pool[]; onClose(): void;
   onMove(poolId: string): void;
@@ -141,9 +93,9 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const { colors } = theme;
   const c = useBoardController({ host, navigation, services, params, defaultProjectId, compact, width, visible, dashboard, queryKey, patchBoard });
   const {
-    board, taxonomy, mutation, refreshing, syncState, refresh, errorText, copy, setFilters, applyTaxonomy, pools, filters, filters$, activeFilter,
+    board, mutation, syncState, refresh, errorText, copy, setFilters, applyTaxonomy, pools, filters, activeFilter,
     selection, setSelection, selectionPool, stats, needsCount, boardLayout, setBoardLayout, kind, kindCounts, activeItems, trashedItems,
-    allItems, visibleItems, scoped, byStatus, boardView, mobileBoard, showPool, projects, repos, projectOf, projectName, poolById,
+    allItems, visibleItems, byStatus, boardView, mobileBoard, showPool, repos, projectOf, projectName, poolOf, poolById,
     poolLabel, asProject, reposFor, defaultRepoFor, search, setSearch, needle, resetViewFilters, filterBarOpen, setFilterBarOpen, confirmDone, setConfirmDone, submitConfirmDone,
     spaceEntries, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel, designs, designLibrary, rawDesigns, designFocus, openDesignEntry, closeDesignFocus,
     openDesign, openDesignArtboard, openDesignReport, view, switchView, exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen,
@@ -305,6 +257,17 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     for (const design of galleryDesigns) if (design.poolId) pool.set(design.poolId, (pool.get(design.poolId) ?? 0) + 1);
     return { pool, all: galleryDesigns.length, doing: 0, bugs: 0 };
   }, [galleryDesigns]);
+  const kindScopeStats = useMemo(() => {
+    const pool = new Map<string, number>();
+    let all = 0;
+    for (const item of activeItems) {
+      if (item.kind !== kind) continue;
+      all++;
+      const id = poolOf(item);
+      pool.set(id, (pool.get(id) ?? 0) + 1);
+    }
+    return { pool, all };
+  }, [activeItems, kind, poolOf]);
   const activeTasks = useMemo(() => activeItems.filter(item => item.kind === "task"), [activeItems]);
   const openDesignCreate = () => setDesignCreateOpen(true);
   const openDesignExport = (design: DesignLibraryEntryView) => { setExportPreset({ key: design.key, slug: design.slug, title: design.title }); setExportOpen(true); };
@@ -315,9 +278,6 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     : filters.includeTrash ? t("board.searchTrash") : t("board.search", { kind: kindNoun(kind) });
   const searchField = <SearchField theme={theme} value={search} onChangeText={setSearch} placeholder={searchPlaceholder} />;
   const sync = syncState ? <SyncStatus theme={theme} state={syncState} label={syncState === "syncing" && !compact ? t("board.syncing") : undefined} /> : null;
-  const title = activeFilter ? activeFilter.name
-    : selection.kind === "needs" ? t("library.needs") : selection.kind === "bugs" ? t("library.bugs")
-      : selectionPool ? selectionPool.name : t("library.all");
   const viewSegmented = <Segmented theme={theme} size="sm" value={boardLayout ? "board" : "list"} accessibilityLabel={t("boardShell.viewLabel")}
     onChange={value => setBoardLayout(value === "board")}
     options={[
@@ -328,17 +288,11 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     setFilters({ poolId });
     setSelection(poolId ? { kind: "pool", poolId } : { kind: "all" });
   };
-  const scopeSelect = view === "design" || kind !== "task"
-    ? <ProjectScopeSelect theme={theme} compact={compact} disabled={!taxonomy.data} pools={pools}
-        value={filters.poolId} counts={view === "design" ? designScopeStats : stats} onChange={setPoolScope} onManage={() => setManageOpen(true)} />
-    : <ScopeSelect theme={theme} compact={compact} disabled={!taxonomy.data} pools={pools} filters={filters$}
-        stats={stats} needsCount={needsCount} value={selection}
-        onChange={next => { setSelection(next); setFilters({ poolId: next.kind === "pool" ? next.poolId : null }); }}
-        onManage={() => setManageOpen(true)} />;
+  const poolStats = view === "design" ? designScopeStats : view === "task" ? stats : kindScopeStats;
   const selectionPoolId = selection.kind === "pool" ? selection.poolId : null;
   const previousFiltersPool = useRef<string | null>(filters.poolId);
   const previousSelectionPool = useRef<string | null>(selectionPoolId);
-  // One shared project scope: the filter panel writes filters.poolId and the top-bar selection writes selection.poolId;
+  // One shared project scope: the filter bar writes filters.poolId and task selection writes selection.poolId;
   // whichever changed last is mirrored to the other so both controls always agree.
   useEffect(() => {
     const filtersChanged = previousFiltersPool.current !== filters.poolId;
@@ -364,34 +318,64 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       : filters.poolId !== null || filters.priority === "high";
   const hasCollapsedActiveBar = !filterBarOpen && (activeFilters.length > 0 || scopeActiveChip !== null);
   const filterDivider = <View style={{ width: hairline, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />;
-  const filterBar = filterBarOpen ? <ScrollView testID="filter-bar" horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" nestedScrollEnabled
-    style={{ flexGrow: 0, flexShrink: 0, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}
-    contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2 }}>
-    {scopeSelect}
-    {view === "task" ? <>
-      {filterDivider}
-      <Chip theme={theme} label={t("library.needsQuick")} count={needsCount} tone={needsCount > 0 ? "warning" : undefined}
-        selected={selection.kind === "needs"} onPress={() => setSelection(selection.kind === "needs" ? { kind: "all" } : { kind: "needs" })} testID="quick-needs" />
-      {filterDivider}
-      {WORK_TYPES.map(type => {
-        const selected = filters.workType === type || (type === "bug" && selection.kind === "bugs");
-        return <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={selected}
-          onPress={() => {
-            if (type === "bug" && selection.kind === "bugs") { setSelection({ kind: "all" }); setFilters({ workType: "all" }); return; }
-            if (selection.kind === "bugs") setSelection({ kind: "all" });
-            setFilters({ workType: filters.workType === type ? "all" : type });
-          }} testID={`filter-worktype-${type}`} />;
-      })}
-      {filterDivider}
-      <Chip theme={theme} label={t("ui.priority")} icon="Flag" tone="danger" selected={filters.priority === "high"}
-        onPress={() => setFilters({ priority: filters.priority === "high" ? "all" : "high" })} testID="filter-priority-high" />
-    </> : view !== "design" ? <>
-      {filterDivider}
-      <Chip theme={theme} label={t("ui.priority")} icon="Flag" tone="danger" selected={filters.priority === "high"}
-        onPress={() => setFilters({ priority: filters.priority === "high" ? "all" : "high" })} testID="filter-priority-high" />
-    </> : null}
-    {filterActive ? <Chip theme={theme} label={t("filters.clearAll")} icon="X" onPress={resetViewFilters} testID="quick-clear" /> : null}
-  </ScrollView> : null;
+  const clearChip = <Chip theme={theme} label={t("filters.clearAll")} icon="X" onPress={resetViewFilters} testID="quick-clear" />;
+  const poolChips = <>
+    <Chip theme={theme} label={t("library.allProjects")} icon="Layers" count={poolStats.all} tone={filters.poolId === null ? "accent" : undefined}
+      selected={filters.poolId === null} onPress={() => setPoolScope(null)} testID="filter-pool-all" />
+    {pools.map(pool => {
+      const selected = filters.poolId === pool.id;
+      return <Chip key={pool.id} theme={theme} label={pool.name} icon="Folder" count={poolStats.pool.get(pool.id) ?? 0}
+        tone={selected ? "accent" : undefined} selected={selected} onPress={() => setPoolScope(selected ? null : pool.id)} testID={`filter-pool-${pool.id}`} />;
+    })}
+    <IconButton theme={theme} icon="Settings2" size="sm" label={t("library.manage")} testID="filter-manage-pools" onPress={() => setManageOpen(true)} />
+  </>;
+  const extraFilterChips = view === "task" ? <>
+    <Chip theme={theme} label={t("library.needsQuick")} count={needsCount} tone={needsCount > 0 ? "warning" : undefined}
+      selected={selection.kind === "needs"} onPress={() => setSelection(selection.kind === "needs" ? { kind: "all" } : { kind: "needs" })} testID="quick-needs" />
+    {filterDivider}
+    {WORK_TYPES.map(type => {
+      const selected = filters.workType === type || (type === "bug" && selection.kind === "bugs");
+      return <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={selected}
+        onPress={() => {
+          if (type === "bug" && selection.kind === "bugs") { setSelection({ kind: "all" }); setFilters({ workType: "all" }); return; }
+          if (selection.kind === "bugs") setSelection({ kind: "all" });
+          setFilters({ workType: filters.workType === type ? "all" : type });
+        }} testID={`filter-worktype-${type}`} />;
+    })}
+    {filterDivider}
+    <Chip theme={theme} label={t("ui.priority")} icon="Flag" tone="danger" selected={filters.priority === "high"}
+      onPress={() => setFilters({ priority: filters.priority === "high" ? "all" : "high" })} testID="filter-priority-high" />
+    {filterActive ? clearChip : null}
+  </> : view !== "design" ? <>
+    <Chip theme={theme} label={t("ui.priority")} icon="Flag" tone="danger" selected={filters.priority === "high"}
+      onPress={() => setFilters({ priority: filters.priority === "high" ? "all" : "high" })} testID="filter-priority-high" />
+    {filterActive ? clearChip : null}
+  </> : null;
+  const filterBar = !filterBarOpen ? null : compact
+    ? <View testID="filter-bar" style={{ flexGrow: 0, flexShrink: 0, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
+        <ScrollView testID="filter-pool-list" horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" nestedScrollEnabled
+          style={{ flexGrow: 0, flexShrink: 0 }}
+          contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingTop: space.xs + 2, paddingBottom: view === "design" ? space.xs + 2 : space.xxs }}>
+          {poolChips}
+          {view === "design" && filterActive ? clearChip : null}
+        </ScrollView>
+        {view === "design" ? null : <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" nestedScrollEnabled
+          style={{ flexGrow: 0, flexShrink: 0 }}
+          contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingTop: space.xxs, paddingBottom: space.xs + 2 }}>
+          {extraFilterChips}
+        </ScrollView>}
+      </View>
+    : <View testID="filter-bar" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.xs + 2, rowGap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
+        <View testID="filter-pool-list" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
+          {poolChips}
+        </View>
+        {view === "design" ? (filterActive ? clearChip : null) : <>
+          {filterDivider}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
+            {extraFilterChips}
+          </View>
+        </>}
+      </View>;
   const filterButton = <IconButton theme={theme} icon="Filter" label={t("library.filters")} active={filterBarOpen || filterActive} badge={filterActive}
     testID="filter-bar-toggle" onPress={() => setFilterBarOpen(value => !value)} />;
   const kindSegmented = <Segmented theme={theme} size="sm" value={view} accessibilityLabel={t("boardShell.kindLabel")}

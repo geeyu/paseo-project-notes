@@ -741,9 +741,11 @@ describe("minimal settings and filter entry points", () => {
     expect(texts(root)).not.toContain("项目设置");
     expect(root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "项目设置")).toHaveLength(0);
     await press(root, "更多操作");
-    // Dedicated filter bar is visible below the toolbar by default with high-frequency controls inline.
+    // Dedicated filter bar is visible below the toolbar by default with exposed project directory and high-frequency controls inline.
     expect(root.findAll(node => node.props.testID === "filter-bar")).toHaveLength(1);
-    expect(root.find(node => node.props.testID === "project-scope")).toBeDefined();
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-all")).toBeDefined();
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git")).toBeDefined();
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-manage-pools")).toBeDefined();
     expect(root.find(node => node.props.testID === "quick-needs")).toBeDefined();
     expect(root.find(node => node.props.testID === "filter-worktype-requirement")).toBeDefined();
     expect(root.find(node => node.props.testID === "filter-worktype-bug")).toBeDefined();
@@ -756,15 +758,14 @@ describe("minimal settings and filter entry points", () => {
     expect(root.findAll(node => node.props.testID === "filter-bar")).toHaveLength(1);
   });
 
-  it("exposes project management from the more menu and from the filter bar project scope", async () => {
+  it("exposes project management from the more menu and directly from the filter bar project list", async () => {
     const root = await mount();
     await press(root, "更多操作");
     await press(root, "项目管理");
     expect(texts(root)).toContain("为任务分类归属，并配置默认关联的代码仓库。");
 
     await press(root, "关闭");
-    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "project-scope").props.onPress());
-    await press(root, "项目管理");
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "filter-manage-pools").props.onPress());
     expect(texts(root)).toContain("为任务分类归属，并配置默认关联的代码仓库。");
   });
 
@@ -828,9 +829,7 @@ describe("minimal settings and filter entry points", () => {
 describe("pool name input", () => {
   it("keeps the text in the field itself and creates the pool from the final name", async () => {
     const root = await mount();
-    const scope = root.findAll(node => is(node, "Pressable") && String(node.props.accessibilityLabel ?? "").startsWith("项目："))[0]!;
-    await act(async () => scope.props.onPress());
-    await press(root, "项目管理");
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "filter-manage-pools").props.onPress());
     await press(root, "新建项目");
     const field = () => root.find(node => is(node, "TextInput") && node.props.placeholder === "项目名称");
     // 文本框自持文本：没有受控 value 往返，中文输入法的组合过程不会被父组件重渲染打断。
@@ -846,26 +845,26 @@ describe("pool name input", () => {
 });
 
 describe("project scope and quick filters", () => {
-  it("shows 全部项目 in design and non-task views and syncs the filter bar project scope", async () => {
+  it("exposes project chips directly in design and task views and keeps selected project in sync", async () => {
     const root = await mount();
     await press(root, "设计");
     await advance(0);
-    const scope = root.find(node => is(node, "Pressable") && node.props.testID === "project-scope");
-    expect(scope.props.accessibilityLabel).toBe("项目：全部项目");
-    await act(async () => scope.props.onPress());
-    await press(root, "Git 项目");
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-all").props.accessibilityState).toMatchObject({ selected: true });
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git").props.onPress());
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git").props.accessibilityState).toMatchObject({ selected: true });
     await press(root, "任务");
     await advance(0);
-    expect(root.find(node => is(node, "Pressable") && node.props.testID === "project-scope").props.accessibilityLabel).toBe("项目：Git 项目");
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git").props.accessibilityState).toMatchObject({ selected: true });
     await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "quick-clear").props.onPress());
     await act(async () => { await Promise.resolve(); });
-    expect(root.find(node => is(node, "Pressable") && node.props.testID === "project-scope").props.accessibilityLabel).toBe("项目：全部任务");
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-all").props.accessibilityState).toMatchObject({ selected: true });
   });
 
-  it("shows the full inline filter bar with project scope, 需要处理, type and priority chips on phones", async () => {
+  it("shows the exposed project chips plus 需要处理, type and priority chips on phones", async () => {
     const root = await mount(true);
     expect(root.findAll(node => node.props.testID === "filter-bar")).toHaveLength(1);
-    expect(root.findAll(node => node.props.testID === "project-scope").length).toBeGreaterThan(0);
+    expect(root.findAll(node => is(node, "Pressable") && node.props.testID === "filter-pool-all")).toHaveLength(1);
+    expect(root.findAll(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git")).toHaveLength(1);
     const needs = root.find(node => node.props.testID === "quick-needs");
     const bug = root.find(node => node.props.testID === "filter-worktype-bug");
     expect(needs).toBeDefined();
@@ -881,8 +880,7 @@ describe("project scope and quick filters", () => {
   it("preserves active filters after creating a new task and shows them when the filter bar is collapsed", async () => {
     applyWrites();
     const root = await mount();
-    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "project-scope").props.onPress());
-    await press(root, "Git 项目");
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git").props.onPress());
     await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "filter-priority-high").props.onPress());
     expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-priority-high").props.accessibilityState).toMatchObject({ selected: true });
     expect(root.findAll(node => is(node, "Pressable") && node.props.testID === "quick-clear")).toHaveLength(1);
@@ -894,7 +892,7 @@ describe("project scope and quick filters", () => {
     await advance(0);
 
     // Active pool and priority filters stay active after task creation and remain visible if the filter bar is collapsed.
-    expect(root.find(node => is(node, "Pressable") && node.props.testID === "project-scope").props.accessibilityLabel).toBe("项目：Git 项目");
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git").props.accessibilityState).toMatchObject({ selected: true });
     expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-priority-high").props.accessibilityState).toMatchObject({ selected: true });
     await press(root, "筛选");
     expect(root.findAll(node => is(node, "View") && node.props.testID === "active-filter-pool")).toHaveLength(1);
