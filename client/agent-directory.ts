@@ -8,7 +8,7 @@ export interface AgentLite {
   id: string;
   workspaceId: string | null;
   provider: string;
-  /** initializing | idle | running | error | closed (closed: not loaded; it loads when used). */
+  /** initializing | idle | running | waiting | error | closed (closed: not loaded; it loads when used). */
   status: string;
   /** Ids of the permission requests (approvals, questions) it waits on. */
   pending: string[];

@@ -1,11 +1,12 @@
 import { t } from "../shared/text";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { mkdir, open, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { open, readdir, readFile, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { PaseoWorkspaceHandle } from "@getpaseo/client";
+import { atomicWriteFile, statKey } from "./atomic-io";
 import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
 import { launchInputSchema, launchReceiptSchema, type BindableWorkspace, type ChatNote, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchReceipt, type LaunchRecord } from "../shared/launch";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
@@ -39,7 +40,7 @@ const journalSchema = launchReceiptSchema.omit({ replayed: true }).extend({
 });
 type Journal = z.infer<typeof journalSchema>;
 type Attachment = { type: "text"; mimeType: "text/plain"; contextKind?: string; title?: string; text: string } | { type: "uploaded_file"; id: string; fileName: string; mimeType: string; size: number; path: string };
-type Prepared = { project: LaunchOptions["projects"][number]; note: BoardItem; attachments: Attachment[]; featureValues?: Record<string, unknown> };
+type Prepared = { project: LaunchOptions["projects"][number]; note: BoardItem; attachments: Attachment[]; options?: Record<string, unknown> };
 const message = (e: unknown) => e instanceof Error ? e.message : t("serverLaunch.operationFailed");
 /**
  * Provider and launch errors come from the daemon and the providers as they are. The dialog shows them in full and every
@@ -76,7 +77,6 @@ const MAX_JOURNAL_BYTES = 64 * 1024;
 /** The board-wide list carries at most this many records, newest first. */
 const MAX_LISTED_RECORDS = 500;
 const JOURNAL_FILE = /^[a-zA-Z0-9_-]{8,100}\.json$/;
-const statKey = (info: { ino: bigint; size: bigint; mtimeNs: bigint; ctimeNs: bigint }) => `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
 
 const PENDING_STAGES = new Set<LaunchReceipt["stage"]>(["prepared", "creating_workspace", "workspace_ready", "creating_agent", "agent_ready", "sending"]);
 const SPACE_DRAFT_TITLE_MAX = 20;
@@ -142,8 +142,8 @@ const CATALOG_TTL_MS = 5 * 60_000;
 /** A provider that is still starting makes the catalogue partial: keep it only long enough for the next read. */
 const UNREADY_CATALOG_TTL_MS = 5_000;
 type Catalog = LaunchOptions["providers"];
-/** The Paseo Agent 配置 a launch can pick; featureValues stay server-side. */
-export type AgentPreset = { id: string; name: string; provider: string; model: string | null; modeId: string | null; thinkingOptionId: string | null; notes: string | null; featureValues?: Record<string, unknown> };
+/** The Paseo Agent 配置 a launch can pick; provider options stay server-side. */
+export type AgentPreset = { id: string; name: string; provider: string; model: string | null; modeId: string | null; thinkingOptionId: string | null; notes: string | null; options?: Record<string, unknown> };
 const agentsCache = new WeakMap<Paseo, { at: number; value: Promise<AgentPreset[]> }>();
 
 /** Paseo's configured agents, one cache for the dialog and launch validation. */
@@ -152,7 +152,8 @@ export function agentPresets(paseo: Paseo): Promise<AgentPreset[]> {
   if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.value;
   const readProfiles = (raw: unknown) => ((raw as { daemon?: { agentProfiles?: unknown }; agentProfiles?: unknown } | null)?.daemon?.agentProfiles
     ?? (raw as { agentProfiles?: unknown } | null)?.agentProfiles ?? []) as {
-    id: string; name: string; provider: string; model?: string; modeId?: string; thinkingOptionId?: string; notes?: string; description?: string; featureValues?: Record<string, unknown>;
+    id: string; name: string; provider: string; model?: string; modeId?: string; thinkingOptionId?: string; notes?: string; description?: string;
+    options?: Record<string, unknown>; featureValues?: Record<string, unknown>;
   }[];
   const value = paseo.config.get().then(async ({ config }) => {
     let profiles = readProfiles(config);
@@ -163,13 +164,19 @@ export function agentPresets(paseo: Paseo): Promise<AgentPreset[]> {
         profiles = readProfiles(disk);
       } catch { /* no disk config */ }
     }
-    return profiles.map(profile => ({
-      id: profile.id, name: profile.name, provider: profile.provider, model: profile.model ?? null,
-      modeId: profile.modeId ?? null, thinkingOptionId: profile.thinkingOptionId ?? null,
-      notes: typeof profile.notes === "string" && profile.notes.trim() ? profile.notes.trim()
-        : typeof profile.description === "string" && profile.description.trim() ? profile.description.trim() : null,
-      ...(profile.featureValues ? { featureValues: profile.featureValues } : {}),
-    }));
+    return profiles.map(profile => {
+      // Paseo 0.22 stores profile provider settings under `options`, falling back to legacy `featureValues`.
+      const mergedOptions = profile.options || profile.featureValues
+        ? { ...(profile.featureValues ?? {}), ...(profile.options ?? {}) }
+        : undefined;
+      return {
+        id: profile.id, name: profile.name, provider: profile.provider, model: profile.model ?? null,
+        modeId: profile.modeId ?? null, thinkingOptionId: profile.thinkingOptionId ?? null,
+        notes: typeof profile.notes === "string" && profile.notes.trim() ? profile.notes.trim()
+          : typeof profile.description === "string" && profile.description.trim() ? profile.description.trim() : null,
+        ...(mergedOptions ? { options: mergedOptions } : {}),
+      };
+    });
   });
   agentsCache.set(paseo, { at: Date.now(), value });
   value.catch(() => { if (agentsCache.get(paseo)?.value === value) agentsCache.delete(paseo); });
@@ -291,19 +298,11 @@ export class LaunchService {
   }
   private journalLock(id: string) { return path.join(this.root, `${id}.journal.lock`); }
   private async writeRecord(record: Journal, owned?: () => Promise<void>) {
-    await mkdir(this.root, { recursive: true, mode: 0o700 });
-    // A unique temp file: an overlapping writer (e.g. the old process during a reload) must not interleave bytes.
-    const target = this.file(record.launchId), tmp = `${target}.${randomUUID()}.tmp`;
-    try {
-      const h = await open(tmp, "wx", 0o600);
-      try { await h.writeFile(JSON.stringify(record, null, 2) + "\n"); await h.sync(); }
-      finally { await h.close(); }
-      await owned?.();
-      await rename(tmp, target);
-      this.invalidateRecord(`${record.launchId}.json`);
-      const directory = await open(this.root, "r");
-      try { await directory.sync(); } finally { await directory.close(); }
-    } finally { await unlink(tmp).catch(() => {}); }
+    const target = this.file(record.launchId);
+    await atomicWriteFile(target, JSON.stringify(record, null, 2) + "\n", {
+      fsync: true, fsyncDir: true, mode: 0o600, dirMode: 0o700, beforeRename: owned,
+    });
+    this.invalidateRecord(`${record.launchId}.json`);
   }
   private invalidateRecord(name: string) {
     this.scanned.delete(name);
@@ -371,7 +370,7 @@ export class LaunchService {
         try {
           const result = await this.findWorkspace(paseo, id, projectId);
           workspaceId = result.workspace?.id ?? null;
-          if (result.workspace) { projectId = result.workspace.projectId; isolation = "worktree"; }
+          if (result.workspace) { projectId = result.workspace.projectId ?? projectId; isolation = "worktree"; }
           lookupComplete = agentLookupComplete && result.complete;
         } catch { /* Keep uncertain when a complete read-only scan is unavailable. */ }
       }
@@ -478,7 +477,7 @@ export class LaunchService {
         provider: `${provider.id}/${model.id}`,
         ...(modeId ? { modeId } : {}),
         ...(thinkingOptionId ? { thinkingOptionId } : {}),
-        ...(presetMeta?.featureValues ? { featureValues: presetMeta.featureValues } : {}),
+        ...(presetMeta?.options ? { options: presetMeta.options } : {}),
       },
       title,
       autoArchive: false,
@@ -550,7 +549,7 @@ export class LaunchService {
     if (input.modeId && !provider.modes.some(m => m.id === input.modeId)) throw new Error(t("serverLaunch.modeUnavailable"));
     if (input.thinkingOptionId && !model.thinkingOptions.some(m => m.id === input.thinkingOptionId)) throw new Error(t("serverLaunch.thinkingUnavailable"));
     const sourceProject = input.sourceProjectId === INBOX_PROJECT_ID ? t("serverLaunch.inbox") : options.projects.find(project => project.id === input.sourceProjectId)?.name ?? input.sourceProjectId;
-    let featureValues: Record<string, unknown> | undefined;
+    let providerOptions: Record<string, unknown> | undefined;
     if (input.profileId) {
       const presets = await agentPresets(paseo);
       const preset = presets.find(value => value.id === input.profileId);
@@ -558,7 +557,7 @@ export class LaunchService {
         || (preset.modeId ?? null) !== (input.modeId ?? null) || (preset.thinkingOptionId ?? null) !== (input.thinkingOptionId ?? null)) {
         throw new Error(t("serverLaunch.profileChanged"));
       }
-      featureValues = preset.featureValues;
+      providerOptions = preset.options;
     }
     const attachments: Attachment[] = [sourceAttachment(note, sourceProject)];
     const missing: string[] = [];
@@ -570,7 +569,7 @@ export class LaunchService {
       attachments.push({ type: "uploaded_file", id: createHash("sha256").update(meta.path).digest("hex").slice(0, 16), fileName: meta.name, mimeType: meta.mime, size: meta.size, path: meta.path });
     }
     if (missing.length) attachments.push({ type: "text", mimeType: "text/plain", text: t("serverLaunch.filesMissing", { files: missing.join("\n") }) });
-    return { project: options.project, note, attachments, ...(featureValues ? { featureValues } : {}) };
+    return { project: options.project, note, attachments, ...(providerOptions ? { options: providerOptions } : {}) };
   }
 
   /** Serialize launches targeting one Space, keyed by its Space key, so concurrent starts cannot both pass the gate. */
@@ -676,7 +675,7 @@ export class LaunchService {
         provider: `${input.provider}/${input.model}`,
         ...(input.modeId ? { modeId: input.modeId } : {}),
         ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
-        ...(prepared.featureValues ? { featureValues: prepared.featureValues } : {}),
+        ...(prepared.options ? { options: prepared.options } : {}),
       },
       title: input.title, autoArchive: false,
       labels: { ...(input.labels ?? {}), [LAUNCH_LABEL]: input.launchId, [ITEM_LABEL]: input.itemId },
@@ -696,10 +695,7 @@ export class LaunchService {
     return path.join(this.root, `${id}.queued.json`);
   }
   private async saveQueuedInput(input: LaunchInput) {
-    await mkdir(this.root, { recursive: true, mode: 0o700 });
-    const target = this.queuedFile(input.launchId), tmp = `${target}.${randomUUID()}.tmp`;
-    await writeFile(tmp, JSON.stringify(input), "utf8");
-    await rename(tmp, target);
+    await atomicWriteFile(this.queuedFile(input.launchId), JSON.stringify(input), { dirMode: 0o700 });
   }
   private async readQueuedInput(id: string): Promise<LaunchInput | null> {
     try { return launchInputSchema.parse(JSON.parse(await readFile(this.queuedFile(id), "utf8"))); }
@@ -725,7 +721,8 @@ export class LaunchService {
           seenAgents.add(agent.id);
           const launchId = (agent.labels ?? {})[LAUNCH_LABEL];
           if (launchId) seenLaunches.add(launchId);
-          if (agent.archivedAt || (agent.status !== "running" && agent.status !== "initializing")) continue;
+          const status: string = agent.status;
+          if (agent.archivedAt || (status !== "running" && status !== "initializing" && status !== "waiting")) continue;
           count++;
         }
         if (!result.pageInfo?.hasMore) { complete = true; break; }
@@ -875,7 +872,7 @@ export class LaunchService {
       const agent = latest.get(workspace.id) ?? null;
       return {
         id: workspace.id, name: workspace.name, title: workspace.title ?? null,
-        projectId: workspace.projectId, projectName: workspace.projectDisplayName,
+        projectId: workspace.projectId ?? null, projectName: workspace.projectDisplayName ?? null,
         directory: workspace.workspaceDirectory ?? workspace.projectRootPath ?? null, status: workspace.status,
         activityAt: workspace.activityAt ?? workspace.statusEnteredAt ?? null,
         agentId: agent?.id ?? null, agentTitle: agent?.title ?? null, provider: agent?.provider ?? null,
@@ -904,7 +901,7 @@ export class LaunchService {
     const record: Journal = {
       launchId, stage: "started", workspaceId: input.workspaceId, agentId: workspace.agentId, error: null,
       inputHash: createHash("sha256").update(`bind:${input.workspaceId}`).digest("hex"),
-      itemId: input.itemId, sourceProjectId: input.sourceProjectId, projectId: workspace.projectId, createdAt: at, archivedAt: null, bound: true,
+      itemId: input.itemId, sourceProjectId: input.sourceProjectId, ...(workspace.projectId ? { projectId: workspace.projectId } : {}), createdAt: at, archivedAt: null, bound: true,
     };
     await this.save(record);
     this.scanned.delete(`${launchId}.json`);
@@ -977,7 +974,7 @@ export class LaunchService {
       projectId: INBOX_PROJECT_ID, requestId: `bindnew-${randomUUID()}`,
       operation: { type: "create", fields: {
         kind: "task", title: input.title, body: input.body, status: "todo", priority: "normal", pinned: false,
-        ...(input.workType ? { workType: input.workType } : {}), poolId: input.poolId ?? null, repoId: workspace.projectId,
+        ...(input.workType ? { workType: input.workType } : {}), poolId: input.poolId ?? null, ...(workspace.projectId ? { repoId: workspace.projectId } : {}),
       } },
     });
     return this.bind({ itemId: created.itemId, sourceProjectId: INBOX_PROJECT_ID, workspaceId: input.workspaceId }, paseo);

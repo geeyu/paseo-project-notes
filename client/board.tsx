@@ -47,7 +47,7 @@ export function NotesSurface(props: PluginSurfaceProps & { services?: NotesServi
 
 export function NotesWorkspacePanel(props: PluginWorkspacePanelProps & { services?: NotesServices }) {
   const workspace = useWorkspace(props.workspaceId, value => ({ projectId: value.projectId, name: value.projectDisplayName }));
-  return <NotesApp key={props.host.id} {...props} defaultProjectId={workspace?.projectId} />;
+  return <NotesApp key={props.host.id} {...props} defaultProjectId={workspace?.projectId ?? undefined} />;
 }
 
 /** Moves one or several tasks to a pool; pressing a pool commits at once. */

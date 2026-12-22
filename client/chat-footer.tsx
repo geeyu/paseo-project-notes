@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import type { PluginClientContext, PluginHostProps, PluginOpenScreenInput } from "@getpaseo/plugin/client";
+import type { PluginChatFooterItemProps, PluginClientContext, PluginOpenScreenInput } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/react-native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -16,14 +16,8 @@ import { Badge, Banner, Button, InlineInput, SearchField, hairline, radius, rela
 import type { CallRpc } from "./canvas/types";
 import { DesignDialog, TaskDialog, closeOwnerDialog, openDesignDialog, openTaskDialog, useSpaceDialog } from "./design-popover";
 
-/**
- * Paseo 0.21's chat footer props: the same host props every surface gets, plus the agent and navigation. Declared here
- * so the plugin keeps loading on hosts that predate the surface (they never call it).
- */
-export interface ChatFooterProps extends PluginHostProps {
-  agentId: string;
-  openScreen(input: PluginOpenScreenInput): void;
-}
+/** Paseo 0.21+ chat footer props (official `PluginChatFooterItemProps` since 0.22). */
+export type ChatFooterProps = PluginChatFooterItemProps;
 /** The footer's type words; 0.21 scales interface text through `theme.fontSize`, older hosts omit it. */
 type SizedTheme = PluginTheme & { fontSize?: { readonly sm: number; readonly base: number } };
 type WorkType = (typeof workTypeSchema.options)[number];

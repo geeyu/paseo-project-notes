@@ -3,8 +3,11 @@ import { createElement, useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { AttachedReportMeta, CompareReportBody } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
+import { MarkdownTable, parseMarkdown, renderMarkdownInlines, type MarkdownBlock } from "./markdown";
 import { describeError } from "./types";
 import { toneColor } from "../kit";
+
+export { parseMarkdown, type MarkdownBlock };
 
 export type Translate = (key: string, values?: Record<string, string | number>) => string;
 export const FONT = { meta: 12, small: 13, body: 14, title: 16, heading: 18 } as const;
@@ -16,72 +19,9 @@ export function reportKindKey(kind: AttachedReportMeta["kind"]): string {
 export interface ReportContent {
   meta: AttachedReportMeta;
   markdown?: string;
+  blocks?: MarkdownBlock[];
   html?: string;
   compare?: CompareReportBody;
-}
-
-export type MarkdownBlock =
-  | { type: "heading"; level: number; text: string }
-  | { type: "paragraph"; text: string }
-  | { type: "quote"; text: string }
-  | { type: "code"; text: string }
-  | { type: "rule" }
-  | { type: "list"; ordered: boolean; items: string[] };
-
-export function parseMarkdown(source: string): MarkdownBlock[] {
-  const lines = source.replace(/\r\n?/g, "\n").split("\n");
-  const blocks: MarkdownBlock[] = [];
-  let paragraph: string[] = [];
-  const flush = () => {
-    if (paragraph.length === 0) return;
-    blocks.push({ type: "paragraph", text: paragraph.join(" ") });
-    paragraph = [];
-  };
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? "";
-    if (/^\s*```/.test(line)) {
-      flush();
-      const code: string[] = [];
-      index += 1;
-      while (index < lines.length && !/^\s*```/.test(lines[index] ?? "")) {
-        code.push(lines[index] ?? "");
-        index += 1;
-      }
-      blocks.push({ type: "code", text: code.join("\n") });
-      continue;
-    }
-    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
-    if (heading) { flush(); blocks.push({ type: "heading", level: heading[1]!.length, text: heading[2]!.trim() }); continue; }
-    if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { flush(); blocks.push({ type: "rule" }); continue; }
-    const quote = /^\s*>\s?(.*)$/.exec(line);
-    if (quote) {
-      flush();
-      const quoted: string[] = [quote[1] ?? ""];
-      while (index + 1 < lines.length && /^\s*>\s?/.test(lines[index + 1] ?? "")) { index += 1; quoted.push(/^\s*>\s?(.*)$/.exec(lines[index] ?? "")?.[1] ?? ""); }
-      blocks.push({ type: "quote", text: quoted.join(" ") });
-      continue;
-    }
-    const bullet = /^\s*[-*+]\s+(.*)$/.exec(line);
-    const ordered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
-    if (bullet || ordered) {
-      flush();
-      const isOrdered = ordered !== null;
-      const items: string[] = [(bullet?.[1] ?? ordered?.[1] ?? "").trim()];
-      while (index + 1 < lines.length) {
-        const next = lines[index + 1] ?? "";
-        const nextItem = isOrdered ? /^\s*\d+[.)]\s+(.*)$/.exec(next) : /^\s*[-*+]\s+(.*)$/.exec(next);
-        if (!nextItem) break;
-        index += 1;
-        items.push((nextItem[1] ?? "").trim());
-      }
-      blocks.push({ type: "list", ordered: isOrdered, items });
-      continue;
-    }
-    if (line.trim() === "") { flush(); continue; }
-    paragraph.push(line.trim());
-  }
-  flush();
-  return blocks;
 }
 
 /** Attached report reader: Markdown, comparison report (screenshots + checklist) or read-only HTML. */
@@ -178,22 +118,35 @@ export function DesktopReport({ theme, meta, artboards, load, t }: {
       </View>
     </View>;
   }
-  const blocks = parseMarkdown(content.markdown ?? "");
+  const blocks = content.blocks ?? parseMarkdown(content.markdown ?? "");
+  const accent = toneColor(theme, "accent", "text");
   return <View style={{ padding: 18, gap: 10 }}>
     {blocks.length === 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("reportMarkdownEmpty")}</Text>
       : blocks.map((block, index) => {
         if (block.type === "heading") {
           const size = block.level <= 1 ? 20 : block.level === 2 ? FONT.title : FONT.body;
-          return <Text key={index} selectable style={{ color: colors.foreground, fontSize: size, fontWeight: "700", lineHeight: size + 6 }}>{block.text}</Text>;
+          return <Text key={index} selectable style={{ color: colors.foreground, fontSize: size, fontWeight: "700", lineHeight: size + 6 }}>
+            {renderMarkdownInlines(block.text, block.inlines, colors.foreground, accent)}
+          </Text>;
         }
-        if (block.type === "paragraph") return <Text key={index} selectable style={{ color: colors.foreground, fontSize: FONT.body, lineHeight: 21 }}>{block.text}</Text>;
-        if (block.type === "quote") return <View key={index} style={{ borderLeftWidth: 3, borderLeftColor: colors.border, paddingLeft: 10 }}><Text selectable style={{ color: colors.foregroundMuted, fontSize: FONT.body, lineHeight: 20 }}>{block.text}</Text></View>;
+        if (block.type === "paragraph") return <Text key={index} selectable style={{ color: colors.foreground, fontSize: FONT.body, lineHeight: 21 }}>
+          {renderMarkdownInlines(block.text, block.inlines, colors.foreground, accent)}
+        </Text>;
+        if (block.type === "quote") return <View key={index} style={{ borderLeftWidth: 3, borderLeftColor: colors.border, paddingLeft: 10 }}>
+          <Text selectable style={{ color: colors.foregroundMuted, fontSize: FONT.body, lineHeight: 20 }}>
+            {renderMarkdownInlines(block.text, block.inlines, colors.foregroundMuted, accent)}
+          </Text>
+        </View>;
         if (block.type === "rule") return <View key={index} style={{ height: 1, backgroundColor: colors.border }} />;
         if (block.type === "code") return <View key={index} style={{ padding: 10, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
           <Text selectable style={{ color: colors.foreground, fontSize: FONT.meta, lineHeight: 18, fontFamily: "monospace" }}>{block.text}</Text>
         </View>;
+        if (block.type === "table") return <MarkdownTable key={index} theme={theme} headers={block.headers} rows={block.rows} fontSize={FONT.small} />;
         return <View key={index} style={{ gap: 3 }}>
-          {block.items.map((item, itemIndex) => <Text key={itemIndex} selectable style={{ color: colors.foreground, fontSize: FONT.body, lineHeight: 21 }}>{`${block.ordered ? `${itemIndex + 1}.` : "·"} ${item}`}</Text>)}
+          {block.items.map((item, itemIndex) => <Text key={itemIndex} selectable style={{ color: colors.foreground, fontSize: FONT.body, lineHeight: 21 }}>
+            {`${block.ordered ? `${itemIndex + 1}.` : "·"} `}
+            {renderMarkdownInlines(item, block.itemInlines?.[itemIndex], colors.foreground, accent)}
+          </Text>)}
         </View>;
       })}
   </View>;

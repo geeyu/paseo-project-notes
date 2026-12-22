@@ -1,15 +1,19 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { HtmlFrame, Icon, ScrollView } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { ActivityIndicator, Image, Pressable, Text, View } from "react-native";
 import type { AttachedReportMeta, CompareReportBody } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
+import { MarkdownTable, parseMarkdown, renderMarkdownInlines, type MarkdownBlock } from "./markdown";
 import { previewHtml } from "./preview";
 import { toneColor } from "../kit";
+
+export { parseMarkdown, type MarkdownBlock };
 
 export interface ReportContent {
   meta: AttachedReportMeta;
   markdown?: string;
+  blocks?: MarkdownBlock[];
   html?: string;
   compare?: CompareReportBody;
 }
@@ -27,100 +31,6 @@ export interface MobileReportProps {
 const space = { xs: 4, sm: 8, md: 12, lg: 16 } as const;
 const font = { meta: 12, small: 13, body: 14, title: 16, heading: 20 } as const;
 const radius = { sm: 6, md: 8, lg: 12, full: 999 } as const;
-
-type MarkdownBlock =
-  | { type: "heading"; level: number; text: string }
-  | { type: "paragraph"; text: string }
-  | { type: "quote"; text: string }
-  | { type: "code"; text: string }
-  | { type: "rule" }
-  | { type: "list"; ordered: boolean; items: string[] };
-
-/** A small Markdown reader: headings, paragraphs, lists, quotes, code fences and rules. */
-export function parseMarkdown(source: string): MarkdownBlock[] {
-  const lines = source.replace(/\r\n?/g, "\n").split("\n");
-  const blocks: MarkdownBlock[] = [];
-  let paragraph: string[] = [];
-  const flush = () => {
-    if (paragraph.length === 0) return;
-    blocks.push({ type: "paragraph", text: paragraph.join(" ") });
-    paragraph = [];
-  };
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? "";
-    const fence = /^\s*```/.exec(line);
-    if (fence) {
-      flush();
-      const code: string[] = [];
-      index += 1;
-      while (index < lines.length && !/^\s*```/.test(lines[index] ?? "")) {
-        code.push(lines[index] ?? "");
-        index += 1;
-      }
-      blocks.push({ type: "code", text: code.join("\n") });
-      continue;
-    }
-    const heading = /^(#{1,6})\s+(.*)$/.exec(line);
-    if (heading) {
-      flush();
-      blocks.push({ type: "heading", level: heading[1]!.length, text: heading[2]!.trim() });
-      continue;
-    }
-    if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(line)) {
-      flush();
-      blocks.push({ type: "rule" });
-      continue;
-    }
-    const quote = /^\s*>\s?(.*)$/.exec(line);
-    if (quote) {
-      flush();
-      const quoted: string[] = [quote[1] ?? ""];
-      while (index + 1 < lines.length && /^\s*>\s?/.test(lines[index + 1] ?? "")) {
-        index += 1;
-        quoted.push((/^\s*>\s?(.*)$/.exec(lines[index] ?? "")?.[1]) ?? "");
-      }
-      blocks.push({ type: "quote", text: quoted.join(" ") });
-      continue;
-    }
-    const bullet = /^\s*[-*+]\s+(.*)$/.exec(line);
-    const ordered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
-    if (bullet || ordered) {
-      flush();
-      const isOrdered = ordered !== null;
-      const items: string[] = [(bullet?.[1] ?? ordered?.[1] ?? "").trim()];
-      while (index + 1 < lines.length) {
-        const next = lines[index + 1] ?? "";
-        const nextItem = isOrdered ? /^\s*\d+[.)]\s+(.*)$/.exec(next) : /^\s*[-*+]\s+(.*)$/.exec(next);
-        if (!nextItem) break;
-        index += 1;
-        items.push((nextItem[1] ?? "").trim());
-      }
-      blocks.push({ type: "list", ordered: isOrdered, items });
-      continue;
-    }
-    if (line.trim() === "") {
-      flush();
-      continue;
-    }
-    paragraph.push(line.trim());
-  }
-  flush();
-  return blocks;
-}
-
-/** Inline `**bold**` and `` `code` `` spans inside one text block. */
-function inlineSpans(text: string, color: string, codeColor: string): ReactNode[] {
-  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).filter((part) => part !== "");
-  return parts.map((part, index) => {
-    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return <Text key={index} style={{ fontWeight: "700" }}>{part.slice(2, -2)}</Text>;
-    }
-    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return <Text key={index} style={{ color: codeColor, fontFamily: "monospace" }}>{part.slice(1, -1)}</Text>;
-    }
-    return <Text key={index} style={{ color }}>{part}</Text>;
-  });
-}
 
 /** Native reading view for one attached report: Markdown reader, comparison cards or read-only HTML. */
 export function MobileReport({ theme, meta, artboards, load, t }: MobileReportProps) {
@@ -203,7 +113,8 @@ export function MobileReport({ theme, meta, artboards, load, t }: MobileReportPr
     );
   }
   const markdown = content.markdown ?? "";
-  const blocks = parseMarkdown(markdown);
+  const blocks = content.blocks ?? parseMarkdown(markdown);
+  const accent = toneColor(theme, "accent", "text");
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 96 }}>
       {blocks.length === 0 ? (
@@ -214,14 +125,14 @@ export function MobileReport({ theme, meta, artboards, load, t }: MobileReportPr
             const size = block.level <= 1 ? font.heading : block.level === 2 ? font.title : font.body;
             return (
               <Text key={index} selectable style={{ color: colors.foreground, fontSize: size, fontWeight: "700", lineHeight: size + 6 }}>
-                {inlineSpans(block.text, colors.foreground, toneColor(theme, "accent", "text"))}
+                {renderMarkdownInlines(block.text, block.inlines, colors.foreground, accent)}
               </Text>
             );
           }
           if (block.type === "paragraph") {
             return (
               <Text key={index} selectable style={{ color: colors.foreground, fontSize: font.body, lineHeight: 22 }}>
-                {inlineSpans(block.text, colors.foreground, toneColor(theme, "accent", "text"))}
+                {renderMarkdownInlines(block.text, block.inlines, colors.foreground, accent)}
               </Text>
             );
           }
@@ -229,7 +140,7 @@ export function MobileReport({ theme, meta, artboards, load, t }: MobileReportPr
             return (
               <View key={index} style={{ borderLeftWidth: 3, borderLeftColor: colors.border, paddingLeft: space.md, paddingVertical: space.xs }}>
                 <Text selectable style={{ color: colors.foregroundMuted, fontSize: font.body, lineHeight: 21 }}>
-                  {inlineSpans(block.text, colors.foregroundMuted, toneColor(theme, "accent", "text"))}
+                  {renderMarkdownInlines(block.text, block.inlines, colors.foregroundMuted, accent)}
                 </Text>
               </View>
             );
@@ -246,6 +157,9 @@ export function MobileReport({ theme, meta, artboards, load, t }: MobileReportPr
               </ScrollView>
             );
           }
+          if (block.type === "table") {
+            return <MarkdownTable key={index} theme={theme} headers={block.headers} rows={block.rows} fontSize={font.small} />;
+          }
           return (
             <View key={index} style={{ gap: 4 }}>
               {block.items.map((item, itemIndex) => (
@@ -254,7 +168,7 @@ export function MobileReport({ theme, meta, artboards, load, t }: MobileReportPr
                     {block.ordered ? `${itemIndex + 1}.` : "·"}
                   </Text>
                   <Text selectable style={{ flex: 1, color: colors.foreground, fontSize: font.body, lineHeight: 22 }}>
-                    {inlineSpans(item, colors.foreground, toneColor(theme, "accent", "text"))}
+                    {renderMarkdownInlines(item, block.itemInlines?.[itemIndex], colors.foreground, accent)}
                   </Text>
                 </View>
               ))}

@@ -15,7 +15,7 @@ import { realpathSync } from "node:fs";
 import { open, realpath, readdir, stat, writeFile, type FileHandle } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
+import { parseArgs as nodeParseArgs, promisify } from "node:util";
 import { z } from "zod";
 import {
   BOARD_FILE_LIMIT_BYTES, BODY_MAX_LENGTH, dueSchema, getInboxDescription, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, fieldsSchema, kindSchema, statusSchema,
@@ -66,25 +66,58 @@ const MAX_BODY_BYTES = BODY_MAX_LENGTH * 3;
 const MAX_PROJECTS_BYTES = 8 * 1024 * 1024;
 const BASE_VALUE_OPTIONS = new Set(["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "limit", "due", "tags"]);
 const REPORT_VALUE_OPTIONS = new Set(["dir", "slug", "key", "id", "host", "port", "share-id", "root", "ready-file"]);
-const REPORT_FLAG_OPTIONS = new Set(["local"]);
+const REPORT_FLAG_OPTIONS = new Set(["local", "all-interfaces"]);
 const VALUE_OPTIONS = BASE_VALUE_OPTIONS;
 const FLAG_OPTIONS = new Set(["json", "pinned", "no-pinned", "all", "trash", "help", "high", "normal", "history", "no-due"]);
+
+const PARSE_ARGS_OPTIONS = Object.fromEntries([
+  ...[...VALUE_OPTIONS, ...REPORT_VALUE_OPTIONS].map(name => [name, { type: "string" as const }]),
+  ...[...FLAG_OPTIONS, ...REPORT_FLAG_OPTIONS].map(name => [name, { type: "boolean" as const }]),
+]);
 
 export interface ParsedArgs { command: string; positionals: string[]; values: Map<string, string>; flags: Set<string> }
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
-  const positionals: string[] = []; const values = new Map<string, string>(); const flags = new Set<string>();
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i]!;
-    if (arg === "--") { positionals.push(...argv.slice(i + 1)); break; }
-    if (!arg.startsWith("--")) { positionals.push(arg); continue; }
-    const eq = arg.indexOf("="); const key = eq >= 0 ? arg.slice(2, eq) : arg.slice(2);
-    if (FLAG_OPTIONS.has(key) || REPORT_FLAG_OPTIONS.has(key)) { if (eq >= 0) throw new CliError(t("cli.flagNoValue", { key })); flags.add(key); continue; }
-    if (!VALUE_OPTIONS.has(key) && !REPORT_VALUE_OPTIONS.has(key)) throw new CliError(t("cli.unknownOption", { key }));
-    let value: string | undefined;
-    if (eq >= 0) value = arg.slice(eq + 1);
-    else { value = argv[i + 1]; if (value === undefined || (value.startsWith("--") && value !== "-")) throw new CliError(t("cli.optionNeedsValue", { key })); i++; }
-    values.set(key, value);
+  let parsed: ReturnType<typeof nodeParseArgs>;
+  try {
+    parsed = nodeParseArgs({
+      args: [...argv],
+      options: PARSE_ARGS_OPTIONS,
+      allowPositionals: true,
+      strict: true,
+      tokens: true,
+    });
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException;
+    const msg = err.message ?? "";
+    const optMatch = /'--([^'\s=]+)/.exec(msg) ?? /'-([^'\s=]+)/.exec(msg);
+    const key = optMatch?.[1] ?? "";
+    if (err.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION") {
+      throw new CliError(t("cli.unknownOption", { key }));
+    }
+    if (err.code === "ERR_PARSE_ARGS_INVALID_OPTION_VALUE") {
+      if (msg.includes("does not take an argument")) throw new CliError(t("cli.flagNoValue", { key }));
+      throw new CliError(t("cli.optionNeedsValue", { key }));
+    }
+    throw new CliError(msg);
+  }
+  const values = new Map<string, string>();
+  const flags = new Set<string>();
+  const positionals: string[] = [];
+  for (const token of parsed.tokens ?? []) {
+    if (token.kind === "positional") {
+      positionals.push(token.value);
+    } else if (token.kind === "option") {
+      if (typeof token.value === "string") {
+        // Reject `--title --json` as a missing value instead of silently swallowing the next flag as a value.
+        if (!token.inlineValue && token.value.startsWith("--") && token.value !== "-") {
+          throw new CliError(t("cli.optionNeedsValue", { key: token.name }));
+        }
+        values.set(token.name, token.value);
+      } else {
+        flags.add(token.name);
+      }
+    }
   }
   const [command = "help", ...rest] = positionals;
   return { command, positionals: rest, values, flags };
@@ -505,9 +538,9 @@ export async function loadPaseoWorkspaces(env: Record<string, string | undefined
   try {
     const raw = await readFileLimited(path.join(paseoHome(env), "projects", "workspaces.json"), MAX_PROJECTS_BYTES, "workspaces.json ");
     const rows = z.array(z.object({
-      workspaceId: z.string(), projectId: z.string(), cwd: z.string().refine(path.isAbsolute), archivedAt: z.string().nullable(),
+      workspaceId: z.string(), projectId: z.string().nullable(), cwd: z.string().refine(path.isAbsolute), archivedAt: z.string().nullable(),
     })).parse(JSON.parse(raw));
-    return rows.filter(row => !row.archivedAt).map(({ projectId, cwd }) => ({ projectId, cwd }));
+    return rows.flatMap(({ projectId, cwd, archivedAt }) => (!archivedAt && projectId ? [{ projectId, cwd }] : []));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw new CliError(t("cli.workspacesReadFailed", { error: (error as Error).message }));

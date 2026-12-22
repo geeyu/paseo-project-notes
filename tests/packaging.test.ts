@@ -13,24 +13,38 @@ describe("packaging", () => {
   it("installs production dependencies from the lockfile, then builds the CLI", async () => {
     const manifest = await json("paseo-plugin.json"), pkg = await json("package.json");
     expect(manifest.build).toEqual([["npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], ["npm", "run", "build"]]);
-    expect(Object.keys(pkg.dependencies).sort()).toEqual(["esbuild", "zod"]);
+    expect(Object.keys(pkg.dependencies).sort()).toEqual([
+      "chokidar",
+      "entities",
+      "esbuild",
+      "fflate",
+      "fuse.js",
+      "image-size",
+      "magic-string",
+      "marked",
+      "mime",
+      "p-limit",
+      "parse5",
+      "style-to-object",
+      "zod",
+    ]);
     expect(pkg.scripts.build).toMatch(/^esbuild server\/cli\.ts --bundle .*--outfile=bin\/notes\.mjs/);
   });
 
-  it("bundles the CLI from zod and local sources only", async () => {
+  it("bundles the CLI from production dependencies and local sources only", async () => {
     const result = await build({ absWorkingDir: root, entryPoints: ["server/cli.ts"], bundle: true, platform: "node", target: "node22", format: "esm", outfile: "bin/notes.mjs", write: false, metafile: true, logLevel: "silent" });
     const allInputs = Object.keys(result.metafile.inputs);
     const languageInputs = allInputs.filter(input => /^(server\/locales\.ts|shared\/(i18n\.ts|text\.ts|locales\/))/.test(input));
     expect(languageInputs.sort()).toEqual(["server/locales.ts", "shared/i18n.ts", "shared/locales/en.json", "shared/locales/kit/en.json", "shared/locales/kit/zh-CN.json", "shared/locales/zh-CN.json", "shared/text.ts"]);
     const inputs = allInputs.filter(input => !languageInputs.includes(input));
-    expect(inputs.filter(input => packageOf(input) === null).sort()).toEqual(["server/cli.ts", "server/design-library.ts", "server/file-lock.ts", "server/path-lock.ts", "server/report-server.ts", "server/report.ts", "server/store.ts", "shared/canvas/design.ts", "shared/canvas/tweaks.ts", "shared/design-share-html.ts", "shared/html-utils.ts", "shared/organize.ts", "shared/report.ts", "shared/schema.ts"]);
-    expect([...new Set(inputs.map(packageOf).filter(Boolean))]).toEqual(["zod"]);
+    expect(inputs.filter(input => packageOf(input) === null).sort()).toEqual(["server/atomic-io.ts", "server/cli.ts", "server/design-library.ts", "server/file-lock.ts", "server/path-lock.ts", "server/report-server.ts", "server/report.ts", "server/store.ts", "shared/canvas/design.ts", "shared/canvas/tweaks.ts", "shared/design-share-html.ts", "shared/html-utils.ts", "shared/organize.ts", "shared/report.ts", "shared/schema.ts"]);
+    expect([...new Set(inputs.map(packageOf).filter(Boolean))].sort()).toEqual(["mime", "p-limit", "yocto-queue", "zod"]);
   });
 
   it("pins the Paseo SDK to the manifest minimum and resolves every package from the public registry", async () => {
     const manifest = await json("paseo-plugin.json"), pkg = await json("package.json"), lock = await json("package-lock.json");
     const minimum = /^>=(\d+\.\d+\.\d+)$/.exec(manifest.requirements.paseo)?.[1];
-    expect(minimum).toBe("0.20.1");
+    expect(minimum).toBe("0.22.1");
     expect(manifest.requirements.app).toBe(">=0.19.2");
     for (const name of ["@getpaseo/plugin", "@getpaseo/client", "@getpaseo/protocol"]) {
       expect(pkg.devDependencies[name]).toBe(minimum);
@@ -50,6 +64,45 @@ describe("packaging", () => {
     for (const file of manifest.media) {
       expect(file).toMatch(/^assets\/[\w-]+\.png$/);
       expect((await stat(join(root, file))).size).toBeLessThan(400_000);
+    }
+  });
+
+  it("keeps index.client.tsx and every client chunk strictly within Paseo host module allowlist", async () => {
+    const allowed = new Set([
+      "@getpaseo/plugin",
+      "@getpaseo/plugin/client",
+      "@getpaseo/plugin/client/react-native",
+      "@getpaseo/plugin/client/ui",
+      "@tanstack/react-query",
+      "react",
+      "react/jsx-runtime",
+      "react-dom",
+      "react-native",
+      "zod",
+    ]);
+    const clientEntry = await build({
+      absWorkingDir: root,
+      entryPoints: ["index.client.tsx"],
+      bundle: true,
+      platform: "browser",
+      target: ["es2020"],
+      jsx: "automatic",
+      packages: "external",
+      write: false,
+      metafile: true,
+      logLevel: "silent",
+    });
+    const entryExternals = new Set<string>();
+    for (const out of Object.values(clientEntry.metafile.outputs)) {
+      for (const imp of out.imports) if (imp.external) entryExternals.add(imp.path);
+    }
+    expect([...entryExternals].filter(dep => !allowed.has(dep))).toEqual([]);
+
+    const chunks: Array<{ name: string }> = await json("client-chunks.json");
+    for (const chunk of chunks) {
+      const bundle = await readFile(join(root, "server", "generated", `${chunk.name}-chunk.txt`), "utf8");
+      const requires = [...new Set([...bundle.matchAll(/require\("([^"]+)"\)/g)].map(match => match[1]!))];
+      expect(requires.filter(dep => !allowed.has(dep))).toEqual([]);
     }
   });
 });

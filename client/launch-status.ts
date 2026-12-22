@@ -25,7 +25,7 @@ export const LIVE_PHASES: ReadonlySet<LaunchPhase> = new Set(["running", "starti
 export function agentPhase(agent: Pick<AgentLite, "status" | "pending" | "attention">): LaunchPhase {
   if (agent.pending.length > 0 || agent.attention === "permission") return "needs";
   if (agent.status === "error" || agent.attention === "error") return "failed";
-  if (agent.status === "running") return "running";
+  if (agent.status === "running" || agent.status === "waiting") return "running";
   if (agent.status === "initializing") return "starting";
   if (agent.attention) return "unread";
   return "idle";
@@ -71,7 +71,7 @@ type Directory = Pick<AgentDirectory, "ready" | "get" | "list" | "version">;
 function liveEntry(directory: Directory, agent: AgentLite, record?: LaunchRecord): LaunchEntry {
   const children = subAgents(directory, agent.id);
   return { key: agent.id, phase: agentPhase(agent), agentId: agent.id, workspaceId: agent.workspaceId, launchId: agent.launchId, title: agent.title, provider: agent.provider,
-    at: lastActivity(agent), children: children.length, childrenRunning: children.filter(child => child.status === "running" || child.status === "initializing").length, error: null,
+    at: lastActivity(agent), children: children.length, childrenRunning: children.filter(child => child.status === "running" || child.status === "initializing" || child.status === "waiting").length, error: null,
     ...recordMeta(record) };
 }
 /** The record's workflow/Space metadata; absent fields stay undefined for the record-less live-only entry. */

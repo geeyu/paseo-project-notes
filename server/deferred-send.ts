@@ -333,7 +333,7 @@ class OutcomeUnknown extends Error {}
 const empty = (): Store => ({ version: 1, messages: [], receipts: [], sends: [] });
 const preview = (text: string) => text.replace(/\s+/g, " ").trim().slice(0, 160);
 const busy = (agent: DeferredAgentSnapshot) =>
-  agent.status === "running" || agent.status === "initializing" || !!agent.activeTurn || (agent.pendingPermissions?.length ?? 0) > 0;
+  agent.status === "running" || agent.status === "initializing" || agent.status === "waiting" || !!agent.activeTurn || (agent.pendingPermissions?.length ?? 0) > 0;
 /** Whether a process with this id still exists (one owned by another user counts). */
 const processAlive = (pid: number) => {
   try {
@@ -382,7 +382,7 @@ function guardOf(value: unknown): Record<string, string | null> | null {
   }
   return guard;
 }
-const STATUSES: readonly SendTarget["status"][] = ["initializing", "idle", "running", "error", "closed"];
+const STATUSES: readonly SendTarget["status"][] = ["initializing", "idle", "running", "waiting", "error", "closed"];
 /** A send now's answer for a message that already exists. */
 const answerFor = (view: DeferredView): "sent" | "sending" | "held" | "existing" =>
   view.state === "sent" ? "sent" : view.state === "sending" ? "sending" : view.state === "held" ? "held" : "existing";

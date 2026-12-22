@@ -1,6 +1,5 @@
-import { randomUUID } from "node:crypto";
-import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { BoardSnapshot } from "../shared/schema";
@@ -10,11 +9,21 @@ import {
 } from "../shared/spaces";
 import { renderSpaceTitle, type SpaceConfig, type WorkflowConfig } from "../shared/workflows";
 import { t } from "../shared/text";
+import { atomicWriteJson } from "./atomic-io";
 import { restoreWorkspace } from "./daemon-rpc";
 import { paseoHome } from "./store";
 import { withFileLock, type FileLockOptions } from "./file-lock";
 
 type Paseo = PluginHandlerContext["paseo"];
+
+/** Throws when a Paseo workspace archive failed or was blocked by warnings (`archivedAt === null`). */
+export function assertWorkspaceArchived(result: { archivedAt?: string | null; error?: string | null; warnings?: ReadonlyArray<{ message: string }> }): void {
+  if (result.error) throw new Error(result.error);
+  if (!result.archivedAt) {
+    const warnings = result.warnings?.map(warning => warning.message.trim()).filter(Boolean).join("; ");
+    throw new Error(warnings || "Workspace archive was blocked by warnings");
+  }
+}
 const EMPTY: SpacesFile = { version: 1, entries: {}, log: [] };
 const missingKey = (error: unknown) => (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 const JSON_EXT = ".json";
@@ -77,13 +86,7 @@ export class SpaceStore {
       const draft = structuredClone(current);
       const next = change(draft) ?? draft;
       const value = spacesFileSchema.parse(next);
-      await mkdir(this.root, { recursive: true });
-      const temp = `${this.file}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-        await owned();
-        await rename(temp, this.file);
-      } finally { await unlink(temp).catch(() => {}); }
+      await atomicWriteJson(this.file, value, { beforeRename: owned });
       return value;
     }, this.lockOptions));
     this.queue = run;
@@ -197,7 +200,7 @@ export class SpacesService {
     if (!entry) return null;
     if (entry.state === "active") {
       const result = await paseo.workspaces.ref(entry.workspaceId).archive();
-      if (result.error) throw new Error(result.error);
+      assertWorkspaceArchived(result);
     }
     const at = new Date().toISOString();
     const next: SpaceEntry = { ...entry, state: "archived", updatedAt: at };
@@ -215,7 +218,7 @@ export class SpacesService {
     if (!current || current.workspaceId !== entry.workspaceId) return false;
     if (current.state === "active") {
       const result = await paseo.workspaces.ref(current.workspaceId).archive();
-      if (result.error) throw new Error(result.error);
+      assertWorkspaceArchived(result);
     }
     const at = new Date().toISOString();
     await this.store.update(latest => {
@@ -310,7 +313,7 @@ export class SpacesService {
         const item = byId.get(itemId);
         return { itemId, title: item?.title ?? null, status: item?.status ?? null, deleted: item ? item.deletedAt !== null : false, active: Boolean(item && item.deletedAt === null && item.status !== "done"), launchIds: grouped.get(itemId) ?? [] };
       });
-      const running = live !== null ? live.filter(agent => agent.status === "running" || agent.status === "initializing").length
+      const running = live !== null ? live.filter(agent => agent.status === "running" || agent.status === "initializing" || agent.status === "waiting").length
         : pages.filter(page => page.stage === "started" && !page.archivedAt).length;
       result.push({ entry, running, queued: pages.filter(page => page.stage === "queued").length, activeTasks: tasks.filter(task => task.active).length, pages: withLive, tasks });
     }

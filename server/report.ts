@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -11,6 +11,7 @@ import {
   type ReportSpacePage, type ReportWorkflow,
 } from "../shared/report";
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
+import { atomicWriteJson } from "./atomic-io";
 import { assertSafeSegment, copyDesignTree, DesignLibrary, readDesignState } from "./design-library";
 import { ensureHubServer, readShareConfig, selectReportHost, stopHubProcess } from "./report-server";
 import { BoardStore, paseoHome } from "./store";
@@ -495,10 +496,7 @@ function trimNote(item: BoardItem, projectName: string | null, comments: ReportC
 }
 
 async function writeJsonAtomic(file: string, value: unknown): Promise<void> {
-  await mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
-  await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-  await rename(temp, file);
+  await atomicWriteJson(file, value);
 }
 
 const recordQueues = new Map<string, Promise<unknown>>();

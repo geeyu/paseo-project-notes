@@ -5,7 +5,7 @@ import { workTypeOf } from "../shared/organize";
 import type { SpacePanelSpace } from "../shared/spaces";
 import { t } from "../shared/text";
 import type { Pool, SavedFilter } from "../shared/taxonomy";
-import { searchText } from "./search";
+import { searchIndexed, searchText } from "./search";
 import { matchesFilters, type NotesFilters } from "./store";
 import type { ScopeSelection } from "./taxonomy";
 
@@ -137,7 +137,7 @@ export function indexItems(items: readonly BoardItem[], context: SearchIndexInpu
 }
 
 export function filterSearched(indexed: ReadonlyArray<{ item: BoardItem; text: string }>, needle: string): BoardItem[] {
-  return indexed.filter(entry => !needle || entry.text.includes(needle)).map(entry => entry.item);
+  return searchIndexed(indexed, needle);
 }
 
 export function filterVisibleItems(searched: readonly BoardItem[], filters: NotesFilters, poolOf: (item: BoardItem) => string): BoardItem[] {

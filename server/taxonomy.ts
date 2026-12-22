@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFile, rename } from "node:fs/promises";
 import { join } from "node:path";
+import { atomicWriteJson } from "./atomic-io";
 import { paseoHome } from "./store";
 import { withFileLock, type FileLockOptions } from "./file-lock";
 import { t } from "../shared/text";
@@ -58,13 +59,7 @@ export class TaxonomyStore {
   private async commit(next: Taxonomy, expectedRevision: number, owned?: () => Promise<void>): Promise<Taxonomy> {
     const revision = expectedRevision + 1;
     const value = taxonomySchema.parse({ ...next, revision });
-    await mkdir(this.root, { recursive: true });
-    const temp = `${this.file}.${randomUUID()}.tmp`;
-    try {
-      await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, "utf8");
-      await owned?.();
-      await rename(temp, this.file);
-    } finally { await unlink(temp).catch(() => {}); }
+    await atomicWriteJson(this.file, value, { beforeRename: owned });
     return value;
   }
 

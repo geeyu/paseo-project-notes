@@ -1,16 +1,18 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { mkdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat, unlink } from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import mime from "mime";
 import { z } from "zod";
 import {
   exportRecordSchema, shareHostConfigSchema, type ShareHostCandidate, type ShareHostConfig,
 } from "../shared/report";
+import { atomicWriteJson } from "./atomic-io";
 
 /**
  * Read-only LAN report server. The display host stays one concrete IPv4 address (never 0.0.0.0/::); the hub listens on
@@ -76,34 +78,12 @@ export function selectReportHost(options: HostSelectionOptions = {}): string {
   return assertBindHost(lan);
 }
 
-const MIME_TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".htm": "text/html; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".mjs": "text/javascript; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".txt": "text/plain; charset=utf-8",
-  ".md": "text/markdown; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".ico": "image/x-icon",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-  ".ttf": "font/ttf",
-  ".otf": "font/otf",
-  ".pdf": "application/pdf",
-  ".mp4": "video/mp4",
-  ".webm": "video/webm",
-  ".mp3": "audio/mpeg",
-};
+const UTF8_MIME = /^(text\/|application\/(javascript|json|xml)$|image\/svg\+xml$)/;
 
 function mimeType(file: string): string {
-  return MIME_TYPES[path.extname(file).toLowerCase()] ?? "application/octet-stream";
+  const type = mime.getType(file);
+  if (!type) return "application/octet-stream";
+  return UTF8_MIME.test(type) ? `${type}; charset=utf-8` : type;
 }
 
 function isInside(root: string, target: string): boolean {
@@ -420,11 +400,7 @@ export async function writeShareConfig(root: string, input: ShareHostConfig): Pr
   const checked = shareHostConfigSchema.parse(input);
   const origin = checked.customOrigin?.trim();
   const config: ShareHostConfig = { mode: checked.mode, ...(origin ? { customOrigin: origin } : {}), ...(checked.allowAllInterfaces ? { allowAllInterfaces: true } : {}) };
-  const file = shareConfigFile(root);
-  await mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
-  await writeFile(temp, `${JSON.stringify(config, null, 2)}\n`, "utf8");
-  await rename(temp, file);
+  await atomicWriteJson(shareConfigFile(root), config);
   return config;
 }
 
@@ -479,11 +455,7 @@ export async function writeReportServerState(root: string, state: ReportServerSt
   const checked = reportServerStateSchema.parse(state);
   assertBindHost(checked.host);
   if (checked.bindHost && checked.bindHost !== "0.0.0.0") assertBindHost(checked.bindHost);
-  const file = reportServerStateFile(root);
-  await mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${randomUUID().slice(0, 8)}.tmp`;
-  await writeFile(temp, `${JSON.stringify(checked, null, 2)}\n`, "utf8");
-  await rename(temp, file);
+  await atomicWriteJson(reportServerStateFile(root), checked);
 }
 
 export async function clearReportServerState(root: string, onlyPid?: number): Promise<void> {

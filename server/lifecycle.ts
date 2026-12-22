@@ -6,7 +6,7 @@ import type { SpaceEntry } from "../shared/spaces";
 import type { WorkflowConfig } from "../shared/workflows";
 import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
 import type { LaunchService } from "./launch";
-import { launchSuffix, spaceKeyForNote, type SpacesService } from "./spaces";
+import { assertWorkspaceArchived, launchSuffix, spaceKeyForNote, type SpacesService } from "./spaces";
 import type { BoardStore } from "./store";
 import { t } from "../shared/text";
 
@@ -195,7 +195,7 @@ export class TaskLifecycle {
     // existing directory has a workspace too, but no worktree; archiving it just closes the workspace.
     let archived = false, failure: unknown = null;
     if (record.workspaceId) {
-      try { const result = await paseo.workspaces.ref(record.workspaceId).archive(); if (result.error) throw new Error(result.error); archived = true; }
+      try { const result = await paseo.workspaces.ref(record.workspaceId).archive(); assertWorkspaceArchived(result); archived = true; }
       catch (error) { failure = error; }
     }
     if (!archived && record.agentId) {

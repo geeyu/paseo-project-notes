@@ -1,3 +1,4 @@
+import Fuse, { type Expression } from "fuse.js";
 import { t } from "../shared/text";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { INBOX_PROJECT_ID } from "../shared/board";
@@ -23,7 +24,8 @@ export class ComposerLibrary {
     const live = new Set(entries.map(entry => entry.snapshot.projectId));
     for (const id of this.indexes.keys()) if (!live.has(id)) this.indexes.delete(id);
     const needle = query.trim().toLocaleLowerCase();
-    const found: ComposerNote[] = [];
+    const terms = needle ? needle.split(/\s+/).filter(Boolean) : [];
+    const candidates: { item: ComposerNote; search: string }[] = [];
     for (const entry of entries) {
       const id = entry.snapshot.projectId, name = names.get(id) ?? t("serverComposer.historicalProject");
       let index = this.indexes.get(id);
@@ -31,9 +33,41 @@ export class ComposerLibrary {
         index = { token: entry.token, name, items: entry.snapshot.items.filter(item => !item.deletedAt).map(item => ({ item: { ...item, projectName: name }, search: `${item.title}\n${item.body}\n${name}`.toLocaleLowerCase() })) };
         this.indexes.set(id, index);
       }
-      for (const entry of index.items) if ((!promptsOnly || entry.item.kind === "prompt") && (!needle || entry.search.includes(needle))) found.push(entry.item);
+      for (const candidate of index.items) if (!promptsOnly || candidate.item.kind === "prompt") candidates.push(candidate);
     }
-    found.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+    let found: ComposerNote[];
+    if (terms.length === 0) {
+      found = candidates.map(entry => entry.item);
+      found.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+    } else {
+      const exact = candidates.filter(entry => terms.every(term => entry.search.includes(term))).map(entry => entry.item);
+      if (exact.length > 0) {
+        found = exact;
+        found.sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+      } else if (needle.length >= 3 && candidates.length > 0) {
+        const fuse = new Fuse(candidates, {
+          keys: [
+            { name: "item.title", weight: 3 },
+            { name: "item.projectName", weight: 2 },
+            { name: "item.body", weight: 1.5 },
+            { name: "search", weight: 1 },
+          ],
+          threshold: 0.35,
+          ignoreLocation: true,
+          minMatchCharLength: 2,
+        });
+        const results = terms.length === 1
+          ? fuse.search(terms[0]!)
+          : fuse.search({
+            $and: terms.map<Expression>(term => ({
+              $or: ["item.title", "item.projectName", "item.body", "search"].map<Expression>(key => ({ [key]: term })),
+            })),
+          });
+        found = results.map(result => result.item.item);
+      } else {
+        found = [];
+      }
+    }
     return { items: found.slice(0, LIMIT), truncated: found.length > LIMIT, unavailable: unavailable.length };
   }
   async attachments(paseo: PluginHandlerContext["paseo"], query: string) {

@@ -1,33 +1,11 @@
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import mime from "mime";
 import { resolveInside } from "./paths";
 
 /** An asset bigger than this keeps its URL, which the canvas then blocks. */
 export const MAX_ASSET_BYTES = 8 * 1024 * 1024;
 const MAX_IMPORT_DEPTH = 4;
-
-const MIME: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".avif": "image/avif",
-  ".svg": "image/svg+xml",
-  ".ico": "image/x-icon",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-  ".ttf": "font/ttf",
-  ".otf": "font/otf",
-  ".css": "text/css",
-  ".js": "text/javascript",
-  ".mjs": "text/javascript",
-  ".json": "application/json",
-  ".mp4": "video/mp4",
-  ".webm": "video/webm",
-  ".mp3": "audio/mpeg",
-  ".wav": "audio/wav",
-};
 
 export interface InlineResult {
   html: string;
@@ -103,8 +81,8 @@ export async function inlineHtml(html: string, htmlFile: string, allowedRoot: st
   async function dataUrl(fromDir: string, reference: string): Promise<string | null> {
     const loaded = await load(fromDir, reference);
     if (!loaded) return null;
-    const mime = MIME[path.extname(loaded.file).toLowerCase()] ?? "application/octet-stream";
-    return `data:${mime};base64,${loaded.bytes.toString("base64")}`;
+    const contentType = mime.getType(loaded.file) ?? "application/octet-stream";
+    return `data:${contentType};base64,${loaded.bytes.toString("base64")}`;
   }
 
   async function inlineCss(css: string, fromDir: string, depth: number): Promise<string> {

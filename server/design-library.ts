@@ -11,6 +11,7 @@ import {
   reportsFileSchema,
   type AttachedReportMeta,
 } from "../shared/canvas/design";
+import { atomicWriteJson, statKey } from "./atomic-io";
 import { externalLockFile, withPathLock } from "./path-lock";
 import { paseoHome } from "./store";
 
@@ -24,10 +25,6 @@ import { paseoHome } from "./store";
 const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const BASELINES_DIR = "baselines";
 const TRASH_DIR = ".trash";
-
-function statKey(info: BigIntStats): string {
-  return `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
-}
 
 interface CachedJsonFile {
   key: string;
@@ -825,10 +822,7 @@ export async function updateDesignFolder(folderKey: string, patch: { title?: str
       updatedAt: new Date().toISOString(),
     };
     all[folderKey] = next;
-    await mkdir(path.dirname(file), { recursive: true });
-    const temporary = `${file}.${randomUUID().slice(0, 8)}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(all, null, 2)}\n`, "utf8");
-    await rename(temporary, file);
+    await atomicWriteJson(file, all);
     clearJsonCache(file);
     return next;
   });
@@ -874,10 +868,7 @@ function normalizeMetaValue(value: string | null | undefined, max: number): stri
 
 async function writeDesignMetaAll(all: Record<string, DesignMeta>, env: Record<string, string | undefined>): Promise<void> {
   const file = designMetaFile(env);
-  await mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${randomUUID().slice(0, 8)}.tmp`;
-  await writeFile(temporary, `${JSON.stringify(all, null, 2)}\n`, "utf8");
-  await rename(temporary, file);
+  await atomicWriteJson(file, all);
   clearJsonCache(file);
 }
 
@@ -948,9 +939,7 @@ export async function renameLibraryDesign(key: string, slug: string, title: stri
     if (!parsedRaw || typeof parsedRaw !== "object") throw new Error(`design.json 无法解析：${key}/${slug}`); // i18n-ignore
     const checked = manifestSchema.safeParse({ ...(parsedRaw as Record<string, unknown>), title: clean });
     if (!checked.success) throw new Error(`design.json 校验失败：${key}/${slug}`); // i18n-ignore
-    const temporary = `${manifestFile}.${randomUUID().slice(0, 8)}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(checked.data, null, 2)}\n`, "utf8");
-    await rename(temporary, manifestFile);
+    await atomicWriteJson(manifestFile, checked.data);
     clearJsonCache(manifestFile);
     return { title: checked.data.title };
   });

@@ -1,6 +1,7 @@
 import { t } from "../../shared/i18n";
 import { getClientChunk } from "../../shared/ui-chunk";
 import { CANVAS_CHUNK } from "../../shared/generated/canvas-chunk-manifest";
+import { deleteCachedChunkText, evalChunkFactory, fetchChunkText } from "../chunk-runtime";
 import type { CallRpc } from "./types";
 import type { CanvasOptions, CanvasHandle } from "./canvas";
 
@@ -13,10 +14,10 @@ export interface CanvasChunkModule {
 export const CANVAS_CHUNK_SEAM = "__paseoCanvasChunkV1";
 type Seam = CanvasChunkModule | (() => Promise<CanvasChunkModule>);
 interface GlobalWithSeam { [CANVAS_CHUNK_SEAM]?: Seam }
-declare const require: (name: string) => unknown;
 
 let loaded: CanvasChunkModule | null = null;
 let pending: Promise<CanvasChunkModule> | null = null;
+let textHash: string | null = null;
 
 function mismatch(): Error {
   return new Error(t("kitLazy.mismatch", { label: CANVAS_CHUNK.name }));
@@ -26,34 +27,15 @@ function seam(): Seam | undefined {
   return (globalThis as unknown as GlobalWithSeam)[CANVAS_CHUNK_SEAM];
 }
 
-function hostRequire(): (name: string) => unknown {
-  if (typeof require === "function") return require;
-  return (name: string) => { throw new Error(`Canvas chunk dependency unavailable: ${name}`); };
-}
-
 async function fetchFromRpc(callRpc: CallRpc): Promise<CanvasChunkModule> {
-  const first: { api: number; name: string; hash: string; part: number; parts: number; code: string } =
-    await callRpc(getClientChunk, { name: CANVAS_CHUNK.name, hash: CANVAS_CHUNK.hash, part: 0 });
-  if (first.api !== CANVAS_CHUNK.api) throw mismatch();
-  if (first.name !== CANVAS_CHUNK.name || first.part !== 0 || first.parts < 1) throw new Error(t("kitLazy.invalidPart"));
-  let code = first.code;
-  if (first.parts > 1) {
-    const rest = await Promise.all(
-      Array.from({ length: first.parts - 1 }, (_, index) => {
-        const part = index + 1;
-        return callRpc(getClientChunk, { name: first.name, hash: first.hash, part }).then((reply: typeof first) => {
-          if (reply.api !== first.api || reply.hash !== first.hash || reply.name !== first.name || reply.part !== part || reply.parts !== first.parts) {
-            throw new Error(t("kitLazy.updated"));
-          }
-          return reply.code;
-        });
-      }),
-    );
-    code += rest.join("");
-  }
-  const factory = (0, eval)(code) as (resolve: (name: string) => unknown) => { default?: () => { api?: number; createSurfaces?: (client: unknown, extras: unknown) => unknown } };
-  const chunk = factory(hostRequire()).default?.();
-  if (!chunk || chunk.api !== CANVAS_CHUNK.api || typeof chunk.createSurfaces !== "function") throw mismatch();
+  const fetched = await fetchChunkText(callRpc, getClientChunk, CANVAS_CHUNK, mismatch);
+  textHash = fetched.hash;
+  const chunk = evalChunkFactory(
+    fetched.code,
+    CANVAS_CHUNK,
+    mismatch,
+    name => `Canvas chunk dependency unavailable: ${name}`,
+  );
   const surfaces = chunk.createSurfaces(undefined, {}) as { mountCanvas?: unknown } | null | undefined;
   if (!surfaces || typeof surfaces.mountCanvas !== "function") throw mismatch();
   return { mountCanvas: surfaces.mountCanvas as CanvasChunkModule["mountCanvas"] };
@@ -69,6 +51,7 @@ export async function loadCanvasChunk(callRpc: CallRpc): Promise<CanvasChunkModu
     loaded = module;
     return module;
   }).catch(error => {
+    if (textHash) deleteCachedChunkText(textHash);
     pending = null;
     throw error;
   });
@@ -79,4 +62,7 @@ export async function loadCanvasChunk(callRpc: CallRpc): Promise<CanvasChunkModu
 export function resetCanvasChunkCache(): void {
   loaded = null;
   pending = null;
+  if (textHash) deleteCachedChunkText(textHash);
+  deleteCachedChunkText(CANVAS_CHUNK.hash);
+  textHash = null;
 }

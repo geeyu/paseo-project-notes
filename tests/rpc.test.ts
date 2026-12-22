@@ -478,13 +478,36 @@ describe("launch RPCs", () => {
     expect(Array.from((await call(launchStatusRpc, { launchId: "launch-old-error" }))!.error!).length).toBeLessThanOrEqual(600);
   });
 
-  it("launches a Paseo Agent 配置 and passes its feature values", async () => {
+  it("launches a Paseo Agent 配置 and passes its options (including legacy featureValues fallback)", async () => {
     const paseo = fakePaseo();
     const { call } = host(paseo);
     const itemId = await seed(call);
     await call(launchRpc, launchInput(itemId, { launchId: "launch-profile-review", profileId: "review", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high" }));
     expect(await settle(call, "launch-profile-review")).toMatchObject({ stage: "started" });
-    expect(paseo.log.agents[0]!.config).toEqual({ provider: "claude/m1", modeId: "plan", thinkingOptionId: "high", featureValues: { fast: true } });
+    expect(paseo.log.agents[0]!.config).toEqual({ provider: "claude/m1", modeId: "plan", thinkingOptionId: "high", options: { fast: true } });
+
+    // Paseo 0.22 `profile.options` takes precedence over legacy `featureValues`.
+    const paseoV22 = fakePaseo();
+    paseoV22.config.get.mockResolvedValue({
+      requestId: "r",
+      config: {
+        plugins: { "project-notes": { source: "directory" as const, path: "/plugin" } },
+        daemon: {
+          agentProfiles: [
+            { id: "v22", name: "新版", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high", featureValues: { fast: false, legacy: true }, options: { fast: true, effort: "max" } },
+          ],
+        },
+      },
+    } as never);
+    const { call: callV22 } = host(paseoV22);
+    await callV22(launchRpc, launchInput(itemId, { launchId: "launch-profile-v22", profileId: "v22", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high" }));
+    expect(await settle(callV22, "launch-profile-v22")).toMatchObject({ stage: "started" });
+    expect(paseoV22.log.agents[0]!.config).toEqual({
+      provider: "claude/m1",
+      modeId: "plan",
+      thinkingOptionId: "high",
+      options: { fast: true, legacy: true, effort: "max" },
+    });
   });
 
   it("shows the reusable Space panel and closes it by hand without touching tasks", async () => {

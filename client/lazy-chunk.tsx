@@ -4,16 +4,14 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import type { ClientChunkManifest, createClientChunkRpc } from "../shared/client-chunk";
 import { addDefaults, onTextChange, t, translator, type TextSource } from "../shared/i18n";
 import { kitLazy } from "../shared/locales/kit/zh-CN.json";
+import { deleteCachedChunkText, evalChunkFactory, fetchChunkText } from "./chunk-runtime";
 import { toneColor } from "./kit";
 
 addDefaults({ kitLazy });
 
-declare const require: (name: string) => unknown;
-const hostRequire = require;
 type Surfaces = Record<string, ComponentType<any>>;
 /** What a chunk gets besides the client: the resident stub's text, so the chunk speaks the same language. */
 export interface ChunkExtras { text?: TextSource }
-interface Chunk { api: number; createSurfaces(client: PluginClientContext, extras: ChunkExtras): Surfaces }
 interface Options {
   rpc: ReturnType<typeof createClientChunkRpc>;
   manifest: ClientChunkManifest;
@@ -24,54 +22,22 @@ interface Options {
   text?: TextSource;
 }
 
-// The host evaluates a fresh stub after reconnect. Only source text survives globally; promises, evaluated modules
-// and client contexts belong to that stub instance, so the old query client can never leak into a new connection.
-const CACHE_KEY = "__paseoClientChunkTextsV1";
-const globalStore = globalThis as unknown as Record<string, Map<string, string> | undefined>;
-const texts = globalStore[CACHE_KEY] ?? (globalStore[CACHE_KEY] = new Map<string, string>());
-
 export function createChunkLoader(client: PluginClientContext, options: Options) {
   let pending: Promise<Surfaces> | undefined, loaded: Surfaces | undefined, textHash: string | undefined;
   const label = () => (typeof options.label === "function" ? options.label() : options.label);
   const mismatch = () => new Error(t("kitLazy.mismatch", { label: label() }));
-  const fetchText = async () => {
-    const cached = texts.get(options.manifest.hash);
-    if (cached !== undefined) { textHash = options.manifest.hash; return cached; }
-    const first = await client.rpc(options.rpc, { name: options.manifest.name, hash: options.manifest.hash, part: 0 });
-    if (first.api !== options.manifest.api) throw mismatch();
-    if (first.name !== options.manifest.name || first.part !== 0 || first.parts < 1) throw new Error(t("kitLazy.invalidPart"));
-    let code = first.code;
-    if (first.parts > 1) {
-      const rest = await Promise.all(
-        Array.from({ length: first.parts - 1 }, (_, index) => {
-          const part = index + 1;
-          return client.rpc(options.rpc, { name: first.name, hash: first.hash, part }).then(reply => {
-            if (reply.api !== first.api || reply.hash !== first.hash || reply.name !== first.name || reply.part !== part || reply.parts !== first.parts) {
-              throw new Error(t("kitLazy.updated"));
-            }
-            return reply.code;
-          });
-        }),
-      );
-      code += rest.join("");
-    }
-    textHash = first.hash;
-    texts.set(first.hash, code);
-    return code;
-  };
+  const callRpc: PluginClientContext["rpc"] = (rpc, input) => client.rpc(rpc, input);
   const load = () => {
     if (loaded) return Promise.resolve(loaded);
     if (pending) return pending;
-    pending = Promise.all([fetchText(), options.text?.ready()]).then(([code]) => {
-      // The same indirect eval and host module resolver as Paseo uses for catalog bundles.
-      const factory = (0, eval)(code) as (resolve: typeof hostRequire) => { default?: () => Chunk };
-      const chunk = factory(hostRequire).default?.();
-      if (chunk?.api !== options.manifest.api || typeof chunk.createSurfaces !== "function") throw mismatch();
+    pending = Promise.all([fetchChunkText(callRpc, options.rpc, options.manifest, mismatch), options.text?.ready()]).then(([fetched]) => {
+      textHash = fetched.hash;
+      const chunk = evalChunkFactory<Surfaces>(fetched.code, options.manifest, mismatch);
       const surfaces = chunk.createSurfaces(client, { text: options.text });
       if (!surfaces || typeof surfaces !== "object" || Array.isArray(surfaces) || Object.values(surfaces).some((value) => typeof value !== "function")) throw mismatch();
       loaded = surfaces;
       return loaded;
-    }).catch((error: unknown) => { if (textHash) texts.delete(textHash); pending = undefined; throw error; });
+    }).catch((error: unknown) => { if (textHash) deleteCachedChunkText(textHash); pending = undefined; throw error; });
     return pending;
   };
   return { load, peek: () => loaded, label };

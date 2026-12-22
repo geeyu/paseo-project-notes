@@ -18,6 +18,7 @@ import {
   slugSchema,
   textTargetSchema,
 } from "./design";
+import { markdownBlockSchema } from "./markdown";
 import { tweakValueSchema } from "./tweaks";
 
 const workspaceInput = z.object({ workspaceId: z.string().min(1) });
@@ -353,6 +354,7 @@ export const getReport = defineRpc({
   output: z.object({
     meta: attachedReportMetaSchema,
     markdown: z.string().optional(),
+    blocks: z.array(markdownBlockSchema).optional(),
     html: z.string().optional(),
     compare: compareReportBodySchema.optional(),
   }),

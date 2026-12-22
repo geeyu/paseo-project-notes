@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { t } from "../shared/text";
-import { mkdir, open, readFile, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import { atomicWriteFile } from "./atomic-io";
 import {
   MEDIA_CONTENT_TYPE, MEDIA_DIR, MEDIA_MAX_BYTES, MEDIA_MIME_EXTENSION, imageSize, parseMediaRef, sniffMedia, type MediaExtension,
 } from "../shared/media";
@@ -11,21 +12,8 @@ export function mediaRoot(storageRoot: string): string {
   return path.join(storageRoot, MEDIA_DIR);
 }
 
-async function writeAtomic(file: string, bytes: Uint8Array): Promise<void> {
-  const temporary = `${file}.${process.pid}.${Date.now()}.tmp`;
-  const handle = await open(temporary, "w", 0o600);
-  try {
-    await handle.writeFile(bytes);
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  try {
-    await rename(temporary, file);
-  } catch (error) {
-    await rm(temporary, { force: true }).catch(() => undefined);
-    throw error;
-  }
+function writeAtomic(file: string, bytes: Uint8Array): Promise<void> {
+  return atomicWriteFile(file, bytes, { fsync: true, mode: 0o600, ensureDir: false });
 }
 
 /**

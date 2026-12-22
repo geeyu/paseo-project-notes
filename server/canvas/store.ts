@@ -56,9 +56,12 @@ import {
   usesVariable,
 } from "../../shared/canvas/tweaks";
 import type { ArtboardView, DesignSummary, DesignView } from "../../shared/canvas/rpc";
+import type { MarkdownBlock } from "../../shared/canvas/markdown";
+import { atomicWriteFile } from "../atomic-io";
 import { designGuide } from "./guide";
 import { findByDcId, replaceText, setInlineStyle } from "./html-patch";
 import { inlineHtml } from "./inline";
+import { parseMarkdown } from "./markdown";
 import { designDir, designRoot, resolveInside } from "./paths";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { ensureDesign, type EnsureDesignOptions } from "./repo";
@@ -81,11 +84,9 @@ function formatZodError(error: { issues: ReadonlyArray<{ path: PropertyKey[]; me
     .join("; ");
 }
 
-/** Writes through a temporary file, so a reader never sees half a file. */
-export async function writeFileAtomic(file: string, text: string): Promise<void> {
-  const temporary = `${file}.${process.pid}-${randomBytes(4).toString("hex")}.tmp`;
-  await writeFile(temporary, text, "utf8");
-  await rename(temporary, file);
+/** Writes through a temporary file, so a reader never sees half a file; cleans up the temp file on failure. */
+export function writeFileAtomic(file: string, text: string): Promise<void> {
+  return atomicWriteFile(file, text, { ensureDir: false });
 }
 
 const locks = new Map<string, Promise<unknown>>();
@@ -667,6 +668,7 @@ export function addReport(
 export interface ReportContent {
   meta: AttachedReportMeta;
   markdown?: string;
+  blocks?: MarkdownBlock[];
   html?: string;
   compare?: CompareReportBody;
 }
@@ -698,7 +700,7 @@ export async function readReportContent(
   } catch (error) {
     throw isMissing(error) ? new DesignWorkflowError("REPORT_FILE_MISSING", `报告文件缺失：${meta.file}`) : error; // i18n-ignore
   }
-  if (meta.format === "markdown") return { meta, markdown: text };
+  if (meta.format === "markdown") return { meta, markdown: text, blocks: parseMarkdown(text) };
   if (meta.format === "html") return { meta, html: text };
   let json: unknown;
   try {

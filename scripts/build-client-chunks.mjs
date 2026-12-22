@@ -6,10 +6,23 @@ import { pathToFileURL } from "node:url";
 
 /**
  * Bundles the client chunks the plugin serves over RPC. The host evaluates each chunk as
- * `(function(require) { … return module.exports })`, so the bundle is CJS with every bare import left for the host
- * to resolve. `client-chunks.json` lists the entries; the manifests the server imports are written beside them.
+ * `(function(require) { … return module.exports })`, so the bundle is CJS with host-provided modules left
+ * external for the host to resolve and pure-JS plugin helpers (e.g. fuse.js) bundled inline.
+ * `client-chunks.json` lists the entries; the manifests the server imports are written beside them.
  */
 export const root = join(import.meta.dirname, "..");
+
+/** Modules exposed by the Paseo client host runtime. Any other npm dependency used by a chunk is bundled inline. */
+export const HOST_EXTERNALS = [
+  "@getpaseo/plugin",
+  "@getpaseo/plugin/*",
+  "@tanstack/react-query",
+  "react",
+  "react/*",
+  "react-dom",
+  "react-native",
+  "zod",
+];
 
 /** Bundles one manifest entry and returns the exact text the host serves plus its manifest. */
 export async function renderChunk(chunk, base = root) {
@@ -22,7 +35,7 @@ export async function renderChunk(chunk, base = root) {
     platform: "browser",
     target: ["es2020"],
     jsx: "automatic",
-    packages: "external",
+    external: HOST_EXTERNALS,
     minify: true,
     logLevel: "warning",
   });

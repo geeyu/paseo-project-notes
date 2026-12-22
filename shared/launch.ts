@@ -149,7 +149,7 @@ export const workspaceNoteRpc = defineRpc({
 export type ChatNote = NonNullable<z.infer<typeof workspaceNoteRpc.output>["note"]>;
 /** A Paseo workspace that can be linked to a note: what the picker shows. */
 export const bindableWorkspaceSchema = z.object({
-  id: z.string(), name: z.string(), title: z.string().nullable(), projectId: z.string(), projectName: z.string(),
+  id: z.string(), name: z.string(), title: z.string().nullable(), projectId: z.string().nullable(), projectName: z.string().nullable(),
   directory: z.string().nullable(), status: z.string(), activityAt: z.string().nullable(),
   agentId: z.string().nullable(), agentTitle: z.string().nullable(), provider: z.string().nullable(),
 });

@@ -2,31 +2,28 @@ import { t } from "../shared/text";
 import { open, readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import mime from "mime";
 import { basename, FILE_IMAGE_MAX_BYTES, FILE_TEXT_PREVIEW_BYTES, type FilePreview } from "../shared/files";
 import { paseoHome } from "./store";
 
-/** Extensions a person expects to read in the note, with the type a browser or an agent should assume. */
-const MIME: Record<string, string> = {
-  ".md": "text/markdown", ".markdown": "text/markdown", ".mdx": "text/markdown",
-  ".txt": "text/plain", ".log": "text/plain", ".csv": "text/csv", ".tsv": "text/tab-separated-values",
-  ".json": "application/json", ".jsonc": "application/json", ".jsonl": "application/x-ndjson",
-  ".yaml": "application/yaml", ".yml": "application/yaml", ".toml": "application/toml", ".ini": "text/plain", ".conf": "text/plain",
-  ".html": "text/html", ".htm": "text/html", ".css": "text/css", ".scss": "text/x-scss", ".xml": "application/xml", ".svg": "image/svg+xml",
-  ".js": "text/javascript", ".mjs": "text/javascript", ".cjs": "text/javascript", ".jsx": "text/javascript",
-  ".ts": "text/typescript", ".tsx": "text/typescript", ".vue": "text/plain", ".svelte": "text/plain",
-  ".py": "text/x-python", ".rb": "text/x-ruby", ".go": "text/x-go", ".rs": "text/x-rust", ".java": "text/x-java",
-  ".kt": "text/x-kotlin", ".swift": "text/x-swift", ".c": "text/x-c", ".h": "text/x-c", ".cpp": "text/x-c++",
-  ".cs": "text/x-csharp", ".php": "text/x-php", ".sql": "text/x-sql", ".sh": "text/x-shellscript", ".zsh": "text/x-shellscript",
+/**
+ * Overrides for developer dotfiles and code extensions that IANA/`mime` either lacks or maps to a non-text
+ * media type (notably `.ts` → `video/mp2t` and `.rs` → `application/rls-services+xml`). Everything else delegates to `mime`.
+ */
+const CODE_MIME_OVERRIDES: Record<string, string> = {
+  ".ts": "text/typescript", ".tsx": "text/typescript",
+  ".mdx": "text/markdown", ".jsonc": "application/json", ".jsonl": "application/x-ndjson",
+  ".ini": "text/plain", ".conf": "text/plain", ".vue": "text/plain", ".svelte": "text/plain",
+  ".py": "text/x-python", ".rb": "text/x-ruby", ".go": "text/x-go", ".rs": "text/x-rust",
+  ".kt": "text/x-kotlin", ".swift": "text/x-swift", ".cs": "text/x-csharp", ".php": "text/x-php",
+  ".sql": "text/x-sql", ".sh": "text/x-shellscript", ".zsh": "text/x-shellscript",
   ".bash": "text/x-shellscript", ".fish": "text/x-shellscript", ".ps1": "text/x-powershell",
   ".diff": "text/x-diff", ".patch": "text/x-diff", ".gitignore": "text/plain", ".dockerfile": "text/plain",
-  ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
-  ".avif": "image/avif", ".bmp": "image/bmp", ".ico": "image/x-icon",
-  ".pdf": "application/pdf", ".zip": "application/zip", ".gz": "application/gzip", ".tar": "application/x-tar",
-  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 };
-const IMAGE: Record<string, true> = { "image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true, "image/avif": true, "image/bmp": true, "image/x-icon": true };
+const IMAGE: Record<string, true> = {
+  "image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true,
+  "image/avif": true, "image/bmp": true, "image/x-icon": true, "image/vnd.microsoft.icon": true,
+};
 const TEXTUAL = /^(text\/|application\/(json|yaml|toml|xml|x-ndjson|x-www-form-urlencoded)$)/;
 
 function absolute(raw: string): string {
@@ -38,8 +35,9 @@ function absolute(raw: string): string {
 function mimeOf(file: string): string {
   const lower = file.toLowerCase();
   const base = path.basename(lower);
+  const ext = path.extname(lower);
   // Dotfiles carry the type in their whole name (.gitignore), not in an extension.
-  return MIME[path.extname(lower)] ?? MIME[base] ?? "application/octet-stream";
+  return CODE_MIME_OVERRIDES[ext] ?? CODE_MIME_OVERRIDES[base] ?? (mime.getType(lower) ?? "application/octet-stream");
 }
 
 function looksBinary(sample: Buffer): boolean {

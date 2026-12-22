@@ -275,8 +275,13 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       },
     );
     // The subscriber left while the workspace was being looked up.
-    if (signal.aborted) stop();
-    else signal.addEventListener("abort", () => stop(), { once: true });
+    if (signal.aborted) {
+      stop();
+      return;
+    }
+    // Keep abort listener for hosts predating cleanup-return, and return `stop` so Paseo 0.22+ keeps the stream open.
+    signal.addEventListener("abort", () => stop(), { once: true });
+    return stop;
   });
 
   server.handle(getDesignVersion, async ({ workspaceId, slug }, { paseo }) => ({

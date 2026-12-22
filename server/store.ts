@@ -1,10 +1,12 @@
 import { t } from "../shared/text";
 import { createHash, randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
-import { mkdir, rename, open, unlink, chmod, readdir, readFile, stat } from "node:fs/promises";
+import { chmod, mkdir, open, unlink, readdir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
+import pLimit from "p-limit";
 import { z } from "zod";
+import { atomicWriteFile, statKey, syncDirectory } from "./atomic-io";
 import { LOCK_STALE_MS, LOCK_WAIT_MS, withFileLock } from "./file-lock";
 import { BOARD_FILE_LIMIT_BYTES, OVERVIEW_LIMIT_BYTES, fieldsSchema, noteVersionSchema, itemSchema, snapshotSchema, writeBoardInputSchema, type BoardSnapshot, type NoteFields, type NoteVersion, type UnavailableBoard, type WriteBoardInput } from "../shared/schema";
 
@@ -41,16 +43,12 @@ export interface SkippedBoard extends UnavailableBoard { file: string }
 export interface BoardEntries { entries: BoardEntry[]; unavailable: SkippedBoard[] }
 export interface StoreOptions { waitMs?: number; staleMs?: number; maxFileBytes?: number; maxTotalBytes?: number }
 type CachedBoard = BoardEntry & { key: string };
-/** Writers replace boards by rename, so a new inode, size, mtime or ctime means the parsed copy is stale. */
-function statKey(s: BigIntStats) { return `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`; }
 function missing(e: unknown) { return (e as NodeJS.ErrnoException).code === "ENOENT"; }
 /** A board file over the per-board limit. The overview leaves it out; reading or writing that board alone fails. */
 class BoardTooLarge extends Error { constructor(message: string, readonly bytes: number) { super(message); } }
-async function mapLimit<T, R>(values: readonly T[], limit: number, fn: (value: T) => Promise<R>): Promise<R[]> {
-  const results: R[] = new Array(values.length); let next = 0;
-  const worker = async () => { while (next < values.length) { const index = next++; results[index] = await fn(values[index]!); } };
-  await Promise.all(Array.from({ length: Math.min(limit, values.length) }, worker));
-  return results;
+function mapLimit<T, R>(values: readonly T[], limit: number, fn: (value: T) => Promise<R>): Promise<R[]> {
+  const run = pLimit(limit);
+  return Promise.all(values.map(value => run(() => fn(value))));
 }
 /** The daemon's home: `PASEO_HOME` (a leading `~` expands), else Paseo's default `~/.paseo`. */
 export function paseoHome(env: Record<string, string | undefined> = process.env): string {
@@ -248,7 +246,7 @@ export class BoardStore {
     for (const itemId of itemIds) {
       await owned(); await unlink(this.historyFile(projectId, itemId)).catch(error => { if (!missing(error)) throw error; });
     }
-    await this.syncDirectory(path.join(this.root, "history")).catch(error => { if (!missing(error)) throw error; });
+    await syncDirectory(path.join(this.root, "history")).catch(error => { if (!missing(error)) throw error; });
   }
   /** The board commit records exactly which histories the user confirmed deleting. Finish that work after a crash. */
   private async drainRemovals(doc: BoardDocument, owned: () => Promise<void>) {
@@ -340,27 +338,11 @@ export class BoardStore {
       unavailable: unavailable.sort((a, b) => a.file.localeCompare(b.file)),
     };
   }
-  private async syncDirectory(folder: string) {
-    let dir;
-    try { dir = await open(folder, "r"); await dir.sync(); }
-    catch (error) {
-      // Windows can refuse either opening or syncing a directory. File fsync remains mandatory on every platform.
-      if (!["EINVAL", "ENOTSUP", "EBADF", "EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-    } finally { await dir?.close(); }
-  }
   private async atomicWrite(target: string, text: string, owned: () => Promise<void>) {
     await mkdir(this.root, { recursive: true, mode: 0o700 }); await chmod(this.root, 0o700);
-    const folder = path.dirname(target);
-    await mkdir(folder, { recursive: true, mode: 0o700 }); await chmod(folder, 0o700);
-    const tmp = target + "." + randomUUID() + ".tmp";
-    let handle;
-    try {
-      handle = await open(tmp, "wx", 0o600); await handle.writeFile(text, "utf8"); await handle.sync();
-      await handle.close(); handle = undefined;
-      await owned(); await rename(tmp, target);
-      await this.syncDirectory(folder);
-      if (folder !== this.root) await this.syncDirectory(this.root);
-    } finally { await handle?.close().catch(() => {}); await unlink(tmp).catch(() => {}); }
+    await atomicWriteFile(target, text, {
+      fsync: true, fsyncDir: true, extraSyncDirs: [this.root], mode: 0o600, dirMode: 0o700, beforeRename: owned,
+    });
   }
   private async save(doc: BoardDocument, owned: () => Promise<void>, cleanup = false, limitMessage = t("serverStore.storageLimit")): Promise<void> {
     doc.version = 4;

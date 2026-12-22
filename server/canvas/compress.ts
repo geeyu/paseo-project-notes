@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { mkdir, readFile, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
+import { imageSize as probeImageSize } from "image-size";
 
 /** A reference image is compressed below this, so a screenshot stays light in the design repository. */
 export const MAX_REFERENCE_BYTES = 500 * 1024;
@@ -39,62 +40,30 @@ function run(command: string, args: readonly string[]): Promise<{ code: number; 
   });
 }
 
-function pngSize(bytes: Buffer): ImageSize | null {
-  if (bytes.length < 24 || bytes.readUInt32BE(0) !== 0x89504e47 || bytes.readUInt32BE(4) !== 0x0d0a1a0a) return null;
-  return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
-}
-
-function jpegSize(bytes: Buffer): ImageSize | null {
-  let offset = 2;
-  while (offset + 9 < bytes.length) {
-    if (bytes[offset] !== 0xff) {
-      offset += 1;
-      continue;
+export function dimensionsFromBytes(bytes: Uint8Array): ImageSize | null {
+  try {
+    const parsed = probeImageSize(bytes);
+    if (typeof parsed.width === "number" && typeof parsed.height === "number" && parsed.width > 0 && parsed.height > 0) {
+      return { width: parsed.width, height: parsed.height };
     }
-    const marker = bytes[offset + 1]!;
-    if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
-      offset += 2;
-      continue;
-    }
-    const length = bytes.readUInt16BE(offset + 2);
-    const isStartOfFrame =
-      (marker >= 0xc0 && marker <= 0xc3) ||
-      (marker >= 0xc5 && marker <= 0xc7) ||
-      (marker >= 0xc9 && marker <= 0xcb) ||
-      (marker >= 0xcd && marker <= 0xcf);
-    if (isStartOfFrame) return { width: bytes.readUInt16BE(offset + 7), height: bytes.readUInt16BE(offset + 5) };
-    offset += 2 + length;
+  } catch {
+    // Unknown or truncated image bytes; caller falls back or reports unreadable.
   }
   return null;
 }
 
-function webpSize(bytes: Buffer): ImageSize | null {
-  if (bytes.length < 30 || bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.toString("ascii", 8, 12) !== "WEBP") return null;
-  const chunk = bytes.toString("ascii", 12, 16);
-  if (chunk === "VP8X") {
-    return { width: 1 + bytes.readUIntLE(24, 3), height: 1 + bytes.readUIntLE(27, 3) };
-  }
-  if (chunk === "VP8L") {
-    const bits = bytes.readUInt32LE(21);
-    return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
-  }
-  if (chunk === "VP8 ") {
-    return { width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff };
-  }
-  return null;
-}
-
-/** A file's pixel size: sips knows every format macOS reads, the headers cover a machine without it. */
+/** A file's pixel size: `image-size` reads standard headers cleanly, with `sips` fallback for macOS formats like HEIC. */
 async function imageSize(file: string): Promise<ImageSize | null> {
+  const bytes = await readFile(file).catch(() => null);
+  const parsed = bytes ? dimensionsFromBytes(bytes) : null;
+  if (parsed) return parsed;
   const sips = await run("sips", ["-g", "pixelWidth", "-g", "pixelHeight", file]).catch(() => null);
   if (sips?.code === 0) {
     const width = /pixelWidth:\s*(\d+)/.exec(sips.stdout);
     const height = /pixelHeight:\s*(\d+)/.exec(sips.stdout);
     if (width && height) return { width: Number(width[1]), height: Number(height[1]) };
   }
-  const bytes = await readFile(file).catch(() => null);
-  if (!bytes) return null;
-  return pngSize(bytes) ?? jpegSize(bytes) ?? webpSize(bytes);
+  return null;
 }
 
 async function hasCwebp(): Promise<boolean> {
@@ -175,7 +144,7 @@ export async function compressToWebp(input: string, output: string): Promise<Com
       if (info.size <= MAX_REFERENCE_BYTES) {
         await rename(temporary, output);
         const bytes = await readFile(output);
-        const dimensions = webpSize(bytes);
+        const dimensions = dimensionsFromBytes(bytes);
         if (!dimensions) throw new Error(`The WebP for ${input} is not readable: ${output}`);
         return { file: output, bytes: info.size, quality: encodedQuality, ...dimensions };
       }
@@ -191,7 +160,7 @@ export async function compressToWebp(input: string, output: string): Promise<Com
   }
   await rename(best.file, output);
   const bytes = await readFile(output);
-  const dimensions = webpSize(bytes);
+  const dimensions = dimensionsFromBytes(bytes);
   if (!dimensions) throw new Error(`The WebP for ${input} is not readable: ${output}`);
   return { file: output, bytes: best.bytes, quality: best.quality, ...dimensions };
 }
