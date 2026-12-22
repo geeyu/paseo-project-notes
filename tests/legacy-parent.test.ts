@@ -34,22 +34,33 @@ async function legacy() {
     item(ids.cycleB, ids.cycleA),
   ];
   await writeFile(file, JSON.stringify({ version: 3, projectId, revision: 7, items, receipts: [] }));
-  return { store, file };
+  return { root, store, file };
 }
 
 describe("legacy parentId migration", () => {
-  it("keeps valid links and turns missing, trashed, self and cyclic parents into roots on disk", async () => {
-    const { store, file } = await legacy();
-    const board = await store.read(projectId);
-    const parents = new Map(board.items.map(entry => [entry.id, entry.parentId]));
-    expect(parents.get(ids.child)).toBe(ids.root);
-    for (const id of [ids.missing, ids.trashed, ids.self, ids.cycleA, ids.cycleB]) expect(parents.get(id)).toBeNull();
-    expect(board.items.find(entry => entry.id === ids.trashed)?.deletedAt).toBe(now);
+  it("keeps valid links and turns missing, trashed, self and cyclic parents into roots in SQLite while backing up legacy JSON", async () => {
+    const { root, store } = await legacy();
+    try {
+      const board = await store.read(projectId);
+      const parents = new Map(board.items.map(entry => [entry.id, entry.parentId]));
+      expect(parents.get(ids.child)).toBe(ids.root);
+      for (const id of [ids.missing, ids.trashed, ids.self, ids.cycleA, ids.cycleB]) expect(parents.get(id)).toBeNull();
+      expect(board.items.find(entry => entry.id === ids.trashed)?.deletedAt).toBe(now);
 
-    const saved = JSON.parse(await readFile(file, "utf8"));
-    expect(saved.version).toBe(4);
-    const savedParents = new Map(saved.items.map((entry: { id: string; parentId: string | null }) => [entry.id, entry.parentId]));
-    expect(savedParents.get(ids.child)).toBe(ids.root);
-    for (const id of [ids.missing, ids.trashed, ids.self, ids.cycleA, ids.cycleB]) expect(savedParents.get(id)).toBeNull();
+      // Fresh BoardStore reads persisted repaired links from boards.sqlite, and original JSON is safely archived.
+      const reopened = new BoardStore(root);
+      try {
+        const persisted = await reopened.read(projectId);
+        const savedParents = new Map(persisted.items.map(entry => [entry.id, entry.parentId]));
+        expect(savedParents.get(ids.child)).toBe(ids.root);
+        for (const id of [ids.missing, ids.trashed, ids.self, ids.cycleA, ids.cycleB]) expect(savedParents.get(id)).toBeNull();
+      } finally {
+        reopened.close();
+      }
+      const backup = JSON.parse(await readFile(join(root, "legacy-json-backup", store.boardFile(projectId)), "utf8"));
+      expect(backup.version).toBe(3);
+    } finally {
+      store.close();
+    }
   });
 });

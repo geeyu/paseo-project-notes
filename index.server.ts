@@ -377,7 +377,7 @@ export default function contribute(server: PluginServerContext) {
     for (const off of stopHooks.splice(0)) { try { off(); } catch { /* already released */ } }
     wake.stop();
     await locales.ready.catch(() => undefined);
-    locales.dispose(); activeAgents.stop(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop();
+    locales.dispose(); activeAgents.stop(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop(); store.close();
     await stopReportHub();
   };
 }

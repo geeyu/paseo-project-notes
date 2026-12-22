@@ -570,6 +570,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     if (error instanceof CliError) fail(error.message, error.exitCode);
     else if (error instanceof z.ZodError) fail(t("cli.invalidArguments", { error: describeZodError(error) }), 2);
     else fail((error as Error).message ?? String(error), 1);
+  } finally {
+    deps.store.close();
   }
 }
 

@@ -22,6 +22,8 @@ vi.mock("react-native", () => ({
   StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 }, AppState: host.appState, useWindowDimensions: () => ({ width: 1024, height: 768, scale: 1, fontScale: 1 }),
 }));
 vi.mock("../client/motion", () => ({ Ping: () => null, Breathe: ({ children }: { children: unknown }) => children, Flash: () => null, useChangeCount: () => 0 }));
+// Render the real DesignCanvasView directly in-process instead of going through the lazy RPC chunk loader.
+vi.mock("../client/design-canvas-view", () => import("../client/design-canvas-view-impl"));
 vi.mock("@getpaseo/plugin/client", () => {
   const cache = new Map<string, unknown>();
   return {

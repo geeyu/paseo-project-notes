@@ -4,15 +4,10 @@ import { once } from "node:events";
 import type * as FsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { NoteFields } from "../shared/board";
 
-// Deterministic interleavings of two writers. The store's own file calls are intercepted at the moments where another
-// process could step in, and the test runs the other writer right there.
+// Deterministic interleavings of two file-lock writers (server/file-lock.ts + server/atomic-io.ts).
 const hook = vi.hoisted(() => ({
-  /** Runs once, when a writer that judged a lock stale is about to remove it (the old code unlinked it directly, the
-   * current code first takes the reclaim guard). */
   reclaim: null as null | (() => Promise<void>),
-  /** Runs once, when a writer inside its critical section opens the temporary file of the board it is committing. */
   commit: null as null | (() => Promise<void>),
 }));
 vi.mock("node:fs/promises", async importOriginal => {
@@ -31,52 +26,53 @@ vi.mock("node:fs/promises", async importOriginal => {
   return { ...actual, open, unlink, default: { ...actual, open, unlink } };
 });
 const { mkdtemp, readFile, readdir, rm, utimes, writeFile } = await import("node:fs/promises");
-const { BoardStore } = await import("../server/store");
+const { atomicWriteJson } = await import("../server/atomic-io");
+const { withFileLock } = await import("../server/file-lock");
 
-const fields: NoteFields = { kind: "task", title: "", body: "", status: "todo", priority: "normal", pinned: false };
-const create = (title: string) => ({ type: "create" as const, fields: { ...fields, title } });
 const directories: string[] = [];
 afterEach(async () => { hook.reclaim = hook.commit = null; await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
+
 async function seeded() {
   const root = await mkdtemp(join(tmpdir(), "project-notes-race-")); directories.push(root);
-  await new BoardStore(root).write({ projectId: "project-a", requestId: "race-seed-1", operation: create("种子") });
-  return { root, lock: join(root, (await readdir(root)).find(name => name.endsWith(".json"))! + ".lock") };
+  const file = join(root, "state.json");
+  await writeFile(file, JSON.stringify(["种子"]) + "\n");
+  return { root, file, lock: `${file}.lock` };
 }
-const titles = async (root: string) => (await new BoardStore(root).read("project-a")).items.map(item => item.title).sort();
-const leftovers = async (root: string) => (await readdir(root)).filter(name => !/^[a-f0-9]{64}\.json$/.test(name));
+const appendItem = (file: string, lock: string, title: string) =>
+  withFileLock(lock, async owned => {
+    const items = JSON.parse(await readFile(file, "utf8")) as string[];
+    await atomicWriteJson(file, [...items, title], { mode: 0o600, beforeRename: owned });
+  });
+const titles = async (file: string) => (JSON.parse(await readFile(file, "utf8")) as string[]).sort();
+const leftovers = async (root: string) => (await readdir(root)).filter(name => name !== "state.json");
 
 describe("lock interleavings", () => {
   it("lets only one of two writers that found the same dead holder's lock take it over", async () => {
-    const { root, lock } = await seeded();
+    const { root, file, lock } = await seeded();
     const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" }); await once(child, "exit");
-    // A crashed writer's lock, old enough that the 0.8.0 rule (age only) treats it as stale too.
     await writeFile(lock, `${child.pid} 2026-01-01T00:00:00.000Z\n`);
     const old = new Date(Date.now() - 120_000); await utimes(lock, old, old);
-    const a = new BoardStore(root), b = new BoardStore(root);
     let writeA: Promise<unknown> = Promise.resolve(), holding!: () => void, release!: () => void;
     const aHolds = new Promise<void>(resolve => { holding = resolve; }), gate = new Promise<void>(resolve => { release = resolve; });
     hook.reclaim = async () => {
-      // B has judged the dead holder's lock stale. Before it removes anything, A takes the lock over and pauses mid-write.
       hook.commit = async () => { holding(); await gate; };
-      writeA = a.write({ projectId: "project-a", requestId: "race-writer-a", operation: create("A") });
+      writeA = appendItem(file, lock, "A");
       await aHolds;
     };
-    const writeB = b.write({ projectId: "project-a", requestId: "race-writer-b", operation: create("B") });
-    // A finishes once B has (the 0.8.0 code let B in beside A), or after 300 ms while B correctly waits for A.
+    const writeB = appendItem(file, lock, "B");
     await Promise.race([writeB.catch(() => {}), new Promise(resolve => setTimeout(resolve, 300))]);
     release();
     await Promise.all([writeA, writeB]);
-    expect(await titles(root)).toEqual(["A", "B", "种子"]);
+    expect(await titles(file)).toEqual(["A", "B", "种子"]);
     expect(await leftovers(root)).toEqual([]);
   });
 
   it("refuses to commit, and leaves the lock alone, when its lock was taken over mid-write", async () => {
-    const { root, lock } = await seeded();
+    const { file, lock } = await seeded();
     const foreign = JSON.stringify({ pid: process.pid, token: "another-writer", host: "elsewhere", ns: null, start: null, at: new Date().toISOString() }) + "\n";
-    // Whatever took it over (a reclaimer that misjudged this writer, a manual delete), the lock is someone else's now.
     hook.commit = async () => { await writeFile(lock, foreign); };
-    await expect(new BoardStore(root).write({ projectId: "project-a", requestId: "race-takeover-1", operation: create("不该保存") })).rejects.toThrow(/锁被其他进程接管/);
-    expect(await titles(root)).toEqual(["种子"]);
+    await expect(appendItem(file, lock, "不该保存")).rejects.toThrow(/锁被其他进程接管/);
+    expect(await titles(file)).toEqual(["种子"]);
     expect(await readFile(lock, "utf8")).toBe(foreign);
   });
 });

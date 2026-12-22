@@ -1,19 +1,53 @@
 import { t } from "../shared/text";
 import { createHash, randomUUID } from "node:crypto";
-import type { BigIntStats } from "node:fs";
-import { chmod, mkdir, open, unlink, readdir, readFile, stat } from "node:fs/promises";
+import { chmod, mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import pLimit from "p-limit";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
-import { atomicWriteFile, statKey, syncDirectory } from "./atomic-io";
-import { LOCK_STALE_MS, LOCK_WAIT_MS, withFileLock } from "./file-lock";
-import { BOARD_FILE_LIMIT_BYTES, OVERVIEW_LIMIT_BYTES, fieldsSchema, noteVersionSchema, itemSchema, snapshotSchema, writeBoardInputSchema, type BoardSnapshot, type NoteFields, type NoteVersion, type UnavailableBoard, type WriteBoardInput } from "../shared/schema";
+import { LOCK_STALE_MS, LOCK_WAIT_MS } from "./file-lock";
+import {
+  BOARD_FILE_LIMIT_BYTES,
+  OVERVIEW_LIMIT_BYTES,
+  fieldsSchema,
+  itemSchema,
+  noteVersionSchema,
+  snapshotSchema,
+  writeBoardInputSchema,
+  type BoardItem,
+  type BoardSnapshot,
+  type NoteVersion,
+  type UnavailableBoard,
+  type WriteBoardInput,
+} from "../shared/schema";
 
 const storedItemSchema = itemSchema.extend({ history: z.array(noteVersionSchema).optional(), historyKeys: z.array(z.string()).optional() });
-const historySchema = z.object({ projectId: z.string(), itemId: z.string().uuid(), versions: z.array(noteVersionSchema), protectedKeys: z.array(z.string()).default([]), committedKeys: z.array(z.string()).optional() });
-const documentSchema = snapshotSchema.extend({ items: z.array(storedItemSchema), version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]), pendingHistory: z.array(z.union([z.string().uuid(), z.object({ itemId: z.string().uuid(), keys: z.array(z.string()) })])).optional(), receipts: z.array(z.object({ requestId: z.string(), hash: z.string(), stableHash: z.string().optional(), itemId: z.string(), removedIds: z.array(z.string().uuid()).optional() })) });
-/** Notes written before deadlines, tags, sources or the library carry none of them; keep one stable shape on disk. */
+const historySchema = z.object({
+  projectId: z.string(),
+  itemId: z.string().uuid(),
+  versions: z.array(noteVersionSchema),
+  protectedKeys: z.array(z.string()).default([]),
+  committedKeys: z.array(z.string()).optional(),
+});
+const documentSchema = snapshotSchema.extend({
+  items: z.array(storedItemSchema),
+  version: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  pendingHistory: z.array(z.union([z.string().uuid(), z.object({ itemId: z.string().uuid(), keys: z.array(z.string()) })])).optional(),
+  receipts: z.array(z.object({
+    requestId: z.string(),
+    hash: z.string(),
+    stableHash: z.string().optional(),
+    itemId: z.string(),
+    removedIds: z.array(z.string().uuid()).optional(),
+  })),
+});
+
+type StoredItem = z.infer<typeof storedItemSchema>;
+type BoardDocument = z.infer<typeof documentSchema>;
+type ReceiptRecord = { requestId: string; hash: string; stableHash?: string; itemId: string };
+
+/** Notes written before deadlines, tags, sources or the library carry none of them; keep one stable shape. */
 function normalizeFields<T extends object>(fields: T): T {
   const target = fields as Record<string, unknown>;
   if (target.due === undefined) target.due = null;
@@ -23,33 +57,40 @@ function normalizeFields<T extends object>(fields: T): T {
   if (target.poolId === undefined) target.poolId = null;
   if (target.completedAt === undefined) target.completedAt = null;
   if (target.workType === undefined && target.kind === "task") {
-    // Notes written before types existed carry the same distinction as tags; keep it on the first edit.
     const tags = Array.isArray(target.tags) ? target.tags as string[] : [];
     target.workType = tags.some(tag => /缺陷|bug/i.test(tag)) ? "bug" : tags.some(tag => /杂项|chore/i.test(tag)) ? "chore" : "requirement";
   }
   return fields;
 }
+
 const versionKey = (version: NoteVersion) => createHash("sha256").update(JSON.stringify(version)).digest("hex");
-type BoardDocument = z.infer<typeof documentSchema>;
-const READ_CONCURRENCY = 8;
 const BOARD_FILE = /^[a-f0-9]{64}\.json$/;
+const DB_FILENAME = "boards.sqlite";
+const MAX_RECEIPTS = 300;
 const SINGLE = { get invalid() { return t("serverStore.invalidFile"); }, get tooLarge() { return t("serverStore.fileTooLarge"); } };
 const OVERVIEW = { get invalid() { return t("serverStore.invalidOverviewFile"); }, get tooLarge() { return SINGLE.tooLarge; } };
-/** A board as last read from disk. `token` hashes the file bytes: every change, from any process or a manual edit, yields a new token. */
+
+/** A board as last read from storage. `token` hashes board state: every change from any process yields a new token. */
 export interface BoardEntry { snapshot: BoardSnapshot; token: string }
-/** A board the overview left out, with its file name (the SHA-256 of its project ID). */
+/** A board the overview left out, with its file key (the SHA-256 of its project ID). */
 export interface SkippedBoard extends UnavailableBoard { file: string }
 /** The overview: every board within the size limits, plus the ones left out. */
 export interface BoardEntries { entries: BoardEntry[]; unavailable: SkippedBoard[] }
 export interface StoreOptions { waitMs?: number; staleMs?: number; maxFileBytes?: number; maxTotalBytes?: number }
-type CachedBoard = BoardEntry & { key: string };
-function missing(e: unknown) { return (e as NodeJS.ErrnoException).code === "ENOENT"; }
-/** A board file over the per-board limit. The overview leaves it out; reading or writing that board alone fails. */
-class BoardTooLarge extends Error { constructor(message: string, readonly bytes: number) { super(message); } }
-function mapLimit<T, R>(values: readonly T[], limit: number, fn: (value: T) => Promise<R>): Promise<R[]> {
-  const run = pLimit(limit);
-  return Promise.all(values.map(value => run(() => fn(value))));
+
+function missing(e: unknown): boolean { return (e as NodeJS.ErrnoException)?.code === "ENOENT"; }
+function isBusyError(e: unknown): boolean {
+  const text = `${(e as { errstr?: unknown; code?: unknown; message?: unknown } | null)?.code ?? ""} ${(e as { message?: unknown } | null)?.message ?? ""}`;
+  return /SQLITE_BUSY|SQLITE_LOCKED|database is locked|database table is locked/i.test(text);
 }
+function isCorruptError(e: unknown): boolean {
+  const text = `${(e as { errstr?: unknown; code?: unknown; message?: unknown } | null)?.code ?? ""} ${(e as { message?: unknown } | null)?.message ?? ""}`;
+  return /SQLITE_NOTADB|SQLITE_CORRUPT|file is not a database|malformed|not a database/i.test(text);
+}
+
+/** A board over the per-board limit. The overview leaves it out; reading or writing that board alone fails. */
+class BoardTooLarge extends Error { constructor(message: string, readonly bytes: number) { super(message); } }
+
 /** The daemon's home: `PASEO_HOME` (a leading `~` expands), else Paseo's default `~/.paseo`. */
 export function paseoHome(env: Record<string, string | undefined> = process.env): string {
   let home = env.PASEO_HOME?.trim() || path.join(homedir(), ".paseo");
@@ -57,49 +98,222 @@ export function paseoHome(env: Record<string, string | undefined> = process.env)
   else if (home.startsWith("~/")) home = path.join(homedir(), home.slice(2));
   return path.resolve(home);
 }
+
 export function defaultStorageRoot(env: Record<string, string | undefined> = process.env): string {
   return path.join(paseoHome(env), "plugin-data", "project-notes", "boards");
 }
 
-/** Project IDs are hashed. Only plugin-owned files are written. */
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS boards (
+  project_id TEXT PRIMARY KEY,
+  revision INTEGER NOT NULL DEFAULT 0,
+  token TEXT NOT NULL,
+  approx_bytes INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS items (
+  project_id TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  item_json TEXT NOT NULL,
+  history_keys_json TEXT NOT NULL DEFAULT '[]',
+  deleted_at TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (project_id, item_id),
+  FOREIGN KEY (project_id) REFERENCES boards(project_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_items_project_pos ON items(project_id, position);
+CREATE INDEX IF NOT EXISTS idx_items_deleted ON items(deleted_at);
+CREATE TABLE IF NOT EXISTS item_history (
+  project_id TEXT NOT NULL,
+  item_id TEXT NOT NULL,
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  version_key TEXT NOT NULL,
+  version_json TEXT NOT NULL,
+  protected INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(project_id, item_id, version_key)
+);
+CREATE INDEX IF NOT EXISTS idx_history_item ON item_history(project_id, item_id, seq);
+CREATE TABLE IF NOT EXISTS receipts (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  hash TEXT NOT NULL,
+  stable_hash TEXT,
+  item_id TEXT NOT NULL,
+  UNIQUE(project_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_receipts_project_seq ON receipts(project_id, seq);
+CREATE TABLE IF NOT EXISTS migrated_files (
+  file_name TEXT PRIMARY KEY,
+  content_sha256 TEXT NOT NULL,
+  migrated_at TEXT NOT NULL
+);
+`;
+
+function stripItem(item: StoredItem): BoardItem {
+  const { history: _history, historyKeys: _keys, ...clean } = item;
+  return clean;
+}
+
+function boardToken(projectId: string, revision: number, items: readonly BoardItem[]): string {
+  return createHash("sha256").update(JSON.stringify({ projectId, revision, items })).digest("hex").slice(0, 16);
+}
+
+function compactBoardBytes(projectId: string, revision: number, items: readonly StoredItem[], receipts: readonly ReceiptRecord[]): number {
+  return Buffer.byteLength(JSON.stringify({ version: 4, projectId, revision, items, receipts }) + "\n");
+}
+
+function invalidParents(items: readonly StoredItem[]): Set<string> {
+  const byId = new Map(items.map(item => [item.id, item]));
+  const invalid = new Set<string>();
+  for (const item of items) {
+    if (item.parentId === null || item.parentId === undefined) continue;
+    const seen = new Set<string>([item.id]);
+    let parentId = item.parentId;
+    for (let depth = 0; ; depth++) {
+      const parent = byId.get(parentId);
+      if (!parent || seen.has(parent.id) || depth >= 64) { invalid.add(item.id); break; }
+      seen.add(parent.id);
+      if (parent.parentId === null || parent.parentId === undefined) break;
+      parentId = parent.parentId;
+    }
+  }
+  return invalid;
+}
+
+function checkParent(items: readonly StoredItem[], parentId: string | null | undefined, itemId: string | null): void {
+  if (parentId === null || parentId === undefined) return;
+  const byId = new Map(items.map(item => [item.id, item]));
+  const parent = byId.get(parentId);
+  if (!parent || parent.deletedAt !== null) throw new Error(t("schema.parentMissing"));
+  let current = parent;
+  for (let depth = 0; ; depth++) {
+    if ((itemId !== null && current.id === itemId) || depth >= 64) throw new Error(t("schema.parentCycle"));
+    if (current.parentId === null || current.parentId === undefined) return;
+    const next = byId.get(current.parentId);
+    if (!next) return;
+    current = next;
+  }
+}
+
+/**
+ * ACID board storage backed by Node 22 `node:sqlite` (WAL mode) with zero-downtime automatic migration
+ * from legacy `<sha256>.json` + `history/*.json` files.
+ */
 export class BoardStore {
   private queues = new Map<string, Promise<unknown>>();
-  /** Parsed boards by file name. Polling re-stats files instead of re-reading and re-validating them. */
-  private cache = new Map<string, CachedBoard>();
-  /** Project IDs of board files this store has read or written, so a board left out of the overview can be named. */
+  /** Parsed board snapshots cached by `projectId` + content `token`. */
+  private cache = new Map<string, BoardEntry>();
+  /** Known project IDs by legacy board file name so skipped legacy files can still be named. */
   private names = new Map<string, string>();
+  private db: DatabaseSync | null = null;
+  private dbIno: bigint | null = null;
   private readonly options: Required<StoreOptions>;
+
   constructor(private readonly root = defaultStorageRoot(), options: StoreOptions = {}) {
     this.options = { waitMs: LOCK_WAIT_MS, staleMs: LOCK_STALE_MS, maxFileBytes: BOARD_FILE_LIMIT_BYTES, maxTotalBytes: OVERVIEW_LIMIT_BYTES, ...options };
   }
-  /** The board's file name: the SHA-256 of its project ID. */
+
+  /** Path to the SQLite WAL database file. */
+  get dbPath(): string { return path.join(this.root, DB_FILENAME); }
+
+  /** Deterministic SHA-256 key of a project ID (kept for DashboardService & legacy JSON migration). */
   boardFile(projectId: string): string { return createHash("sha256").update(projectId).digest("hex") + ".json"; }
-  private filename(projectId: string): string { return path.join(this.root, this.boardFile(projectId)); }
-  /** Fresh read for read-modify-write under the lock; never served from the cache. */
-  private async load(projectId: string): Promise<BoardDocument> {
-    let raw: string;
-    try {
-      const h = await open(this.filename(projectId), "r");
-      try {
-        const size = (await h.stat()).size;
-        if (size > this.options.maxFileBytes) throw new BoardTooLarge(SINGLE.tooLarge, size);
-        raw = await h.readFile("utf8");
-      } finally { await h.close(); }
-    } catch (e) {
-      if (missing(e)) return { version: 4, projectId, revision: 0, items: [], receipts: [] };
-      throw e;
+
+  /** Compact serialized byte size tracked for per-board and overview storage budgets. */
+  async boardBytes(projectId: string): Promise<number> {
+    await this.queues.get(projectId)?.catch(() => {});
+    await this.ensureLegacyProjectImported(projectId, SINGLE);
+    const db = await this.openDb(false, SINGLE);
+    if (!db) return 0;
+    const row = db.prepare("SELECT approx_bytes FROM boards WHERE project_id = ?").get(projectId) as { approx_bytes: number } | undefined;
+    return row?.approx_bytes ?? 0;
+  }
+
+  /** Closes the underlying SQLite handle (safe to call multiple times). */
+  close(): void {
+    const current = this.db;
+    this.db = null;
+    this.dbIno = null;
+    if (current) {
+      try { current.close(); } catch { /* already closed */ }
     }
+  }
+
+  private async runBusyRetry<T>(fn: () => T): Promise<T> {
+    const deadline = Date.now() + this.options.waitMs;
+    for (;;) {
+      try {
+        return fn();
+      } catch (error) {
+        if (!isBusyError(error)) throw error;
+        if (Date.now() >= deadline) throw new Error(t("serverStore.lockBusy"));
+        await sleep(10 + Math.floor(Math.random() * 35));
+      }
+    }
+  }
+
+  private async openDb(create: boolean, messages: typeof SINGLE = SINGLE): Promise<DatabaseSync | null> {
+    const target = this.dbPath;
+    const info = await stat(target, { bigint: true }).catch(e => (missing(e) ? null : Promise.reject(e)));
+    if (this.db) {
+      if (!info || info.ino !== this.dbIno) {
+        this.close();
+        this.cache.clear();
+      } else {
+        return this.db;
+      }
+    }
+    if (!info) {
+      if (!create) return null;
+      await mkdir(this.root, { recursive: true, mode: 0o700 });
+      await chmod(this.root, 0o700).catch(() => {});
+      // Pre-create with 0o600 so SQLite and its WAL/SHM files stay private.
+      const handle = await open(target, "a", 0o600);
+      await handle.close();
+      await chmod(target, 0o600).catch(() => {});
+    }
+    let db: DatabaseSync | null = null;
     try {
-      const doc = documentSchema.parse(JSON.parse(raw));
-      if (doc.projectId !== projectId) throw new Error("project mismatch");
-      return doc;
-    } catch { throw new Error(SINGLE.invalid); }
+      // Keep busy_timeout at 0 so synchronous DatabaseSync calls never block the Node event loop;
+      // `runBusyRetry` handles cross-process contention asynchronously with jittered backoff up to `waitMs`.
+      db = new DatabaseSync(target, { timeout: 0 });
+      await this.runBusyRetry(() => {
+        db!.exec("PRAGMA busy_timeout = 0;");
+        db!.exec("PRAGMA journal_mode = WAL;");
+        db!.exec("PRAGMA synchronous = FULL;");
+        db!.exec("PRAGMA foreign_keys = ON;");
+        db!.exec(SCHEMA_SQL);
+      });
+      const after = await stat(target, { bigint: true });
+      this.db = db;
+      this.dbIno = after.ino;
+      return db;
+    } catch (error) {
+      try { db?.close(); } catch { /* ignore */ }
+      if (isCorruptError(error)) throw new Error(messages.invalid);
+      throw error;
+    }
   }
-  private snapshot(doc: BoardDocument): BoardSnapshot {
-    return { projectId: doc.projectId, revision: doc.revision, items: doc.items.map(({ history: _history, historyKeys: _keys, ...item }) => item) };
+
+  private async withTx<T>(db: DatabaseSync, fn: () => T): Promise<T> {
+    await this.runBusyRetry(() => db.exec("BEGIN IMMEDIATE"));
+    try {
+      const result = fn();
+      db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      try { db.exec("ROLLBACK"); } catch { /* transaction already rolled back */ }
+      throw error;
+    }
   }
-  private historyFile(projectId: string, itemId: string) { return path.join(this.root, "history", `${this.boardFile(projectId).slice(0, -5)}.${itemId}.json`); }
-  private async historyData(projectId: string, itemId: string): Promise<z.infer<typeof historySchema>> {
+
+  private historyFile(projectId: string, itemId: string): string {
+    return path.join(this.root, "history", `${this.boardFile(projectId).slice(0, -5)}.${itemId}.json`);
+  }
+
+  private async readLegacyHistory(projectId: string, itemId: string): Promise<z.infer<typeof historySchema>> {
     let raw: string;
     try { raw = await readFile(this.historyFile(projectId, itemId), "utf8"); }
     catch (error) { if (missing(error)) return { projectId, itemId, versions: [], protectedKeys: [] }; throw error; }
@@ -109,358 +323,512 @@ export class BoardStore {
       return saved;
     } catch { throw new Error(t("serverStore.invalidHistory")); }
   }
-  private async history(projectId: string, itemId: string, expectedKeys: readonly string[] = []) {
-    const { versions } = await this.historyData(projectId, itemId), present = new Set(versions.map(versionKey));
-    if (expectedKeys.some(key => !present.has(key))) throw new Error(t("serverStore.incompleteHistory"));
-    return versions;
+
+  private async archiveLegacyFile(source: string, relativeDest: string): Promise<void> {
+    const dest = path.join(this.root, "legacy-json-backup", relativeDest);
+    await mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
+    await rename(source, dest).catch(error => { if (!missing(error)) throw error; });
   }
-  private async saveHistory(projectId: string, itemId: string, versions: NoteVersion[], owned: () => Promise<void>, options: { protect?: string[]; retain?: string[]; committed?: string[] } = {}) {
-    const saved = await this.historyData(projectId, itemId);
-    const protectedKeys = [...new Set([...saved.protectedKeys, ...(options.protect ?? [])])];
-    const committedKeys = options.committed ?? saved.committedKeys ?? [];
-    // Migration originals and committed references survive until the corresponding main-file transaction completes.
-    const retain = options.retain ? new Set([...protectedKeys, ...committedKeys, ...options.retain]) : null;
-    const kept = retain ? versions.filter(version => retain.has(versionKey(version))) : versions;
-    await this.atomicWrite(this.historyFile(projectId, itemId), JSON.stringify({ projectId, itemId, versions: kept, protectedKeys, committedKeys }) + "\n", owned);
-  }
-  private needsMigration(doc: BoardDocument) {
-    return doc.version !== 4
-      || doc.items.some(item => item.history !== undefined || item.historyKeys === undefined || item.historyCount === undefined)
-      || doc.items.some(item => item.completedAt === undefined || (item.status === "done" ? !item.completedAt : item.completedAt != null));
-  }
+
   /**
-   * parentId is a formal relation. A card whose parent is gone, trashed, itself, or reached again within 64 steps is an
-   * orphan: migration makes it a root again instead of losing the card.
+   * Imports one legacy `<sha256>.json` board file (v1–v4) + its `history/*.json` sidecars into `boards.sqlite`
+   * inside a single ACID transaction, then moves the migrated JSON files to `legacy-json-backup/`.
    */
-  private invalidParents(doc: BoardDocument): Set<string> {
-    const byId = new Map(doc.items.map(item => [item.id, item]));
-    const invalid = new Set<string>();
+  private async importLegacyFile(fileName: string, messages: typeof SINGLE): Promise<void> {
+    const fullPath = path.join(this.root, fileName);
+    let raw: string;
+    try {
+      const handle = await open(fullPath, "r");
+      try {
+        const size = (await handle.stat()).size;
+        if (size > this.options.maxFileBytes) throw new BoardTooLarge(messages.tooLarge, size);
+        raw = await handle.readFile("utf8");
+      } finally { await handle.close(); }
+    } catch (error) {
+      if (missing(error)) return;
+      throw error;
+    }
+
+    const contentSha = createHash("sha256").update(raw).digest("hex");
+    const db = (await this.openDb(true, messages))!;
+    const already = db.prepare("SELECT content_sha256 FROM migrated_files WHERE file_name = ?").get(fileName) as { content_sha256: string } | undefined;
+    if (already?.content_sha256 === contentSha) {
+      await this.archiveLegacyFile(fullPath, fileName);
+      return;
+    }
+
+    let doc: BoardDocument;
+    try {
+      doc = documentSchema.parse(JSON.parse(raw));
+      if (this.boardFile(doc.projectId) !== fileName) throw new Error("project mismatch");
+    } catch {
+      throw new Error(messages.invalid);
+    }
+
+    const pendingMap = new Map<string, string[] | "legacy">();
+    for (const pending of doc.pendingHistory ?? []) {
+      if (typeof pending === "string") pendingMap.set(pending, "legacy");
+      else pendingMap.set(pending.itemId, pending.keys);
+    }
+
+    const invalid = invalidParents(doc.items);
+    const historyDir = path.join(this.root, "history");
+    const prefix = `${fileName.slice(0, -5)}.`;
+    const historyNames = new Set(await readdir(historyDir).catch(e => (missing(e) ? [] : Promise.reject(e))));
+    const itemHistories = new Map<string, { versions: NoteVersion[]; protectedKeys: Set<string>; keys: string[]; sidecarName: string | null }>();
+
     for (const item of doc.items) {
-      if (item.parentId === null || item.parentId === undefined) continue;
-      const seen = new Set<string>([item.id]);
-      let parentId = item.parentId;
-      for (let depth = 0; ; depth++) {
-        const parent = byId.get(parentId);
-        // A trashed parent is a valid old link: deleting a card never cascades, and the child stays editable.
-        if (!parent || seen.has(parent.id) || depth >= 64) { invalid.add(item.id); break; }
-        seen.add(parent.id);
-        if (parent.parentId === null || parent.parentId === undefined) break;
-        parentId = parent.parentId;
+      const sidecarName = `${prefix}${item.id}.json`;
+      const hasSidecar = historyNames.has(sidecarName);
+      const saved = hasSidecar
+        ? await this.readLegacyHistory(doc.projectId, item.id)
+        : { projectId: doc.projectId, itemId: item.id, versions: [], protectedKeys: [] };
+      const embedded = item.history ?? [];
+      const pending = pendingMap.get(item.id);
+      if (pending === "legacy" && (item.historyKeys === undefined || (item.historyKeys.length === 0 && saved.committedKeys?.length))) {
+        throw new Error(t("serverStore.incompleteCommit"));
       }
-    }
-    return invalid;
-  }
-  /** Write-time check for a new or changed parent link. `itemId` is null for a card that does not exist yet. */
-  private checkParent(doc: BoardDocument, parentId: string | null | undefined, itemId: string | null): void {
-    if (parentId === null || parentId === undefined) return;
-    const byId = new Map(doc.items.map(item => [item.id, item]));
-    const parent = byId.get(parentId);
-    if (!parent || parent.deletedAt !== null) throw new Error(t("schema.parentMissing"));
-    let current = parent;
-    for (let depth = 0; ; depth++) {
-      if ((itemId !== null && current.id === itemId) || depth >= 64) throw new Error(t("schema.parentCycle"));
-      if (current.parentId === null || current.parentId === undefined) return;
-      const next = byId.get(current.parentId);
-      if (!next) return;
-      current = next;
-    }
-  }
-  private async hasMissingReferences(doc: BoardDocument) {
-    const empty = doc.items.filter(item => item.historyKeys?.length === 0);
-    if (!empty.length) return false;
-    const files = new Set(await readdir(path.join(this.root, "history")).catch(error => { if (missing(error)) return []; throw error; }));
-    for (const item of empty) {
-      if (files.has(path.basename(this.historyFile(doc.projectId, item.id))) && (await this.historyData(doc.projectId, item.id)).committedKeys?.length) return true;
-    }
-    return false;
-  }
-  /** Versions already embedded in v1 are committed. A sidecar is authoritative if the main file lost its references. */
-  private async migrate(doc: BoardDocument, owned: () => Promise<void>) {
-    // Broken links are computed before the early return: a v4 board whose only defect is a dangling parentId must still
-    // be repaired, otherwise it would keep the bad link forever.
-    const invalid = this.invalidParents(doc);
-    if (!invalid.size && !this.needsMigration(doc) && !await this.hasMissingReferences(doc)) return;
-    let changed = doc.version !== 4;
-    // Empty references can also have been stripped by a writer. List names once; never read bodies for ordinary empty notes.
-    const candidates = doc.items.some(item => item.historyKeys?.length === 0);
-    const files = new Set(candidates ? await readdir(path.join(this.root, "history")).catch(error => { if (missing(error)) return []; throw error; }) : []);
-    for (const item of doc.items) {
-      const legacy = doc.version === 1 || item.history !== undefined || item.historyKeys === undefined || item.historyCount === undefined;
-      const empty = !item.historyKeys?.length && files.has(path.basename(this.historyFile(doc.projectId, item.id)));
-      if (!legacy && !empty) continue;
-      const saved = await this.historyData(doc.projectId, item.id), embedded = item.history ?? [];
-      const versions = [...new Map([...saved.versions, ...embedded].map(version => [versionKey(version), version])).values()];
-      const prior = item.historyKeys?.length ? item.historyKeys : saved.committedKeys ?? item.historyKeys ?? saved.protectedKeys;
-      const keys = [...new Set([...prior, ...embedded.map(versionKey)])];
-      // No ordinary version is pruned while rebuilding missing references.
-      if ((versions.length || keys.length) && (legacy || JSON.stringify(saved.committedKeys) !== JSON.stringify(keys))) {
-        await this.saveHistory(doc.projectId, item.id, versions, owned, { protect: embedded.map(versionKey), committed: keys });
+      const merged = [...new Map([...saved.versions, ...embedded].map(version => [versionKey(version), version])).values()];
+      let keys: string[];
+      if (Array.isArray(pending)) {
+        keys = [...new Set(pending)];
+      } else {
+        const prior = item.historyKeys?.length ? item.historyKeys : saved.committedKeys ?? item.historyKeys ?? saved.protectedKeys;
+        keys = [...new Set([...prior, ...embedded.map(versionKey)])];
       }
-      if (item.history !== undefined || JSON.stringify(item.historyKeys) !== JSON.stringify(keys) || item.historyCount !== Math.min(10, keys.length)) changed = true;
-      item.historyKeys = keys; item.historyCount = Math.min(10, keys.length); delete item.history;
+      const protectedKeys = new Set([...saved.protectedKeys, ...embedded.map(versionKey)]);
+      itemHistories.set(item.id, { versions: merged, protectedKeys, keys, sidecarName: hasSidecar ? sidecarName : null });
+
+      item.historyKeys = keys;
+      item.historyCount = Math.min(10, keys.length);
+      delete item.history;
+      if (invalid.has(item.id)) item.parentId = null;
       normalizeFields(item);
+      if (item.status === "done" && !item.completedAt) item.completedAt = item.updatedAt;
+      else if (item.status !== "done" && item.completedAt != null) item.completedAt = null;
     }
-    // Completion time and broken parent links are repaired for every card; a v4 board can still carry a dangling link
-    // after a manual edit, and the walk is linear per chain.
-    for (const item of doc.items) {
-      if (invalid.has(item.id)) { item.parentId = null; changed = true; }
-      if (item.completedAt === undefined) changed = true;
-      normalizeFields(item);
-      if (item.status === "done" && !item.completedAt) { item.completedAt = item.updatedAt; changed = true; }
-      else if (item.status !== "done" && item.completedAt != null) { item.completedAt = null; changed = true; }
+
+    const presentIds = new Set(doc.items.map(item => item.id));
+    const removedIds = [...new Set(doc.receipts.flatMap(r => r.removedIds ?? []))].filter(id => !presentIds.has(id));
+    const cleanReceipts: ReceiptRecord[] = doc.receipts.slice(-MAX_RECEIPTS).map(({ requestId, hash, stableHash, itemId }) => ({
+      requestId, hash, ...(stableHash ? { stableHash } : {}), itemId,
+    }));
+
+    const cleanItems = doc.items.map(stripItem);
+    const token = boardToken(doc.projectId, doc.revision, cleanItems);
+    const approxBytes = compactBoardBytes(doc.projectId, doc.revision, doc.items, cleanReceipts);
+    const nowIso = new Date().toISOString();
+
+    await this.withTx(db, () => {
+      const recheck = db.prepare("SELECT content_sha256 FROM migrated_files WHERE file_name = ?").get(fileName) as { content_sha256: string } | undefined;
+      if (recheck?.content_sha256 === contentSha) return;
+
+      db.prepare(
+        "INSERT INTO boards (project_id, revision, token, approx_bytes, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET revision = excluded.revision, token = excluded.token, approx_bytes = excluded.approx_bytes, updated_at = excluded.updated_at",
+      ).run(doc.projectId, doc.revision, token, approxBytes, nowIso);
+      db.prepare("DELETE FROM items WHERE project_id = ?").run(doc.projectId);
+      const insertItem = db.prepare(
+        "INSERT INTO items (project_id, item_id, position, item_json, history_keys_json, deleted_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      );
+      for (const [position, item] of doc.items.entries()) {
+        const clean = stripItem(item);
+        insertItem.run(doc.projectId, item.id, position, JSON.stringify(clean), JSON.stringify(item.historyKeys ?? []), item.deletedAt, item.updatedAt);
+      }
+
+      db.prepare("DELETE FROM item_history WHERE project_id = ?").run(doc.projectId);
+      const insertHist = db.prepare(
+        "INSERT OR IGNORE INTO item_history (project_id, item_id, version_key, version_json, protected) VALUES (?, ?, ?, ?, ?)",
+      );
+      for (const [itemId, hist] of itemHistories) {
+        for (const version of hist.versions) {
+          const key = versionKey(version);
+          insertHist.run(doc.projectId, itemId, key, JSON.stringify(version), hist.protectedKeys.has(key) ? 1 : 0);
+        }
+      }
+
+      db.prepare("DELETE FROM receipts WHERE project_id = ?").run(doc.projectId);
+      const insertReceipt = db.prepare(
+        "INSERT OR REPLACE INTO receipts (project_id, request_id, hash, stable_hash, item_id) VALUES (?, ?, ?, ?, ?)",
+      );
+      for (const receipt of cleanReceipts) {
+        insertReceipt.run(doc.projectId, receipt.requestId, receipt.hash, receipt.stableHash ?? null, receipt.itemId);
+      }
+
+      db.prepare("INSERT OR REPLACE INTO migrated_files (file_name, content_sha256, migrated_at) VALUES (?, ?, ?)")
+        .run(fileName, contentSha, nowIso);
+    });
+
+    this.cache.delete(doc.projectId);
+    this.names.set(fileName, doc.projectId);
+
+    // Archive original JSON and migrated sidecars cleanly after commit.
+    await this.archiveLegacyFile(fullPath, fileName);
+    for (const hist of itemHistories.values()) {
+      if (hist.sidecarName) await this.archiveLegacyFile(path.join(historyDir, hist.sidecarName), path.join("history", hist.sidecarName));
     }
-    // Every sidecar and its directory is durable before v1 history is removed and the format is sealed against old writers.
-    if (changed) await this.save(doc, owned, true);
+    for (const removedId of removedIds) {
+      await unlink(this.historyFile(doc.projectId, removedId)).catch(e => { if (!missing(e)) throw e; });
+    }
   }
-  /** Main-file references decide the commit. A crash before this sidecar acknowledgement leaves a durable retry marker. */
-  private async drainHistory(doc: BoardDocument, owned: () => Promise<void>) {
-    if (!doc.pendingHistory?.length) return;
-    for (const pending of doc.pendingHistory) {
-      const id = typeof pending === "string" ? pending : pending.itemId;
-      const item = doc.items.find(item => item.id === id); if (!item) continue;
-      const saved = await this.historyData(doc.projectId, id);
-      // New transactions redundantly carry their intended keys: losing the item fields must not acknowledge old keys.
-      // A legacy marker without that intent is safe to finish only while the main file still carries its references.
-      if (typeof pending === "string" && (item.historyKeys === undefined || (item.historyKeys.length === 0 && saved.committedKeys?.length))) throw new Error(t("serverStore.incompleteCommit"));
-      const keys = typeof pending === "string" ? item.historyKeys! : pending.keys;
-      await this.saveHistory(doc.projectId, id, saved.versions, owned, { committed: keys });
-      item.historyKeys = keys; item.historyCount = Math.min(10, keys.length);
-    }
-    delete doc.pendingHistory; await this.save(doc, owned, true);
+
+  private async ensureLegacyProjectImported(projectId: string, messages: typeof SINGLE): Promise<void> {
+    const fileName = this.boardFile(projectId);
+    const exists = await stat(path.join(this.root, fileName)).then(() => true, e => (missing(e) ? false : Promise.reject(e)));
+    if (exists) await this.importLegacyFile(fileName, messages);
   }
+
+  private loadStoredItems(db: DatabaseSync, projectId: string): StoredItem[] {
+    const rows = db.prepare("SELECT item_json, history_keys_json FROM items WHERE project_id = ? ORDER BY position ASC")
+      .all(projectId) as Array<{ item_json: string; history_keys_json: string }>;
+    return rows.map(row => {
+      const parsed = JSON.parse(row.item_json) as BoardItem;
+      const historyKeys = JSON.parse(row.history_keys_json) as string[];
+      return { ...parsed, historyKeys };
+    });
+  }
+
+  private loadBoardEntry(db: DatabaseSync, row: { project_id: string; revision: number; token: string }): BoardEntry {
+    const hit = this.cache.get(row.project_id);
+    if (hit && hit.token === row.token) return hit;
+    const rows = db.prepare("SELECT item_json FROM items WHERE project_id = ? ORDER BY position ASC")
+      .all(row.project_id) as Array<{ item_json: string }>;
+    const items = rows.map(r => JSON.parse(r.item_json) as BoardItem);
+    const entry: BoardEntry = { snapshot: { projectId: row.project_id, revision: row.revision, items }, token: row.token };
+    this.cache.set(row.project_id, entry);
+    this.names.set(this.boardFile(row.project_id), row.project_id);
+    return entry;
+  }
+
+  private loadReceipts(db: DatabaseSync, projectId: string): ReceiptRecord[] {
+    const rows = db.prepare("SELECT request_id, hash, stable_hash, item_id FROM receipts WHERE project_id = ? ORDER BY seq ASC")
+      .all(projectId) as Array<{ request_id: string; hash: string; stable_hash: string | null; item_id: string }>;
+    return rows.map(r => ({
+      requestId: r.request_id,
+      hash: r.hash,
+      ...(r.stable_hash ? { stableHash: r.stable_hash } : {}),
+      itemId: r.item_id,
+    }));
+  }
+
+  private loadHistoryRows(db: DatabaseSync, projectId: string, itemId: string): Array<{ version: NoteVersion; key: string; protected: boolean }> {
+    const rows = db.prepare("SELECT version_key, version_json, protected FROM item_history WHERE project_id = ? AND item_id = ? ORDER BY seq ASC")
+      .all(projectId, itemId) as Array<{ version_key: string; version_json: string; protected: number }>;
+    return rows.map(r => ({ version: JSON.parse(r.version_json) as NoteVersion, key: r.version_key, protected: r.protected === 1 }));
+  }
+
   async readHistory(projectId: string, itemId: string): Promise<{ versions: NoteVersion[]; missing: boolean; missingCount: number; itemRevision: number }> {
     if (!projectId || projectId.length > 512 || !z.string().uuid().safeParse(itemId).success) throw new Error(t("serverStore.invalidNote"));
     await this.queues.get(projectId)?.catch(() => {});
-    return this.withLock(projectId, async owned => {
-      const doc = await this.load(projectId); await this.drainRemovals(doc, owned); await this.drainHistory(doc, owned); await this.migrate(doc, owned);
-      const item = doc.items.find(item => item.id === itemId);
-      if (!item) throw new Error(t("serverStore.missingNote"));
-      const { versions } = await this.historyData(projectId, itemId), present = new Set(versions.map(versionKey));
-      const allKeys = item.historyKeys ?? [], keys = new Set(allKeys.slice(-10));
-      const missingCount = allKeys.filter(key => !present.has(key)).length;
-      return { versions: versions.filter(version => keys.has(versionKey(version))).slice(-10), missing: missingCount > 0, missingCount, itemRevision: item.revision };
-    });
+    await this.ensureLegacyProjectImported(projectId, SINGLE);
+    const db = await this.openDb(false, SINGLE);
+    if (!db) throw new Error(t("serverStore.missingNote"));
+    const itemRow = db.prepare("SELECT item_json, history_keys_json FROM items WHERE project_id = ? AND item_id = ?")
+      .get(projectId, itemId) as { item_json: string; history_keys_json: string } | undefined;
+    if (!itemRow) throw new Error(t("serverStore.missingNote"));
+    const item = JSON.parse(itemRow.item_json) as BoardItem;
+    const allKeys = JSON.parse(itemRow.history_keys_json) as string[];
+    const rows = this.loadHistoryRows(db, projectId, itemId);
+    const present = new Set(rows.map(r => r.key));
+    const keys = new Set(allKeys.slice(-10));
+    const missingCount = allKeys.filter(key => !present.has(key)).length;
+    return {
+      versions: rows.filter(r => keys.has(r.key)).map(r => r.version).slice(-10),
+      missing: missingCount > 0,
+      missingCount,
+      itemRevision: item.revision,
+    };
   }
-  private async removeHistories(projectId: string, itemIds: readonly string[], owned: () => Promise<void>) {
-    if (!itemIds.length) return;
-    for (const itemId of itemIds) {
-      await owned(); await unlink(this.historyFile(projectId, itemId)).catch(error => { if (!missing(error)) throw error; });
-    }
-    await syncDirectory(path.join(this.root, "history")).catch(error => { if (!missing(error)) throw error; });
-  }
-  /** The board commit records exactly which histories the user confirmed deleting. Finish that work after a crash. */
-  private async drainRemovals(doc: BoardDocument, owned: () => Promise<void>) {
-    const pending = new Set(doc.receipts.flatMap(receipt => receipt.removedIds ?? []));
-    if (!pending.size) return;
-    // A manually restored backup can bring a note back beside an old receipt. Its current history must survive.
-    const present = new Set(doc.items.map(item => item.id));
-    await this.removeHistories(doc.projectId, [...pending].filter(id => !present.has(id)), owned);
-    for (const receipt of doc.receipts) delete receipt.removedIds;
-    await this.save(doc, owned, true);
-  }
-  /** Null when the board file does not exist. Cached snapshots are shared: callers must not mutate them. */
-  private async cached(name: string, messages: typeof SINGLE, known?: BigIntStats | null): Promise<CachedBoard | null> {
-    const file = path.join(this.root, name);
-    try {
-      const current = known ?? await stat(file, { bigint: true });
-      if (current.size > this.options.maxFileBytes) throw new BoardTooLarge(messages.tooLarge, Number(current.size));
-      const hit = this.cache.get(name);
-      if (hit?.key === statKey(current)) return hit;
-      const handle = await open(file, "r");
-      let raw: string, key: string;
-      try {
-        // Key by the opened inode: another writer may rename a newer board into place meanwhile.
-        const opened = await handle.stat({ bigint: true });
-        if (opened.size > this.options.maxFileBytes) throw new BoardTooLarge(messages.tooLarge, Number(opened.size));
-        key = statKey(opened); raw = await handle.readFile("utf8");
-      } finally { await handle.close(); }
-      let doc: BoardDocument;
-      try {
-        doc = documentSchema.parse(JSON.parse(raw));
-        if (this.boardFile(doc.projectId) !== name) throw new Error("project mismatch");
-      } catch { throw new Error(messages.invalid); }
-      if (this.needsMigration(doc) || doc.pendingHistory?.length || doc.receipts.some(receipt => receipt.removedIds?.length) || await this.hasMissingReferences(doc)) {
-        await this.withLock(doc.projectId, async owned => { const latest = await this.load(doc.projectId); await this.drainRemovals(latest, owned); await this.drainHistory(latest, owned); await this.migrate(latest, owned); });
-        if (statKey(await stat(file, { bigint: true })) !== key) return this.cached(name, messages);
-      }
-      const entry: CachedBoard = { key, token: createHash("sha256").update(raw).digest("hex").slice(0, 16), snapshot: this.snapshot(doc) };
-      this.cache.set(name, entry); this.names.set(name, doc.projectId);
-      return entry;
-    } catch (e) { if (missing(e)) { this.cache.delete(name); return null; } throw e; }
-  }
-  private async entry(projectId: string, messages: typeof SINGLE): Promise<BoardEntry | null> {
-    await this.queues.get(projectId)?.catch(() => {});
-    return this.cached(this.boardFile(projectId), messages);
-  }
+
   async read(projectId: string): Promise<BoardSnapshot> {
     if (!projectId || projectId.length > 512) throw new Error(t("serverStore.invalidProject"));
-    return (await this.entry(projectId, SINGLE))?.snapshot ?? { projectId, revision: 0, items: [] };
+    await this.queues.get(projectId)?.catch(() => {});
+    await this.ensureLegacyProjectImported(projectId, SINGLE);
+    const db = await this.openDb(false, SINGLE);
+    if (!db) return { projectId, revision: 0, items: [] };
+    const row = db.prepare("SELECT project_id, revision, token, approx_bytes FROM boards WHERE project_id = ?")
+      .get(projectId) as { project_id: string; revision: number; token: string; approx_bytes: number } | undefined;
+    if (!row) {
+      this.cache.delete(projectId);
+      return { projectId, revision: 0, items: [] };
+    }
+    if (row.approx_bytes > this.options.maxFileBytes) throw new BoardTooLarge(SINGLE.tooLarge, row.approx_bytes);
+    return this.loadBoardEntry(db, row).snapshot;
   }
-  /** Every board within the size limits; readEntries() also reports the ones left out. */
+
+  /** Every board within the size limits; `readEntries()` also reports the ones left out. */
   async readAll(): Promise<BoardSnapshot[]> { return (await this.readEntries()).entries.map(entry => entry.snapshot); }
+
   /**
-   * All boards with content tokens, sorted by project ID. Stored boards are discovered too, so removing a Paseo project
-   * never hides its notes. Only boards whose file changed are re-read. A board over the per-board limit, or past the
-   * overview's total, is left out and reported instead of failing the whole overview.
+   * All boards with content tokens, sorted by project ID. Unmigrated legacy `<sha256>.json` files are imported
+   * automatically. Smallest boards fill the overview budget first; boards past `maxFileBytes` or `maxTotalBytes`
+   * are reported in `unavailable` instead of failing the overview.
    */
   async readEntries(): Promise<BoardEntries> {
     let files;
     try { files = await readdir(this.root, { withFileTypes: true }); }
-    catch (e) { if (missing(e)) { this.cache.clear(); this.names.clear(); return { entries: [], unavailable: [] }; } throw e; }
-    const names = files.filter(file => file.isFile() && BOARD_FILE.test(file.name)).map(file => file.name);
-    const present = new Set(names);
-    for (const name of this.cache.keys()) if (!present.has(name)) this.cache.delete(name);
-    for (const name of this.names.keys()) if (!present.has(name)) this.names.delete(name);
-    const stats = await mapLimit(names, READ_CONCURRENCY, name => stat(path.join(this.root, name), { bigint: true }).catch(e => { if (missing(e)) return null; throw e; }));
-    // Smallest boards first: what does not fit is left out, never the whole overview, and the most projects stay visible.
-    const sized = names.flatMap((name, index) => { const known = stats[index]; return known ? [{ name, known, bytes: Number(known.size) }] : []; })
-      .sort((a, b) => a.bytes - b.bytes || a.name.localeCompare(b.name));
-    const unavailable: SkippedBoard[] = [], readable: typeof sized = [];
-    const skip = (file: string, bytes: number, reason: SkippedBoard["reason"]) => { unavailable.push({ file, projectId: this.names.get(file) ?? null, bytes, reason }); };
-    let total = 0;
-    for (const board of sized) {
-      if (board.bytes > this.options.maxFileBytes) skip(board.name, board.bytes, "file");
-      else if (total + board.bytes > this.options.maxTotalBytes) skip(board.name, board.bytes, "total");
-      else { total += board.bytes; readable.push(board); }
-    }
-    const entries = await mapLimit(readable, READ_CONCURRENCY, async ({ name, known }) => {
+    catch (e) { if (missing(e)) { this.close(); this.cache.clear(); this.names.clear(); return { entries: [], unavailable: [] }; } throw e; }
+
+    const unavailable: SkippedBoard[] = [];
+    const legacyNames = files.filter(file => file.isFile() && BOARD_FILE.test(file.name)).map(file => file.name).sort();
+    for (const name of legacyNames) {
       try {
-        const entry = await this.cached(name, OVERVIEW, known);
-        // A write may have started after directory discovery. Use its committed snapshot.
-        return entry && this.queues.has(entry.snapshot.projectId) ? await this.entry(entry.snapshot.projectId, OVERVIEW) : entry;
-      } catch (e) {
-        if (e instanceof BoardTooLarge) { skip(name, e.bytes, "file"); return null; } // grew past the limit since the stat
-        throw e;
+        await this.importLegacyFile(name, OVERVIEW);
+      } catch (error) {
+        if (error instanceof BoardTooLarge) {
+          unavailable.push({ file: name, projectId: this.names.get(name) ?? null, bytes: error.bytes, reason: "file" });
+          continue;
+        }
+        throw error;
       }
-    });
+    }
+
+    const db = await this.openDb(false, OVERVIEW);
+    if (!db) {
+      this.cache.clear();
+      return { entries: [], unavailable: unavailable.sort((a, b) => a.file.localeCompare(b.file)) };
+    }
+
+    const rows = db.prepare("SELECT project_id, revision, token, approx_bytes FROM boards ORDER BY approx_bytes ASC, project_id ASC")
+      .all() as Array<{ project_id: string; revision: number; token: string; approx_bytes: number }>;
+    const presentIds = new Set(rows.map(r => r.project_id));
+    for (const id of this.cache.keys()) if (!presentIds.has(id)) this.cache.delete(id);
+
+    const entries: BoardEntry[] = [];
+    let total = 0;
+    for (const row of rows) {
+      const file = this.boardFile(row.project_id);
+      if (row.approx_bytes > this.options.maxFileBytes) {
+        unavailable.push({ file, projectId: row.project_id, bytes: row.approx_bytes, reason: "file" });
+      } else if (total + row.approx_bytes > this.options.maxTotalBytes) {
+        unavailable.push({ file, projectId: row.project_id, bytes: row.approx_bytes, reason: "total" });
+      } else {
+        total += row.approx_bytes;
+        if (this.queues.has(row.project_id)) {
+          await this.queues.get(row.project_id)?.catch(() => {});
+          const fresh = db.prepare("SELECT project_id, revision, token, approx_bytes FROM boards WHERE project_id = ?")
+            .get(row.project_id) as { project_id: string; revision: number; token: string; approx_bytes: number } | undefined;
+          if (fresh) entries.push(this.loadBoardEntry(db, fresh));
+        } else {
+          entries.push(this.loadBoardEntry(db, row));
+        }
+      }
+    }
+
     return {
-      entries: entries.filter((entry): entry is BoardEntry => entry !== null).sort((a, b) => a.snapshot.projectId.localeCompare(b.snapshot.projectId)),
+      entries: entries.sort((a, b) => a.snapshot.projectId.localeCompare(b.snapshot.projectId)),
       unavailable: unavailable.sort((a, b) => a.file.localeCompare(b.file)),
     };
   }
-  private async atomicWrite(target: string, text: string, owned: () => Promise<void>) {
-    await mkdir(this.root, { recursive: true, mode: 0o700 }); await chmod(this.root, 0o700);
-    await atomicWriteFile(target, text, {
-      fsync: true, fsyncDir: true, extraSyncDirs: [this.root], mode: 0o600, dirMode: 0o700, beforeRename: owned,
-    });
-  }
-  private async save(doc: BoardDocument, owned: () => Promise<void>, cleanup = false, limitMessage = t("serverStore.storageLimit")): Promise<void> {
-    doc.version = 4;
-    // Compact main files hold only current content. Reserve enough room to trash every active note, even at the limit.
-    const reserve = cleanup ? 0 : doc.items.filter(item => item.deletedAt === null).length * 32 + 384;
-    let text = JSON.stringify(doc) + "\n";
-    // Cleanup must remain possible near the limit; discard oldest retry receipts before refusing it.
-    while (cleanup && Buffer.byteLength(text) > this.options.maxFileBytes && doc.receipts.length > 1) {
-      doc.receipts.shift(); text = JSON.stringify(doc) + "\n";
-    }
-    if (Buffer.byteLength(text) + reserve > this.options.maxFileBytes) throw new Error(limitMessage);
-    const target = this.filename(doc.projectId);
-    await this.atomicWrite(target, text, owned);
-    this.cache.delete(path.basename(target)); this.names.set(path.basename(target), doc.projectId);
-  }
+
   async write(raw: WriteBoardInput): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean }> {
     const input = writeBoardInputSchema.parse(raw);
     const previous = this.queues.get(input.projectId) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(() => this.apply(input)); this.queues.set(input.projectId, next);
-    try { return await next; } finally { if (this.queues.get(input.projectId) === next) this.queues.delete(input.projectId); }
+    const next = previous.catch(() => {}).then(() => this.apply(input));
+    this.queues.set(input.projectId, next);
+    try { return await next; }
+    finally { if (this.queues.get(input.projectId) === next) this.queues.delete(input.projectId); }
   }
-  /** Serializes read-modify-write across processes with an exclusive lock file next to the board. */
-  private withLock<T>(projectId: string, fn: (owned: () => Promise<void>) => Promise<T>): Promise<T> {
-    return withFileLock(this.filename(projectId) + ".lock", fn, { waitMs: this.options.waitMs, staleMs: this.options.staleMs });
-  }
-  private apply(input: WriteBoardInput) { return this.withLock(input.projectId, owned => this.applyLocked(input, owned)); }
-  private async applyLocked(input: WriteBoardInput, owned: () => Promise<void>) {
-    const doc = await this.load(input.projectId);
-    await this.drainRemovals(doc, owned);
-    await this.drainHistory(doc, owned);
-    await this.migrate(doc, owned);
+
+  private async apply(input: WriteBoardInput): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean }> {
+    await this.ensureLegacyProjectImported(input.projectId, SINGLE);
+    const db = (await this.openDb(true, SINGLE))!;
     const hash = createHash("sha256").update(JSON.stringify(input.operation)).digest("hex");
-    // A CLI retry resolves the current revision again. Its intent, unlike that precondition, stays the same.
     const { expectedRevision: _revision, ...intent } = input.operation as WriteBoardInput["operation"] & { expectedRevision?: number };
     const stableHash = createHash("sha256").update(JSON.stringify(intent)).digest("hex");
-    const receipt = doc.receipts.find(x => x.requestId === input.requestId);
-    if (receipt) {
-      if (receipt.stableHash ? receipt.stableHash !== stableHash : receipt.hash !== hash) throw new Error(t("serverStore.requestReused"));
-      return { board: this.snapshot(doc), itemId: receipt.itemId, replayed: true };
-    }
-    const contentSize = () => Buffer.byteLength(JSON.stringify(doc.items.map(item => ({ ...fieldsSchema.parse(item), deletedAt: item.deletedAt }))));
-    const beforeContentBytes = contentSize();
-    const now = new Date().toISOString(), op = input.operation; let itemId: string;
-    let removedIds: string[] = [];
-    if (op.type === "create") {
-      if (doc.items.length >= 4000) throw new Error(t("serverStore.noteLimit"));
-      this.checkParent(doc, op.fields.parentId, null);
-      // Clients do not write the completion time: the first transition into done stamps it.
-      const created = { ...normalizeFields({ ...op.fields }), completedAt: op.fields.status === "done" ? now : null };
-      itemId = randomUUID(); doc.items.unshift(storedItemSchema.parse({ ...created, id: itemId, projectId: input.projectId, revision: 1, createdAt: now, updatedAt: now, deletedAt: null, historyCount: 0, historyKeys: [] }));
-    } else if (op.type === "emptyTrash") {
-      if (doc.revision !== op.expectedRevision) throw new Error(t("serverStore.trashChanged"));
-      removedIds = doc.items.filter(item => item.deletedAt !== null).map(item => item.id);
-      const emptied = new Set(removedIds);
-      itemId = ""; doc.items = doc.items.filter(item => item.deletedAt === null);
-      // Emptying the trash purges those cards too: their children become roots, exactly as for one purge.
-      for (const item of doc.items) if (item.parentId && emptied.has(item.parentId)) { item.parentId = null; normalizeFields(item); }
-    } else {
-      itemId = op.id; const index = doc.items.findIndex(x => x.id === op.id);
-      if (index < 0) throw new Error(t("serverStore.missingNote"));
-      const existing = doc.items[index]!;
-      if (existing.revision !== op.expectedRevision) throw new Error(t("serverStore.noteChanged"));
-      if (op.type !== "restore" && op.type !== "purge" && op.type !== "repairHistory" && existing.deletedAt) throw new Error(t("serverStore.noteTrashed"));
-      if (op.type === "restore" && !existing.deletedAt) throw new Error(t("serverStore.alreadyRestored"));
-      if (op.type === "purge") {
-        if (!existing.deletedAt) throw new Error(t("serverStore.trashFirst"));
-        removedIds.push(itemId);
-        doc.items.splice(index, 1);
-        // Children outlive their purged parent as roots; nothing else is cascaded.
-        for (const item of doc.items) if (item.parentId === itemId) { item.parentId = null; normalizeFields(item); }
-      } else if (op.type === "repairHistory") {
-        const saved = await this.historyData(input.projectId, itemId), present = new Set(saved.versions.map(versionKey));
-        existing.historyKeys = (existing.historyKeys ?? saved.committedKeys ?? []).filter(key => present.has(key));
-        existing.historyCount = Math.min(10, existing.historyKeys.length);
-        existing.revision++; existing.updatedAt = now;
-        doc.pendingHistory = [{ itemId, keys: [...existing.historyKeys] }];
-      } else {
-        const keys = new Set(existing.historyKeys?.slice(-10));
-        const versions = op.type === "restoreVersion" ? (await this.history(input.projectId, itemId, existing.historyKeys)).filter(entry => keys.has(versionKey(entry))).slice(-10) : [];
-        const version = versions.find(entry => entry.revision === (op.type === "restoreVersion" ? op.revision : -1));
-        if (op.type === "restoreVersion" && !version) throw new Error(t("serverStore.versionMissing"));
-        // Validate only a link that actually changes: a child of a trashed parent keeps its old link and stays editable.
-        if (op.type === "update" && op.fields.parentId !== undefined && (op.fields.parentId ?? null) !== (existing.parentId ?? null)) this.checkParent(doc, op.fields.parentId, itemId);
-        const completedAt = op.type === "update"
-          ? op.fields.status === undefined ? existing.completedAt ?? null
-            : existing.status !== "done" && op.fields.status === "done" ? now
-              : existing.status === "done" && op.fields.status !== "done" ? null
-                : existing.completedAt ?? null
-          : version ? (version.status === "done" ? version.completedAt ?? now : null) : undefined;
-        const restored = version ? fieldsSchema.parse(version) : null;
-        // Restoring a snapshot must not resurrect a parent that is gone; the card comes back as a root instead.
-        if (restored?.parentId) {
-          try { this.checkParent(doc, restored.parentId, itemId); }
-          catch { restored.parentId = null; }
-        }
-        const changes = op.type === "update" ? { ...op.fields, completedAt } : restored ? { ...restored, completedAt } : { deletedAt: op.type === "delete" ? now : null };
-        const contentChanged = ("title" in changes && changes.title !== existing.title) || ("body" in changes && changes.body !== existing.body) || ("kind" in changes && changes.kind !== existing.kind);
-        if (contentChanged) {
-          const history = await this.history(input.projectId, itemId, existing.historyKeys);
-          const candidate = noteVersionSchema.parse(existing);
-          if (!history.some(entry => JSON.stringify(entry) === JSON.stringify(candidate))) history.push(candidate);
-          // Do not trim before the board commits: a failed main write must not evict a valid old version.
-          await this.saveHistory(input.projectId, itemId, history, owned, { retain: [...(existing.historyKeys ?? []), versionKey(candidate)], committed: existing.historyKeys ?? [] });
-          existing.historyKeys = [...new Set([...(existing.historyKeys ?? []), versionKey(candidate)])].slice(-10);
-          existing.historyCount = existing.historyKeys.length;
-          doc.pendingHistory = [{ itemId, keys: [...existing.historyKeys] }];
-        }
-        doc.items[index] = storedItemSchema.parse({ ...existing, ...changes, revision: existing.revision + 1, updatedAt: now });
-        normalizeFields(doc.items[index]!);
+
+    const result = await this.withTx(db, () => {
+      const boardRow = db.prepare("SELECT revision, approx_bytes FROM boards WHERE project_id = ?")
+        .get(input.projectId) as { revision: number; approx_bytes: number } | undefined;
+      if (boardRow && boardRow.approx_bytes > this.options.maxFileBytes) {
+        throw new BoardTooLarge(SINGLE.tooLarge, boardRow.approx_bytes);
       }
-    }
-    doc.revision++; doc.receipts.push({ requestId: input.requestId, hash, stableHash, itemId, ...(removedIds.length ? { removedIds } : {}) }); doc.receipts = doc.receipts.slice(-300);
-    const cleanup = ["delete", "purge", "emptyTrash", "restore", "repairHistory"].includes(op.type) || (op.type !== "create" && contentSize() <= beforeContentBytes);
-    const limitMessage = op.type === "restore" ? t("serverStore.restoreLimit") : undefined;
-    await this.save(doc, owned, cleanup, limitMessage);
-    await this.drainHistory(doc, owned);
-    if (removedIds.length) await this.drainRemovals(doc, owned);
-    // Keep all migrated versions on disk. Reads expose the latest ten committed content versions.
-    return { board: this.snapshot(doc), itemId, replayed: false };
+
+      const existingReceipt = db.prepare("SELECT hash, stable_hash, item_id FROM receipts WHERE project_id = ? AND request_id = ?")
+        .get(input.projectId, input.requestId) as { hash: string; stable_hash: string | null; item_id: string } | undefined;
+      if (existingReceipt) {
+        if (existingReceipt.stable_hash ? existingReceipt.stable_hash !== stableHash : existingReceipt.hash !== hash) {
+          throw new Error(t("serverStore.requestReused"));
+        }
+        const items = this.loadStoredItems(db, input.projectId).map(stripItem);
+        const revision = boardRow?.revision ?? 0;
+        const snapshot: BoardSnapshot = { projectId: input.projectId, revision, items };
+        return { board: snapshot, token: boardToken(input.projectId, revision, items), itemId: existingReceipt.item_id, replayed: true };
+      }
+
+      let items = this.loadStoredItems(db, input.projectId);
+      let revision = boardRow?.revision ?? 0;
+      const receipts = this.loadReceipts(db, input.projectId);
+      const contentSize = (list: readonly StoredItem[]) =>
+        Buffer.byteLength(JSON.stringify(list.map(item => ({ ...fieldsSchema.parse(item), deletedAt: item.deletedAt }))));
+      const beforeContentBytes = contentSize(items);
+      const now = new Date().toISOString();
+      const op = input.operation;
+      let itemId: string;
+      const purgedIds: string[] = [];
+      let historyCandidate: { itemId: string; version: NoteVersion; retainKeys: string[] } | null = null;
+
+      if (op.type === "create") {
+        if (items.length >= 4000) throw new Error(t("serverStore.noteLimit"));
+        checkParent(items, op.fields.parentId, null);
+        const created = { ...normalizeFields({ ...op.fields }), completedAt: op.fields.status === "done" ? now : null };
+        itemId = randomUUID();
+        items.unshift(storedItemSchema.parse({
+          ...created, id: itemId, projectId: input.projectId, revision: 1,
+          createdAt: now, updatedAt: now, deletedAt: null, historyCount: 0, historyKeys: [],
+        }));
+      } else if (op.type === "emptyTrash") {
+        if (revision !== op.expectedRevision) throw new Error(t("serverStore.trashChanged"));
+        const removed = items.filter(item => item.deletedAt !== null).map(item => item.id);
+        purgedIds.push(...removed);
+        const emptied = new Set(removed);
+        itemId = "";
+        items = items.filter(item => item.deletedAt === null);
+        for (const item of items) {
+          if (item.parentId && emptied.has(item.parentId)) { item.parentId = null; normalizeFields(item); }
+        }
+      } else {
+        itemId = op.id;
+        const index = items.findIndex(x => x.id === op.id);
+        if (index < 0) throw new Error(t("serverStore.missingNote"));
+        const existing = items[index]!;
+        if (existing.revision !== op.expectedRevision) throw new Error(t("serverStore.noteChanged"));
+        if (op.type !== "restore" && op.type !== "purge" && op.type !== "repairHistory" && existing.deletedAt) throw new Error(t("serverStore.noteTrashed"));
+        if (op.type === "restore" && !existing.deletedAt) throw new Error(t("serverStore.alreadyRestored"));
+
+        if (op.type === "purge") {
+          if (!existing.deletedAt) throw new Error(t("serverStore.trashFirst"));
+          purgedIds.push(itemId);
+          items.splice(index, 1);
+          for (const item of items) {
+            if (item.parentId === itemId) { item.parentId = null; normalizeFields(item); }
+          }
+        } else if (op.type === "repairHistory") {
+          const histRows = this.loadHistoryRows(db, input.projectId, itemId);
+          const present = new Set(histRows.map(r => r.key));
+          existing.historyKeys = (existing.historyKeys ?? []).filter(key => present.has(key));
+          existing.historyCount = Math.min(10, existing.historyKeys.length);
+          existing.revision++;
+          existing.updatedAt = now;
+        } else {
+          const histRows = this.loadHistoryRows(db, input.projectId, itemId);
+          const present = new Set(histRows.map(r => r.key));
+          const expectedKeys = existing.historyKeys ?? [];
+          let version: NoteVersion | undefined;
+          if (op.type === "restoreVersion") {
+            if (expectedKeys.some(key => !present.has(key))) throw new Error(t("serverStore.incompleteHistory"));
+            const committedSet = new Set(expectedKeys.slice(-10));
+            const committedVersions = histRows.filter(r => committedSet.has(r.key)).map(r => r.version).slice(-10);
+            version = committedVersions.find(entry => entry.revision === op.revision);
+            if (!version) throw new Error(t("serverStore.versionMissing"));
+          }
+          if (op.type === "update" && op.fields.parentId !== undefined && (op.fields.parentId ?? null) !== (existing.parentId ?? null)) {
+            checkParent(items, op.fields.parentId, itemId);
+          }
+          const completedAt = op.type === "update"
+            ? op.fields.status === undefined ? existing.completedAt ?? null
+              : existing.status !== "done" && op.fields.status === "done" ? now
+                : existing.status === "done" && op.fields.status !== "done" ? null
+                  : existing.completedAt ?? null
+            : version ? (version.status === "done" ? version.completedAt ?? now : null) : undefined;
+          const restored = version ? fieldsSchema.parse(version) : null;
+          if (restored?.parentId) {
+            try { checkParent(items, restored.parentId, itemId); }
+            catch { restored.parentId = null; }
+          }
+          const changes = op.type === "update" ? { ...op.fields, completedAt } : restored ? { ...restored, completedAt } : { deletedAt: op.type === "delete" ? now : null };
+          const contentChanged = ("title" in changes && changes.title !== existing.title) || ("body" in changes && changes.body !== existing.body) || ("kind" in changes && changes.kind !== existing.kind);
+          if (contentChanged) {
+            if (expectedKeys.some(key => !present.has(key))) throw new Error(t("serverStore.incompleteHistory"));
+            const candidate = noteVersionSchema.parse(existing);
+            const candidateKey = versionKey(candidate);
+            const nextKeys = [...new Set([...expectedKeys, candidateKey])].slice(-10);
+            existing.historyKeys = nextKeys;
+            existing.historyCount = nextKeys.length;
+            historyCandidate = { itemId, version: candidate, retainKeys: nextKeys };
+          }
+          items[index] = storedItemSchema.parse({ ...existing, ...changes, revision: existing.revision + 1, updatedAt: now });
+          normalizeFields(items[index]!);
+        }
+      }
+
+      revision++;
+      const nextReceipts = [...receipts, { requestId: input.requestId, hash, stableHash, itemId }].slice(-MAX_RECEIPTS);
+      const cleanup = ["delete", "purge", "emptyTrash", "restore", "repairHistory"].includes(op.type) || (op.type !== "create" && contentSize(items) <= beforeContentBytes);
+      const reserve = cleanup ? 0 : items.filter(item => item.deletedAt === null).length * 32 + 384;
+      let approxBytes = compactBoardBytes(input.projectId, revision, items, nextReceipts);
+      while (cleanup && approxBytes > this.options.maxFileBytes && nextReceipts.length > 1) {
+        nextReceipts.shift();
+        approxBytes = compactBoardBytes(input.projectId, revision, items, nextReceipts);
+      }
+      if (approxBytes + reserve > this.options.maxFileBytes) {
+        throw new Error(op.type === "restore" ? t("serverStore.restoreLimit") : t("serverStore.storageLimit"));
+      }
+
+      const cleanItems = items.map(stripItem);
+      const token = boardToken(input.projectId, revision, cleanItems);
+
+      // Persist board metadata + items + history + receipts in one atomic SQLite transaction.
+      db.prepare(
+        "INSERT INTO boards (project_id, revision, token, approx_bytes, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET revision = excluded.revision, token = excluded.token, approx_bytes = excluded.approx_bytes, updated_at = excluded.updated_at",
+      ).run(input.projectId, revision, token, approxBytes, now);
+
+      if (op.type === "create") {
+        const created = items[0]!;
+        const minRow = db.prepare("SELECT MIN(position) AS min_pos FROM items WHERE project_id = ?").get(input.projectId) as { min_pos: number | null } | undefined;
+        const pos = minRow?.min_pos !== null && minRow?.min_pos !== undefined ? minRow.min_pos - 1 : 0;
+        db.prepare("INSERT INTO items (project_id, item_id, position, item_json, history_keys_json, deleted_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+          .run(input.projectId, created.id, pos, JSON.stringify(stripItem(created)), JSON.stringify(created.historyKeys ?? []), created.deletedAt, created.updatedAt);
+      } else if (op.type === "purge" || op.type === "emptyTrash") {
+        const delItem = db.prepare("DELETE FROM items WHERE project_id = ? AND item_id = ?");
+        const delHist = db.prepare("DELETE FROM item_history WHERE project_id = ? AND item_id = ?");
+        for (const id of purgedIds) {
+          delItem.run(input.projectId, id);
+          delHist.run(input.projectId, id);
+        }
+        const purgedSet = new Set(purgedIds);
+        const updItem = db.prepare("UPDATE items SET item_json = ?, updated_at = ? WHERE project_id = ? AND item_id = ?");
+        for (const item of items) {
+          // Update any children whose parentId was cleared to null.
+          if (item.parentId === null && purgedSet.size > 0) {
+            updItem.run(JSON.stringify(stripItem(item)), item.updatedAt, input.projectId, item.id);
+          }
+        }
+      } else {
+        const updated = items.find(x => x.id === itemId)!;
+        db.prepare("UPDATE items SET item_json = ?, history_keys_json = ?, deleted_at = ?, updated_at = ? WHERE project_id = ? AND item_id = ?")
+          .run(JSON.stringify(stripItem(updated)), JSON.stringify(updated.historyKeys ?? []), updated.deletedAt, updated.updatedAt, input.projectId, updated.id);
+      }
+
+      if (historyCandidate) {
+        const key = versionKey(historyCandidate.version);
+        db.prepare("INSERT OR IGNORE INTO item_history (project_id, item_id, version_key, version_json, protected) VALUES (?, ?, ?, ?, 0)")
+          .run(input.projectId, historyCandidate.itemId, key, JSON.stringify(historyCandidate.version));
+        const retainSet = new Set(historyCandidate.retainKeys);
+        const existingHist = db.prepare("SELECT seq, version_key, protected FROM item_history WHERE project_id = ? AND item_id = ?")
+          .all(input.projectId, historyCandidate.itemId) as Array<{ seq: number; version_key: string; protected: number }>;
+        const delSeq = db.prepare("DELETE FROM item_history WHERE seq = ?");
+        for (const row of existingHist) {
+          if (row.protected === 0 && !retainSet.has(row.version_key)) delSeq.run(row.seq);
+        }
+      }
+
+      if (nextReceipts.length < receipts.length + 1) {
+        db.prepare("DELETE FROM receipts WHERE project_id = ?").run(input.projectId);
+        const insReceipt = db.prepare("INSERT INTO receipts (project_id, request_id, hash, stable_hash, item_id) VALUES (?, ?, ?, ?, ?)");
+        for (const r of nextReceipts) insReceipt.run(input.projectId, r.requestId, r.hash, r.stableHash ?? null, r.itemId);
+      } else {
+        db.prepare("INSERT INTO receipts (project_id, request_id, hash, stable_hash, item_id) VALUES (?, ?, ?, ?, ?)")
+          .run(input.projectId, input.requestId, hash, stableHash, itemId);
+        db.prepare(
+          "DELETE FROM receipts WHERE project_id = ? AND seq NOT IN (SELECT seq FROM receipts WHERE project_id = ? ORDER BY seq DESC LIMIT ?)",
+        ).run(input.projectId, input.projectId, MAX_RECEIPTS);
+      }
+
+      return { board: { projectId: input.projectId, revision, items: cleanItems }, token, itemId, replayed: false };
+    });
+
+    this.cache.set(input.projectId, { snapshot: result.board, token: result.token });
+    this.names.set(this.boardFile(input.projectId), input.projectId);
+    return { board: result.board, itemId: result.itemId, replayed: result.replayed };
   }
 }

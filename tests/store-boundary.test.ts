@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BoardStore } from "../server/store";
@@ -21,8 +21,7 @@ describe("board at the size limit", () => {
       catch (error) { expect(String(error)).toMatch(/存储上限/); break; }
     }
     expect(created).toBeGreaterThan(2); expect(created).toBeLessThan(200);
-    const file = join(root, store.boardFile(projectId));
-    expect((await stat(file)).size).toBeLessThanOrEqual(limit);
+    expect(await store.boardBytes(projectId)).toBeLessThanOrEqual(limit);
     let board = await store.read(projectId), first = board.items[0]!;
     const priority = await store.write({ projectId, requestId: requestId(), operation: { type: "update", id: first.id, expectedRevision: first.revision, fields: { priority: "high" } } });
     expect(priority.board.items.find(item => item.id === first.id)?.priority).toBe("high");
@@ -34,7 +33,7 @@ describe("board at the size limit", () => {
     for (const item of board.items) {
       const result = await store.write({ projectId, requestId: requestId(), operation: { type: "delete", id: item.id, expectedRevision: item.revision } });
       expect(result.board.items.find(next => next.id === item.id)?.deletedAt).not.toBeNull();
-      expect((await stat(file)).size).toBeLessThanOrEqual(limit);
+      expect(await store.boardBytes(projectId)).toBeLessThanOrEqual(limit);
     }
     board = await store.read(projectId); expect(board.items.filter(item => item.deletedAt !== null)).toHaveLength(created);
     const victim = board.items[0]!;
@@ -45,7 +44,13 @@ describe("board at the size limit", () => {
     expect(purge.board.items).toHaveLength(created - 1); expect(purge.board.items.some(item => item.id === purged.id)).toBe(false);
     const empty = await store.write({ projectId, requestId: requestId(), operation: { type: "emptyTrash", expectedRevision: purge.board.revision } });
     expect(empty.board.items.map(item => item.id)).toEqual([victim.id]); expect(empty.board.items[0]!.deletedAt).toBeNull();
-    expect((await stat(file)).size).toBeLessThanOrEqual(limit);
-    expect((await new BoardStore(root, { maxFileBytes: limit }).read(projectId)).items).toEqual(empty.board.items);
+    expect(await store.boardBytes(projectId)).toBeLessThanOrEqual(limit);
+    const verify = new BoardStore(root, { maxFileBytes: limit });
+    try {
+      expect((await verify.read(projectId)).items).toEqual(empty.board.items);
+    } finally {
+      verify.close();
+      store.close();
+    }
   });
 });

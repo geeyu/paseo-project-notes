@@ -39,7 +39,7 @@ describe("packaging", () => {
     expect(languageInputs.sort()).toEqual(["server/i18n-server.ts", "server/locales.ts", "shared/i18n.ts", "shared/locales/en.json", "shared/locales/kit/en.json", "shared/locales/kit/zh-CN.json", "shared/locales/zh-CN.json", "shared/text.ts"]);
     const inputs = allInputs.filter(input => !languageInputs.includes(input));
     expect(inputs.filter(input => packageOf(input) === null).sort()).toEqual(["server/atomic-io.ts", "server/cli.ts", "server/design-library.ts", "server/file-lock.ts", "server/path-lock.ts", "server/report-server.ts", "server/report.ts", "server/store.ts", "shared/canvas/design.ts", "shared/canvas/tweaks.ts", "shared/design-share-html.ts", "shared/html-utils.ts", "shared/organize.ts", "shared/report.ts", "shared/schema.ts"]);
-    expect([...new Set(inputs.map(packageOf).filter(Boolean))].sort()).toEqual(["i18next", "mime", "p-limit", "yocto-queue", "zod"]);
+    expect([...new Set(inputs.map(packageOf).filter(Boolean))].sort()).toEqual(["i18next", "mime", "zod"]);
   });
 
   it("pins the Paseo SDK to the manifest minimum and resolves every package from the public registry", async () => {

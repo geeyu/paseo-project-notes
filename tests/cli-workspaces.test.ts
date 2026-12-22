@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, symlink, truncate, writeFile } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -103,10 +104,16 @@ describe("CLI request ID replay across processes", () => {
     const created = await run(["add", "--title", "回执窗口"]);
     await run(["done", created.itemId, "--request-id", "old-done-request"]);
     const store = new BoardStore(defaultStorageRoot(env));
-    for (let index = 0; index < 300; index++) await store.write({ projectId: created.projectId, requestId: `window-update-${index}`, operation: { type: "update", id: created.itemId, expectedRevision: index + 2, fields: { body: String(index) } } });
-    const doc = JSON.parse(await readFile(join(defaultStorageRoot(env), store.boardFile(created.projectId)), "utf8"));
-    expect(doc.receipts).toHaveLength(300);
-    expect(doc.receipts.some((receipt: { requestId: string }) => receipt.requestId === "old-done-request")).toBe(false);
+    try {
+      for (let index = 0; index < 300; index++) await store.write({ projectId: created.projectId, requestId: `window-update-${index}`, operation: { type: "update", id: created.itemId, expectedRevision: index + 2, fields: { body: String(index) } } });
+      const db = new DatabaseSync(store.dbPath, { readOnly: true });
+      const receipts = db.prepare("SELECT request_id FROM receipts WHERE project_id = ?").all(created.projectId) as Array<{ request_id: string }>;
+      db.close();
+      expect(receipts).toHaveLength(300);
+      expect(receipts.some(receipt => receipt.request_id === "old-done-request")).toBe(false);
+    } finally {
+      store.close();
+    }
     expect(await run(["done", created.itemId, "--request-id", "old-done-request"])).toMatchObject({ replayed: false, revision: 303 });
   }, 30_000); // 300 durable writes plus three CLI processes: about 3.5 s alone, more under a parallel full check.
 });

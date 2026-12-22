@@ -15,7 +15,7 @@ async function fixture() {
   const write = (operation: WriteBoardInput["operation"]) => store.write({ projectId, requestId: `completed-${++requests}`, operation });
   const create = (title: string, extra: Partial<NoteFields> = {}) => write({ type: "create", fields: { kind: "task", title, body: "", status: "todo", priority: "normal", pinned: false, ...extra } });
   const item = (board: BoardSnapshot, id: string) => board.items.find(entry => entry.id === id)!;
-  return { store, write, create, item, file: join(root, store.boardFile(projectId)) };
+  return { root, store, write, create, item, file: join(root, store.boardFile(projectId)) };
 }
 
 describe("completedAt", () => {
@@ -58,29 +58,39 @@ describe("completedAt", () => {
   });
 
   it("migrates a v3 board: version 4, no checklist, done cards stamped, stale times cleared, bad parents rooted", async () => {
-    const { store, file } = await fixture();
-    const items = [
-      { id: "00000000-0000-4000-8000-000000000001", title: "旧完成", status: "done", completedAt: undefined, updatedAt: "2026-09-01T00:00:00.000Z", parentId: null },
-      { id: "00000000-0000-4000-8000-000000000002", title: "旧未完成带时间", status: "todo", completedAt: "2026-08-01T00:00:00.000Z", updatedAt: "2026-08-02T00:00:00.000Z", parentId: "00000000-0000-4000-8000-000000000099" },
-    ].map(entry => ({
-      kind: "task", body: "", priority: "normal", pinned: false, due: null, tags: [], source: null, poolId: null,
-      workType: "requirement", checklist: [{ id: "00000000-0000-4000-8000-000000000010", text: "旧清单项", done: false }],
-      revision: 1, projectId, createdAt: now, deletedAt: null, historyCount: 0, historyKeys: [], ...entry,
-    }));
-    await writeFile(file, JSON.stringify({ version: 3, projectId, revision: 7, items, receipts: [] }));
+    const { root, store, file } = await fixture();
+    try {
+      const items = [
+        { id: "00000000-0000-4000-8000-000000000001", title: "旧完成", status: "done", completedAt: undefined, updatedAt: "2026-09-01T00:00:00.000Z", parentId: null },
+        { id: "00000000-0000-4000-8000-000000000002", title: "旧未完成带时间", status: "todo", completedAt: "2026-08-01T00:00:00.000Z", updatedAt: "2026-08-02T00:00:00.000Z", parentId: "00000000-0000-4000-8000-000000000099" },
+      ].map(entry => ({
+        kind: "task", body: "", priority: "normal", pinned: false, due: null, tags: [], source: null, poolId: null,
+        workType: "requirement", checklist: [{ id: "00000000-0000-4000-8000-000000000010", text: "旧清单项", done: false }],
+        revision: 1, projectId, createdAt: now, deletedAt: null, historyCount: 0, historyKeys: [], ...entry,
+      }));
+      await writeFile(file, JSON.stringify({ version: 3, projectId, revision: 7, items, receipts: [] }));
 
-    const board = await store.read(projectId);
-    const done = board.items.find(entry => entry.id === items[0]!.id)!, todo = board.items.find(entry => entry.id === items[1]!.id)!;
-    expect(done.completedAt).toBe("2026-09-01T00:00:00.000Z");
-    expect(todo.completedAt).toBeNull();
-    expect(todo.parentId).toBeNull();
-    for (const entry of board.items) expect("checklist" in entry).toBe(false);
+      const board = await store.read(projectId);
+      const done = board.items.find(entry => entry.id === items[0]!.id)!, todo = board.items.find(entry => entry.id === items[1]!.id)!;
+      expect(done.completedAt).toBe("2026-09-01T00:00:00.000Z");
+      expect(todo.completedAt).toBeNull();
+      expect(todo.parentId).toBeNull();
+      for (const entry of board.items) expect("checklist" in entry).toBe(false);
 
-    const saved = JSON.parse(await readFile(file, "utf8"));
-    expect(saved.version).toBe(4);
-    const savedDone = saved.items.find((entry: { id: string }) => entry.id === items[0]!.id), savedTodo = saved.items.find((entry: { id: string }) => entry.id === items[1]!.id);
-    expect(savedDone.completedAt).toBe("2026-09-01T00:00:00.000Z");
-    expect(savedTodo).toMatchObject({ completedAt: null, parentId: null });
-    for (const entry of saved.items) expect("checklist" in entry).toBe(false);
+      const reopened = new BoardStore(root);
+      try {
+        const saved = await reopened.read(projectId);
+        const savedDone = saved.items.find(entry => entry.id === items[0]!.id)!, savedTodo = saved.items.find(entry => entry.id === items[1]!.id)!;
+        expect(savedDone.completedAt).toBe("2026-09-01T00:00:00.000Z");
+        expect(savedTodo).toMatchObject({ completedAt: null, parentId: null });
+        for (const entry of saved.items) expect("checklist" in entry).toBe(false);
+      } finally {
+        reopened.close();
+      }
+      const backup = JSON.parse(await readFile(join(root, "legacy-json-backup", store.boardFile(projectId)), "utf8"));
+      expect(backup.version).toBe(3);
+    } finally {
+      store.close();
+    }
   });
 });

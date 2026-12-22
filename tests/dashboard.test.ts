@@ -1,14 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtemp, readFile, readdir, rm, stat, truncate, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { mergeDashboard, patchDashboard } from "../client/sync";
 import { BoardStore } from "../server/store";
 import { DashboardService, ProjectDirectory, withTimeout, type PaseoProject } from "../server/dashboard";
 import { dashboardUpdateSchema, type NoteFields } from "../shared/board";
 
 const directories: string[] = [];
-afterEach(async () => { vi.useRealTimers(); await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
+const openStores: BoardStore[] = [];
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const s of openStores.splice(0)) s.close();
+  await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
+});
 const fields: NoteFields = { kind: "task", title: "看板", body: "", status: "todo", priority: "normal", pinned: false };
 const project = (id: string, name = id): PaseoProject => ({ projectId: id, projectDisplayName: name, projectRootPath: `/repo/${id}`, projectKind: "git" }) as PaseoProject;
 
@@ -31,6 +37,7 @@ function fakePaseo(initial: PaseoProject[]) {
 async function fixture(projects = [project("prj_a", "Alpha"), project("prj_b", "Beta")]) {
   const root = await mkdtemp(join(tmpdir(), "project-notes-dashboard-")); directories.push(root);
   const store = new BoardStore(root);
+  openStores.push(store);
   const paseo = fakePaseo(projects);
   const directory = new ProjectDirectory();
   return { root, store, paseo, directory, dashboard: new DashboardService(store, directory), api: paseo as never };
@@ -44,7 +51,8 @@ describe("DashboardService revisions", () => {
     await create(store, "prj_b", "local-create-b");
     const initial = await dashboard.read(api);
     let cached = mergeDashboard(undefined, initial, 1);
-    const file = join(root, store.boardFile("prj_a")), backup = await readFile(file, "utf8");
+    store.close();
+    const backup = await readFile(store.dbPath);
     for (let i = 0; i < 3; i++) {
       const written = await create(store, "prj_a", `local-write-${i}`);
       cached = patchDashboard(cached, written.board, i + 2);
@@ -57,7 +65,10 @@ describe("DashboardService revisions", () => {
     }
     // A delayed acknowledgement follows a poll that already saw the original backup.
     const lastWrite = await create(store, "prj_a", "local-delayed-ack");
-    await writeFile(file, backup);
+    store.close();
+    await rm(`${store.dbPath}-wal`, { force: true });
+    await rm(`${store.dbPath}-shm`, { force: true });
+    await writeFile(store.dbPath, backup);
     cached = mergeDashboard(cached, await dashboard.read(api, cached.revision!), 10);
     cached = patchDashboard(cached, lastWrite.board, 11);
     expect(cached.revision).toBe(initial.revision);
@@ -79,16 +90,18 @@ describe("DashboardService revisions", () => {
     }
   });
 
-  it("reports deleted files and a restored lower-revision backup as content changes", async () => {
-    const { root, store, dashboard, api } = await fixture();
+  it("reports deleted boards and a restored lower-revision backup as content changes", async () => {
+    const { store, dashboard, api } = await fixture();
     await create(store, "prj_a", "backup-create-1", "备份正文");
-    const file = join(root, store.boardFile("prj_a"));
-    const backup = await readFile(file, "utf8");
+    store.close();
+    const backup = await readFile(store.dbPath);
     await create(store, "prj_a", "backup-create-2", "较新正文");
     await create(store, "prj_b", "backup-create-3");
     const base = await dashboard.read(api);
-    await writeFile(file, backup);
-    await rm(join(root, store.boardFile("prj_b")));
+    store.close();
+    await rm(`${store.dbPath}-wal`, { force: true });
+    await rm(`${store.dbPath}-shm`, { force: true });
+    await writeFile(store.dbPath, backup);
     const delta = await dashboard.read(api, base.revision);
     expect(delta).toMatchObject({ mode: "delta", baseRevision: base.revision, removedProjectIds: ["prj_b"], boards: [{ projectId: "prj_a", revision: 1 }] });
     const full = await dashboard.read(api);
@@ -127,15 +140,20 @@ describe("DashboardService revisions", () => {
     expect(next.boards.map(b => b.projectId)).toEqual(["__inbox__"]);
   });
 
-  it("bumps the revision for writes from another store instance and for manual file edits", async () => {
+  it("bumps the revision for writes from another store instance and for direct database edits", async () => {
     const { root, store, dashboard, api } = await fixture();
     await create(store, "prj_a", "dash-ext-1");
     const base = await dashboard.read(api);
-    await create(new BoardStore(root), "prj_a", "dash-ext-2");
+    const other = new BoardStore(root);
+    openStores.push(other);
+    await create(other, "prj_a", "dash-ext-2");
     const afterCli = await dashboard.read(api, base.revision);
     expect(afterCli.unchanged).toBeFalsy();
-    const file = join(root, (await readdir(root)).find(name => name.endsWith(".json"))!);
-    await writeFile(file, (await readFile(file, "utf8")).replace("\"看板\"", "\"手改\""));
+    const raw = new DatabaseSync(store.dbPath);
+    const row = raw.prepare("SELECT item_id, item_json FROM items WHERE project_id = ? LIMIT 1").get("prj_a") as { item_id: string; item_json: string };
+    raw.prepare("UPDATE items SET item_json = ? WHERE project_id = ? AND item_id = ?").run(row.item_json.replace("\"看板\"", "\"手改\""), "prj_a", row.item_id);
+    raw.prepare("UPDATE boards SET token = ? WHERE project_id = ?").run("manual-dash-edit", "prj_a");
+    raw.close();
     const afterEdit = await dashboard.read(api, afterCli.revision);
     if (afterEdit.unchanged) throw new Error("expected a delta");
     expect(afterEdit.boards[0]!.items.some(item => item.title === "手改")).toBe(true);
@@ -167,11 +185,12 @@ describe("DashboardService revisions", () => {
   it("keeps the overview up when boards exceed the size limits, and names them", async () => {
     const { root, api } = await fixture([project("prj_a", "Alpha"), project("prj_b", "Beta")]);
     const writer = new BoardStore(root);
+    openStores.push(writer);
     await create(writer, "prj_a", "dash-limit-1");
     await writer.write({ projectId: "prj_b", requestId: "dash-limit-2", operation: { type: "create", fields: { ...fields, body: "长".repeat(4_000) } } });
-    const small = (await stat(join(root, writer.boardFile("prj_a")))).size, large = (await stat(join(root, writer.boardFile("prj_b")))).size;
-    // A fresh plugin process that has read neither board: Beta is named from the Paseo project list.
+    const small = await writer.boardBytes("prj_a"), large = await writer.boardBytes("prj_b");
     const store = new BoardStore(root, { maxTotalBytes: small + 10 });
+    openStores.push(store);
     const dashboard = new DashboardService(store, new ProjectDirectory());
     const full = await dashboard.read(api);
     if (full.unchanged) throw new Error("expected data");
@@ -181,19 +200,23 @@ describe("DashboardService revisions", () => {
     expect(await dashboard.read(api, full.revision)).toEqual({ unchanged: true, revision: full.revision });
     // A removed project whose board is over the per-board limit still shows, as a history project.
     await create(store, "prj_gone_9a8b7c6d", "dash-limit-3");
-    await truncate(join(root, store.boardFile("prj_gone_9a8b7c6d")), 33 * 1024 * 1024);
+    const raw = new DatabaseSync(store.dbPath);
+    raw.prepare("UPDATE boards SET approx_bytes = ? WHERE project_id = ?").run(33 * 1024 * 1024, "prj_gone_9a8b7c6d");
     const next = await dashboard.read(api, full.revision);
     if (next.unchanged) throw new Error("expected a delta");
     expect(next.unavailable).toEqual([{ projectId: "prj_b", bytes: large, reason: "total" }, { projectId: "prj_gone_9a8b7c6d", bytes: 33 * 1024 * 1024, reason: "file" }].sort((x, y) => store.boardFile(x.projectId).localeCompare(store.boardFile(y.projectId))));
     expect(next.projects!.at(-1)).toEqual({ id: "prj_gone_9a8b7c6d", name: "历史项目 · 9a8b7c6d", path: "项目已移除，记录仍保留" });
     // The list is part of the revision: once that board is gone, the next delta carries the shorter list.
-    await rm(join(root, store.boardFile("prj_gone_9a8b7c6d")));
+    raw.prepare("DELETE FROM boards WHERE project_id = ?").run("prj_gone_9a8b7c6d");
+    raw.close();
     const after = await dashboard.read(api, next.revision);
     if (after.unchanged) throw new Error("expected a delta");
     expect(after.boards).toEqual([]);
     expect(after.unavailable).toEqual([{ projectId: "prj_b", bytes: large, reason: "total" }]);
     // With the default limits nothing is left out.
-    const roomy = await new DashboardService(new BoardStore(root), new ProjectDirectory()).read(api);
+    const roomyStore = new BoardStore(root);
+    openStores.push(roomyStore);
+    const roomy = await new DashboardService(roomyStore, new ProjectDirectory()).read(api);
     if (roomy.unchanged) throw new Error("expected data");
     expect([roomy.boards.map(b => b.projectId), roomy.unavailable]).toEqual([["prj_a", "prj_b"], []]);
   });
