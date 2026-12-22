@@ -70,7 +70,7 @@ function fakePaseo() {
       subscribe: vi.fn((listener: () => void) => { providerListeners.add(listener); return () => providerListeners.delete(listener); }),
     },
     config: { get: vi.fn(async () => ({ requestId: "r", config: {
-      plugins: { "project-notes": { source: "directory" as const, path: "/plugin" } },
+      plugins: { "paseo-project-notes": { source: "directory" as const, path: "/plugin" } },
       daemon: { agentProfiles: [
         { id: "implementation", name: "实现", provider: "omp", model: "acme/model-fast", modeId: "full", thinkingOptionId: "max", notes: "  用于写代码、改代码、修 bug  " },
         { id: "review", name: "审查", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high", description: "用于代码审查与方案复核", featureValues: { fast: true } },
@@ -326,7 +326,7 @@ describe("launch RPCs", () => {
   it("passes Agent notes through, falls back to description and trims blanks to null", async () => {
     const paseo = fakePaseo();
     paseo.config.get = vi.fn(async () => ({ requestId: "r", config: {
-      plugins: { "project-notes": { source: "directory" as const, path: "/plugin" } },
+      plugins: { "paseo-project-notes": { source: "directory" as const, path: "/plugin" } },
       daemon: { agentProfiles: [
         { id: "a", name: "A", provider: "omp", model: "m", notes: "  写代码  " },
         { id: "b", name: "B", provider: "omp", model: "m", description: "  审查方案  " },
@@ -491,7 +491,7 @@ describe("launch RPCs", () => {
     paseoV22.config.get.mockResolvedValue({
       requestId: "r",
       config: {
-        plugins: { "project-notes": { source: "directory" as const, path: "/plugin" } },
+        plugins: { "paseo-project-notes": { source: "directory" as const, path: "/plugin" } },
         daemon: {
           agentProfiles: [
             { id: "v22", name: "新版", provider: "claude", model: "m1", modeId: "plan", thinkingOptionId: "high", featureValues: { fast: false, legacy: true }, options: { fast: true, effort: "max" } },

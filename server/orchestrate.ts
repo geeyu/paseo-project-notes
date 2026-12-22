@@ -6,6 +6,7 @@ import { designBriefBlock } from "../shared/canvas/prompts";
 import { clipPrompt, designDocTemplate, PROMPT_LIMIT, promptWithDesignDoc, renderStageDesignDoc, renderTemplate, resolveStage, resolveStageProfileId, templatePlaceholderCount, templatePlaceholders, WorkflowError, type WorkflowConfig } from "../shared/workflows";
 import { t } from "../shared/text";
 import { DEFAULT_WORKFLOW_CONFIG, formatSkillGuidance, resolveSkills } from "./workflows";
+import { PLUGIN_ID } from "./store";
 
 type Paseo = PluginHandlerContext["paseo"];
 
@@ -13,7 +14,7 @@ type Paseo = PluginHandlerContext["paseo"];
 export async function notesCliPath(paseo: Paseo): Promise<string | null> {
   try {
     const { config } = await paseo.config.get();
-    const plugin = config.plugins?.["project-notes"];
+    const plugin = config.plugins?.[PLUGIN_ID];
     return plugin?.source === "directory" ? path.join(plugin.path, "bin", "notes.mjs") : null;
   } catch { return null; }
 }

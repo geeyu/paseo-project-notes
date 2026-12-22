@@ -4,18 +4,19 @@ import { type PublishedReport, publishedReportSchema } from "../../shared/canvas
 import {
   publishReport, reportRoot, type PublishedDesignReport, type PublishReportOptions,
 } from "../report";
+import { PLUGIN_ID } from "../store";
 import { designDir, designKeyFor } from "./paths";
 
-/** Overrides where the project-notes CLI is found when the LAN hub needs to be spawned. */
+/** Overrides where the paseo-project-notes CLI is found when the LAN hub needs to be spawned. */
 export const PROJECT_NOTES_CLI_ENV = "PROJECT_NOTES_CLI";
-export const PROJECT_NOTES_PLUGIN = "project-notes";
+export const PROJECT_NOTES_PLUGIN = PLUGIN_ID;
 
 export type DaemonPluginConfig = { plugins?: Record<string, { path?: string } | undefined> };
 export type ReadDaemonConfig = () => Promise<{ config: DaemonPluginConfig }>;
 
 export interface PublishToHubOptions {
   env?: Record<string, string | undefined>;
-  /** Report data root; defaults to `$PASEO_HOME/plugin-data/project-notes`. */
+  /** Report data root; defaults to `$PASEO_HOME/plugin-data/paseo-project-notes`. */
   root?: string;
   now?: () => Date;
   library?: PublishReportOptions["library"];
