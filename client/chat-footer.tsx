@@ -6,7 +6,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncE
 import * as ReactNative from "react-native";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readDashboardRpc, type BoardItem } from "../shared/board";
-import { bindNewNoteRpc, bindWorkspaceRpc, designStatusRpc, spaceDraftRpc, workspaceNoteRpc, type ChatNote, type DesignStatus } from "../shared/launch";
+import { bindNewNoteRpc, bindWorkspaceRpc, designStatusRpc, spaceDraftRpc, workspaceNoteRpc, type ChatNote, type DesignStatus, type SpaceDesignSummary } from "../shared/launch";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
 import { workTypeSchema } from "../shared/schema";
 import { t } from "../shared/text";
@@ -14,7 +14,7 @@ import type { AgentDirectory } from "./agent-directory";
 import { useI18n } from "./i18n-client";
 import { Badge, Banner, Button, InlineInput, SearchField, hairline, radius, relativeTime, space, toneColor } from "./kit";
 import type { CallRpc } from "./canvas/types";
-import { DesignDialog, TaskDialog, closeOwnerDialog, openDesignDialog, openTaskDialog, useSpaceDialog } from "./design-popover";
+import { DesignDialog, TaskDialog, closeOwnerDialog, openDesignDialog, openLatestDesignDialog, openTaskDialog, useSpaceDialog } from "./design-popover";
 
 /** Paseo 0.22 chat footer props (`PluginChatFooterItemProps`). */
 export type ChatFooterProps = PluginChatFooterItemProps;
@@ -78,11 +78,13 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const itemId = agent?.itemId ?? null;
   const agentStatus = agent?.status ?? null;
   const [note, setNote] = useState<ChatNote | null>(null), [picker, setPicker] = useState(false);
+  const [spaceDesign, setSpaceDesign] = useState<SpaceDesignSummary | null>(null);
+  const [spaceDesignCount, setSpaceDesignCount] = useState(0);
   const [designStatus, setDesignStatus] = useState<DesignStatus | null>(null);
   const [designRefresh, setDesignRefresh] = useState(0);
   const foregroundRef = useRef(true);
   const hasDesignRef = useRef(false);
-  hasDesignRef.current = Boolean(designStatus);
+  hasDesignRef.current = Boolean(designStatus ?? spaceDesign);
   const dialog = useSpaceDialog(agentId, workspaceId);
   const dialogWasOpen = useRef(false);
   useEffect(() => {
@@ -92,25 +94,45 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const callRpc = useCallback<CallRpc>((contract, input) => client.rpc(contract, input), [client]);
   useEffect(() => () => closeOwnerDialog(agentId), [agentId]);
   useEffect(() => {
-    if (!workspaceId) { setNote(null); return; }
+    if (!workspaceId) { setNote(null); setSpaceDesign(null); setSpaceDesignCount(0); return; }
     let live = true;
     // A reused Space holds several agents, each labelled with its own note: anchor on that label first, so a
-    // conversation never adopts the note of the newest launch in the same Space. workspace-note only serves
-    // unlabelled Spaces.
-    const readWorkspaceNote = () => client.rpc(workspaceNoteRpc, { workspaceId }).then(result => { if (live) setNote(result.note); }, () => { if (live) setNote(null); });
+    // conversation never adopts the note of the newest launch in the same Space. workspace-note also reports
+    // Space-scoped designs so a task-less Space shows its design pill right in the footer.
+    const readWorkspaceNote = (updateNote = true) => client.rpc(workspaceNoteRpc, { workspaceId }).then(result => {
+      if (!live) return;
+      if (updateNote) setNote(result.note);
+      setSpaceDesign(result.spaceDesign ?? null);
+      setSpaceDesignCount(result.spaceDesignCount ?? (result.spaceDesign ? 1 : 0));
+    }, () => {
+      if (!live) return;
+      if (updateNote) setNote(null);
+      setSpaceDesign(null);
+      setSpaceDesignCount(0);
+    });
     if (itemId) {
       client.rpc(readDashboardRpc, {}).then(result => {
         if (!live) return;
         const item = result.unchanged ? undefined : result.boards.flatMap(board => board.items).find(candidate => candidate.id === itemId && candidate.deletedAt === null);
         // The label pointed at a task that was since deleted: fall back to the Space's current binding.
         if (item) setNote(chatNote(item));
-        else void readWorkspaceNote();
+        else void readWorkspaceNote(true);
       }, () => { if (live) setNote(null); });
     } else {
-      void readWorkspaceNote();
+      void readWorkspaceNote(true);
     }
     return () => { live = false; };
   }, [client, workspaceId, itemId]);
+  useEffect(() => {
+    if (!workspaceId || note || designRefresh === 0) return;
+    let live = true;
+    client.rpc(workspaceNoteRpc, { workspaceId }).then(result => {
+      if (!live) return;
+      setSpaceDesign(result.spaceDesign ?? null);
+      setSpaceDesignCount(result.spaceDesignCount ?? (result.spaceDesign ? 1 : 0));
+    }, () => undefined);
+    return () => { live = false; };
+  }, [client, workspaceId, note, designRefresh]);
 
   useEffect(() => {
     const bump = () => setDesignRefresh(value => value + 1);
@@ -198,36 +220,48 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
     {dialog.kind === "latest-design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId ?? note?.itemId} mode="latest" workspaceId={dialog.workspaceId || workspaceId} currentAgentId={agentId} openScreen={openScreen} rpc={callRpc} /> : null}
     {dialog.kind === "task" ? <TaskDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc} /> : null}
   </DialogQueryBoundary> : null;
+  const formatDesignPill = (status: Pick<DesignStatus, "lifecycleState" | "activeBaseline" | "workingVersion" | "needsDevSync"> | null, count = 1) => {
+    if (!status) return null;
+    const base = status.needsDevSync
+      ? t("boot.designPillNeedsSync")
+      : status.lifecycleState === "revising"
+        ? t("boot.designPillRevising", { version: status.workingVersion ?? "" })
+        : status.lifecycleState === "in_review"
+          ? t("boot.designPillInReview")
+          : status.lifecycleState === "approved"
+            ? t("boot.designPillApproved", { version: status.activeBaseline ?? status.workingVersion ?? "" })
+            : status.lifecycleState === "drafting"
+              ? t("boot.designPillDraft")
+              : t("boot.designLabel");
+    return count > 1 ? `${base} · ${count}` : base;
+  };
+  const spaceDesignPill = formatDesignPill(spaceDesign, spaceDesignCount);
   if (!note) return <>
     <View style={shell}>
       <View style={row}>
         <Icon name="NotebookPen" size={13} color={colors.foregroundMuted} />
         <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: base, color: colors.foregroundMuted }}>{t("boot.chatFooterUnbound")}</Text>
+        {spaceDesignPill ? <Pressable testID="space-design-pill" accessibilityRole="button" accessibilityLabel={spaceDesignPill}
+          onPress={() => openLatestDesignDialog(workspaceId, agentId)}
+          style={state => ({ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
+          <Icon name="Palette" size={11} color={accentMark} />
+          <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>{spaceDesignPill}</Text>
+        </Pressable> : null}
         <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterBind")} onPress={() => setPicker(true)}
           style={state => ({ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
           <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>{t("boot.chatFooterBind")}</Text>
         </Pressable>
       </View>
     </View>
-    <BindPicker theme={theme} client={client} agentId={agentId} workspaceId={workspaceId} open={picker} onOpenChange={setPicker} onBound={setNote} />
+    <BindPicker theme={theme} client={client} agentId={agentId} workspaceId={workspaceId} spaceDesignCount={spaceDesignCount} open={picker} onOpenChange={setPicker}
+      onBound={bound => { setNote(bound); setDesignRefresh(value => value + 1); }} />
     {dialogView}
   </>;
   const type = note.workType ?? "requirement";
   const typeColor = type === "bug" ? colors.statusWarning : type === "chore" ? colors.foregroundMuted : accentText;
   const status = note.status === "done" ? colors.statusSuccess : note.status === "doing" ? accentMark : colors.foregroundMuted;
-  const designPill = !designStatus
-    ? null
-    : designStatus.needsDevSync
-      ? t("boot.designPillNeedsSync")
-      : designStatus.lifecycleState === "revising"
-        ? t("boot.designPillRevising", { version: designStatus.workingVersion ?? "" })
-        : designStatus.lifecycleState === "in_review"
-          ? t("boot.designPillInReview")
-          : designStatus.lifecycleState === "approved"
-            ? t("boot.designPillApproved", { version: designStatus.activeBaseline ?? designStatus.workingVersion ?? "" })
-            : designStatus.lifecycleState === "drafting"
-              ? t("boot.designPillDraft")
-              : t("boot.designLabel");
+  const effectiveDesign = designStatus ?? spaceDesign;
+  const designPill = formatDesignPill(effectiveDesign, designStatus ? 1 : spaceDesignCount);
   return <View style={shell}>
     <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterOpen", { title: note.title })}
       onPress={() => openTaskDialog(note.itemId, agentId)}
@@ -236,7 +270,11 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
       <Text style={{ fontSize: small, fontWeight: "600", color: typeColor }}>{t(TYPE_LABEL[type])}</Text>
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: base, color: colors.foreground }}>{note.title}</Text>
       {designPill ? <Pressable accessibilityRole="button" accessibilityLabel={designPill}
-        onPress={event => { event?.stopPropagation?.(); openDesignDialog(note.itemId, agentId); }}
+        onPress={event => {
+          event?.stopPropagation?.();
+          if (designStatus) openDesignDialog(note.itemId, agentId);
+          else openLatestDesignDialog(workspaceId, agentId, note.itemId);
+        }}
         style={state => ({ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
         <Icon name="Palette" size={11} color={accentMark} />
         <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>{designPill}</Text>
@@ -253,8 +291,8 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
  * (fast local extraction first so the form is usable immediately, followed by non-blocking AI refinement),
  * with a clean secondary tab to link an existing task.
  */
-function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, onBound }: {
-  theme: PluginTheme; client: PluginClientContext; agentId: string; workspaceId: string; open: boolean;
+function BindPicker({ theme, client, agentId, workspaceId, spaceDesignCount = 0, open, onOpenChange, onBound }: {
+  theme: PluginTheme; client: PluginClientContext; agentId: string; workspaceId: string; spaceDesignCount?: number; open: boolean;
   onOpenChange(open: boolean): void; onBound(note: ChatNote): void;
 }) {
   useI18n({ full: open });
@@ -373,7 +411,7 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
     if (busy) return;
     setBusy(true); setError(null);
     try {
-      await client.rpc(bindWorkspaceRpc, { itemId: item.id, sourceProjectId: item.projectId, workspaceId });
+      await client.rpc(bindWorkspaceRpc, { itemId: item.id, sourceProjectId: item.projectId, workspaceId, ...(spaceDesignCount > 0 ? { syncDesigns: true } : {}) });
       onBound({ projectId: item.projectId, itemId: item.id, title: item.title, status: item.status, workType: item.workType ?? null });
       onOpenChange(false);
     } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
@@ -389,6 +427,7 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
       const record = await client.rpc(bindNewNoteRpc, {
         workspaceId, title, body: draftBody, workType,
         poolId: targetPoolId,
+        ...(spaceDesignCount > 0 ? { syncDesigns: true } : {}),
       });
       if (!record.itemId) throw new Error(t("launchUi.requestFailed"));
       onBound({ projectId: INBOX_PROJECT_ID, itemId: record.itemId, title, status: "todo", workType });
@@ -435,6 +474,10 @@ function BindPicker({ theme, client, agentId, workspaceId, open, onOpenChange, o
         </View>
 
         {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
+        {spaceDesignCount > 0 ? <View style={{ flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: accentLine, backgroundColor: accentSoft }}>
+          <Icon name="Palette" size={13} color={accentMark} />
+          <Text style={{ color: accentText, fontSize: meta, fontWeight: "500", flex: 1 }}>{t("boot.chatFooterSyncDesigns", { count: spaceDesignCount })}</Text>
+        </View> : null}
 
         {tab === "new" ? <View style={{ gap: space.md }}>
           {loadingDraft ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md, backgroundColor: colors.surface2 }}>

@@ -5,6 +5,7 @@ import { Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/react
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Platform, Pressable, SafeAreaView, Text, View, useWindowDimensions } from "react-native";
+import type { DesignArchetype } from "../shared/canvas/design";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { designLibraryCleanRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import { launchOptionsRpc } from "../shared/launch";
@@ -265,10 +266,11 @@ export function DesignCardMenu({ theme, design, initialStep = "menu", pools, tas
   </Modal>;
 }
 
-export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, openAgent, onClose }: {
+export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pools, tasks, openAgent, onClose }: {
   theme: PluginTheme;
   open: boolean;
   defaultPoolId: string | null;
+  initialBrief?: string;
   pools: readonly Pool[];
   tasks: readonly BoardItem[];
   openAgent?(agentId: string): void;
@@ -280,6 +282,8 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
   const startDesign = useRpc(designLibraryStartDesignRpc);
   const optionsRpc = useRpc(launchOptionsRpc);
   const [brief, setBrief] = useState("");
+  const [archetype, setArchetype] = useState<DesignArchetype>("ui");
+  const [pureDraw, setPureDraw] = useState(false);
   const [poolId, setPoolId] = useState<string | null>(defaultPoolId);
   const [noteId, setNoteId] = useState<string | null>(null);
   const [profileId, setProfileId] = useState<string | null>(null);
@@ -289,8 +293,8 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
-    setBrief(""); setPoolId(defaultPoolId); setNoteId(null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setBusy(false); setError(null);
-  }, [open, defaultPoolId]);
+    setBrief(initialBrief ?? ""); setArchetype("ui"); setPureDraw(false); setPoolId(defaultPoolId); setNoteId(null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setBusy(false); setError(null);
+  }, [open, defaultPoolId, initialBrief]);
   const repoId = useMemo(() => {
     const selected = poolId ? pools.find(pool => pool.id === poolId) : undefined;
     return selected?.repoIds?.[0] ?? pools.find(pool => pool.repoIds?.length)?.repoIds?.[0] ?? "";
@@ -311,7 +315,14 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
     if (!brief.trim() || busy) return;
     setBusy(true); setError(null);
     try {
-      const result = await startDesign({ brief: brief.trim(), poolId, noteId, profileId });
+      const result = await startDesign({
+        brief: brief.trim(),
+        poolId,
+        noteId,
+        profileId,
+        ...(archetype !== "ui" ? { archetype } : {}),
+        ...(pureDraw ? { repoMode: "none" as const } : {}),
+      });
       await queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
       toast.show(t("designGallery.startedToast"), { variant: "success" });
       onClose();
@@ -351,6 +362,36 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: space.xl }}>
         {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
         <TextField theme={theme} label={t("designGallery.briefLabel")} value={brief} onChangeText={setBrief} placeholder={t("designGallery.briefPlaceholder")} multiline minHeight={96} autoFocus />
+        <View style={{ gap: space.xs }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.archetypeLabel")}</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+            {([
+              { id: "diagram" as const, label: t("designGallery.archetypeDiagram") },
+              { id: "spec" as const, label: t("designGallery.archetypeSpec") },
+              { id: "ui" as const, label: t("designGallery.archetypeUi") },
+            ]).map(opt => chip(`arch:${opt.id}`, opt.label, archetype === opt.id, () => {
+              setArchetype(opt.id);
+              if (opt.id === "diagram" && !poolId && !noteId) setPureDraw(true);
+            }))}
+          </View>
+        </View>
+        <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: pureDraw }} accessibilityLabel={t("designGallery.pureDrawMode")}
+          onPress={() => setPureDraw(value => !value)}
+          style={state => {
+            const { pressed, hovered } = hoverable(state);
+            return {
+              flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm,
+              borderRadius: radius.md, borderWidth: hairline,
+              borderColor: pureDraw ? toneColor(theme, "accent", "line") : hovered ? colors.foregroundMuted : colors.border,
+              backgroundColor: pureDraw ? toneColor(theme, "accent", "soft") : pressed || hovered ? colors.surface2 : colors.surface1,
+            };
+          }}>
+          <Icon name={pureDraw ? "CheckSquare" : "Square"} size={15} color={pureDraw ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />
+          <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+            <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{t("designGallery.pureDrawMode")}</Text>
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("designGallery.pureDrawHint")}</Text>
+          </View>
+        </Pressable>
         <View style={{ gap: space.xs }}>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.projectLabel")}</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
@@ -406,7 +447,7 @@ function resolveDesign(focus: DesignFocusRequest, designs: readonly DesignLibrar
   const real = designs.filter(design => design.kind !== "report" && design.key !== "reports");
   if (focus.noteId) {
     const owned = real
-      .filter(design => design.noteId === focus.noteId || design.key === focus.noteId || design.key === `note-${focus.noteId}`)
+      .filter(design => design.noteId === focus.noteId || Boolean(design.taskIds?.includes(focus.noteId!)) || design.key === focus.noteId || design.key === `note-${focus.noteId}`)
       .sort((a, b) => (b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
     return (focus.slug ? owned.find(design => design.slug === focus.slug) : undefined) ?? owned[0] ?? null;
   }

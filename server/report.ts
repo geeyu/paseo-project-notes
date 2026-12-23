@@ -256,6 +256,7 @@ const manifestSchema = z.looseObject({
   version: z.number().optional(),
   title: z.string().min(1),
   kind: z.string().optional(),
+  archetype: z.enum(["diagram", "spec", "ui"]).optional(),
   description: z.string().optional(),
   overview: overviewManifestSchema.optional(),
   stages: z.array(stageManifestSchema).optional(),
@@ -275,6 +276,7 @@ function manifestSummary(manifest: z.infer<typeof manifestSchema>): string | und
 export interface DesignManifestData {
   title: string;
   kind?: string;
+  archetype?: "diagram" | "spec" | "ui";
   description?: string;
   summary?: string;
   overview?: ReportOverview;
@@ -338,6 +340,7 @@ export async function readDesignManifest(designDir: string): Promise<DesignManif
   return {
     title: result.data.title,
     ...(result.data.kind ? { kind: result.data.kind } : {}),
+    ...(result.data.archetype ? { archetype: result.data.archetype } : {}),
     ...(result.data.description ? { description: result.data.description } : {}),
     ...(summary ? { summary } : {}),
     ...(overview && Object.keys(overview).length ? { overview } : {}),

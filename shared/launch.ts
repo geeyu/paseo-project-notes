@@ -142,11 +142,28 @@ export const launchAgentSchema = z.object({
 export const workspaceNoteRpc = defineRpc({
   name: "project-notes.workspace-note",
   input: z.object({ workspaceId: z.string().min(1).max(512) }),
-  output: z.object({ note: z.object({
-    projectId: z.string(), itemId: z.string(), title: z.string(), status: statusSchema, workType: workTypeSchema.nullable(),
-  }).nullable() }),
+  output: z.object({
+    note: z.object({
+      projectId: z.string(), itemId: z.string(), title: z.string(), status: statusSchema, workType: workTypeSchema.nullable(),
+    }).nullable(),
+    /** Newest design attached to this Space (via links.json or legacy ws-hash), even when no task is bound. */
+    spaceDesign: z.object({
+      key: z.string(),
+      slug: z.string(),
+      title: z.string(),
+      lifecycleState: designLifecycleStateSchema.optional(),
+      activeBaseline: z.string().nullable().optional(),
+      workingVersion: z.string().optional(),
+      openDecisions: z.number().int().nonnegative().optional(),
+      openComments: z.number().int().nonnegative().optional(),
+      needsDevSync: z.boolean().optional(),
+    }).nullable().optional(),
+    /** Total designs currently attached to this Space. */
+    spaceDesignCount: z.number().int().nonnegative().optional(),
+  }),
 });
 export type ChatNote = NonNullable<z.infer<typeof workspaceNoteRpc.output>["note"]>;
+export type SpaceDesignSummary = NonNullable<z.infer<typeof workspaceNoteRpc.output>["spaceDesign"]>;
 /** A Paseo workspace that can be linked to a note: what the picker shows. */
 export const bindableWorkspaceSchema = z.object({
   id: z.string(), name: z.string(), title: z.string().nullable(), projectId: z.string().nullable(), projectName: z.string().nullable(),
@@ -156,7 +173,13 @@ export const bindableWorkspaceSchema = z.object({
 export const bindableWorkspacesRpc = defineRpc({ name: "project-notes.bindable-workspaces", input: z.object({}), output: z.object({ workspaces: z.array(bindableWorkspaceSchema) }) });
 export const bindWorkspaceRpc = defineRpc({
   name: "project-notes.bind-workspace",
-  input: z.object({ itemId: z.string().uuid(), sourceProjectId: z.string().min(1).max(512), workspaceId: z.string().min(1).max(512) }),
+  input: z.object({
+    itemId: z.string().uuid(),
+    sourceProjectId: z.string().min(1).max(512),
+    workspaceId: z.string().min(1).max(512),
+    /** When true (default), propagates all designs currently on this Space to the bound task via links.json. */
+    syncDesigns: z.boolean().optional(),
+  }),
   output: launchRecordSchema,
 });
 export const unbindWorkspaceRpc = defineRpc({ name: "project-notes.unbind-workspace", input: z.object({ launchId: z.string().min(8).max(100) }), output: z.object({ ok: z.literal(true) }) });
@@ -169,6 +192,8 @@ export const bindNewNoteRpc = defineRpc({
     body: z.string().max(32000).default(""),
     workType: workTypeSchema.optional(),
     poolId: z.string().max(512).nullable().optional(),
+    /** When true (default), propagates all designs currently on this Space to the new task via links.json. */
+    syncDesigns: z.boolean().optional(),
   }),
   output: launchRecordSchema,
 });

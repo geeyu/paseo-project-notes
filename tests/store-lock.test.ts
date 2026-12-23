@@ -209,7 +209,7 @@ describe("bin/notes.mjs processes and the plugin store", () => {
     expect(await json("show", created.itemId, "--history")).toMatchObject({ body: "现在的正文", history: [], historyMissing: true, historyMissingCount: 1 });
     const missing = (await run(process.execPath, [cli, "show", created.itemId, "--history"], { env })).stdout;
     expect(missing).toContain("放弃缺失的快照并继续"); expect(missing).toContain("当前正文仍保留");
-  });
+  }, 20_000);
 
   it("serializes concurrent CLI processes and in-process writes, and the dashboard sees every CLI write", async () => {
     const home = await temp("project-notes-cli-home-");

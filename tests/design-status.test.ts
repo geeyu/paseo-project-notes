@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DesignStatusService } from "../server/design-status";
@@ -104,6 +104,8 @@ describe("design status", () => {
     await mkdir(second, { recursive: true });
     await writeFile(join(second, "design.json"), JSON.stringify({ ...manifest, title: "第二份设计" }));
     await writeFile(join(second, "home.html"), "<main>第二份</main>");
+    const newer = new Date(Date.now() + 2_000);
+    await utimes(join(second, "design.json"), newer, newer);
     const status = await new DesignStatusService({ root: () => root }).status([itemId]);
     const designs = status[itemId]!.designs ?? [];
     expect(designs.map(design => design.slug)).toEqual(["second-design", "checkout"]);

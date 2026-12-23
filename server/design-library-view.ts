@@ -1,6 +1,8 @@
 import path from "node:path";
 import pLimit from "p-limit";
 import { t } from "../shared/text";
+import { effectiveDesignArchetype, type DesignArchetype } from "../shared/canvas/design";
+import { designRef } from "../shared/links";
 import type { AttachedReportSummary, DesignLibraryEntryView } from "../shared/report";
 import type { BoardSnapshot } from "../shared/schema";
 import type { LaunchRecord } from "../shared/launch";
@@ -15,6 +17,7 @@ import {
   type DesignStateSnapshot,
 } from "./design-library";
 import { resolveTaskDevAgentIds } from "./dev-agents";
+import { LinkStore } from "./links";
 import { readDesignComments, readDesignManifest } from "./report";
 
 export interface DesignLibraryViewDeps {
@@ -24,6 +27,8 @@ export interface DesignLibraryViewDeps {
   listActiveAgentIds?(): Promise<Set<string> | null>;
   /** Pools (需求池) for resolving a design's pool name. */
   readPools?(): Promise<Array<{ id: string; name: string }>>;
+  /** First-class relation graph store (`links.json`). */
+  links?: LinkStore;
 }
 
 export interface DesignLibraryView {
@@ -40,12 +45,14 @@ export async function buildDesignLibraryView(
   workspaceDesignKey?: string | null,
 ): Promise<DesignLibraryView> {
   const metaLimit = pLimit(4);
-  const [entries, boards, folderMeta, designMetas, pools] = await Promise.all([
+  const linkStore = deps.links ?? new LinkStore();
+  const [entries, boards, folderMeta, designMetas, pools, linkIndex] = await Promise.all([
     metaLimit(() => listDesigns()),
     metaLimit(() => deps.readBoards().catch(() => [])),
     metaLimit(() => readDesignFolders().catch(() => ({} as Record<string, { title?: string; note?: string; updatedAt?: string }>))),
     metaLimit(() => readDesignMeta().catch(() => ({} as Record<string, { poolId?: string | null; noteId?: string | null; archived?: boolean; updatedAt?: string }>))),
     metaLimit(() => (deps.readPools ? deps.readPools().catch(() => []) : Promise.resolve([]))),
+    metaLimit(() => linkStore.snapshotIndex().catch(() => null)),
   ]);
   const poolNames = new Map(pools.map(pool => [pool.id, pool.name]));
   const metaFor = (folderKey: string): { folderTitle?: string; folderNote?: string } => {
@@ -82,13 +89,23 @@ export async function buildDesignLibraryView(
     }
   }
   const root = designLibraryRoot();
-  const viewForNote = (noteId: string | undefined, note: BoardSnapshot["items"][number] | undefined, poolId: string | null, archivedOverride?: boolean) => {
-    const workspaceIds = noteId ? [...(workspaceIdsByNote.get(noteId) ?? [])] : [];
+  const viewForNote = (
+    noteId: string | undefined,
+    taskIds: readonly string[],
+    directSpaceIds: readonly string[],
+    note: BoardSnapshot["items"][number] | undefined,
+    poolId: string | null,
+    archivedOverride?: boolean,
+  ) => {
+    const mergedSpaces = [...new Set([...directSpaceIds, ...(noteId ? [...(workspaceIdsByNote.get(noteId) ?? [])] : [])])];
     const derivedArchived = note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false;
+    const primaryWorkspace = (noteId ? workspaceByNote.get(noteId) : null) ?? mergedSpaces[0] ?? null;
     return {
       archived: archivedOverride !== undefined ? archivedOverride : derivedArchived,
-      ...(noteId ? { noteId, agentId: agentByNote.get(noteId) ?? null, workspaceId: workspaceByNote.get(noteId) ?? null } : {}),
-      ...(workspaceIds.length ? { workspaceIds } : {}),
+      ...(noteId ? { noteId, agentId: agentByNote.get(noteId) ?? null } : {}),
+      ...(primaryWorkspace ? { workspaceId: primaryWorkspace } : noteId ? { workspaceId: null } : {}),
+      ...(taskIds.length ? { taskIds: [...taskIds] } : {}),
+      ...(mergedSpaces.length ? { workspaceIds: mergedSpaces } : {}),
       ...(note ? { noteTitle: note.title, noteProjectId: note.projectId, ...(note.repoId ? { noteRepoId: note.repoId } : {}) } : {}),
       poolId,
       ...(note && note.kind === "task" ? { taskStatus: note.status } : {}),
@@ -138,11 +155,27 @@ export async function buildDesignLibraryView(
     let stageTitles: string[] | undefined;
     let coverArtboard: DesignLibraryEntryView["coverArtboard"] | undefined;
     let manifestKind: string | undefined;
+    let archetype: DesignArchetype | undefined;
     try {
       const manifest = await readDesignManifest(designDir);
       if (manifest.description) description = manifest.description;
       if (manifest.summary) summary = manifest.summary;
       if (manifest.kind) manifestKind = manifest.kind;
+      archetype = manifest.archetype ?? effectiveDesignArchetype({
+        kind: (manifest.kind as "prototype" | "wireframe" | "one-pager" | "slides" | "other" | "report") ?? "prototype",
+        stages: manifest.stages?.map((stage, idx) => ({
+          id: stage.id,
+          title: stage.title,
+          kind: (stage.kind as "concept" | "structure" | "flow" | "screens" | "delivery" | "custom") ?? "custom",
+          order: stage.order ?? idx,
+        })),
+        artboards: manifest.artboards.map(artboard => ({
+          id: artboard.id,
+          title: artboard.title,
+          file: artboard.file,
+          width: artboard.width ?? 1440,
+        })),
+      });
       if (manifest.stageTitles?.length) stageTitles = manifest.stageTitles;
       artboards = manifest.artboards.map(artboard => artboard.title);
       artboardRefs = refsOf(manifest.artboards);
@@ -156,13 +189,26 @@ export async function buildDesignLibraryView(
         ...(typeof first.height === "number" && first.height > 0 ? { height: first.height } : {}),
       };
     } catch { /* a folder without a readable manifest still lists by its slug */ }
-    const entryMeta = designMetas[`${entry.key}/${entry.slug}`];
+    const ref = designRef(entry.key, entry.slug);
+    const entryMeta = designMetas[ref];
     const folderPool = designMetas[entry.key]?.poolId;
     const folderNoteId = /^note-(.+)$/.exec(entry.key)?.[1];
-    const noteId = entryMeta?.noteId !== undefined ? (entryMeta.noteId ?? undefined) : folderNoteId;
+    const linkedTasks = linkIndex?.tasksByDesign.get(ref) ?? [];
+    const linkedSpaces = linkIndex?.spacesByDesign.get(ref) ?? [];
+    const linkedProject = linkIndex?.projectByDesign.get(ref);
+    const primaryLinkTask = linkedTasks.find(t => t.role === "primary")?.taskId ?? linkedTasks[0]?.taskId;
+    const fallbackNoteId = entryMeta?.noteId !== undefined ? (entryMeta.noteId ?? undefined) : folderNoteId;
+    const noteId = primaryLinkTask ?? fallbackNoteId;
+    const taskIds = [...new Set([...linkedTasks.map(t => t.taskId), ...(noteId ? [noteId] : [])])];
     const state = await stateOf(designDir);
     const note = noteId ? notes.get(noteId) : undefined;
-    const poolId = entryMeta?.poolId !== undefined ? entryMeta.poolId : folderPool !== undefined ? folderPool : (note?.poolId ?? null);
+    const poolId = linkedProject !== undefined
+      ? linkedProject
+      : entryMeta?.poolId !== undefined
+        ? entryMeta.poolId
+        : folderPool !== undefined
+          ? folderPool
+          : (note?.poolId ?? null);
     const poolName = poolId ? poolNames.get(poolId) : undefined;
     const isReport = entry.key === REPORT_LIBRARY_KEY || manifestKind === "report";
     collectReports(state, { key: entry.key, slug: entry.slug, title: entry.title, ...(noteId ? { noteId } : {}), poolId });
@@ -176,11 +222,12 @@ export async function buildDesignLibraryView(
       ...(description ? { description } : {}),
       ...(summary ? { summary } : {}),
       ...(isReport ? { kind: "report" as const } : {}),
+      ...(!isReport && archetype ? { archetype } : {}),
       commit: entry.lastCommit ?? "",
       createdAt: entry.lastCommitAt ?? entry.updatedAt ?? "",
       ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
       live: true,
-      ...viewForNote(noteId, note, poolId, entryMeta?.archived),
+      ...viewForNote(noteId, taskIds, linkedSpaces, note, poolId, entryMeta?.archived),
       ...(poolName ? { poolName } : {}),
       folderKey: entry.key,
       folderTitle,

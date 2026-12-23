@@ -5,8 +5,10 @@ import { LRUCache } from "lru-cache";
 import pLimit from "p-limit";
 import { manifestSchema, normalizeStages, type AttachedReportKind, type Manifest } from "../shared/canvas/design";
 import { stageIdOf } from "../shared/canvas/view";
-import type { DesignStatus } from "../shared/launch";
+import { designRef, parseDesignRef } from "../shared/links";
+import type { DesignStatus, SpaceDesignSummary } from "../shared/launch";
 import { resolveTaskDevAgentIds } from "./dev-agents";
+import { LinkStore } from "./links";
 import { pluginDataRoot } from "./store";
 import { designLibraryRoot, listDesignsForKeys, needsDevSyncFor, readDesignMeta, readDesignState } from "./design-library";
 
@@ -57,6 +59,7 @@ export interface DesignStatusServiceOptions {
   /** Designs library root; defaults to the flat library under `$PASEO_HOME`. */
   root?: () => string;
   noteLaunchRecords?: () => Promise<LaunchAgentRecordLite[]>;
+  links?: LinkStore;
 }
 
 export interface DesignStatusOptions {
@@ -74,10 +77,55 @@ export interface DesignStatusOptions {
 export class DesignStatusService {
   private readonly root: () => string;
   private readonly noteLaunchRecords: () => Promise<LaunchAgentRecordLite[]>;
+  private readonly links: LinkStore;
 
   constructor(options: DesignStatusServiceOptions = {}) {
     this.root = options.root ?? (() => designLibraryRoot());
     this.noteLaunchRecords = options.noteLaunchRecords ?? defaultNoteLaunchRecords;
+    this.links = options.links ?? new LinkStore();
+  }
+
+  /** Newest design attached directly to a Paseo Space (via links.json or legacy cwd hash), independent of tasks. */
+  async statusForWorkspace(
+    workspaceId: string,
+    cwdDesignKey?: string | null,
+  ): Promise<{ design: SpaceDesignSummary | null; count: number }> {
+    const root = this.root();
+    const linkIndex = await this.links.snapshotIndex().catch(() => null);
+    const linkedRefs = new Set<string>(linkIndex?.designsBySpace.get(workspaceId) ?? []);
+    const keys = new Set<string>();
+    for (const ref of linkedRefs) {
+      const parsed = parseDesignRef(ref);
+      if (parsed) keys.add(parsed.key);
+    }
+    if (cwdDesignKey) keys.add(cwdDesignKey);
+    if (!keys.size) return { design: null, count: 0 };
+    const entries = await listDesignsForKeys([...keys], { root }).catch(() => []);
+    const matched = entries.filter(entry => {
+      if (entry.key === "reports") return false;
+      const ref = designRef(entry.key, entry.slug);
+      return linkedRefs.has(ref) || (Boolean(cwdDesignKey) && entry.key === cwdDesignKey);
+    });
+    if (!matched.length) return { design: null, count: 0 };
+    const newest = matched[0]!;
+    const dir = join(root, newest.key, newest.slug);
+    const state = await readDesignState(dir).catch(() => null);
+    return {
+      count: matched.length,
+      design: {
+        key: newest.key,
+        slug: newest.slug,
+        title: newest.title,
+        ...(state ? {
+          lifecycleState: state.workflow.state,
+          activeBaseline: state.workflow.activeBaseline,
+          workingVersion: state.workflow.workingVersion,
+          openDecisions: state.workflow.decisions.filter(decision => decision.status === "open").length,
+          openComments: state.openComments,
+          needsDevSync: false,
+        } : {}),
+      },
+    };
   }
 
   async status(itemIds: readonly string[], options: DesignStatusOptions = {}): Promise<Record<string, DesignStatus | null>> {
@@ -86,10 +134,26 @@ export class DesignStatusService {
     for (const id of ids) result[id] = null;
     if (!ids.length) return result;
     const root = this.root();
-    const meta = await readDesignMeta().catch(() => ({} as Record<string, { noteId?: string | null }>));
+    const [meta, linkIndex] = await Promise.all([
+      readDesignMeta().catch(() => ({} as Record<string, { noteId?: string | null }>)),
+      this.links.snapshotIndex().catch(() => null),
+    ]);
     const requested = new Set(ids);
     const keys = new Set<string>();
-    for (const id of ids) keys.add(`note-${id}`);
+    const linkedRefsByTask = new Map<string, Set<string>>();
+    for (const id of ids) {
+      keys.add(`note-${id}`);
+      const linked = linkIndex?.designsByTask.get(id) ?? [];
+      if (linked.length) {
+        const set = new Set<string>();
+        for (const item of linked) {
+          set.add(item.designId);
+          const parsed = parseDesignRef(item.designId);
+          if (parsed) keys.add(parsed.key);
+        }
+        linkedRefsByTask.set(id, set);
+      }
+    }
     for (const [metaKey, entry] of Object.entries(meta)) {
       const key = metaKey.split("/")[0]!;
       const noteId = entry.noteId !== undefined ? entry.noteId : (/^note-(.+)$/.exec(key)?.[1] ?? null);
@@ -110,10 +174,12 @@ export class DesignStatusService {
       }
       return activeAgentIdsInFlight;
     };
-    const noteIdOf = (entry: { key: string; slug: string }): string | null => {
-      const explicit = meta[`${entry.key}/${entry.slug}`]?.noteId;
-      if (explicit !== undefined) return explicit;
-      return /^note-(.+)$/.exec(entry.key)?.[1] ?? null;
+    const belongsToTask = (entry: { key: string; slug: string }, taskId: string): boolean => {
+      const ref = designRef(entry.key, entry.slug);
+      if (linkedRefsByTask.get(taskId)?.has(ref)) return true;
+      const explicit = meta[ref]?.noteId;
+      if (explicit !== undefined) return explicit === taskId;
+      return (/^note-(.+)$/.exec(entry.key)?.[1] ?? null) === taskId;
     };
     let launchRecordsPromise: Promise<LaunchAgentRecordLite[]> | null = null;
     const loadRecords = (): Promise<LaunchAgentRecordLite[]> => {
@@ -123,7 +189,7 @@ export class DesignStatusService {
     const idLimit = pLimit(8);
     const designLimit = pLimit(12);
     await Promise.all(ids.map(id => idLimit(async () => {
-      const owned = entries.filter(candidate => noteIdOf(candidate) === id);
+      const owned = entries.filter(candidate => belongsToTask(candidate, id));
       if (!owned.length) return;
       let activeImplementationAgentIds: string[] | null = null;
       const details = await Promise.all(owned.map(entry => designLimit(async () => {

@@ -97,7 +97,7 @@ function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId
   const designOnly = all.filter(design => design.kind !== "report" && design.key !== "reports")
     .sort((a, b) => (b.updatedAt ?? b.createdAt ?? "").localeCompare(a.updatedAt ?? a.createdAt ?? ""));
   const matchesTask = (design: (typeof designOnly)[number]) =>
-    Boolean(itemId) && (design.noteId === itemId || design.key === itemId || design.key === `note-${itemId}`);
+    Boolean(itemId) && (design.noteId === itemId || Boolean(design.taskIds?.includes(itemId!)) || design.key === itemId || design.key === `note-${itemId}`);
   const matchesSpace = (design: (typeof designOnly)[number]) =>
     (Boolean(workspaceId) && (design.workspaceId === workspaceId || Boolean(design.workspaceIds?.includes(workspaceId!))))
     || (Boolean(workspaceDesignKey) && design.key === workspaceDesignKey);

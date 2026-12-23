@@ -1,7 +1,7 @@
 import { t } from "../shared/text";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
-import { open, readdir, readFile, stat, unlink } from "node:fs/promises";
+import { mkdir, open, readdir, readFile, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
 import pLimit from "p-limit";
@@ -17,13 +17,16 @@ import { fileReferences } from "../shared/files";
 import { inferFields } from "../shared/infer";
 import { fileMeta } from "./files";
 import { ProjectDirectory, withTimeout, type PaseoProject } from "./dashboard";
-import { BoardStore, defaultStorageRoot, paseoHome } from "./store";
+import { BoardStore, defaultStorageRoot, paseoHome, pluginDataRoot } from "./store";
 import { acquireFileLock, isFileLockHeld, withFileLock } from "./file-lock";
 import { SpacesService, spaceKeyForNote, spaceTitle } from "./spaces";
 import type { WorkflowConfig } from "../shared/workflows";
 import { resolveNoteRepoId } from "./orchestrate";
 import { keyFromDirectory } from "./canvas/paths";
-import { updateDesignKeyMeta } from "./design-library";
+import { listDesignsForKeys, updateDesignKeyMeta, updateDesignMeta } from "./design-library";
+import { LinkStore } from "./links";
+import { designRef, parseDesignRef } from "../shared/links";
+import type { DesignArchetype } from "../shared/canvas/design";
 import { ENABLED_LABEL } from "../shared/canvas/prompts";
 import { formatSkillGuidance, resolveDesignStageSkills, type WorkflowStore } from "./workflows";
 
@@ -280,6 +283,8 @@ export interface LaunchServiceOptions {
   workflows?: WorkflowStore;
   config?: WorkflowConfig;
   spaces?: SpacesService;
+  /** First-class relation graph store for Space <-> Design <-> Task synchronization. */
+  links?: LinkStore;
   /** The pool library, read when an independent design picks its default repository and records pool ownership. */
   taxonomy?: { read(): Promise<{ pools: Array<{ id: string; repoIds?: readonly string[] }> }> };
 }
@@ -295,6 +300,7 @@ export class LaunchService {
   /** Per-Space queue: the concurrent check and the page creation of one Space never interleave. */
   private spaceGates = new Map<string, Promise<void>>();
   private readonly spaces: SpacesService;
+  private readonly links: LinkStore;
   constructor(
     private readonly boards: BoardStore,
     private readonly projects = new ProjectDirectory(),
@@ -302,6 +308,7 @@ export class LaunchService {
     private readonly options: LaunchServiceOptions = {},
   ) {
     this.spaces = options.spaces ?? new SpacesService();
+    this.links = options.links ?? new LinkStore();
   }
 
   private async workflowConfig(): Promise<WorkflowConfig | null> {
@@ -451,48 +458,83 @@ export class LaunchService {
   }
   private hash(input: LaunchInput) { return createHash("sha256").update(JSON.stringify(input)).digest("hex"); }
 
-  /** Starts an independent design (no note): picks the pool's default repository and creates a worktree agent with the design tools. */
-  async startStandaloneDesign(input: { launchId: string; brief: string; poolId?: string; profileId?: string }, paseo: Paseo): Promise<{ agentId: string; workspaceId: string }> {
-    const { launchId, brief, poolId, profileId } = input;
+  /**
+   * Starts an independent design (no note): supports both repo-backed worktrees and repo-less pure drawing mode
+   * (`repoMode: "none"` or when no Paseo repository exists).
+   */
+  async startStandaloneDesign(
+    input: { launchId: string; brief: string; poolId?: string; profileId?: string; archetype?: DesignArchetype; repoMode?: "auto" | "none" },
+    paseo: Paseo,
+  ): Promise<{ agentId: string; workspaceId: string }> {
+    const { launchId, brief, poolId, profileId, archetype = "ui", repoMode = "auto" } = input;
     const listed = await this.projects.list(paseo).catch(() => []);
     const valid = new Set(listed.map(project => project.projectId));
     const library = await this.options.taxonomy?.read().catch(() => null) ?? null;
     const pool = poolId ? library?.pools.find(value => value.id === poolId) : undefined;
-    const repoId = resolveNoteRepoId({
-      poolRepoIds: pool?.repoIds ?? [], firstProjectId: listed[0]?.projectId,
-    }, valid);
-    if (!repoId) throw new Error("没有可用的代码仓库，无法开始新设计"); // i18n-ignore
-    const options = await loadLaunchOptions(paseo, repoId, async () => listed);
-    const project = options.project;
-    if (!project) throw new Error("没有可用的代码仓库，无法开始新设计"); // i18n-ignore
-    const explicit = profileId ? options.agents.find(agent => agent.id === profileId) : undefined;
-    const providerReady = (agent: { provider: string }) => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0);
-    if (profileId && (!explicit || !providerReady(explicit))) throw new Error(`Agent 配置不可用或未就绪：${profileId}`); // i18n-ignore
-    const preset = explicit ?? options.agents.find(providerReady) ?? null;
-    if (!preset) throw new Error("没有就绪的 Agent 配置，无法开始新设计"); // i18n-ignore
-    const provider = options.providers.find(value => value.id === preset.provider && value.status === "ready" && value.models.length > 0);
-    if (!provider) throw new Error("没有就绪的 Agent 配置，无法开始新设计"); // i18n-ignore
-    const model = provider.models.find(value => value.id === preset.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
-    const modeId = preset.modeId ?? provider.defaultModeId;
-    const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset.thinkingOptionId) ? preset.thinkingOptionId : model.defaultThinkingOptionId;
-    const presetMeta = await agentPresets(paseo).then(list => list.find(agent => agent.id === preset.id)).catch(() => undefined);
+    const useRepo = repoMode !== "none";
+    const repoId = useRepo
+      ? resolveNoteRepoId({ poolRepoIds: pool?.repoIds ?? [], firstProjectId: listed[0]?.projectId }, valid)
+      : null;
+
     const suffix = launchSuffix(launchId);
+    const scratchDir = !repoId ? path.join(pluginDataRoot(), "design-workspaces", `design-${suffix}`) : null;
+    if (scratchDir) await mkdir(scratchDir, { recursive: true });
+
+    let providers: LaunchOptions["providers"];
+    let agents: LaunchOptions["agents"];
+    let project: LaunchOptions["project"] = null;
+    if (repoId) {
+      const options = await loadLaunchOptions(paseo, repoId, async () => listed);
+      project = options.project;
+      providers = options.providers;
+      agents = options.agents;
+    } else {
+      const [catalog, presetList] = await Promise.all([
+        providerCatalog(paseo, scratchDir!, budget(24_000)),
+        agentPresets(paseo).catch(() => []),
+      ]);
+      providers = catalog.some(provider => provider.status === "loading")
+        ? await providerCatalog(paseo, scratchDir!, budget(24_000), true)
+        : catalog;
+      agents = presetList.map(({ id, name, provider, model, modeId, thinkingOptionId, notes }) => ({
+        id, name, provider, model, modeId, thinkingOptionId, notes,
+      }));
+    }
+
+    const explicit = profileId ? agents.find(agent => agent.id === profileId) : undefined;
+    const providerReady = (agent: { provider: string }) => providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0);
+    if (profileId && (!explicit || !providerReady(explicit))) throw new Error(`Agent 配置不可用或未就绪：${profileId}`); // i18n-ignore
+    const preset = explicit ?? agents.find(providerReady) ?? null;
+    const provider = preset
+      ? providers.find(value => value.id === preset.provider && value.status === "ready" && value.models.length > 0)
+      : providers.find(value => value.status === "ready" && value.models.length > 0);
+    if (!provider) throw new Error("没有就绪的 Agent 配置，无法开始新设计"); // i18n-ignore
+    const model = provider.models.find(value => value.id === preset?.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
+    const modeId = preset?.modeId ?? provider.defaultModeId;
+    const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset?.thinkingOptionId) ? preset!.thinkingOptionId : model.defaultThinkingOptionId;
+    const presetMeta = preset ? await agentPresets(paseo).then(list => list.find(agent => agent.id === preset.id)).catch(() => undefined) : undefined;
     const title = `设计：${brief.trim().slice(0, 40)}`; // i18n-ignore
     const workspace = await paseo.workspaces.create({
       idempotencyKey: `project-notes:${launchId}:workspace`,
       title,
-      source: project.kind === "git"
-        ? { kind: "worktree", projectId: project.id, cwd: project.path, action: "branch-off", branchName: `design/${suffix}`, worktreeSlug: `design-${suffix}` }
-        : { kind: "directory", projectId: project.id, path: project.path },
+      source: project
+        ? project.kind === "git"
+          ? { kind: "worktree", projectId: project.id, cwd: project.path, action: "branch-off", branchName: `design/${suffix}`, worktreeSlug: `design-${suffix}` }
+          : { kind: "directory", projectId: project.id, path: project.path }
+        : { kind: "directory", path: scratchDir! },
     });
     if (poolId) {
-      // The design folder for this workspace is keyed by its directory; record the pool there before the agent creates any slug.
-      const directory = workspace.directory ?? workspace.current()?.workspaceDirectory ?? null;
+      const directory = workspace.directory ?? workspace.current()?.workspaceDirectory ?? scratchDir;
       if (directory) await updateDesignKeyMeta(keyFromDirectory(directory), { poolId });
       await workspace.setMetadata({ "project-notes.poolId": poolId }).catch(() => undefined);
     }
     const workflowConfig = await this.workflowConfig().catch(() => null);
     const skillGuidance = workflowConfig ? formatSkillGuidance(resolveDesignStageSkills(workflowConfig), workflowConfig.skills.mode) : "";
+    const archetypeHint = archetype === "diagram"
+      ? "请按 diagram（速写/单图）分型使用 design_create(archetype='diagram', bindCurrentSpace=true) 产出 1 张高可读、可交互矢量 SVG 画板（无需创建任务或多余章节），跑通 design_check 后调用 design_transition(submit_review)：" // i18n-ignore
+      : archetype === "spec"
+        ? "请按 spec（技术方案）分型使用 design_create(archetype='spec', bindCurrentSpace=true) 按正交画板（流程/架构/ER/API）出稿并用 design_mutate 登记关键决策，跑通 design_check 后提交待审：" // i18n-ignore
+        : "请使用设计画布工具（design_create / design_mutate / design_check / design_transition）完成以下新设计，默认自动绑定当前 Space 并在 design_check 0 错后提交待审："; // i18n-ignore
     const agent = await paseo.workspaces.ref(workspace.id).agents.create({
       idempotencyKey: `project-notes:${launchId}:agent`,
       config: {
@@ -504,7 +546,7 @@ export class LaunchService {
       title,
       autoArchive: false,
       labels: { [ENABLED_LABEL]: "true" },
-      prompt: `请使用设计画布工具（design_create / design_add_decision 等）完成以下新设计，跑通 design_check 后调用 design_submit_review：\n\n${brief.trim()}${skillGuidance}`, // i18n-ignore
+      prompt: `${archetypeHint}\n\n${brief.trim()}${skillGuidance}`,
     });
     return { agentId: agent.id, workspaceId: workspace.id };
   }
@@ -907,9 +949,10 @@ export class LaunchService {
    * and the status chip show it like any other session; `bound` keeps the task lifecycle from archiving someone else's
    * workspace when the note is completed.
    */
-  async bind(input: { itemId: string; sourceProjectId: string; workspaceId: string }, paseo: Paseo): Promise<LaunchRecord> {
+  async bind(input: { itemId: string; sourceProjectId: string; workspaceId: string; syncDesigns?: boolean }, paseo: Paseo): Promise<LaunchRecord> {
     const board = await this.boards.read(input.sourceProjectId);
-    if (!board.items.some(item => item.id === input.itemId && !item.deletedAt)) throw new Error(t("serverLaunch.noteMissing"));
+    const note = board.items.find(item => item.id === input.itemId && !item.deletedAt);
+    if (!note) throw new Error(t("serverLaunch.noteMissing"));
     // A workspace the plugin already recorded is not offered again; a repeat bind of the same note is idempotent.
     const existing = (await this.scanRecords()).find(record => record.workspaceId === input.workspaceId);
     if (existing) {
@@ -927,6 +970,23 @@ export class LaunchService {
     };
     await this.save(record);
     this.scanned.delete(`${launchId}.json`);
+    if (input.syncDesigns !== false) {
+      const legacyRefs: string[] = [];
+      if (workspace.directory) {
+        const wsKey = keyFromDirectory(workspace.directory);
+        const wsEntries = await listDesignsForKeys([wsKey]).catch(() => []);
+        for (const entry of wsEntries) legacyRefs.push(designRef(entry.key, entry.slug));
+      }
+      const synced = await this.links.syncSpaceToTask(input.workspaceId, input.itemId, { extraDesignRefs: legacyRefs }).catch(() => ({ syncedDesignIds: [] as string[], totalLinks: 0 }));
+      for (const ref of synced.syncedDesignIds) {
+        const parsed = parseDesignRef(ref);
+        if (!parsed) continue;
+        await updateDesignMeta(parsed.key, parsed.slug, {
+          noteId: input.itemId,
+          ...(note.poolId ? { poolId: note.poolId } : {}),
+        }).catch(() => undefined);
+      }
+    }
     return { launchId, itemId: input.itemId, stage: "started", workspaceId: input.workspaceId, agentId: workspace.agentId, error: null, at, archivedAt: null, bound: true };
   }
 
@@ -989,7 +1049,7 @@ export class LaunchService {
   }
 
   /** Types a note in the Space itself: it is created in 收集箱 and linked in one step, so the Space is never left half bound. */
-  async bindNew(input: { workspaceId: string; title: string; body: string; workType?: "requirement" | "bug" | "chore"; poolId?: string | null }, paseo: Paseo): Promise<LaunchRecord> {
+  async bindNew(input: { workspaceId: string; title: string; body: string; workType?: "requirement" | "bug" | "chore"; poolId?: string | null; syncDesigns?: boolean }, paseo: Paseo): Promise<LaunchRecord> {
     const workspace = (await this.bindableWorkspaces(paseo)).find(entry => entry.id === input.workspaceId);
     if (!workspace) throw new Error(t("serverLaunch.workspaceMissing"));
     const created = await this.boards.write({
@@ -999,7 +1059,12 @@ export class LaunchService {
         ...(input.workType ? { workType: input.workType } : {}), poolId: input.poolId ?? null, ...(workspace.projectId ? { repoId: workspace.projectId } : {}),
       } },
     });
-    return this.bind({ itemId: created.itemId, sourceProjectId: INBOX_PROJECT_ID, workspaceId: input.workspaceId }, paseo);
+    return this.bind({
+      itemId: created.itemId,
+      sourceProjectId: INBOX_PROJECT_ID,
+      workspaceId: input.workspaceId,
+      ...(input.syncDesigns !== undefined ? { syncDesigns: input.syncDesigns } : {}),
+    }, paseo);
   }
 
   async unbind(launchId: string): Promise<void> {

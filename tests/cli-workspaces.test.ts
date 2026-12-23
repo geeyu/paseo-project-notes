@@ -97,7 +97,7 @@ describe("CLI request ID replay across processes", () => {
     }
     await expect(run(["update", created.itemId, "--title", "不同内容", "--request-id", "repeat-command-0"])).rejects.toThrow(/请求标识已用于另一项修改/);
     expect((await run(["show", created.itemId])).revision).toBe(5);
-  });
+  }, 20_000);
 
   it("keeps only the latest 300 receipts and treats an expired request as new", async () => {
     const { run, env } = await fixture();

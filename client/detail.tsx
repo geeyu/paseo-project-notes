@@ -161,7 +161,7 @@ export function DetailMarkButtons({ theme, item, busy, size = "md", onUpdate }: 
  * Full text and core actions of one note: title and ownership meta → state-driven actions → task designs → body →
  * revision snapshots → sessions. Secondary and destructive actions live in the detail's top-right menu.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, tab: controlledTab, onTabChange }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, tab: controlledTab, onTabChange }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
@@ -187,6 +187,9 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   onOpenSession?: (agentId: string) => void;
   /** Opens 项目管理 from a blocked start (missing role / skills). */
   onManage?: () => void;
+  /** Direct promotion actions for an active Idea. */
+  onPromoteToTask?: () => void;
+  onPromoteToDesign?: () => void;
   /** The Space this task belongs to and the pages the Space panel knows of it. */
   spaceInfo?: { workspaceId: string } | null; spacePages?: readonly SpacePage[]; onOpenSpace?: (workspaceId?: string) => void;
   /** Phone detail renders outside the board modal and keeps its own pinned primary bar; desktop renders inline. */
@@ -423,6 +426,10 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
       {tab === "overview" && primaryFooter && showAgentPicker ? <View testID="detail-agent-picker" style={{ gap: space.sm }}>
         {agentTrigger}
         {agentMenuOpen ? agentPicker : null}
+      </View> : null}
+      {!trashed && item.kind === "idea" && (onPromoteToTask || onPromoteToDesign) ? <View testID="idea-promote-row" style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
+        {onPromoteToTask ? <Button theme={theme} label={t("detail.promoteToTask")} icon="CheckSquare" size="sm" variant="primary" disabled={busy} onPress={onPromoteToTask} /> : null}
+        {onPromoteToDesign ? <Button theme={theme} label={t("detail.promoteToDesign")} icon="Palette" size="sm" variant="secondary" disabled={busy} onPress={onPromoteToDesign} /> : null}
       </View> : null}
     </View>
     {showTabs && tab === "designs" ? <View testID="detail-designs" style={{ gap: space.sm }}>

@@ -49,6 +49,9 @@ import { designKeyFor, isInitializedForWorkspace, keyFromDirectory } from "./ser
 import { workspaceRoot } from "./server/canvas/workspace";
 import { designKeyFromLabels } from "./server/canvas/repo";
 import { createDesignTools } from "./server/canvas/tools";
+import { createAdminTools } from "./server/admin-tools";
+import { LinkStore } from "./server/links";
+import { designRef } from "./shared/links";
 import { ENABLED_LABEL } from "./shared/canvas/prompts";
 import { buildDesignLibraryView } from "./server/design-library-view";
 import { createTaxonomyHelpers } from "./server/taxonomy-helpers";
@@ -75,14 +78,6 @@ function ensureBeforeExitHook(): void {
 }
 
 export default function contribute(server: PluginServerContext) {
-  // The design canvas lives in this plugin: its RPCs serve both the design page here and agents' tools.
-  const canvasTools = createDesignTools();
-  const stopCanvasHook = typeof server.addHook === "function" ? server.addHook("agent.open.before", async ({ request }) => {
-    if (request.purpose !== "interactive") return;
-    const designKey = designKeyFromLabels(request.labels) ?? designKeyFor(request.cwd) ?? undefined;
-    if (request.labels[ENABLED_LABEL] !== "true" && !(await isInitializedForWorkspace(request.cwd, designKey))) return;
-    return { ...request, tools: [...request.tools, ...canvasTools] };
-  }) : () => undefined;
   const locales = createLocaleService(server, { pluginId: PLUGIN_ID, builtins: BUILTIN_CATALOGS });
   const store = new BoardStore();
   const projects = new ProjectDirectory();
@@ -90,8 +85,25 @@ export default function contribute(server: PluginServerContext) {
   const taxonomy = new TaxonomyStore();
   const workflows = new WorkflowStore();
   const spaces = new SpacesService();
-  const launches = new LaunchService(store, projects, undefined, { workflows, spaces, taxonomy });
-  const designs = new DesignStatusService({ noteLaunchRecords: async () => (await launches.records()).records });
+  const links = new LinkStore();
+  // Every interactive agent receives the 12 lean orthogonal management + design tools (no ENABLED_LABEL gate);
+  // explicit design-stage agents also keep the legacy granular tool aliases for full backward compatibility.
+  const adminTools = createAdminTools({ boards: store, taxonomy, links, resolveCliPath: paseo => notesCliPath(paseo as never) });
+  const adminToolNames = new Set(adminTools.map(tool => tool.name));
+  const legacyDesignAliases = createDesignTools().filter(tool => !adminToolNames.has(tool.name));
+  const stopCanvasHook = typeof server.addHook === "function" ? server.addHook("agent.open.before", async ({ request }) => {
+    if (request.purpose !== "interactive") return;
+    const designKey = designKeyFromLabels(request.labels) ?? designKeyFor(request.cwd) ?? undefined;
+    const wantLegacyAliases = request.labels[ENABLED_LABEL] === "true" || await isInitializedForWorkspace(request.cwd, designKey);
+    const existingNames = new Set(request.tools.map(tool => tool.name));
+    const injected = [
+      ...adminTools,
+      ...(wantLegacyAliases ? legacyDesignAliases : []),
+    ].filter(tool => !existingNames.has(tool.name));
+    return { ...request, tools: [...request.tools, ...injected] };
+  }) : () => undefined;
+  const launches = new LaunchService(store, projects, undefined, { workflows, spaces, taxonomy, links });
+  const designs = new DesignStatusService({ noteLaunchRecords: async () => (await launches.records()).records, links });
   const lifecycleState = typeof server.registerSettings === "function" ? server.registerSettings(lifecycleSettings) : null;
   const lifecycle = new TaskLifecycle(launches, async () => {
     const state = lifecycleState ? await lifecycleState.read() : null;
@@ -178,7 +190,17 @@ export default function contribute(server: PluginServerContext) {
   handle(quickSendRpc, (input, { paseo }) => quick.send(input, paseo));
   handle(quickNoteRpc, ({ projectId, itemId }, { paseo }) => quick.note(paseo, projectId, itemId));
   handle(launchOptionsRpc, (input, { paseo }) => loadLaunchOptions(paseo, input.projectId, () => projects.list(paseo)));
-  handle(workspaceNoteRpc, async ({ workspaceId }) => ({ note: await launches.noteForWorkspace(workspaceId) }));
+  handle(workspaceNoteRpc, async ({ workspaceId }, { paseo }) => {
+    const [note, cwdDesignKey] = await Promise.all([
+      launches.noteForWorkspace(workspaceId),
+      workspaceRoot(paseo, workspaceId).then(dir => (dir.startsWith("pn:") ? null : keyFromDirectory(dir)), () => null),
+    ]);
+    const spaceStatus = await designs.statusForWorkspace(workspaceId, cwdDesignKey).catch(() => ({ design: null, count: 0 }));
+    return {
+      note,
+      ...(spaceStatus.design ? { spaceDesign: spaceStatus.design, spaceDesignCount: spaceStatus.count } : {}),
+    };
+  });
   // 自动整理: local inference answers at once; a background agent may refine it and is archived after one turn.
   const analysisAgent = (paseo: PluginHandlerContext["paseo"], projectId: string) => resolveAnalysisAgent(paseo, () => projects.list(paseo), projectId);
   const activeAgents = new ActiveAgentDirectory();
@@ -276,14 +298,20 @@ export default function contribute(server: PluginServerContext) {
       readLaunchRecords: () => launches.records(),
       listActiveAgentIds: () => listActiveAgentIds(paseo),
       readPools: async () => (await taxonomy.read()).pools.map(pool => ({ id: pool.id, name: pool.name })),
+      links,
     }, filter, workspaceDesignKey);
   });
-  handle(designLibraryUpdateMetaRpc, async ({ key, slug, poolId, noteId, title, lifecycleState, archived }) => {
+  handle(designLibraryUpdateMetaRpc, async ({ key, slug, poolId, noteId, taskIds, title, lifecycleState, archived }) => {
     const renamed = title !== undefined ? await renameLibraryDesign(key, slug, title) : null;
     const state = lifecycleState !== undefined ? await setLibraryDesignState(key, slug, lifecycleState) : null;
+    const ref = designRef(key, slug);
+    if (poolId !== undefined) await links.setDesignProject(ref, poolId);
+    if (taskIds !== undefined) await links.setDesignTasks(ref, taskIds, "primary");
+    else if (noteId !== undefined) await links.setDesignTasks(ref, noteId ? [noteId] : [], "primary");
+    const effectiveNoteId = taskIds !== undefined ? (taskIds[0] ?? null) : noteId;
     const meta = await updateDesignMeta(key, slug, {
       ...(poolId !== undefined ? { poolId } : {}),
-      ...(noteId !== undefined ? { noteId } : {}),
+      ...(effectiveNoteId !== undefined ? { noteId: effectiveNoteId } : {}),
       ...(archived !== undefined ? { archived } : {}),
     });
     return {
@@ -291,10 +319,11 @@ export default function contribute(server: PluginServerContext) {
       slug,
       ...(renamed ? { title: renamed.title } : {}),
       ...(state ? { lifecycleState: state.state } : {}),
+      ...(taskIds !== undefined ? { taskIds } : {}),
       ...meta,
     };
   });
-  handle(designLibraryStartDesignRpc, async ({ brief, poolId, noteId, profileId }, { paseo }) => {
+  handle(designLibraryStartDesignRpc, async ({ brief, poolId, noteId, profileId, archetype, repoMode }, { paseo }) => {
     const launchId = `design-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
     if (noteId) {
       const boards = await store.readAll();
@@ -308,10 +337,25 @@ export default function contribute(server: PluginServerContext) {
       if (settled.stage === "rejected" || settled.stage === "uncertain") throw new Error(settled.error ?? `设计启动失败：${settled.stage}`); // i18n-ignore
       return { agentId: settled.agentId ?? accepted.agentId ?? null, workspaceId: settled.workspaceId ?? accepted.workspaceId ?? null, noteId: note.id };
     }
-    return launches.startStandaloneDesign({ launchId, brief, ...(poolId ? { poolId } : {}), ...(profileId ? { profileId } : {}) }, paseo);
+    return launches.startStandaloneDesign({
+      launchId,
+      brief,
+      ...(poolId ? { poolId } : {}),
+      ...(profileId ? { profileId } : {}),
+      ...(archetype ? { archetype } : {}),
+      ...(repoMode ? { repoMode } : {}),
+    }, paseo);
   });
   handle(designLibraryCleanRpc, async ({ key, slug }) => {
     const result = await cleanDesign(key, slug);
+    if (slug) await links.removeDesignLinks(designRef(key, slug)).catch(() => undefined);
+    else {
+      for (const removedPath of result.removed) {
+        if (removedPath.includes("/") && !removedPath.includes("/.trash/")) {
+          await links.removeDesignLinks(removedPath).catch(() => undefined);
+        }
+      }
+    }
     if (result.removed.length) {
       const root = reportRoot();
       const line = JSON.stringify({ at: new Date().toISOString(), key, ...(slug ? { slug } : {}), removed: result.removed, commit: result.commit });

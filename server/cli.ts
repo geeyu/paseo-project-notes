@@ -31,6 +31,7 @@ import {
 import { t } from "../shared/text";
 import { joinList } from "../shared/i18n";
 import { loadLocaleFromDisk } from "./i18n-server";
+import { ADMIN_COMMANDS, ADMIN_FLAG_OPTIONS, ADMIN_VALUE_OPTIONS, runAdminCli } from "./cli-admin";
 
 export class CliError extends Error { constructor(message: string, readonly exitCode = 2) { super(message); } }
 
@@ -64,11 +65,11 @@ const inbox = (): BoardProject => ({ id: INBOX_PROJECT_ID, name: t("serverStore.
 const MAX_BODY_BYTES = BODY_MAX_LENGTH * 3;
 /** The same bound as the `paseo project ls` output that projects.json stands in for. */
 const MAX_PROJECTS_BYTES = 8 * 1024 * 1024;
-const BASE_VALUE_OPTIONS = new Set(["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "limit", "due", "tags"]);
+const BASE_VALUE_OPTIONS = new Set(["project", "kind", "status", "title", "body", "body-file", "priority", "request-id", "limit", "due", "tags", ...ADMIN_VALUE_OPTIONS]);
 const REPORT_VALUE_OPTIONS = new Set(["dir", "slug", "key", "id", "host", "port", "share-id", "root", "ready-file"]);
 const REPORT_FLAG_OPTIONS = new Set(["local", "all-interfaces"]);
 const VALUE_OPTIONS = BASE_VALUE_OPTIONS;
-const FLAG_OPTIONS = new Set(["json", "pinned", "no-pinned", "all", "trash", "help", "high", "normal", "history", "no-due"]);
+const FLAG_OPTIONS = new Set(["json", "pinned", "no-pinned", "all", "trash", "help", "high", "normal", "history", "no-due", ...ADMIN_FLAG_OPTIONS]);
 
 const PARSE_ARGS_OPTIONS = Object.fromEntries([
   ...[...VALUE_OPTIONS, ...REPORT_VALUE_OPTIONS].map(name => [name, { type: "string" as const }]),
@@ -319,6 +320,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   const emit = (human: string, data: unknown) => deps.stdout(json ? JSON.stringify(data, null, 2) + "\n" : terminalSafe(human.endsWith("\n") ? human : human + "\n"));
   if (args.command === "help" || args.flags.has("help")) { deps.stdout(usage()); return 0; }
   if (args.command === "report") return runReportCli(args, deps, emit);
+  if (ADMIN_COMMANDS.has(args.command)) return runAdminCli(args, deps, { emit, readBody });
 
   if (args.command === "projects") {
     const projects = await projectsWithInbox(deps);
@@ -553,6 +555,9 @@ export async function loadCliLanguage(env: Record<string, string | undefined>): 
 }
 
 export async function main(argv = process.argv.slice(2)): Promise<void> {
+  process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+    if (error.code === "EPIPE") process.exit(0);
+  });
   await loadCliLanguage(process.env);
   const deps: CliDeps = {
     store: new BoardStore(defaultStorageRoot()),

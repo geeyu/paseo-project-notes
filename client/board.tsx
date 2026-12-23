@@ -119,6 +119,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const [kindMenuOpen, setKindMenuOpen] = useState(false);
   const [designCardMenu, setDesignCardMenu] = useState<{ design: DesignLibraryEntryView; step: "menu" | "status" } | null>(null);
   const [designCreateOpen, setDesignCreateOpen] = useState(false);
+  const [designCreateBrief, setDesignCreateBrief] = useState<string | undefined>(undefined);
   const [exportPreset, setExportPreset] = useState<{ key: string; slug: string; title: string } | null>(null);
   const [sharingDesignKey, setSharingDesignKey] = useState<string | null>(null);
   const toast = useToast();
@@ -274,7 +275,16 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     return { pool, all };
   }, [activeItems, kind, poolOf]);
   const activeTasks = useMemo(() => activeItems.filter(item => item.kind === "task"), [activeItems]);
-  const openDesignCreate = () => setDesignCreateOpen(true);
+  const openDesignCreate = (initialBrief?: string) => { setDesignCreateBrief(initialBrief); setDesignCreateOpen(true); };
+  const promoteIdeaToTask = (item: BoardItem) => {
+    actions.update(item, { kind: "task", status: "todo", workType: "requirement" });
+    toast.show(t("detail.promotedToTaskToast"), { variant: "success" });
+    setSheet(null);
+  };
+  const promoteIdeaToDesign = (item: BoardItem) => {
+    setSheet(null);
+    openDesignCreate([item.title, item.body].filter(Boolean).join("\n\n"));
+  };
   const openDesignExport = (design: DesignLibraryEntryView) => { setExportPreset({ key: design.key, slug: design.slug, title: design.title }); setExportOpen(true); };
   const shareDesignQuick = async (design: DesignLibraryEntryView) => {
     const busyId = `${design.key}/${design.slug}`;
@@ -388,7 +398,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       onPress={() => setFilters({ priority: filters.priority === "high" ? "all" : "high" })} testID="filter-priority-high" />
     {filterActive ? clearChip : null}
   </> : null;
-  const filterBar = !filterBarOpen ? null : compact
+  const filterBar = !filterBarOpen || view === "prompt" ? null : compact
     ? <View testID="filter-bar" style={{ flexGrow: 0, flexShrink: 0, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface0 }}>
         <ScrollView testID="filter-pool-list" horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" nestedScrollEnabled
           style={{ flexGrow: 0, flexShrink: 0 }}
@@ -413,18 +423,38 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
           </View>
         </>}
       </View>;
-  const filterButton = <IconButton theme={theme} icon="Filter" label={t("library.filters")} active={filterBarOpen || filterActive} badge={filterActive}
+  const filterButton = view === "prompt" ? null : <IconButton theme={theme} icon="Filter" label={t("library.filters")} active={filterBarOpen || filterActive} badge={filterActive}
     testID="filter-bar-toggle" onPress={() => setFilterBarOpen(value => !value)} />;
-  const kindSegmented = <Segmented theme={theme} size="sm" value={view} accessibilityLabel={t("boardShell.kindLabel")}
+  const kindSegmented = <Segmented theme={theme} size="sm" value={view === "prompt" ? "" : view} accessibilityLabel={t("boardShell.kindLabel")}
     options={[
       { value: "task", label: t("board.taskNoun"), count: kindCounts.task },
       { value: "design", label: t("designLibrary.title"), count: designCountForFilter },
       { value: "idea", label: t("library.ideas"), count: kindCounts.idea },
-      { value: "prompt", label: t("library.prompts"), count: kindCounts.prompt },
-    ]} onChange={next => switchView(next)} />;
+    ]} onChange={next => { if (next) switchView(next as BoardView); }} />;
+  const promptLibraryButton = <Pressable testID="prompt-library-button" accessibilityRole="button" accessibilityLabel={t("library.prompts")}
+    accessibilityState={{ selected: view === "prompt" }}
+    onPress={() => switchView(view === "prompt" ? "task" : "prompt")}
+    style={state => {
+      const { pressed, hovered } = state as { pressed: boolean; hovered?: boolean };
+      const active = view === "prompt";
+      return {
+        flexDirection: "row", alignItems: "center", gap: 5, minHeight: 32, paddingHorizontal: space.sm + 2, borderRadius: radius.md,
+        borderWidth: hairline,
+        borderColor: active ? toneColor(theme, "violet", "line") : hovered ? colors.foregroundMuted : colors.border,
+        backgroundColor: active ? toneColor(theme, "violet", "soft") : pressed || hovered ? colors.surface2 : colors.surface1,
+      };
+    }}>
+    <Icon name={KIND_ICONS.prompt} size={13} color={view === "prompt" ? toneColor(theme, "violet", "mark") : colors.foregroundMuted} />
+    <Text numberOfLines={1} style={{ color: view === "prompt" ? toneColor(theme, "violet", "text") : colors.foreground, fontSize: fontSize.small, fontWeight: view === "prompt" ? "600" : "500" }}>
+      {t("library.prompts")}
+    </Text>
+    <Text style={{ color: view === "prompt" ? toneColor(theme, "violet", "text") : colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
+      {kindCounts.prompt}
+    </Text>
+  </Pressable>;
   const mediumDesktop = !compact && width > 0 && width < 960;
   const createDisabled = view === "design" ? designLibrary.isPending : !board.data;
-  const handleCreate = view === "design" ? openDesignCreate : () => openCreate();
+  const handleCreate = view === "design" ? () => openDesignCreate() : () => openCreate();
   const create = compact || mediumDesktop ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={createDisabled} onPress={handleCreate} />
     : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={createDisabled} onPress={handleCreate} />;
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
@@ -448,6 +478,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     <Spacer />
     {viewSegmented}
     {mediumDesktop ? null : kindSegmented}
+    {mediumDesktop ? null : promptLibraryButton}
     {filterButton}
     {view === "design" ? null : <IconButton theme={theme} icon="CheckSquare" label={selectedIds ? t("library.cancelSelect") : t("library.select")}
       active={selectedIds !== null} onPress={() => setSelectedIds(current => current ? null : new Set())} />}
@@ -557,7 +588,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     loading={designLibrary.isPending} error={designLibrary.isError ? errorText(designLibrary.error) : null} sharingKey={sharingDesignKey} onRetry={() => void designLibrary.refetch()}
     poolNameOf={designPoolName} onOpen={openDesignEntry} onMore={design => setDesignCardMenu({ design, step: "menu" })}
     onStatus={design => setDesignCardMenu({ design, step: "status" })}
-    onShare={design => void shareDesignQuick(design)} onCreate={openDesignCreate} onClearFilters={clearDesignFilters}
+    onShare={design => void shareDesignQuick(design)} onCreate={() => openDesignCreate()} onClearFilters={clearDesignFilters}
     onOpenReport={openDesignAttachedReport} />;
   else if (board.isPending) content = boardView ? <View style={{ flex: 1, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: 50 }}>{STATUSES.map(status => <View key={status} style={{ flex: 1 }}><Skeleton theme={theme} rows={3} /></View>)}</View> : <Skeleton theme={theme} rows={6} />;
   else if (!board.data) content = <EmptyState theme={theme} icon="CloudOff" tone="danger" title={t("board.readFailed")} message={errorText(board.error)} action={{ label: t("board.retry"), icon: "RefreshCw", onPress: () => void refresh() }} />;
@@ -569,6 +600,10 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   return <View style={{ flex: 1, minHeight: 0 }}>
     {toolbar}
     {filterBar}
+    {view === "prompt" ? <View testID="prompt-global-banner" style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.md, paddingVertical: space.xs + 1, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+      <Icon name={KIND_ICONS.prompt} size={13} color={toneColor(theme, "violet", "mark")} />
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("library.promptsGlobalHint")}</Text>
+    </View> : null}
     {hasCollapsedActiveBar ? <ChipBar theme={theme} border>
       {scopeActiveChip ? <Chip key={scopeActiveChip.key} theme={theme} label={scopeActiveChip.label} selected onRemove={scopeActiveChip.onRemove} testID="active-filter-scope" /> : null}
       {activeFilters.map(entry => <Chip key={entry.key} theme={theme} label={entry.label} selected onRemove={() => setFilters(entry.clear)} testID={`active-filter-${entry.key}`} />)}
@@ -639,6 +674,8 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
       {sheet?.mode === "detail" && sheetItem ? <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} hideEdit onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={slug => openDesign(sheetItem.id, null, slug ?? null)} onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(sheetItem.id, artboardId, slug ?? null)} onOpenDesignReport={(reportId, slug) => openDesignReport(sheetItem.id, reportId, slug ?? null)} {...filing(sheetItem)}
         onManage={() => setManageOpen(true)}
+        onPromoteToTask={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => promoteIdeaToTask(sheetItem) : undefined}
+        onPromoteToDesign={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => promoteIdeaToDesign(sheetItem) : undefined}
         parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
         onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)}
         onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
@@ -650,7 +687,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     <DesignCanvasOverlayHost theme={theme} focus={designFocus} designs={rawDesigns} pending={designLibrary.isPending} compact={compact} openAgent={openAgent} onClose={closeDesignFocus} />
     <DesignCardMenu theme={theme} design={designCardMenu?.design ?? null} initialStep={designCardMenu?.step ?? "menu"} pools={pools} tasks={activeTasks} poolNameOf={designPoolName}
       onClose={() => setDesignCardMenu(null)} onOpenCanvas={openDesignEntry} onExport={openDesignExport} />
-    <NewDesignDialog theme={theme} open={designCreateOpen} defaultPoolId={filters.poolId} pools={pools} tasks={activeTasks} openAgent={openAgent} onClose={() => setDesignCreateOpen(false)} />
+    <NewDesignDialog theme={theme} open={designCreateOpen} defaultPoolId={filters.poolId} initialBrief={designCreateBrief} pools={pools} tasks={activeTasks} openAgent={openAgent} onClose={() => { setDesignCreateOpen(false); setDesignCreateBrief(undefined); }} />
     <ExportPanel theme={theme} open={exportOpen} singleDesign={exportPreset} onClose={() => { setExportOpen(false); setExportPreset(null); }} />
     <SpacePanel theme={theme} hostId={host.id} open={spaceOpen} onClose={() => setSpaceOpen(false)}
       initialKey={spaceTarget?.key ?? null} initialWorkspaceId={spaceTarget?.workspaceId ?? null}
@@ -681,6 +718,8 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact primaryFooter
           onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={slug => openDesign(sheetItem.id, null, slug ?? null)} onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(sheetItem.id, artboardId, slug ?? null)} onOpenDesignReport={(reportId, slug) => openDesignReport(sheetItem.id, reportId, slug ?? null)} hideStart hideEdit {...filing(sheetItem)}
           tab={detailTab} onTabChange={setDetailTab} onManage={() => setManageOpen(true)}
+          onPromoteToTask={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => promoteIdeaToTask(sheetItem) : undefined}
+          onPromoteToDesign={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => promoteIdeaToDesign(sheetItem) : undefined}
           parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
           onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)}
           onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
@@ -731,6 +770,10 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     <ActionMenu theme={theme} title={cardMenu?.title ?? ""} open={cardMenu !== null} onClose={() => setCardMenu(null)} actions={cardMenu ? [
       { key: "open", label: t("library.openTask"), icon: "Maximize2", onPress: () => actions.open(cardMenu) },
       { key: "edit", section: t("board.sectionContent"), label: t("detail.edit"), icon: "Pencil", onPress: () => setSheet({ mode: "editor", editor: editorFor(cardMenu), returnTo: null }) },
+      ...(cardMenu.kind === "idea" && cardMenu.deletedAt === null ? [
+        { key: "promote-task", section: t("board.sectionContent"), label: t("detail.promoteToTask"), icon: "CheckSquare", onPress: () => promoteIdeaToTask(cardMenu) },
+        { key: "promote-design", section: t("board.sectionContent"), label: t("detail.promoteToDesign"), icon: "Palette", onPress: () => promoteIdeaToDesign(cardMenu) },
+      ] : []),
       { key: "move", section: t("board.sectionView"), label: t("detail.move"), icon: "FolderInput", onPress: () => setMoving([cardMenu]) },
       { key: "pin", section: t("board.sectionManage"), label: cardMenu.pinned ? t("detail.pinned") : t("detail.pin"), icon: "Pin", onPress: () => actions.update(cardMenu, { pinned: !cardMenu.pinned }) },
       { key: "priority", section: t("board.sectionManage"), label: cardMenu.priority === "high" ? t("detail.priority") : t("detail.markPriority"), icon: "Flag", onPress: () => actions.update(cardMenu, { priority: cardMenu.priority === "high" ? "normal" : "high" }) },

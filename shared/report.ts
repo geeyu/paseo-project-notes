@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { attachedReportKindSchema, attachedReportMetaSchema, designLifecycleStateSchema } from "./canvas/design";
+import { attachedReportKindSchema, attachedReportMetaSchema, designArchetypeSchema, designLifecycleStateSchema } from "./canvas/design";
 import { escapeHtml, safeJsonForScript } from "./html-utils";
 import { renderDesignShareHtml } from "./design-share-html";
 import { statusSchema } from "./schema";
@@ -605,6 +605,8 @@ export const designLibraryEntrySchema = z.object({
   key: z.string().min(1).max(128),
   /** "report" for a report in the separate report library; absent for a design. */
   kind: z.enum(["design", "report"]).optional(),
+  /** Design archetype (`diagram` | `spec` | `ui`) from manifest or inferred. */
+  archetype: designArchetypeSchema.optional(),
   slug: z.string().min(1).max(128),
   title: z.string().min(1).max(200),
   description: z.string().max(8000).optional(),
@@ -617,6 +619,8 @@ export const designLibraryEntrySchema = z.object({
   /** True when the owning task is done or in the trash; archiving never removes the snapshot. */
   archived: z.boolean(),
   noteId: z.string().max(160).optional(),
+  /** All task ids linked to this design via `links.json` (M:N); `noteId` mirrors the primary one. */
+  taskIds: z.array(z.string().max(160)).optional(),
   noteTitle: z.string().max(200).nullable().optional(),
   poolId: z.string().max(512).nullable().optional(),
   poolName: z.string().max(200).optional(),
@@ -934,6 +938,7 @@ export const designLibraryUpdateMetaInputSchema = z.object({
   slug: z.string().min(1).max(128),
   poolId: z.string().max(512).nullable().optional(),
   noteId: z.string().max(160).nullable().optional(),
+  taskIds: z.array(z.string().max(160)).max(50).optional(),
   title: z.string().trim().min(1).max(200).optional(),
   lifecycleState: z.enum(["drafting", "in_review", "approved", "revising"]).optional(),
   archived: z.boolean().nullable().optional(),
@@ -944,6 +949,7 @@ export const designLibraryUpdateMetaOutputSchema = z.object({
   title: z.string().optional(),
   poolId: z.string().max(512).nullable().optional(),
   noteId: z.string().max(160).nullable().optional(),
+  taskIds: z.array(z.string().max(160)).optional(),
   lifecycleState: z.enum(["drafting", "in_review", "approved", "revising"]).optional(),
   archived: z.boolean().optional(),
   updatedAt: z.string().optional(),
@@ -953,6 +959,9 @@ export const designLibraryStartDesignInputSchema = z.object({
   poolId: z.string().max(512).nullable().optional(),
   noteId: z.string().max(160).nullable().optional(),
   profileId: z.string().max(512).nullable().optional(),
+  archetype: designArchetypeSchema.optional(),
+  /** `"none"` creates a repo-less pure-drawing workspace without requiring a Git repository. */
+  repoMode: z.enum(["auto", "none"]).optional(),
 });
 export const designLibraryStartDesignOutputSchema = z.object({
   agentId: z.string().nullable(),

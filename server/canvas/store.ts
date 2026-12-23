@@ -233,14 +233,14 @@ export function updateWorkflow<T>(
   designKey?: string,
 ): Promise<T> {
   const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, WORKFLOW_FILE), async () => {
+  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow"), async () => {
     await ensureDesignExists(dir, slug);
     const current = await readWorkflowFromDir(dir);
     const { file, result } = change({ file: current });
     const parsed = designWorkflowFileSchema.parse(file);
     if (JSON.stringify(parsed) !== JSON.stringify(current)) await writeWorkflowFile(dir, parsed);
     return result;
-  });
+  }));
 }
 
 function appendRequestId(workflow: DesignWorkflowFile, requestId: string | undefined): string[] | undefined {
@@ -320,7 +320,7 @@ export function approveDesign(
   designKey?: string,
 ): Promise<ApproveDesignResult> {
   const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, WORKFLOW_FILE), async () => {
+  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow"), async () => {
     await ensureDesignExists(dir, slug);
     const read = await readManifest(root, slug, designKey);
     if (!read.manifest || read.manifest.artboards.length === 0) {
@@ -391,7 +391,7 @@ export function approveDesign(
     };
     await writeWorkflowFile(dir, next);
     return { workflow: next, baseline: baselineChecked, snapshotCommit: baselineChecked.commit };
-  });
+  }));
 }
 
 export function startRevision(
@@ -430,7 +430,7 @@ export function discardRevision(
   designKey?: string,
 ): Promise<DesignWorkflowFile> {
   const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, WORKFLOW_FILE), async () => {
+  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow"), async () => {
     await ensureDesignExists(dir, slug);
     const current = await readWorkflowFromDir(dir);
     if (input.requestId && (current.processedRequestIds ?? []).includes(input.requestId)) return current;
@@ -451,7 +451,7 @@ export function discardRevision(
     };
     await writeWorkflowFile(dir, next);
     return next;
-  });
+  }));
 }
 
 export interface ResolveDecisionInput {
@@ -632,7 +632,7 @@ export function addReport(
   designKey?: string,
 ): Promise<AttachedReportMeta> {
   const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, REPORTS_FILE), async () => {
+  return serialize(path.join(dir, REPORTS_FILE), () => withPathLock(externalLockFile(dir, "reports"), async () => {
     await ensureDesignExists(dir, slug);
     const extension = reportExtension(input.format);
     const name = input.fileName ?? `${input.id}.${extension}`;
@@ -670,7 +670,7 @@ export function addReport(
     else reports.push(meta);
     await writeFileAtomic(path.join(dir, REPORTS_FILE), `${JSON.stringify(reportsFileSchema.parse({ version: 1, reports }), null, 2)}\n`);
     return reports.find((candidate) => candidate.id === meta.id) ?? meta;
-  });
+  }));
 }
 
 export interface ReportContent {
@@ -732,7 +732,8 @@ export function addArtboard(
   paired?: string,
   designKey?: string,
 ): Promise<void> {
-  return serialize(path.join(designDir(root, slug, designKey), MANIFEST_FILE), async () => {
+  const dir = designDir(root, slug, designKey);
+  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest"), async () => {
     const read = await readManifest(root, slug, designKey);
     if (!read.manifest) throw new Error(read.error);
     if (read.manifest.artboards.some((candidate) => candidate.id === artboard.id)) {
@@ -745,7 +746,7 @@ export function addArtboard(
     );
     artboards.push(artboard);
     await writeManifest(root, slug, { ...read.manifest, artboards }, designKey);
-  }).then(async () => {
+  })).then(async () => {
     await enterRevisingIfApproved(root, slug, designKey);
   });
 }
@@ -798,7 +799,7 @@ export function updateComments<T>(
   designKey?: string,
 ): Promise<T> {
   const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, COMMENTS_FILE), async () => {
+  return serialize(path.join(dir, COMMENTS_FILE), () => withPathLock(externalLockFile(dir, "comments"), async () => {
     try {
       await stat(path.join(dir, MANIFEST_FILE));
     } catch (error) {
@@ -807,7 +808,7 @@ export function updateComments<T>(
     const { file, result } = change(await readComments(root, slug, designKey));
     await writeFileAtomic(path.join(dir, COMMENTS_FILE), `${JSON.stringify(commentsFileSchema.parse(file), null, 2)}\n`);
     return result;
-  });
+  }));
 }
 
 function newCommentId(): string {
@@ -1426,7 +1427,8 @@ export function setTweaks(
   tweaks: Tweak[],
   designKey?: string,
 ): Promise<{ unused: string[] }> {
-  return serialize(path.join(designDir(root, slug, designKey), MANIFEST_FILE), async () => {
+  const dir = designDir(root, slug, designKey);
+  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest"), async () => {
     const read = await readManifest(root, slug, designKey);
     if (!read.manifest) throw new Error(read.error);
     const { tweaks: _old, ...rest } = read.manifest;
@@ -1440,7 +1442,7 @@ export function setTweaks(
       designKey,
     );
     return { unused: await unusedVariables(root, slug, manifest, designKey) };
-  });
+  }));
 }
 
 /** Tweak variables that no artboard page (or a stylesheet it pulls in) refers to. */

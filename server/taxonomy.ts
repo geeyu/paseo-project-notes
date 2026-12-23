@@ -5,9 +5,9 @@ import { atomicWriteJson } from "./atomic-io";
 import { pluginDataRoot } from "./store";
 import { withFileLock, type FileLockOptions } from "./file-lock";
 import { t } from "../shared/text";
-import { poolColorSchema, taxonomySchema, type Pool, type Taxonomy } from "../shared/taxonomy";
+import { poolColorSchema, taxonomySchema, type Pool, type Taxonomy } from "../shared/taxonomy-schema";
 import type { z } from "zod";
-import type { taxonomyOperationSchema } from "../shared/taxonomy";
+import type { taxonomyOperationSchema } from "../shared/taxonomy-schema";
 
 const COLORS = poolColorSchema.options;
 const EMPTY: Taxonomy = { revision: 0, pools: [], filters: [] };

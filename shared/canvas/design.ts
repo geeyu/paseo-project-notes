@@ -28,6 +28,10 @@ export const slugSchema = z
 export const designKindSchema = z.enum(["prototype", "wireframe", "one-pager", "slides", "other", "report"]);
 export type DesignKind = z.infer<typeof designKindSchema>;
 
+/** High-level design archetype: standalone diagram/sketch, technical spec, or interactive UI prototype. */
+export const designArchetypeSchema = z.enum(["diagram", "spec", "ui"]);
+export type DesignArchetype = z.infer<typeof designArchetypeSchema>;
+
 export const artboardKindSchema = z.enum(["html", "image"]);
 export type ArtboardKind = z.infer<typeof artboardKindSchema>;
 
@@ -109,6 +113,8 @@ export const manifestSchema = z
     version: z.literal(1),
     title: z.string().min(1).max(200),
     kind: designKindSchema,
+    /** Explicit design archetype (`diagram` | `spec` | `ui`); omitted derives from kind/stages/artboards. */
+    archetype: designArchetypeSchema.optional(),
     description: z.string().max(4000).optional(),
     /** Chapters in reading order; absent derives one chapter per artboard group. */
     stages: z.array(stageSchema).max(20).optional(),
@@ -429,6 +435,23 @@ export function normalizeStages(manifest: Pick<Manifest, "stages" | "artboards">
 export function effectiveArtboardLayout(artboard: Pick<Artboard, "layout" | "kind" | "height">): ArtboardLayout {
   if (artboard.layout) return artboard.layout;
   return artboard.kind === "image" || artboard.height !== undefined ? "fixed" : "flow";
+}
+
+/** Derives a design's archetype when the manifest omits `archetype`. */
+export function effectiveDesignArchetype(
+  manifest: Pick<Manifest, "archetype" | "kind" | "stages" | "artboards"> | null | undefined,
+): DesignArchetype {
+  if (!manifest) return "ui";
+  if (manifest.archetype) return manifest.archetype;
+  if (manifest.artboards.length <= 2 && manifest.artboards.every((artboard) => artboard.layout === "diagram")) {
+    return "diagram";
+  }
+  const hasScreensStage = Boolean(manifest.stages?.some((stage) => stage.kind === "screens"));
+  if (manifest.kind === "one-pager" && !hasScreensStage) return "spec";
+  if (manifest.stages?.length && !hasScreensStage && manifest.stages.some((stage) => stage.kind === "structure" || stage.kind === "flow")) {
+    return "spec";
+  }
+  return "ui";
 }
 
 /** The next minor version after a baseline: v1.0 → v1.1, v2.3 → v2.4; no baseline starts at v1.0. */

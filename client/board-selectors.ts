@@ -141,7 +141,9 @@ export function filterSearched(indexed: ReadonlyArray<{ item: BoardItem; text: s
 }
 
 export function filterVisibleItems(searched: readonly BoardItem[], filters: NotesFilters, poolOf: (item: BoardItem) => string): BoardItem[] {
-  return searched.filter(item => matchesFilters(item, { ...filters, kind: "all" }, { poolId: poolOf(item) }));
+  return searched.filter(item =>
+    matchesFilters(item, { ...filters, kind: "all", ...(item.kind === "prompt" ? { poolId: null } : {}) }, { poolId: poolOf(item) }),
+  );
 }
 
 export function groupByStatus(visibleItems: readonly BoardItem[]): Record<TaskStatus, BoardItem[]> {

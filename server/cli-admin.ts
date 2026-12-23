@@ -1,0 +1,622 @@
+import { execFile } from "node:child_process";
+import path from "node:path";
+import { promisify } from "node:util";
+import { z } from "zod";
+import { AdminService, getAdminSchemaManifest } from "./admin-service";
+import { runMcpStdio } from "./mcp-stdio";
+import { CliError, type CliDeps, type ParsedArgs } from "./cli";
+import { linkEntityTypeSchema, linkRelationSchema, linkRoleSchema } from "../shared/links";
+import { designArchetypeSchema, designLifecycleStateSchema } from "../shared/canvas/design";
+import { statusSchema, workTypeSchema } from "../shared/schema";
+import { poolColorSchema } from "../shared/taxonomy-schema";
+
+export const ADMIN_COMMANDS = new Set([
+  "overview",
+  "project",
+  "task",
+  "idea",
+  "prompt",
+  "design",
+  "space",
+  "link",
+  "migrate",
+  "meta",
+  "mcp",
+]);
+
+export const ADMIN_VALUE_OPTIONS = [
+  "scope",
+  "workspace",
+  "name",
+  "color",
+  "repos",
+  "pool",
+  "work-type",
+  "repo",
+  "parent",
+  "link-design",
+  "archetype",
+  "task",
+  "relation",
+  "from-type",
+  "from",
+  "to-type",
+  "to",
+  "role",
+  "var",
+  "reason",
+  "lifecycle",
+  "query",
+  "design",
+] as const;
+
+export const ADMIN_FLAG_OPTIONS = [
+  "dry-run",
+  "apply",
+  "unlinked",
+  "include-done",
+  "include-archived",
+  "keep-idea",
+  "no-bind-space",
+] as const;
+
+const ADMIN_USAGE = `Management API CLI commands (all support --json):
+  notes overview [--scope context|all] [--workspace <id>] [--json]
+  notes project <ls|create|update|delete> [--name <n>] [--color <c>] [--repos id1,id2] [--json]
+  notes task <ls|show|create|update|status|done|delete|restore> [--project <poolId>] [--work-type requirement|bug|chore] [--repo <id>] [--parent <id>] [--link-design <ref>] [--json]
+  notes idea <ls|add|archive|to-task|to-design> [--archetype diagram|spec|ui] [--slug <s>] [--project <poolId>] [--keep-idea] [--json]
+  notes prompt <ls|show|create|update|render|delete> [--var k=v] [--tags t1,t2] [--json]
+  notes design <ls|show|create|check|submit-review|start-revision|archive|unarchive|rename|share> [--slug <s>] [--title <t>] [--archetype diagram|spec|ui] [--project <poolId>] [--task <id>] [--workspace <id>] [--local] [--json]
+  notes space <ls|show|sync-designs> [<workspaceId>] [<taskId>] [--json]
+  notes link <ls|add|rm> [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--role primary|reference] [--json]
+  notes migrate [--dry-run|--apply] [--json]
+  notes meta schema [--json]
+  notes mcp`;
+
+import type { BoardProject } from "../shared/schema";
+import type { LinkEdge } from "../shared/links";
+
+async function loadLivePaseoWorkspaces(env: Record<string, string | undefined>, repos: BoardProject[]) {
+  try {
+    const { stdout } = await promisify(execFile)("paseo", ["workspace", "ls", "--json"], {
+      env: env as NodeJS.ProcessEnv,
+      timeout: 10_000,
+      maxBuffer: 8 * 1024 * 1024,
+    });
+    const rows = z.array(z.looseObject({
+      workspaceId: z.string(),
+      projectId: z.string().nullable().optional(),
+      project: z.string().nullable().optional(),
+      name: z.string().nullable().optional(),
+      cwd: z.string(),
+      status: z.string().nullable().optional(),
+    })).parse(JSON.parse(stdout));
+    const repoIdByName = new Map(repos.map(r => [r.name, r.id]));
+    const repoByPathPrefix = repos.filter(r => r.path).sort((a, b) => b.path.length - a.path.length);
+    return rows.map(row => {
+      const normalizedCwd = path.resolve(row.cwd);
+      const matchedRepoId = row.projectId
+        ?? (row.project ? repoIdByName.get(row.project) ?? null : null)
+        ?? repoByPathPrefix.find(r => {
+          const repoRoot = path.resolve(r.path);
+          return normalizedCwd === repoRoot || normalizedCwd.startsWith(repoRoot + path.sep);
+        })?.id
+        ?? null;
+      return {
+        workspaceId: row.workspaceId,
+        projectId: matchedRepoId,
+        name: row.name ?? null,
+        cwd: row.cwd,
+        status: row.status ?? null,
+      };
+    });
+  } catch {
+    return [];
+  }
+}
+
+function splitCsv(raw: string | undefined): string[] {
+  return raw ? raw.split(",").map(s => s.trim()).filter(Boolean) : [];
+}
+
+function parseVars(raw: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw) return out;
+  for (const part of raw.split(",")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    out[part.slice(0, eq).trim()] = part.slice(eq + 1);
+  }
+  return out;
+}
+
+export async function runAdminCli(
+  args: ParsedArgs,
+  deps: CliDeps,
+  helpers: {
+    emit: (human: string, data: unknown) => void;
+    readBody: (args: ParsedArgs, deps: CliDeps) => Promise<string | undefined>;
+  },
+): Promise<number> {
+  const { emit, readBody } = helpers;
+
+  if (args.command === "meta") {
+    const sub = args.positionals[0];
+    if (sub === "schema") {
+      const manifest = getAdminSchemaManifest();
+      emit(
+        `plugin=${manifest.pluginId} version=${manifest.pluginVersion} schemaVersion=${manifest.schemaVersion} schemaHash=${manifest.schemaHash} tools=${manifest.agentTools.length} cli=${manifest.cliCommands.length}`,
+        manifest,
+      );
+      return 0;
+    }
+    deps.stdout(`${ADMIN_USAGE}\n`);
+    return 0;
+  }
+
+  const service = new AdminService({
+    env: deps.env,
+    boards: deps.store,
+    loadRepos: () => deps.loadProjects().catch(() => []),
+    loadWorkspaces: async () => {
+      const repos = await deps.loadProjects().catch(() => []);
+      const live = await loadLivePaseoWorkspaces(deps.env, repos);
+      if (live.length) return live;
+      const legacy = await deps.loadWorkspaces?.().catch(() => []) ?? [];
+      return legacy.map((w, idx) => ({ workspaceId: `legacy-${idx}`, projectId: w.projectId, name: null, cwd: w.cwd, status: "active" }));
+    },
+  });
+  const ctx = {
+    workspaceId: args.values.get("workspace") ?? deps.env.PASEO_WORKSPACE_ID ?? null,
+    agentId: deps.env.PASEO_AGENT_ID ?? null,
+    cwd: deps.env.PASEO_AGENT_CWD ?? deps.cwd,
+  };
+
+  if (args.command === "mcp") {
+    await runMcpStdio(service, { ctx });
+    return 0;
+  }
+
+  if (args.command === "overview") {
+    const scope = (args.values.get("scope") as "context" | "all" | undefined) ?? "context";
+    const data = await service.overview({ scope, ...(ctx.workspaceId ? { workspaceId: ctx.workspaceId } : {}) }, ctx);
+    emit(JSON.stringify(data, null, 2), data);
+    return 0;
+  }
+
+  if (args.command === "migrate") {
+    const apply = args.flags.has("apply") && !args.flags.has("dry-run");
+    const data = await service.migrateHistoricalData({ dryRun: !apply });
+    emit(
+      `migrate (${data.dryRun ? "dry-run" : "applied"}): scanned=${data.scannedDesigns} linksAdded=${data.linksAdded} tasksPoolBackfilled=${data.tasksPoolBackfilled} duplicates=${data.duplicatesArchived.length} orphaned=${data.orphanedDesigns.length}`,
+      data,
+    );
+    return 0;
+  }
+
+  if (args.command === "project") {
+    const action = args.positionals[0] ?? "ls";
+    if (action === "ls" || action === "list") {
+      const data = await service.query({ entity: "projects", query: args.values.get("query"), limit: 200 });
+      const lines = (data.items as Array<{ id: string; name: string; color: string; repoIds: string[] }>)
+        .map(p => `${p.id}\t${p.name}\t${p.color}\trepos=${p.repoIds.length}`);
+      emit(lines.join("\n") || "(no projects)", data);
+      return 0;
+    }
+    if (action === "create") {
+      const name = args.values.get("name") ?? args.values.get("title") ?? args.positionals[1];
+      if (!name) throw new CliError("project create requires --name <name>");
+      const color = args.values.has("color") ? poolColorSchema.parse(args.values.get("color")) : undefined;
+      const repoIds = args.values.has("repos") ? splitCsv(args.values.get("repos")) : undefined;
+      const data = await service.mutateProject({ action: "create", name, ...(color ? { color } : {}), ...(repoIds ? { repoIds } : {}) });
+      emit(`Created project ${data.project?.id ?? ""} (${data.project?.name ?? name})`, data);
+      return 0;
+    }
+    if (action === "update") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError("project update requires <projectId>");
+      const name = args.values.get("name") ?? args.values.get("title");
+      const color = args.values.has("color") ? poolColorSchema.parse(args.values.get("color")) : undefined;
+      const repoIds = args.values.has("repos") ? splitCsv(args.values.get("repos")) : undefined;
+      const data = await service.mutateProject({ action: "update", id, ...(name ? { name } : {}), ...(color ? { color } : {}), ...(repoIds !== undefined ? { repoIds } : {}) });
+      emit(`Updated project ${id}`, data);
+      return 0;
+    }
+    if (action === "delete") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError("project delete requires <projectId>");
+      const data = await service.mutateProject({ action: "delete", id });
+      emit(`Deleted project ${id}`, data);
+      return 0;
+    }
+    throw new CliError(`Unknown project action: ${action}`);
+  }
+
+  if (args.command === "task") {
+    const action = args.positionals[0] ?? "ls";
+    if (action === "ls" || action === "list") {
+      const data = await service.query({
+        entity: "tasks",
+        projectId: args.values.get("pool") ?? args.values.get("project"),
+        status: args.values.has("status") ? statusSchema.parse(args.values.get("status")) : undefined,
+        workType: args.values.has("work-type") ? workTypeSchema.parse(args.values.get("work-type")) : undefined,
+        workspaceId: args.values.get("workspace"),
+        query: args.values.get("query"),
+        includeDone: args.flags.has("all") || args.flags.has("include-done"),
+        includeTrash: args.flags.has("trash"),
+        limit: args.values.has("limit") ? Number(args.values.get("limit")) : 50,
+      });
+      const lines = (data.items as Array<{ id: string; status: string; workType: string; title: string }>)
+        .map(item => `${item.id}\t${item.status}\t${item.workType}\t${item.title}`);
+      emit(lines.join("\n") || "(no tasks)", data);
+      return 0;
+    }
+    if (action === "show") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError("task show requires <taskId>");
+      const data = await service.get({
+        entity: "task",
+        id,
+        include: ["links", "children", ...(args.flags.has("history") ? (["history"] as const) : [])],
+      }, ctx);
+      emit(JSON.stringify(data, null, 2), data);
+      return 0;
+    }
+    if (action === "create" || action === "add") {
+      const title = args.values.get("title") ?? args.positionals[1];
+      if (!title) throw new CliError("task create requires --title <title>");
+      const body = (await readBody(args, deps)) ?? "";
+      const data = await service.mutateTask({
+        action: "create",
+        title,
+        body,
+        projectId: args.values.get("pool") ?? args.values.get("project") ?? null,
+        repoId: args.values.get("repo") ?? null,
+        status: args.values.has("status") ? statusSchema.parse(args.values.get("status")) : "todo",
+        workType: args.values.has("work-type") ? workTypeSchema.parse(args.values.get("work-type")) : "requirement",
+        priority: args.flags.has("high") ? "high" : (args.values.get("priority") as "normal" | "high" | undefined) ?? "normal",
+        pinned: args.flags.has("pinned"),
+        due: args.values.get("due") ?? null,
+        tags: splitCsv(args.values.get("tags")),
+        parentId: args.values.get("parent") ?? null,
+        linkDesignIds: splitCsv(args.values.get("link-design")),
+        requestId: args.values.get("request-id"),
+      }, ctx);
+      emit(`Created task ${data.task?.id ?? ""}: ${data.task?.title ?? title}`, data);
+      return 0;
+    }
+    if (action === "status" || action === "done") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      const status = action === "done" ? "done" : statusSchema.parse(args.positionals[2] ?? args.values.get("status"));
+      if (!id) throw new CliError(`task ${action} requires <taskId>`);
+      const data = await service.mutateTask({ action: "transition", id, status, requestId: args.values.get("request-id") }, ctx);
+      emit(`Task ${id} -> ${status}`, data);
+      return 0;
+    }
+    if (action === "delete" || action === "restore") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError(`task ${action} requires <taskId>`);
+      const data = await service.mutateTask({ action, id, requestId: args.values.get("request-id") }, ctx);
+      emit(`Task ${id} ${action}d`, data);
+      return 0;
+    }
+    if (action === "update") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError("task update requires <taskId>");
+      const body = await readBody(args, deps);
+      const data = await service.mutateTask({
+        action: "update",
+        id,
+        ...(args.values.has("title") ? { title: args.values.get("title") } : {}),
+        ...(body !== undefined ? { body } : {}),
+        ...(args.values.has("pool") || args.values.has("project") ? { projectId: args.values.get("pool") ?? args.values.get("project") } : {}),
+        ...(args.values.has("repo") ? { repoId: args.values.get("repo") } : {}),
+        ...(args.values.has("status") ? { status: statusSchema.parse(args.values.get("status")) } : {}),
+        ...(args.values.has("work-type") ? { workType: workTypeSchema.parse(args.values.get("work-type")) } : {}),
+        ...(args.flags.has("high") ? { priority: "high" } : args.flags.has("normal") ? { priority: "normal" } : {}),
+        ...(args.flags.has("pinned") ? { pinned: true } : args.flags.has("no-pinned") ? { pinned: false } : {}),
+        ...(args.values.has("due") ? { due: args.values.get("due") || null } : args.flags.has("no-due") ? { due: null } : {}),
+        ...(args.values.has("tags") ? { tags: splitCsv(args.values.get("tags")) } : {}),
+        ...(args.values.has("parent") ? { parentId: args.values.get("parent") || null } : {}),
+        requestId: args.values.get("request-id"),
+      }, ctx);
+      emit(`Updated task ${id}`, data);
+      return 0;
+    }
+    throw new CliError(`Unknown task action: ${action}`);
+  }
+
+  if (args.command === "idea") {
+    const action = args.positionals[0] ?? "ls";
+    if (action === "ls" || action === "list") {
+      const data = await service.query({
+        entity: "ideas",
+        projectId: args.values.get("pool") ?? args.values.get("project"),
+        query: args.values.get("query"),
+        includeTrash: args.flags.has("trash"),
+        limit: args.values.has("limit") ? Number(args.values.get("limit")) : 50,
+      });
+      const lines = (data.items as Array<{ id: string; title: string }>).map(i => `${i.id}\t${i.title}`);
+      emit(lines.join("\n") || "(no ideas)", data);
+      return 0;
+    }
+    if (action === "add" || action === "create") {
+      const title = args.values.get("title") ?? args.positionals[1];
+      if (!title) throw new CliError("idea add requires --title <title>");
+      const body = (await readBody(args, deps)) ?? "";
+      const data = await service.mutateIdeaPrompt({
+        action: "idea_create",
+        title,
+        body,
+        projectId: args.values.get("pool") ?? args.values.get("project") ?? null,
+        priority: args.flags.has("high") ? "high" : "normal",
+        pinned: args.flags.has("pinned"),
+        tags: splitCsv(args.values.get("tags")),
+        requestId: args.values.get("request-id"),
+      }, ctx);
+      emit(`Created idea ${data.idea!.id}: ${data.idea!.title}`, data);
+      return 0;
+    }
+    if (action === "archive") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError("idea archive requires <ideaId>");
+      const data = await service.mutateIdeaPrompt({ action: "idea_archive", id }, ctx);
+      emit(`Archived idea ${id}`, data);
+      return 0;
+    }
+    if (action === "to-task") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError("idea to-task requires <ideaId>");
+      const data = await service.mutateIdeaPrompt({
+        action: "idea_to_task",
+        id,
+        projectId: args.values.get("pool") ?? args.values.get("project") ?? null,
+        workType: args.values.has("work-type") ? workTypeSchema.parse(args.values.get("work-type")) : "requirement",
+        keepIdea: args.flags.has("keep-idea"),
+      }, ctx);
+      emit(`Promoted idea ${id} -> task ${data.task?.id ?? ""}`, data);
+      return 0;
+    }
+    if (action === "to-design") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError("idea to-design requires <ideaId>");
+      const data = await service.mutateIdeaPrompt({
+        action: "idea_to_design",
+        id,
+        archetype: args.values.has("archetype") ? designArchetypeSchema.parse(args.values.get("archetype")) : "diagram",
+        slug: args.values.get("slug"),
+        projectId: args.values.get("pool") ?? args.values.get("project") ?? null,
+        bindCurrentSpace: !args.flags.has("no-bind-space"),
+        keepIdea: args.flags.has("keep-idea"),
+      }, ctx);
+      emit(`Promoted idea ${id} -> design ${data.design?.designId ?? ""}`, data);
+      return 0;
+    }
+    throw new CliError(`Unknown idea action: ${action}`);
+  }
+
+  if (args.command === "prompt") {
+    const action = args.positionals[0] ?? "ls";
+    if (action === "ls" || action === "list") {
+      const data = await service.query({ entity: "prompts", query: args.values.get("query"), limit: 100 });
+      const lines = (data.items as Array<{ id: string; title: string }>).map(p => `${p.id}\t${p.title}`);
+      emit(lines.join("\n") || "(no prompts)", data);
+      return 0;
+    }
+    if (action === "show") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError("prompt show requires <promptId>");
+      const data = await service.get({ entity: "prompt", id }, ctx);
+      emit(JSON.stringify(data, null, 2), data);
+      return 0;
+    }
+    if (action === "create" || action === "add") {
+      const title = args.values.get("title") ?? args.positionals[1];
+      const body = (await readBody(args, deps)) ?? "";
+      if (!title) throw new CliError("prompt create requires --title <title>");
+      const data = await service.mutateIdeaPrompt({
+        action: "prompt_create",
+        title,
+        body,
+        tags: splitCsv(args.values.get("tags")),
+        pinned: args.flags.has("pinned"),
+        requestId: args.values.get("request-id"),
+      }, ctx);
+      emit(`Created prompt ${data.prompt!.id}: ${data.prompt!.title}`, data);
+      return 0;
+    }
+    if (action === "update") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError("prompt update requires <promptId>");
+      const body = await readBody(args, deps);
+      const data = await service.mutateIdeaPrompt({
+        action: "prompt_update",
+        id,
+        ...(args.values.has("title") ? { title: args.values.get("title") } : {}),
+        ...(body !== undefined ? { body } : {}),
+        ...(args.values.has("tags") ? { tags: splitCsv(args.values.get("tags")) } : {}),
+        ...(args.flags.has("pinned") ? { pinned: true } : args.flags.has("no-pinned") ? { pinned: false } : {}),
+      }, ctx);
+      emit(`Updated prompt ${id}`, data);
+      return 0;
+    }
+    if (action === "render") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError("prompt render requires <promptId>");
+      const data = await service.mutateIdeaPrompt({ action: "prompt_render", id, vars: parseVars(args.values.get("var")) }, ctx);
+      emit(data.rendered ?? "", data);
+      return 0;
+    }
+    if (action === "delete") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError("prompt delete requires <promptId>");
+      const data = await service.mutateIdeaPrompt({ action: "prompt_delete", id }, ctx);
+      emit(`Deleted prompt ${id}`, data);
+      return 0;
+    }
+    throw new CliError(`Unknown prompt action: ${action}`);
+  }
+
+  if (args.command === "design") {
+    const action = args.positionals[0] ?? "ls";
+    if (action === "ls" || action === "list") {
+      const data = await service.query({
+        entity: "designs",
+        projectId: args.values.get("pool") ?? args.values.get("project"),
+        lifecycleState: args.values.has("lifecycle") ? designLifecycleStateSchema.parse(args.values.get("lifecycle")) : undefined,
+        archetype: args.values.has("archetype") ? designArchetypeSchema.parse(args.values.get("archetype")) : undefined,
+        taskId: args.values.get("task"),
+        workspaceId: args.values.get("workspace"),
+        unlinkedOnly: args.flags.has("unlinked"),
+        includeArchived: args.flags.has("all") || args.flags.has("include-archived"),
+        query: args.values.get("query"),
+        limit: args.values.has("limit") ? Number(args.values.get("limit")) : 50,
+      });
+      const lines = (data.items as Array<{ designId: string; archetype: string; lifecycleState: string; title: string }>)
+        .map(d => `${d.designId}\t${d.archetype}\t${d.lifecycleState}\t${d.title}`);
+      emit(lines.join("\n") || "(no designs)", data);
+      return 0;
+    }
+    if (action === "show") {
+      const id = args.positionals[1] ?? args.values.get("design") ?? args.values.get("slug");
+      if (!id) throw new CliError("design show requires <designId|slug>");
+      const data = await service.get({ entity: "design", id }, ctx);
+      emit(JSON.stringify(data, null, 2), data);
+      return 0;
+    }
+    if (action === "create") {
+      const slug = args.values.get("slug") ?? args.positionals[1];
+      const title = args.values.get("title") ?? slug;
+      if (!slug || !title) throw new CliError("design create requires --slug <slug> --title <title>");
+      const archetype = args.values.has("archetype") ? designArchetypeSchema.parse(args.values.get("archetype")) : "diagram";
+      const taskIds = splitCsv(args.values.get("task"));
+      const data = await service.createDesign({
+        slug,
+        title,
+        archetype,
+        description: await readBody(args, deps),
+        projectId: args.values.get("pool") ?? args.values.get("project") ?? null,
+        taskIds,
+        bindCurrentSpace: !args.flags.has("no-bind-space"),
+        artboards: [{ id: "main", title, width: 1440, layout: archetype === "diagram" ? "diagram" : "flow" }],
+      }, ctx);
+      emit(`Created design ${data.designId} at ${data.directory}`, data);
+      return 0;
+    }
+    if (action === "check") {
+      const id = args.positionals[1] ?? args.values.get("design") ?? args.values.get("slug");
+      if (!id) throw new CliError("design check requires <designId|slug>");
+      const data = await service.checkDesign({ designId: id }, ctx);
+      emit(`${data.designId}: ${data.errors} error(s), ${data.warnings} warning(s)`, data);
+      return data.errors > 0 ? 1 : 0;
+    }
+    if (["submit-review", "start-revision", "archive", "unarchive"].includes(action)) {
+      const id = args.positionals[1] ?? args.values.get("design") ?? args.values.get("slug");
+      if (!id) throw new CliError(`design ${action} requires <designId|slug>`);
+      const mapped = action.replace("-", "_") as "submit_review" | "start_revision" | "archive" | "unarchive";
+      const data = await service.transitionDesign({ designId: id, action: mapped, reason: args.values.get("reason") }, ctx);
+      emit(`Design ${id} -> ${action}`, data);
+      return 0;
+    }
+    if (action === "rename") {
+      const id = args.positionals[1] ?? args.values.get("design");
+      const title = args.values.get("title") ?? args.positionals[2];
+      if (!id || !title) throw new CliError("design rename requires <designId> --title <title>");
+      const data = await service.mutateDesign({ op: "rename", designId: id, title }, ctx);
+      emit(`Renamed ${id} -> ${title}`, data);
+      return 0;
+    }
+    if (action === "share") {
+      const id = args.positionals[1] ?? args.values.get("design") ?? args.values.get("slug");
+      if (!id) throw new CliError("design share requires <designId|slug>");
+      const data = await service.shareDesign({
+        action: "publish",
+        designId: id,
+        ...(args.values.has("title") ? { title: args.values.get("title") } : {}),
+        ...(args.flags.has("local") ? { local: true } : {}),
+        ...(args.values.has("host") ? { host: args.values.get("host") } : {}),
+      }, ctx);
+      emit(`${(data as { title?: string }).title ?? id}\n${(data as { url?: string }).url ?? ""}`, data);
+      return 0;
+    }
+    throw new CliError(`Unknown design action: ${action}`);
+  }
+
+  if (args.command === "space") {
+    const action = args.positionals[0] ?? "ls";
+    if (action === "ls" || action === "list") {
+      const data = await service.query({ entity: "spaces", includeArchived: args.flags.has("all") || args.flags.has("include-archived"), limit: 100 });
+      const lines = (data.items as Array<{ workspaceId: string; title: string; taskIds: string[]; designIds: string[] }>)
+        .map(s => `${s.workspaceId}\t${s.title}\ttasks=${s.taskIds.length}\tdesigns=${s.designIds.length}`);
+      emit(lines.join("\n") || "(no spaces)", data);
+      return 0;
+    }
+    if (action === "show") {
+      const id = args.positionals[1] ?? args.values.get("workspace");
+      if (!id) throw new CliError("space show requires <workspaceId>");
+      const data = await service.get({ entity: "space", id }, ctx);
+      emit(JSON.stringify(data, null, 2), data);
+      return 0;
+    }
+    if (action === "sync-designs") {
+      const workspaceId = args.positionals[1] ?? args.values.get("workspace");
+      const taskId = args.positionals[2] ?? args.values.get("task");
+      if (!workspaceId || !taskId) throw new CliError("space sync-designs requires <workspaceId> <taskId>");
+      const data = await service.mutateLink({
+        action: "sync_space_to_task",
+        workspaceId,
+        taskId,
+        role: args.values.has("role") ? linkRoleSchema.parse(args.values.get("role")) : "primary",
+      }, ctx) as { syncedDesignIds: string[] };
+      emit(`Synced ${data.syncedDesignIds.length} design(s) from ${workspaceId} to ${taskId}`, data);
+      return 0;
+    }
+    throw new CliError(`Unknown space action: ${action}`);
+  }
+
+  if (args.command === "link") {
+    const action = args.positionals[0] ?? "ls";
+    if (action === "ls" || action === "list") {
+      const data = await service.mutateLink({
+        action: "list",
+        ...(args.values.has("relation") ? { relation: linkRelationSchema.parse(args.values.get("relation")) } : {}),
+        ...(args.values.has("from-type") ? { fromType: linkEntityTypeSchema.parse(args.values.get("from-type")) } : {}),
+        ...(args.values.has("from") ? { fromId: args.values.get("from") } : {}),
+        ...(args.values.has("to-type") ? { toType: linkEntityTypeSchema.parse(args.values.get("to-type")) } : {}),
+        ...(args.values.has("to") ? { toId: args.values.get("to") } : {}),
+      }, ctx) as { total: number; edges: LinkEdge[] };
+      const lines = data.edges.map(e => `${e.relation}\t${e.fromType}:${e.fromId} -> ${e.toType}:${e.toId}${e.role ? ` (${e.role})` : ""}`);
+      emit(lines.join("\n") || "(no links)", data);
+      return 0;
+    }
+    if (action === "add") {
+      const relation = linkRelationSchema.parse(args.values.get("relation"));
+      const fromId = args.values.get("from");
+      const toId = args.values.get("to");
+      if (!fromId || !toId) throw new CliError("link add requires --relation <rel> --from <id> --to <id>");
+      const defaultFrom = relation === "space_task" ? "space" : relation === "idea_origin" ? "idea" : "design";
+      const defaultTo = relation === "design_project" ? "project" : relation === "design_space" ? "space" : "task";
+      const fromType = args.values.has("from-type") ? linkEntityTypeSchema.parse(args.values.get("from-type")) : defaultFrom;
+      const toType = args.values.has("to-type") ? linkEntityTypeSchema.parse(args.values.get("to-type")) : defaultTo;
+      const role = args.values.has("role") ? linkRoleSchema.parse(args.values.get("role")) : undefined;
+      const data = await service.mutateLink({ action: "link", relation, fromType, fromId, toType, toId, ...(role ? { role } : {}) }, ctx);
+      emit(`Linked ${relation}: ${fromId} -> ${toId}`, data);
+      return 0;
+    }
+    if (action === "rm" || action === "remove" || action === "unlink") {
+      const data = await service.mutateLink({
+        action: "unlink",
+        ...(args.values.has("relation") ? { relation: linkRelationSchema.parse(args.values.get("relation")) } : {}),
+        ...(args.values.has("from-type") ? { fromType: linkEntityTypeSchema.parse(args.values.get("from-type")) } : {}),
+        ...(args.values.has("from") ? { fromId: args.values.get("from") } : {}),
+        ...(args.values.has("to-type") ? { toType: linkEntityTypeSchema.parse(args.values.get("to-type")) } : {}),
+        ...(args.values.has("to") ? { toId: args.values.get("to") } : {}),
+      }, ctx) as { removed: number };
+      emit(`Removed ${data.removed} link(s)`, data);
+      return 0;
+    }
+    throw new CliError(`Unknown link action: ${action}`);
+  }
+
+  throw new CliError(`Unknown admin command: ${args.command}`);
+}
