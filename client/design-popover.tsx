@@ -11,7 +11,7 @@ import { fileReferences } from "../shared/files";
 import { NoteFiles } from "./files";
 import { NoteBody } from "./media";
 import { DesignCanvasView } from "./design-canvas-view";
-import { DesktopDesignModalShell, portal } from "./design-modal-shell";
+import { DesktopDesignModalShell, portal, useEscape } from "./design-modal-shell";
 import type { CallRpc } from "./canvas/types";
 import { useI18n } from "./i18n-client";
 import { Banner, Button, fontSize, hairline, radius, space, toneColor } from "./kit";
@@ -203,10 +203,17 @@ export function DesignDialog({ theme, host, layout, itemId, mode = "design", wor
   useI18n({ full: true });
   const colors = theme.colors;
   const singleLayer = Platform.OS !== "web" || layout.compact === true;
+  useEscape(closeDesignDialog, singleLayer && Platform.OS === "web");
   const [fullscreen, setFullscreen] = useState(false);
   const toggleFullscreen = () => setFullscreen(value => !value);
   const body = <DesignPopover theme={theme} host={host} layout={layout} itemId={itemId} mode={mode} workspaceId={workspaceId} currentAgentId={currentAgentId} close={closeDesignDialog} openScreen={openScreen} openAgent={openAgent} fill fullscreen={fullscreen} onToggleFullscreen={singleLayer ? undefined : toggleFullscreen} onClose={closeDesignDialog} rpc={rpc} />;
   if (singleLayer) {
+    if (Platform.OS === "web") {
+      return portal(<View {...({ role: "dialog", "aria-modal": "true", "aria-label": t("boot.designTitle") } as object)}
+        style={{ position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 2147483000, backgroundColor: colors.surface0 }}>
+        <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>{body}</SafeAreaView>
+      </View>);
+    }
     return <RNModal visible animationType="slide" onRequestClose={closeDesignDialog} transparent={false}>
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>{body}</SafeAreaView>
     </RNModal>;
@@ -316,6 +323,7 @@ function TaskDialogWithHostRpc(props: TaskDialogProps) {
 
 function TaskDialogBody({ theme, host, layout, itemId, openScreen, callRpc }: TaskDialogProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
+  useEscape(closeDesignDialog, Platform.OS === "web");
   const colors = theme.colors;
   const query = useQuery({ queryKey: ["project-notes", "task-dialog", host.id, itemId], queryFn: () => callRpc(readDashboardRpc, {}), staleTime: 5_000, refetchOnWindowFocus: false, retry: false });
   const item = query.data && !query.data.unchanged ? query.data.boards.flatMap(board => board.items).find(entry => entry.id === itemId) ?? null : null;
@@ -368,9 +376,11 @@ function TaskDialogBody({ theme, host, layout, itemId, openScreen, callRpc }: Ta
       </View>
     </View>;
   const scrollBody = native ? body : <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ flexGrow: 1 }}>{body}</ScrollView>;
-  const panel = <View style={{ width: "80vw" as never, maxWidth: 980, height: "88vh" as never, minHeight: 420, overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>{header}{scrollBody}</View>;
+  const panel = <View {...({ role: "dialog", "aria-modal": "true", "aria-label": t("board.detail", { kind: t("board.taskNoun") }) } as object)}
+    style={{ width: "80vw" as never, maxWidth: 980, height: "88vh" as never, minHeight: 420, overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>{header}{scrollBody}</View>;
   if (Platform.OS === "web") return portal(<View style={{ position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 2147483000, alignItems: "center", justifyContent: "center", padding: 12 }}>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={closeDesignDialog} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.55)" }} />
+    <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={closeDesignDialog}
+      style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.55)", outlineStyle: "none" as never }} />
     {panel}
   </View>);
   return <NativeDesignSheet colors={colors} onClose={closeDesignDialog} fitContent>{header}{body}</NativeDesignSheet>;

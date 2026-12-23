@@ -13,7 +13,7 @@ import type { Pool } from "../shared/taxonomy";
 import { Banner, Button, EmptyState, IconButton, ProjectMark, TextField, fontSize, hairline, isDarkTheme, radius, space, toneColor, withAlpha } from "./kit";
 import { AgentPickerList } from "./agent-picker";
 import { DesignCanvasView } from "./design-canvas-view";
-import { DesktopDesignModalShell } from "./design-modal-shell";
+import { DesktopDesignModalShell, portal } from "./design-modal-shell";
 import type { DesignFocusRequest } from "./board-controller";
 
 type Interaction = { pressed: boolean; hovered?: boolean };
@@ -459,7 +459,7 @@ export function DesignCanvasOverlayHost({ theme, focus, designs, pending, compac
         </View>
       </DesktopDesignModalShell>;
     }
-    return <View style={{ position: Platform?.OS === "web" ? "fixed" as never : "absolute" as const, top: 0, right: 0, bottom: 0, left: 0, zIndex: 100, backgroundColor: colors.surface0 }}>
+    const narrowView = <View style={{ position: Platform?.OS === "web" ? "fixed" as never : "absolute" as const, top: 0, right: 0, bottom: 0, left: 0, zIndex: 100, backgroundColor: colors.surface0 }}>
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.xs, paddingVertical: 2, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
           <IconButton theme={theme} icon="ChevronLeft" size="sm" label={t("board.backToNotes")} onPress={onClose} />
@@ -467,6 +467,7 @@ export function DesignCanvasOverlayHost({ theme, focus, designs, pending, compac
         <View style={{ flex: 1, justifyContent: "center" }}>{empty}</View>
       </SafeAreaView>
     </View>;
+    return Platform?.OS === "web" ? portal(narrowView) : narrowView;
   }
   const saveRename = async () => {
     if (!renameTarget || busy) return;
@@ -496,10 +497,11 @@ export function DesignCanvasOverlayHost({ theme, focus, designs, pending, compac
       {rename}
     </DesktopDesignModalShell>;
   }
-  return <View style={{ position: Platform?.OS === "web" ? "fixed" as never : "absolute" as const, top: 0, right: 0, bottom: 0, left: 0, zIndex: 100, backgroundColor: colors.surface0 }}>
+  const narrowView = <View style={{ position: Platform?.OS === "web" ? "fixed" as never : "absolute" as const, top: 0, right: 0, bottom: 0, left: 0, zIndex: 100, backgroundColor: colors.surface0 }}>
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>
       <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>{canvas}</View>
     </SafeAreaView>
     {rename}
   </View>;
+  return Platform?.OS === "web" ? portal(narrowView) : narrowView;
 }
