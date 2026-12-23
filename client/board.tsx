@@ -117,7 +117,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const [detailProfileId, setDetailProfileId] = useState<string | null>(null);
   const [cancellingDetail, setCancellingDetail] = useState(false);
   const [kindMenuOpen, setKindMenuOpen] = useState(false);
-  const [designCardMenu, setDesignCardMenu] = useState<DesignLibraryEntryView | null>(null);
+  const [designCardMenu, setDesignCardMenu] = useState<{ design: DesignLibraryEntryView; step: "menu" | "status" } | null>(null);
   const [designCreateOpen, setDesignCreateOpen] = useState(false);
   const [exportPreset, setExportPreset] = useState<{ key: string; slug: string; title: string } | null>(null);
   const [sharingDesignKey, setSharingDesignKey] = useState<string | null>(null);
@@ -422,14 +422,18 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       { value: "idea", label: t("library.ideas"), count: kindCounts.idea },
       { value: "prompt", label: t("library.prompts"), count: kindCounts.prompt },
     ]} onChange={next => switchView(next)} />;
+  const mediumDesktop = !compact && width > 0 && width < 960;
   const createDisabled = view === "design" ? designLibrary.isPending : !board.data;
   const handleCreate = view === "design" ? openDesignCreate : () => openCreate();
-  const create = compact ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={createDisabled} onPress={handleCreate} />
+  const create = compact || mediumDesktop ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={createDisabled} onPress={handleCreate} />
     : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={createDisabled} onPress={handleCreate} />;
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
   const kindSwitch = <Pressable accessibilityRole="button" accessibilityLabel={t("boardShell.kindLabel")} accessibilityState={{ expanded: kindMenuOpen }} testID="kind-switch" onPress={() => setKindMenuOpen(true)}
-    style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.xs, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.md,
-      borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface1 })}>
+    style={state => {
+      const { pressed, hovered } = state as { pressed: boolean; hovered?: boolean };
+      return { flexDirection: "row", alignItems: "center", gap: space.xs, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.md,
+        borderWidth: hairline, borderColor: hovered ? colors.foregroundMuted : colors.border, backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1 };
+    }}>
     <Icon name={viewIcons(view)} size={14} color={toneColor(theme, viewTone(view), "mark")} />
     <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{viewLabels(view)}</Text>
     <Icon name="ChevronDown" size={13} color={colors.foregroundMuted} />
@@ -439,10 +443,11 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     <View style={{ flex: 1, minWidth: 0 }}>{searchField}</View>
     {sync}{filterButton}{more}
   </Toolbar> : <Toolbar theme={theme} border={!filterBarOpen && !hasCollapsedActiveBar}>
-    <View style={{ flexBasis: 240, flexShrink: 1, minWidth: 160, maxWidth: 320 }}>{searchField}</View>
+    {mediumDesktop ? kindSwitch : null}
+    <View style={{ flexBasis: mediumDesktop ? 180 : 240, flexGrow: mediumDesktop ? 1 : 0, flexShrink: 1, minWidth: mediumDesktop ? 110 : 160, maxWidth: mediumDesktop ? 360 : 320 }}>{searchField}</View>
     <Spacer />
-    {view === "design" ? null : viewSegmented}
-    {kindSegmented}
+    {viewSegmented}
+    {mediumDesktop ? null : kindSegmented}
     {filterButton}
     {view === "design" ? null : <IconButton theme={theme} icon="CheckSquare" label={selectedIds ? t("library.cancelSelect") : t("library.select")}
       active={selectedIds !== null} onPress={() => setSelectedIds(current => current ? null : new Set())} />}
@@ -512,23 +517,34 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         leading={section.status ? <StatusGlyph theme={theme} status={section.status} size={14} /> : section.projectId ? <Icon name="Folder" size={14} color={colors.foregroundMuted} /> : undefined}
         color={section.status ? statusText(theme, section.status) : section.projectId ? colors.foreground : undefined} />;
     }} />;
-  // Column heads carry the status color: glyph, name and count, over a rule in the same color.
-  const column = (status: TaskStatus) => <View key={status} style={{ flex: 1, minWidth: 0, minHeight: 0 }}>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 40, paddingLeft: space.xs }}>
-      <StatusGlyph theme={theme} status={status} size={14} />
-      <Text style={{ color: statusText(theme, status), fontSize: fontSize.small, fontWeight: "600" }}>{STATUS_LABELS[status]}</Text>
-      <Text style={{ color: status === "todo" ? colors.foregroundMuted : statusText(theme, status), fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{byStatus[status].length}</Text>
-      <Spacer />
-      <IconButton theme={theme} icon="Plus" size="sm" label={t("board.createStatusTask", { status: STATUS_LABELS[status] })} disabled={!board.data} onPress={() => openCreate(status)} />
-    </View>
-    <View style={{ height: 2, marginBottom: space.sm, borderRadius: 1, backgroundColor: status === "todo" ? colors.border : statusColor(theme, status) }} />
-    <FlatList data={byStatus[status]} keyExtractor={itemKey} initialNumToRender={10} maxToRenderPerBatch={10} windowSize={5}
-      style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: space.xl }} ItemSeparatorComponent={() => <View style={{ height: space.sm }} />}
-      renderItem={({ item }) => card(item)}
-      ListEmptyComponent={<View style={{ minHeight: 64, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: toneColor(theme, STATUS_TONES[status], "line") }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("board.none")}</Text>
-      </View>} />
-  </View>;
+  // Recessed theme-adaptive lanes with crisp pill counts, matching the Design Kanban surface grammar.
+  const column = (status: TaskStatus) => {
+    const neutral = status === "todo";
+    const tone = STATUS_TONES[status];
+    const laneBg = neutral ? (dark ? withAlpha(colors.surface1, 0.68) : colors.surface1) : statusWash(status, dark ? 0.08 : 0.068);
+    const laneBorder = neutral ? withAlpha(colors.border, 0.85) : withAlpha(statusColor(theme, status), dark ? 0.24 : 0.2);
+    const countBg = neutral ? colors.surface2 : toneColor(theme, tone, "soft");
+    return <View key={status} style={{
+      flex: 1, minWidth: 0, minHeight: 0, borderRadius: radius.lg, borderWidth: hairline,
+      borderColor: laneBorder, backgroundColor: laneBg, paddingTop: space.sm, paddingHorizontal: space.sm,
+    }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 7, minHeight: 34, paddingHorizontal: space.xs, marginBottom: space.sm }}>
+        <StatusGlyph theme={theme} status={status} size={14} />
+        <Text numberOfLines={1} style={{ color: statusText(theme, status), fontSize: fontSize.small, fontWeight: "600" }}>{STATUS_LABELS[status]}</Text>
+        <View style={{ minWidth: 22, paddingHorizontal: 7, paddingVertical: 1, borderRadius: radius.full, backgroundColor: countBg, alignItems: "center" }}>
+          <Text style={{ color: neutral ? colors.foregroundMuted : statusText(theme, status), fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{byStatus[status].length}</Text>
+        </View>
+        <Spacer />
+        <IconButton theme={theme} icon="Plus" size="sm" label={t("board.createStatusTask", { status: STATUS_LABELS[status] })} disabled={!board.data} onPress={() => openCreate(status)} />
+      </View>
+      <FlatList data={byStatus[status]} keyExtractor={itemKey} initialNumToRender={10} maxToRenderPerBatch={10} windowSize={5}
+        style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: space.xl }} ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
+        renderItem={({ item }) => card(item)}
+        ListEmptyComponent={<View style={{ minHeight: 84, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: toneColor(theme, tone, "line") }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("board.none")}</Text>
+        </View>} />
+    </View>;
+  };
   const compactFooterActions = compactActions?.actions ?? [];
   const compactPrimary = compactFooterActions.filter(action =>
     action.id !== "edit" && action.id !== "copy" && action.id !== "choose" && action.id !== "delete"
@@ -537,14 +553,17 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const compactTaskControlsHidden = Boolean(sheetItem && sheetItem.kind === "task" && !sheetItem.deletedAt && detailTab === "designs");
   let content: ReactNode;
   if (view === "design") content = <DesignGallery theme={theme} designs={rawDesigns} attachedReports={attachedReports} poolFilterId={filters.poolId} needle={needle} searchText={search} width={width}
+    layout={boardLayout && !compact ? "board" : "list"}
     loading={designLibrary.isPending} error={designLibrary.isError ? errorText(designLibrary.error) : null} sharingKey={sharingDesignKey} onRetry={() => void designLibrary.refetch()}
-    poolNameOf={designPoolName} onOpen={openDesignEntry} onMore={setDesignCardMenu} onShare={design => void shareDesignQuick(design)} onCreate={openDesignCreate} onClearFilters={clearDesignFilters}
+    poolNameOf={designPoolName} onOpen={openDesignEntry} onMore={design => setDesignCardMenu({ design, step: "menu" })}
+    onStatus={design => setDesignCardMenu({ design, step: "status" })}
+    onShare={design => void shareDesignQuick(design)} onCreate={openDesignCreate} onClearFilters={clearDesignFilters}
     onOpenReport={openDesignAttachedReport} />;
   else if (board.isPending) content = boardView ? <View style={{ flex: 1, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: 50 }}>{STATUSES.map(status => <View key={status} style={{ flex: 1 }}><Skeleton theme={theme} rows={3} /></View>)}</View> : <Skeleton theme={theme} rows={6} />;
   else if (!board.data) content = <EmptyState theme={theme} icon="CloudOff" tone="danger" title={t("board.readFailed")} message={errorText(board.error)} action={{ label: t("board.retry"), icon: "RefreshCw", onPress: () => void refresh() }} />;
   else if (mobileBoard) content = mobilePager;
   else if (!visibleItems.length) content = <ScrollView contentContainerStyle={{ flexGrow: 1, justifyContent: "center", paddingBottom: space.xxl }}>{empty()}</ScrollView>;
-  else if (boardView) content = <View style={{ flex: 1, minHeight: 0, flexDirection: "row", gap: space.md, paddingHorizontal: space.md }}>{STATUSES.map(column)}</View>;
+  else if (boardView) content = <View style={{ flex: 1, minHeight: 0, flexDirection: "row", gap: space.md, paddingHorizontal: space.md, paddingTop: space.md, paddingBottom: space.md }}>{STATUSES.map(column)}</View>;
   else content = list;
 
   return <View style={{ flex: 1, minHeight: 0 }}>
@@ -629,7 +648,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
     <ActionMenu theme={theme} title={t("board.sectionViewType")} open={kindMenuOpen} onClose={() => setKindMenuOpen(false)} actions={kindActions} />
     <DesignCanvasOverlayHost theme={theme} focus={designFocus} designs={rawDesigns} pending={designLibrary.isPending} compact={compact} openAgent={openAgent} onClose={closeDesignFocus} />
-    <DesignCardMenu theme={theme} design={designCardMenu} pools={pools} tasks={activeTasks} poolNameOf={designPoolName}
+    <DesignCardMenu theme={theme} design={designCardMenu?.design ?? null} initialStep={designCardMenu?.step ?? "menu"} pools={pools} tasks={activeTasks} poolNameOf={designPoolName}
       onClose={() => setDesignCardMenu(null)} onOpenCanvas={openDesignEntry} onExport={openDesignExport} />
     <NewDesignDialog theme={theme} open={designCreateOpen} defaultPoolId={filters.poolId} pools={pools} tasks={activeTasks} openAgent={openAgent} onClose={() => setDesignCreateOpen(false)} />
     <ExportPanel theme={theme} open={exportOpen} singleDesign={exportPreset} onClose={() => { setExportOpen(false); setExportPreset(null); }} />

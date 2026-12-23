@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -52,6 +52,8 @@ export interface BuildExportDeps {
   loadLaunches?: (root: string) => Promise<ReportLaunch[]>;
   host?: string;
   port?: number;
+  /** Optional stable 32-char hex shareId to reuse when updating an existing live design share in place. */
+  shareId?: string;
 }
 
 export interface BuildExportResult {
@@ -573,6 +575,66 @@ export async function updateExportRecord(id: string, patch: Partial<Omit<ExportR
   });
 }
 
+const SHARE_ID_RE = /^[a-f0-9]{32}$/;
+
+/**
+ * Whether an existing export record represents the same design as `(designKey, designSlug)`.
+ * Exact keys always match; when either side lacks an explicit library key (legacy records or
+ * slug-fallback keys), same slug matches so duplicates consolidate cleanly without colliding
+ * two distinct explicit `note-*` / `ws-*` libraries that share a slug.
+ */
+export function isSameDesignShare(record: ExportRecord, designKey: string, designSlug: string): boolean {
+  if (record.scope !== "design") return false;
+  if (record.designSlug !== designSlug) return false;
+  const recKey = record.designKey?.trim();
+  if (!recKey || recKey === designSlug || designKey === designSlug) return true;
+  return recKey === designKey;
+}
+
+function isInsideExportsDir(root: string, targetDir: string): boolean {
+  const base = path.resolve(exportsDirectory(root));
+  const resolved = path.resolve(targetDir);
+  const rel = path.relative(base, resolved);
+  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+async function removeObsoleteExportDirs(root: string, dirs: readonly string[], keepDir?: string): Promise<void> {
+  const keep = keepDir ? path.resolve(keepDir) : null;
+  for (const dir of new Set(dirs.map(item => path.resolve(item)))) {
+    if (keep && dir === keep) continue;
+    if (!isInsideExportsDir(root, dir)) continue;
+    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+async function activateExportRecord(
+  root: string,
+  id: string,
+  patch: Partial<Omit<ExportRecord, "id">>,
+  supersede?: { designKey: string; designSlug: string },
+): Promise<{ record: ExportRecord | null; replacedDirs: string[] }> {
+  return withRecordsLock(root, async () => {
+    const records = await readRecords(root);
+    const index = records.findIndex(item => item.id === id);
+    if (index < 0) return { record: null, replacedDirs: [] };
+    const updated = exportRecordSchema.parse({ ...records[index], ...patch, id });
+    records[index] = updated;
+    const replacedDirs: string[] = [];
+    const next = supersede
+      ? records.filter(item => {
+        if (item.id === id) return true;
+        if (item.status === "serving" && isSameDesignShare(item, supersede.designKey, supersede.designSlug)) {
+          replacedDirs.push(item.dir);
+          return false;
+        }
+        return true;
+      })
+      : records;
+    await writeJsonAtomic(exportRecordsFile(root), { version: 1, exports: next });
+    return { record: updated, replacedDirs };
+  });
+}
+
 /** Builds one self-contained export folder (snapshot.json + index.html + player.html + copied design files) and records it. */
 export async function buildExport(input: ReportExportRequestInput, deps: BuildExportDeps = {}): Promise<BuildExportResult> {
   const request = reportExportRequestSchema.parse(input);
@@ -581,13 +643,15 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
   const now = deps.now ?? (() => new Date());
   const createdAt = now().toISOString();
   const id = `exp-${createdAt.replace(/[-:.TZ]/g, "").slice(0, 14)}-${randomBytes(4).toString("hex")}`;
-  const shareId = randomBytes(16).toString("hex");
+  const shareId = deps.shareId && SHARE_ID_RE.test(deps.shareId) ? deps.shareId : randomBytes(16).toString("hex");
   const library = deps.library ?? new DesignLibrary(path.join(root, "designs"), { now });
   const exportDir = path.join(exportsDirectory(root), id);
 
   let notes: ReportNote[] = [];
   let designs: ReportDesign[] = [];
   let designSnapshot: BuildExportResult["designSnapshot"];
+  let resolvedDesignKey: string | undefined;
+  let resolvedDesignSlug: string | undefined;
   const designsToCopy: Array<{ sourceDir: string; target: string }> = [];
   let title = request.title?.trim() || "项目笔记导出"; // i18n-ignore
   let spacePages: ReportSpacePage[] | undefined;
@@ -601,6 +665,8 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     const manifest = await readDesignManifest(sourceDir);
     const slug = assertSafeSegment(request.slug ?? path.basename(sourceDir), "设计 slug"); // i18n-ignore
     const key = assertSafeSegment(request.key ?? slug, "设计库 key"); // i18n-ignore
+    resolvedDesignKey = key;
+    resolvedDesignSlug = slug;
     title = request.title?.trim() || manifest.title || slug;
     const result = await library.snapshotDesign({ key, slug, sourceDir, title });
     designSnapshot = { key, slug, commit: result.commit, previous: result.previous, snapshotCreated: true };
@@ -766,8 +832,8 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     host: deps.host ?? "",
     port: deps.port ?? 0,
     status: "exported",
-    ...(request.scope === "design" && request.key ? { designKey: request.key } : {}),
-    ...(request.scope === "design" && request.slug ? { designSlug: request.slug } : {}),
+    ...(request.scope === "design" && resolvedDesignKey ? { designKey: resolvedDesignKey } : {}),
+    ...(request.scope === "design" && resolvedDesignSlug ? { designSlug: resolvedDesignSlug } : {}),
     ...(request.scope === "pool" && request.poolId ? { poolId: request.poolId } : {}),
     ...(request.scope === "tasks" && request.itemIds?.length ? { itemIds: request.itemIds } : {}),
     include: request.include,
@@ -818,6 +884,23 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
   const host = selectReportHost({ host: options.host, local: effectiveLocal });
   const port = options.port;
   if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) throw new Error(`端口不合法：${options.port}`); // i18n-ignore
+
+  // Single-live policy for design shares: reuse the active shareId of the same design so previously
+  // sent links seamlessly serve the updated export and /s/ never accumulates duplicate cards.
+  let reuseShareId: string | undefined;
+  let supersedeDesign: { designKey: string; designSlug: string } | undefined;
+  if (options.request.scope === "design" && options.request.designDir) {
+    const targetSlug = assertSafeSegment(options.request.slug ?? path.basename(path.resolve(options.request.designDir)), "设计 slug"); // i18n-ignore
+    const targetKey = assertSafeSegment(options.request.key ?? targetSlug, "设计库 key"); // i18n-ignore
+    supersedeDesign = { designKey: targetKey, designSlug: targetSlug };
+    const existing = (await listExportRecords({ root }).catch(() => []))
+      .filter(item => item.status === "serving" && isSameDesignShare(item, targetKey, targetSlug))
+      .sort((a, b) => (Date.parse(b.snapshotAt || b.createdAt || "") || 0) - (Date.parse(a.snapshotAt || a.createdAt || "") || 0));
+    if (existing[0]?.shareId && SHARE_ID_RE.test(existing[0].shareId)) {
+      reuseShareId = existing[0].shareId;
+    }
+  }
+
   const result = await buildExport(options.request, {
     root,
     env,
@@ -828,6 +911,7 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
     loadLaunches: options.loadLaunches,
     host,
     ...(port !== undefined ? { port } : {}),
+    ...(reuseShareId ? { shareId: reuseShareId } : {}),
   });
   const allowAllInterfaces = options.allowAllInterfaces ?? (savedConfig.allowAllInterfaces === true || savedConfig.mode === "custom");
   const hub = await (options.ensureHub ?? ensureHubServer)({
@@ -837,8 +921,14 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
     ...(options.cliPath ? { cliPath: options.cliPath } : {}),
   });
   const rawUrl = `http://${hub.host}:${hub.port}/s/${result.record.shareId}/`;
-  const updated = await updateExportRecord(result.record.id, { host: hub.host, port: hub.port, url: rawUrl, status: "serving" }, { root });
+  const { record: updated, replacedDirs } = await activateExportRecord(
+    root,
+    result.record.id,
+    { host: hub.host, port: hub.port, url: rawUrl, status: "serving" },
+    supersedeDesign,
+  );
   if (!updated) throw new Error("导出记录写入失败"); // i18n-ignore
+  if (replacedDirs.length) await removeObsoleteExportDirs(root, replacedDirs, updated.dir);
   const url = options.host === undefined && options.local === undefined
     ? formatShareUrl(rawUrl, savedConfig, listShareHostCandidates())
     : rawUrl;

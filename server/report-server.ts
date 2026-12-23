@@ -1,6 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, readFile, realpath, stat, unlink } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { access, mkdir, readFile, realpath, stat, unlink } from "node:fs/promises";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
@@ -17,6 +18,7 @@ import {
 } from "../shared/report";
 import { renderShareHubHtml, type ShareHubItem } from "../shared/share-hub-html";
 import { atomicWriteJson } from "./atomic-io";
+import { withFileLock } from "./file-lock";
 
 /**
  * Read-only LAN report server. The display host stays one concrete IPv4 address (never 0.0.0.0/::); the hub listens on
@@ -113,7 +115,7 @@ const HTML_CSP_BASE = [
   "media-src 'self' data: blob:",
   "connect-src 'none'",
   "frame-src 'self'",
-  "base-uri 'none'",
+  "base-uri 'self'",
   "form-action 'none'",
   "object-src 'none'",
 ];
@@ -155,6 +157,71 @@ function staticHandlerFor(rootReal: string): ReturnType<typeof sirv> {
     sirvCache.set(rootReal, handler);
   }
   return handler;
+}
+
+const EMBED_HEAD_SCRIPT = `<script>(function(){try{if(window.self!==window.top)document.documentElement.classList.add('kw-embed');}catch(e){document.documentElement.classList.add('kw-embed');}})();</script>`;
+
+/**
+ * Ensures pre-exported static share pages also collapse standalone chrome before first paint
+ * and use `location.replace` for hub back-navigation so embedded iframes never pollute top-level history.
+ */
+function patchEmbedShareIndexHtml(html: string): string {
+  let out = html;
+  const headEnd = out.search(/<\/head>/i);
+  const headSlice = headEnd === -1 ? "" : out.slice(0, headEnd);
+  if (
+    headEnd !== -1 &&
+    !headSlice.includes("classList.add('kw-embed')") &&
+    !headSlice.includes('classList.add("kw-embed")')
+  ) {
+    const headOpen = out.search(/<head\b[^>]*>/i);
+    if (headOpen !== -1) {
+      const insertAt = out.indexOf(">", headOpen) + 1;
+      out = `${out.slice(0, insertAt)}\n${EMBED_HEAD_SCRIPT}${out.slice(insertAt)}`;
+    }
+  }
+  out = out.replace(/location\.href\s*=\s*(["'])\.\.\/\.\.\/\1\s*;/g, 'location.replace("../../");');
+  return out;
+}
+
+async function inlineLocalStylesheets(html: string, htmlFile: string, rootReal: string): Promise<string> {
+  const linkRe = /<link\b[^>]*>/gi;
+  const matches = [...html.matchAll(linkRe)];
+  if (matches.length === 0) return html;
+  let out = "";
+  let cursor = 0;
+  for (const m of matches) {
+    const tag = m[0];
+    const start = m.index ?? 0;
+    out += html.slice(cursor, start);
+    cursor = start + tag.length;
+    const isStylesheet = /\brel\s*=\s*["']?stylesheet\b/i.test(tag);
+    const hrefMatch = tag.match(/\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+    const rawHref = (hrefMatch?.[1] ?? hrefMatch?.[2] ?? hrefMatch?.[3] ?? "").trim();
+    if (!isStylesheet || !rawHref || /^(?:https?:|\/\/|data:|\/)/i.test(rawHref)) {
+      out += tag;
+      continue;
+    }
+    const cleanHref = rawHref.split(/[?#]/)[0] ?? "";
+    const cssCandidate = path.resolve(path.dirname(htmlFile), cleanHref);
+    if (!isInside(rootReal, cssCandidate)) {
+      out += tag;
+      continue;
+    }
+    const cssReal = await realpath(cssCandidate).catch(() => null);
+    if (!cssReal || !isInside(rootReal, cssReal)) {
+      out += tag;
+      continue;
+    }
+    const css = await readFile(cssReal, "utf8").catch(() => null);
+    if (css === null) {
+      out += tag;
+      continue;
+    }
+    out += `<style>${css.replace(/<\/style/gi, "<\\/style")}</style>`;
+  }
+  out += html.slice(cursor);
+  return out;
 }
 
 function createRequestHandler(resolveDir: DirResolver, renderHubIndex?: HubIndexRenderer) {
@@ -245,6 +312,33 @@ function createRequestHandler(resolveDir: DirResolver, renderHubIndex?: HubIndex
     }
     if (!info?.isFile()) { sendText(res, 404, "Not Found\n"); return; }
     const relPath = path.relative(rootReal, file).split(path.sep).map(encodeURIComponent).join("/");
+    // Sandboxed artboard iframes (`sandbox="allow-scripts"`, opaque origin) do not send SameSite=Lax
+    // auth cookies on subresource stylesheet fetches when proxied behind a gateway like Keyway.
+    // Inline local sibling CSS files confined inside rootReal so artboards always render with full styles.
+    if (relPath === "index.html") {
+      const rawHtml = await readFile(file, "utf8").catch(() => null);
+      if (rawHtml !== null) {
+        const html = patchEmbedShareIndexHtml(rawHtml);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.setHeader("Content-Security-Policy", HTML_TOP_CSP);
+        if (method === "HEAD") { res.end(); return; }
+        res.end(html);
+        return;
+      }
+    }
+    if (relPath !== "index.html" && /\.html?$/i.test(file)) {
+      const rawHtml = await readFile(file, "utf8").catch(() => null);
+      if (rawHtml !== null) {
+        const html = await inlineLocalStylesheets(rawHtml, file, rootReal);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "text/html; charset=utf-8");
+        res.setHeader("Content-Security-Policy", HTML_FRAME_CSP);
+        if (method === "HEAD") { res.end(); return; }
+        res.end(html);
+        return;
+      }
+    }
     const serve = staticHandlerFor(rootReal);
     const originalUrl = req.url;
     req.url = `/${relPath}`;
@@ -438,7 +532,9 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
   const renderHubIndex: HubIndexRenderer = async (req) => {
     const items = await collectHubItems(root);
     const reqHost = typeof req.headers.host === "string" && req.headers.host.trim() ? req.headers.host.trim() : `${host}:${actualPort}`;
-    return renderShareHubHtml(items, { baseUrl: `http://${reqHost}` });
+    const rawPath = (req.url ?? "/").split("?")[0] ?? "/";
+    const sharePrefix = rawPath === "/s/" || rawPath === "/s/index.html" ? "" : "s/";
+    return renderShareHubHtml(items, { baseUrl: `http://${reqHost}`, sharePrefix });
   };
   const server = http.createServer(createRequestHandler(shareId => resolveServingDir(root, shareId), renderHubIndex));
   actualPort = await listenOn(server, bindHost, port);
@@ -652,6 +748,52 @@ export interface HubStatus {
   reused: boolean;
 }
 
+const NODE_BIN = process.platform === "win32" ? "node.exe" : "node";
+const EXTRA_NODE_DIRS = process.platform === "win32" ? [] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
+const HUB_LOCK_FILE = ".report-hub.lock";
+const ensureInFlight = new Map<string, Promise<HubStatus>>();
+
+async function isExecutableFile(candidate: string): Promise<boolean> {
+  try {
+    const info = await stat(candidate);
+    if (!info.isFile()) return false;
+    await access(candidate, fsConstants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Prefers a system `node` binary over Electron's `process.execPath` so detached report hubs never spawn
+ * a full Electron app instance; when falling back to `process.execPath`, injects `ELECTRON_RUN_AS_NODE=1`.
+ */
+export async function resolveHubNodeRuntime(
+  env: NodeJS.ProcessEnv = process.env,
+  execPath: string = process.execPath,
+  extraDirs: readonly string[] = EXTRA_NODE_DIRS,
+): Promise<{ command: string; env: NodeJS.ProcessEnv }> {
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  const addDir = (dir: string | undefined) => {
+    const trimmed = dir?.trim();
+    if (!trimmed) return;
+    const full = path.join(trimmed, NODE_BIN);
+    if (!seen.has(full)) {
+      seen.add(full);
+      candidates.push(full);
+    }
+  };
+  for (const dir of (env.PATH ?? "").split(path.delimiter)) addDir(dir);
+  for (const dir of extraDirs) addDir(dir);
+  for (const candidate of candidates) {
+    if (await isExecutableFile(candidate)) {
+      return { command: candidate, env: { ...env } };
+    }
+  }
+  return { command: execPath, env: { ...env, ELECTRON_RUN_AS_NODE: "1" } };
+}
+
 /** Reuses a verified live hub bound exactly as configured, otherwise spawns a detached `notes report serve` hub and waits for it. */
 export async function ensureHubServer(options: EnsureHubOptions): Promise<HubStatus> {
   const root = path.resolve(options.root);
@@ -659,51 +801,68 @@ export async function ensureHubServer(options: EnsureHubOptions): Promise<HubSta
   const allowAllInterfaces = options.allowAllInterfaces === true;
   const desiredBind = desiredHubBindHost(host, allowAllInterfaces);
   const port = options.port === undefined ? undefined : validatePort(options.port);
-  const existing = await readReportServerState(root);
-  const existingBind = existing ? existing.bindHost ?? (existing.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0") : null;
-  if (existing && existing.host === host && existingBind === desiredBind && (port === undefined || port === 0 || existing.port === port) && await verifyReportServer(existing.host, existing.port, 800, { bindHost: existingBind, expectedPid: existing.pid })) {
-    return { host: existing.host, bindHost: existingBind, port: existing.port, reused: true };
-  }
-  const script = options.cliPath ?? process.argv[1];
-  if (!script || !/\.[cm]?[jt]s$/.test(script) || !(await stat(script).then(s => s.isFile(), () => false))) throw new Error("无法定位 notes CLI 入口，不能启动局域网服务"); // i18n-ignore
-  if (existing) await stopHubProcess(root).catch(() => undefined);
-  await mkdir(root, { recursive: true });
-  const readyFile = path.join(tmpdir(), `pn-report-ready-${randomUUID()}.json`);
-  const hostArgs = host === "127.0.0.1" ? ["--host", host, "--local"] : ["--host", host, ...(allowAllInterfaces ? ["--all-interfaces"] : [])];
-  const targetPort = port === undefined ? await pickReportPort(desiredBind) : port;
-  const child = spawn(process.execPath, [script, "report", "serve", "--root", root, ...hostArgs, "--port", String(targetPort), "--ready-file", readyFile], {
-    detached: true,
-    stdio: "ignore",
-    env: process.env,
-  });
-  let exited: number | null = null;
-  const spawnErrors: Error[] = [];
-  child.once("exit", code => { exited = code ?? 1; });
-  child.once("error", error => { spawnErrors.push(error); });
-  child.unref();
-  const deadline = Date.now() + (options.waitMs ?? 8000);
-  while (Date.now() < deadline) {
-    if (spawnErrors.length) throw new Error(`启动局域网服务失败：${spawnErrors[0]!.message}`); // i18n-ignore
-    if (exited !== null) {
-      await unlink(readyFile).catch(() => undefined);
-      throw new Error(`局域网服务启动失败（退出码 ${exited}）`); // i18n-ignore
-    }
-    const raw = await readFile(readyFile, "utf8").catch(() => null);
-    if (raw) {
-      try {
-        const parsed = readyFileSchema.safeParse(JSON.parse(raw));
-        if (parsed.success) {
-          const host = assertBindHost(parsed.data.host);
+  const sfKey = `${root}\0${host}\0${desiredBind}\0${port ?? ""}`;
+  const inflight = ensureInFlight.get(sfKey);
+  if (inflight) return inflight;
+
+  const waitMs = options.waitMs ?? 8000;
+  const run = withFileLock(
+    path.join(root, HUB_LOCK_FILE),
+    async () => {
+      const existing = await readReportServerState(root);
+      const existingBind = existing ? existing.bindHost ?? (existing.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0") : null;
+      if (existing && existing.host === host && existingBind === desiredBind && (port === undefined || port === 0 || existing.port === port) && await verifyReportServer(existing.host, existing.port, 800, { bindHost: existingBind, expectedPid: existing.pid })) {
+        return { host: existing.host, bindHost: existingBind, port: existing.port, reused: true };
+      }
+      const script = options.cliPath ?? process.argv[1];
+      if (!script || !/\.[cm]?[jt]s$/.test(script) || !(await stat(script).then(s => s.isFile(), () => false))) throw new Error("无法定位 notes CLI 入口，不能启动局域网服务"); // i18n-ignore
+      if (existing) await stopHubProcess(root).catch(() => undefined);
+      await mkdir(root, { recursive: true });
+      const readyFile = path.join(tmpdir(), `pn-report-ready-${randomUUID()}.json`);
+      const hostArgs = host === "127.0.0.1" ? ["--host", host, "--local"] : ["--host", host, ...(allowAllInterfaces ? ["--all-interfaces"] : [])];
+      const targetPort = port === undefined ? await pickReportPort(desiredBind) : port;
+      const runtime = await resolveHubNodeRuntime();
+      const child = spawn(runtime.command, [script, "report", "serve", "--root", root, ...hostArgs, "--port", String(targetPort), "--ready-file", readyFile], {
+        detached: true,
+        stdio: "ignore",
+        env: runtime.env,
+      });
+      let exited: number | null = null;
+      const spawnErrors: Error[] = [];
+      child.once("exit", code => { exited = code ?? 1; });
+      child.once("error", error => { spawnErrors.push(error); });
+      child.unref();
+      const deadline = Date.now() + waitMs;
+      while (Date.now() < deadline) {
+        if (spawnErrors.length) throw new Error(`启动局域网服务失败：${spawnErrors[0]!.message}`); // i18n-ignore
+        if (exited !== null) {
           await unlink(readyFile).catch(() => undefined);
-          return { host, bindHost: desiredBind, port: parsed.data.port, reused: false };
+          throw new Error(`局域网服务启动失败（退出码 ${exited}）`); // i18n-ignore
         }
-      } catch { /* the child may still be writing; retry next tick */ }
-    }
-    await sleep(50);
-  }
-  if (child.pid) { try { process.kill(child.pid, "SIGTERM"); } catch { /* already gone */ } }
-  await unlink(readyFile).catch(() => undefined);
-  throw new Error("局域网服务启动超时"); // i18n-ignore
+        const raw = await readFile(readyFile, "utf8").catch(() => null);
+        if (raw) {
+          try {
+            const parsed = readyFileSchema.safeParse(JSON.parse(raw));
+            if (parsed.success) {
+              const readyHost = assertBindHost(parsed.data.host);
+              await unlink(readyFile).catch(() => undefined);
+              return { host: readyHost, bindHost: desiredBind, port: parsed.data.port, reused: false };
+            }
+          } catch { /* the child may still be writing; retry next tick */ }
+        }
+        await sleep(50);
+      }
+      if (child.pid) { try { process.kill(child.pid, "SIGTERM"); } catch { /* already gone */ } }
+      await unlink(readyFile).catch(() => undefined);
+      throw new Error("局域网服务启动超时"); // i18n-ignore
+    },
+    { waitMs: Math.max(10_000, waitMs + 2_000) },
+  );
+
+  ensureInFlight.set(sfKey, run);
+  return run.finally(() => {
+    if (ensureInFlight.get(sfKey) === run) ensureInFlight.delete(sfKey);
+  });
 }
 
 export interface RebindHubOptions {

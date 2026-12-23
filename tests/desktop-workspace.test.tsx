@@ -146,14 +146,15 @@ describe("desktop three-column design workspace", () => {
       return { decision: resolved, workflow: { ...workflowBase, decisions: [resolved] } };
     });
     const renderer = await mount();
-    expect(host.mount).not.toBeNull();
-    // Approved + needsDevSync lands on the overview.
+    // Approved + needsDevSync lands on the overview; 2D whiteboard iframes are NOT mounted while off-stage.
+    expect(host.mount).toBeNull();
     expect(allText(renderer)).toContain("设计目标与范围");
     expect(allText(renderer)).toContain("目标说明".slice(0, 2));
     expect(allText(renderer)).toContain("把设计稿流转打通");
 
-    // Left catalogue switches to the whiteboard (canvas host stays mounted).
+    // Left catalogue switches to the whiteboard: canvas mounts on demand with redundant polling disabled.
     await press(renderer, "全部画板（白板鸟瞰）");
+    expect(host.mount).not.toBeNull();
     expect(allText(renderer)).not.toContain("设计目标与范围");
     expect(labels(renderer)).toContain("概念关系图");
     expect(labels(renderer)).toContain("实现还原验收报告");
@@ -260,8 +261,11 @@ describe("desktop three-column design workspace", () => {
     const renderer = await act(async () => create(createElement(QueryClientProvider, { client },
       createElement(DesignCanvasView, { theme, entry, onClose } as never)) as never, { createNodeMock: () => ({}) }));
     await waitFor(() => allText(renderer).includes("设计目标与范围"));
+    expect(host.mount).toBeNull();
+    await press(renderer, "全部画板（白板鸟瞰）");
     expect(host.mount?.embedded).toBe(true);
-    expect((host.mount as { embeddedWorkspace?: boolean } | null)?.embeddedWorkspace).toBe(true);
+    expect((host.mount as { embeddedWorkspace?: boolean; pollMs?: number } | null)?.embeddedWorkspace).toBe(true);
+    expect((host.mount as { embeddedWorkspace?: boolean; pollMs?: number } | null)?.pollMs).toBe(0);
     const bar = renderer.root.findAll(node => is(node, "View") && (node.props.style as Record<string, unknown> | undefined)?.minHeight === 50)[0]!;
     expect(bar.props.style).toMatchObject({ minHeight: 50, paddingHorizontal: 14 });
     const barLabels = bar.findAll(node => is(node, "Pressable")).map(node => String(node.props.accessibilityLabel ?? ""));
@@ -687,6 +691,66 @@ describe("desktop three-column design workspace", () => {
     expect(allText(renderer)).toContain("正在查看第 2 轮修订快照");
     await press(renderer, "返回工作版");
     expect(allText(renderer)).not.toContain("正在查看第 2 轮修订快照");
+    await act(async () => renderer.unmount());
+  });
+
+  it("destroys the 2D whiteboard when switching away to overview, present, report or baseline and remounts on return", async () => {
+    let mounts = 0;
+    let destroys = 0;
+    let lastPollMs: number | undefined;
+    host.handlers.set("project-notes.canvas.get_design", async input => {
+      const request = input as { baselineVersion?: string };
+      if (request.baselineVersion === "v1.0") {
+        return makeView({ workflow: { ...workflowBase, state: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", baselines: workflowBase.baselines.slice(0, 1), decisions: [] }, reports: [] });
+      }
+      return makeView();
+    });
+    host.handlers.set("project-notes.canvas.get_report", async () => ({ meta: reportMeta, markdown: "# 报告" }));
+    (globalThis as Record<string, unknown>).__paseoCanvasChunkV1 = {
+      mountCanvas: (options: { api: unknown; pollMs?: number }) => {
+        mounts += 1;
+        lastPollMs = options.pollMs;
+        host.mount = options;
+        return {
+          destroy: () => { destroys += 1; },
+          setTheme: () => undefined,
+          setAgentStatus: () => undefined,
+          syncDesign: () => undefined,
+        };
+      },
+    };
+    const renderer = await mount();
+    // Initial landing on overview mounts 0 whiteboards.
+    expect(mounts).toBe(0);
+    expect(destroys).toBe(0);
+
+    // Entering whiteboard mounts once with redundant polling disabled (pollMs = 0).
+    await press(renderer, "全部画板（白板鸟瞰）");
+    expect(mounts).toBe(1);
+    expect(destroys).toBe(0);
+    expect(lastPollMs).toBe(0);
+
+    // Switching to presentation mode destroys the 2D whiteboard immediately (no dual iframe sets).
+    await press(renderer, "演讲模式（逐页连播）");
+    expect(destroys).toBe(1);
+
+    // Returning to whiteboard remounts cleanly.
+    await press(renderer, "全部画板（白板鸟瞰）");
+    expect(mounts).toBe(2);
+    expect(destroys).toBe(1);
+
+    // Opening a historical baseline destroys the live whiteboard.
+    await press(renderer, "基线版本");
+    await press(renderer, "查看历史基线 v1.0");
+    expect(destroys).toBe(2);
+
+    // Returning to working version restores the whiteboard.
+    await press(renderer, "返回工作版");
+    expect(mounts).toBe(3);
+
+    // Switching to a report destroys it again.
+    await press(renderer, "实现还原验收报告");
+    expect(destroys).toBe(3);
     await act(async () => renderer.unmount());
   });
 });

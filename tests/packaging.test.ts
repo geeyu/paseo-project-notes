@@ -51,7 +51,7 @@ describe("packaging", () => {
     const languageInputs = allInputs.filter(input => /^(server\/(locales|i18n-server)\.ts|shared\/(i18n\.ts|text\.ts|locales\/))/.test(input));
     expect(languageInputs.sort()).toEqual(["server/i18n-server.ts", "server/locales.ts", "shared/i18n.ts", "shared/locales/en.json", "shared/locales/kit/en.json", "shared/locales/kit/zh-CN.json", "shared/locales/zh-CN.json", "shared/text.ts"]);
     const inputs = allInputs.filter(input => !languageInputs.includes(input));
-    expect(inputs.filter(input => packageOf(input) === null).sort()).toEqual(["server/atomic-io.ts", "server/cli.ts", "server/design-library.ts", "server/file-lock.ts", "server/path-lock.ts", "server/report-server.ts", "server/report.ts", "server/store.ts", "shared/canvas/design.ts", "shared/canvas/tweaks.ts", "shared/design-share-html.ts", "shared/html-utils.ts", "shared/organize.ts", "shared/report.ts", "shared/schema.ts", "shared/share-hub-html.ts"]);
+    expect(inputs.filter(input => packageOf(input) === null).sort()).toEqual(["server/atomic-io.ts", "server/cli.ts", "server/design-library.ts", "server/file-lock.ts", "server/path-lock.ts", "server/report-server.ts", "server/report.ts", "server/store.ts", "shared/canvas/design.ts", "shared/canvas/tweaks.ts", "shared/design-share-html.ts", "shared/html-utils.ts", "shared/organize.ts", "shared/precision-tokens.ts", "shared/report.ts", "shared/schema.ts", "shared/share-hub-html.ts"]);
     expect([...new Set(inputs.map(packageOf).filter(Boolean))].sort()).toEqual([
       "@polka/url",
       "get-port",
@@ -61,11 +61,13 @@ describe("packaging", () => {
       "lru-cache",
       "mime",
       "mrmime",
+      "p-limit",
       "proper-lockfile",
       "retry",
       "signal-exit",
       "sirv",
       "totalist",
+      "yocto-queue",
       "zod",
     ]);
   });
@@ -73,8 +75,8 @@ describe("packaging", () => {
   it("pins the Paseo SDK to the manifest minimum and resolves every package from the public registry", async () => {
     const manifest = await json("paseo-plugin.json"), pkg = await json("package.json"), lock = await json("package-lock.json");
     const minimum = /^>=(\d+\.\d+\.\d+)$/.exec(manifest.requirements.paseo)?.[1];
-    expect(minimum).toBe("0.22.2");
-    expect(manifest.requirements.app).toBe(">=0.22.2");
+    expect(minimum).toBe("0.22.0");
+    expect(manifest.requirements.app).toBe(">=0.22.0");
     expect(manifest.translations?.en).toMatchObject({ name: expect.any(String), description: expect.any(String) });
     for (const name of ["@getpaseo/plugin", "@getpaseo/client", "@getpaseo/protocol"]) {
       expect(pkg.devDependencies[name]).toBe(minimum);
@@ -127,6 +129,22 @@ describe("packaging", () => {
       for (const imp of out.imports) if (imp.external) entryExternals.add(imp.path);
     }
     expect([...entryExternals].filter(dep => !allowed.has(dep))).toEqual([]);
+
+    // Paseo's client compiler does not externalize react-dom; ensure index.client.tsx never statically bundles react-dom.
+    const hostCompiledEntry = await build({
+      absWorkingDir: root,
+      entryPoints: ["index.client.tsx"],
+      bundle: true,
+      platform: "browser",
+      target: ["es2020"],
+      jsx: "automatic",
+      external: ["@getpaseo/plugin", "@getpaseo/plugin/*", "@tanstack/react-query", "react", "react/*", "react-native", "zod"],
+      write: false,
+      metafile: true,
+      logLevel: "silent",
+    });
+    const bundledNodeModules = Object.keys(hostCompiledEntry.metafile.inputs).filter(input => input.includes("node_modules/"));
+    expect(bundledNodeModules).toEqual([]);
 
     const chunks: Array<{ name: string }> = await json("client-chunks.json");
     for (const chunk of chunks) {

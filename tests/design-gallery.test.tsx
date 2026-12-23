@@ -169,6 +169,70 @@ describe("DesignGallery", () => {
     expect(more).toHaveBeenCalledTimes(1);
     await act(async () => second.unmount());
   });
+
+  it("renders a 3-column kanban board on wide viewports when layout='board', degrades to single column on narrow phones, and lets status badges trigger manual status change", async () => {
+    const onStatus = vi.fn();
+    const onOpen = vi.fn();
+    const designs = [
+      design({ key: "note-1", slug: "draft-a", title: "探索草稿", lifecycleState: "drafting" }),
+      design({ key: "note-2", slug: "rev-b", title: "修订方案", lifecycleState: "revising", workingVersion: "v1.1" }),
+      design({ key: "note-3", slug: "review-c", title: "待审原型", lifecycleState: "in_review" }),
+      design({ key: "note-4", slug: "done-d", title: "已定稿设计", lifecycleState: "approved", activeBaseline: "v1.0" }),
+      design({ key: "note-5", slug: "old-e", title: "旧归档设计", archived: true }),
+    ];
+    const renderer = await render(createElement(DesignGallery, {
+      theme, designs, poolFilterId: null, needle: "", searchText: "", width: 1200, layout: "board", poolNameOf,
+      onOpen, onMore: () => undefined, onShare: () => undefined, onStatus, onCreate: () => undefined, onClearFilters: () => undefined,
+    }));
+    expect(renderer.root.findAll(node => node.props.testID === "design-gallery-board")).toHaveLength(1);
+    const colDraft = renderer.root.findAll(node => node.props.testID === "design-column-drafting")[0]!;
+    const colReview = renderer.root.findAll(node => node.props.testID === "design-column-in_review")[0]!;
+    const colApproved = renderer.root.findAll(node => node.props.testID === "design-column-approved")[0]!;
+    const textOf = (node: ReactTestInstance) => node.findAll(item => is(item, "Text")).map(item => String(item.props.children ?? "")).join(" ");
+    expect(textOf(colDraft)).toContain("探索草稿");
+    expect(textOf(colDraft)).toContain("修订方案");
+    expect(textOf(colReview)).toContain("待审原型");
+    expect(textOf(colApproved)).toContain("已定稿设计");
+    expect(textOf(colApproved)).not.toContain("旧归档设计");
+
+    // Clicking a status badge triggers manual status adjustment without opening the canvas.
+    const statusBadge = renderer.root.findAll(node => is(node, "Pressable") && node.props.testID === "design-status-badge-note-3-review-c")[0]!;
+    await act(async () => { statusBadge.props.onPress(); });
+    expect(onStatus).toHaveBeenCalledWith(designs[2]);
+    expect(onOpen).not.toHaveBeenCalled();
+
+    // Switching to 已归档 exits the 3-column kanban into the archived list; returning to 全部 restores the board.
+    await press(renderer, "已归档 1");
+    expect(renderer.root.findAll(node => node.props.testID === "design-gallery-board")).toHaveLength(0);
+    expect(JSON.stringify(renderer.toJSON())).toContain("旧归档设计");
+    await press(renderer, "全部 4");
+    expect(renderer.root.findAll(node => node.props.testID === "design-gallery-board")).toHaveLength(1);
+    await act(async () => renderer.unmount());
+
+    // Compact mobile width falls back to single-column list even when layout='board'.
+    const narrow = await render(createElement(DesignGallery, {
+      theme, designs, poolFilterId: null, needle: "", searchText: "", width: 390, layout: "board", poolNameOf,
+      onOpen, onMore: () => undefined, onShare: () => undefined, onStatus, onCreate: () => undefined, onClearFilters: () => undefined,
+    }));
+    expect(narrow.root.findAll(node => node.props.testID === "design-gallery-board")).toHaveLength(0);
+    await act(async () => narrow.unmount());
+  });
+
+  it("surfaces actionable review signals (openDecisions, needsDevSync, commentCount) on design cards", async () => {
+    const designs = [
+      design({ key: "note-a", slug: "s1", title: "待拍板设计", lifecycleState: "in_review", openDecisions: 3, commentCount: 4 }),
+      design({ key: "note-b", slug: "s2", title: "待同步设计", lifecycleState: "approved", activeBaseline: "v2.0", needsDevSync: true }),
+    ];
+    const renderer = await render(createElement(DesignGallery, {
+      theme, designs, poolFilterId: null, needle: "", searchText: "", width: 1200, layout: "board", poolNameOf,
+      onOpen: () => undefined, onMore: () => undefined, onShare: () => undefined, onCreate: () => undefined, onClearFilters: () => undefined,
+    }));
+    const tree = JSON.stringify(renderer.toJSON());
+    expect(tree).toContain("3 待拍板");
+    expect(tree).toContain("待同步");
+    expect(tree).toContain("4 条批注");
+    await act(async () => renderer.unmount());
+  });
 });
 
 describe("DesignGallery archived and reports", () => {
@@ -241,6 +305,45 @@ describe("DesignCardMenu", () => {
     await press(second, "确认删除");
     expect(host.calls.find(call => call.name === "project-notes.design-library.clean")!.input).toEqual({ key: "note-task-1", slug: "home", confirm: true });
     await act(async () => second.unmount());
+  });
+
+  it("changes design lifecycle state and archive status manually without launching implementation or agents", async () => {
+    const onClose = vi.fn();
+    host.handlers.set("project-notes.design-library.update-meta", async (input: unknown) => ({ key: "note-task-1", slug: "home", ...(input as object) }));
+    const renderer = await render(createElement(DesignCardMenu, {
+      theme, design: design({ lifecycleState: "in_review", archived: false }), pools: [], tasks: [], poolNameOf,
+      onClose, onOpenCanvas: () => undefined, onExport: () => undefined,
+    }));
+    expect(labels(renderer)).toContain("调整状态");
+    await press(renderer, "调整状态");
+    expect(labels(renderer)).toContain("返回菜单");
+    await press(renderer, "返回菜单");
+    expect(labels(renderer)).toContain("打开画布");
+    await press(renderer, "调整状态");
+    expect(JSON.stringify(renderer.toJSON())).toContain("不触发实施");
+    const approveOpt = renderer.root.findAll(node => is(node, "Pressable") && node.props.testID === "design-status-option-approved")[0]!;
+    await act(async () => { approveOpt.props.onPress(); });
+    expect(host.calls).toEqual([{
+      name: "project-notes.design-library.update-meta",
+      input: { key: "note-task-1", slug: "home", lifecycleState: "approved", archived: false },
+    }]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    await act(async () => renderer.unmount());
+
+    // Opening directly via status badge (initialStep="status") lets the user archive an old design in one tap without a back button.
+    host.calls.length = 0;
+    const direct = await render(createElement(DesignCardMenu, {
+      theme, design: design({ lifecycleState: "drafting", archived: false }), initialStep: "status", pools: [], tasks: [], poolNameOf,
+      onClose, onOpenCanvas: () => undefined, onExport: () => undefined,
+    }));
+    expect(labels(direct)).not.toContain("返回菜单");
+    const archiveOpt = direct.root.findAll(node => is(node, "Pressable") && node.props.testID === "design-status-option-archived")[0]!;
+    await act(async () => { archiveOpt.props.onPress(); });
+    expect(host.calls).toEqual([{
+      name: "project-notes.design-library.update-meta",
+      input: { key: "note-task-1", slug: "home", archived: true },
+    }]);
+    await act(async () => direct.unmount());
   });
 });
 

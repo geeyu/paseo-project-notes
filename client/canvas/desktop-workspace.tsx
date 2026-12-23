@@ -63,8 +63,15 @@ export interface DesktopWorkspaceProps {
   /** State of the lazily loaded desktop canvas chunk. */
   canvasStatus?: { state: "idle" | "loading" | "ready" | "error"; error?: string };
   onRetryCanvas?(): void;
-  /** Optional handle to the mounted canvas stage for transform-based focus and comment reveal. */
-  canvasHandleRef?: RefObject<{ focusBoard?(artboardId: string): void; revealComment?(commentId: string): void; syncComments?(comments: readonly DesignView["comments"][number][]): void } | null>;
+  /** Reports whether the 2D whiteboard stage is actively visible so the host mounts/destroys its iframes on demand. */
+  onCanvasActiveChange?(active: boolean): void;
+  /** Optional handle to the mounted canvas stage for transform-based focus, comment reveal, and design sync. */
+  canvasHandleRef?: RefObject<{
+    focusBoard?(artboardId: string): void;
+    revealComment?(commentId: string): void;
+    syncComments?(comments: readonly DesignView["comments"][number][]): void;
+    syncDesign?(view: DesignView): void;
+  } | null>;
 }
 
 /** Splits a leading two-digit chapter index (e.g. `01 业务流程图`) so sidebar numbers align cleanly in a tabular column. */
@@ -114,6 +121,7 @@ export function DesktopWorkspace({
   sendToAgent,
   canvasStatus,
   onRetryCanvas,
+  onCanvasActiveChange,
   canvasHandleRef,
 }: DesktopWorkspaceProps) {
   const colors = theme.colors;
@@ -191,6 +199,7 @@ export function DesktopWorkspace({
     queryKey: designKey,
     queryFn: () => loadDesign(),
     enabled: Boolean(entry.slug),
+    gcTime: 3 * 60 * 1000,
     retry: false,
     refetchOnWindowFocus: false,
   });
@@ -222,7 +231,8 @@ export function DesktopWorkspace({
     queryFn: () => loadDesign(baselineVersion ?? undefined),
     enabled: Boolean(entry.slug && baselineVersion),
     retry: false,
-    staleTime: Infinity,
+    staleTime: 5 * 60 * 1000,
+    gcTime: 3 * 60 * 1000,
     refetchOnWindowFocus: false,
   });
   const view = query.data ?? null;
@@ -663,6 +673,19 @@ export function DesktopWorkspace({
 
   const showCanvas = mode.kind === "board" && !baselineVersion;
   const selectedReport = mode.kind === "report" ? view?.reports.find(report => report.id === mode.id) ?? null : null;
+
+  // Mount the 2D canvas (and its N artboard iframes) only while the whiteboard stage is actually active;
+  // leaving for overview/present/report or a historical snapshot destroys it immediately to free Renderer RAM.
+  useEffect(() => {
+    onCanvasActiveChange?.(showCanvas);
+    return () => { onCanvasActiveChange?.(false); };
+  }, [showCanvas, onCanvasActiveChange]);
+
+  // Push updated DesignView snapshots from our single 4s version poll into the mounted whiteboard handle.
+  useEffect(() => {
+    if (!showCanvas || !view || canvasStatus?.state !== "ready") return;
+    canvasHandleRef?.current?.syncDesign?.(view);
+  }, [showCanvas, view, canvasStatus?.state, canvasHandleRef]);
 
   const openBoard = (artboardId: string | null = null) => {
     setBaselineVersion(null);
@@ -1194,7 +1217,7 @@ export function DesktopWorkspace({
         </View>
 
         <View style={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative" as never }}>
-          <View ref={hostRef as never} style={{ flex: 1, minHeight: 0, display: showCanvas ? "flex" : "none" }} />
+          {showCanvas ? <View ref={hostRef as never} style={{ flex: 1, minHeight: 0 }} /> : null}
           {showCanvas && canvasStatus && canvasStatus.state !== "ready" && canvasStatus.state !== "idle" ? (
             <View style={{ position: "absolute" as never, top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", gap: 10, backgroundColor: colors.surface0 }}>
               <Text style={{ color: canvasStatus.state === "error" ? danger : muted, fontSize: FONT.small, maxWidth: 420, textAlign: "center" }}>

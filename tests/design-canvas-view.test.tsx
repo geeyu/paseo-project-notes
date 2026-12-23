@@ -93,11 +93,18 @@ beforeEach(() => {
   (globalThis as Record<string, unknown>).__paseoCanvasChunkV1 = { mountCanvas: canvasMock.mountCanvas };
 });
 
+async function activateBoard(renderer: ReturnType<typeof create>) {
+  const boardBtn = renderer.root.findAll(node => (node.type as unknown) === "Pressable" && node.props.accessibilityLabel === "全部画板（白板鸟瞰）")[0];
+  if (!boardBtn) throw new Error("board button not found");
+  await act(async () => { boardBtn.props.onPress(); });
+}
+
 async function mount(props: { rpc?: unknown; entry?: DesignLibraryEntryView; onClose?: () => void; currentAgentId?: string | null } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const element = createElement(QueryClientProvider, { client },
     createElement(DesignCanvasView, { theme, entry: props.entry ?? entry, openAgent: host.openAgent!, ...(props.currentAgentId !== undefined ? { currentAgentId: props.currentAgentId } : {}), ...(props.onClose ? { onClose: props.onClose } : {}), ...(props.rpc ? { rpc: props.rpc } : {}) } as never)) as ReactNode;
   const renderer = await act(async () => create(element as never, { createNodeMock: () => ({}) }));
+  await activateBoard(renderer);
   if (!host.api) throw new Error("canvas did not mount");
   return renderer;
 }
@@ -244,8 +251,9 @@ describe("DesignCanvasView implementation handoff", () => {
     });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const local: DesignLibraryEntryView = { ...entry, noteProjectId: task.projectId, noteRepoId: "repo-1" };
-    await act(async () => create(createElement(QueryClientProvider, { client },
+    const renderer = await act(async () => create(createElement(QueryClientProvider, { client },
       createElement(DesignCanvasView, { theme, entry: local, openAgent: host.openAgent! } as never)) as never, { createNodeMock: () => ({}) }));
+    await activateBoard(renderer);
     const api = host.api;
     if (!api) throw new Error("canvas did not mount");
     let via: "agent" | "chat" = "chat";
@@ -282,8 +290,9 @@ describe("DesignCanvasView implementation handoff", () => {
     });
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const local: DesignLibraryEntryView = { ...entry, noteProjectId: task.projectId };
-    await act(async () => create(createElement(QueryClientProvider, { client },
+    const renderer = await act(async () => create(createElement(QueryClientProvider, { client },
       createElement(DesignCanvasView, { theme, entry: local, openAgent: host.openAgent!, rpc: external } as never)) as never, { createNodeMock: () => ({}) }));
+    await activateBoard(renderer);
     const api = host.api;
     if (!api) throw new Error("canvas did not mount");
     let error: unknown;
@@ -326,6 +335,7 @@ describe("DesignCanvasView implementation handoff", () => {
     const renderer = await act(async () => create(createElement(QueryClientProvider, { client },
       createElement(DesignCanvasView, { theme, entry: unowned, openAgent: host.openAgent! } as never)) as never, { createNodeMock: () => ({}) }));
     expect(renderer).toBeTruthy();
+    await activateBoard(renderer);
     const api = host.api;
     if (!api) throw new Error("canvas did not mount");
     let via: "agent" | "chat" = "chat";

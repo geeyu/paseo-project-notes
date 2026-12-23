@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -31,23 +32,88 @@ interface ImageSize {
   height: number;
 }
 
+export interface CompressToWebpOptions {
+  /** Plugin installation directories whose `node_modules/sharp` is resolved via `createRequire`. */
+  pluginDirs?: readonly string[];
+}
+
 type SharpFn = (typeof import("sharp"))["default"];
-let cachedSharp: Promise<SharpFn> | null = null;
+const SHARP_PACKAGE = "sharp";
+let cachedSharp: SharpFn | null = null;
+
+function configureSharp(resolved: SharpFn): SharpFn {
+  // Prevent libvips from holding native operation caches and spawning an unbounded worker pool inside the daemon.
+  try { resolved.cache?.(false); } catch { /* stubbed in tests */ }
+  try { resolved.concurrency?.(1); } catch { /* stubbed in tests */ }
+  cachedSharp = resolved;
+  return resolved;
+}
+
+function unwrapSharp(mod: unknown): SharpFn | null {
+  if (typeof mod === "function") return mod as SharpFn;
+  if (mod && typeof mod === "object" && typeof (mod as { default?: unknown }).default === "function") {
+    return (mod as { default: SharpFn }).default;
+  }
+  return null;
+}
+
+function candidateSharpDirs(pluginDirs?: readonly string[]): string[] {
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | undefined) => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return;
+    const resolved = path.resolve(trimmed);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    dirs.push(resolved);
+  };
+  for (const dir of pluginDirs ?? []) add(dir);
+  const cli = process.env.PROJECT_NOTES_CLI?.trim();
+  if (cli) add(path.resolve(path.dirname(cli), ".."));
+  add(process.cwd());
+  return dirs;
+}
+
+function isModuleNotFound(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  if (code === "MODULE_NOT_FOUND" || code === "ERR_MODULE_NOT_FOUND") return true;
+  return error instanceof Error && /Cannot find module\b/.test(error.message);
+}
 
 /**
- * Loads `sharp` from `node_modules` at runtime without letting CJS bundlers inline `sharp/dist/sharp.mjs`
- * (which calls `createRequire(import.meta.url)` and fails when bundled to CJS by the Paseo host).
+ * Loads `sharp` from the plugin's own `node_modules` at runtime without letting CJS bundlers inline
+ * `sharp` (which loads native `.node` binaries and fails when bundled to CJS by the Paseo host).
+ * In Paseo's `bundle-evaluator`, injected `require` resolves relative to the host's `app.asar`, so
+ * `createRequire(<pluginDir>/package.json)` is tried first before falling back to ambient resolution.
  */
-function loadSharp(): Promise<SharpFn> {
-  return (cachedSharp ??= (async () => {
-    const pkg = "sharp";
-    if (typeof require === "function") {
-      const mod = require(pkg) as { default?: SharpFn } | SharpFn;
-      return typeof mod === "function" ? mod : mod.default!;
+async function loadSharp(pluginDirs?: readonly string[]): Promise<SharpFn> {
+  if (cachedSharp) return cachedSharp;
+  const errors: unknown[] = [];
+  const searchedDirs = candidateSharpDirs(pluginDirs);
+  for (const dir of searchedDirs) {
+    try {
+      const localRequire = createRequire(path.join(dir, "package.json"));
+      const resolved = unwrapSharp(localRequire(SHARP_PACKAGE));
+      if (resolved) return configureSharp(resolved);
+    } catch (error) {
+      errors.push(error);
     }
-    const mod = (await import(pkg)) as { default?: SharpFn };
-    return mod.default!;
-  })());
+  }
+  try {
+    if (typeof require === "function") {
+      const resolved = unwrapSharp(require(SHARP_PACKAGE));
+      if (resolved) return configureSharp(resolved);
+    }
+    const resolved = unwrapSharp(await import(SHARP_PACKAGE));
+    if (resolved) return configureSharp(resolved);
+  } catch (error) {
+    errors.push(error);
+  }
+  const primary = errors.find((error) => !isModuleNotFound(error)) ?? errors[0];
+  const detail = primary instanceof Error ? primary.message : String(primary ?? "sharp export missing");
+  const hint = searchedDirs.length ? ` (searched plugin dirs: ${searchedDirs.join(", ")})` : "";
+  throw new Error(`Failed to load sharp${hint}: ${detail}`);
 }
 
 export function dimensionsFromBytes(bytes: Uint8Array): ImageSize | null {
@@ -81,8 +147,12 @@ async function decodeViaSips(input: string): Promise<Buffer | null> {
  * Compresses `input` (PNG, JPEG, WebP, GIF, AVIF, or macOS HEIC) to the WebP at `output` in memory via `sharp`
  * (libvips), at most 2048 px wide and normally under 500 KB: quality steps down first, then width halves.
  */
-export async function compressToWebp(input: string, output: string): Promise<CompressedImage> {
-  const sharp = await loadSharp();
+export async function compressToWebp(
+  input: string,
+  output: string,
+  options?: CompressToWebpOptions,
+): Promise<CompressedImage> {
+  const sharp = await loadSharp(options?.pluginDirs);
   let sourceBytes: Buffer = await readFile(input);
 
   let sourceWidth = 0;

@@ -23,8 +23,8 @@
 
 ## 环境要求
 
-- **Paseo Daemon**：`>= 0.22.2`
-- **Paseo Mobile / Desktop App**：`>= 0.22.2`
+- **Paseo Daemon**：`>= 0.22.0`
+- **Paseo Mobile / Desktop App**：`>= 0.22.0`
 - **Node.js**：`>= 22`（从 Git 安装或本地构建时需主机具备 `npm` 与公共 npm 仓库访问权限）
 - **外部依赖**：无。不需要任何账号、API Token 或外部私有二进制工具；启动任务时直接使用 Paseo 中已配置的 Provider 与 Agent Profiles。
 

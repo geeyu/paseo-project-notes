@@ -27,11 +27,15 @@ export const fullTranslations: PluginTranslations<FullResource> | null =
     ? defineSdkTranslations({ resources: FULL_RESOURCES })
     : null;
 
+let stopFollowingFullText: (() => void) | null = null;
+
 /**
  * Binds the full catalog inside a lazy chunk directly to Paseo's native `client.i18n` (zero RPC round-trips),
- * staying synchronized whenever the resident stub's language changes.
+ * staying synchronized whenever the resident stub's language changes without stacking subscriptions across reloads.
  */
-export function followFullText(paseoI18n: PluginI18n | undefined, source: TextSource | undefined): void {
+export function followFullText(paseoI18n: PluginI18n | undefined, source: TextSource | undefined): () => void {
+  stopFollowingFullText?.();
+  stopFollowingFullText = null;
   const apply = () => {
     const locale = paseoI18n?.locale || source?.translator().language || "zh-CN";
     if (paseoI18n && fullTranslations) {
@@ -45,5 +49,11 @@ export function followFullText(paseoI18n: PluginI18n | undefined, source: TextSo
     bindTranslator(createTranslator(isEn ? "en" : "zh-CN", layers));
   };
   apply();
-  source?.subscribe(apply);
+  const unsubscribe = source?.subscribe(apply);
+  const stop = () => {
+    if (stopFollowingFullText === stop) stopFollowingFullText = null;
+    unsubscribe?.();
+  };
+  stopFollowingFullText = stop;
+  return stop;
 }

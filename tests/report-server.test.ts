@@ -73,7 +73,7 @@ describe("createReportServer", () => {
       const csp = String(home.headers["content-security-policy"]);
       expect(csp).toContain("default-src 'none'");
       expect(csp).toContain("frame-ancestors 'none'");
-      expect(csp).toContain("base-uri 'none'");
+      expect(csp).toContain("base-uri 'self'");
       expect(csp).toContain("form-action 'none'");
       expect(csp).toContain("object-src 'none'");
       expect(csp).toContain("connect-src 'none'");
@@ -220,15 +220,24 @@ describe("createReportHubServer", () => {
       expect(sIndex.headers["content-type"]).toContain("text/html");
       expect(sIndex.body).toContain("分享中心");
       expect(sIndex.body).toContain("导出");
-      expect(sIndex.body).toContain(`/s/${shareId}/?from=hub`);
+      expect(sIndex.body).toContain(`href="${shareId}/?from=hub"`);
+      expect(sIndex.body).not.toContain(`href="/s/${shareId}/`);
       const rootIndex = await request(hub.port, "/");
       expect(rootIndex.status).toBe(200);
       expect(rootIndex.body).toContain("分享中心");
+      expect(rootIndex.body).toContain(`href="s/${shareId}/?from=hub"`);
+      expect(rootIndex.body).not.toContain(`href="/s/${shareId}/`);
+      const hubScripts = [...rootIndex.body.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(m => m[1]!);
+      expect(hubScripts.length).toBeGreaterThan(0);
+      for (const s of hubScripts) expect(() => new Function(s)).not.toThrow();
       await mkdir(path.join(dir, "designs", "demo"), { recursive: true });
-      await writeFile(path.join(dir, "designs", "demo", "page.html"), "<!doctype html><p>board</p>", "utf8");
+      await writeFile(path.join(dir, "designs", "demo", "base.css"), "body{color:#123456;}", "utf8");
+      await writeFile(path.join(dir, "designs", "demo", "page.html"), '<!doctype html><head><link rel="stylesheet" href="base.css"></head><p>board</p>', "utf8");
       const board = await request(hub.port, `/s/${shareId}/designs/demo/page.html`);
       expect(board.status).toBe(200);
       expect(board.headers["content-security-policy"]).toContain("frame-ancestors 'self'");
+      expect(board.body).toContain("<style>body{color:#123456;}</style>");
+      expect(board.body).not.toContain('href="base.css"');
       expect((await request(hub.port, `/s/${"1".repeat(32)}/index.html`)).status).toBe(404);
 
       await writeFile(recordsFile, JSON.stringify({ version: 1, exports: [{ ...record, status: "stopped" }] }), "utf8");

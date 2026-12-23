@@ -1,10 +1,13 @@
 import type { ExportSnapshot, ReportArtboard, ReportDesign, ReportStage } from "./report";
 import { escapeHtml, safeJsonForScript } from "./html-utils";
+import { PRECISION_TOKENS_CSS } from "./precision-tokens";
 
 /**
- * The single-design share workbench: a read-only, offline, self-contained page with the same information
- * architecture as the design panel — overview, chapter directory, real interactive artboards, attached reports
- * and comments. Inline CSS/JS only; no remote font, script or image.
+ * The single-design share workbench: a read-only, offline, self-contained reader built on the
+ * Obsidian & Porcelain precision design system — overview, collapsible outline, continuous
+ * presentation deck, single-artboard inspection, attached reports and comments.
+ * Seamlessly collapses duplicate chrome when embedded inside Keyway (`html.kw-embed`).
+ * Inline CSS/JS only; zero remote fonts, scripts or images.
  */
 
 const REPORT_KIND_LABEL: Record<string, string> = { research: "调研", review: "评审", verify: "验证", note: "备注" }; // i18n-ignore
@@ -13,18 +16,76 @@ const DESIGN_SHARE_FRAME_MARKER = "/*design-share-frame/1*/";
 
 /**
  * Lightweight inline script injected into copied HTML artboards inside an export bundle so the sandboxed
- * viewer (`sandbox="allow-scripts"`, opaque origin) can size each artboard to its real document height
- * without truncating tall pages or triggering `100vh` resize loops. No-ops when opened directly in a tab.
+ * viewer (`sandbox="allow-scripts"`, opaque origin) can:
+ * 1. Hide redundant top-level prototype-switcher ribbons (`<nav class="proto-ribbon">` etc.) whose links
+ *    duplicate the outer share workbench's chapter directory (kept intact when opened directly in a tab).
+ * 2. Neutralize `100vh`/`100dvh` height rules so sibling headers/margins never trigger infinite auto-height
+ *    expansion loops up to 24000px.
+ * 3. Size each artboard to its real document height, forward arrow-key navigation, and route intra-artboard
+ *    `data-dc-link` / relative `.html` links to the parent workbench instead of navigating a single iframe.
  */
 export const DESIGN_SHARE_FRAME_SCRIPT = [
   DESIGN_SHARE_FRAME_MARKER,
   "(function(){if(!window.parent||window.parent===window)return;",
   "var M='design-share/1',last=-1,timer=0;",
+  "function isProtoRibbon(el){",
+  "if(!el||el.nodeType!==1)return false;",
+  "var tag=el.tagName;if(tag==='SCRIPT'||tag==='STYLE'||tag==='LINK')return false;",
+  "var cls=typeof el.className==='string'?el.className:'';",
+  "var aria=el.getAttribute('aria-label')||'';",
+  "var dcId=el.getAttribute('data-dc-id')||'';",
+  "var explicit=/\\b(?:proto-ribbon|canvas-nav|artboard-nav|deck-nav|prototype-nav)\\b/i.test(cls)||/画布导航|原型导航|页面切换|artboard\\s*nav/i.test(aria)||/^(?:ribbon|proto-ribbon|canvas-nav)$/i.test(dcId);", // i18n-ignore
+  "if(tag!=='NAV'&&!explicit)return false;",
+  "if(el.querySelector('h1,input,select,textarea'))return false;",
+  "var links=el.querySelectorAll('a');if(links.length<2)return false;",
+  "var hit=0;for(var i=0;i<links.length;i+=1){",
+  "var a=links[i],href=(a.getAttribute('href')||'').trim();",
+  "if(a.hasAttribute('data-dc-link')||(href&&!/^(?:[a-z][a-z0-9+.-]*:|\\/\\/|#)/i.test(href)&&/\\.html?(?:[?#].*)?$/i.test(href)))hit+=1;",
+  "}",
+  "return hit>=2&&hit/links.length>=0.75;",
+  "}",
+  "function hideProtoRibbon(){",
+  "var b=document.body;if(!b)return;",
+  "for(var i=0;i<b.children.length;i+=1){",
+  "var el=b.children[i];if(!el||el.tagName==='SCRIPT'||el.tagName==='STYLE'||el.tagName==='LINK')continue;",
+  "if(isProtoRibbon(el)){el.setAttribute('data-share-hidden-nav','1');el.style.setProperty('display','none','important');}",
+  "break;",
+  "}",
+  "}",
+  "function neutralizeRules(rules){",
+  "if(!rules)return;",
+  "for(var i=0;i<rules.length;i+=1){",
+  "var r=rules[i];if(!r)continue;",
+  "if(r.style){",
+  "var mh=r.style.getPropertyValue('min-height');",
+  "if(mh&&/\\d(?:d|s|l)?vh\\b/i.test(mh))r.style.setProperty('min-height','0px',r.style.getPropertyPriority('min-height'));",
+  "var h=r.style.getPropertyValue('height');",
+  "if(h&&/^100(?:\\.0+)?(?:d|s|l)?vh$/i.test(h.trim()))r.style.setProperty('height','auto',r.style.getPropertyPriority('height'));",
+  "}",
+  "if(r.cssRules)neutralizeRules(r.cssRules);",
+  "}",
+  "}",
+  "function neutralizeVh(){",
+  "if(!document.getElementById('__dc_share_vh_fix')){",
+  "var st=document.createElement('style');st.id='__dc_share_vh_fix';",
+  "st.textContent='html,body{height:auto!important;min-height:0!important;}';",
+  "(document.head||document.documentElement).appendChild(st);",
+  "}",
+  "var sheets=document.styleSheets||[];",
+  "for(var i=0;i<sheets.length;i+=1){try{neutralizeRules(sheets[i].cssRules);}catch(e){}}",
+  "var nodes=document.querySelectorAll('[style*=\"vh\"]');",
+  "for(var j=0;j<nodes.length;j+=1){",
+  "var s=nodes[j].style;",
+  "if(s.minHeight&&/\\d(?:d|s|l)?vh\\b/i.test(s.minHeight))s.minHeight='0px';",
+  "if(s.height&&/^100(?:\\.0+)?(?:d|s|l)?vh$/i.test(s.height.trim()))s.height='auto';",
+  "}",
+  "}",
+  "function prepare(){hideProtoRibbon();neutralizeVh();}",
   "function measure(){",
   "var b=document.body,d=document.documentElement;if(!b)return 0;",
   "var bottom=0,ch=b.children;",
   "for(var i=0;i<ch.length;i+=1){",
-  "var el=ch[i];if(!el||el.tagName==='SCRIPT'||el.tagName==='STYLE')continue;",
+  "var el=ch[i];if(!el||el.tagName==='SCRIPT'||el.tagName==='STYLE'||el.tagName==='LINK')continue;",
   "var cs=getComputedStyle(el);if(cs.display==='none'||cs.position==='fixed')continue;",
   "var r=el.getBoundingClientRect(),mb=parseFloat(cs.marginBottom)||0;",
   "var end=r.bottom+window.scrollY+mb;if(end>bottom)bottom=end;",
@@ -36,7 +97,7 @@ export const DESIGN_SHARE_FRAME_SCRIPT = [
   "if(contentH>0&&bh<=window.innerHeight+extra+4&&dh<=window.innerHeight+extra+4)return contentH;",
   "return Math.ceil(Math.max(contentH,bh,dh));",
   "}",
-  "function send(){if(timer){clearTimeout(timer);timer=0;}var h=measure();if(!h||Math.abs(h-last)<2)return;last=h;try{window.parent.postMessage({mark:M,type:'size',height:h},'*');}catch(e){}}",
+  "function send(){if(timer){clearTimeout(timer);timer=0;}prepare();var h=measure();if(!h||Math.abs(h-last)<2)return;last=h;try{window.parent.postMessage({mark:M,type:'size',height:h},'*');}catch(e){}}",
   "function schedule(){if(!timer)timer=setTimeout(send,16);}",
   "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',send);else send();",
   "window.addEventListener('load',function(){send();setTimeout(send,120);});window.addEventListener('resize',schedule);",
@@ -44,6 +105,7 @@ export const DESIGN_SHARE_FRAME_SCRIPT = [
   "if(typeof ResizeObserver==='function'){var ro=new ResizeObserver(schedule);if(document.documentElement)ro.observe(document.documentElement);if(document.body)ro.observe(document.body);}",
   "if(typeof MutationObserver==='function'){var mo=new MutationObserver(schedule);mo.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,characterData:true});}",
   "window.addEventListener('message',function(ev){if(ev.data&&ev.data.mark===M&&ev.data.type==='ping'){last=-1;send();}});",
+  "document.addEventListener('click',function(ev){if(ev.defaultPrevented||ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey||ev.button!==0)return;var a=ev.target&&ev.target.closest?ev.target.closest('a[data-dc-link],a[href]'):null;if(!a||a.getAttribute('target')==='_blank')return;var dc=(a.getAttribute('data-dc-link')||'').trim();var href=(a.getAttribute('href')||'').trim();var target=dc;if(!target&&href&&!/^(?:[a-z][a-z0-9+.-]*:|\\/\\/|#)/i.test(href)&&/\\.html?(?:[?#].*)?$/i.test(href))target=href.replace(/^\\.\\//,'').split(/[?#]/)[0];if(!target)return;ev.preventDefault();try{window.parent.postMessage({mark:M,type:'nav-board',target:target},'*');}catch(e){}},true);",
   "document.addEventListener('keydown',function(ev){if(ev.key!=='ArrowLeft'&&ev.key!=='ArrowRight')return;var tag=(ev.target&&ev.target.tagName)||'';if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;try{window.parent.postMessage({mark:M,type:'nav',delta:ev.key==='ArrowRight'?1:-1},'*');}catch(e){}});",
   "})();",
 ].join("");
@@ -62,27 +124,23 @@ export function injectDesignShareFrameScript(html: string): string {
 // Labels inside the offline share page are report data, always in Chinese regardless of plugin language.
 const L = {
   stageFallback: "画板", // i18n-ignore
-  stageDefault: "章节", // i18n-ignore
   approved: "已确认", // i18n-ignore
   pending: "待确认", // i18n-ignore
   revising: "修订中", // i18n-ignore
   draft: "草稿", // i18n-ignore
   navEmpty: "本章暂无画板", // i18n-ignore
   attachedReports: "内附报告", // i18n-ignore
-  navOverview: "00 总览与决策", // i18n-ignore
-  navDeck: "演讲模式（逐页连播）", // i18n-ignore
-  modeDeck: "演讲模式", // i18n-ignore
-  modeSingle: "单页模式", // i18n-ignore
-  deckHint: "从上到下连贯浏览 · ← / → 切页 · 可直接点击原型交互", // i18n-ignore
-  deckCountPrefix: "共 ", // i18n-ignore
+  navOverview: "总览与决策", // i18n-ignore
+  modeOverview: "总览", // i18n-ignore
+  modeDeck: "演讲", // i18n-ignore
+  modeSingle: "单页", // i18n-ignore
   deckCountSuffix: " 页画板", // i18n-ignore
   deckOpenSingle: "单页查看", // i18n-ignore
-  deckCopyLink: "复制定位", // i18n-ignore
+  deckCopyLink: "复制定位链接", // i18n-ignore
   deckCopied: "已复制", // i18n-ignore
-  deckBackTop: "↑ 顶部", // i18n-ignore
-  hubBack: "‹ 分享中心", // i18n-ignore
-  deckViewOverview: "查看总览与决策", // i18n-ignore
-  deckDirUp: "演讲 · 目录 ▴", // i18n-ignore
+  deckBackTop: "顶部", // i18n-ignore
+  hubBack: "分享中心", // i18n-ignore
+  deckViewOverview: "总览与决策", // i18n-ignore
   overviewGoal: "设计目标", // i18n-ignore
   overviewSummary: "概要", // i18n-ignore
   overviewAudience: "目标用户", // i18n-ignore
@@ -104,23 +162,26 @@ const L = {
   commentSent: "已发送", // i18n-ignore
   commentPending: "待处理", // i18n-ignore
   resolutionResult: "处理结果", // i18n-ignore
-  navToggleLabel: "收起或展开目录", // i18n-ignore
+  navToggleLabel: "收起或展开目录 ([)", // i18n-ignore
   directory: "目录", // i18n-ignore
-  zoomFit: "适应屏幕", // i18n-ignore
-  zoomActual: "1:1 尺寸", // i18n-ignore
-  openNewWindow: "新窗口打开", // i18n-ignore
-  openFullPage: "全屏原页", // i18n-ignore
+  zoomFit: "适应", // i18n-ignore
+  zoomActual: "1:1", // i18n-ignore
+  openNewWindow: "新窗口打开原页", // i18n-ignore
+  openFullPage: "原页", // i18n-ignore
   comments: "批注", // i18n-ignore
+  themeToggle: "切换浅色 / 深色主题", // i18n-ignore
   directoryLabel: "章节目录", // i18n-ignore
-  prevPage: "‹ 上一页", // i18n-ignore
-  nextPage: "下一页 ›", // i18n-ignore
+  prevPage: "上一页", // i18n-ignore
+  nextPage: "下一页", // i18n-ignore
   stagePreview: "画板预览", // i18n-ignore
   closeComments: "关闭批注", // i18n-ignore
   closeDirectory: "关闭目录", // i18n-ignore
-  dirDown: "目录 ▾", // i18n-ignore
-  dirUpSuffix: " 目录 ▴", // i18n-ignore
-  reportDirUp: "报告 · 目录 ▴", // i18n-ignore
-  overviewDirUp: "总览 · 目录 ▴", // i18n-ignore
+  dirDown: "目录", // i18n-ignore
+  viewModeLabel: "视图模式", // i18n-ignore
+  zoomModeLabel: "缩放模式", // i18n-ignore
+  dirUpSuffix: " 目录", // i18n-ignore
+  reportDirUp: "报告 · 目录", // i18n-ignore
+  overviewDirUp: "总览 · 目录", // i18n-ignore
   verdictPass: "通过", // i18n-ignore
   verdictNotes: "通过但有备注", // i18n-ignore
   verdictBlocked: "阻塞", // i18n-ignore
@@ -180,27 +241,38 @@ function statusOf(design: ReportDesign): { label: string; tone: "success" | "war
   return { label: L.draft, tone: "neutral" };
 }
 
+function stripLeadingNumber(text: string): string {
+  const stripped = text.replace(/^\d{1,2}[\s.、·:-]+/, "").trim();
+  return stripped || text;
+}
+
 function renderNavGroup(groups: StageGroup[], design: ReportDesign): string {
+  let seq = 0;
   const stageMarkup = groups.map((group, index) => {
-    const boards = group.artboards.length
-      ? group.artboards.map(artboard => `<button type="button" class="nav-board" data-goto="board" data-id="${escapeHtml(artboard.id)}"><span class="nav-label">${escapeHtml(artboard.title)}</span></button>`).join("")
-      : `<div class="nav-empty">${L.navEmpty}</div>`;
     const number = String(index + 1).padStart(2, "0");
-    const title = group.stage.title.startsWith(number) || /^\d/.test(group.stage.title) ? group.stage.title : `${number} ${group.stage.title}`;
+    const stageTitle = group.stage.title.startsWith(number) || /^\d/.test(group.stage.title) ? group.stage.title : `${number} ${group.stage.title}`;
+    const singleNearDup = group.artboards.length === 1 && isNearDuplicateSubtitle(group.stage.title, group.artboards[0]!.title);
+    const boards = group.artboards.length
+      ? group.artboards.map(artboard => {
+          seq += 1;
+          const idxLabel = String(seq).padStart(2, "0");
+          const displayTitle = stripLeadingNumber(artboard.title);
+          return `<button type="button" class="nav-item nav-board" data-goto="board" data-id="${escapeHtml(artboard.id)}" title="${escapeHtml(artboard.title)}"><span class="nav-seq mono">${idxLabel}</span><span class="nav-label">${escapeHtml(displayTitle)}</span></button>`;
+        }).join("")
+      : `<div class="nav-empty">${L.navEmpty}</div>`;
     return `<div class="nav-stage">
-  <div class="nav-stage-title">${escapeHtml(title)}</div>
-  ${group.stage.summary ? `<div class="nav-stage-summary">${escapeHtml(group.stage.summary)}</div>` : ""}
+  ${singleNearDup ? "" : `<div class="nav-stage-title">${escapeHtml(stageTitle)}</div>`}
   ${boards}
 </div>`;
   }).join("\n");
   const reports = design.reports?.length
     ? `<div class="nav-stage">
   <div class="nav-stage-title">${L.attachedReports}</div>
-  ${design.reports.map(report => `<button type="button" class="nav-report" data-goto="report" data-id="${escapeHtml(report.id)}"><span class="nav-label">${escapeHtml(report.title)}</span><span class="nav-kind">${escapeHtml(REPORT_KIND_LABEL[report.kind] ?? report.kind)}</span></button>`).join("")}
+  ${design.reports.map(report => `<button type="button" class="nav-item nav-report" data-goto="report" data-id="${escapeHtml(report.id)}"><span class="nav-label">${escapeHtml(report.title)}</span><span class="nav-kind">${escapeHtml(REPORT_KIND_LABEL[report.kind] ?? report.kind)}</span></button>`).join("")}
 </div>`
     : "";
-  return `<button type="button" class="nav-overview" data-goto="overview"><span class="nav-label">${L.navOverview}</span></button>
-<button type="button" class="nav-deck active" data-goto="deck"><span class="nav-label">${L.navDeck}</span></button>
+  return `<button type="button" class="nav-item nav-overview" data-goto="overview"><span class="nav-seq mono">00</span><span class="nav-label">${L.navOverview}</span></button>
+<div class="nav-divider" aria-hidden="true"></div>
 ${stageMarkup}
 ${reports}`;
 }
@@ -228,31 +300,38 @@ function renderDeckHtml(design: ReportDesign, groups: StageGroup[]): string {
   const overview = design.overview;
   const summary = overview?.goal ?? overview?.summary ?? design.description ?? "";
   const hasOverview = Boolean(summary || (design.workflow?.decisions?.length ?? 0) > 0 || (overview?.inScope?.length ?? 0) > 0);
-  const hero = `<header class="deck-hero">
+  const hero = summary || hasOverview
+    ? `<header class="deck-hero">
   <div class="deck-hero-main">
-    <div class="deck-hero-title-row"><h2>${escapeHtml(design.title || L.stageFallback)}</h2><span class="tag tag-success">${L.deckCountPrefix}${total}${L.deckCountSuffix}</span></div>
+    <div class="deck-hero-title-row"><h2>${escapeHtml(design.title || L.stageFallback)}</h2><span class="chip mono">${total}${L.deckCountSuffix}</span></div>
     ${summary ? `<p class="deck-hero-desc">${escapeHtml(summary)}</p>` : ""}
-    <div class="deck-hero-hint">${L.deckHint}</div>
   </div>
-  ${hasOverview ? `<button type="button" class="pill-btn" data-goto="overview">${L.deckViewOverview}</button>` : ""}
-</header>`;
+  ${hasOverview ? `<button type="button" class="btn-sec" data-goto="overview">${L.deckViewOverview}</button>` : ""}
+</header>`
+    : "";
   if (!total) return `${hero}<div class="empty-state">${L.emptyOverview}</div>`;
   const frameLoading = total <= 12 ? "" : ' loading="lazy"';
   const cards = ordered.map(({ artboard, stageTitle }, index) => {
     const src = artboardSrc(artboard, design);
-    const num = `${String(index + 1).padStart(2, "0")} / ${String(total).padStart(2, "0")}`;
+    const num = `${String(index + 1).padStart(2, "0")}/${String(total).padStart(2, "0")}`;
+    const displayTitle = stripLeadingNumber(artboard.title);
     return `<article class="deck-card" id="deck-card-${escapeHtml(artboard.id)}" data-deck-board="${escapeHtml(artboard.id)}">
   <div class="deck-card-head">
-    <span class="deck-num">${num}</span>
+    <span class="deck-num mono">${num}</span>
     <div class="deck-card-meta">
-      <h3>${escapeHtml(artboard.title)}</h3>
-      ${stageTitle ? `<div class="deck-card-sub">${escapeHtml(stageTitle)}</div>` : ""}
-      ${artboard.note ? `<div class="deck-card-note">${escapeHtml(artboard.note)}</div>` : ""}
+      <h3>${escapeHtml(displayTitle)}</h3>
+      ${stageTitle ? `<span class="deck-card-sub">${escapeHtml(stageTitle)}</span>` : ""}
     </div>
     <div class="deck-card-actions">
-      <button type="button" class="pill-btn" data-copy-board="${escapeHtml(artboard.id)}">${L.deckCopyLink}</button>
-      <button type="button" class="pill-btn" data-single-board="${escapeHtml(artboard.id)}">${L.deckOpenSingle}</button>
-      <a class="pill-btn" href="${escapeHtml(src)}" target="_blank" rel="noopener">${L.openNewWindow}</a>
+      <button type="button" class="card-icon-btn" data-copy-board="${escapeHtml(artboard.id)}" title="${L.deckCopyLink}" aria-label="${L.deckCopyLink}">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+      </button>
+      <button type="button" class="card-icon-btn" data-single-board="${escapeHtml(artboard.id)}" title="${L.deckOpenSingle}" aria-label="${L.deckOpenSingle}">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" x2="14" y1="3" y2="10"/><line x1="3" x2="10" y1="21" y2="14"/></svg>
+      </button>
+      <a class="card-icon-btn" href="${escapeHtml(src)}" target="_blank" rel="noopener" title="${L.openNewWindow}" aria-label="${L.openNewWindow}">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+      </a>
     </div>
   </div>
   <div class="deck-stage-wrap" data-deck-wrap="${escapeHtml(artboard.id)}">
@@ -279,12 +358,12 @@ function renderOverviewHtml(design: ReportDesign, groups: StageGroup[]): string 
     if (goal) parts.push(`<div class="ov-block"><div class="ov-label">${L.overviewGoal}</div><p>${escapeHtml(goal)}</p></div>`);
     if (summary && summary !== goal) parts.push(`<div class="ov-block"><div class="ov-label">${L.overviewSummary}</div><p>${escapeHtml(summary)}</p></div>`);
     if (audience) parts.push(`<div class="ov-block"><div class="ov-label">${L.overviewAudience}</div><p>${escapeHtml(audience)}</p></div>`);
-    cards.push(`<article class="card ov-wide"><h2>${L.overviewGoalSummary}</h2>${parts.join("")}</article>`);
+    cards.push(`<article class="panel ov-wide"><h2>${L.overviewGoalSummary}</h2>${parts.join("")}</article>`);
   }
   if (inScope.length || outOfScope.length) {
     cards.push(`<div class="ov-grid">
-  ${inScope.length ? `<article class="card"><h2>${L.scope}</h2><ul class="check-list">${inScope.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul></article>` : ""}
-  ${outOfScope.length ? `<article class="card"><h2>${L.outOfScope}</h2><ul class="check-list muted-list">${outOfScope.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul></article>` : ""}
+  ${inScope.length ? `<article class="panel"><h2>${L.scope}</h2><ul class="check-list">${inScope.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul></article>` : ""}
+  ${outOfScope.length ? `<article class="panel"><h2>${L.outOfScope}</h2><ul class="check-list muted-list">${outOfScope.map(item => `<li>${escapeHtml(item)}</li>`).join("")}</ul></article>` : ""}
 </div>`);
   }
   const decisions = design.workflow?.decisions ?? [];
@@ -299,7 +378,7 @@ function renderOverviewHtml(design: ReportDesign, groups: StageGroup[]): string 
 </div>`;
       }).join("");
       const chosenLabel = resolved && decision.chosenOptionId ? decision.options.find(option => option.id === decision.chosenOptionId)?.label : undefined;
-      return `<article class="card decision-card">
+      return `<article class="panel decision-card">
   <div class="decision-head"><h3>${escapeHtml(decision.title)}</h3><span class="tag ${resolved ? "tag-success" : "tag-warning"}">${resolved ? L.decided : L.pendingDecision}</span></div>
   ${decision.context ? `<p class="muted">${escapeHtml(decision.context)}</p>` : ""}
   ${options ? `<div class="decision-options">${options}</div>` : ""}
@@ -307,7 +386,7 @@ function renderOverviewHtml(design: ReportDesign, groups: StageGroup[]): string 
   ${decision.resolutionNote ? `<div class="resolution-note"><span>${L.conclusion}</span>${escapeHtml(decision.resolutionNote)}</div>` : ""}
 </article>`;
     }).join("\n");
-    cards.push(`<section class="ov-section"><h2 class="section-title">${L.decisions} (${decisions.length})</h2><div class="decision-list">${decisionCards}</div></section>`);
+    cards.push(`<section class="ov-section"><h2 class="section-title">${L.decisions} <span class="mono muted-inline">${decisions.length}</span></h2><div class="decision-list">${decisionCards}</div></section>`);
   }
   if (groups.length) {
     const stageCards = groups.map((group, index) => {
@@ -316,8 +395,8 @@ function renderOverviewHtml(design: ReportDesign, groups: StageGroup[]): string 
       const boards = group.artboards.length
         ? group.artboards.map(artboard => `<button type="button" class="board-chip" data-goto="board" data-id="${escapeHtml(artboard.id)}">${escapeHtml(artboard.title)}</button>`).join("")
         : `<span class="muted">${L.navEmpty}</span>`;
-      return `<article class="card stage-card">
-  <div class="stage-card-head"><h3>${escapeHtml(title)}</h3><span class="muted">${group.artboards.length} ${L.boardUnit}</span></div>
+      return `<article class="panel stage-card">
+  <div class="stage-card-head"><h3>${escapeHtml(title)}</h3><span class="muted mono">${group.artboards.length} ${L.boardUnit}</span></div>
   ${group.stage.summary ? `<p class="muted">${escapeHtml(group.stage.summary)}</p>` : ""}
   <div class="board-chips">${boards}</div>
 </article>`;
@@ -325,7 +404,7 @@ function renderOverviewHtml(design: ReportDesign, groups: StageGroup[]): string 
     cards.push(`<section class="ov-section"><h2 class="section-title">${L.chapters}</h2><div class="stage-list">${stageCards}</div></section>`);
   }
   if (design.reports?.length) {
-    const reports = design.reports.map(report => `<button type="button" class="card report-card" data-goto="report" data-id="${escapeHtml(report.id)}">
+    const reports = design.reports.map(report => `<button type="button" class="panel report-card" data-goto="report" data-id="${escapeHtml(report.id)}">
   <div class="report-card-head"><h3>${escapeHtml(report.title)}</h3><span class="tag">${escapeHtml(REPORT_KIND_LABEL[report.kind] ?? report.kind)}</span></div>
   ${report.summary ? `<p class="muted">${escapeHtml(report.summary)}</p>` : ""}
 </button>`).join("");
@@ -342,7 +421,7 @@ function renderCommentsHtml(design: ReportDesign): string {
     const artboard = design.artboards.find(item => item.id === comment.artboardId);
     const status = comment.status === "resolved" ? L.commentResolved : comment.status === "sent" ? L.commentSent : L.commentPending;
     return `<article class="comment-card">
-  <div class="comment-head"><span class="comment-number">#${comment.number ?? "·"}</span><span class="tag ${comment.status === "resolved" ? "tag-success" : "tag-warning"}">${status}</span>${artboard ? `<button type="button" class="comment-board" data-goto="board" data-id="${escapeHtml(artboard.id)}">${escapeHtml(artboard.title)}</button>` : ""}</div>
+  <div class="comment-head"><span class="comment-number mono">#${comment.number ?? "·"}</span><span class="tag ${comment.status === "resolved" ? "tag-success" : "tag-warning"}">${status}</span>${artboard ? `<button type="button" class="comment-board" data-goto="board" data-id="${escapeHtml(artboard.id)}">${escapeHtml(artboard.title)}</button>` : ""}</div>
   <p class="comment-body">${escapeHtml(comment.body)}</p>
   ${comment.resolution ? `<div class="resolution-note"><span>${L.resolutionResult}</span>${escapeHtml(comment.resolution)}</div>` : ""}
 </article>`;
@@ -362,7 +441,9 @@ export function renderDesignShareHtml(snapshot: ExportSnapshot, design: ReportDe
     title,
     boards: allBoards.map(artboard => ({
       id: artboard.id,
+      file: artboard.file,
       title: artboard.title,
+      displayTitle: stripLeadingNumber(artboard.title),
       src: artboardSrc(artboard, design),
       width: artboard.width && artboard.width > 0 ? artboard.width : 1440,
       height: artboard.height && artboard.height > 0 ? artboard.height : undefined,
@@ -383,219 +464,688 @@ export function renderDesignShareHtml(snapshot: ExportSnapshot, design: ReportDe
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#ffffff">
+<script>(function(){try{if(window.self!==window.top)document.documentElement.classList.add("kw-embed");}catch(e){document.documentElement.classList.add("kw-embed");}})();</script>
 <title>${escapeHtml(snapshot.title)}</title>
 <style>
-:root { color-scheme: light dark; --bg:#f6f7f9; --surface:#ffffff; --ink:#1c2430; --muted:#647083; --line:#e4e7ec; --accent:#2f6f4e; --accent-soft:#eaf3ee; --accent-line:#b7d4c4; --warn:#b45309; --warn-soft:#fdf3e7; --info:#2563eb; --info-soft:#eaf1ff; --shadow:0 10px 30px rgba(16,24,40,.08); }
-@media (prefers-color-scheme: dark) { :root { --bg:#11151c; --surface:#181e28; --ink:#e8edf4; --muted:#9aa7b8; --line:#2a3442; --accent:#7fb597; --accent-soft:#1c2b24; --accent-line:#355446; --warn:#f2b45c; --warn-soft:#32271a; --info:#8ab1ff; --info-soft:#1c2740; --shadow:0 10px 30px rgba(0,0,0,.35); } }
-* { box-sizing: border-box; }
+${PRECISION_TOKENS_CSS}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 [hidden] { display: none !important; }
-html, body { margin:0; padding:0; width:100%; height:100%; }
-body { background:var(--bg); color:var(--ink); font:14px/1.6 system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; display:grid; grid-template-columns:248px minmax(0,1fr); grid-template-rows:52px minmax(0,1fr); overflow:hidden; }
-button { font:inherit; color:inherit; cursor:pointer; }
-.topbar { grid-column:1 / -1; display:flex; align-items:center; gap:12px; padding:0 16px; background:var(--surface); border-bottom:1px solid var(--line); z-index:20; min-height:52px; }
-.topbar .title-wrap { display:flex; align-items:center; gap:10px; min-width:0; flex:1; }
-.topbar h1 { margin:0; font-size:15px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.badge { display:inline-flex; align-items:center; padding:2px 9px; border-radius:999px; font-size:12px; font-weight:600; white-space:nowrap; background:var(--surface); border:1px solid var(--line); color:var(--muted); }
-.badge.success { background:var(--accent-soft); border-color:var(--accent-line); color:var(--accent); }
-.badge.warning { background:var(--warn-soft); border-color:transparent; color:var(--warn); }
-.badge.info { background:var(--info-soft); border-color:transparent; color:var(--info); }
-.top-actions { display:flex; align-items:center; gap:6px; flex-shrink:0; }
-.pill-btn { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:32px; padding:0 10px; border-radius:8px; border:1px solid var(--line); background:var(--surface); font-size:13px; white-space:nowrap; }
-.pill-btn:hover { background:var(--bg); }
-.pill-btn.active { background:var(--accent-soft); border-color:var(--accent-line); color:var(--accent); font-weight:600; }
-.pill-btn.ghost { border-color:transparent; background:transparent; }
-.icon-btn { display:inline-flex; align-items:center; justify-content:center; width:34px; height:34px; border-radius:8px; border:1px solid var(--line); background:var(--surface); font-size:16px; }
-a.pill-btn { text-decoration:none; color:inherit; }
-.sidebar { grid-column:1; grid-row:2; overflow:auto; background:var(--surface); border-right:1px solid var(--line); padding:10px 8px 24px; }
-.sidebar.collapsed { display:none; }
-body.sidebar-collapsed { grid-template-columns:0 minmax(0,1fr); }
-.nav-overview, .nav-deck, .nav-board, .nav-report { display:flex; width:100%; align-items:center; gap:8px; text-align:left; border:0; background:transparent; padding:8px 10px; border-radius:8px; font-size:13px; color:var(--ink); }
-.nav-overview, .nav-deck { font-weight:600; margin-bottom:6px; border:1px solid var(--line); background:var(--bg); }
-.nav-deck { margin-bottom:10px; }
-.nav-board:hover, .nav-report:hover, .nav-overview:hover, .nav-deck:hover { background:var(--bg); }
-.nav-overview.active, .nav-deck.active, .nav-board.active, .nav-report.active { background:var(--accent-soft); border-color:var(--accent-line); color:var(--accent); font-weight:600; }
-.nav-label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.nav-kind { font-size:11px; color:var(--muted); }
-.nav-stage { margin:12px 4px 0; }
-.nav-stage-title { font-size:11px; font-weight:650; letter-spacing:.04em; color:var(--muted); padding:4px 6px; }
-.nav-stage-summary { font-size:11px; color:var(--muted); padding:0 6px 4px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-.nav-empty { font-size:12px; color:var(--muted); padding:4px 10px; }
-.main { grid-column:2; grid-row:2; overflow:hidden; position:relative; min-width:0; }
-.view { display:none; height:100%; overflow:auto; }
-.view.active { display:block; }
-#view-board.active { display:flex; flex-direction:column; overflow:hidden; }
-.overview-wrap { max-width:1040px; margin:0 auto; padding:26px 28px 48px; display:flex; flex-direction:column; gap:14px; }
-.card { background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:16px 18px; }
-.card h2 { margin:0 0 10px; font-size:15px; }
-.card h3 { margin:0; font-size:14px; }
-.muted { color:var(--muted); font-size:12.5px; margin:6px 0 0; }
-.ov-label { font-size:11px; font-weight:650; letter-spacing:.04em; color:var(--muted); margin-bottom:2px; }
-.ov-block p { margin:0 0 8px; white-space:pre-wrap; }
-.ov-block:last-child p { margin-bottom:0; }
-.ov-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(260px,1fr)); gap:14px; }
-.check-list { margin:0; padding-left:18px; }
-.check-list li { margin:4px 0; }
-.muted-list li { color:var(--muted); }
-.section-title { font-size:15px; margin:8px 2px 10px; }
-.decision-list, .stage-list, .report-list { display:flex; flex-direction:column; gap:10px; }
-.decision-head, .stage-card-head, .report-card-head { display:flex; align-items:center; justify-content:space-between; gap:10px; }
-.tag { display:inline-flex; align-items:center; padding:1px 8px; border-radius:999px; font-size:11.5px; background:var(--bg); border:1px solid var(--line); color:var(--muted); white-space:nowrap; }
-.tag-success { background:var(--accent-soft); border-color:var(--accent-line); color:var(--accent); }
-.tag-warning { background:var(--warn-soft); border-color:transparent; color:var(--warn); }
-.decision-options { display:flex; flex-direction:column; gap:6px; margin-top:10px; }
-.decision-option { border:1px solid var(--line); border-radius:9px; padding:8px 10px; background:var(--bg); }
-.decision-option.chosen { border-color:var(--accent-line); background:var(--accent-soft); }
-.decision-option-head { display:flex; align-items:center; gap:7px; }
-.option-dot { width:16px; height:16px; border-radius:50%; border:1px solid var(--line); display:inline-flex; align-items:center; justify-content:center; font-size:10px; background:var(--surface); flex-shrink:0; }
-.decision-option.chosen .option-dot { background:var(--accent); border-color:var(--accent); color:#fff; }
-.option-label { font-weight:600; font-size:13px; }
-.option-desc { font-size:12px; color:var(--muted); margin:3px 0 0 23px; }
-.chosen-line { margin:8px 0 0; font-size:13px; }
-.resolution-note { margin-top:9px; font-size:12.5px; padding:8px 10px; border-left:2px solid var(--accent); background:var(--accent-soft); border-radius:0 8px 8px 0; white-space:pre-wrap; }
-.resolution-note span { display:block; font-size:11px; font-weight:650; color:var(--accent); margin-bottom:2px; }
-.board-chips { display:flex; flex-wrap:wrap; gap:7px; margin-top:10px; }
-.board-chip { border:1px solid var(--line); background:var(--bg); border-radius:8px; padding:5px 10px; font-size:12.5px; }
-.board-chip:hover { border-color:var(--accent-line); color:var(--accent); }
-.report-card { text-align:left; width:100%; }
-.report-card:hover { border-color:var(--accent-line); }
-.empty-state { padding:40px 20px; text-align:center; color:var(--muted); }
-.board-bar { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:9px 18px; background:var(--surface); border-bottom:1px solid var(--line); flex-shrink:0; }
-.board-meta { min-width:0; display:flex; flex-direction:column; gap:1px; }
-#board-title { font-size:13.5px; font-weight:650; }
-#board-note { font-size:12px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:60vw; }
-#board-note:empty { display:none; }
-.board-nav { display:flex; align-items:center; gap:8px; flex-shrink:0; }
-.board-nav button { border:1px solid var(--line); background:var(--surface); border-radius:8px; padding:5px 10px; font-size:12.5px; }
-.board-nav button:disabled { opacity:.4; cursor:default; }
-#board-pos { font-size:12px; color:var(--muted); min-width:44px; text-align:center; font-variant-numeric:tabular-nums; }
-.canvas-scroll { flex:1; min-height:0; overflow:auto; padding:24px 28px 34px; }
-.stage-wrap { min-height:100%; display:flex; align-items:flex-start; justify-content:center; }
-.stage-wrap.actual { align-items:flex-start; justify-content:flex-start; }
-#frame-scale { position:relative; overflow:hidden; background:var(--surface); border:1px solid var(--line); box-shadow:var(--shadow); flex-shrink:0; }
-.stage-wrap.phone #frame-scale { border-radius:28px; border:6px solid var(--surface); box-shadow:0 18px 50px rgba(16,24,40,.16), 0 0 0 1px var(--line); }
-#stage-frame { position:absolute; top:0; left:0; border:0; background:#fff; transform-origin:top left; display:block; }
-.deck-wrap { width:100%; max-width:1680px; margin:0 auto; padding:20px 24px 64px; display:flex; flex-direction:column; gap:24px; }
-.deck-hero { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px; padding:16px 20px; background:var(--surface); border:1px solid var(--line); border-radius:14px; }
-.deck-hero-main { flex:1; min-width:240px; display:flex; flex-direction:column; gap:5px; }
-.deck-hero-title-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-.deck-hero h2 { margin:0; font-size:16px; font-weight:650; }
-.deck-hero-desc { margin:0; font-size:13px; color:var(--muted); line-height:1.6; }
-.deck-hero-hint { font-size:11.5px; color:var(--muted); }
-.deck-card { background:var(--surface); border:1px solid var(--line); border-radius:14px; overflow:visible; box-shadow:var(--shadow); scroll-margin-top:16px; transition:border-color .25s ease, box-shadow .25s ease; }
-.deck-card.flash { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft), var(--shadow); }
-.deck-card-head { position:sticky; top:0; z-index:6; display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); border-radius:13px 13px 0 0; background:color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); }
-.deck-num { display:inline-flex; align-items:center; padding:2px 8px; border-radius:6px; background:var(--accent-soft); border:1px solid var(--accent-line); color:var(--accent); font-size:11.5px; font-weight:700; font-variant-numeric:tabular-nums; flex-shrink:0; }
-.deck-card-meta { flex:1; min-width:0; }
-.deck-card-meta h3 { margin:0; font-size:14px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.deck-card-sub, .deck-card-note { font-size:11.5px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-.deck-card-actions { display:flex; align-items:center; gap:6px; flex-shrink:0; }
-.deck-card-actions .pill-btn { min-height:28px; padding:0 9px; font-size:12px; }
-.deck-card-actions .pill-btn.copied { color:var(--accent); border-color:var(--accent-line); background:var(--accent-soft); }
-.deck-stage-wrap { width:100%; display:flex; justify-content:center; align-items:flex-start; overflow-x:hidden; background:#fff; border-radius:0 0 13px 13px; }
-.deck-top-btn { position:fixed; right:22px; bottom:22px; z-index:25; display:inline-flex; align-items:center; gap:4px; height:34px; padding:0 13px; border-radius:999px; border:1px solid var(--line); background:color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); box-shadow:var(--shadow); font-size:12.5px; font-weight:600; color:var(--ink); }
-.deck-top-btn:hover { border-color:var(--accent-line); color:var(--accent); }
-.deck-stage-wrap.actual { overflow-x:auto; justify-content:flex-start; }
-.deck-stage-wrap.phone { padding:22px 14px; background:var(--bg); }
-.deck-frame-scale { position:relative; overflow:hidden; flex-shrink:0; background:#fff; }
-.deck-stage-wrap.phone .deck-frame-scale { border-radius:26px; border:6px solid var(--surface); box-shadow:0 16px 42px rgba(16,24,40,.16), 0 0 0 1px var(--line); }
-.deck-frame { position:absolute; top:0; left:0; border:0; background:#fff; transform-origin:top left; display:block; }
-.report-wrap { max-width:860px; margin:0 auto; padding:24px 28px 48px; }
-.prose { background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:22px 26px; line-height:1.72; }
-.prose h1, .prose h2, .prose h3, .prose h4 { line-height:1.35; margin:1.15em 0 .5em; }
-.prose h1:first-child, .prose h2:first-child { margin-top:0; }
-.prose h1 { font-size:21px; } .prose h2 { font-size:17px; } .prose h3 { font-size:15px; }
-.prose p { margin:.6em 0; white-space:pre-wrap; }
-.prose ul, .prose ol { padding-left:22px; }
-.prose code { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12.5px; background:var(--bg); border:1px solid var(--line); border-radius:5px; padding:1px 5px; }
-.prose pre { background:var(--bg); border:1px solid var(--line); border-radius:9px; padding:12px 14px; overflow:auto; }
-.prose pre code { border:0; background:transparent; padding:0; }
-.prose blockquote { margin:.7em 0; padding:4px 12px; border-left:3px solid var(--accent-line); color:var(--muted); }
-.prose hr { border:0; border-top:1px solid var(--line); margin:1.2em 0; }
-.prose table { border-collapse:collapse; width:100%; margin:.8em 0; font-size:13px; }
-.prose th, .prose td { border:1px solid var(--line); padding:6px 9px; text-align:left; vertical-align:top; }
-.report-html-frame { width:100%; min-height:70vh; border:1px solid var(--line); border-radius:12px; background:#fff; }
-.compare-wrap { display:flex; flex-direction:column; gap:12px; }
-.compare-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-.compare-check { display:flex; align-items:flex-start; gap:8px; padding:6px 0; border-bottom:1px dashed var(--line); }
-.compare-check:last-child { border-bottom:0; }
-.compare-mark { font-weight:700; }
-.comments-drawer { position:fixed; top:52px; right:0; bottom:0; width:min(360px, 92vw); background:var(--surface); border-left:1px solid var(--line); box-shadow:var(--shadow); z-index:40; display:flex; flex-direction:column; }
-.comments-drawer[hidden] { display:none; }
-.drawer-head { display:flex; align-items:center; justify-content:space-between; padding:12px 14px; border-bottom:1px solid var(--line); font-weight:650; }
-.drawer-body { padding:12px 14px 24px; overflow:auto; display:flex; flex-direction:column; gap:10px; }
-.comment-card { border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
-.comment-head { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-bottom:5px; }
-.comment-number { font-weight:700; font-size:12.5px; }
-.comment-board { border:0; background:transparent; padding:0; color:var(--accent); font-size:12px; text-decoration:underline; }
-.comment-body { margin:0; white-space:pre-wrap; font-size:13px; }
-.mobile-bar { display:none; }
-.mobile-drawer { display:none; }
-.mobile-only { display:none; }
+html, body { margin: 0; padding: 0; width: 100%; height: 100%; }
+body {
+  background: var(--t-bg-canvas);
+  color: var(--t-text-primary);
+  font-family: var(--t-font-sans);
+  font-size: var(--t-fs-body);
+  line-height: 1.55;
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  grid-template-rows: 48px minmax(0, 1fr);
+  overflow: hidden;
+}
+html.kw-embed body { grid-template-rows: 40px minmax(0, 1fr); }
+body.sidebar-collapsed { grid-template-columns: 0 minmax(0, 1fr); }
+
+button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
+a { color: inherit; }
+.mono { font-family: var(--t-font-mono); font-variant-numeric: tabular-nums; }
+
+/* Single precision topbar */
+.topbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--t-sp-3);
+  padding: 0 var(--t-sp-3);
+  background: var(--t-bg-surface);
+  border-bottom: 1px solid var(--t-border-subtle);
+  z-index: 20;
+  min-width: 0;
+}
+.top-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.top-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Collapse redundant title/back/theme when embedded inside Keyway workspace bar */
+html.kw-embed .standalone-only { display: none !important; }
+.embed-only { display: none; }
+html.kw-embed .embed-only { display: inline-flex; }
+
+.embed-crumb {
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--t-fs-meta);
+  color: var(--t-text-secondary);
+}
+.embed-crumb-seq {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--t-r-xs);
+  background: var(--t-bg-subtle);
+  color: var(--t-text-secondary);
+  font-size: var(--t-fs-caption);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.embed-crumb-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--t-text-primary);
+}
+
+.title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+.topbar h1 {
+  margin: 0;
+  font-size: var(--t-fs-body);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Badges & chips (floor >= 12px) */
+.badge, .chip, .tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--t-r-pill);
+  font-size: var(--t-fs-caption);
+  font-weight: 500;
+  white-space: nowrap;
+  background: var(--t-bg-subtle);
+  color: var(--t-text-secondary);
+  flex-shrink: 0;
+}
+.badge.success, .tag-success { background: var(--t-ok-soft); color: var(--t-ok); }
+.badge.warning, .tag-warning { background: var(--t-warn-soft); color: var(--t-warn); }
+.badge.info { background: var(--t-accent-soft); color: var(--t-accent); }
+
+/* Button grammar: L2 Segmented, L3 Secondary, L4 Ghost Icon */
+.btn-sec {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--t-r-sm);
+  border: 1px solid var(--t-border-control);
+  background: var(--t-bg-surface);
+  color: var(--t-text-secondary);
+  font-size: var(--t-fs-meta);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color var(--t-dur-fast) var(--t-ease-out), border-color var(--t-dur-fast) var(--t-ease-out), color var(--t-dur-fast) var(--t-ease-out);
+}
+@media (hover: hover) {
+  .btn-sec:hover { background: var(--t-bg-subtle); border-color: var(--t-border-strong); color: var(--t-text-primary); }
+}
+.btn-sec:active { transform: scale(0.97); }
+.btn-sec.active {
+  background: var(--t-ink-bg);
+  border-color: var(--t-ink-bg);
+  color: var(--t-ink-fg);
+}
+.btn-sec:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--t-r-sm);
+  color: var(--t-text-secondary);
+  flex-shrink: 0;
+  transition: background-color var(--t-dur-fast) var(--t-ease-out), color var(--t-dur-fast) var(--t-ease-out);
+}
+@media (hover: hover) {
+  .icon-btn:hover { background: var(--t-bg-subtle); color: var(--t-text-primary); }
+}
+.icon-btn:active { transform: scale(0.96); }
+.icon-btn.active { background: var(--t-bg-subtle); color: var(--t-text-primary); }
+
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--t-r-md);
+  background: var(--t-bg-subtle);
+  border: 1px solid var(--t-border-subtle);
+}
+.seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--t-r-sm);
+  font-size: var(--t-fs-caption);
+  font-weight: 500;
+  color: var(--t-text-secondary);
+  white-space: nowrap;
+  transition: background-color var(--t-dur-fast) var(--t-ease-out), color var(--t-dur-fast) var(--t-ease-out);
+}
+@media (hover: hover) {
+  .seg-btn:hover { color: var(--t-text-primary); }
+}
+.seg-btn.active {
+  background: var(--t-bg-surface);
+  color: var(--t-text-primary);
+  box-shadow: var(--t-shadow-sm);
+}
+
+/* Outline sidebar (220px, left 2px active cursor, floor >= 12px) */
+.sidebar {
+  grid-column: 1;
+  grid-row: 2;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--t-bg-surface);
+  border-right: 1px solid var(--t-border-subtle);
+  padding: 10px 8px 24px;
+}
+.sidebar.collapsed, body.sidebar-collapsed .sidebar { display: none; }
+
+.nav-divider {
+  height: 1px;
+  background: var(--t-border-subtle);
+  margin: 8px 6px;
+}
+.nav-stage { margin: 8px 0 0; }
+.nav-stage-title {
+  font-size: var(--t-fs-caption);
+  font-weight: 600;
+  color: var(--t-text-muted);
+  padding: 4px 10px 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nav-empty { font-size: var(--t-fs-caption); color: var(--t-text-muted); padding: 4px 10px; }
+
+.nav-item {
+  position: relative;
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  text-align: start;
+  padding: 6px 10px;
+  border-radius: var(--t-r-sm);
+  font-size: var(--t-fs-meta);
+  font-weight: 450;
+  color: var(--t-text-secondary);
+  transition: background-color var(--t-dur-fast) var(--t-ease-out), color var(--t-dur-fast) var(--t-ease-out);
+}
+@media (hover: hover) {
+  .nav-item:hover { background: var(--t-bg-canvas); color: var(--t-text-primary); }
+}
+.nav-item.active {
+  background: var(--t-bg-subtle);
+  color: var(--t-text-primary);
+  font-weight: 600;
+}
+.nav-item.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 5px;
+  bottom: 5px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--t-accent);
+}
+.nav-seq {
+  font-size: var(--t-fs-caption);
+  color: var(--t-text-muted);
+  flex-shrink: 0;
+  width: 18px;
+}
+.nav-item.active .nav-seq { color: var(--t-accent); }
+.nav-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-kind { font-size: var(--t-fs-caption); color: var(--t-text-muted); flex-shrink: 0; }
+
+/* Main viewport */
+.main { grid-column: 2; grid-row: 2; overflow: hidden; position: relative; min-width: 0; }
+.view { display: none; height: 100%; overflow: auto; }
+.view.active { display: block; }
+#view-board.active { display: flex; flex-direction: column; overflow: hidden; }
+
+/* Overview & Report views */
+.overview-wrap { max-width: 980px; margin: 0 auto; padding: var(--t-sp-6) var(--t-sp-6) 48px; display: flex; flex-direction: column; gap: var(--t-sp-4); }
+.panel {
+  background: var(--t-bg-surface);
+  border: 1px solid var(--t-border-subtle);
+  border-radius: var(--t-r-lg);
+  padding: var(--t-sp-4) var(--t-sp-5);
+}
+.panel h2 { margin: 0 0 10px; font-size: var(--t-fs-section); font-weight: 600; }
+.panel h3 { margin: 0; font-size: var(--t-fs-body); font-weight: 600; }
+.muted { color: var(--t-text-secondary); font-size: var(--t-fs-meta); margin: 6px 0 0; }
+.muted-inline { color: var(--t-text-muted); font-size: var(--t-fs-meta); font-weight: 500; margin-left: 4px; }
+.ov-label { font-size: var(--t-fs-caption); font-weight: 600; color: var(--t-text-muted); margin-bottom: 3px; }
+.ov-block { margin-bottom: 12px; }
+.ov-block:last-child { margin-bottom: 0; }
+.ov-block p { margin: 0; white-space: pre-wrap; max-width: 72ch; color: var(--t-text-primary); }
+.ov-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: var(--t-sp-3); }
+.check-list { margin: 0; padding-left: 18px; }
+.check-list li { margin: 4px 0; font-size: var(--t-fs-meta); }
+.muted-list li { color: var(--t-text-secondary); }
+.section-title { font-size: var(--t-fs-section); font-weight: 600; margin: 8px 2px 10px; }
+.decision-list, .stage-list, .report-list { display: flex; flex-direction: column; gap: 10px; }
+.decision-head, .stage-card-head, .report-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.decision-options { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.decision-option { border: 1px solid var(--t-border-subtle); border-radius: var(--t-r-md); padding: 8px 10px; background: var(--t-bg-canvas); }
+.decision-option.chosen { border-color: var(--t-ok); background: var(--t-ok-soft); }
+.decision-option-head { display: flex; align-items: center; gap: 7px; }
+.option-dot { width: 17px; height: 17px; border-radius: 50%; border: 1px solid var(--t-border-control); display: inline-flex; align-items: center; justify-content: center; font-size: 12px; line-height: 1; background: var(--t-bg-surface); flex-shrink: 0; }
+.decision-option.chosen .option-dot { background: var(--t-ok); border-color: var(--t-ok); color: #fff; }
+.option-label { font-weight: 600; font-size: var(--t-fs-meta); }
+.option-desc { font-size: var(--t-fs-caption); color: var(--t-text-secondary); margin: 3px 0 0 23px; }
+.chosen-line { margin: 8px 0 0; font-size: var(--t-fs-meta); }
+.resolution-note { margin-top: 9px; font-size: var(--t-fs-meta); padding: 8px 10px; border-left: 2px solid var(--t-accent); background: var(--t-bg-subtle); border-radius: 0 var(--t-r-sm) var(--t-r-sm) 0; white-space: pre-wrap; }
+.resolution-note span { display: block; font-size: var(--t-fs-caption); font-weight: 600; color: var(--t-accent); margin-bottom: 2px; }
+.board-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.board-chip { border: 1px solid var(--t-border-control); background: var(--t-bg-surface); border-radius: var(--t-r-sm); padding: 5px 10px; font-size: var(--t-fs-caption); font-weight: 500; color: var(--t-text-primary); }
+@media (hover: hover) {
+  .board-chip:hover { border-color: var(--t-border-strong); background: var(--t-bg-subtle); }
+}
+.report-card { text-align: start; width: 100%; }
+@media (hover: hover) {
+  .report-card:hover { border-color: var(--t-border-strong); }
+}
+.empty-state { padding: 48px 20px; text-align: center; color: var(--t-text-muted); font-size: var(--t-fs-meta); }
+
+/* Single artboard inspection view */
+.board-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 36px;
+  padding: 0 var(--t-sp-4);
+  background: var(--t-bg-surface);
+  border-bottom: 1px solid var(--t-border-subtle);
+  flex-shrink: 0;
+}
+.board-meta { min-width: 0; display: flex; align-items: center; gap: 8px; }
+#board-title { font-size: var(--t-fs-meta); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#board-note { font-size: var(--t-fs-caption); color: var(--t-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 44vw; }
+#board-note:empty { display: none; }
+.board-nav { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.board-nav button, .board-nav a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--t-r-sm);
+  border: 1px solid var(--t-border-control);
+  background: var(--t-bg-surface);
+  font-size: var(--t-fs-caption);
+  color: var(--t-text-secondary);
+  text-decoration: none;
+}
+@media (hover: hover) {
+  .board-nav button:not(:disabled):hover, .board-nav a:hover { background: var(--t-bg-subtle); color: var(--t-text-primary); }
+}
+.board-nav button:disabled { opacity: 0.4; cursor: not-allowed; }
+#board-pos { font-size: var(--t-fs-caption); color: var(--t-text-muted); min-width: 42px; text-align: center; }
+
+.canvas-scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--t-sp-4) var(--t-sp-5) var(--t-sp-6); }
+.stage-wrap { min-height: 100%; display: flex; align-items: flex-start; justify-content: center; }
+.stage-wrap.actual { align-items: flex-start; justify-content: flex-start; }
+#frame-scale { position: relative; overflow: hidden; background: #fff; border: 1px solid var(--t-border-subtle); border-radius: var(--t-r-md); flex-shrink: 0; }
+.stage-wrap.phone #frame-scale { border-radius: 24px; border: 5px solid var(--t-bg-surface); box-shadow: 0 0 0 1px var(--t-border-control); }
+#stage-frame { position: absolute; top: 0; left: 0; border: 0; background: #fff; transform-origin: top left; display: block; }
+
+/* Continuous presentation deck (zero backdrop-filter, 36px quiet sticky bar) */
+.deck-wrap { width: 100%; max-width: 1640px; margin: 0 auto; padding: var(--t-sp-4) var(--t-sp-5) 56px; display: flex; flex-direction: column; gap: var(--t-sp-4); }
+.deck-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--t-sp-3);
+  padding: var(--t-sp-3) var(--t-sp-4);
+  background: var(--t-bg-surface);
+  border: 1px solid var(--t-border-subtle);
+  border-radius: var(--t-r-lg);
+}
+.deck-hero-main { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 3px; }
+.deck-hero-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.deck-hero h2 { margin: 0; font-size: var(--t-fs-section); font-weight: 600; letter-spacing: -0.01em; }
+.deck-hero-desc { margin: 0; font-size: var(--t-fs-meta); color: var(--t-text-secondary); line-height: 1.5; max-width: 78ch; }
+
+.deck-card {
+  background: var(--t-bg-surface);
+  border: 1px solid var(--t-border-subtle);
+  border-radius: var(--t-r-lg);
+  overflow: visible;
+  scroll-margin-top: 12px;
+  transition: border-color var(--t-dur-base) var(--t-ease-out);
+}
+.deck-card.flash { border-color: var(--t-accent); }
+
+.deck-card-head {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 0 12px;
+  border-bottom: 1px solid var(--t-border-subtle);
+  border-radius: 11px 11px 0 0;
+  background: var(--t-bg-surface);
+  transform: translateZ(0);
+}
+.deck-num {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--t-r-xs);
+  background: var(--t-bg-subtle);
+  color: var(--t-text-secondary);
+  font-size: var(--t-fs-caption);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.deck-card-meta { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.deck-card-meta h3 { margin: 0; font-size: var(--t-fs-meta); font-weight: 600; color: var(--t-text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.deck-card-sub { font-size: var(--t-fs-caption); color: var(--t-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.deck-card-actions { display: flex; align-items: center; gap: 2px; flex-shrink: 0; }
+.card-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--t-r-sm);
+  color: var(--t-text-muted);
+  text-decoration: none;
+  transition: background-color var(--t-dur-fast) var(--t-ease-out), color var(--t-dur-fast) var(--t-ease-out);
+}
+@media (hover: hover) {
+  .card-icon-btn:hover { background: var(--t-bg-subtle); color: var(--t-text-primary); }
+}
+.card-icon-btn.copied { color: var(--t-ok); background: var(--t-ok-soft); }
+
+.deck-stage-wrap {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  overflow-x: hidden;
+  background: #fff;
+  border-radius: 0 0 11px 11px;
+  contain: layout style;
+}
+.deck-stage-wrap.actual { overflow-x: auto; justify-content: flex-start; }
+.deck-stage-wrap.phone { padding: 20px 12px; background: var(--t-bg-canvas); }
+.deck-frame-scale { position: relative; overflow: hidden; flex-shrink: 0; background: #fff; }
+.deck-stage-wrap.phone .deck-frame-scale { border-radius: 24px; border: 5px solid var(--t-bg-surface); box-shadow: 0 0 0 1px var(--t-border-control); }
+.deck-frame { position: absolute; top: 0; left: 0; border: 0; background: #fff; transform-origin: top left; display: block; }
+
+.deck-top-btn {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: var(--t-r-pill);
+  border: 1px solid var(--t-border-control);
+  background: var(--t-bg-surface);
+  box-shadow: var(--t-shadow-overlay);
+  font-size: var(--t-fs-caption);
+  font-weight: 500;
+  color: var(--t-text-primary);
+  transform: translateZ(0);
+}
+@media (hover: hover) {
+  .deck-top-btn:hover { border-color: var(--t-border-strong); background: var(--t-bg-subtle); }
+}
+
+/* Report prose */
+.report-wrap { max-width: 820px; margin: 0 auto; padding: var(--t-sp-5) var(--t-sp-6) 48px; }
+.prose { background: var(--t-bg-surface); border: 1px solid var(--t-border-subtle); border-radius: var(--t-r-lg); padding: 22px 26px; line-height: 1.7; }
+.prose h1, .prose h2, .prose h3, .prose h4 { line-height: 1.3; margin: 1.15em 0 .5em; }
+.prose h1:first-child, .prose h2:first-child { margin-top: 0; }
+.prose h1 { font-size: var(--t-fs-page); } .prose h2 { font-size: var(--t-fs-section); } .prose h3 { font-size: var(--t-fs-body); }
+.prose p { margin: .6em 0; white-space: pre-wrap; max-width: 72ch; }
+.prose ul, .prose ol { padding-left: 22px; }
+.prose code { font-family: var(--t-font-mono); font-size: var(--t-fs-caption); background: var(--t-bg-subtle); border-radius: var(--t-r-xs); padding: 1px 5px; }
+.prose pre { background: var(--t-bg-canvas); border: 1px solid var(--t-border-subtle); border-radius: var(--t-r-md); padding: 12px 14px; overflow: auto; }
+.prose pre code { background: transparent; padding: 0; }
+.prose blockquote { margin: .7em 0; padding: 4px 12px; border-left: 2px solid var(--t-accent); color: var(--t-text-secondary); }
+.prose hr { border: 0; border-top: 1px solid var(--t-border-subtle); margin: 1.2em 0; }
+.prose table { border-collapse: collapse; width: 100%; margin: .8em 0; font-size: var(--t-fs-meta); }
+.prose th, .prose td { border-bottom: 1px solid var(--t-border-subtle); padding: 7px 9px; text-align: start; vertical-align: top; }
+.prose th { font-weight: 600; color: var(--t-text-secondary); }
+.report-html-frame { width: 100%; min-height: 70vh; border: 1px solid var(--t-border-subtle); border-radius: var(--t-r-lg); background: #fff; }
+.compare-wrap { display: flex; flex-direction: column; gap: 12px; }
+.compare-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.compare-check { display: flex; align-items: flex-start; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--t-border-subtle); }
+.compare-check:last-child { border-bottom: 0; }
+.compare-mark { font-weight: 700; }
+
+/* Comments panel */
+.comments-drawer {
+  position: fixed;
+  top: 48px;
+  right: 0;
+  bottom: 0;
+  width: min(340px, 92vw);
+  background: var(--t-bg-surface);
+  border-left: 1px solid var(--t-border-subtle);
+  box-shadow: var(--t-shadow-overlay);
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+}
+html.kw-embed .comments-drawer { top: 40px; }
+.comments-drawer[hidden] { display: none; }
+.drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--t-border-subtle); font-size: var(--t-fs-meta); font-weight: 600; }
+.drawer-body { padding: 12px 14px 24px; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; }
+.comment-card { border: 1px solid var(--t-border-subtle); border-radius: var(--t-r-md); padding: 10px 12px; background: var(--t-bg-canvas); }
+.comment-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.comment-number { font-weight: 600; font-size: var(--t-fs-caption); color: var(--t-text-secondary); }
+.comment-board { color: var(--t-accent); font-size: var(--t-fs-caption); font-weight: 500; text-decoration: underline; text-underline-offset: 2px; }
+.comment-body { margin: 0; white-space: pre-wrap; font-size: var(--t-fs-meta); color: var(--t-text-primary); }
+
+.mobile-bar, .mobile-drawer { display: none; }
+
 @media (max-width: 899px) {
-  body { display:block; overflow:hidden; }
-  .topbar { height:48px; min-height:48px; padding:0 12px; gap:8px; }
-  .sidebar { display:none !important; }
-  .main { height:calc(100% - 48px); }
-  .topbar .title-wrap h1 { font-size:14px; }
-  .hide-mobile, .top-actions .hide-mobile { display:none !important; }
-  .mobile-only { display:inline; }
-  .pill-btn { min-height:30px; padding:0 8px; font-size:12px; }
-  .overview-wrap, .report-wrap { padding:16px 12px 86px; }
-  .deck-wrap { padding:14px 10px 86px; gap:16px; }
-  .deck-card-head { flex-wrap:wrap; padding:10px 12px; }
-  .deck-card-actions { width:100%; justify-content:flex-end; }
-  .canvas-scroll { padding:14px 10px 82px; }
-  .board-bar { padding:8px 12px; }
-  #board-note { max-width:52vw; }
-  .board-nav { display:none; }
-  .mobile-bar { display:flex; position:fixed; left:0; right:0; bottom:0; height:56px; align-items:center; gap:8px; padding:6px 10px; background:var(--surface); border-top:1px solid var(--line); z-index:30; }
-  .mobile-bar button { flex:1; min-height:42px; border:1px solid var(--line); border-radius:10px; background:var(--surface); font-size:13px; }
-  .mobile-bar button:disabled { opacity:.4; }
-  #m-dir { flex:1.25; font-weight:600; }
-  .mobile-drawer { display:block; position:fixed; left:0; right:0; bottom:56px; max-height:68vh; overflow:auto; background:var(--surface); border-top:1px solid var(--line); border-radius:16px 16px 0 0; box-shadow:var(--shadow); z-index:35; padding:8px 10px 18px; }
-  .mobile-drawer[hidden] { display:none; }
-  .mobile-drawer-head { display:flex; align-items:center; justify-content:space-between; padding:6px 6px 8px; font-weight:650; }
-  .comments-drawer { top:48px; width:100%; border-left:0; }
-  .deck-top-btn { right:14px; bottom:68px; }
+  body { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
+  .topbar {
+    height: auto;
+    min-height: 44px;
+    padding: 8px 12px;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .top-left { flex: 1 1 100%; min-width: 0; justify-content: space-between; }
+  .top-right { flex: 1 1 100%; justify-content: space-between; }
+  html.kw-embed .topbar {
+    min-height: 40px;
+    padding: 4px 10px;
+    flex-wrap: nowrap;
+  }
+  html.kw-embed .top-left { display: none; }
+  html.kw-embed .top-right { flex: 1 1 auto; justify-content: space-between; }
+  .sidebar { display: none !important; }
+  .main { flex: 1; min-height: 0; height: auto; }
+  .hide-mobile { display: none !important; }
+  .overview-wrap, .report-wrap { padding: 14px 12px 64px; }
+  .deck-wrap { padding: 10px 10px 64px; gap: 10px; }
+  .deck-hero {
+    padding: 12px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .deck-hero .btn-sec { align-self: flex-start; }
+  .deck-card-sub { display: none; }
+  .canvas-scroll { padding: 10px 10px 64px; }
+  .board-bar { padding: 0 10px; }
+  #board-note { display: none; }
+  .board-nav .nav-step-btn, .board-nav #board-pos { display: none; }
+  .mobile-bar {
+    display: flex;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    padding: 4px 10px max(4px, calc(env(safe-area-inset-bottom, 0px) * 0.45));
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    background: var(--t-bg-surface);
+    border-top: 1px solid var(--t-border-subtle);
+    z-index: 30;
+  }
+  .mobile-bar button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--t-r-sm);
+    background: transparent;
+    font-size: var(--t-fs-meta);
+    font-weight: 500;
+    color: var(--t-text-secondary);
+    white-space: nowrap;
+  }
+  .mobile-bar button:active:not(:disabled) {
+    background: var(--t-bg-subtle);
+    color: var(--t-text-primary);
+  }
+  .mobile-bar button:disabled { opacity: 0.35; cursor: not-allowed; }
+  #m-dir {
+    min-height: 30px;
+    padding: 0 14px;
+    border-radius: var(--t-r-pill);
+    background: var(--t-bg-subtle);
+    color: var(--t-text-primary);
+    font-weight: 600;
+  }
+  .mobile-drawer {
+    display: block;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: calc(44px + max(4px, calc(env(safe-area-inset-bottom, 0px) * 0.45)));
+    max-height: 66vh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--t-bg-surface);
+    border-top: 1px solid var(--t-border-subtle);
+    border-radius: 14px 14px 0 0;
+    box-shadow: var(--t-shadow-overlay);
+    z-index: 35;
+    padding: 8px 10px 14px;
+  }
+  .mobile-drawer[hidden] { display: none; }
+  .mobile-drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 8px 8px; font-size: var(--t-fs-meta); font-weight: 600; }
+  .comments-drawer { top: 44px; width: 100%; border-left: 0; }
+  html.kw-embed .comments-drawer { top: 40px; }
+  .deck-top-btn { right: 12px; bottom: calc(54px + max(4px, calc(env(safe-area-inset-bottom, 0px) * 0.45))); }
 }
 </style>
 </head>
 <body data-view="deck">
 <header class="topbar">
-  <a id="hub-back" class="pill-btn" href="/s/" hidden>${L.hubBack}</a>
-  <button type="button" id="nav-toggle" class="icon-btn hide-mobile" aria-label="${L.navToggleLabel}" title="${L.directory}">≡</button>
-  <div class="title-wrap"><h1 id="share-title">${escapeHtml(title)}</h1><span id="status-badge" class="badge ${status.tone}">${escapeHtml(status.label)}</span></div>
-  <div class="top-actions">
-    ${allBoards.length ? `<div class="top-actions hide-mobile">
-      <button type="button" class="pill-btn active" id="mode-deck" data-goto="deck">${L.modeDeck}</button>
-      <button type="button" class="pill-btn" id="mode-single" data-goto="single">${L.modeSingle}</button>
-    </div>` : ""}
-    <div id="zoom-controls" class="top-actions hide-mobile">
-      <button type="button" class="pill-btn active" id="zoom-fit" data-zoom="fit">${L.zoomFit}</button>
-      <button type="button" class="pill-btn" id="zoom-actual" data-zoom="actual">${L.zoomActual}</button>
+  <div class="top-left">
+    <a id="hub-back" class="btn-sec standalone-only" href="../../" hidden>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+      <span>${L.hubBack}</span>
+    </a>
+    <button type="button" id="nav-toggle" class="icon-btn hide-mobile" aria-label="${L.navToggleLabel}" title="${L.navToggleLabel}">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M9 3v18"/></svg>
+    </button>
+    <div class="title-wrap standalone-only">
+      <h1 id="share-title">${escapeHtml(title)}</h1>
+      <span id="status-badge" class="badge ${status.tone}">${escapeHtml(status.label)}</span>
     </div>
-    <a id="open-board" class="pill-btn" target="_blank" rel="noopener"><span class="hide-mobile">${L.openNewWindow}</span><span class="mobile-only">${L.openFullPage}</span></a>
-    ${commentsCount ? `<button type="button" class="pill-btn" id="comments-toggle">${L.comments} ${commentsCount}</button>` : ""}
+    <div class="embed-only embed-crumb">
+      <span class="embed-crumb-seq mono" id="embed-seq">${allBoards.length ? `01/${String(allBoards.length).padStart(2, "0")}` : "00"}</span>
+      <span class="embed-crumb-text" id="embed-label">${escapeHtml(firstBoard ? stripLeadingNumber(firstBoard.title) : L.navOverview)}</span>
+      <span class="badge ${status.tone}">${escapeHtml(status.label)}</span>
+    </div>
+  </div>
+
+  <div class="top-right">
+    <div class="segmented" role="tablist" aria-label="${L.viewModeLabel}">
+      <button type="button" class="seg-btn" id="mode-overview" role="tab" data-goto="overview" title="${L.modeOverview} (1)">${L.modeOverview}</button>
+      ${allBoards.length ? `<button type="button" class="seg-btn active" id="mode-deck" role="tab" data-goto="deck" title="${L.modeDeck} (2)">${L.modeDeck}</button><button type="button" class="seg-btn" id="mode-single" role="tab" data-goto="single" title="${L.modeSingle} (3)">${L.modeSingle}</button>` : ""}
+    </div>
+    ${allBoards.length ? `<div id="zoom-controls" class="segmented hide-mobile" role="group" aria-label="${L.zoomModeLabel}">
+      <button type="button" class="seg-btn active" id="zoom-fit" data-zoom="fit" title="${L.zoomFit} (f)">${L.zoomFit}</button>
+      <button type="button" class="seg-btn" id="zoom-actual" data-zoom="actual" title="${L.zoomActual} (f)">${L.zoomActual}</button>
+    </div>` : ""}
+    ${commentsCount ? `<button type="button" class="btn-sec" id="comments-toggle" title="${L.comments} (c)">${L.comments} <span class="mono">${commentsCount}</span></button>` : ""}
   </div>
 </header>
+
 <aside class="sidebar" id="sidebar">
   <nav aria-label="${L.directoryLabel}">${nav}</nav>
 </aside>
+
 <main class="main" id="main">
   <section class="view" id="view-deck" data-view="deck">
     <div class="deck-wrap" id="deck-wrap">${renderDeckHtml(design, groups)}</div>
-    <button type="button" class="deck-top-btn" id="deck-top-btn" hidden>${L.deckBackTop}</button>
+    <button type="button" class="deck-top-btn" id="deck-top-btn" hidden>
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>
+      <span>${L.deckBackTop}</span>
+    </button>
   </section>
+
   <section class="view" id="view-overview" data-view="overview">
     <div class="overview-wrap">${renderOverviewHtml(design, groups)}</div>
   </section>
+
   <section class="view" id="view-board" data-view="board">
     <div class="board-bar">
       <div class="board-meta"><span id="board-title"></span><span id="board-note"></span></div>
       <div class="board-nav">
-        <button type="button" id="prev-board">${L.prevPage}</button>
-        <span id="board-pos"></span>
-        <button type="button" id="next-board">${L.nextPage}</button>
+        <button type="button" class="nav-step-btn" id="prev-board" aria-label="${L.prevPage}">‹ ${L.prevPage}</button>
+        <span id="board-pos" class="mono"></span>
+        <button type="button" class="nav-step-btn" id="next-board" aria-label="${L.nextPage}">${L.nextPage} ›</button>
+        <a id="open-board" target="_blank" rel="noopener" title="${L.openNewWindow}">${L.openFullPage} ↗</a>
       </div>
     </div>
     <div class="canvas-scroll" id="canvas-scroll">
@@ -606,31 +1156,41 @@ body.sidebar-collapsed { grid-template-columns:0 minmax(0,1fr); }
       </div>
     </div>
   </section>
+
   <section class="view" id="view-report" data-view="report">
     <div class="report-wrap" id="report-body"></div>
   </section>
 </main>
+
 ${commentsCount ? `<aside class="comments-drawer" id="comments-drawer" hidden>
-  <div class="drawer-head"><span>${L.comments}</span><button type="button" class="icon-btn" id="comments-close" aria-label="${L.closeComments}">×</button></div>
+  <div class="drawer-head"><span>${L.comments} <span class="mono muted-inline">${commentsCount}</span></span><button type="button" class="icon-btn" id="comments-close" aria-label="${L.closeComments}">×</button></div>
   <div class="drawer-body">${renderCommentsHtml(design)}</div>
 </aside>` : ""}
+
 <div class="mobile-drawer" id="mobile-drawer" hidden>
   <div class="mobile-drawer-head"><span>${L.directory}</span><button type="button" class="icon-btn" id="mobile-drawer-close" aria-label="${L.closeDirectory}">×</button></div>
   <nav aria-label="${L.directoryLabel}">${nav}</nav>
 </div>
+
 <footer class="mobile-bar">
-  <button type="button" id="m-prev">${L.prevPage}</button>
+  <button type="button" id="m-prev" aria-label="${L.prevPage}"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg><span>${L.prevPage}</span></button>
   <button type="button" id="m-dir">${L.dirDown}</button>
-  <button type="button" id="m-next">${L.nextPage}</button>
+  <button type="button" id="m-next" aria-label="${L.nextPage}"><span>${L.nextPage}</span><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
 </footer>
+
 <script>
 window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label, statusTone: status.tone })};
 (function () {
+  var isEmbedded = false;
+  try { isEmbedded = window.self !== window.top; } catch (e) { isEmbedded = true; }
+  if (isEmbedded) document.documentElement.classList.add("kw-embed");
+
   var data = window.__SHARE__ || { title: "", boards: [], reports: [] };
   var boards = data.boards || [];
   var reports = data.reports || [];
   var state = { view: "deck", boardId: boards[0] ? boards[0].id : null, reportId: null, zoom: "fit" };
   var measuredHeights = Object.create(null);
+
   var frame = document.getElementById("stage-frame");
   var frameScale = document.getElementById("frame-scale");
   var stageWrap = document.getElementById("stage-wrap");
@@ -638,20 +1198,15 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   var deckView = document.getElementById("view-deck");
   var deckTopBtn = document.getElementById("deck-top-btn");
   var hubBack = document.getElementById("hub-back");
-  if (hubBack && /^https?:$/.test(location.protocol)) {
-    var fromHub = new URLSearchParams(location.search).get("from") === "hub";
-    var refSameHub = false;
-    try {
-      if (document.referrer) {
-        var ru = new URL(document.referrer);
-        refSameHub = ru.origin === location.origin && (ru.pathname === "/" || ru.pathname === "/s" || ru.pathname === "/s/" || ru.pathname === "/s/index.html");
-      }
-    } catch (e) {}
-    if (fromHub || refSameHub) hubBack.hidden = false;
-  }
+  var embedSeq = document.getElementById("embed-seq");
+  var embedLabel = document.getElementById("embed-label");
+  var modeOverviewBtn = document.getElementById("mode-overview");
   var modeDeckBtn = document.getElementById("mode-deck");
   var modeSingleBtn = document.getElementById("mode-single");
+  var zoomControls = document.getElementById("zoom-controls");
   var suppressSpyUntil = 0;
+  var pendingDeckAnchor = null;
+  var pendingDeckAnchorUntil = 0;
   var boardTitle = document.getElementById("board-title");
   var boardNote = document.getElementById("board-note");
   var boardPos = document.getElementById("board-pos");
@@ -664,9 +1219,62 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   var reportBody = document.getElementById("report-body");
   var mobileDrawer = document.getElementById("mobile-drawer");
   var commentsDrawer = document.getElementById("comments-drawer");
-  var sidebar = document.getElementById("sidebar");
+  var commentsToggle = document.getElementById("comments-toggle");
   var zoomFit = document.getElementById("zoom-fit");
   var zoomActual = document.getElementById("zoom-actual");
+
+  // Detect whether user navigated here from the share hub (never expose back button to guest shares)
+  var canReturnToHub = false;
+  if (/^https?:$/.test(location.protocol)) {
+    var fromHub = new URLSearchParams(location.search).get("from") === "hub";
+    var refSameHub = false;
+    try {
+      if (document.referrer) {
+        var ru = new URL(document.referrer);
+        var hubRoot = new URL("../../", location.href).pathname;
+        var hubList = new URL("../", location.href).pathname;
+        var rp = ru.pathname;
+        var hubListNoSlash = hubList.endsWith("/") ? hubList.slice(0, -1) : hubList;
+        refSameHub = ru.origin === location.origin && (
+          rp === hubRoot || rp === hubRoot + "index.html" ||
+          rp === hubList || rp === hubListNoSlash || rp === hubList + "index.html"
+        );
+      }
+    } catch (e) {}
+    canReturnToHub = fromHub || refSameHub;
+    if (hubBack && canReturnToHub) {
+      hubBack.hidden = false;
+      if (isEmbedded) {
+        hubBack.addEventListener("click", function (ev) {
+          if (ev.button === 0 && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
+            ev.preventDefault();
+            location.replace("../../");
+          }
+        });
+      }
+    }
+  }
+
+  // Keyway workspace bridge: lift title, back button and current page path into Keyway's single bar
+  if (isEmbedded) {
+    try {
+      window.parent.postMessage({ type: "keyway:ready" }, location.origin);
+      window.parent.postMessage({
+        type: "keyway:nav",
+        title: data.title,
+        subTitle: data.title,
+        canBack: canReturnToHub,
+        backLabel: "${L.hubBack}",
+        path: location.pathname
+      }, location.origin);
+    } catch (e) {}
+    window.addEventListener("message", function (ev) {
+      if (ev.origin !== location.origin || !ev.data || typeof ev.data !== "object") return;
+      if (ev.data.type === "keyway:back" && canReturnToHub) {
+        location.replace("../../");
+      }
+    });
+  }
 
   function esc(value) {
     return String(value === undefined || value === null ? "" : value)
@@ -681,6 +1289,29 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     var index = boardIndex(state.boardId);
     return index >= 0 ? boards[index] : null;
   }
+  function syncEmbedCrumb() {
+    if (!embedSeq || !embedLabel) return;
+    if (state.view === "overview") {
+      embedSeq.textContent = "00";
+      embedLabel.textContent = "${L.navOverview}";
+      return;
+    }
+    if (state.view === "report") {
+      var found = null;
+      for (var i = 0; i < reports.length; i += 1) if (reports[i].id === state.reportId) found = reports[i];
+      embedSeq.textContent = "${L.attachedReports}";
+      embedLabel.textContent = found ? found.title : "${L.attachedReports}";
+      return;
+    }
+    var idx = boardIndex(state.boardId);
+    var board = idx >= 0 ? boards[idx] : boards[0];
+    if (board) {
+      var n = String(idx >= 0 ? idx + 1 : 1).padStart(2, "0");
+      var t = String(boards.length).padStart(2, "0");
+      embedSeq.textContent = n + "/" + t;
+      embedLabel.textContent = board.displayTitle || board.title;
+    }
+  }
   function markActive() {
     var buttons = document.querySelectorAll("[data-goto]");
     for (var i = 0; i < buttons.length; i += 1) {
@@ -693,24 +1324,23 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
       else if (kind === "single") active = state.view === "board";
       else if (kind === "board") active = (state.view === "board" || state.view === "deck") && id === state.boardId;
       else if (kind === "report") active = state.view === "report" && id === state.reportId;
-      if (active) el.classList.add("active"); else el.classList.remove("active");
+      el.classList.toggle("active", active);
+      if (el.getAttribute("role") === "tab") el.setAttribute("aria-selected", active ? "true" : "false");
     }
+    if (modeOverviewBtn) modeOverviewBtn.classList.toggle("active", state.view === "overview");
     if (modeDeckBtn) modeDeckBtn.classList.toggle("active", state.view === "deck");
     if (modeSingleBtn) modeSingleBtn.classList.toggle("active", state.view === "board");
+    syncEmbedCrumb();
   }
   function showView(view) {
     state.view = view;
     var views = document.querySelectorAll(".view");
     for (var i = 0; i < views.length; i += 1) {
-      if (views[i].getAttribute("data-view") === view) views[i].classList.add("active");
-      else views[i].classList.remove("active");
+      views[i].classList.toggle("active", views[i].getAttribute("data-view") === view);
     }
     document.body.setAttribute("data-view", view);
-    var isBoard = view === "board";
     var isZoomable = view === "board" || view === "deck";
-    if (zoomFit) zoomFit.hidden = !isZoomable;
-    if (zoomActual) zoomActual.hidden = !isZoomable;
-    if (openBoard) openBoard.hidden = !isBoard;
+    if (zoomControls) zoomControls.hidden = !isZoomable;
     markActive();
     updateMobileBar();
   }
@@ -722,7 +1352,6 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (mDir) {
       var label = "${L.dirDown}";
       if (inSlides && index >= 0 && boards.length) label = (index + 1) + "/" + boards.length + "${L.dirUpSuffix}";
-      else if (state.view === "deck") label = "${L.deckDirUp}";
       else if (state.view === "report") label = "${L.reportDirUp}";
       else label = "${L.overviewDirUp}";
       mDir.textContent = label;
@@ -752,38 +1381,50 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     var baseHeight = board.height || (isPhone ? 844 : 760);
     var measured = measuredHeights[board.id] || 0;
     var height = Math.min(24000, Math.max(baseHeight, measured));
-    iframe.style.width = width + "px";
-    iframe.style.height = height + "px";
     if (state.zoom === "actual") {
       wrap.classList.remove("phone");
       wrap.classList.add("actual");
-      iframe.style.transform = "none";
-      scaleBox.style.width = width + "px";
-      scaleBox.style.height = height + "px";
+      var aw = width + "px";
+      var ah = height + "px";
+      if (iframe.style.width !== aw) iframe.style.width = aw;
+      if (iframe.style.height !== ah) iframe.style.height = ah;
+      if (iframe.style.transform !== "none") iframe.style.transform = "none";
+      if (scaleBox.style.width !== aw) scaleBox.style.width = aw;
+      if (scaleBox.style.height !== ah) scaleBox.style.height = ah;
       return;
     }
     var rect = wrap.getBoundingClientRect();
-    var padX = isPhone ? 28 : 0;
+    var padX = isPhone ? 24 : 0;
     var availW = Math.max(240, Math.floor((rect.width || 960) - padX));
     var expandToFill = !isPhone && !board.height && availW > width;
     var renderW = expandToFill ? availW : width;
     var scale = Math.min(1, availW / renderW);
     scale = Math.max(scale, 0.25);
     wrap.classList.remove("actual");
-    if (isPhone) wrap.classList.add("phone"); else wrap.classList.remove("phone");
-    iframe.style.width = renderW + "px";
-    iframe.style.transform = scale === 1 ? "none" : "scale(" + scale + ")";
-    scaleBox.style.width = Math.round(renderW * scale) + "px";
-    scaleBox.style.height = Math.round(height * scale) + "px";
+    wrap.classList.toggle("phone", isPhone);
+    var rw = renderW + "px";
+    var rh = height + "px";
+    var tf = scale === 1 ? "none" : "scale(" + scale + ")";
+    var sw = Math.round(renderW * scale) + "px";
+    var sh = Math.round(height * scale) + "px";
+    if (iframe.style.width !== rw) iframe.style.width = rw;
+    if (iframe.style.height !== rh) iframe.style.height = rh;
+    if (iframe.style.transform !== tf) iframe.style.transform = tf;
+    if (scaleBox.style.width !== sw) scaleBox.style.width = sw;
+    if (scaleBox.style.height !== sh) scaleBox.style.height = sh;
   }
   function layoutDeck() {
     if (state.view !== "deck") return;
     for (var i = 0; i < boards.length; i += 1) layoutDeckCard(boards[i]);
   }
-  function scrollDeckToBoard(id, smooth) {
+  function scrollDeckToBoard(id, smooth, keepAnchored) {
     var card = findByAttr("data-deck-board", id);
     if (!card) return;
     suppressSpyUntil = Date.now() + 650;
+    if (keepAnchored) {
+      pendingDeckAnchor = id;
+      pendingDeckAnchorUntil = Date.now() + 1800;
+    }
     state.boardId = id;
     markActive();
     updateMobileBar();
@@ -793,7 +1434,17 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     card.classList.remove("flash");
     void card.offsetWidth;
     card.classList.add("flash");
-    setTimeout(function () { card.classList.remove("flash"); }, 900);
+    setTimeout(function () { card.classList.remove("flash"); }, 700);
+  }
+  function resolveBoardTarget(target) {
+    if (!target) return null;
+    if (boardIndex(target) >= 0) return target;
+    var clean = String(target).replace(/^\\.\\//, "").split(/[?#]/)[0];
+    for (var i = 0; i < boards.length; i += 1) {
+      var file = boards[i].file || "";
+      if (file === clean || file.split("/").pop() === clean) return boards[i].id;
+    }
+    return null;
   }
   function selectDeck(boardId, pushHash) {
     var targetId = boardId && boardIndex(boardId) >= 0 ? boardId : (state.boardId && boardIndex(state.boardId) >= 0 ? state.boardId : (boards[0] ? boards[0].id : null));
@@ -804,7 +1455,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     layoutDeck();
     var deckFrames = document.querySelectorAll("iframe.deck-frame");
     for (var i = 0; i < deckFrames.length; i += 1) requestFrameSize(deckFrames[i]);
-    if (boardId) scrollDeckToBoard(boardId, true);
+    if (boardId) scrollDeckToBoard(boardId, Boolean(pushHash), !pushHash);
     if (mobileDrawer) mobileDrawer.hidden = true;
   }
   function layoutBoard() {
@@ -815,28 +1466,29 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     var baseHeight = board.height || (isPhone ? 844 : 900);
     var measured = measuredHeights[board.id] || 0;
     var height = Math.min(24000, Math.max(baseHeight, measured));
-    frame.style.width = width + "px";
-    frame.style.height = height + "px";
     if (state.zoom === "actual") {
       stageWrap.classList.remove("phone");
       stageWrap.classList.add("actual");
+      frame.style.width = width + "px";
+      frame.style.height = height + "px";
       frame.style.transform = "none";
       frameScale.style.width = width + "px";
       frameScale.style.height = height + "px";
       return;
     }
     var rect = canvasScroll.getBoundingClientRect();
-    var padX = isPhone ? 24 : 56;
-    var padY = 48;
+    var padX = isPhone ? 24 : 40;
+    var padY = 40;
     var availW = Math.max(200, rect.width - padX);
     var availH = Math.max(200, rect.height - padY);
     var scale = Math.min(1, availW / width);
-    // Single-screen phone mockups fit inside the viewport; tall desktop and mobile pages fit width and scroll vertically.
     if (isPhone && height <= baseHeight + 24) scale = Math.min(scale, availH / height);
     scale = Math.max(scale, 0.25);
     stageWrap.classList.remove("actual");
-    if (isPhone) stageWrap.classList.add("phone"); else stageWrap.classList.remove("phone");
-    frame.style.transform = "scale(" + scale + ")";
+    stageWrap.classList.toggle("phone", isPhone);
+    frame.style.width = width + "px";
+    frame.style.height = height + "px";
+    frame.style.transform = scale === 1 ? "none" : "scale(" + scale + ")";
     frameScale.style.width = Math.round(width * scale) + "px";
     frameScale.style.height = Math.round(height * scale) + "px";
   }
@@ -864,7 +1516,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     boardPos.textContent = (index + 1) + " / " + boards.length;
     if (prevBtn) prevBtn.disabled = index <= 0;
     if (nextBtn) nextBtn.disabled = index >= boards.length - 1;
-    if (openBoard) { openBoard.href = board.src; }
+    if (openBoard) openBoard.href = board.src;
     document.title = board.title + " · " + data.title;
     if (pushHash) setHash("#board=" + encodeURIComponent(id));
     canvasScroll.scrollTop = 0;
@@ -964,16 +1616,16 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     var verdict = body.verdict === "pass" ? "${L.verdictPass}" : body.verdict === "pass_with_notes" ? "${L.verdictNotes}" : "${L.verdictBlocked}";
     var tone = body.verdict === "pass" ? "tag-success" : body.verdict === "blocked" ? "tag-warning" : "tag";
     var parts = ["<div class=\\"compare-wrap\\">"];
-    parts.push("<div class=\\"card\\"><div class=\\"compare-head\\"><span class=\\"tag " + tone + "\\">" + verdict + "</span>" + (body.baselineVersion ? "<span class=\\"muted\\">${L.baselinePrefix}" + esc(body.baselineVersion) + "</span>" : "") + "</div><p>" + esc(body.summary || "") + "</p></div>");
+    parts.push("<div class=\\"panel\\"><div class=\\"compare-head\\"><span class=\\"tag " + tone + "\\">" + verdict + "</span>" + (body.baselineVersion ? "<span class=\\"muted\\">${L.baselinePrefix}" + esc(body.baselineVersion) + "</span>" : "") + "</div><p>" + esc(body.summary || "") + "</p></div>");
     if (body.pairs && body.pairs.length) {
-      parts.push("<div class=\\"card\\"><h2>${L.pairsTitle}</h2>");
+      parts.push("<div class=\\"panel\\"><h2>${L.pairsTitle}</h2>");
       body.pairs.forEach(function (pair) {
         parts.push("<div class=\\"compare-check\\"><span class=\\"compare-mark\\">" + (pair.matched ? "✓" : "✗") + "</span><div><strong>" + esc(pair.title || "") + "</strong>" + (pair.note ? "<div class=\\"muted\\">" + esc(pair.note) + "</div>" : "") + "</div></div>");
       });
       parts.push("</div>");
     }
     if (body.checklist && body.checklist.length) {
-      parts.push("<div class=\\"card\\"><h2>${L.checklistTitle}</h2>");
+      parts.push("<div class=\\"panel\\"><h2>${L.checklistTitle}</h2>");
       body.checklist.forEach(function (item) {
         parts.push("<div class=\\"compare-check\\"><span class=\\"compare-mark\\">" + (item.checked ? "✓" : "○") + "</span><div><strong>" + esc(item.label || "") + "</strong>" + (item.evidence ? "<div class=\\"muted\\">" + esc(item.evidence) + "</div>" : "") + "</div></div>");
       });
@@ -1022,6 +1674,17 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (mobileDrawer) mobileDrawer.hidden = true;
   }
 
+  function toggleComments() {
+    if (!commentsDrawer) return;
+    commentsDrawer.hidden = !commentsDrawer.hidden;
+    if (commentsToggle) commentsToggle.classList.toggle("active", !commentsDrawer.hidden);
+  }
+  function toggleSidebar() {
+    document.body.classList.toggle("sidebar-collapsed");
+    layoutBoard();
+    layoutDeck();
+  }
+
   document.addEventListener("click", function (event) {
     var target = event.target && event.target.closest ? event.target.closest("[data-goto], [data-zoom], [data-single-board], [data-copy-board]") : null;
     if (!target) return;
@@ -1029,10 +1692,10 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (copyBoard) {
       var shareUrl = location.origin + location.pathname + "#deck=" + encodeURIComponent(copyBoard);
       var finishCopy = function () {
-        var old = target.textContent;
-        target.textContent = "${L.deckCopied}";
+        var oldHtml = target.innerHTML;
+        target.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
         target.classList.add("copied");
-        setTimeout(function () { target.textContent = old; target.classList.remove("copied"); }, 1300);
+        setTimeout(function () { target.innerHTML = oldHtml; target.classList.remove("copied"); }, 1300);
       };
       if (navigator.clipboard && navigator.clipboard.writeText) {
         navigator.clipboard.writeText(shareUrl).then(finishCopy, finishCopy);
@@ -1064,10 +1727,14 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     else if (kind === "board") {
       if (state.view === "deck") { scrollDeckToBoard(id, true); setHash("#deck=" + encodeURIComponent(id)); if (mobileDrawer) mobileDrawer.hidden = true; }
       else selectBoard(id, true);
-      if (fromComments && commentsDrawer && window.innerWidth < 900) commentsDrawer.hidden = true;
+      if (fromComments && commentsDrawer && window.innerWidth < 900) {
+        commentsDrawer.hidden = true;
+        if (commentsToggle) commentsToggle.classList.remove("active");
+      }
     }
     else if (kind === "report") selectReport(id, true);
   });
+
   if (prevBtn) prevBtn.addEventListener("click", function () { step(-1); });
   if (nextBtn) nextBtn.addEventListener("click", function () { step(1); });
   if (mPrev) mPrev.addEventListener("click", function () { step(-1); });
@@ -1076,25 +1743,36 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   var mobileClose = document.getElementById("mobile-drawer-close");
   if (mobileClose) mobileClose.addEventListener("click", function () { mobileDrawer.hidden = true; });
   var navToggle = document.getElementById("nav-toggle");
-  if (navToggle) navToggle.addEventListener("click", function () {
-    document.body.classList.toggle("sidebar-collapsed");
-    layoutBoard();
-    layoutDeck();
-  });
-  var commentsToggle = document.getElementById("comments-toggle");
-  if (commentsToggle && commentsDrawer) commentsToggle.addEventListener("click", function () { commentsDrawer.hidden = !commentsDrawer.hidden; });
+  if (navToggle) navToggle.addEventListener("click", toggleSidebar);
+  if (commentsToggle && commentsDrawer) commentsToggle.addEventListener("click", toggleComments);
   var commentsClose = document.getElementById("comments-close");
-  if (commentsClose && commentsDrawer) commentsClose.addEventListener("click", function () { commentsDrawer.hidden = true; });
+  if (commentsClose && commentsDrawer) commentsClose.addEventListener("click", function () {
+    commentsDrawer.hidden = true;
+    if (commentsToggle) commentsToggle.classList.remove("active");
+  });
+
   function handleKey(event) {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-    if (state.view !== "board" && state.view !== "deck") return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
     var tag = (event.target && event.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+    if (event.key === "Escape") {
+      if (commentsDrawer && !commentsDrawer.hidden) { commentsDrawer.hidden = true; if (commentsToggle) commentsToggle.classList.remove("active"); }
+      if (mobileDrawer && !mobileDrawer.hidden) mobileDrawer.hidden = true;
+      return;
+    }
+    if (event.key === "[") { event.preventDefault(); toggleSidebar(); return; }
+    if (event.key === "1") { event.preventDefault(); selectOverview(true); return; }
+    if (event.key === "2" && boards.length) { event.preventDefault(); selectDeck(null, true); return; }
+    if (event.key === "3" && boards.length) { event.preventDefault(); selectBoard(state.boardId || boards[0].id, true); return; }
+    if (event.key === "f" && (state.view === "deck" || state.view === "board")) { event.preventDefault(); setZoom(state.zoom === "fit" ? "actual" : "fit"); return; }
+    if (event.key === "c" && commentsDrawer) { event.preventDefault(); toggleComments(); return; }
+    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+    if (state.view !== "board" && state.view !== "deck") return;
     event.preventDefault();
     step(event.key === "ArrowRight" ? 1 : -1);
   }
   document.addEventListener("keydown", handleKey);
-  // Keys pressed while focus sits inside the artboard still flip pages; opaque frames report size and nav via postMessage.
+
   function bindFrameKeys(targetFrame) {
     var f = targetFrame || frame;
     try { if (f && f.contentWindow) f.contentWindow.addEventListener("keydown", handleKey); } catch (err) { /* opaque frame */ }
@@ -1116,6 +1794,18 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
       step(payload.delta);
       return;
     }
+    if (payload.type === "nav-board" && typeof payload.target === "string") {
+      var matchedId = resolveBoardTarget(payload.target);
+      if (matchedId) {
+        if (state.view === "deck") {
+          scrollDeckToBoard(matchedId, true, false);
+          setHash("#deck=" + encodeURIComponent(matchedId));
+        } else {
+          selectBoard(matchedId, true);
+        }
+      }
+      return;
+    }
     if (payload.type === "size" && typeof payload.height === "number" && isFinite(payload.height) && payload.height > 0) {
       var boardId = sourceFrame.getAttribute("data-board-id");
       if (!boardId) return;
@@ -1126,6 +1816,13 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
         if (state.view === "deck") {
           var idx = boardIndex(boardId);
           if (idx >= 0) layoutDeckCard(boards[idx]);
+          if (pendingDeckAnchor && Date.now() < pendingDeckAnchorUntil) {
+            var anchorCard = findByAttr("data-deck-board", pendingDeckAnchor);
+            if (anchorCard && typeof anchorCard.scrollIntoView === "function") {
+              suppressSpyUntil = Date.now() + 450;
+              anchorCard.scrollIntoView({ behavior: "auto", block: "start" });
+            }
+          }
         }
       }
     }
@@ -1145,9 +1842,16 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     });
   }
   if (deckView) {
+    var clearAnchor = function () { pendingDeckAnchor = null; };
+    deckView.addEventListener("wheel", clearAnchor, { passive: true });
+    deckView.addEventListener("touchstart", clearAnchor, { passive: true });
+    deckView.addEventListener("pointerdown", clearAnchor, { passive: true });
     var spyRaf = 0;
     deckView.addEventListener("scroll", function () {
-      if (deckTopBtn) deckTopBtn.hidden = deckView.scrollTop < 480;
+      if (deckTopBtn) {
+        var shouldHide = deckView.scrollTop < 480;
+        if (deckTopBtn.hidden !== shouldHide) deckTopBtn.hidden = shouldHide;
+      }
       if (spyRaf || state.view !== "deck" || Date.now() < suppressSpyUntil) return;
       spyRaf = requestAnimationFrame(function () {
         spyRaf = 0;

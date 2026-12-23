@@ -1,5 +1,6 @@
 import { readdir, readFile, stat } from "node:fs/promises";
 import path from "node:path";
+import pLimit from "p-limit";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { artboardKind, type Comment, type DesignWorkflowFile } from "../../shared/canvas/design";
 import { handoffPrompt } from "../../shared/canvas/prompts";
@@ -81,7 +82,8 @@ async function scanLaunchRecords(): Promise<DevAgentLaunchRecord[]> {
   const dir = path.join(pluginDataRoot(), "launches");
   const files = await readdir(dir).catch(() => [] as string[]);
   const records: DevAgentLaunchRecord[] = [];
-  await Promise.all(files.filter(name => name.endsWith(".json")).map(async (name) => {
+  const limit = pLimit(12);
+  await Promise.all(files.filter(name => name.endsWith(".json")).map(name => limit(async () => {
     try {
       const raw = JSON.parse(await readFile(path.join(dir, name), "utf8")) as Record<string, unknown> | null;
       if (!raw || typeof raw !== "object") return;
@@ -95,7 +97,7 @@ async function scanLaunchRecords(): Promise<DevAgentLaunchRecord[]> {
         workspaceId: typeof raw.workspaceId === "string" ? raw.workspaceId : null,
       });
     } catch { /* one unreadable record must not hide the rest */ }
-  }));
+  })));
   return records;
 }
 

@@ -27,10 +27,47 @@ import {
 import { formatComment, formatTweaks } from "../../shared/canvas/prompts";
 import { checkPages } from "./check";
 import { TWEAKS_CSS, tweaksListSchema } from "../../shared/canvas/tweaks";
+import { PLUGIN_ID } from "../store";
 import { compressToWebp } from "./compress";
 import { designDir, designKeyFor, designRoot } from "./paths";
 import { agentLabels, designKeyFromLabels } from "./repo";
 import * as store from "./store";
+
+type PluginConfigReader = {
+  config?: {
+    get?: () => Promise<{ config?: { plugins?: Record<string, { path?: string } | undefined> } }>;
+  };
+};
+
+/** Resolves the plugin installation directories recorded in daemon config so runtime native modules resolve locally. */
+export async function resolvePluginDirs(paseo: PluginConfigReader | null | undefined): Promise<string[]> {
+  const config = await paseo?.config?.get?.().then((result) => result?.config, () => null);
+  const plugins = config?.plugins;
+  if (!plugins) return [];
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | undefined) => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return;
+    const resolved = path.resolve(trimmed);
+    if (seen.has(resolved)) return;
+    seen.add(resolved);
+    dirs.push(resolved);
+  };
+  add(plugins[PLUGIN_ID]?.path);
+  for (const [id, entry] of Object.entries(plugins)) {
+    if (id === PLUGIN_ID) continue;
+    const dir = entry?.path?.trim();
+    if (!dir) continue;
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved)) continue;
+    const manifest = await readFile(path.join(resolved, "paseo-plugin.json"), "utf8")
+      .then((raw) => JSON.parse(raw) as { id?: unknown })
+      .catch(() => null);
+    if (manifest?.id === PLUGIN_ID) add(resolved);
+  }
+  return dirs;
+}
 
 function placeholderPage(title: string, artboardTitle: string): string {
   return `<!doctype html>
@@ -233,9 +270,14 @@ After each round run design_check and fix every error to 0, then call design_sub
       for (let n = 2; ids.has(id); n++) id = `${referenceId(title)}-${n}`;
       const group = pair?.group ?? pair?.title ?? title;
 
+      const pluginDirs = await resolvePluginDirs(paseo);
       let compressed;
       try {
-        compressed = await compressToWebp(source, path.join(designDir(root, slug, designKey), "references", `${id}.webp`));
+        compressed = await compressToWebp(
+          source,
+          path.join(designDir(root, slug, designKey), "references", `${id}.webp`),
+          { pluginDirs },
+        );
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));
       }

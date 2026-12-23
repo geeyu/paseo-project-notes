@@ -1,4 +1,5 @@
 import path from "node:path";
+import pLimit from "p-limit";
 import { t } from "../shared/text";
 import type { AttachedReportSummary, DesignLibraryEntryView } from "../shared/report";
 import type { BoardSnapshot } from "../shared/schema";
@@ -38,12 +39,13 @@ export async function buildDesignLibraryView(
   filter?: "all" | "designs" | "reports",
   workspaceDesignKey?: string | null,
 ): Promise<DesignLibraryView> {
+  const metaLimit = pLimit(4);
   const [entries, boards, folderMeta, designMetas, pools] = await Promise.all([
-    listDesigns(),
-    deps.readBoards().catch(() => []),
-    readDesignFolders().catch(() => ({} as Record<string, { title?: string; note?: string; updatedAt?: string }>)),
-    readDesignMeta().catch(() => ({} as Record<string, { poolId?: string | null; noteId?: string | null; updatedAt?: string }>)),
-    deps.readPools ? deps.readPools().catch(() => []) : Promise.resolve([]),
+    metaLimit(() => listDesigns()),
+    metaLimit(() => deps.readBoards().catch(() => [])),
+    metaLimit(() => readDesignFolders().catch(() => ({} as Record<string, { title?: string; note?: string; updatedAt?: string }>))),
+    metaLimit(() => readDesignMeta().catch(() => ({} as Record<string, { poolId?: string | null; noteId?: string | null; archived?: boolean; updatedAt?: string }>))),
+    metaLimit(() => (deps.readPools ? deps.readPools().catch(() => []) : Promise.resolve([]))),
   ]);
   const poolNames = new Map(pools.map(pool => [pool.id, pool.name]));
   const metaFor = (folderKey: string): { folderTitle?: string; folderNote?: string } => {
@@ -51,8 +53,8 @@ export async function buildDesignLibraryView(
     return meta ? { ...(meta.title ? { folderTitle: meta.title } : {}), ...(meta.note ? { folderNote: meta.note } : {}) } : {};
   };
   const [launchRecords, activeAgentIds] = await Promise.all([
-    deps.readLaunchRecords().then(result => result.records).catch(() => []),
-    deps.listActiveAgentIds ? deps.listActiveAgentIds().catch(() => null) : Promise.resolve(null),
+    metaLimit(() => deps.readLaunchRecords().then(result => result.records).catch(() => [])),
+    metaLimit(() => (deps.listActiveAgentIds ? deps.listActiveAgentIds().catch(() => null) : Promise.resolve(null))),
   ]);
   const agentByNote = new Map<string, string>();
   const workspaceByNote = new Map<string, string>();
@@ -80,10 +82,11 @@ export async function buildDesignLibraryView(
     }
   }
   const root = designLibraryRoot();
-  const viewForNote = (noteId: string | undefined, note: BoardSnapshot["items"][number] | undefined, poolId: string | null) => {
+  const viewForNote = (noteId: string | undefined, note: BoardSnapshot["items"][number] | undefined, poolId: string | null, archivedOverride?: boolean) => {
     const workspaceIds = noteId ? [...(workspaceIdsByNote.get(noteId) ?? [])] : [];
+    const derivedArchived = note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false;
     return {
-      archived: note ? note.deletedAt !== null || (note.kind === "task" && note.status === "done") : false,
+      archived: archivedOverride !== undefined ? archivedOverride : derivedArchived,
       ...(noteId ? { noteId, agentId: agentByNote.get(noteId) ?? null, workspaceId: workspaceByNote.get(noteId) ?? null } : {}),
       ...(workspaceIds.length ? { workspaceIds } : {}),
       ...(note ? { noteTitle: note.title, noteProjectId: note.projectId, ...(note.repoId ? { noteRepoId: note.repoId } : {}) } : {}),
@@ -125,7 +128,8 @@ export async function buildDesignLibraryView(
       });
     }
   };
-  const allDesigns = await Promise.all(entries.map(async entry => {
+  const entryLimit = pLimit(10);
+  const allDesigns = await Promise.all(entries.map(entry => entryLimit(async () => {
     const designDir = path.join(root, entry.key, entry.slug);
     let description: string | undefined;
     let summary: string | undefined;
@@ -176,7 +180,7 @@ export async function buildDesignLibraryView(
       createdAt: entry.lastCommitAt ?? entry.updatedAt ?? "",
       ...(entry.updatedAt ? { updatedAt: entry.updatedAt } : {}),
       live: true,
-      ...viewForNote(noteId, note, poolId),
+      ...viewForNote(noteId, note, poolId, entryMeta?.archived),
       ...(poolName ? { poolName } : {}),
       folderKey: entry.key,
       folderTitle,
@@ -189,7 +193,7 @@ export async function buildDesignLibraryView(
       ...stateFields(state, noteId),
       ...(await commentsOf(designDir)),
     };
-  })).then(list => list.sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)));
+  }))).then(list => list.sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)));
   const designs = filter === "designs"
     ? allDesigns.filter(design => design.kind !== "report" && design.key !== REPORT_LIBRARY_KEY)
     : filter === "reports"

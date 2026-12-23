@@ -3,6 +3,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { open, readdir, readFile, stat, unlink } from "node:fs/promises";
 import path from "node:path";
+import { LRUCache } from "lru-cache";
+import pLimit from "p-limit";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { PaseoWorkspaceHandle } from "@getpaseo/client";
@@ -182,16 +184,36 @@ export function agentPresets(paseo: Paseo): Promise<AgentPreset[]> {
   value.catch(() => { if (agentsCache.get(paseo)?.value === value) agentsCache.delete(paseo); });
   return value;
 }
-const catalogs = new WeakMap<Paseo, Map<string, { at: number; value: Promise<Catalog>; ttl: number }>>();
+type CatalogEntry = Map<string, { at: number; value: Promise<Catalog>; ttl: number }>;
+const catalogCache = new LRUCache<object, { state: CatalogEntry; off: (() => void) | null }>({
+  max: 4,
+  dispose(entry) {
+    entry.state.clear();
+    if (entry.off) {
+      try { entry.off(); } catch { /* already released */ }
+    }
+  },
+});
 
-function catalogState(paseo: Paseo) {
-  let state = catalogs.get(paseo);
-  if (!state) {
-    state = new Map();
-    catalogs.set(paseo, state);
-    try { paseo.providers.subscribe(() => state!.clear()); } catch { /* Without updates the TTL still expires it. */ }
+function catalogState(paseo: Paseo): CatalogEntry {
+  const key = (paseo.providers && typeof paseo.providers === "object" ? paseo.providers : paseo) as object;
+  let cached = catalogCache.get(key);
+  if (!cached) {
+    const state: CatalogEntry = new Map();
+    let off: (() => void) | null = null;
+    try {
+      const unsub = paseo.providers.subscribe(() => state.clear());
+      if (typeof unsub === "function") off = unsub;
+    } catch { /* Without updates the TTL still expires it. */ }
+    cached = { state, off };
+    catalogCache.set(key, cached);
   }
-  return state;
+  return cached.state;
+}
+
+/** Releases all cached provider catalog subscriptions (called on LaunchService.stop / plugin unload). */
+export function clearProviderCatalogs(): void {
+  catalogCache.clear();
 }
 
 async function readCatalog(paseo: Paseo, cwd: string, left: (maxMs: number) => number): Promise<Catalog> {
@@ -1025,7 +1047,8 @@ export class LaunchService {
       catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") { this.scanned.clear(); return []; } throw e; }
       const seen = new Set(names);
       for (const name of [...this.scanned.keys()]) if (!seen.has(name)) this.scanned.delete(name);
-      const scanned = await Promise.all(names.map(name => this.scanOne(name)));
+      const limit = pLimit(12);
+      const scanned = await Promise.all(names.map(name => limit(() => this.scanOne(name))));
       const records = scanned.filter((record): record is LaunchRecord => record !== null);
       return records.sort((a, b) => b.at.localeCompare(a.at) || a.launchId.localeCompare(b.launchId));
     })();
@@ -1113,6 +1136,7 @@ export class LaunchService {
   }
   async stop() {
     this.stopping = true;
+    clearProviderCatalogs();
     // Acceptance may still be writing prepared; wait for it to register its run before draining runs.
     await Promise.allSettled([...this.accepting.values()]);
     await Promise.allSettled([...this.active.values()].map(run => run.done));

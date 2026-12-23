@@ -40,10 +40,11 @@ import { QuickPrompts } from "./server/quick";
 import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
 import { designLibraryCleanRpc, designLibraryListRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc, reportExportRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "./shared/report-rpc";
-import { cleanDesign, renameLibraryDesign, updateDesignMeta } from "./server/design-library";
+import { cleanDesign, renameLibraryDesign, setLibraryDesignState, updateDesignMeta } from "./server/design-library";
 import { listExportRecords, reportRoot, reviveServingHub, stopExport } from "./server/report";
 import { listShareHostCandidates, readReportServerState, readShareConfig, rebindHubForConfig, stopHubProcess, writeShareConfig } from "./server/report-server";
 import { registerHandlers as registerCanvasHandlers } from "./server/canvas/handlers";
+import { closeAllWatchers } from "./server/canvas/watcher";
 import { designKeyFor, isInitializedForWorkspace, keyFromDirectory } from "./server/canvas/paths";
 import { workspaceRoot } from "./server/canvas/workspace";
 import { designKeyFromLabels } from "./server/canvas/repo";
@@ -277,13 +278,21 @@ export default function contribute(server: PluginServerContext) {
       readPools: async () => (await taxonomy.read()).pools.map(pool => ({ id: pool.id, name: pool.name })),
     }, filter, workspaceDesignKey);
   });
-  handle(designLibraryUpdateMetaRpc, async ({ key, slug, poolId, noteId, title }) => {
+  handle(designLibraryUpdateMetaRpc, async ({ key, slug, poolId, noteId, title, lifecycleState, archived }) => {
     const renamed = title !== undefined ? await renameLibraryDesign(key, slug, title) : null;
+    const state = lifecycleState !== undefined ? await setLibraryDesignState(key, slug, lifecycleState) : null;
     const meta = await updateDesignMeta(key, slug, {
       ...(poolId !== undefined ? { poolId } : {}),
       ...(noteId !== undefined ? { noteId } : {}),
+      ...(archived !== undefined ? { archived } : {}),
     });
-    return { key, slug, ...(renamed ? { title: renamed.title } : {}), ...meta };
+    return {
+      key,
+      slug,
+      ...(renamed ? { title: renamed.title } : {}),
+      ...(state ? { lifecycleState: state.state } : {}),
+      ...meta,
+    };
   });
   handle(designLibraryStartDesignRpc, async ({ brief, poolId, noteId, profileId }, { paseo }) => {
     const launchId = `design-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
@@ -390,6 +399,7 @@ export default function contribute(server: PluginServerContext) {
     stopCanvasHook();
     for (const off of stopHooks.splice(0)) { try { off(); } catch { /* already released */ } }
     wake.stop();
+    await closeAllWatchers();
     await locales.ready.catch(() => undefined);
     locales.dispose(); activeAgents.stop(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop(); store.close();
     await stopReportHubIfIdle();

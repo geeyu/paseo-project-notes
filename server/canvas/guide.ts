@@ -68,6 +68,17 @@ get the actual absolute directory, and never scan the disk (\`find ~\`, \`ls ~\`
 - Give the reference a \`title\` the user can read, such as "Built desktop", and a \`note\` on how it
   was captured when that matters.
 
+## Design type: UI/UX vs Technical Spec
+
+Choose the right design mode up front; do not mix UI prototype rules and technical architecture rules on one canvas.
+
+- **UI / Interactive prototype** (\`kind: "prototype"\` or \`"wireframe"\`, stages include \`screens\`): for web/mobile pages, admin consoles and workbenches. Focus on information hierarchy, visual tokens, full interactive states (default/hover/focus/disabled/empty/loading/error/forbidden/extreme), 390px + desktop layouts, and pair implementation screenshots via \`design_add_reference\` after coding.
+- **Technical / Architecture spec** (\`kind: "one-pager"\` or \`"report"\`, stages use \`flow\` / \`concept\` / \`structure\` / \`delivery\` without \`screens\`): for backend systems, cross-service workflows, DB schemas and API contracts.
+  1. Read the target repo's \`AGENTS.md\` and existing sibling implementations FIRST; reuse existing route families, session/action flows, pagination shells and naming — never invent parallel concepts or fields.
+  2. Split orthogonally into up to 4 non-overlapping artboards (never copy the same table across artboards): **01 Flowchart & Role Sequence** (\`flow\`) / **02 System Architecture & Isolation Boundaries** (\`concept\`) / **03 Database ER & Interactive DDL** (\`structure\`) / **04 Interactive API Explorer & Error/State Matrix** (\`structure\`).
+  3. Pin exact literal contracts (sign delimiters, timestamp units, casing, node prefixes, optional-param auth rules, concurrency/lock invariants) and verify cross-repo call sites in source code rather than guessing from endpoint names.
+  4. When handed off for implementation, verify via contract parity, live HTTP tests and independent review (no UI screenshot restoration required).
+
 ## Design depth: light vs full
 
 Choose the design depth by the request; never force a heavy staged document onto a small one.

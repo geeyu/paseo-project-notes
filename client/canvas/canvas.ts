@@ -225,6 +225,8 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   let empty: HTMLDivElement | null = null;
   let modal: HTMLDivElement | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
+  let syncRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let pendingSyncDesign: DesignView | null = null;
   let layoutQueued = false;
 
   const deliver = createDeliverController({
@@ -1446,7 +1448,15 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   // ---- Designs -----------------------------------------------------------------------------
 
   function clearBoards(): void {
-    for (const board of boards.values()) board.wrap.remove();
+    for (const board of boards.values()) {
+      board.frame?.remove();
+      board.frame = null;
+      board.picture?.remove();
+      board.picture = null;
+      board.overlay?.remove();
+      board.overlay = null;
+      board.wrap.remove();
+    }
     boards.clear();
     closePopover();
   }
@@ -1735,56 +1745,76 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     await loadDesign();
   }
 
+  function applyDesign(next: DesignView): void {
+    if (destroyed || slug !== next.slug) return;
+    const previous = design;
+    const previousComments = comments;
+    // Our own move or text edit bumps one page; an agent update bumps something we did not write.
+    const sameComments =
+      next.comments.length === previousComments.length &&
+      next.comments.every((comment, index) => {
+        const before = previousComments[index];
+        return before && comment.id === before.id && comment.status === before.status && comment.resolution === before.resolution;
+      });
+    const ours =
+      sameComments &&
+      next.artboards.every((artboard) => {
+        const board = boards.get(artboard.id);
+        return !board || board.selfVersion === artboard.version || board.view.version === artboard.version;
+      });
+    const hadSent = previousComments.some((comment) => comment.status === "sent");
+    design = next;
+    comments = next.comments;
+    if (previous && next.version !== previous.version && hadSent && !ours) {
+      const sentIds = new Set(previousComments.filter((comment) => comment.status === "sent").map((comment) => comment.id));
+      const resolved = next.comments.filter((comment) => comment.status === "resolved" && comment.resolution && sentIds.has(comment.id));
+      updateNotice = {
+        version: next.version,
+        items: resolved.map((comment) => ({ number: comment.number, resolution: comment.resolution! })),
+      };
+    }
+    // Values the user is still changing win over the saved ones.
+    tweaks.onDesignLoaded(next.tweakValues);
+    // The design reads fine when only its comments do not; say so without failing the canvas.
+    showBanner(
+      next.error ?? (next.commentsError ? `${t("comments")}: ${next.commentsError}` : null),
+      next.error ? "error" : "warn",
+    );
+    const tweaksChanged =
+      !previous ||
+      JSON.stringify(previous.tweakValues) !== JSON.stringify(next.tweakValues) ||
+      JSON.stringify(previous.manifest?.tweaks ?? []) !== JSON.stringify(next.manifest?.tweaks ?? []);
+    const boardsChanged = next.manifest ? syncBoards(next) : (clearBoards(), true);
+    refreshComments();
+    if (tweaksChanged || boardsChanged) {
+      tweaks.render();
+      tweaks.sendTweaks();
+      tweaks.sendTweakScan();
+    }
+  }
+
+  function schedulePendingDesignSync(): void {
+    if (syncRetryTimer || destroyed) return;
+    syncRetryTimer = setTimeout(() => {
+      syncRetryTimer = null;
+      if (destroyed || !pendingSyncDesign) return;
+      if (popoverEditing() || [...boards.values()].some((board) => board.editing)) {
+        schedulePendingDesignSync();
+        return;
+      }
+      const next = pendingSyncDesign;
+      pendingSyncDesign = null;
+      if (next.slug === slug && next.version !== design?.version) applyDesign(next);
+    }, 1000);
+  }
+
   async function loadDesign(): Promise<void> {
     if (!slug) return;
     const wanted = slug;
-    const previous = design;
-    const previousComments = comments;
     try {
       const next = await api.getDesign(wanted);
       if (destroyed || slug !== wanted) return;
-      // Our own move or text edit bumps one page; an agent update bumps something we did not write.
-      const sameComments =
-        next.comments.length === previousComments.length &&
-        next.comments.every((comment, index) => {
-          const before = previousComments[index];
-          return before && comment.id === before.id && comment.status === before.status && comment.resolution === before.resolution;
-        });
-      const ours =
-        sameComments &&
-        next.artboards.every((artboard) => {
-          const board = boards.get(artboard.id);
-          return !board || board.selfVersion === artboard.version || board.view.version === artboard.version;
-        });
-      const hadSent = previousComments.some((comment) => comment.status === "sent");
-      design = next;
-      comments = next.comments;
-      if (previous && next.version !== previous.version && hadSent && !ours) {
-        const sentIds = new Set(previousComments.filter((comment) => comment.status === "sent").map((comment) => comment.id));
-        const resolved = next.comments.filter((comment) => comment.status === "resolved" && comment.resolution && sentIds.has(comment.id));
-        updateNotice = {
-          version: next.version,
-          items: resolved.map((comment) => ({ number: comment.number, resolution: comment.resolution! })),
-        };
-      }
-      // Values the user is still changing win over the saved ones.
-      tweaks.onDesignLoaded(next.tweakValues);
-      // The design reads fine when only its comments do not; say so without failing the canvas.
-      showBanner(
-        next.error ?? (next.commentsError ? `${t("comments")}: ${next.commentsError}` : null),
-        next.error ? "error" : "warn",
-      );
-      const tweaksChanged =
-        !previous ||
-        JSON.stringify(previous.tweakValues) !== JSON.stringify(next.tweakValues) ||
-        JSON.stringify(previous.manifest?.tweaks ?? []) !== JSON.stringify(next.manifest?.tweaks ?? []);
-      const boardsChanged = next.manifest ? syncBoards(next) : (clearBoards(), true);
-      refreshComments();
-      if (tweaksChanged || boardsChanged) {
-        tweaks.render();
-        tweaks.sendTweaks();
-        tweaks.sendTweakScan();
-      }
+      applyDesign(next);
     } catch (error) {
       if (slug === wanted) showBanner(describeError(error));
     }
@@ -2115,7 +2145,14 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   if (!options.embeddedWorkspace) setSide(host.clientWidth >= 900);
   renderSide();
   applyView();
-  feeds.start();
+  if (options.initialDesign && options.initialDesign.slug === slug) {
+    applyDesign(options.initialDesign);
+  }
+  if ((options.pollMs ?? 1500) <= 0 && !api.watchList && !api.watchDesign) {
+    if (!design && slug) void loadDesign();
+  } else {
+    feeds.start();
+  }
 
   function renderStatus(): void {
     status.innerHTML = "";
@@ -2164,11 +2201,26 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       comments = [...next];
       refreshComments();
     },
+    syncDesign(next) {
+      if (destroyed || next.slug !== slug || next.version === design?.version) return;
+      if (popoverEditing() || [...boards.values()].some((board) => board.editing)) {
+        pendingSyncDesign = next;
+        schedulePendingDesignSync();
+        return;
+      }
+      pendingSyncDesign = null;
+      applyDesign(next);
+    },
     destroy() {
       destroyed = true;
       history.flushAll();
       feeds.destroy();
       if (toastTimer) clearTimeout(toastTimer);
+      if (syncRetryTimer) clearTimeout(syncRetryTimer);
+      pendingSyncDesign = null;
+      clearBoards();
+      design = null;
+      comments = [];
       resizeObserver.disconnect();
       win.removeEventListener("message", onMessage);
       doc.removeEventListener("pointerdown", closeMenuOutside, true);

@@ -1,6 +1,7 @@
 import { randomBytes, createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
+import pLimit from "p-limit";
 import {
   artboardKind,
   CANVAS_FILE,
@@ -961,7 +962,8 @@ async function designVersionFromDir(dir: string): Promise<string> {
   const files: string[] = [];
   await walk(dir, files);
   files.sort();
-  return hash(await Promise.all(files.map(statKey)));
+  const limit = pLimit(16);
+  return hash(await Promise.all(files.map((file) => limit(() => statKey(file)))));
 }
 
 /** Remembers which agent created a design in the key folder's canvas.json. */
@@ -1139,8 +1141,9 @@ function slugify(title: string): string {
 
 export async function listVersion(root: string, designKey?: string): Promise<string> {
   const slugs = await listSlugs(root, designKey);
+  const limit = pLimit(12);
   const keys = await Promise.all(
-    slugs.map((slug) => statKey(path.join(designDir(root, slug, designKey), MANIFEST_FILE))),
+    slugs.map((slug) => limit(() => statKey(path.join(designDir(root, slug, designKey), MANIFEST_FILE)))),
   );
   keys.push(await statKey(path.join(designRoot(root, designKey), CANVAS_FILE)));
   return hash(keys);
@@ -1148,15 +1151,17 @@ export async function listVersion(root: string, designKey?: string): Promise<str
 
 /** Changes when any file of any design in these workspaces changes, or one starts using the canvas. */
 export async function workspacesVersion(roots: readonly string[], designKey?: string): Promise<string> {
+  const rootLimit = pLimit(8);
+  const designLimit = pLimit(12);
   const keys = await Promise.all(
-    roots.map(async (root) => {
+    roots.map((root) => rootLimit(async () => {
       const slugs = await listSlugs(root, designKey);
       const designs = await Promise.all(
-        slugs.map(async (slug) => `${slug}:${await designVersion(root, slug, designKey)}`),
+        slugs.map((slug) => designLimit(async () => `${slug}:${await designVersion(root, slug, designKey)}`)),
       );
       designs.sort();
       return `${root}\n${await listVersion(root, designKey)}\n${designs.join("\n")}`;
-    }),
+    })),
   );
   keys.sort();
   return hash(keys);
@@ -1215,8 +1220,9 @@ export async function viewDesignFromDir(dir: string, slug: string, directory: st
       artboards: [], comments, tweakValues: {}, version, stages, workflow, reports: reports.reports, devAgents: [], revisions,
     };
   }
+  const artboardLimit = pLimit(8);
   const artboards = await Promise.all(
-    read.manifest.artboards.map((artboard) => renderArtboardFromDir(dir, artboard)),
+    read.manifest.artboards.map((artboard) => artboardLimit(() => renderArtboardFromDir(dir, artboard))),
   );
   const tweakValues = prune(
     read.manifest.tweaks ?? [],
@@ -1261,7 +1267,8 @@ async function renderArtboardFromDir(dir: string, artboard: Artboard): Promise<A
     const file = await resolveInside(dir, dir, artboard.file);
     const source = await readFile(file, "utf8");
     const { html, files } = await inlineHtml(source, file, dir);
-    const keys = await Promise.all([file, ...files].map(statKey));
+    const statLimit = pLimit(16);
+    const keys = await Promise.all([file, ...files].map((target) => statLimit(() => statKey(target))));
     return { ...artboard, html, image: null, error: null, version: hash(keys), source: contentHash(source) };
   } catch (error) {
     const message = isMissing(error) ? `${artboard.file} is missing` : describe(error);
@@ -1404,8 +1411,9 @@ export function saveTweaks(
     const saved = prune(manifest.tweaks ?? [], values);
     await writeTweakFiles(root, slug, manifest.tweaks ?? [], saved, designKey);
     await enterRevisingIfApproved(root, slug, designKey);
+    const artboardLimit = pLimit(8);
     const views = await Promise.all(
-      manifest.artboards.map((artboard) => renderArtboard(root, slug, artboard, designKey)),
+      manifest.artboards.map((artboard) => artboardLimit(() => renderArtboard(root, slug, artboard, designKey))),
     );
     return { values: saved, versions: Object.fromEntries(views.map((view) => [view.id, view.version])) };
   });
@@ -1443,8 +1451,9 @@ export async function unusedVariables(
   designKey?: string,
 ): Promise<string[]> {
   if (!manifest.tweaks?.length) return [];
+  const artboardLimit = pLimit(8);
   const views = await Promise.all(
-    manifest.artboards.map((artboard) => renderArtboard(root, slug, artboard, designKey)),
+    manifest.artboards.map((artboard) => artboardLimit(() => renderArtboard(root, slug, artboard, designKey))),
   );
   return manifest.tweaks.map((tweak) => tweak.var).filter((name) => !views.some((view) => htmlUsesCssVariable(view.html ?? "", name)));
 }

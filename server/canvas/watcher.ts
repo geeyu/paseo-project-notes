@@ -1,9 +1,26 @@
+import path from "node:path";
 import chokidar, { type FSWatcher } from "chokidar";
 
 /** How long a burst of file events settles before the version is read. */
 const DEBOUNCE_MS = 200;
 /** File events can be missed (editors that replace files, network folders); this catches up. */
 const RECHECK_MS = 2000;
+/** Snapshot/revision/trash subtrees never affect live design versions and must not consume watcher FDs. */
+const IGNORED_SEGMENTS = new Set(["baselines", "revisions", ".trash"]);
+
+function makeIgnored(dirs: readonly string[]): (filePath: string) => boolean {
+  const normalizedDirs = dirs.map((dir) => path.resolve(dir));
+  return (filePath: string) => {
+    const resolved = path.resolve(filePath);
+    for (const base of normalizedDirs) {
+      const rel = path.relative(base, resolved);
+      if (rel && !rel.startsWith("..") && !path.isAbsolute(rel)) {
+        return rel.split(/[\\/]/).some((segment) => IGNORED_SEGMENTS.has(segment));
+      }
+    }
+    return false;
+  };
+}
 
 export interface WatchSpec {
   /** Folders to watch recursively, absolute. Empty means only the recheck runs. */
@@ -112,6 +129,7 @@ function start(spec: WatchSpec, dirs: readonly string[]): Entry {
     try {
       const watcher = chokidar.watch([...dirs], {
         ignoreInitial: true,
+        ignored: makeIgnored(dirs),
         awaitWriteFinish: { stabilityThreshold: 120, pollInterval: 40 },
       });
       watcher.on("all", () => {
@@ -169,4 +187,17 @@ export function watchVersions(spec: WatchSpec, subscriber: WatchSubscriber): () 
     watching.subscribers.delete(subscriber);
     if (watching.subscribers.size === 0) close(watching, key);
   };
+}
+
+/** Closes every active chokidar watcher and clears all timers (called on plugin unload/cleanup). */
+export async function closeAllWatchers(): Promise<void> {
+  const closings: Promise<void>[] = [];
+  for (const [key, entry] of [...registry.entries()]) {
+    entry.subscribers.clear();
+    const watcher = entry.watcher;
+    entry.watcher = null;
+    close(entry, key);
+    if (watcher) closings.push(watcher.close().catch(() => {}));
+  }
+  await Promise.allSettled(closings);
 }

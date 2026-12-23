@@ -17,8 +17,8 @@ export function useMediaImages(refs: readonly string[], hostId: string): Map<str
     queryKey: ["project-notes", "media", hostId, list],
     queryFn: () => read({ refs: list }),
     enabled: list.length > 0,
-    staleTime: Infinity,
-    gcTime: 30 * 60 * 1000,
+    staleTime: 5 * 60 * 1000,
+    gcTime: 3 * 60 * 1000,
     retry: false,
     refetchOnWindowFocus: false,
   });

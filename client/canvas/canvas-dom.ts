@@ -56,6 +56,8 @@ export interface CanvasOptions {
   onEscape?(): void;
   embedded?: boolean;
   embeddedWorkspace?: boolean;
+  /** Optional pre-loaded design snapshot when mounted inside DesktopWorkspace (avoids a duplicate initial fetch). */
+  initialDesign?: DesignView | null;
 }
 
 export interface CanvasHandle {
@@ -66,6 +68,7 @@ export interface CanvasHandle {
   focusBoard?(artboardId: string): void;
   revealComment?(commentId: string): void;
   syncComments?(comments: readonly Comment[]): void;
+  syncDesign?(view: DesignView): void;
   destroy(): void;
 }
 

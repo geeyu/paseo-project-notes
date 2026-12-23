@@ -3,6 +3,7 @@ import type { BigIntStats, Stats } from "node:fs";
 import { copyFile, lstat, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { LRUCache } from "lru-cache";
+import pLimit from "p-limit";
 import {
   commentsFileSchema,
   type DesignRevisionSnapshot,
@@ -449,10 +450,11 @@ export class DesignLibrary {
     const entries = await readdir(baselinesRoot, { withFileTypes: true }).catch(() => []);
     const dirs = entries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."));
     if (!dirs.length) return null;
-    const withTimes = await Promise.all(dirs.map(async entry => ({
+    const limit = pLimit(12);
+    const withTimes = await Promise.all(dirs.map(entry => limit(async () => ({
       name: entry.name,
       at: (await stat(path.join(baselinesRoot, entry.name)).catch(() => null))?.mtimeMs ?? 0,
-    })));
+    }))));
     withTimes.sort((a, b) => a.at - b.at || a.name.localeCompare(b.name));
     const latest = withTimes.at(-1)!;
     return (await fingerprintDesignDir(path.join(baselinesRoot, latest.name))).commit;
@@ -581,12 +583,14 @@ export class DesignLibrary {
   /** Only the named key folders, used by status polling to avoid walking the whole library. */
   async listDesignsForKeys(keys: readonly string[]): Promise<DesignLibraryEntry[]> {
     const validKeys = [...new Set(keys)].filter(key => SEGMENT.test(key) && key !== "." && key !== "..");
-    const nested = await Promise.all(validKeys.map(async (key) => {
+    const keyLimit = pLimit(8);
+    const entryLimit = pLimit(12);
+    const nested = await Promise.all(validKeys.map(key => keyLimit(async () => {
       const keyPath = path.join(this.root, key);
       const slugEntries = await readdir(keyPath, { withFileTypes: true }).catch(() => []);
       const slugs = slugEntries.filter(entry => entry.isDirectory() && !entry.name.startsWith("."));
-      return Promise.all(slugs.map(slugEntry => this.entryFor(key, slugEntry.name)));
-    }));
+      return Promise.all(slugs.map(slugEntry => entryLimit(() => this.entryFor(key, slugEntry.name))));
+    })));
     return sortEntries(nested.flat());
   }
 
@@ -722,7 +726,7 @@ export interface DesignLibraryFunctionsOptions {
   now?: () => Date;
 }
 
-const libraries = new Map<string, DesignLibrary>();
+const libraries = new LRUCache<string, DesignLibrary>({ max: 32 });
 
 function libraryFor(options: DesignLibraryFunctionsOptions = {}): DesignLibrary {
   const root = path.resolve(options.root ?? designLibraryRoot(options.env));
@@ -933,10 +937,11 @@ export async function updateDesignFolder(folderKey: string, patch: { title?: str
   });
 }
 
-/** Per-design ownership metadata (project pool + optional task binding), keyed `${key}/${slug}`. */
+/** Per-design ownership & manual archive metadata (project pool, task binding, archive override), keyed `${key}/${slug}`. */
 export interface DesignMeta {
   poolId?: string | null;
   noteId?: string | null;
+  archived?: boolean;
   updatedAt?: string;
 }
 
@@ -957,9 +962,11 @@ export async function readDesignMeta(env: Record<string, string | undefined> = p
       const record = value as Record<string, unknown>;
       const poolId = record.poolId === null ? null : typeof record.poolId === "string" && record.poolId.trim() ? record.poolId.trim().slice(0, 512) : undefined;
       const noteId = record.noteId === null ? null : typeof record.noteId === "string" && record.noteId.trim() ? record.noteId.trim().slice(0, 160) : undefined;
+      const archived = typeof record.archived === "boolean" ? record.archived : undefined;
       out[id] = {
         ...(poolId !== undefined ? { poolId } : {}),
         ...(noteId !== undefined ? { noteId } : {}),
+        ...(archived !== undefined ? { archived } : {}),
         ...(typeof record.updatedAt === "string" ? { updatedAt: record.updatedAt } : {}),
       };
     }
@@ -977,11 +984,11 @@ async function writeDesignMetaAll(all: Record<string, DesignMeta>, env: Record<s
   clearJsonCache(file);
 }
 
-/** Merges a patch into one design's metadata; `null` explicitly unbinds the pool or task. */
+/** Merges a patch into one design's metadata; `null` explicitly unbinds the pool/task or clears manual archive override. */
 export async function updateDesignMeta(
   key: string,
   slug: string,
-  patch: { poolId?: string | null; noteId?: string | null },
+  patch: { poolId?: string | null; noteId?: string | null; archived?: boolean | null },
   env: Record<string, string | undefined> = process.env,
 ): Promise<DesignMeta> {
   assertSafeSegment(key, "设计库 key"); // i18n-ignore
@@ -999,9 +1006,48 @@ export async function updateDesignMeta(
       ...(noteId !== undefined ? { noteId } : {}),
       updatedAt: new Date().toISOString(),
     };
+    if (patch.archived === null) delete next.archived;
+    else if (typeof patch.archived === "boolean") next.archived = patch.archived;
     all[id] = next;
     await writeDesignMetaAll(all, env);
     return next;
+  });
+}
+
+/**
+ * Manually sets a design's lifecycle state in `workflow.json` without triggering implementation,
+ * agent launches, blocking decision checks, or baseline snapshot copies.
+ */
+export async function setLibraryDesignState(
+  key: string,
+  slug: string,
+  state: DesignWorkflowFile["state"],
+  env: Record<string, string | undefined> = process.env,
+): Promise<{ state: DesignWorkflowFile["state"]; updatedAt: string }> {
+  assertSafeSegment(key, "设计库 key"); // i18n-ignore
+  assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+  const dir = path.join(designLibraryRoot(env), key, slug);
+  const info = await stat(dir).catch(() => null);
+  if (!info?.isDirectory()) throw new Error(`设计不存在：${key}/${slug}`); // i18n-ignore
+  const workflowFile = path.join(dir, "workflow.json");
+  return withPathLock(externalLockFile(dir, "workflow"), async () => {
+    let current = defaultWorkflow();
+    const raw = await readFile(workflowFile, "utf8").catch(() => null);
+    if (raw !== null) {
+      try {
+        const parsed = designWorkflowFileSchema.safeParse(JSON.parse(raw));
+        if (parsed.success) current = parsed.data;
+      } catch { /* fall back to default workflow */ }
+    }
+    const nowIso = new Date().toISOString();
+    const next = designWorkflowFileSchema.parse({
+      ...current,
+      state,
+      updatedAt: nowIso,
+    });
+    await atomicWriteJson(workflowFile, next);
+    clearJsonCache(workflowFile);
+    return { state: next.state, updatedAt: next.updatedAt };
   });
 }
 

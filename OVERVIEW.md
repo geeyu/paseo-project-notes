@@ -6,7 +6,7 @@ Open Project Notes from the sidebar, the workspace panel, or the Command Center.
 
 ## Setup
 
-Requires Paseo **0.22.2** or later on both the daemon and the Mobile/Desktop App. No accounts, tokens or external private tools are needed. Installing from Git runs the manifest build (`npm ci --omit=dev --ignore-scripts && npm run build`) so the host needs Node.js 22+ and npm access to the public registry. Starting work requires a configured provider in Paseo; available models and agent profiles come directly from Paseo.
+Requires Paseo **0.22.0** or later on both the daemon and the Mobile/Desktop App. No accounts, tokens or external private tools are needed. Installing from Git runs the manifest build (`npm ci --omit=dev --ignore-scripts && npm run build`) so the host needs Node.js 22+ and npm access to the public registry. Starting work requires a configured provider in Paseo; available models and agent profiles come directly from Paseo.
 
 ## Languages
 

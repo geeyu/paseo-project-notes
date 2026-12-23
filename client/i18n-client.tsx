@@ -3,6 +3,7 @@ import type { PluginClientContext, PluginI18n, PluginTranslations } from "@getpa
 import { bootTranslations, BOOT_RESOURCES, sdkExport } from "./boot-translations";
 import {
   bindTranslator,
+  clearTextSource,
   createTranslator,
   FALLBACK_LANGUAGE,
   lookup,
@@ -146,6 +147,7 @@ export function createClientI18n(
       disposed = true;
       if (activeLocaleSync === syncLocale) activeLocaleSync = null;
       listeners.clear();
+      clearTextSource(store);
     },
   };
   setTextSource(store);

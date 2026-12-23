@@ -6,7 +6,7 @@
 
 ## 准备工作
 
-需要 Paseo **0.22.2** 或更新版本（Daemon 与桌面/手机端 App）。不需要账号、Token 或任何外部私有工具。从 Git 安装时，准备步骤会按锁文件从公共 npm 仓库安装生产依赖并构建 CLI，主机需具备 Node.js 22+ 与 npm 访问能力。启动任务需要 Paseo 中已配置的 Provider 与 Agent 配置。
+需要 Paseo **0.22.0** 或更新版本（Daemon 与桌面/手机端 App）。不需要账号、Token 或任何外部私有工具。从 Git 安装时，准备步骤会按锁文件从公共 npm 仓库安装生产依赖并构建 CLI，主机需具备 Node.js 22+ 与 npm 访问能力。启动任务需要 Paseo 中已配置的 Provider 与 Agent 配置。
 
 ## 语言
 

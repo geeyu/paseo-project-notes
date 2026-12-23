@@ -60,7 +60,7 @@ export function newDesignPrompt(brief: string, directory: string, kind?: DesignK
     "",
     `Make it an interactive prototype, not a picture: link the pages to each other with <a href="<file>.html"> (or data-dc-link="<artboard id>" to jump to an artboard by id), write what happens inside a page as inline scripts, and give every clickable element a data-dc-id. It must hold up in the canvas's Run mode (P), where pages are clicked through: the sandbox has an opaque origin, so no localStorage, sessionStorage or network calls — keep state in memory.`,
     "",
-    `Choose depth by task scope (never force heavy boilerplate onto a small request): for light/single-screen work, deliver 1–2 clean interactive artboards; for full features or complex systems, organize ONE slug with stages[] in design.json (concept for entities & scope, structure for data/API contracts, flow for interaction paths & state machines, screens for visual pages & states, delivery for acceptance & references), record blocking open questions via design_add_decision, and attach structured reviews or architecture reports via design_add_report so the user can review and decide directly on "00 总览与决策".`,
+    `Choose design mode and depth by task scope (never force heavy boilerplate onto a small request, and never mix UI prototype rules with backend tech-spec rules): for UI/UX screens use kind "prototype"/"wireframe" (1–2 artboards for light tweaks, or staged flow/screens with full visual states for full features); for technical architecture / DB / API specs use kind "one-pager"/"report" without a "screens" stage, read the target repo's AGENTS.md and existing sibling implementations first (no invented parallel concepts), and split orthogonally across flowchart/sequence, system architecture/isolation, ER+interactive DDL, and interactive API Explorer. Record blocking open questions via design_add_decision and attach structured reviews or reports via design_add_report so the user can decide on "00 总览与决策".`,
     "",
     `Follow the canvas quality floor: real fields and values (use — instead of a fake 0), text ≥12px and body ≥14px, contrast, focus-visible rings, reduced-motion fallback, no transition: all, 44px touch targets on phone artboards, data-dc-id on every clickable element, phone readability at 390px (no horizontal overflow), and all required states designed. Run design_check before calling design_submit_review, fix every error, and list the interaction paths you built.`,
   ].join("\n");
@@ -106,6 +106,18 @@ export interface HandoffDesign {
   skillGuidance?: string;
 }
 
+function isTechnicalSpecDesign(manifest: Manifest | null): boolean {
+  if (!manifest) return false;
+  if (manifest.stages && manifest.stages.length > 0) {
+    const hasScreens = manifest.stages.some((stage) => stage.kind === "screens");
+    const hasTech = manifest.stages.some(
+      (stage) => stage.kind === "structure" || stage.kind === "concept" || stage.kind === "flow",
+    );
+    if (!hasScreens && hasTech) return true;
+  }
+  return manifest.kind === "one-pager" || manifest.kind === "report";
+}
+
 /** The message that hands a confirmed design to the conversation implementing it in the app. */
 export function handoffPrompt(input: HandoffDesign): string {
   const { slug, manifest, directory, workflow } = input;
@@ -139,14 +151,24 @@ export function handoffPrompt(input: HandoffDesign): string {
     lines.push("", `待处理评论（${open.length}）：`, "", open.map((comment) => formatComment(comment, manifest)).join("\n\n"));
   }
   if (input.reportUrl) lines.push("", `设计报告（含截图）：${input.reportUrl}`);
-  lines.push(
-    "",
-    "要求：",
-    "- 以上确认基线、已拍板决策与画板即为已签字的设计事实源（不再重复追问已拍板项）；按变更规模补齐必要技术契约后进入实施。",
-    "- 用代码库自己的组件、样式和数据流实现，按设计的布局、间距、字体和颜色还原。",
-    "- 保留每个 data-dc-id 作为元素稳定标识，并接通交互路径；覆盖默认、悬停、聚焦、禁用、空、加载、错误、部分失败、无权限和极端内容等状态。",
-    `- 每个画板实现后在对应视口截图，并调用 design_add_reference（slug "${slug}"，source 为截图绝对路径，pairWith 为画板 id）；完成后回复改动文件、各画板实现说明和待处理评论处理说明。`,
-  );
+  if (isTechnicalSpecDesign(manifest)) {
+    lines.push(
+      "",
+      "要求（技术方案设计稿）：",
+      "- 以上确认基线、已拍板决策与画板即为已签字的技术设计事实源（不再重复追问已拍板项）；按变更规模进入实施。",
+      "- 严格逐字对齐画板中的接口路径、入参/出参结构、错误码、签名分隔符、时间戳单位、DDL/索引与隔离边界；不自造平行概念或未约定字段。",
+      "- 落齐鉴权兜底、并发/事务不变量与跨仓真实源码边界；完成独立只读复核并跑通真实请求回归（技术方案稿无需 UI 像素还原与画板截图回贴）。",
+    );
+  } else {
+    lines.push(
+      "",
+      "要求：",
+      "- 以上确认基线、已拍板决策与画板即为已签字的设计事实源（不再重复追问已拍板项）；按变更规模补齐必要技术契约后进入实施。",
+      "- 用代码库自己的组件、样式和数据流实现，按设计的布局、间距、字体和颜色还原。",
+      "- 保留每个 data-dc-id 作为元素稳定标识，并接通交互路径；覆盖默认、悬停、聚焦、禁用、空、加载、错误、部分失败、无权限和极端内容等状态。",
+      `- 每个画板实现后在对应视口截图，并调用 design_add_reference（slug "${slug}"，source 为截图绝对路径，pairWith 为画板 id）；完成后回复改动文件、各画板实现说明和待处理评论处理说明。`,
+    );
+  }
   const guidance = input.skillGuidance?.trim();
   if (guidance) lines.push("", guidance);
   return lines.join("\n");

@@ -353,16 +353,33 @@ export interface TextSource {
 }
 
 let textSource: TextSource | null = null;
+let stopFollowingText: (() => void) | null = null;
 
-export function followText(source: TextSource | undefined): void {
-  if (!source) return;
+export function followText(source: TextSource | undefined): () => void {
+  stopFollowingText?.();
+  stopFollowingText = null;
+  if (!source) return () => {};
   textSource = source;
   bindTranslator(source.translator());
-  source.subscribe(() => bindTranslator(source.translator()));
+  const unsubscribe = source.subscribe(() => bindTranslator(source.translator()));
+  const stop = () => {
+    if (stopFollowingText === stop) stopFollowingText = null;
+    unsubscribe();
+  };
+  stopFollowingText = stop;
+  return stop;
 }
 
 export function setTextSource(source: TextSource): void {
   textSource = source;
+}
+
+export function clearTextSource(source?: TextSource): void {
+  if (!source || textSource === source) {
+    stopFollowingText?.();
+    stopFollowingText = null;
+    textSource = null;
+  }
 }
 
 export const refreshText = (): Promise<void> => textSource?.refresh?.() ?? Promise.resolve();

@@ -177,6 +177,28 @@ describe("workflow validation and skills", () => {
     expect(prompt).toContain("适用技能");
     expect(prompt).toContain("architecture");
     expect(prompt).toContain("不再重复追问已拍板项");
+    expect(prompt).toContain("design_add_reference");
+    const techPrompt = handoffPrompt({
+      slug: "tech-demo",
+      directory: "/designs",
+      manifest: {
+        version: 1,
+        title: "技术方案",
+        kind: "one-pager",
+        stages: [
+          { id: "flow", title: "流程", kind: "flow", order: 0 },
+          { id: "db", title: "数据库", kind: "structure", order: 1 },
+        ],
+        artboards: [{ id: "flow", title: "流程图", file: "flow.html", width: 1280, stageId: "flow" }],
+      },
+      manifestError: null,
+      links: [],
+      comments: [],
+      skillGuidance: guidance,
+    });
+    expect(techPrompt).toContain("要求（技术方案设计稿）");
+    expect(techPrompt).toContain("技术方案稿无需 UI 像素还原");
+    expect(techPrompt).not.toContain("按设计的布局、间距、字体和颜色还原");
     const designPrompt = newDesignPrompt("新建设置页", "/designs");
     expect(designPrompt).toContain("1 recommended direction by default");
     expect(designPrompt).not.toContain("V0 概念");

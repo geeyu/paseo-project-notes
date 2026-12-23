@@ -128,6 +128,7 @@ function popoverCoordinates(anchor: ScreenBox): { left: number; top: number } {
 function SlideFrame({
   theme,
   artboard,
+  mounted,
   zoom,
   readOnly,
   toolMode,
@@ -144,6 +145,7 @@ function SlideFrame({
 }: {
   theme: PluginTheme;
   artboard: ArtboardItem;
+  mounted: boolean;
   zoom: "fit" | "actual";
   readOnly: boolean;
   toolMode: "preview" | "comment";
@@ -168,9 +170,10 @@ function SlideFrame({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const readyRef = useRef(false);
 
+  const hasHtml = Boolean(artboard.html);
   const srcDoc = useMemo(
-    () => (artboard.html ? buildSrcdoc(artboard.html) : null),
-    [artboard.html],
+    () => (mounted && artboard.html ? buildSrcdoc(artboard.html) : null),
+    [mounted, artboard.html],
   );
 
   const availW = containerWidth > 0 ? Math.max(280, containerWidth - (isPhone ? 48 : 0)) : boardWidth;
@@ -236,9 +239,17 @@ function SlideFrame({
   }, [post]);
 
   useEffect(() => {
+    if (!mounted || !srcDoc) {
+      readyRef.current = false;
+      registerFrame(artboard.id, null);
+      return;
+    }
     registerFrame(artboard.id, { post });
-    return () => registerFrame(artboard.id, null);
-  }, [artboard.id, post, registerFrame]);
+    return () => {
+      readyRef.current = false;
+      registerFrame(artboard.id, null);
+    };
+  }, [artboard.id, mounted, post, registerFrame, srcDoc]);
 
   // Push live state updates (mode, pins, zoom, modifier hold) into the slide iframe without reloading it.
   useEffect(() => {
@@ -286,9 +297,9 @@ function SlideFrame({
     return () => window.removeEventListener("resize", update);
   }, []);
 
-  // Handle design-canvas/1 messages from this slide's iframe.
+  // Handle design-canvas/1 messages from this slide's iframe while it is mounted in the active viewport window.
   useEffect(() => {
-    if (Platform.OS !== "web" || typeof window === "undefined" || !srcDoc) return;
+    if (Platform.OS !== "web" || typeof window === "undefined" || !mounted || !srcDoc) return;
     readyRef.current = false;
     const onMessage = (event: MessageEvent) => {
       const frame = iframeRef.current;
@@ -354,7 +365,7 @@ function SlideFrame({
     );
   }
 
-  if (artboard.image && !srcDoc) {
+  if (artboard.image && !hasHtml) {
     if (Platform.OS !== "web" || typeof document === "undefined") {
       return <View style={{ padding: 20 }}><Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{artboard.title}</Text></View>;
     }
@@ -363,11 +374,12 @@ function SlideFrame({
     }, createElement("img", {
       src: artboard.image,
       alt: artboard.title,
+      loading: "lazy",
       style: { maxWidth: "100%", height: "auto", display: "block", borderRadius: isPhone ? 20 : 0 },
     }));
   }
 
-  if (!srcDoc || Platform.OS !== "web" || typeof document === "undefined") {
+  if (!hasHtml || Platform.OS !== "web" || typeof document === "undefined") {
     return (
       <View style={{ padding: 24, alignItems: "center" }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{artboard.title}</Text>
@@ -405,28 +417,40 @@ function SlideFrame({
           } : {}),
         },
       },
-      createElement("iframe", {
-        ref: iframeRef,
-        title: artboard.title,
-        sandbox: "allow-scripts",
-        srcDoc,
-        onLoad: syncRuntime,
-        style: {
-          position: "absolute",
-          top: 0,
-          left: 0,
-          width: `${renderWidth}px`,
-          height: `${measuredHeight}px`,
-          border: 0,
-          display: "block",
-          background: "#ffffff",
-          transformOrigin: "top left",
-          transform: scale === 1 ? "none" : `scale(${scale})`,
-        },
-      }),
+      mounted && srcDoc
+        ? createElement("iframe", {
+            ref: iframeRef,
+            title: artboard.title,
+            sandbox: "allow-scripts",
+            srcDoc,
+            onLoad: syncRuntime,
+            style: {
+              position: "absolute",
+              top: 0,
+              left: 0,
+              width: `${renderWidth}px`,
+              height: `${measuredHeight}px`,
+              border: 0,
+              display: "block",
+              background: "#ffffff",
+              transformOrigin: "top left",
+              transform: scale === 1 ? "none" : `scale(${scale})`,
+            },
+          })
+        : createElement("div", {
+            "data-present-placeholder": artboard.id,
+            "aria-hidden": true,
+            style: {
+              width: "100%",
+              height: "100%",
+              backgroundColor: isPhone ? colors.surface1 : colors.surface0,
+            },
+          }),
     ),
   );
 }
+
+const PRESENT_WINDOW_RADIUS = 2;
 
 function isNearDuplicateStage(stageTitle: string, boardTitle: string): boolean {
   const a = stageTitle.replace(/^\d{2}[\s.、·:-]+/, "").trim();
@@ -479,6 +503,8 @@ export function DesktopPresent({
   const [draftText, setDraftText] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [popoverError, setPopoverError] = useState<string | null>(null);
+  const [anchorIndex, setAnchorIndex] = useState(0);
+  const [visibleIndices, setVisibleIndices] = useState<ReadonlySet<number>>(() => new Set());
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -553,14 +579,81 @@ export function DesktopPresent({
     [view.artboards],
   );
 
+  const slideIndexById = useMemo(
+    () => new Map(slides.map(slide => [slide.artboard.id, slide.index])),
+    [slides],
+  );
+  const slidesKey = useMemo(
+    () => slides.map(slide => slide.artboard.id).join("\0"),
+    [slides],
+  );
+
+  // Windowed viewport lazy-mounting: keep iframes mounted only for visible slides plus ±2 neighbors,
+  // collapsing off-screen slides to equal-height placeholders so scrolling never jumps.
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof IntersectionObserver !== "function" || slides.length === 0) {
+      setVisibleIndices(new Set());
+      return;
+    }
+    const container = scrollRef.current;
+    if (!container) return;
+    const intersecting = new Set<number>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        let changed = false;
+        for (const entry of entries) {
+          const raw = (entry.target as HTMLElement).dataset.presentIndex;
+          const idx = raw !== undefined ? Number(raw) : NaN;
+          if (!Number.isInteger(idx)) continue;
+          if (entry.isIntersecting) {
+            if (!intersecting.has(idx)) { intersecting.add(idx); changed = true; }
+          } else if (intersecting.delete(idx)) {
+            changed = true;
+          }
+        }
+        if (changed) {
+          setVisibleIndices(new Set(intersecting));
+          if (intersecting.size > 0) {
+            setAnchorIndex(Math.min(...intersecting));
+          }
+        }
+      },
+      { root: container, rootMargin: "200px 0px", threshold: 0 },
+    );
+    for (const node of cardRefs.current.values()) {
+      observer.observe(node);
+    }
+    return () => observer.disconnect();
+  }, [slidesKey]);
+
+  const isSlideMounted = useCallback((index: number, artboardId: string): boolean => {
+    if (popover?.artboardId === artboardId) return true;
+    if (visibleIndices.size > 0) {
+      for (const visible of visibleIndices) {
+        if (Math.abs(index - visible) <= PRESENT_WINDOW_RADIUS) return true;
+      }
+      return false;
+    }
+    return Math.abs(index - anchorIndex) <= PRESENT_WINDOW_RADIUS;
+  }, [anchorIndex, popover?.artboardId, visibleIndices]);
+
   const scrollToSlide = useCallback((artboardId: string) => {
+    const idx = slideIndexById.get(artboardId);
+    if (idx !== undefined) setAnchorIndex(idx);
     if (Platform.OS !== "web") return;
     const node = cardRefs.current.get(artboardId);
     if (!node || typeof node.scrollIntoView !== "function") return;
     suppressSpyUntil.current = Date.now() + 650;
     activeRef.current = artboardId;
     node.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, []);
+  }, [slideIndexById]);
+
+  // Keep the initial anchor aligned with focusArtboardId when entering presentation mode on a deep slide.
+  useEffect(() => {
+    if (!focusArtboardId) return;
+    const idx = slideIndexById.get(focusArtboardId);
+    if (idx !== undefined) setAnchorIndex(idx);
+  }, [focusArtboardId, slideIndexById]);
 
   // Scroll cleanly to the requested slide whenever the user picks a chapter from the sidebar.
   useEffect(() => {
@@ -896,7 +989,7 @@ export function DesktopPresent({
               borderTopLeftRadius: 13,
               borderTopRightRadius: 13,
               backgroundColor: colors.surface1,
-              ...(Platform.OS === "web" ? { position: "sticky", top: 0, zIndex: 8, backdropFilter: "blur(10px)" } : {}),
+              ...(Platform.OS === "web" ? { position: "sticky", top: 0, zIndex: 8 } : {}),
             } as object}>
               <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: accentSoft, borderWidth: 1, borderColor: accentLine }}>
                 <Text style={{ color: accentText, fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{pageNum}</Text>
@@ -944,6 +1037,7 @@ export function DesktopPresent({
             <SlideFrame
               theme={theme}
               artboard={artboard}
+              mounted={isSlideMounted(index, artboard.id)}
               zoom={zoom}
               readOnly={!canAnnotate}
               toolMode={presentTool}
@@ -964,6 +1058,7 @@ export function DesktopPresent({
           return createElement("div", {
             key: artboard.id,
             "data-present-board": artboard.id,
+            "data-present-index": String(index),
             style: { scrollMarginTop: "20px" },
             ref: (node: HTMLDivElement | null) => {
               if (node) cardRefs.current.set(artboard.id, node);

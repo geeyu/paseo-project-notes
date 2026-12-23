@@ -40,7 +40,7 @@ export function createFeedController(deps: FeedDeps): FeedController {
   };
 
   function startPolling(): void {
-    if (tickTimer || deps.isDestroyed()) return;
+    if (tickTimer || deps.isDestroyed() || deps.pollMs <= 0) return;
     tickTimer = setInterval(() => void tick(), deps.pollMs);
     void tick();
   }

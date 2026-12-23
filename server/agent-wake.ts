@@ -15,16 +15,24 @@ function agentIdFromPayload(payload: unknown): string | null {
 
 /** Watches the daemon's agent stream and lifecycle hooks to wake the queued launch ledger and deferred sends. */
 export function createAgentWatcher(launches: LaunchService, deferred?: DeferredNotifier) {
-  // A page turning idle or ending frees its Space slot: advance the queued ledger from the daemon's event stream.
-  const agentWatchers = new Map<object, () => void>();
+  // Keep at most one active daemon stream subscription per plugin instance, even when the host wraps
+  // `context.paseo` in a fresh object on every RPC call; `latestPaseo` always points to the freshest handle.
+  let latestPaseo: PluginHandlerContext["paseo"] | null = null;
+  let subscribed = false;
+  let stopSubscription: (() => void) | null = null;
+  let stopped = false;
+
   const watchAgents = (paseo: unknown) => {
-    if (!paseo || typeof paseo !== "object" || agentWatchers.has(paseo)) return;
+    if (stopped || !paseo || typeof paseo !== "object") return;
     if (!("agents" in paseo) || !paseo.agents || typeof paseo.agents !== "object" || !("subscribe" in paseo.agents)) return;
     const subscribe = paseo.agents.subscribe;
     if (typeof subscribe !== "function") return;
     // The host context is a validated PaseoApi; the agent stream is optional on older hosts.
-    const current = paseo as PluginHandlerContext["paseo"];
+    latestPaseo = paseo as PluginHandlerContext["paseo"];
+    if (subscribed) return;
     const onUpdate = (update: PaseoAgentUpdate) => {
+      if (stopped || !latestPaseo) return;
+      const current = latestPaseo;
       const status: string | undefined = update.kind === "upsert" ? update.agent.status : undefined;
       if (
         update.kind === "upsert"
@@ -37,8 +45,9 @@ export function createAgentWatcher(launches: LaunchService, deferred?: DeferredN
       void launches.reclaimQueued(current).catch(error => console.warn(`[project-notes] woken queue failed: ${error instanceof Error ? error.message : String(error)}`));
     };
     try {
-      const off = (subscribe as (handler: (update: PaseoAgentUpdate) => void) => () => void)(onUpdate);
-      if (typeof off === "function") agentWatchers.set(paseo, off);
+      const off = (subscribe as (handler: (update: PaseoAgentUpdate) => void) => () => void).call(paseo.agents, onUpdate);
+      subscribed = true;
+      stopSubscription = typeof off === "function" ? off : null;
     } catch { /* Without the event stream the read paths still advance the queue. */ }
   };
   // Lifecycle hooks run even when no RPC arrives after a reload: an agent finishing wakes the queue, notifies
@@ -74,8 +83,12 @@ export function createAgentWatcher(launches: LaunchService, deferred?: DeferredN
     return stopHooks;
   };
   const stop = () => {
-    for (const off of agentWatchers.values()) { try { off(); } catch { /* already released */ } }
-    agentWatchers.clear();
+    stopped = true;
+    latestPaseo = null;
+    subscribed = false;
+    const off = stopSubscription;
+    stopSubscription = null;
+    if (off) { try { off(); } catch { /* already released */ } }
   };
   return { watchAgents, attach, stop };
 }

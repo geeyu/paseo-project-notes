@@ -15,6 +15,7 @@ import {
   readDesignMeta,
   renameLibraryDesign,
   restoreDesignSnapshot,
+  setLibraryDesignState,
   snapshotDesign,
   updateDesignFolder,
   updateDesignKeyMeta,
@@ -319,8 +320,9 @@ describe("single-design share workbench", () => {
     expect(design.reports[0]).toMatchObject({ id: "r-review01", title: "可用性评审", format: "markdown", content: expect.stringContaining("结论正确") });
 
     const html = await readFile(path.join(built.dir, "index.html"), "utf8");
-    expect(html).toContain("00 总览与决策");
-    expect(html).toContain("演讲模式（逐页连播）");
+    expect(html).toContain("总览与决策");
+    expect(html).toContain('id="mode-deck"');
+    expect(html).toContain('id="mode-single"');
     expect(html).toContain('id="view-deck"');
     expect(html).toMatch(/<iframe class="deck-frame"[^>]*sandbox="allow-scripts"/);
     expect(html).toContain("01 概念与边界");
@@ -338,6 +340,14 @@ describe("single-design share workbench", () => {
     expect(html).not.toContain("else if (board.height) scale = Math.min(scale, availH / height)");
     const copiedPay = await readFile(path.join(built.dir, "designs", "cashier", "pay.html"), "utf8");
     expect(copiedPay).toContain("design-share-frame/1");
+    expect(copiedPay).toContain("hideProtoRibbon");
+    expect(copiedPay).toContain("neutralizeVh");
+    expect(copiedPay).toContain("nav-board");
+    const frameScripts = [...copiedPay.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(match => match[1]!);
+    expect(frameScripts.length).toBeGreaterThan(0);
+    for (const scriptBody of frameScripts) {
+      expect(() => new Function(scriptBody)).not.toThrow();
+    }
     expect(await readFile(path.join(source, "pay.html"), "utf8")).not.toContain("design-share-frame/1");
     expect(html).not.toContain("${L.emptyOverview}");
     expect(html).toContain("<iframe");
@@ -357,6 +367,12 @@ describe("single-design share workbench", () => {
     expect(html).not.toContain("由 Project Notes 导出");
     expect(html).not.toMatch(/<link\b/i);
     expect(html).not.toMatch(/<script[^>]+src=/i);
+    // Every inline <script> block must parse cleanly as valid JavaScript (guards template-literal escapes).
+    const inlineScripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)].map(match => match[1]!);
+    expect(inlineScripts.length).toBeGreaterThan(0);
+    for (const scriptBody of inlineScripts) {
+      expect(() => new Function(scriptBody)).not.toThrow();
+    }
   });
 });
 
@@ -494,6 +510,33 @@ describe("design library hardening", () => {
         workspaceId: "wks_child",
         workspaceIds: ["wks_bound", "wks_child"],
       });
+    } finally {
+      if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
+    }
+  });
+
+  it("sets lifecycle state and manual archive override without creating baseline snapshots or mutating tasks", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-design-manual-state-"));
+    directories.push(root);
+    const previous = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = root;
+    try {
+      const designDir = path.join(root, "plugin-data", "paseo-project-notes", "designs", "ws-manual", "legacy-ui");
+      await mkdir(designDir, { recursive: true });
+      await writeFile(path.join(designDir, "design.json"), JSON.stringify({ version: 1, title: "旧已实现稿", kind: "prototype", artboards: [{ id: "a", title: "页", file: "a.html", width: 1440 }] }), "utf8");
+      await writeFile(path.join(designDir, "a.html"), "<!doctype html><h1>页</h1>", "utf8");
+
+      const updated = await setLibraryDesignState("ws-manual", "legacy-ui", "approved");
+      expect(updated.state).toBe("approved");
+      expect(await stat(path.join(designDir, "baselines")).catch(() => null)).toBeNull();
+
+      await updateDesignMeta("ws-manual", "legacy-ui", { archived: true });
+      let view = await buildDesignLibraryView({ readBoards: async () => [], readLaunchRecords: async () => ({ records: [] }) });
+      expect(view.designs.find(item => item.slug === "legacy-ui")).toMatchObject({ lifecycleState: "approved", archived: true });
+
+      await updateDesignMeta("ws-manual", "legacy-ui", { archived: false });
+      view = await buildDesignLibraryView({ readBoards: async () => [], readLaunchRecords: async () => ({ records: [] }) });
+      expect(view.designs.find(item => item.slug === "legacy-ui")).toMatchObject({ lifecycleState: "approved", archived: false });
     } finally {
       if (previous === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = previous;
     }

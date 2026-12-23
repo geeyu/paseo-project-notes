@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { DesignLibrary } from "../server/design-library";
-import { buildExport, listExportRecords } from "../server/report";
+import { buildExport, isSameDesignShare, listExportRecords, publishReport, upsertExportRecord } from "../server/report";
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
 
 const run = promisify(execFile);
@@ -365,5 +365,92 @@ describe("buildExport", () => {
       slug: "../evil",
       include: { notes: false, designs: true, comments: false },
     }, { root, library })).rejects.toThrow(/非法的设计 slug/);
+  });
+
+  it("enforces single-live design shares: reuses shareId, consolidates legacy duplicates, cleans old export dirs, and isolates distinct explicit keys", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "pn-report-single-live-"));
+    directories.push(root);
+    const sourceA = await designFixture(path.join(root, "src-a"));
+    const sourceB = await designFixture(path.join(root, "src-b"));
+    const library = new DesignLibrary(path.join(root, "designs"));
+    const ensureHub = async () => ({ host: "127.0.0.1", bindHost: "127.0.0.1", port: 18788, reused: true });
+
+    // Seed a legacy duplicate serving record without designKey and another with slug-fallback designKey.
+    const legacyDir1 = path.join(root, "exports", "exp-legacy-1");
+    const legacyDir2 = path.join(root, "exports", "exp-legacy-2");
+    await mkdir(legacyDir1, { recursive: true });
+    await mkdir(legacyDir2, { recursive: true });
+    await upsertExportRecord({
+      id: "exp-legacy-1",
+      dir: legacyDir1,
+      title: "旧版1",
+      scope: "design",
+      designSlug: "demo",
+      createdAt: "2026-12-20T01:00:00.000Z",
+      snapshotAt: "2026-12-20T01:00:00.000Z",
+      shareId: "1".repeat(32),
+      host: "127.0.0.1",
+      port: 18788,
+      url: `http://127.0.0.1:18788/s/${"1".repeat(32)}/`,
+      status: "serving",
+    }, { root });
+    await upsertExportRecord({
+      id: "exp-legacy-2",
+      dir: legacyDir2,
+      title: "旧版2",
+      scope: "design",
+      designKey: "demo",
+      designSlug: "demo",
+      createdAt: "2026-12-21T01:00:00.000Z",
+      snapshotAt: "2026-12-21T01:00:00.000Z",
+      shareId: "2".repeat(32),
+      host: "127.0.0.1",
+      port: 18788,
+      url: `http://127.0.0.1:18788/s/${"2".repeat(32)}/`,
+      status: "serving",
+    }, { root });
+
+    // First publish under note-a consolidates both legacy records and reuses the newest shareId ("2".repeat(32)).
+    const first = await publishReport({
+      root,
+      library,
+      local: true,
+      ensureHub,
+      request: { scope: "design", designDir: sourceA, key: "note-a", slug: "demo", title: "A版 v1" },
+    });
+    expect(first.url).toContain("2".repeat(32));
+    let records = await listExportRecords({ root });
+    expect(records.filter(r => r.status === "serving")).toHaveLength(1);
+    expect(records[0]).toMatchObject({ designKey: "note-a", designSlug: "demo", shareId: "2".repeat(32) });
+    const firstDir = records[0]!.dir;
+    expect(await stat(legacyDir1).catch(() => null)).toBeNull();
+    expect(await stat(legacyDir2).catch(() => null)).toBeNull();
+
+    // Second publish of the same design reuses the same shareId and removes the previous export folder.
+    const second = await publishReport({
+      root,
+      library,
+      local: true,
+      ensureHub,
+      request: { scope: "design", designDir: sourceA, key: "note-a", slug: "demo", title: "A版 v2" },
+    });
+    expect(second.url).toBe(first.url);
+    records = await listExportRecords({ root });
+    expect(records.filter(r => r.status === "serving")).toHaveLength(1);
+    expect(records[0]).toMatchObject({ title: "A版 v2", designKey: "note-a", designSlug: "demo", shareId: "2".repeat(32) });
+    expect(await stat(firstDir).catch(() => null)).toBeNull();
+
+    // Another design with a distinct explicit key (`note-b`) and same slug (`demo`) gets its own live share.
+    const other = await publishReport({
+      root,
+      library,
+      local: true,
+      ensureHub,
+      request: { scope: "design", designDir: sourceB, key: "note-b", slug: "demo", title: "B版" },
+    });
+    expect(other.url).not.toBe(second.url);
+    records = await listExportRecords({ root });
+    expect(records.filter(r => r.status === "serving")).toHaveLength(2);
+    expect(isSameDesignShare(records[0]!, "note-b", "demo")).toBe(false);
   });
 });

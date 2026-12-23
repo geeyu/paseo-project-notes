@@ -23,6 +23,14 @@ interface Options {
   text?: TextSource;
 }
 
+function formatChunkError(stage: string, error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  const stack = error instanceof Error && typeof error.stack === "string"
+    ? error.stack.split("\n").map(line => line.trim()).filter(line => line && !line.includes(message.split("\n")[0] ?? "")).slice(0, 4).join("\n")
+    : "";
+  return stack ? `[${stage}] ${message}\n${stack}` : `[${stage}] ${message}`;
+}
+
 export function createChunkLoader(client: PluginClientContext, options: Options) {
   let pending: Promise<Surfaces> | undefined, loaded: Surfaces | undefined, textHash: string | undefined;
   const label = () => (typeof options.label === "function" ? options.label() : options.label);
@@ -31,17 +39,32 @@ export function createChunkLoader(client: PluginClientContext, options: Options)
   const load = () => {
     if (loaded) return Promise.resolve(loaded);
     if (pending) return pending;
+    let stage = "fetch";
     pending = Promise.all([fetchChunkText(callRpc, options.rpc, options.manifest, mismatch), options.text?.ready()]).then(([fetched]) => {
       textHash = fetched.hash;
+      stage = "eval";
       const chunk = evalChunkFactory<Surfaces>(fetched.code, options.manifest, mismatch);
+      stage = "init";
       const surfaces = chunk.createSurfaces(client, { text: options.text });
       if (!surfaces || typeof surfaces !== "object" || Array.isArray(surfaces) || Object.values(surfaces).some((value) => typeof value !== "function")) throw mismatch();
       loaded = surfaces;
       return loaded;
-    }).catch((error: unknown) => { if (textHash) deleteCachedChunkText(textHash); pending = undefined; throw error; });
+    }).catch((error: unknown) => {
+      if (textHash) deleteCachedChunkText(textHash);
+      pending = undefined;
+      console.error("[paseo-project-notes] chunk load failed", { chunk: options.manifest.name, stage, error });
+      const wrapped = new Error(formatChunkError(stage, error));
+      if (error instanceof Error && error.stack) wrapped.stack = error.stack;
+      throw wrapped;
+    });
     return pending;
   };
-  return { load, peek: () => loaded, label };
+  const dispose = () => {
+    loaded = undefined;
+    pending = undefined;
+    textHash = undefined;
+  };
+  return { load, peek: () => loaded, label, dispose };
 }
 
 /** Which text a view was drawn with; a change of Paseo's language redraws lazy views cleanly. */
@@ -51,10 +74,12 @@ function useTextVersion(): string {
   return `${language}:${current.hash}`;
 }
 
+export type LazySurfaceFactory = ((id: string) => ComponentType<any>) & { dispose(): void };
+
 /** Ordinary function components: screens, panels and timeline renderers all accept these without Suspense. */
-export function lazySurfaces(client: PluginClientContext, options: Options): (id: string) => ComponentType<any> {
+export function lazySurfaces(client: PluginClientContext, options: Options): LazySurfaceFactory {
   const loader = createChunkLoader(client, options);
-  return (id) => function LazySurface(props: any) {
+  const surface = (id: string) => function LazySurface(props: any) {
     const [state, setState] = useState<{ Component?: ComponentType<any>; error?: string }>(() => ({ Component: loader.peek()?.[id] }));
     const [attempt, setAttempt] = useState(0);
     const version = useTextVersion();
@@ -69,9 +94,10 @@ export function lazySurfaces(client: PluginClientContext, options: Options): (id
     if (state.Component) return createElement(state.Component, { ...props, key: version });
     const colors = props.theme?.colors ?? {};
     return <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 16 }}>
-      {state.error ? <><Text style={{ color: colors.foreground }}>{t("kitLazy.failed", { label: loader.label(), error: state.error })}</Text>
+      {state.error ? <><Text selectable style={{ color: colors.foreground }}>{t("kitLazy.failed", { label: loader.label(), error: state.error })}</Text>
         <Pressable accessibilityRole="button" onPress={() => { setState({}); setAttempt((value) => value + 1); }}><Text style={{ color: props.theme ? toneColor(props.theme, "accent", "text") : colors.accent }}>{t("kitLazy.retry")}</Text></Pressable></>
         : options.fallback ? options.fallback(id, props) : <><ActivityIndicator color={colors.foregroundMuted} /><Text style={{ color: colors.foregroundMuted }}>{t("kitLazy.loading", { label: loader.label() })}</Text></>}
     </View>;
   };
+  return Object.assign(surface, { dispose: loader.dispose });
 }

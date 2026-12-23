@@ -1,6 +1,8 @@
 import type { BigIntStats } from "node:fs";
 import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { LRUCache } from "lru-cache";
+import pLimit from "p-limit";
 import { manifestSchema, normalizeStages, type AttachedReportKind, type Manifest } from "../shared/canvas/design";
 import { stageIdOf } from "../shared/canvas/view";
 import type { DesignStatus } from "../shared/launch";
@@ -33,7 +35,8 @@ async function defaultNoteLaunchRecords(): Promise<LaunchAgentRecordLite[]> {
   const dir = join(pluginDataRoot(), "launches");
   const files = await readdir(dir).catch(() => [] as string[]);
   const records: LaunchAgentRecordLite[] = [];
-  await Promise.all(files.filter(file => file.endsWith(".json")).map(async (file) => {
+  const limit = pLimit(12);
+  await Promise.all(files.filter(file => file.endsWith(".json")).map(file => limit(async () => {
     try {
       const record: unknown = JSON.parse(await readFile(join(dir, file), "utf8"));
       if (!isObject(record)) return;
@@ -46,7 +49,7 @@ async function defaultNoteLaunchRecords(): Promise<LaunchAgentRecordLite[]> {
         bound: record.bound === true,
       });
     } catch { /* one unreadable launch record must not hide the rest */ }
-  }));
+  })));
   return records;
 }
 
@@ -117,11 +120,13 @@ export class DesignStatusService {
       launchRecordsPromise ??= this.noteLaunchRecords().catch(() => []);
       return launchRecordsPromise;
     };
-    await Promise.all(ids.map(async (id) => {
+    const idLimit = pLimit(8);
+    const designLimit = pLimit(12);
+    await Promise.all(ids.map(id => idLimit(async () => {
       const owned = entries.filter(candidate => noteIdOf(candidate) === id);
       if (!owned.length) return;
       let activeImplementationAgentIds: string[] | null = null;
-      const details = await Promise.all(owned.map(async (entry) => {
+      const details = await Promise.all(owned.map(entry => designLimit(async () => {
         const dir = join(root, entry.key, entry.slug);
         const state = await readDesignState(dir).catch(() => null);
         const detail: NonNullable<DesignStatus["designs"]>[number] = {
@@ -158,7 +163,7 @@ export class DesignStatusService {
           }
         }
         return detail;
-      }));
+      })));
       const newest = owned[0]!;
       const top = details[0]!;
       result[id] = {
@@ -169,14 +174,14 @@ export class DesignStatusService {
         ...top,
         designs: details,
       };
-    }));
+    })));
     return result;
   }
 }
 
 type PendingChange = { artboardId?: string; stageId?: string };
 
-const manifestCache = new Map<string, { key: string; manifest: Manifest | null }>();
+const manifestCache = new LRUCache<string, { key: string; manifest: Manifest | null }>({ max: 500 });
 const manifestStatKey = (info: BigIntStats) => `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
 
 async function readManifestFile(dir: string): Promise<Manifest | null> {

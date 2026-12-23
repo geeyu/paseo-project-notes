@@ -186,10 +186,87 @@ const PROPERTY_STYLES = [
   "line-height", "padding", "margin", "border-radius", "opacity",
 ];
 
+let nativeScrollPrepared = false;
+
+function isProtoRibbonElement(el: Element): boolean {
+  const tag = el.tagName;
+  if (tag === "SCRIPT" || tag === "STYLE" || tag === "LINK" || isOurs(el)) return false;
+  const cls = typeof (el as HTMLElement).className === "string" ? (el as HTMLElement).className : "";
+  const aria = el.getAttribute("aria-label") || "";
+  const dcId = el.getAttribute("data-dc-id") || "";
+  const explicit = /\b(?:proto-ribbon|canvas-nav|artboard-nav|deck-nav|prototype-nav)\b/i.test(cls)
+    || /画布导航|原型导航|页面切换|artboard\s*nav/i.test(aria) // i18n-ignore
+    || /^(?:ribbon|proto-ribbon|canvas-nav)$/i.test(dcId);
+  if (tag !== "NAV" && !explicit) return false;
+  if (el.querySelector("h1,input,select,textarea")) return false;
+  const links = el.querySelectorAll("a");
+  if (links.length < 2) return false;
+  let hit = 0;
+  for (let i = 0; i < links.length; i += 1) {
+    const a = links[i]!;
+    const href = (a.getAttribute("href") || "").trim();
+    if (a.hasAttribute("data-dc-link") || (href && !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(href) && /\.html?(?:[?#].*)?$/i.test(href))) {
+      hit += 1;
+    }
+  }
+  return hit >= 2 && hit / links.length >= 0.75;
+}
+
+function neutralizeRuleList(rules: CSSRuleList | null | undefined): void {
+  if (!rules) return;
+  for (let i = 0; i < rules.length; i += 1) {
+    const rule = rules[i];
+    if (!rule) continue;
+    if ("style" in rule && (rule as CSSStyleRule).style) {
+      const style = (rule as CSSStyleRule).style;
+      const mh = style.getPropertyValue("min-height");
+      if (mh && /\d(?:d|s|l)?vh\b/i.test(mh)) style.setProperty("min-height", "0px", style.getPropertyPriority("min-height"));
+      const h = style.getPropertyValue("height");
+      if (h && /^100(?:\.0+)?(?:d|s|l)?vh$/i.test(h.trim())) style.setProperty("height", "auto", style.getPropertyPriority("height"));
+    }
+    if ("cssRules" in rule && (rule as CSSGroupingRule).cssRules) {
+      neutralizeRuleList((rule as CSSGroupingRule).cssRules);
+    }
+  }
+}
+
+/**
+ * In presentation (`nativeScroll`) mode, hides top-level redundant prototype-switcher ribbons and
+ * neutralizes `100vh` rules so sibling headers never trigger an infinite auto-height feedback loop.
+ */
+function prepareNativeScrollLayout(): void {
+  const b = document.body;
+  if (!b) return;
+  for (let i = 0; i < b.children.length; i += 1) {
+    const el = b.children[i];
+    if (!el || el.tagName === "SCRIPT" || el.tagName === "STYLE" || el.tagName === "LINK" || isOurs(el)) continue;
+    if (isProtoRibbonElement(el)) (el as HTMLElement).style.setProperty("display", "none", "important");
+    break;
+  }
+  if (!document.getElementById("__dc_native_vh_fix")) {
+    const st = document.createElement("style");
+    st.id = "__dc_native_vh_fix";
+    st.textContent = "html,body{height:auto!important;min-height:0!important;}";
+    (document.head || document.documentElement).appendChild(st);
+  }
+  const sheets = document.styleSheets || [];
+  for (let i = 0; i < sheets.length; i += 1) {
+    try { neutralizeRuleList(sheets[i]?.cssRules); } catch { /* cross-origin sheet */ }
+  }
+  const styled = document.querySelectorAll<HTMLElement>('[style*="vh"]');
+  for (let i = 0; i < styled.length; i += 1) {
+    const s = styled[i]!.style;
+    if (s.minHeight && /\d(?:d|s|l)?vh\b/i.test(s.minHeight)) s.minHeight = "0px";
+    if (s.height && /^100(?:\.0+)?(?:d|s|l)?vh$/i.test(s.height.trim())) s.height = "auto";
+  }
+  nativeScrollPrepared = true;
+}
+
 function pageHeight(): number {
   const d = document.documentElement;
   const b = document.body;
   if (nativeScroll && b) {
+    if (!nativeScrollPrepared) prepareNativeScrollLayout();
     let bottom = 0;
     const ch = b.children;
     for (let i = 0; i < ch.length; i += 1) {
@@ -1106,7 +1183,12 @@ window.addEventListener("message", (event) => {
     if (typeof data.nativeScroll === "boolean") nativeScroll = data.nativeScroll;
     if (typeof data.metaAnnotate === "boolean") metaAnnotate = data.metaAnnotate;
     if (typeof data.showPinsInPreview === "boolean") showPinsInPreview = data.showPinsInPreview;
-    if (nativeScroll) lastHeight = -1;
+    if (nativeScroll) {
+      nativeScrollPrepared = false;
+      prepareNativeScrollLayout();
+      lastHeight = -1;
+      reportSize();
+    }
     showToolCursor();
   } else if (data.type === "layers") {
     layersOn = Boolean(data.on);
@@ -1552,16 +1634,24 @@ function start(): void {
     if (document.body) observer.observe(document.body);
   }
   if (window.MutationObserver && document.body) {
+    let mutTimer = 0;
+    const triggerMutation = () => {
+      if (mutTimer) return;
+      mutTimer = window.setTimeout(() => {
+        mutTimer = 0;
+        schedule();
+      }, 120);
+    };
     new MutationObserver((records) => {
       const ours = touched;
       touched = [];
       if (records.every((r) => r.type === "attributes" && r.attributeName === "style" && ours.includes(r.target))) return;
       scanCache = null;
-      schedule();
+      triggerMutation();
     }).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
   }
   window.addEventListener("load", () => { reportTweakUses(); schedule(); });
-  setInterval(schedule, 1000);
+  try { document.fonts?.ready?.then(() => schedule(), () => {}); } catch { /* ignore */ }
   lastHeight = pageHeight();
   postRuntime({ type: "ready", height: lastHeight });
   schedule();

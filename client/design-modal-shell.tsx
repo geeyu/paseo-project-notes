@@ -10,7 +10,9 @@ declare const require: ((id: string) => unknown) | undefined;
 export function portal(node: ReactNode): ReactNode {
   if (Platform.OS !== "web" || typeof document === "undefined") return node;
   try {
-    const rd = typeof require === "function" ? require("react-dom") as { createPortal?: (child: ReactNode, container: Element) => ReactNode } | null : null;
+    // Keep the specifier indirect so Paseo's client compiler (which does not externalize react-dom) never bundles it into native/mobile stubs.
+    const reactDomModule = "react-dom";
+    const rd = typeof require === "function" ? require(reactDomModule) as { createPortal?: (child: ReactNode, container: Element) => ReactNode } | null : null;
     if (rd?.createPortal) return rd.createPortal(node, document.body);
   } catch { /* host without react-dom: fall back to the fixed overlay */ }
   return node;

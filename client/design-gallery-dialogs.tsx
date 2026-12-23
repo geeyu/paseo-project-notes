@@ -3,18 +3,21 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Platform, Pressable, SafeAreaView, Text, View, useWindowDimensions } from "react-native";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { designLibraryCleanRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import { launchOptionsRpc } from "../shared/launch";
 import type { BoardItem } from "../shared/board";
 import type { Pool } from "../shared/taxonomy";
-import { Banner, Button, EmptyState, IconButton, TextField, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { Banner, Button, EmptyState, IconButton, ProjectMark, TextField, fontSize, hairline, isDarkTheme, radius, space, toneColor, withAlpha } from "./kit";
 import { AgentPickerList } from "./agent-picker";
 import { DesignCanvasView } from "./design-canvas-view";
 import { DesktopDesignModalShell } from "./design-modal-shell";
 import type { DesignFocusRequest } from "./board-controller";
+
+type Interaction = { pressed: boolean; hovered?: boolean };
+const hoverable = (state: unknown) => state as Interaction;
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
@@ -41,9 +44,10 @@ export function DesignRenameModal({ theme, target, error, busy, onClose, onTitle
 }
 
 /** One modal for a card's ⋯ menu and its forms; nested native modals are never stacked. */
-export function DesignCardMenu({ theme, design, pools, tasks, poolNameOf, onClose, onOpenCanvas, onExport }: {
+export function DesignCardMenu({ theme, design, initialStep = "menu", pools, tasks, poolNameOf, onClose, onOpenCanvas, onExport }: {
   theme: PluginTheme;
   design: DesignLibraryEntryView | null;
+  initialStep?: "menu" | "status";
   pools: readonly Pool[];
   tasks: readonly BoardItem[];
   poolNameOf(design: DesignLibraryEntryView): string;
@@ -56,20 +60,26 @@ export function DesignCardMenu({ theme, design, pools, tasks, poolNameOf, onClos
   const queryClient = useQueryClient();
   const updateMeta = useRpc(designLibraryUpdateMetaRpc);
   const cleanDesign = useRpc(designLibraryCleanRpc);
-  const [step, setStep] = useState<"menu" | "rename" | "project" | "task" | "delete">("menu");
+  const [step, setStep] = useState<"menu" | "status" | "rename" | "project" | "task" | "delete">(initialStep);
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const designId = design ? `${design.key}/${design.slug}` : "";
   useEffect(() => {
     if (!design) return;
-    setStep("menu"); setTitle(design.title); setBusy(false); setError(null);
-  }, [designId]);
+    setStep(initialStep); setTitle(design.title); setBusy(false); setError(null);
+  }, [designId, initialStep]);
 
   if (!design) return null;
   const sortTasks = [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
-  const runMeta = async (patch: { title?: string; poolId?: string | null; noteId?: string | null }, toastKey: "designLibrary.renamed" | "designGallery.metaUpdated") => {
+  const invalidate = () => Promise.all([
+    queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] }),
+    queryClient.invalidateQueries({ queryKey: ["project-notes", "design-status"] }),
+  ]);
+  const runMeta = async (
+    patch: { title?: string; poolId?: string | null; noteId?: string | null; lifecycleState?: "drafting" | "in_review" | "approved" | "revising"; archived?: boolean | null },
+    toastKey: "designLibrary.renamed" | "designGallery.metaUpdated" | "designGallery.statusUpdated",
+  ) => {
     if (busy) return;
     setBusy(true); setError(null);
     try {
@@ -101,30 +111,82 @@ export function DesignCardMenu({ theme, design, pools, tasks, poolNameOf, onClos
   const row = (key: string, label: string, icon: string, onPress: () => void, options: { trailing?: string; tone?: "danger" } = {}) => {
     const color = options.tone === "danger" ? toneColor(theme, "danger") : colors.foreground;
     return <Pressable key={key} accessibilityRole="button" accessibilityLabel={label} onPress={onPress}
-      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md,
-        backgroundColor: pressed ? colors.surface1 : "transparent" })}>
+      style={state => {
+        const { pressed, hovered } = hoverable(state);
+        return {
+          flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 42, paddingHorizontal: space.md, borderRadius: radius.md,
+          backgroundColor: pressed ? colors.surface2 : hovered ? colors.surface1 : "transparent",
+        };
+      }}>
       <Icon name={icon} size={16} color={options.tone === "danger" ? toneColor(theme, "danger", "mark") : colors.foregroundMuted} />
       <Text style={{ flex: 1, minWidth: 0, color, fontSize: fontSize.body }}>{label}</Text>
       {options.trailing ? <Text numberOfLines={1} style={{ maxWidth: "42%", color: colors.foregroundMuted, fontSize: fontSize.meta }}>{options.trailing}</Text> : null}
     </Pressable>;
   };
-  const option = (key: string, label: string, selected: boolean, onPress: () => void, secondary?: string) => <Pressable key={key} accessibilityRole="button" accessibilityLabel={label}
+  const option = (key: string, label: string, selected: boolean, onPress: () => void, secondary?: string, leading?: ReactNode) => <Pressable key={key} accessibilityRole="button" accessibilityLabel={label}
     accessibilityState={{ selected }} disabled={busy} onPress={onPress}
-    style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 42, paddingHorizontal: space.md, borderRadius: radius.md,
-      borderWidth: hairline, borderColor: selected ? colors.accent : colors.border, backgroundColor: selected ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : colors.surface1 })}>
+    style={state => {
+      const { pressed, hovered } = hoverable(state);
+      return {
+        flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 42, paddingHorizontal: space.md, borderRadius: radius.md,
+        borderWidth: hairline,
+        borderColor: selected ? toneColor(theme, "accent", "line") : hovered ? colors.foregroundMuted : colors.border,
+        backgroundColor: selected ? toneColor(theme, "accent", "soft") : pressed || hovered ? colors.surface2 : colors.surface1,
+      };
+    }}>
+    {leading ?? null}
     <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
       <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{label}</Text>
       {secondary ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{secondary}</Text> : null}
     </View>
     {selected ? <Icon name="Check" size={14} color={toneColor(theme, "accent", "mark")} /> : null}
   </Pressable>;
-  const titleText = step === "rename" ? t("designGallery.renameTitle") : step === "project" ? t("designGallery.changeProject")
-    : step === "task" ? t("designGallery.linkTask") : step === "delete" ? t("designGallery.deleteTitle") : design.title;
+  const canBackToMenu = initialStep === "menu" && step !== "menu";
+  const backBar = canBackToMenu ? <View style={{ paddingHorizontal: space.sm, paddingBottom: space.xs }}>
+    <Pressable accessibilityRole="button" accessibilityLabel={t("designGallery.backToMenu")} disabled={busy}
+      onPress={() => { setError(null); setStep("menu"); }}
+      style={state => {
+        const { pressed, hovered } = hoverable(state);
+        return {
+          alignSelf: "flex-start", flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28,
+          paddingHorizontal: space.sm, borderRadius: radius.sm,
+          backgroundColor: pressed || hovered ? colors.surface1 : "transparent",
+        };
+      }}>
+      <Icon name="ChevronLeft" size={14} color={colors.foregroundMuted} />
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.backToMenu")}</Text>
+    </Pressable>
+  </View> : null;
+  const currentLifecycle = design.lifecycleState === "in_review" || design.lifecycleState === "approved" || design.lifecycleState === "revising"
+    ? design.lifecycleState : "drafting";
+  const currentStatusLabel = design.archived ? t("designGallery.statusArchived")
+    : currentLifecycle === "in_review" ? t("designLibrary.badgePending")
+      : currentLifecycle === "approved" ? t("designGallery.statusApproved")
+        : currentLifecycle === "revising" ? t("designGallery.statusRevising")
+          : t("designLibrary.badgeDrafting");
+  const statusOptions: Array<{
+    key: string;
+    label: string;
+    desc: string;
+    tone: "neutral" | "warning" | "info" | "success";
+    selected: boolean;
+    patch: { lifecycleState?: "drafting" | "in_review" | "approved" | "revising"; archived?: boolean };
+  }> = [
+    { key: "drafting", label: t("designLibrary.badgeDrafting"), desc: t("designGallery.statusDraftingDesc"), tone: "neutral", selected: !design.archived && currentLifecycle === "drafting", patch: { lifecycleState: "drafting", archived: false } },
+    { key: "in_review", label: t("designLibrary.badgePending"), desc: t("designGallery.statusInReviewDesc"), tone: "warning", selected: !design.archived && currentLifecycle === "in_review", patch: { lifecycleState: "in_review", archived: false } },
+    { key: "revising", label: t("designGallery.statusRevising"), desc: t("designGallery.statusRevisingDesc"), tone: "info", selected: !design.archived && currentLifecycle === "revising", patch: { lifecycleState: "revising", archived: false } },
+    { key: "approved", label: t("designGallery.statusApproved"), desc: t("designGallery.statusApprovedDesc"), tone: "success", selected: !design.archived && currentLifecycle === "approved", patch: { lifecycleState: "approved", archived: false } },
+    { key: "archived", label: t("designGallery.statusArchived"), desc: t("designGallery.statusArchivedDesc"), tone: "neutral", selected: Boolean(design.archived), patch: { archived: true } },
+  ];
+  const titleText = step === "status" ? t("designGallery.changeStatus") : step === "rename" ? t("designGallery.renameTitle")
+    : step === "project" ? t("designGallery.changeProject") : step === "task" ? t("designGallery.linkTask")
+      : step === "delete" ? t("designGallery.deleteTitle") : design.title;
   const projectName = poolNameOf(design) || t("designGallery.unassigned");
   const taskTitle = design.noteTitle ?? (design.noteId ? t("designGallery.linkedTask") : "");
 
   return <Modal title={titleText} open onOpenChange={value => { if (!value && !busy) onClose(); }}>
-    <Modal.Content scrollable={false} contentContainerStyle={{ padding: space.sm, gap: space.xs }}>
+    <Modal.Content contentContainerStyle={{ padding: space.sm, gap: space.xs }}>
+      {backBar}
       {error ? <View style={{ paddingHorizontal: space.sm, paddingBottom: space.xs }}><Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /></View> : null}
       {step === "menu" ? <>
         <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm }}>
@@ -133,6 +195,7 @@ export function DesignCardMenu({ theme, design, pools, tasks, poolNameOf, onClos
           </Text>
         </View>
         {row("open", t("designGallery.openCanvas"), "Maximize2", () => { onClose(); onOpenCanvas(design); })}
+        {row("status", t("designGallery.changeStatus"), "SlidersHorizontal", () => { setError(null); setStep("status"); }, { trailing: currentStatusLabel })}
         {row("rename", t("designGallery.rename"), "Pencil", () => { setError(null); setTitle(design.title); setStep("rename"); })}
         {row("project", t("designGallery.changeProject"), "FolderInput", () => { setError(null); setStep("project"); }, { trailing: projectName })}
         {row("task", t("designGallery.linkTask"), "Link", () => { setError(null); setStep("task"); }, { trailing: taskTitle || t("designGallery.noTaskHint") })}
@@ -140,6 +203,41 @@ export function DesignCardMenu({ theme, design, pools, tasks, poolNameOf, onClos
         <View style={{ height: hairline, backgroundColor: colors.border, marginVertical: space.xs }} />
         {row("delete", t("designGallery.deleteDesign"), "Trash2", () => { setError(null); setStep("delete"); }, { tone: "danger" })}
       </> : null}
+      {step === "status" ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.xs + 2 }}>
+        <View style={{ paddingHorizontal: space.sm + 2, paddingVertical: space.xs + 2, borderRadius: radius.md, backgroundColor: colors.surface1, borderWidth: hairline, borderColor: withAlpha(colors.border, 0.8), flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          <Icon name="Info" size={14} color={colors.foregroundMuted} />
+          <Text style={{ flex: 1, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>
+            {t("designGallery.changeStatusHint")}
+          </Text>
+        </View>
+        {statusOptions.map(item => {
+          const dark = isDarkTheme(theme);
+          const tinted = item.tone !== "neutral";
+          const dotColor = tinted ? toneColor(theme, item.tone, "mark") : colors.foregroundMuted;
+          const activeBorder = tinted ? toneColor(theme, item.tone, "line") : colors.foregroundMuted;
+          const activeBg = tinted ? toneColor(theme, item.tone, "soft") : colors.surface2;
+          const checkColor = tinted ? toneColor(theme, item.tone, "mark") : colors.foreground;
+          return <Pressable key={item.key} testID={`design-status-option-${item.key}`} accessibilityRole="button" accessibilityLabel={item.label}
+            accessibilityState={{ selected: item.selected }} disabled={busy}
+            onPress={() => void runMeta(item.patch, "designGallery.statusUpdated")}
+            style={state => {
+              const { pressed, hovered } = hoverable(state);
+              return {
+                flexDirection: "row", alignItems: "center", gap: space.sm + 2, minHeight: 48, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md,
+                borderWidth: hairline,
+                borderColor: item.selected ? activeBorder : hovered ? withAlpha(colors.foreground, dark ? 0.22 : 0.18) : colors.border,
+                backgroundColor: item.selected ? activeBg : pressed || hovered ? colors.surface2 : colors.surface1,
+              };
+            }}>
+            <View style={{ width: 9, height: 9, borderRadius: 5, backgroundColor: dotColor, opacity: tinted ? 1 : 0.7 }} />
+            <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+              <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: item.selected ? "600" : "500" }}>{item.label}</Text>
+              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{item.desc}</Text>
+            </View>
+            {item.selected ? <Icon name="Check" size={14} color={checkColor} /> : null}
+          </Pressable>;
+        })}
+      </View> : null}
       {step === "rename" ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.md }}>
         <TextField theme={theme} label={t("designGallery.renameTitle")} value={title} onChangeText={setTitle} placeholder={t("designGallery.renamePlaceholder")} autoFocus />
         <View style={{ flexDirection: "row", gap: space.sm }}>
@@ -147,14 +245,14 @@ export function DesignCardMenu({ theme, design, pools, tasks, poolNameOf, onClos
           <Button theme={theme} label={t("designLibrary.save")} grow variant="primary" busy={busy} disabled={busy || !title.trim()} onPress={saveRename} />
         </View>
       </View> : null}
-      {step === "project" ? <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.xs }}>
-        {option("pool:none", t("designGallery.unassigned"), design.poolId === null || design.poolId === undefined, () => void runMeta({ poolId: null }, "designGallery.metaUpdated"))}
-        {pools.map(pool => option(`pool:${pool.id}`, pool.name, design.poolId === pool.id, () => void runMeta({ poolId: pool.id }, "designGallery.metaUpdated")))}
-      </ScrollView> : null}
-      {step === "task" ? <ScrollView style={{ maxHeight: 360 }} contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.xs }}>
+      {step === "project" ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.xs }}>
+        {option("pool:none", t("designGallery.unassigned"), design.poolId === null || design.poolId === undefined, () => void runMeta({ poolId: null }, "designGallery.metaUpdated"), undefined, <Icon name="Inbox" size={14} color={colors.foregroundMuted} />)}
+        {pools.map(pool => option(`pool:${pool.id}`, pool.name, design.poolId === pool.id, () => void runMeta({ poolId: pool.id }, "designGallery.metaUpdated"), undefined, <ProjectMark theme={theme} name={pool.name} size={16} />))}
+      </View> : null}
+      {step === "task" ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.xs }}>
         {option("task:none", t("designGallery.noTask"), !design.noteId, () => void runMeta({ noteId: null, ...(design.poolId ? { poolId: design.poolId } : {}) }, "designGallery.metaUpdated"))}
         {sortTasks.map(task => option(`task:${task.id}`, task.title, design.noteId === task.id, () => void runMeta({ noteId: task.id }, "designGallery.metaUpdated")))}
-      </ScrollView> : null}
+      </View> : null}
       {step === "delete" ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.md }}>
         <Banner theme={theme} tone="danger" message={t("designGallery.deleteMessage", { title: design.title })} />
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 18 }}>{t("designGallery.deleteHint")}</Text>
@@ -222,17 +320,30 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
       setError(errorMessage(failure, t("designGallery.startFailed")));
     } finally { setBusy(false); }
   };
-  const chip = (key: string, label: string, selected: boolean, onPress: () => void) => <Pressable key={key} accessibilityRole="button" accessibilityLabel={label}
+  const chip = (key: string, label: string, selected: boolean, onPress: () => void, markName?: string) => <Pressable key={key} accessibilityRole="button" accessibilityLabel={label}
     accessibilityState={{ selected }} onPress={onPress}
-    style={{ minHeight: 36, paddingHorizontal: space.md, justifyContent: "center", borderRadius: radius.full, borderWidth: hairline,
-      borderColor: selected ? colors.accent : colors.border, backgroundColor: selected ? toneColor(theme, "accent", "soft") : colors.surface1 }}>
+    style={state => {
+      const { pressed, hovered } = hoverable(state);
+      return {
+        minHeight: 34, paddingHorizontal: space.md, flexDirection: "row", alignItems: "center", gap: 6, borderRadius: radius.full, borderWidth: hairline,
+        borderColor: selected ? toneColor(theme, "accent", "line") : hovered ? colors.foregroundMuted : colors.border,
+        backgroundColor: selected ? toneColor(theme, "accent", "soft") : pressed || hovered ? colors.surface2 : colors.surface1,
+      };
+    }}>
+    {markName ? <ProjectMark theme={theme} name={markName} size={14} /> : null}
     <Text style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{label}</Text>
   </Pressable>;
   const dialogButton = (key: string, label: string, primary: boolean, disabled: boolean, onPress: () => void) => <Pressable key={key}
     accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled, busy }} disabled={disabled} onPress={onPress}
-    style={({ pressed }) => ({ flex: 1, minHeight: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: space.md, borderRadius: radius.md,
-      borderWidth: primary ? 0 : hairline, borderColor: colors.border, backgroundColor: primary ? colors.accent : colors.surface2,
-      opacity: disabled ? 0.45 : pressed ? 0.8 : 1 })}>
+    style={state => {
+      const { pressed, hovered } = hoverable(state);
+      return {
+        flex: 1, minHeight: 42, alignItems: "center", justifyContent: "center", paddingHorizontal: space.md, borderRadius: radius.md,
+        borderWidth: primary ? 0 : hairline, borderColor: hovered && !disabled ? colors.foregroundMuted : colors.border,
+        backgroundColor: primary ? colors.accent : hovered && !disabled ? colors.surface1 : colors.surface2,
+        opacity: disabled ? 0.45 : pressed ? 0.8 : 1,
+      };
+    }}>
     <Text numberOfLines={1} style={{ color: primary ? colors.accentForeground : colors.foreground, fontSize: fontSize.body, fontWeight: primary ? "600" : "400" }}>{label}</Text>
   </Pressable>;
   return <Modal title={t("designGallery.newDesignTitle")} open={open} onOpenChange={value => { if (!value && !busy) onClose(); }}>
@@ -244,7 +355,7 @@ export function NewDesignDialog({ theme, open, defaultPoolId, pools, tasks, open
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.projectLabel")}</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
             {chip("pool:none", t("designGallery.unassigned"), poolId === null, () => setPoolId(null))}
-            {pools.map(pool => chip(`pool:${pool.id}`, pool.name, poolId === pool.id, () => setPoolId(pool.id)))}
+            {pools.map(pool => chip(`pool:${pool.id}`, pool.name, poolId === pool.id, () => setPoolId(pool.id), pool.name))}
           </View>
         </View>
         <View style={{ gap: space.xs }}>

@@ -310,10 +310,14 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
   }), [workspaceId, queryClient]);
 
   const canvasLang = currentLanguage();
+  const [canvasActive, setCanvasActive] = useState(false);
   const [canvasChunkState, setCanvasChunkState] = useState<{ state: "idle" | "loading" | "ready" | "error"; error?: string }>({ state: "idle" });
   const [canvasAttempt, setCanvasAttempt] = useState(0);
   useEffect(() => {
-    if (Platform.OS !== "web" || compact) return;
+    if (Platform.OS !== "web" || compact || !canvasActive) {
+      setCanvasChunkState({ state: "idle" });
+      return;
+    }
     const host = hostRef.current as unknown as HTMLElement | null;
     if (!host) return;
     let live = true;
@@ -321,6 +325,7 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
     setCanvasChunkState({ state: "loading" });
     loadCanvasChunk(latest.current.callRpc).then(module => {
       if (!live) return;
+      const initialDesign = queryClient.getQueryData<DesignView>(["project-notes", "canvas-design", workspaceId, entry.slug]) ?? null;
       handle = module.mountCanvas({
         host,
         t: (key, values) => latest.current.translate(key, values),
@@ -329,6 +334,8 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
         fontSizes: theme.fontSize,
         embedded: true,
         embeddedWorkspace: true,
+        pollMs: 0,
+        initialDesign,
         initialSlug: entry.slug,
         onSlugChange: () => undefined,
         sendDisabledReason: effectiveAgentId ? null : latest.current.translate(entry.live ? "noAgent" : "snapshotNoAgent"),
@@ -344,9 +351,9 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
       handle?.destroy();
       handleRef.current = null;
     };
-    // Remount only when the design, language, or layout mode actually changes; never on transient callback identity churn.
+    // Remount only when the design, language, active stage, or layout mode actually changes; never on transient callback identity churn.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [api, entry.key, entry.slug, canvasLang, canvasAttempt, compact]);
+  }, [api, entry.key, entry.slug, canvasLang, canvasAttempt, compact, canvasActive]);
 
   useEffect(() => { handleRef.current?.setTheme(theme.colors as never, theme.fontSize); }, [theme]);
   // The review stream queues a send while the agent is working.
@@ -371,6 +378,7 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
   }
   return <DesktopWorkspace key={`${workspaceId}:${entry.slug}`} theme={theme} workspaceId={workspaceId} entry={entry} callRpc={callRpc} translate={translate} hostRef={hostRef}
     canvasHandleRef={handleRef}
+    onCanvasActiveChange={setCanvasActive}
     readOnly={readOnly}
     agentId={effectiveAgentId} sendDisabledReason={effectiveAgentId ? null : translate(entry.live ? "noAgent" : "snapshotNoAgent")}
     openAgent={openAgent} onClose={onClose} onStartImplementation={api.startImplementation}

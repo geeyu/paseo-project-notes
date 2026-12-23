@@ -935,6 +935,8 @@ export const designLibraryUpdateMetaInputSchema = z.object({
   poolId: z.string().max(512).nullable().optional(),
   noteId: z.string().max(160).nullable().optional(),
   title: z.string().trim().min(1).max(200).optional(),
+  lifecycleState: z.enum(["drafting", "in_review", "approved", "revising"]).optional(),
+  archived: z.boolean().nullable().optional(),
 });
 export const designLibraryUpdateMetaOutputSchema = z.object({
   key: z.string(),
@@ -942,6 +944,8 @@ export const designLibraryUpdateMetaOutputSchema = z.object({
   title: z.string().optional(),
   poolId: z.string().max(512).nullable().optional(),
   noteId: z.string().max(160).nullable().optional(),
+  lifecycleState: z.enum(["drafting", "in_review", "approved", "revising"]).optional(),
+  archived: z.boolean().optional(),
   updatedAt: z.string().optional(),
 });
 export const designLibraryStartDesignInputSchema = z.object({

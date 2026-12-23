@@ -1,8 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginChatFooterItemProps, PluginClientContext, PluginOpenScreenInput } from "@getpaseo/plugin/client";
 import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/react-native";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import * as ReactNative from "react-native";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readDashboardRpc, type BoardItem } from "../shared/board";
@@ -26,6 +26,40 @@ const TYPE_ICON = { requirement: "Sparkles", bug: "Bug", chore: "Wrench" } as co
 const STATUS_LABEL = { todo: "boot.chatFooterTodo", doing: "boot.chatFooterDoing", done: "boot.chatFooterDone" } as const;
 const CANDIDATES = 200;
 const AvoidView = (KeyboardAvoidingView ?? View) as typeof KeyboardAvoidingView;
+
+let sharedDialogQueryClient: QueryClient | null = null;
+let sharedDialogRefs = 0;
+
+function getSharedDialogQueryClient(): QueryClient {
+  if (!sharedDialogQueryClient) {
+    sharedDialogQueryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: 60_000, retry: false } },
+    });
+  }
+  return sharedDialogQueryClient;
+}
+
+/** Releases the shared fallback QueryClient used by chat-footer dialogs on plugin unload. */
+export function disposeDialogQueryClient(): void {
+  sharedDialogRefs = 0;
+  sharedDialogQueryClient?.clear();
+  sharedDialogQueryClient = null;
+}
+
+/** Reuses the ancestor QueryClient when present; otherwise shares one short-lived client cleared on dialog close. */
+function DialogQueryBoundary({ children }: { children: ReactNode }) {
+  const parent = useContext(QueryClientContext);
+  const fallback = useMemo(() => (parent ? null : getSharedDialogQueryClient()), [parent]);
+  useEffect(() => {
+    if (!fallback) return;
+    sharedDialogRefs += 1;
+    return () => {
+      sharedDialogRefs = Math.max(0, sharedDialogRefs - 1);
+      if (sharedDialogRefs === 0) fallback.clear();
+    };
+  }, [fallback]);
+  return fallback ? <QueryClientProvider client={fallback}>{children}</QueryClientProvider> : <>{children}</>;
+}
 
 /** A board item narrowed to what the footer shows; the active item is always kept, not just the latest launch. */
 function chatNote(item: BoardItem): ChatNote {
@@ -56,8 +90,6 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
     dialogWasOpen.current = Boolean(dialog);
   }, [dialog]);
   const callRpc = useCallback<CallRpc>((contract, input) => client.rpc(contract, input), [client]);
-  const [queryClient] = useState(() => new QueryClient());
-  useEffect(() => () => { queryClient.clear(); }, [queryClient]);
   useEffect(() => () => closeOwnerDialog(agentId), [agentId]);
   useEffect(() => {
     if (!workspaceId) { setNote(null); return; }
@@ -161,11 +193,11 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const row = { flexDirection: "row" as const, alignItems: "center" as const, gap: 7, minHeight: 30, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 };
   const shell = { paddingHorizontal: 12, paddingBottom: 6 };
   // The dialog renders for both bound and unbound Spaces: the header design button works before a task is linked.
-  const dialogView = dialog ? <QueryClientProvider client={queryClient}>
+  const dialogView = dialog ? <DialogQueryBoundary>
     {dialog.kind === "design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} currentAgentId={agentId} openScreen={openScreen} rpc={callRpc} /> : null}
     {dialog.kind === "latest-design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId ?? note?.itemId} mode="latest" workspaceId={dialog.workspaceId || workspaceId} currentAgentId={agentId} openScreen={openScreen} rpc={callRpc} /> : null}
     {dialog.kind === "task" ? <TaskDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc} /> : null}
-  </QueryClientProvider> : null;
+  </DialogQueryBoundary> : null;
   if (!note) return <>
     <View style={shell}>
       <View style={row}>

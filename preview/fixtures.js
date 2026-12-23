@@ -145,12 +145,12 @@ function progress(launch) {
 
 // Design gallery fixtures: real, archived (filtered out) and report entries, covering all four lifecycle badges.
 const previewDesigns = [
-  { key: "note-preview-1", slug: "result-page", title: "结果页改版", description: "结果页结论与操作按钮布局调整", summary: "结果页展示分析结论与下一步操作，补齐异常状态提示。", commit: "a1b2c3d4e5f6", createdAt: new Date(NOW - 30 * 60_000).toISOString(), updatedAt: new Date(NOW - 30 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "note-preview-1", noteTitle: "结果页文案调整", poolId: "prj_web", poolName: "Web 应用", taskStatus: "doing", lifecycleState: "in_review", workingVersion: "v1.0", reportCount: 1, stageTitles: ["结果页总览", "异常状态"], artboardCount: 2, artboards: ["结果页 · 默认", "结果页 · 有详情"], artboardRefs: [
+  { key: "note-preview-1", slug: "result-page", title: "结果页改版", description: "结果页结论与操作按钮布局调整", summary: "结果页展示分析结论与下一步操作，补齐异常状态提示。", commit: "a1b2c3d4e5f6", createdAt: new Date(NOW - 30 * 60_000).toISOString(), updatedAt: new Date(NOW - 30 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "note-preview-1", noteTitle: "结果页文案调整", poolId: "prj_web", poolName: "Web 应用", taskStatus: "doing", lifecycleState: "in_review", workingVersion: "v1.0", openDecisions: 2, commentCount: 3, reportCount: 1, stageTitles: ["结果页总览", "异常状态"], artboardCount: 2, artboards: ["结果页 · 默认", "结果页 · 有详情"], artboardRefs: [
     { id: "default", title: "结果页 · 默认", file: "default.html", width: 1440 },
     { id: "diagnosed", title: "结果页 · 有详情", file: "diagnosed.html", width: 1440 },
   ] },
   { key: "note-preview-2", slug: "login", title: "统一登录失败提示", description: "登录失败提示文案与重试入口", summary: "统一登录失败提示文案，提供重试入口与验证码过期状态。", commit: "d4e5f6a7b8c9", createdAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 26 * 60 * 60_000).toISOString(), archived: true, noteId: "note-preview-2", noteTitle: "统一登录失败提示", poolId: "prj_checkout", poolName: "管理平台", taskStatus: "done", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", artboardCount: 1, artboards: ["登录 · 失败"], artboardRefs: [{ id: "login-error", title: "登录 · 失败", file: "login.html", width: 1440 }] },
-  { key: "note-preview-3", slug: "flow", title: "核心链路架构", description: "输入、处理、校验到报告的全链路", summary: "梳理请求输入、核心处理与结果页状态机，约定超时降级策略。", commit: "b2c3d4e5f6a7", createdAt: new Date(NOW - 2 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 2 * 60 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "note-preview-3", noteTitle: "核心接口重构", poolId: "prj_web", poolName: "Web 应用", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", reportCount: 2, stageTitles: ["业务流程图", "数据模型", "状态机", "降级策略"], artboardCount: 4, artboards: ["业务流程图", "数据模型", "状态机", "降级策略"], artboardRefs: [
+  { key: "note-preview-3", slug: "flow", title: "核心链路架构", description: "输入、处理、校验到报告的全链路", summary: "梳理请求输入、核心处理与结果页状态机，约定超时降级策略。", commit: "b2c3d4e5f6a7", createdAt: new Date(NOW - 2 * 60 * 60_000).toISOString(), updatedAt: new Date(NOW - 2 * 60 * 60_000).toISOString(), archived: false, live: true, agentId: null, noteId: "note-preview-3", noteTitle: "核心接口重构", poolId: "prj_web", poolName: "Web 应用", lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0", needsDevSync: true, reportCount: 2, stageTitles: ["业务流程图", "数据模型", "状态机", "降级策略"], artboardCount: 4, artboards: ["业务流程图", "数据模型", "状态机", "降级策略"], artboardRefs: [
     { id: "flow", title: "业务流程图", file: "default.html", width: 1440 },
     { id: "model", title: "数据模型", file: "diagnosed.html", width: 1440 },
   ] },
@@ -358,8 +358,13 @@ export async function call(method, input) {
         target.noteId = input.noteId ?? undefined;
         target.noteTitle = input.noteId ? [...boards.values()].flatMap(snapshot => snapshot.items).find(item => item.id === input.noteId)?.title ?? target.noteTitle : undefined;
       }
+      if (input.lifecycleState !== undefined) {
+        target.lifecycleState = input.lifecycleState;
+        if (input.lifecycleState === "approved" && !target.activeBaseline) target.activeBaseline = target.workingVersion ?? "v1.0";
+      }
+      if (input.archived !== undefined) target.archived = Boolean(input.archived);
       target.updatedAt = new Date(NOW).toISOString();
-      return { key: target.key, slug: target.slug, title: target.title, poolId: target.poolId ?? null, noteId: target.noteId ?? null, updatedAt: target.updatedAt };
+      return { key: target.key, slug: target.slug, title: target.title, poolId: target.poolId ?? null, noteId: target.noteId ?? null, lifecycleState: target.lifecycleState, archived: Boolean(target.archived), updatedAt: target.updatedAt };
     }
     case "project-notes.design-library.start-design": {
       const created = { key: input.noteId ? `note-${input.noteId}` : `ws-preview-${previewDesigns.length + 1}`, slug: `design-${previewDesigns.length + 1}`, title: input.brief.slice(0, 24), description: input.brief, commit: "", createdAt: new Date(NOW).toISOString(), updatedAt: new Date(NOW).toISOString(), archived: false, live: true, agentId: "agent_design_preview", ...(input.noteId ? { noteId: input.noteId } : {}), ...(input.poolId ? { poolId: input.poolId, poolName: taxonomy.pools.find(pool => pool.id === input.poolId)?.name } : {}), lifecycleState: "drafting", workingVersion: "v0.1", stageTitles: [], artboardCount: 0, artboards: [], artboardRefs: [] };

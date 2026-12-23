@@ -3,6 +3,8 @@ import { t } from "./shared/text";
 import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { createChunkLoader, lazySurfaces } from "./client/lazy-chunk";
+import { clearCachedChunkTexts } from "./client/chunk-runtime";
+import { resetPromptCache } from "./client/composer-cache";
 import { getClientChunk } from "./shared/ui-chunk";
 import { PROMPT_CHUNK } from "./shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "./shared/generated/quick-chunk-manifest";
@@ -11,7 +13,7 @@ import { contributePromptPills } from "./client/composer-pills";
 import { notesAttachmentSource } from "./shared/composer-boot";
 import { showComposerNotice } from "./client/composer-notice";
 import { createAgentDirectory } from "./client/agent-directory";
-import { ChatNoteFooter, type ChatFooterProps } from "./client/chat-footer";
+import { ChatNoteFooter, disposeDialogQueryClient, type ChatFooterProps } from "./client/chat-footer";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
 import { createElement, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
@@ -114,7 +116,19 @@ export default function contribute(client: PluginClientContext) {
     if (stopped) return;
     stopped = true;
     const failures: unknown[] = [];
-    for (const remove of [pills.stop, ...removers.reverse(), () => services.directory.dispose(), () => services.quick.dispose(), () => i18n.dispose()]) {
+    for (const remove of [
+      pills.stop,
+      ...removers.reverse(),
+      () => (lazy as { dispose?: () => void }).dispose?.(),
+      () => (lazyPrompt as { dispose?: () => void }).dispose?.(),
+      () => quickChunk.dispose?.(),
+      () => clearCachedChunkTexts(),
+      () => resetPromptCache(),
+      () => disposeDialogQueryClient(),
+      () => services.directory.dispose(),
+      () => services.quick.dispose(),
+      () => i18n.dispose(),
+    ]) {
       try { remove(); } catch (error) { failures.push(error); }
     }
     if (failures.length) throw new AggregateError(failures, t("boot.unloadFailed"));

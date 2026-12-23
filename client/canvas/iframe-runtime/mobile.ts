@@ -437,7 +437,15 @@ function start(): void {
     if (document.body) observer.observe(document.body);
   }
   if (window.MutationObserver && document.body) {
-    new MutationObserver(report).observe(document.body, {
+    let mutTimer = 0;
+    const triggerMutation = () => {
+      if (mutTimer) return;
+      mutTimer = window.setTimeout(() => {
+        mutTimer = 0;
+        report();
+      }, 120);
+    };
+    new MutationObserver(triggerMutation).observe(document.body, {
       subtree: true,
       childList: true,
       attributes: true,
@@ -446,8 +454,9 @@ function start(): void {
   }
   lastHeight = contentSize().height;
   postRuntime({ type: "ready", height: lastHeight });
+  window.addEventListener("load", report);
+  try { document.fonts?.ready?.then(() => report(), () => {}); } catch { /* ignore */ }
   window.addEventListener("resize", report);
-  setInterval(report, 1000);
 }
 
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);

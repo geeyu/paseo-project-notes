@@ -1,11 +1,14 @@
 import { mkdtemp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { createRequire, isBuiltin } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { build } from "esbuild";
 import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkPages, htmlUsesCssVariable } from "../server/canvas/check";
 import { compressToWebp, dimensionsFromBytes, MAX_REFERENCE_BYTES } from "../server/canvas/compress";
 import { inlineHtml } from "../server/canvas/inline";
+import { resolvePluginDirs } from "../server/canvas/tools";
 
 describe("AST-backed canvas inlineHtml (parse5 + css-tree + magic-string)", () => {
   let root = "";
@@ -162,5 +165,86 @@ describe("cross-platform image compression (sharp)", () => {
     const outBytes = await readFile(output);
     expect(dimensionsFromBytes(outBytes)).toEqual({ width: 2048, height: 1024 });
     expect(await readdir(path.dirname(output))).toEqual(["ref.webp"]);
+  });
+
+  it("loads sharp from pluginDirs when evaluated inside a Paseo-style bundle whose host require lacks sharp", async () => {
+    root = await mkdtemp(path.join(tmpdir(), "pn-compress-eval-"));
+    const repoRoot = path.resolve(__dirname, "..");
+    const input = path.join(root, "shot.png");
+    const output = path.join(root, "out", "ref.webp");
+    const png = await sharp({
+      create: { width: 640, height: 360, channels: 4, background: { r: 16, g: 185, b: 129, alpha: 1 } },
+    }).png().toBuffer();
+    await writeFile(input, png);
+
+    const built = await build({
+      absWorkingDir: repoRoot,
+      entryPoints: ["server/canvas/compress.ts"],
+      bundle: true,
+      format: "cjs",
+      platform: "node",
+      target: "node20",
+      write: false,
+      logLevel: "silent",
+    });
+    const hostRequire = createRequire(__filename);
+    const simulatedHostRequire = (specifier: string) => {
+      if (isBuiltin(specifier)) return hostRequire(specifier);
+      const err = new Error(`Cannot find module '${specifier}'`) as NodeJS.ErrnoException;
+      err.code = "MODULE_NOT_FOUND";
+      throw err;
+    };
+    const factory = new Function("require", `const module = { exports: {} }; const exports = module.exports;\n${built.outputFiles[0]!.text}\nreturn module.exports;`);
+    const bundled = factory(simulatedHostRequire) as {
+      compressToWebp: typeof compressToWebp;
+    };
+
+    const previousCwd = process.cwd();
+    try {
+      // Simulate daemon/plugin process launched outside the plugin directory: first call without pluginDirs fails,
+      // and must NOT cache the failure so passing pluginDirs immediately succeeds.
+      process.chdir(root);
+      await expect(bundled.compressToWebp(input, output)).rejects.toThrow(/Failed to load sharp/);
+
+      const compressed = await bundled.compressToWebp(input, output, { pluginDirs: [repoRoot] });
+      expect(compressed.width).toBe(640);
+      expect(compressed.height).toBe(360);
+      expect(compressed.bytes).toBeGreaterThan(0);
+      expect(dimensionsFromBytes(await readFile(output))).toEqual({ width: 640, height: 360 });
+    } finally {
+      process.chdir(previousCwd);
+    }
+  });
+
+  it("resolvePluginDirs finds both the default plugin id and custom-id installs via paseo-plugin.json", async () => {
+    root = await mkdtemp(path.join(tmpdir(), "pn-plugin-dirs-"));
+    const repoRoot = path.resolve(__dirname, "..");
+    const unrelatedDir = path.join(root, "other-plugin");
+    await mkdir(unrelatedDir, { recursive: true });
+    await writeFile(path.join(unrelatedDir, "paseo-plugin.json"), JSON.stringify({ id: "other-plugin" }), "utf8");
+
+    const byDefault = await resolvePluginDirs({
+      config: { get: async () => ({ config: { plugins: { "paseo-project-notes": { path: repoRoot } } } }) },
+    });
+    expect(byDefault).toEqual([repoRoot]);
+
+    const byAlias = await resolvePluginDirs({
+      config: {
+        get: async () => ({
+          config: {
+            plugins: {
+              "other-plugin": { path: unrelatedDir },
+              "my-notes-alias": { path: repoRoot },
+            },
+          },
+        }),
+      },
+    });
+    expect(byAlias).toEqual([repoRoot]);
+
+    const onError = await resolvePluginDirs({
+      config: { get: async () => { throw new Error("offline"); } },
+    });
+    expect(onError).toEqual([]);
   });
 });
