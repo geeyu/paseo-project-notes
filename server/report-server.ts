@@ -160,10 +160,11 @@ function staticHandlerFor(rootReal: string): ReturnType<typeof sirv> {
 }
 
 const EMBED_HEAD_SCRIPT = `<script>(function(){try{if(window.self!==window.top)document.documentElement.classList.add('kw-embed');}catch(e){document.documentElement.classList.add('kw-embed');}})();</script>`;
+const IOS26_LIQUID_GLASS_OVERRIDE = `<style id="kw-ios26-glass">:root{--t-bg-canvas:#f2f2f7;--t-r-lg:20px;}body{background:#f2f2f7!important;}.deck-hero,.deck-card,.overview-card{border-radius:20px!important;border:0.5px solid rgba(15,23,42,0.05)!important;box-shadow:0 1px 2px rgba(15,23,42,0.035),0 6px 20px -4px rgba(15,23,42,0.055)!important;}.mode-seg,.segmented{border-radius:9999px!important;padding:3px!important;background:rgba(118,118,128,0.11)!important;border:0!important;}.mode-seg button,.seg-btn{border-radius:9999px!important;}@media(max-width:899px){.mobile-bar{left:16px!important;right:16px!important;bottom:max(10px,calc(env(safe-area-inset-bottom,0px) - 6px))!important;padding:5px 8px!important;border-radius:9999px!important;background:linear-gradient(180deg,rgba(255,255,255,0.84) 0%,rgba(255,255,255,0.70) 100%)!important;-webkit-backdrop-filter:saturate(200%) blur(24px)!important;backdrop-filter:saturate(200%) blur(24px)!important;border:1px solid rgba(255,255,255,0.88)!important;box-shadow:0 10px 30px rgba(15,23,42,0.12),0 2px 8px rgba(15,23,42,0.05),inset 0 1px 0.5px rgba(255,255,255,0.95)!important;}}</style>`;
 
 /**
- * Ensures pre-exported static share pages also collapse standalone chrome before first paint
- * and use `location.replace` for hub back-navigation so embedded iframes never pollute top-level history.
+ * Ensures pre-exported static share pages also collapse standalone chrome before first paint,
+ * adopt iOS 26 Liquid Glass styling, and use `location.replace` for hub back-navigation.
  */
 function patchEmbedShareIndexHtml(html: string): string {
   let out = html;
@@ -179,6 +180,10 @@ function patchEmbedShareIndexHtml(html: string): string {
       const insertAt = out.indexOf(">", headOpen) + 1;
       out = `${out.slice(0, insertAt)}\n${EMBED_HEAD_SCRIPT}${out.slice(insertAt)}`;
     }
+  }
+  const headCloseAfter = out.search(/<\/head>/i);
+  if (headCloseAfter !== -1 && !out.includes('id="kw-ios26-glass"')) {
+    out = `${out.slice(0, headCloseAfter)}${IOS26_LIQUID_GLASS_OVERRIDE}\n${out.slice(headCloseAfter)}`;
   }
   out = out.replace(/location\.href\s*=\s*(["'])\.\.\/\.\.\/\1\s*;/g, 'location.replace("../../");');
   return out;

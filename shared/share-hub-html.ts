@@ -256,20 +256,19 @@ html.kw-embed .wrap { padding-top: var(--t-sp-4); }
 }
 .search-wrap input {
   width: 100%;
-  height: 36px;
-  padding: 0 54px 0 34px;
-  border-radius: var(--t-r-md);
-  background: var(--t-bg-surface);
-  border: 1px solid var(--t-border-control);
+  height: 38px;
+  padding: 0 54px 0 36px;
+  border-radius: var(--t-r-pill);
+  background: rgba(118, 118, 128, 0.11);
+  border: 0;
   color: var(--t-text-primary);
-  font-size: var(--t-fs-body);
+  font-size: 15px;
   outline: none;
-  transition: border-color var(--t-dur-fast) var(--t-ease-out);
+  transition: background-color var(--t-dur-fast) var(--t-ease-out);
 }
 .search-wrap input::placeholder { color: var(--t-text-muted); }
 .search-wrap input:focus {
-  border-color: var(--t-accent);
-  box-shadow: 0 0 0 2px var(--t-accent-soft);
+  background: rgba(118, 118, 128, 0.16);
 }
 .search-kbd {
   position: absolute;
@@ -314,23 +313,23 @@ html.kw-embed .wrap { padding-top: var(--t-sp-4); }
   padding: 0 var(--t-sp-1);
 }
 
-/* Segmented control (L2) */
+/* Segmented control (iOS 26 Pill Track) */
 .segmented {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px;
-  border-radius: var(--t-r-md);
-  background: var(--t-bg-subtle);
-  border: 1px solid var(--t-border-subtle);
+  padding: 4px;
+  border-radius: var(--t-r-pill);
+  background: rgba(118, 118, 128, 0.11);
+  border: 0;
 }
 .seg-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
-  padding: 0 11px;
-  border-radius: var(--t-r-sm);
+  height: 30px;
+  padding: 0 13px;
+  border-radius: var(--t-r-pill);
   font-size: var(--t-fs-meta);
   font-weight: 500;
   color: var(--t-text-secondary);
@@ -343,6 +342,7 @@ html.kw-embed .wrap { padding-top: var(--t-sp-4); }
 .seg-btn.active {
   background: var(--t-bg-surface);
   color: var(--t-text-primary);
+  font-weight: 600;
   box-shadow: var(--t-shadow-sm);
 }
 .seg-num {
@@ -351,11 +351,12 @@ html.kw-embed .wrap { padding-top: var(--t-sp-4); }
 }
 .seg-btn.active .seg-num { color: var(--t-text-secondary); }
 
-/* Hairline list container (Level 1 surface, zero nested cards) */
+/* Elevated iOS 26 Grouped Surface */
 .list-surface {
   background: var(--t-bg-surface);
-  border: 1px solid var(--t-border-subtle);
+  border: 0.5px solid rgba(15, 23, 42, 0.05);
   border-radius: var(--t-r-lg);
+  box-shadow: var(--t-shadow-card);
   overflow: hidden;
 }
 .row {

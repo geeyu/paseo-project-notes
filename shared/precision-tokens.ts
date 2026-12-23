@@ -28,12 +28,12 @@ export const PRECISION_TOKENS_CSS = `
   --t-sp-6: 24px;
   --t-sp-8: 32px;
 
-  /* Concentric radii */
-  --t-r-xs: 4px;
-  --t-r-sm: 6px;
-  --t-r-md: 8px;
-  --t-r-lg: 12px;
-  --t-r-xl: 16px;
+  /* Concentric radii (iOS 26 Liquid Glass generous rounding) */
+  --t-r-xs: 6px;
+  --t-r-sm: 10px;
+  --t-r-md: 12px;
+  --t-r-lg: 20px;
+  --t-r-xl: 22px;
   --t-r-pill: 9999px;
 
   /* Motion */
@@ -41,18 +41,18 @@ export const PRECISION_TOKENS_CSS = `
   --t-dur-base: 180ms;
   --t-ease-out: cubic-bezier(0.2, 0, 0, 1);
 
-  /* Porcelain Light */
-  --t-bg-canvas: #f6f7f9;
+  /* Apple iOS 26 Porcelain & Liquid Glass */
+  --t-bg-canvas: #f2f2f7;
   --t-bg-surface: #ffffff;
-  --t-bg-subtle: #eff1f5;
-  --t-bg-hover: #e7eaef;
-  --t-bg-overlay: #ffffff;
-  --t-border-subtle: rgba(15, 23, 42, 0.08);
-  --t-border-control: rgba(15, 23, 42, 0.14);
-  --t-border-strong: rgba(15, 23, 42, 0.24);
+  --t-bg-subtle: rgba(118, 118, 128, 0.10);
+  --t-bg-hover: rgba(118, 118, 128, 0.14);
+  --t-bg-overlay: rgba(255, 255, 255, 0.92);
+  --t-border-subtle: rgba(15, 23, 42, 0.06);
+  --t-border-control: rgba(15, 23, 42, 0.12);
+  --t-border-strong: rgba(15, 23, 42, 0.22);
   --t-text-primary: #111318;
   --t-text-secondary: #4b5563;
-  --t-text-muted: #6b7280;
+  --t-text-muted: #6e7684;
 
   /* Ink primary CTA */
   --t-ink-bg: #111318;
@@ -71,9 +71,10 @@ export const PRECISION_TOKENS_CSS = `
   --t-danger: #dc2626;
   --t-danger-soft: rgba(220, 38, 38, 0.10);
 
-  /* Elevation (only for segmented thumbs & overlays; cards rely on 1px hairlines) */
-  --t-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
-  --t-shadow-overlay: 0 12px 32px -8px rgba(15, 23, 42, 0.18), 0 0 0 1px var(--t-border-subtle);
+  /* Elevation (iOS 26 ambient diffusion) */
+  --t-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.08), 0 0.5px 1px rgba(15, 23, 42, 0.05);
+  --t-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.035), 0 6px 20px -4px rgba(15, 23, 42, 0.055), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+  --t-shadow-overlay: 0 16px 40px -10px rgba(15, 23, 42, 0.20), 0 2px 8px rgba(15, 23, 42, 0.06);
 }
 
 html {

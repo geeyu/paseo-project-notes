@@ -1024,15 +1024,19 @@ html.kw-embed .comments-drawer { top: 40px; }
   .mobile-bar {
     display: flex;
     position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    padding: 4px 10px max(4px, calc(env(safe-area-inset-bottom, 0px) * 0.45));
+    left: 16px;
+    right: 16px;
+    bottom: max(10px, calc(env(safe-area-inset-bottom, 0px) - 6px));
+    padding: 5px 8px;
     align-items: center;
     justify-content: space-between;
     gap: 6px;
-    background: var(--t-bg-surface);
-    border-top: 1px solid var(--t-border-subtle);
+    border-radius: 9999px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.84) 0%, rgba(255, 255, 255, 0.70) 100%);
+    -webkit-backdrop-filter: saturate(200%) blur(24px);
+    backdrop-filter: saturate(200%) blur(24px);
+    border: 1px solid rgba(255, 255, 255, 0.88);
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12), 0 2px 8px rgba(15, 23, 42, 0.05), inset 0 1px 0.5px rgba(255, 255, 255, 0.95);
     z-index: 30;
   }
   .mobile-bar button {
@@ -1040,14 +1044,14 @@ html.kw-embed .comments-drawer { top: 40px; }
     align-items: center;
     justify-content: center;
     gap: 4px;
-    min-height: 36px;
-    padding: 0 10px;
+    min-height: 38px;
+    padding: 0 12px;
     border: 0;
-    border-radius: var(--t-r-sm);
+    border-radius: 9999px;
     background: transparent;
     font-size: var(--t-fs-meta);
-    font-weight: 500;
-    color: var(--t-text-secondary);
+    font-weight: 600;
+    color: var(--t-text-primary);
     white-space: nowrap;
   }
   .mobile-bar button:active:not(:disabled) {
