@@ -5,7 +5,7 @@ import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/cl
 import { openExternalLink } from "./open-url";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { Platform, Pressable, Text, TextInput, View } from "react-native";
+import { Platform, Pressable, Text, TextInput, View, useWindowDimensions } from "react-native";
 import {
   defaultShareHostConfig, formatShareUrl, isShareHostUsable, toReportExportRpcInput,
   type ExportRecord, type ReportExportResult, type ShareHostCandidate, type ShareHostConfig,
@@ -62,6 +62,7 @@ export async function copyShareUrl(url: string): Promise<boolean> {
 /** Share manager: active LAN shares in the global entry, or one design's share card. */
 export function ExportPanel({ theme, open, onClose, singleDesign = null }: { theme: PluginTheme; open: boolean; onClose(): void; singleDesign?: { key: string; slug: string; title: string } | null }) {
   const { colors } = theme;
+  const { height: windowHeight } = useWindowDimensions();
   const toast = useToast();
   const queryClient = useQueryClient();
   const exportReport = useRpc(reportExportRpc);
@@ -297,7 +298,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
   </View> : null;
   return <Modal title={single ? t("reportExport.singleTitle") : t("reportExport.title")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
-      <View style={{ maxHeight: "85vh" as never }}>
+      <View style={Platform.OS === "web" ? { maxHeight: "85vh" as never } : { maxHeight: Math.max(320, Math.round(windowHeight * 0.85)) }}>
         {error ? <View style={{ paddingHorizontal: space.lg, paddingTop: space.lg }}><Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /></View> : null}
         <ScrollView style={{ flexGrow: 0, flexShrink: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md }}>
           {single ? <>{singleBody}{addressSettings}</> : <>{configBar}{activeBody}</>}

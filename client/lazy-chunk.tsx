@@ -25,8 +25,15 @@ interface Options {
 
 function formatChunkError(stage: string, error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
+  const messageLines = new Set(message.split("\n").map(line => line.trim()).filter(Boolean));
+  const firstLine = message.split("\n")[0]?.trim() ?? "";
   const stack = error instanceof Error && typeof error.stack === "string"
-    ? error.stack.split("\n").map(line => line.trim()).filter(line => line && !line.includes(message.split("\n")[0] ?? "")).slice(0, 4).join("\n")
+    ? error.stack
+      .split("\n")
+      .map(line => line.trim())
+      .filter(line => line && !messageLines.has(line) && (!firstLine || !line.includes(firstLine)))
+      .slice(0, 4)
+      .join("\n")
     : "";
   return stack ? `[${stage}] ${message}\n${stack}` : `[${stage}] ${message}`;
 }

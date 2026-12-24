@@ -1,4 +1,4 @@
-import { build } from "esbuild";
+import { build, transform } from "esbuild";
 import { createHash } from "node:crypto";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -19,10 +19,28 @@ export const HOST_EXTERNALS = [
   "@tanstack/react-query",
   "react",
   "react/*",
-  "react-dom",
   "react-native",
   "zod",
 ];
+
+const UNFIXED_COPY_PROPS_GETTER = /^([ \t]+__defProp\d*\(to\d*, (key\d*), \{ get: )\(\) => (from\d*)\[\2\](?=, enumerable:)/gm;
+const MINIFIED_UNFIXED_COPY_PROPS_GETTER = /for\(let (\w+) of [^)]+\)[^;]*get:\(\)=>\w+\[\1\]/;
+
+/**
+ * Rewrites esbuild's CommonJS interop getter loop so each key binds in its own closure on Hermes.
+ *
+ * Hermes evaluates `eval()`d bundles without per-iteration `let` bindings in `for-of` loops, causing every
+ * getter on `__toESM(require(...))` to resolve to the last export (for example `@getpaseo/plugin/client`
+ * resolving `defineTranslations` to a hook and crashing at eval time with "Invalid hook call").
+ * Mirrors Paseo's own client plugin compiler (`compiler-build.js`).
+ */
+export function fixHermesInteropLoopBinding(code) {
+  const fixed = code.replace(UNFIXED_COPY_PROPS_GETTER, "$1((k) => () => $3[k])($2)");
+  if (UNFIXED_COPY_PROPS_GETTER.test(fixed)) {
+    throw new Error("Failed to rewrite esbuild __copyProps loop getter for Hermes compatibility");
+  }
+  return fixed;
+}
 
 const IFRAME_RUNTIMES = [
   { entry: "client/canvas/iframe-runtime/desktop.ts", out: "client/canvas/generated/runtime-source.ts", exportName: "RUNTIME_SOURCE" },
@@ -63,14 +81,26 @@ export async function renderChunk(chunk, base = root) {
     bundle: true,
     write: false,
     format: "cjs",
-    platform: "browser",
+    // Mirror Paseo's client compiler: neutral platform + ["module", "main"] + lowered async-await for Hermes.
+    platform: "neutral",
+    mainFields: ["module", "main"],
     target: ["es2020"],
+    supported: { "async-await": false },
     jsx: "automatic",
     external: HOST_EXTERNALS,
-    minify: true,
     logLevel: "warning",
   });
-  const bundled = result.outputFiles[0].text.trimEnd();
+  const hermesSafe = fixHermesInteropLoopBinding(result.outputFiles[0].text);
+  const minified = await transform(hermesSafe, {
+    minify: true,
+    target: "es2020",
+    supported: { "async-await": false },
+    charset: "ascii",
+  });
+  const bundled = minified.code.trimEnd();
+  if (MINIFIED_UNFIXED_COPY_PROPS_GETTER.test(bundled)) {
+    throw new Error(`Minifier reintroduced Hermes-unsafe __copyProps loop getter in chunk "${chunk.name}"`);
+  }
   const code = `(function(require) {\nconst module = { exports: {} };\nconst exports = module.exports;\n${bundled}\n\nreturn module.exports;\n})`;
   const hash = createHash("sha256").update(code).digest("hex").slice(0, 16);
   const bytes = Buffer.byteLength(code);
