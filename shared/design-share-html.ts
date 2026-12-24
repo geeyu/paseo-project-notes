@@ -15,19 +15,65 @@ const REPORT_KIND_LABEL: Record<string, string> = { research: "调研", review: 
 const DESIGN_SHARE_FRAME_MARKER = "/*design-share-frame/1*/";
 
 /**
+ * Synchronous head bootstrap injected BEFORE any artboard `<script>` in exported bundles:
+ * - Reads parent-seeded `window.name` (`dcShare:{mode,state,motion}`) synchronously so opaque-origin
+ *   sandboxed iframes share cross-board `window.__dcState` with ZERO boot race condition.
+ * - Wraps `window.matchMedia` so `(prefers-reduced-motion: reduce)` can be simulated live in Demo Mode.
+ */
+const DESIGN_SHARE_BOOT_SCRIPT = [
+  "/*design-share-boot/1*/",
+  "(function(){",
+  "var M='design-share/1',seed={};",
+  "try{var h=typeof location==='object'&&typeof location.hash==='string'?location.hash:'';if(h.indexOf('#dcShare=')===0){seed=JSON.parse(decodeURIComponent(h.slice(9)))||{};}else if(typeof window.name==='string'&&window.name.indexOf('dcShare:')===0){seed=JSON.parse(window.name.slice(8))||{};}}catch(e){seed={};}",
+  "window.__DC_SHARE_MODE__=seed.mode||'review';",
+  "var store=seed.state&&typeof seed.state==='object'&&!Array.isArray(seed.state)?seed.state:{};",
+  "var subs=[];",
+  "function clone(v){try{return JSON.parse(JSON.stringify(v));}catch(e){return v;}}",
+  "function emit(){try{window.parent&&window.parent!==window&&window.parent.postMessage({mark:M,type:'dc-state-update',state:clone(store)},'*');}catch(e){}}",
+  "function notify(){var snap=clone(store);for(var i=0;i<subs.length;i+=1){try{subs[i](snap);}catch(e){}}}",
+  "window.__dcState={",
+  "get:function(k,fb){return Object.prototype.hasOwnProperty.call(store,k)?clone(store[k]):fb;},",
+  "set:function(k,v){if(typeof k!=='string'||!k)return;store[k]=clone(v);notify();emit();},",
+  "patch:function(obj){if(!obj||typeof obj!=='object')return;var ks=Object.keys(obj);for(var i=0;i<ks.length;i+=1){store[ks[i]]=clone(obj[ks[i]]);}notify();emit();},",
+  "remove:function(k){if(Object.prototype.hasOwnProperty.call(store,k)){delete store[k];notify();emit();}},",
+  "reset:function(){store={};notify();emit();},",
+  "all:function(){return clone(store);},",
+  "subscribe:function(fn){if(typeof fn!=='function')return function(){};subs.push(fn);return function(){var idx=subs.indexOf(fn);if(idx>=0)subs.splice(idx,1);};},",
+  "__applyHost:function(next){if(!next||typeof next!=='object'||Array.isArray(next))return;store=clone(next);notify();}",
+  "};",
+  "var m=seed.motion&&typeof seed.motion==='object'?seed.motion:{};",
+  "window.__DC_SHARE_MOTION__={speed:typeof m.speed==='number'&&m.speed>0?m.speed:1,reduced:m.reduced===true};",
+  "var origMM=typeof window.matchMedia==='function'?window.matchMedia.bind(window):null;",
+  "var reducedFlag=window.__DC_SHARE_MOTION__.reduced===true,reducedList=[];",
+  "function isRed(q){return /prefers-reduced-motion\\s*:\\s*reduce/i.test(String(q||''));}",
+  "if(origMM){window.matchMedia=function(q){var mql=origMM(q);if(!isRed(q))return mql;var ls=[];var proxy={media:mql.media,get matches(){return reducedFlag||mql.matches;},onchange:null,addEventListener:function(t,fn){if(t==='change'&&typeof fn==='function')ls.push(fn);},removeEventListener:function(t,fn){var i=ls.indexOf(fn);if(i>=0)ls.splice(i,1);},addListener:function(fn){if(typeof fn==='function')ls.push(fn);},removeListener:function(fn){var i=ls.indexOf(fn);if(i>=0)ls.splice(i,1);},dispatchEvent:function(){return true;}};reducedList.push({proxy:proxy,listeners:ls});return proxy;};}",
+  "window.__dcSetReducedMotion=function(next){var prev=reducedFlag;reducedFlag=Boolean(next);if(prev===reducedFlag)return;for(var i=0;i<reducedList.length;i+=1){var en=reducedList[i],ev={matches:en.proxy.matches,media:en.proxy.media};if(typeof en.proxy.onchange==='function'){try{en.proxy.onchange(ev);}catch(e){}}for(var j=0;j<en.listeners.length;j+=1){try{en.listeners[j](ev);}catch(e){}}}};",
+  "})();",
+].join("");
+
+/**
  * Lightweight inline script injected into copied HTML artboards inside an export bundle so the sandboxed
  * viewer (`sandbox="allow-scripts"`, opaque origin) can:
- * 1. Hide redundant top-level prototype-switcher ribbons (`<nav class="proto-ribbon">` etc.) whose links
- *    duplicate the outer share workbench's chapter directory (kept intact when opened directly in a tab).
- * 2. Neutralize `100vh`/`100dvh` height rules so sibling headers/margins never trigger infinite auto-height
- *    expansion loops up to 24000px.
- * 3. Size each artboard to its real document height, forward arrow-key navigation, and route intra-artboard
- *    `data-dc-link` / relative `.html` links to the parent workbench instead of navigating a single iframe.
+ * 1. Hide redundant top-level prototype-switcher ribbons (`<nav class="proto-ribbon">` etc.) in review modes.
+ * 2. Neutralize `100vh`/`100dvh` height rules in review modes (preserved in full-viewport Demo Mode).
+ * 3. Size each artboard to its real document height, route intra-artboard `data-dc-link` / `.html` links,
+ *    and drive live Motion Debug controls (`1x/0.25x/0.1x`, Replay, `prefers-reduced-motion`) & `__dcState`.
  */
 export const DESIGN_SHARE_FRAME_SCRIPT = [
   DESIGN_SHARE_FRAME_MARKER,
   "(function(){if(!window.parent||window.parent===window)return;",
-  "var M='design-share/1',last=-1,timer=0;",
+  "var M='design-share/1',last=-1,timer=0,isDemo=window.__DC_SHARE_MODE__==='demo';",
+  "var curSpeed=(window.__DC_SHARE_MOTION__&&window.__DC_SHARE_MOTION__.speed)||1;",
+  "var curReduced=Boolean(window.__DC_SHARE_MOTION__&&window.__DC_SHARE_MOTION__.reduced);",
+  "var RED_ID='__dc_share_reduced_style';",
+  "function applyAnim(a){try{if(curReduced){if(a.playState==='running')a.finish();return;}if(a.playbackRate!==curSpeed)a.playbackRate=curSpeed;}catch(e){}}",
+  "function applyAllAnim(){if(typeof document.getAnimations!=='function')return;try{var list=document.getAnimations();for(var i=0;i<list.length;i+=1)applyAnim(list[i]);}catch(e){}}",
+  "if(typeof Element!=='undefined'&&typeof Element.prototype.animate==='function'){var _oa=Element.prototype.animate;Element.prototype.animate=function(){var a=_oa.apply(this,arguments);applyAnim(a);return a;};}",
+  "function syncMotion(){var r=document.documentElement;if(r){r.style.setProperty('--dc-motion-scale',curReduced?'0':String(curSpeed>0?1/curSpeed:1));if(curReduced)r.setAttribute('data-dc-reduced-motion','true');else r.removeAttribute('data-dc-reduced-motion');}var ex=document.getElementById(RED_ID);if(curReduced){if(!ex){var st=document.createElement('style');st.id=RED_ID;st.textContent='*,*::before,*::after{animation-duration:0.01ms!important;animation-iteration-count:1!important;transition-duration:0.01ms!important;scroll-behavior:auto!important;}';(document.head||document.documentElement).appendChild(st);}}else if(ex){ex.remove();}if(typeof window.__dcSetReducedMotion==='function'){try{window.__dcSetReducedMotion(curReduced);}catch(e){}}try{window.dispatchEvent(new CustomEvent('dc:reduced-motion',{detail:{reduced:curReduced}}));}catch(e){}applyAllAnim();}",
+  "function replayMotion(){if(typeof document.getAnimations==='function'){try{var list=document.getAnimations();for(var i=0;i<list.length;i+=1){try{list[i].cancel();list[i].play();applyAnim(list[i]);}catch(e){}}}catch(e){}}try{window.dispatchEvent(new CustomEvent('dc:replay',{detail:{speed:curSpeed,reduced:curReduced}}));}catch(e){}}",
+  "document.addEventListener('animationstart',function(){if(curSpeed!==1||curReduced)applyAllAnim();},true);",
+  "document.addEventListener('transitionrun',function(){if(curSpeed!==1||curReduced)applyAllAnim();},true);",
+  "if(curSpeed!==1||curReduced)syncMotion();",
   "function isProtoRibbon(el){",
   "if(!el||el.nodeType!==1)return false;",
   "var tag=el.tagName;if(tag==='SCRIPT'||tag==='STYLE'||tag==='LINK')return false;",
@@ -45,6 +91,7 @@ export const DESIGN_SHARE_FRAME_SCRIPT = [
   "return hit>=2&&hit/links.length>=0.75;",
   "}",
   "function hideProtoRibbon(){",
+  "if(isDemo)return;",
   "var b=document.body;if(!b)return;",
   "for(var i=0;i<b.children.length;i+=1){",
   "var el=b.children[i];if(!el||el.tagName==='SCRIPT'||el.tagName==='STYLE'||el.tagName==='LINK')continue;",
@@ -66,6 +113,7 @@ export const DESIGN_SHARE_FRAME_SCRIPT = [
   "}",
   "}",
   "function neutralizeVh(){",
+  "if(isDemo)return;",
   "if(!document.getElementById('__dc_share_vh_fix')){",
   "var st=document.createElement('style');st.id='__dc_share_vh_fix';",
   "st.textContent='html,body{height:auto!important;min-height:0!important;}';",
@@ -104,21 +152,46 @@ export const DESIGN_SHARE_FRAME_SCRIPT = [
   "if(document.fonts&&document.fonts.ready)document.fonts.ready.then(schedule).catch(function(){});",
   "if(typeof ResizeObserver==='function'){var ro=new ResizeObserver(schedule);if(document.documentElement)ro.observe(document.documentElement);if(document.body)ro.observe(document.body);}",
   "if(typeof MutationObserver==='function'){var mo=new MutationObserver(schedule);mo.observe(document.documentElement||document,{childList:true,subtree:true,attributes:true,characterData:true});}",
-  "window.addEventListener('message',function(ev){if(ev.data&&ev.data.mark===M&&ev.data.type==='ping'){last=-1;send();}});",
-  "document.addEventListener('click',function(ev){if(ev.defaultPrevented||ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey||ev.button!==0)return;var a=ev.target&&ev.target.closest?ev.target.closest('a[data-dc-link],a[href]'):null;if(!a||a.getAttribute('target')==='_blank')return;var dc=(a.getAttribute('data-dc-link')||'').trim();var href=(a.getAttribute('href')||'').trim();var target=dc;if(!target&&href&&!/^(?:[a-z][a-z0-9+.-]*:|\\/\\/|#)/i.test(href)&&/\\.html?(?:[?#].*)?$/i.test(href))target=href.replace(/^\\.\\//,'').split(/[?#]/)[0];if(!target)return;ev.preventDefault();try{window.parent.postMessage({mark:M,type:'nav-board',target:target},'*');}catch(e){}},true);",
-  "document.addEventListener('keydown',function(ev){if(ev.key!=='ArrowLeft'&&ev.key!=='ArrowRight')return;var tag=(ev.target&&ev.target.tagName)||'';if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;try{window.parent.postMessage({mark:M,type:'nav',delta:ev.key==='ArrowRight'?1:-1},'*');}catch(e){}});",
+  "window.addEventListener('message',function(ev){if(!ev.data||ev.data.mark!==M)return;if(ev.data.type==='ping'){last=-1;send();return;}if(ev.data.type==='motion'){if(typeof ev.data.speed==='number'&&ev.data.speed>0)curSpeed=ev.data.speed;if(typeof ev.data.reduced==='boolean')curReduced=ev.data.reduced;syncMotion();if(ev.data.replay)replayMotion();return;}if(ev.data.type==='dc-state-sync'&&window.__dcState&&typeof window.__dcState.__applyHost==='function'){window.__dcState.__applyHost(ev.data.state);}});",
+  "document.addEventListener('click',function(ev){if(ev.defaultPrevented||ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey||ev.button!==0)return;var a=ev.target&&ev.target.closest?ev.target.closest('a[data-dc-link],button[data-dc-link],[data-dc-link],a[href]'):null;if(!a||a.getAttribute('target')==='_blank')return;var dc=(a.getAttribute('data-dc-link')||'').trim();var href=(a.getAttribute('href')||'').trim();var target=dc;if(!target&&href&&!/^(?:[a-z][a-z0-9+.-]*:|\\/\\/|#)/i.test(href)&&/\\.html?(?:[?#].*)?$/i.test(href))target=href.replace(/^\\.\\//,'').split(/[?#]/)[0];if(!target)return;ev.preventDefault();try{window.parent.postMessage({mark:M,type:'nav-board',target:target},'*');}catch(e){}},false);",
+  "document.addEventListener('keydown',function(ev){if(isDemo&&ev.key==='Escape'){try{window.parent.postMessage({mark:M,type:'demo-exit'},'*');}catch(e){}return;}if(ev.key!=='ArrowLeft'&&ev.key!=='ArrowRight')return;var tag=(ev.target&&ev.target.tagName)||'';if(tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT')return;try{window.parent.postMessage({mark:M,type:'nav',delta:ev.key==='ArrowRight'?1:-1},'*');}catch(e){}});",
   "})();",
 ].join("");
 
-/** Injects the read-only auto-height script into an exported copy of an artboard HTML file (idempotent). */
+/** Injects synchronous state/motion bootstrap + auto-height/navigation script into an exported artboard copy (idempotent). */
 export function injectDesignShareFrameScript(html: string): string {
   if (html.includes(DESIGN_SHARE_FRAME_MARKER)) return html;
+  let out = html;
+  const bootSnippet = `<script>${DESIGN_SHARE_BOOT_SCRIPT}</script>`;
+  const headOpen = /<head\b[^>]*>/i;
+  if (headOpen.test(out)) out = out.replace(headOpen, match => `${match}${bootSnippet}`);
+  else out = `${bootSnippet}${out}`;
   const snippet = `<script>${DESIGN_SHARE_FRAME_SCRIPT}</script>`;
   const closingBody = /<\/body>/i;
-  if (closingBody.test(html)) return html.replace(closingBody, `${snippet}</body>`);
+  if (closingBody.test(out)) return out.replace(closingBody, `${snippet}</body>`);
   const closingHtml = /<\/html>/i;
-  if (closingHtml.test(html)) return html.replace(closingHtml, `${snippet}</html>`);
-  return `${html}${snippet}`;
+  if (closingHtml.test(out)) return out.replace(closingHtml, `${snippet}</html>`);
+  return `${out}${snippet}`;
+}
+
+/** Tiny zero-duplication offline entry (`demo.html`) that launches `index.html?mode=demo` immediately. */
+export function renderDemoRedirectHtml(title: string): string {
+  const suffix = " · 交互演示"; // i18n-ignore
+  const entering = "正在进入交互演示…"; // i18n-ignore
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="0;url=./index.html?mode=demo">
+<title>${escapeHtml(title)}${suffix}</title>
+<script>location.replace("./index.html?mode=demo" + (location.hash || ""));</script>
+</head>
+<body style="margin:0;background:#0f172a;color:#e2e8f0;font:14px/1.6 system-ui,sans-serif;display:grid;place-items:center;min-height:100vh">
+<a href="./index.html?mode=demo" style="color:#93c5fd">${entering}</a>
+</body>
+</html>
+`;
 }
 
 // Labels inside the offline share page are report data, always in Chinese regardless of plugin language.
@@ -134,6 +207,16 @@ const L = {
   modeOverview: "总览", // i18n-ignore
   modeDeck: "演讲", // i18n-ignore
   modeSingle: "单页", // i18n-ignore
+  modeDemo: "演示", // i18n-ignore
+  demoDesktop: "桌面", // i18n-ignore
+  demoMobile: "手机 390", // i18n-ignore
+  demoReplay: "重播", // i18n-ignore
+  demoReduced: "减弱动效", // i18n-ignore
+  demoReset: "重置状态", // i18n-ignore
+  demoCopy: "复制演示链接", // i18n-ignore
+  demoCopied: "已复制演示链接", // i18n-ignore
+  demoExit: "返回评审", // i18n-ignore
+  demoExpand: "演示控制", // i18n-ignore
   deckCountSuffix: " 页画板", // i18n-ignore
   deckOpenSingle: "单页查看", // i18n-ignore
   deckCopyLink: "复制定位链接", // i18n-ignore
@@ -985,6 +1068,29 @@ html.kw-embed .comments-drawer { top: 40px; }
 
 .mobile-bar, .mobile-drawer { display: none; }
 
+/* Zero-chrome Interactive Demo Mode */
+body[data-view="demo"] { display: block !important; overflow: hidden; }
+body[data-view="demo"] .topbar,
+body[data-view="demo"] .sidebar,
+body[data-view="demo"] .mobile-bar,
+body[data-view="demo"] .comments-drawer { display: none !important; }
+body[data-view="demo"] .main { position: fixed; inset: 0; width: 100%; height: 100%; overflow: hidden; background: var(--t-bg-canvas); }
+#view-demo { position: relative; width: 100%; height: 100%; }
+.demo-stage { width: 100%; height: 100%; display: flex; align-items: stretch; justify-content: center; }
+.demo-stage.is-phone { align-items: center; padding: 16px; background: var(--t-bg-canvas); }
+.demo-frame-wrap { width: 100%; height: 100%; background: #fff; overflow: hidden; }
+.demo-stage.is-phone .demo-frame-wrap { width: 390px; max-width: 100%; height: min(844px, 100%); border-radius: 24px; border: 1px solid var(--t-border-subtle); box-shadow: 0 20px 52px rgba(15, 23, 42, 0.24); }
+#demo-frame { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
+.demo-capsule-wrap { position: fixed; bottom: 14px; left: 0; right: 0; display: flex; justify-content: center; pointer-events: none; z-index: 60; padding: 0 12px; }
+.demo-capsule { pointer-events: auto; display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px; padding: 5px 8px; border-radius: 14px; border: 1px solid var(--t-border-control); background: var(--t-bg-surface); box-shadow: var(--t-shadow-overlay); }
+.demo-capsule[hidden] { display: none; }
+.demo-btn { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border-radius: 7px; border: 1px solid transparent; background: transparent; color: var(--t-text-primary); font: 500 12px/1 var(--t-font-sans); cursor: pointer; }
+.demo-btn:hover { background: var(--t-bg-subtle); }
+.demo-btn.active { border-color: var(--t-accent); background: var(--t-accent-soft); color: var(--t-accent); font-weight: 600; }
+.demo-btn:disabled { opacity: 0.38; cursor: default; }
+.demo-sep { width: 1px; height: 16px; background: var(--t-border-subtle); margin: 0 2px; }
+.demo-select { height: 28px; max-width: 160px; border-radius: 7px; border: 1px solid var(--t-border-subtle); background: var(--t-bg-canvas); color: var(--t-text-primary); font: 600 12px/1 var(--t-font-sans); padding: 0 6px; }
+
 @media (max-width: 899px) {
   body { display: flex; flex-direction: column; height: 100%; overflow: hidden; }
   .topbar {
@@ -1115,7 +1221,7 @@ html.kw-embed .comments-drawer { top: 40px; }
   <div class="top-right">
     <div class="segmented" role="tablist" aria-label="${L.viewModeLabel}">
       <button type="button" class="seg-btn" id="mode-overview" role="tab" data-goto="overview" title="${L.modeOverview} (1)">${L.modeOverview}</button>
-      ${allBoards.length ? `<button type="button" class="seg-btn active" id="mode-deck" role="tab" data-goto="deck" title="${L.modeDeck} (2)">${L.modeDeck}</button><button type="button" class="seg-btn" id="mode-single" role="tab" data-goto="single" title="${L.modeSingle} (3)">${L.modeSingle}</button>` : ""}
+      ${allBoards.length ? `<button type="button" class="seg-btn active" id="mode-deck" role="tab" data-goto="deck" title="${L.modeDeck} (2)">${L.modeDeck}</button><button type="button" class="seg-btn" id="mode-single" role="tab" data-goto="single" title="${L.modeSingle} (3)">${L.modeSingle}</button><button type="button" class="seg-btn" id="mode-demo" role="tab" data-goto="demo" title="${L.modeDemo} (4)">${L.modeDemo}</button>` : ""}
     </div>
     ${allBoards.length ? `<div id="zoom-controls" class="segmented hide-mobile" role="group" aria-label="${L.zoomModeLabel}">
       <button type="button" class="seg-btn active" id="zoom-fit" data-zoom="fit" title="${L.zoomFit} (f)">${L.zoomFit}</button>
@@ -1164,6 +1270,36 @@ html.kw-embed .comments-drawer { top: 40px; }
   <section class="view" id="view-report" data-view="report">
     <div class="report-wrap" id="report-body"></div>
   </section>
+
+  <section class="view" id="view-demo" data-view="demo">
+    <div class="demo-stage" id="demo-stage">
+      <div class="demo-frame-wrap">
+        <iframe id="demo-frame" title="${L.modeDemo}" sandbox="allow-scripts"></iframe>
+      </div>
+    </div>
+    <div class="demo-capsule-wrap">
+      <button type="button" class="demo-capsule demo-btn" id="demo-expand" hidden>${L.demoExpand}</button>
+      <div class="demo-capsule" id="demo-capsule">
+        <button type="button" class="demo-btn" id="demo-back" aria-label="${L.prevPage}" disabled>‹</button>
+        <button type="button" class="demo-btn" id="demo-fwd" aria-label="${L.nextPage}" disabled>›</button>
+        <select class="demo-select" id="demo-picker" aria-label="${L.directory}"></select>
+        <span class="demo-sep"></span>
+        <button type="button" class="demo-btn active" id="demo-vp-desk">${L.demoDesktop}</button>
+        <button type="button" class="demo-btn" id="demo-vp-mob">${L.demoMobile}</button>
+        <span class="demo-sep"></span>
+        <button type="button" class="demo-btn active" data-demo-speed="1">1×</button>
+        <button type="button" class="demo-btn" data-demo-speed="0.25">0.25×</button>
+        <button type="button" class="demo-btn" data-demo-speed="0.1">0.1×</button>
+        <button type="button" class="demo-btn" id="demo-replay">${L.demoReplay}</button>
+        <button type="button" class="demo-btn" id="demo-reduced">${L.demoReduced}</button>
+        <span class="demo-sep"></span>
+        <button type="button" class="demo-btn" id="demo-reset">${L.demoReset}</button>
+        <button type="button" class="demo-btn" id="demo-copy">${L.demoCopy}</button>
+        <button type="button" class="demo-btn" id="demo-collapse" title="▾">▾</button>
+        <button type="button" class="demo-btn" id="demo-exit">${L.demoExit}</button>
+      </div>
+    </div>
+  </section>
 </main>
 
 ${commentsCount ? `<aside class="comments-drawer" id="comments-drawer" hidden>
@@ -1207,6 +1343,32 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   var modeOverviewBtn = document.getElementById("mode-overview");
   var modeDeckBtn = document.getElementById("mode-deck");
   var modeSingleBtn = document.getElementById("mode-single");
+  var modeDemoBtn = document.getElementById("mode-demo");
+  var demoStage = document.getElementById("demo-stage");
+  var demoFrame = document.getElementById("demo-frame");
+  var demoCapsule = document.getElementById("demo-capsule");
+  var demoExpand = document.getElementById("demo-expand");
+  var demoBackBtn = document.getElementById("demo-back");
+  var demoFwdBtn = document.getElementById("demo-fwd");
+  var demoPicker = document.getElementById("demo-picker");
+  var demoVpDesk = document.getElementById("demo-vp-desk");
+  var demoVpMob = document.getElementById("demo-vp-mob");
+  var demoReplayBtn = document.getElementById("demo-replay");
+  var demoReducedBtn = document.getElementById("demo-reduced");
+  var demoResetBtn = document.getElementById("demo-reset");
+  var demoCopyBtn = document.getElementById("demo-copy");
+  var demoCollapseBtn = document.getElementById("demo-collapse");
+  var demoExitBtn = document.getElementById("demo-exit");
+  var demoStorageKey = "dc-demo-state:" + (location.pathname || "local");
+  var demoState = {};
+  try {
+    var savedDemo = window.sessionStorage && window.sessionStorage.getItem(demoStorageKey);
+    if (savedDemo) { var parsedDemo = JSON.parse(savedDemo); if (parsedDemo && typeof parsedDemo === "object" && !Array.isArray(parsedDemo)) demoState = parsedDemo; }
+  } catch (e) {}
+  var demoMotion = { speed: 1, reduced: false };
+  var demoHistory = [];
+  var demoCursor = -1;
+  var demoViewport = "desktop";
   var zoomControls = document.getElementById("zoom-controls");
   var suppressSpyUntil = 0;
   var pendingDeckAnchor = null;
@@ -1334,6 +1496,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (modeOverviewBtn) modeOverviewBtn.classList.toggle("active", state.view === "overview");
     if (modeDeckBtn) modeDeckBtn.classList.toggle("active", state.view === "deck");
     if (modeSingleBtn) modeSingleBtn.classList.toggle("active", state.view === "board");
+    if (modeDemoBtn) modeDemoBtn.classList.toggle("active", state.view === "demo");
     syncEmbedCrumb();
   }
   function showView(view) {
@@ -1768,6 +1931,8 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (event.key === "1") { event.preventDefault(); selectOverview(true); return; }
     if (event.key === "2" && boards.length) { event.preventDefault(); selectDeck(null, true); return; }
     if (event.key === "3" && boards.length) { event.preventDefault(); selectBoard(state.boardId || boards[0].id, true); return; }
+    if (event.key === "4" && boards.length) { event.preventDefault(); selectDemo(state.boardId || null, true); return; }
+    if (event.key === "Escape" && state.view === "demo") { event.preventDefault(); selectDeck(state.boardId, true); return; }
     if (event.key === "f" && (state.view === "deck" || state.view === "board")) { event.preventDefault(); setZoom(state.zoom === "fit" ? "actual" : "fit"); return; }
     if (event.key === "c" && commentsDrawer) { event.preventDefault(); toggleComments(); return; }
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -1777,11 +1942,123 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   }
   document.addEventListener("keydown", handleKey);
 
+  function defaultDemoBoardId() {
+    for (var i = 0; i < boards.length; i += 1) {
+      if (boards[i].id === "app" || (boards[i].file && boards[i].file.toLowerCase() === "app.html")) return boards[i].id;
+    }
+    return boards[0] ? boards[0].id : null;
+  }
+  function persistDemoState() {
+    try { window.sessionStorage && window.sessionStorage.setItem(demoStorageKey, JSON.stringify(demoState)); } catch (e) {}
+  }
+  function postDemoMotion(replay) {
+    if (!demoFrame || !demoFrame.contentWindow) return;
+    try {
+      demoFrame.contentWindow.postMessage({ mark: "design-share/1", type: "motion", speed: demoMotion.speed, reduced: demoMotion.reduced, replay: Boolean(replay) }, "*");
+    } catch (e) {}
+  }
+  function syncDemoControls() {
+    if (demoBackBtn) demoBackBtn.disabled = demoCursor <= 0;
+    if (demoFwdBtn) demoFwdBtn.disabled = demoCursor < 0 || demoCursor >= demoHistory.length - 1;
+    if (demoPicker && state.boardId) demoPicker.value = state.boardId;
+    if (demoStage) demoStage.classList.toggle("is-phone", demoViewport === "mobile");
+    if (demoVpDesk) demoVpDesk.classList.toggle("active", demoViewport === "desktop");
+    if (demoVpMob) demoVpMob.classList.toggle("active", demoViewport === "mobile");
+    var spdBtns = document.querySelectorAll("[data-demo-speed]");
+    for (var i = 0; i < spdBtns.length; i += 1) {
+      var v = Number(spdBtns[i].getAttribute("data-demo-speed"));
+      spdBtns[i].classList.toggle("active", !demoMotion.reduced && v === demoMotion.speed);
+    }
+    if (demoReducedBtn) demoReducedBtn.classList.toggle("active", demoMotion.reduced);
+  }
+  function loadDemoBoard(id, recordHistory) {
+    var idx = boardIndex(id);
+    if (idx < 0) return;
+    var board = boards[idx];
+    state.boardId = board.id;
+    if (recordHistory) {
+      demoHistory = demoHistory.slice(0, demoCursor + 1);
+      if (demoHistory[demoHistory.length - 1] !== board.id) {
+        demoHistory.push(board.id);
+        demoCursor = demoHistory.length - 1;
+      }
+    }
+    if (demoFrame) {
+      var payload = JSON.stringify({ mode: "demo", state: demoState, motion: demoMotion });
+      var encoded = payload.length <= 24000 ? "#dcShare=" + encodeURIComponent(payload) : "#dcShare=" + encodeURIComponent(JSON.stringify({ mode: "demo", motion: demoMotion }));
+      var baseSrc = String(board.src || "").split("#")[0];
+      demoFrame.setAttribute("data-board-id", board.id);
+      demoFrame.name = "dcShare:" + payload;
+      demoFrame.src = baseSrc + encoded;
+    }
+    syncDemoControls();
+    markActive();
+  }
+  function selectDemo(id, pushHash) {
+    var targetId = id && boardIndex(id) >= 0 ? id : defaultDemoBoardId();
+    if (!targetId) return;
+    if (demoPicker && !demoPicker.options.length) {
+      for (var i = 0; i < boards.length; i += 1) {
+        var opt = document.createElement("option");
+        opt.value = boards[i].id;
+        opt.textContent = boards[i].title;
+        demoPicker.appendChild(opt);
+      }
+      if (boards.length <= 1) {
+        demoPicker.hidden = true;
+        if (demoBackBtn) demoBackBtn.hidden = true;
+        if (demoFwdBtn) demoFwdBtn.hidden = true;
+      }
+    }
+    showView("demo");
+    loadDemoBoard(targetId, true);
+    if (pushHash) setHash("#demo=" + encodeURIComponent(targetId));
+  }
+  if (modeDemoBtn) modeDemoBtn.addEventListener("click", function () { selectDemo(state.boardId, true); });
+  if (demoBackBtn) demoBackBtn.addEventListener("click", function () { if (demoCursor > 0) { demoCursor -= 1; loadDemoBoard(demoHistory[demoCursor], false); } });
+  if (demoFwdBtn) demoFwdBtn.addEventListener("click", function () { if (demoCursor < demoHistory.length - 1) { demoCursor += 1; loadDemoBoard(demoHistory[demoCursor], false); } });
+  if (demoPicker) demoPicker.addEventListener("change", function () { loadDemoBoard(demoPicker.value, true); });
+  if (demoVpDesk) demoVpDesk.addEventListener("click", function () { demoViewport = "desktop"; syncDemoControls(); });
+  if (demoVpMob) demoVpMob.addEventListener("click", function () { demoViewport = "mobile"; syncDemoControls(); });
+  var demoSpeedBtns = document.querySelectorAll("[data-demo-speed]");
+  for (var si = 0; si < demoSpeedBtns.length; si += 1) {
+    (function (btn) {
+      btn.addEventListener("click", function () {
+        demoMotion.reduced = false;
+        demoMotion.speed = Number(btn.getAttribute("data-demo-speed")) || 1;
+        syncDemoControls();
+        postDemoMotion(false);
+      });
+    })(demoSpeedBtns[si]);
+  }
+  if (demoReplayBtn) demoReplayBtn.addEventListener("click", function () { postDemoMotion(true); });
+  if (demoReducedBtn) demoReducedBtn.addEventListener("click", function () { demoMotion.reduced = !demoMotion.reduced; syncDemoControls(); postDemoMotion(false); });
+  if (demoResetBtn) demoResetBtn.addEventListener("click", function () {
+    demoState = {};
+    persistDemoState();
+    var targetId = state.boardId || defaultDemoBoardId();
+    if (demoFrame) demoFrame.src = "about:blank";
+    setTimeout(function () { loadDemoBoard(targetId, false); }, 10);
+  });
+  if (demoCollapseBtn) demoCollapseBtn.addEventListener("click", function () { if (demoCapsule) demoCapsule.hidden = true; if (demoExpand) demoExpand.hidden = false; });
+  if (demoExpand) demoExpand.addEventListener("click", function () { if (demoCapsule) demoCapsule.hidden = false; if (demoExpand) demoExpand.hidden = true; });
+  if (demoExitBtn) demoExitBtn.addEventListener("click", function () { selectDeck(state.boardId, true); });
+  if (demoCopyBtn) {
+    demoCopyBtn.addEventListener("click", function () {
+      var demoHref = location.href.replace(/index\\.html(?:[?#].*)?$/, "demo.html").replace(/[?#].*$/, "");
+      if (!/demo\\.html$/.test(demoHref)) demoHref = demoHref.replace(/\\/?$/, "/demo.html");
+      var done = function () { demoCopyBtn.textContent = "${L.demoCopied}"; setTimeout(function () { demoCopyBtn.textContent = "${L.demoCopy}"; }, 1800); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(demoHref).then(done, done);
+      else done();
+    });
+  }
+
   function bindFrameKeys(targetFrame) {
     var f = targetFrame || frame;
     try { if (f && f.contentWindow) f.contentWindow.addEventListener("keydown", handleKey); } catch (err) { /* opaque frame */ }
   }
   function findSourceFrame(source) {
+    if (demoFrame && source === demoFrame.contentWindow) return demoFrame;
     if (frame && source === frame.contentWindow) return frame;
     var list = document.querySelectorAll("iframe.deck-frame");
     for (var i = 0; i < list.length; i += 1) {
@@ -1794,6 +2071,15 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (!sourceFrame) return;
     var payload = event.data;
     if (!payload || payload.mark !== "design-share/1") return;
+    if (payload.type === "demo-exit" && state.view === "demo") {
+      selectDeck(state.boardId, true);
+      return;
+    }
+    if (payload.type === "dc-state-update" && payload.state && typeof payload.state === "object" && !Array.isArray(payload.state)) {
+      demoState = payload.state;
+      persistDemoState();
+      return;
+    }
     if (payload.type === "nav" && (payload.delta === -1 || payload.delta === 1)) {
       step(payload.delta);
       return;
@@ -1801,7 +2087,10 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (payload.type === "nav-board" && typeof payload.target === "string") {
       var matchedId = resolveBoardTarget(payload.target);
       if (matchedId) {
-        if (state.view === "deck") {
+        if (state.view === "demo") {
+          loadDemoBoard(matchedId, true);
+          setHash("#demo=" + encodeURIComponent(matchedId));
+        } else if (state.view === "deck") {
           scrollDeckToBoard(matchedId, true, false);
           setHash("#deck=" + encodeURIComponent(matchedId));
         } else {
@@ -1831,6 +2120,17 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
       }
     }
   });
+  if (demoFrame) {
+    demoFrame.addEventListener("load", function () {
+      bindFrameKeys(demoFrame);
+      postDemoMotion(false);
+      try {
+        if (demoFrame.contentWindow) {
+          demoFrame.contentWindow.postMessage({ mark: "design-share/1", type: "dc-state-sync", state: demoState }, "*");
+        }
+      } catch (e) {}
+    });
+  }
   frame.addEventListener("load", function () { bindFrameKeys(frame); requestFrameSize(frame); });
   bindFrameKeys(frame);
   requestFrameSize(frame);
@@ -1879,6 +2179,11 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   window.addEventListener("hashchange", function () { routeFromHash(); });
   function routeFromHash() {
     var hash = (location.hash || "").replace(/^#/, "");
+    if (hash === "demo") { selectDemo(null, false); return true; }
+    if (hash.indexOf("demo=") === 0) {
+      var demoBoard = decodeURIComponent(hash.slice(5));
+      if (boardIndex(demoBoard) >= 0) { selectDemo(demoBoard, false); return true; }
+    }
     if (hash === "overview") { selectOverview(false); return true; }
     if (hash === "deck") { selectDeck(null, false); return true; }
     if (hash.indexOf("deck=") === 0) {
@@ -1895,8 +2200,11 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     }
     return false;
   }
+  var initialModeParam = "";
+  try { initialModeParam = new URLSearchParams(location.search).get("mode") || ""; } catch (e) {}
   if (!routeFromHash()) {
-    if (boards.length >= 1) selectDeck(null, false);
+    if (initialModeParam === "demo" && boards.length >= 1) selectDemo(null, false);
+    else if (boards.length >= 1) selectDeck(null, false);
     else selectOverview(false);
   }
   if (zoomFit) zoomFit.classList.toggle("active", state.zoom === "fit");

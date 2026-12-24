@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Platform, Pressable, SafeAreaView, Text, View, useWindowDimensions } from "react-native";
 import type { DesignArchetype } from "../shared/canvas/design";
+import { inferDesignIntent, type DesignIntentFocus } from "../shared/canvas/intent";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { designLibraryCleanRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import { launchOptionsRpc } from "../shared/launch";
@@ -282,8 +283,10 @@ export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pool
   const startDesign = useRpc(designLibraryStartDesignRpc);
   const optionsRpc = useRpc(launchOptionsRpc);
   const [brief, setBrief] = useState("");
-  const [archetype, setArchetype] = useState<DesignArchetype>("ui");
+  const [archetypeOverride, setArchetypeOverride] = useState<DesignArchetype | "auto">("auto");
+  const [focusOverride, setFocusOverride] = useState<DesignIntentFocus | null>(null);
   const [pureDraw, setPureDraw] = useState(false);
+  const [pureDrawTouched, setPureDrawTouched] = useState(false);
   const [poolId, setPoolId] = useState<string | null>(defaultPoolId);
   const [noteId, setNoteId] = useState<string | null>(null);
   const [profileId, setProfileId] = useState<string | null>(null);
@@ -293,8 +296,31 @@ export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pool
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
-    setBrief(initialBrief ?? ""); setArchetype("ui"); setPureDraw(false); setPoolId(defaultPoolId); setNoteId(null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setBusy(false); setError(null);
+    setBrief(initialBrief ?? ""); setArchetypeOverride("auto"); setFocusOverride(null); setPureDraw(false); setPureDrawTouched(false); setPoolId(defaultPoolId); setNoteId(null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setBusy(false); setError(null);
   }, [open, defaultPoolId, initialBrief]);
+  const inferred = useMemo(
+    () => inferDesignIntent(brief, {
+      ...(archetypeOverride !== "auto" ? { archetype: archetypeOverride } : {}),
+      ...(focusOverride ? { focus: focusOverride } : {}),
+    }),
+    [brief, archetypeOverride, focusOverride],
+  );
+  useEffect(() => {
+    if (pureDrawTouched) return;
+    setPureDraw(inferred.suggestedRepoMode === "none" && !poolId && !noteId);
+  }, [inferred.suggestedRepoMode, poolId, noteId, pureDrawTouched]);
+  const focusLabel = (focus: DesignIntentFocus) => {
+    switch (focus) {
+      case "diagram": return t("designGallery.focusDiagram");
+      case "single-api": return t("designGallery.focusSingleApi");
+      case "single-er": return t("designGallery.focusSingleEr");
+      case "full-spec": return t("designGallery.focusFullSpec");
+      case "motion-lab": return t("designGallery.focusMotionLab");
+      case "app-demo": return t("designGallery.focusAppDemo");
+      case "single-ui": return t("designGallery.focusSingleUi");
+      case "full-ui": return t("designGallery.focusFullUi");
+    }
+  };
   const repoId = useMemo(() => {
     const selected = poolId ? pools.find(pool => pool.id === poolId) : undefined;
     return selected?.repoIds?.[0] ?? pools.find(pool => pool.repoIds?.length)?.repoIds?.[0] ?? "";
@@ -320,7 +346,8 @@ export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pool
         poolId,
         noteId,
         profileId,
-        ...(archetype !== "ui" ? { archetype } : {}),
+        archetype: inferred.archetype,
+        focus: inferred.focus,
         ...(pureDraw ? { repoMode: "none" as const } : {}),
       });
       await queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
@@ -363,20 +390,36 @@ export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pool
         {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
         <TextField theme={theme} label={t("designGallery.briefLabel")} value={brief} onChangeText={setBrief} placeholder={t("designGallery.briefPlaceholder")} multiline minHeight={96} autoFocus />
         <View style={{ gap: space.xs }}>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.archetypeLabel")}</Text>
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: space.xs }}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.archetypeLabel")}</Text>
+            <Text numberOfLines={1} style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
+              {t("designGallery.intentDetected", { focus: focusLabel(inferred.focus), count: inferred.maxArtboards })}
+            </Text>
+          </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+            {chip("arch:auto", t("designGallery.archetypeAuto"), archetypeOverride === "auto" && focusOverride === null, () => {
+              setArchetypeOverride("auto");
+              setFocusOverride(null);
+            })}
             {([
-              { id: "diagram" as const, label: t("designGallery.archetypeDiagram") },
-              { id: "spec" as const, label: t("designGallery.archetypeSpec") },
-              { id: "ui" as const, label: t("designGallery.archetypeUi") },
-            ]).map(opt => chip(`arch:${opt.id}`, opt.label, archetype === opt.id, () => {
-              setArchetype(opt.id);
-              if (opt.id === "diagram" && !poolId && !noteId) setPureDraw(true);
-            }))}
+              { id: "diagram" as const, focus: "diagram" as const, label: t("designGallery.archetypeDiagram") },
+              { id: "spec" as const, focus: "single-api" as const, label: t("designGallery.focusSingleApi") },
+              { id: "spec" as const, focus: "full-spec" as const, label: t("designGallery.archetypeSpec") },
+              { id: "ui" as const, focus: "app-demo" as const, label: t("designGallery.archetypeUi") },
+              { id: "ui" as const, focus: "motion-lab" as const, label: t("designGallery.focusMotionLab") },
+            ]).map(opt => chip(
+              `arch:${opt.focus}`,
+              opt.label,
+              (archetypeOverride !== "auto" || focusOverride !== null) && inferred.focus === opt.focus,
+              () => {
+                setArchetypeOverride(opt.id);
+                setFocusOverride(opt.focus);
+              },
+            ))}
           </View>
         </View>
         <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: pureDraw }} accessibilityLabel={t("designGallery.pureDrawMode")}
-          onPress={() => setPureDraw(value => !value)}
+          onPress={() => { setPureDrawTouched(true); setPureDraw(value => !value); }}
           style={state => {
             const { pressed, hovered } = hoverable(state);
             return {

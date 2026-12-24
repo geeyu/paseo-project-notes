@@ -15,18 +15,19 @@ export function designGuide(): string {
   return `# Designs
 
 This folder holds designs shown on the Design canvas in Paseo. The user looks at them there,
-points at elements and writes comments, and asks you to revise. Designs live in the plugin's own
-data library (\`$PASEO_HOME/plugin-data/paseo-project-notes/designs/<key>/<slug>/\`); never create a
-\`design/\` folder or \`canvas.json\` inside a business repository. The design tools resolve the
-current task's key (\`note-<itemId>\`) automatically: call \`design_list\` or \`design_create\` to
-get the actual absolute directory, and never scan the disk (\`find ~\`, \`ls ~\`) for \`design.json\`.
+tests them in Demo mode, points at elements to leave comments, and asks you to revise. Designs live
+in the plugin's own data library (\`$PASEO_HOME/plugin-data/paseo-project-notes/designs/<key>/<slug>/\`);
+never create a \`design/\` folder or \`canvas.json\` inside a business repository. Always use the
+unified 12 plugin tools (\`pm_overview\`, \`pm_query\`, \`pm_get\`, \`design_create\`, \`design_mutate\`,
+\`design_check\`, \`design_transition\`, \`design_share\`) to resolve the actual absolute directory —
+never scan the disk (\`find ~\`, \`ls ~\`) for \`design.json\`.
 
 ## Layout
 
 - \`<slug>/design.json\`: the design's manifest.
-- \`<slug>/<artboard>.html\`: one self-contained HTML page per artboard.
+- \`<slug>/<artboard>.html\`: one self-contained HTML page per artboard (or \`app.html\` for a cohesive interactive demo).
 - \`<slug>/references/<id>.webp\`: reference images, such as an implementation screenshot, shown as image artboards.
-- \`<slug>/comments.json\`: the user's comments, written by the canvas. Only mark comments resolved (below).
+- \`<slug>/comments.json\`: the user's comments, written by the canvas. Only mark comments resolved via \`design_mutate(op="resolve_comments")\`.
 - \`<slug>/${TWEAKS_FILE}\` and \`${TWEAKS_CSS}\`: the tweak values the user set, written by the canvas. Don't edit them.
 - \`canvas.json\`: marks this workspace as using the canvas.
 
@@ -35,18 +36,19 @@ get the actual absolute directory, and never scan the disk (\`find ~\`, \`ls ~\`
 \`\`\`json
 {
   "version": 1,
-  "title": "Pricing page",
+  "title": "Order Console",
   "kind": "prototype",
+  "archetype": "ui",
   "description": "What this design is for, in a sentence or two.",
   "artboards": [
-    { "id": "desktop", "title": "Desktop", "file": "desktop.html", "width": 1440 },
-    { "id": "mobile", "title": "Mobile", "file": "mobile.html", "width": 390, "height": 844 }
+    { "id": "app", "title": "Interactive Demo", "file": "app.html", "width": 1440 }
   ]
 }
 \`\`\`
 
-- \`kind\` is one of prototype, wireframe, one-pager, slides, other.
-- \`id\` uses lowercase letters, digits and dashes; \`file\` is an .html file in the same folder.
+- \`archetype\` is one of \`diagram\` (flowchart/architecture/ER SVG), \`spec\` (API/DB/architecture spec), or \`ui\` (interactive UI / Demo / Motion Lab).
+- \`kind\` is one of \`prototype\`, \`wireframe\`, \`one-pager\`, \`slides\`, \`other\`.
+- \`id\` uses lowercase letters, digits and dashes; \`file\` is an \`.html\` file in the same folder.
 - \`width\` is the artboard width in CSS pixels. Presets: ${sizes}.
 - \`height\` fixes a screen height (e.g. a 390x844 phone frame, a set of slides); leave it out for a
   page whose height follows its content. On the phone the viewer has a 电脑/手机 view switch: 电脑
@@ -59,45 +61,36 @@ get the actual absolute directory, and never scan the disk (\`find ~\`, \`ls ~\`
 
 ## Reference images
 
-- \`design_add_reference\` adds a PNG, JPEG, WebP or HEIC image as an image artboard: it compresses the
-  image to WebP (at most 2048 px wide, normally under 500 KB), writes \`references/<id>.webp\` and puts
-  it on the canvas beside the artboard named by \`pairWith\`.
-- After implementing a design in the app, screenshot the result at the same viewport as the artboard,
-  then add it with \`design_add_reference\` and \`pairWith\` set to that artboard's id, so the canvas
-  shows the implementation next to the design. Do this for every artboard you implemented.
+- \`design_mutate(op="add_reference", pairWith="<artboardId>", ...)\` adds a PNG, JPEG, WebP or HEIC image
+  as an image artboard: it compresses the image to WebP (at most 2048 px wide, normally under 500 KB),
+  writes \`references/<id>.webp\` and puts it on the canvas beside the artboard named by \`pairWith\`.
+- After implementing a design in the app, screenshot the result at the same viewport as the artboard
+  (plus grayscale hierarchy check), then attach it with \`design_mutate(op="add_reference")\` and
+  \`pairWith\` set to that artboard's id so the canvas shows the implementation next to the design.
 - Give the reference a \`title\` the user can read, such as "Built desktop", and a \`note\` on how it
   was captured when that matters.
 
-## Design type: UI/UX vs Technical Spec
+## Intent-driven design types & scope trimming
 
-Choose the right design mode up front; do not mix UI prototype rules and technical architecture rules on one canvas.
+Match the archetype and board count strictly to the user's request — never dump 4 empty chapters for a focused task:
 
-- **UI / Interactive prototype** (\`kind: "prototype"\` or \`"wireframe"\`, stages include \`screens\`): for web/mobile pages, admin consoles and workbenches. Focus on information hierarchy, visual tokens, full interactive states (default/hover/focus/disabled/empty/loading/error/forbidden/extreme), 390px + desktop layouts, and pair implementation screenshots via \`design_add_reference\` after coding.
-- **Technical / Architecture spec** (\`kind: "one-pager"\` or \`"report"\`, stages use \`flow\` / \`concept\` / \`structure\` / \`delivery\` without \`screens\`): for backend systems, cross-service workflows, DB schemas and API contracts.
-  1. Read the target repo's \`AGENTS.md\` and existing sibling implementations FIRST; reuse existing route families, session/action flows, pagination shells and naming — never invent parallel concepts or fields.
-  2. Split orthogonally into up to 4 non-overlapping artboards (never copy the same table across artboards): **01 Flowchart & Role Sequence** (\`flow\`) / **02 System Architecture & Isolation Boundaries** (\`concept\`) / **03 Database ER & Interactive DDL** (\`structure\`) / **04 Interactive API Explorer & Error/State Matrix** (\`structure\`).
-  3. Pin exact literal contracts (sign delimiters, timestamp units, casing, node prefixes, optional-param auth rules, concurrency/lock invariants) and verify cross-repo call sites in source code rather than guessing from endpoint names.
-  4. When handed off for implementation, verify via contract parity, live HTTP tests and independent review (no UI screenshot restoration required).
+- **Diagram / Flowchart / ER** (\`archetype: "diagram"\`, \`kind: "one-pager"\`, **1–2 artboards**): self-contained interactive inline \`<svg viewBox>\` with clickable \`<g data-dc-id>\` nodes and a linked detail panel.
+- **Focused API or DB Spec** (\`archetype: "spec"\`, \`kind: "one-pager"\`, **1 artboard**): when asked to design an API or schema alone, build a single rich interactive API Explorer (real request/response JSON, error codes, idempotency/concurrency boundaries) or interactive ER + DDL artboard.
+- **Full Technical / Architecture Spec** (\`archetype: "spec"\`, \`kind: "one-pager"\` or \`"report"\`, **up to 4 orthogonal artboards**, stages \`flow\` / \`concept\` / \`structure\` / \`delivery\`, no \`screens\`):
+  1. Read the target repo's \`AGENTS.md\` and existing sibling implementations FIRST; reuse existing route families, session/action flows, pagination shells and naming.
+  2. Split orthogonally without duplicating tables: **01 Flowchart & Role Sequence** / **02 System Architecture & Isolation Boundaries** / **03 Database ER & Interactive DDL** / **04 Interactive API Explorer & Error/State Matrix**.
+  3. Pin exact literal contracts (sign delimiters, timestamp units, casing, optional-param auth rules, concurrency/lock invariants) and verify cross-repo call sites in source code.
+- **Cohesive UI Demo / Admin Console** (\`archetype: "ui"\`, \`kind: "prototype"\`):
+  - Prefer a **single-entry cohesive App Shell (\`app.html\`)** sharing one real sidebar/topbar, in-memory router, real mock business records, modals/drawers and full states (default/empty/loading/error/forbidden/extreme), so the canvas **Demo** button and exported \`demo.html\` feel like a real running product with zero page flicker.
+  - When splitting across multiple \`.html\` artboards, connect flows with \`<a href>\` / \`data-dc-link\` AND persist shared state via \`window.__dcState\` (below) so form edits and filters survive cross-board jumps.
+- **Motion Lab** (\`archetype: "ui"\`, \`kind: "prototype"\`, **1–2 artboards**): interactive playground covering entrance choreography, micro-interactions, modal/page transitions and state transitions. Animate only \`transform\` and \`opacity\`, honor \`var(--dc-motion-scale, 1)\` and \`prefers-reduced-motion\`, and listen for \`window.addEventListener("dc:replay", ...)\` so the canvas Motion Debug bar (1× / 0.25× / 0.1× / Replay / Reduced Motion) drives it live.
 
-## Design depth: light vs full
+Rules shared across all modes:
 
-Choose the design depth by the request; never force a heavy staged document onto a small one.
-
-- **Light / quick** (single-screen check, small tweak, quick sketch): produce **1–2 clean, interactive artboards** in one slug and stop. Never invent heavy multi-stage boilerplate for a small change.
-- **Full feature / complex system** (scope, invariants or cross-end alignment really need it): split by stage into separate small artboards in one slug, aligned cleanly with your product / design / architecture methodology:
-  - \`concept\`: product entities, boundaries, goals/non-goals, open gaps (pair key open questions with \`design_add_decision\`).
-  - \`structure\`: data ownership, schema/DDL, API contracts with real JSON, error codes, migration/rollback.
-  - \`flow\`: end-to-end interaction paths, action semantics, state machine, clickable in Run mode.
-  - \`screens\`: visual direction/tokens (1 recommended direction by default; 2–3 variants only when asked to compare), high-fidelity pages and state matrix, phone-first with real data.
-  - \`delivery\`: review findings, acceptance checklist, verification reports (\`design_add_report\`), and paired implementation screenshots (\`design_add_reference\`).
-
-Rules shared by both depths:
-
-- **Never pack several stages or seven or eight pages into one giant artboard.** One slug for the whole design; declare \`stages\` with \`kind\` one of \`concept\` / \`structure\` / \`flow\` / \`screens\` / \`delivery\` / \`custom\` (never \`ui\` or other values) and set \`stageId\` plus \`layout\` (\`flow\` / \`diagram\` / \`fixed\`) on every artboard in \`design.json\`.
-- Record key open decisions with \`design_add_decision\` and attach visual reports (business relationships, architecture proposals, verification results) with \`design_add_report\`, so the user can review them block by block on a phone.
-- After every round, run \`design_check\` and fix every error to 0, then call \`design_submit_review\` so the user's phone bottom bar immediately shows 待评审.
-- If the user asks for one stage only, stop at that stage and leave later stages pending.
-- When revising, keep existing \`data-dc-id\` values; do not delete obsolete artboards — move them to group 99 作废.
+- **Never pack unrelated stages into one giant document.** Declare \`stages\` with \`kind\` one of \`concept\` / \`structure\` / \`flow\` / \`screens\` / \`delivery\` / \`custom\` and set \`stageId\` plus \`layout\` (\`flow\` / \`diagram\` / \`fixed\`) on every artboard in \`design.json\`.
+- Record key open decisions with \`design_mutate(op="add_decision")\` and attach visual or verification reports with \`design_mutate(op="add_report")\` so the user can review them block by block on desktop or phone.
+- After every round, run \`design_check\` and fix every error to 0, then call \`design_transition(action="submit_review")\` so the user's phone bottom bar immediately shows 待确认.
+- When revising, keep existing \`data-dc-id\` values; do not delete obsolete artboards — move them to group \`99 作废\`.
 
 ## Writing pages
 
@@ -109,123 +102,72 @@ Rules shared by both depths:
   stay attached to their elements.
 - Put values worth tuning (colors, spacing, radii, font sizes) in CSS custom properties on \`:root\`.
 - When asked for options, add variants as new artboards in one group instead of overwriting.
-- The user can drag elements on the canvas. A move adds \`translate\` (or \`left\`/\`top\` on positioned
-  elements) to that element's inline style, and a dragged artboard gets \`x\` and \`y\` in design.json.
-  Treat these as the user's intent: keep them, or fold them into proper layout when you revise.
-- The user can also fix text on the canvas; it writes straight into the page. Keep their wording.
+- The user can drag elements on the canvas or fix text inline; treat their edits as intent and preserve them when revising.
 
- ## Phone and narrow screens
+## Phone and narrow screens
 
-The user reads designs on the phone often. The phone viewer defaults to the 电脑 view (the page at
-its designed width, panned and zoomed), and offers a 手机 view where an artboard without a \`height\`
-reflows to the viewer's width (~390px). Write every page so both views hold up — the desktop layout
-for judging the design, the narrow layout for reading on a phone.
+The user reads designs on the phone often. Write every reflowing page (no fixed \`height\`) so both
+desktop (\`1440px\`) and mobile (\`390px\`) hold up cleanly:
 
 - Include \`<meta name="viewport" content="width=device-width, initial-scale=1">\` in every page.
-- A page without a fixed height needs a narrow-screen layout, usually
-  \`@media (max-width: 820px)\`: multi-column grids stack to one column; a fixed-width sidebar
-  becomes a horizontal top bar or is hidden; tables scroll inside their card; forms and buttons go
-  full width; body text stays 14px or more; the page has no horizontal body overflow.
-- Test the page at 390px wide before handing over (resize / a 390px iframe). A desktop layout
-  squeezed into 390px — columns a few characters wide, overflowing buttons — is a defect even if
-  the 1440px artboard looks fine.
-- A fixed-height artboard is scaled to fit on a phone and does not reflow; use fixed heights for
-  phone frames (390x844) and slide decks.
+- Add narrow-screen rules (usually \`@media (max-width: 820px)\`): multi-column grids stack to one
+  column; fixed-width sidebars collapse to a top bar or drawer; tables scroll inside their card;
+  body text stays >= 14px, inputs >= 16px on mobile, and horizontal body overflow stays 0.
+- Use fixed \`height\` only for phone frames (\`390x844\`) and slide decks.
 
-## Interactions
+## Interactions, Demo Mode & Cross-Board State (\`window.__dcState\`)
 
-A design is a prototype the user clicks through, on the canvas and on the phone, not a set of pictures.
+A design is a live prototype the user clicks through in Canvas **Demo Mode**, Run mode (\`P\`), or the
+exported zero-chrome share link (\`demo.html\` / \`?mode=demo\`):
 
-- Move between pages with ordinary links: \`<a href="checkout.html">Checkout</a>\`. The canvas and the
-  phone's viewer open the artboard whose \`file\` that is, instead of leaving the design.
-- To land on an artboard regardless of its file, use \`data-dc-link="<artboard id>"\` on any element:
-  \`<button data-dc-link="success">Pay</button>\`. A \`data-dc-id\` on the same element is fine.
-- Do what happens inside one page with inline scripts: tabs, accordions, drawers, validation, a fake
-  submit. No network: the CSP allows no remote scripts, styles or fonts, and \`fetch\` is blocked.
-- Keep \`data-dc-id\` on the elements that react too, so a comment can point at "the tab that does not
-  switch" and not just at the page.
-- Links to external sites, \`#\` anchors and \`javascript:\` URLs are left alone; only pages of the design
-  navigate.
-- Say in your reply which paths you built, e.g. "desktop.html → pricing.html → success".
-
-## Run mode
-
-The canvas's Run button (also \`P\`) plays the design as a prototype: the page's own scripts run,
-links and \`data-dc-link\` jump between artboards, and annotations are hidden. The user judges a
-design by clicking through it in Run, so every path must be reachable and every button must do
-something visible. An artboard runs in a sandboxed iframe with an opaque origin: \`localStorage\`,
-\`sessionStorage\` and network calls throw there. Keep prototype state in memory, or hand it to the
-canvas with \`postMessage\`. When you finish a revision, list the paths that now work.
+- Move between artboards with \`<a href="checkout.html">Checkout</a>\` or \`data-dc-link="<artboardId>"\`.
+- **Cross-board shared state**: An artboard runs in a sandboxed iframe with an opaque origin, so
+  \`localStorage\`, \`sessionStorage\` and \`fetch\` are blocked. Use the built-in synchronous bridge
+  \`window.__dcState\` injected automatically by both the Canvas runtime and the share/demo player:
+  - \`window.__dcState.get(key, fallback)\` — read synchronously at page boot (zero race condition)
+  - \`window.__dcState.set(key, value)\` / \`window.__dcState.patch({ ... })\` — persist across artboard jumps
+  - \`window.__dcState.reset()\` — clear demo session state
+  - \`window.__dcState.subscribe((state) => { ... })\` — react to live state updates or resets
+- **Native Motion Debug Bar hooks**:
+  - Duration multiplier CSS var: \`calc(220ms * var(--dc-motion-scale, 1))\` (the host also scales WAAPI & CSS transitions automatically when switching \`1× / 0.25× / 0.1×\`).
+  - Reduced-motion toggle: the host overrides \`window.matchMedia("(prefers-reduced-motion: reduce)")\` live and toggles \`html[data-dc-reduced-motion="true"]\`.
+  - Replay trigger: listen to \`window.addEventListener("dc:replay", fn)\` to re-run entrance choreography without losing state.
 
 ## Quality floor
 
-Every artboard is reviewed against this floor; call \`design_check\` before saying a design is done
-and fix every error it reports.
+Every artboard is reviewed against this floor; call \`design_check\` (or click **质检** in the canvas)
+before handing off and fix every error it reports.
 
-- Honest content: use real fields and real values; show \`—\` or "no data" rather than a fake \`0\`,
-  and never fake a success message for a request that does not happen.
-- Type and colour: visible text at least 12px, body text at least 14px; body contrast at least 4.5:1
-  (APCA Lc >= 75 primary, >= 60 secondary, >= 55 muted) and icons, focus rings and field borders at
-  least 3:1; keep surface/canvas separation readable on ordinary displays (OKLCH ΔL >= 0.025 or
-  border >= 2px). Put colour, type, spacing and radius in CSS custom properties on \`:root\` or a
-  shared \`tokens.css\` (for \`archetype: "ui"\`, \`design_check\` flags hardcoded color literals outside
-  \`:root\` and enforces APCA/WCAG/OKLCH contrast; you can scaffold a verified \`tokens.css\` with
-  \`design_create(..., theme: "minimal-tool" | "tactile-playful")\`). Use the canvas Grayscale toggle
-  (\`Shift+M\` on desktop, overflow menu on phone) to verify the 3-second visual focal point.
+- Honest content: use real fields and real values; show \`—\` or "无记录" rather than a fake \`0\`,
+  and never fake a success message for an unbacked error path.
+- Type and colour: visible text >= 12px, body text >= 14px; body contrast >= 4.5:1
+  (APCA Lc >= 75 primary, >= 60 secondary, >= 55 muted) and icons, focus rings and field borders
+  >= 3:1; keep surface/canvas separation readable on ordinary displays (OKLCH ΔL >= 0.025 or
+  border >= 2px). For \`archetype: "ui"\`, scaffold a verified \`tokens.css\` with
+  \`design_create(..., theme: "minimal-tool" | "tactile-playful")\` and avoid hardcoded color literals
+  outside \`:root\`. Use the canvas Grayscale toggle (\`Shift+M\` on desktop, overflow menu on phone)
+  to verify the 3-second visual focal point.
 - Controls: use \`<button>\` for actions and \`<a>\` for navigation (never bare \`<div onclick>\`);
   never disable viewport pinch-zoom (\`user-scalable=no\` / \`maximum-scale=1\`); avoid Tailwind
-  arbitrary magic values (\`p-[13px]\`, \`text-[#555]\`); every icon-only button needs an
-  \`aria-label\`; every \`<img>\` needs \`alt\` (empty for decoration); touch targets on phone artboards
-  at least 44×44px; every clickable element (including buttons and controls your scripts render)
-  needs a \`data-dc-id\`.
-- Phone-readable: in the phone viewer's 手机 view an artboard without a fixed height is laid out at
-  ~390px wide, so it must have a narrow-screen layout (see "Phone and narrow screens") with no
-  horizontal overflow; the default 电脑 view shows the desktop layout at the designed width.
-  \`design_check\` flags a reflowing page that has no narrow-screen media query.
-- Keyboard and motion: \`:focus-visible\` must show a ring immediately (never \`outline: none\` without
-  one); animate only \`transform\` and \`opacity\`; never write \`transition: all\`; add a
+  arbitrary magic values (\`p-[13px]\`, \`text-[#555]\`); icon-only buttons need \`aria-label\`;
+  \`<img>\` needs \`alt\`; phone touch targets >= 44×44px; clickable controls need \`data-dc-id\`.
+- Keyboard and motion: \`:focus-visible\` shows a ring immediately (never \`outline: none\` without
+  replacement); animate only \`transform\` and \`opacity\`; never write \`transition: all\`; add a
   \`@media (prefers-reduced-motion: reduce)\` fallback for every animation.
-- States are part of the design: scale them to the request's depth. A light sketch covers the
-  states its flow actually has; a full feature design covers default, hover, active, focus-visible,
-  disabled, empty, loading, error, partial failure, forbidden and extreme content (very long text,
-  0 / 1 / many rows). Pair loading with a sized skeleton, empty with the one action that fills it,
-  error with a retry, disabled with a visible reason, submit-in-flight with a locked button, and
-  any colour-coded state with text or an icon.
-- Write actions share one rhythm: validate before sending, lock the button while in flight, show a
-  toast on success or the error inline while keeping the user's input. A destructive action asks for
-  confirmation or can be undone.
+- States are part of the design: cover default, hover, active, focus-visible, disabled, empty,
+  loading, error, partial failure, forbidden and extreme content. Pair loading with a sized skeleton,
+  empty with a clear next action, error with retry + preserved form input, disabled with a reason.
 
 ## Tweaks
 
-Tweaks are controls the canvas shows beside a design, so the user can tune it without a round trip.
-Each one drives a CSS custom property that the pages read. Declare them in design.json (or with the
-design_set_tweaks tool):
-
-\`\`\`json
-"tweaks": [
-  { "id": "accent", "label": "Accent", "type": "color", "var": "--accent", "default": "#d97757" },
-  { "id": "gap", "label": "Card gap", "type": "range", "var": "--card-gap", "min": 8, "max": 48, "step": 4, "unit": "px", "default": 24 },
-  { "id": "badge", "label": "Show badge", "type": "toggle", "var": "--badge-display", "on": "inline-flex", "off": "none", "default": true },
-  { "id": "hero", "label": "Hero", "type": "select", "var": "--hero-align",
-    "options": [{ "label": "Left", "value": "start" }, { "label": "Center", "value": "center" }], "default": "start" }
-]
-\`\`\`
-
-- Set each variable on \`:root\` in the page's CSS with the same value as \`default\`, and use it with
-  \`var(--name)\`. Toggles and selects switch the variable between CSS values, e.g.
-  \`display: var(--badge-display)\` or \`justify-content: var(--hero-align)\`.
-- Link \`<link rel="stylesheet" href="${TWEAKS_CSS}">\` last in each page's \`<head>\`: it holds the user's
-  values, so the page looks the same outside the canvas.
-- When revising, keep the tweaks and the user's values; design_read lists them. Fold a value into
-  the design (and its \`default\`) only when the user asks.
+Declare tweaks in \`design.json\` or via \`design_mutate(op="set_tweaks")\` so the user can tune CSS
+custom properties live without a round trip. Link \`<link rel="stylesheet" href="${TWEAKS_CSS}">\` last
+in each page's \`<head>\` and inspect current values via \`pm_get(entity="design", id="<designId>")\`.
 
 ## Comments
 
-Comments arrive as a message listing each comment's number, artboard, the element it points at
-(its data-dc-id or CSS path, and a text excerpt) and what the user wants. Make the change, then
-mark the comments resolved with the design_resolve_comments tool, with one line per comment on
-what you changed for it.
-Without the tool, edit comments.json yourself: set each handled comment's \`status\` to
-\`"resolved"\` and add a \`"resolution"\` with that one line. Change nothing else in the file.
+Comments arrive listing each comment's number, artboard, target (\`data-dc-id\` or CSS path) and user
+note. Apply the revision, then mark them resolved with \`design_mutate(op="resolve_comments", ...)\`
+with a concise one-line resolution per comment.
 `;
 }

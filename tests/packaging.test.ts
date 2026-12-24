@@ -81,6 +81,7 @@ describe("packaging", () => {
       "server/taxonomy.ts",
       "shared/admin-contract.ts",
       "shared/canvas/design.ts",
+      "shared/canvas/intent.ts",
       "shared/canvas/tweaks.ts",
       "shared/design-share-html.ts",
       "shared/html-utils.ts",

@@ -29,7 +29,7 @@ describe("message catalogs", () => {
   it("has matching ids and placeholders with no untranslated source literals", () => {
     expect(auditCatalogs({ zh, en })).toEqual([]);
     // Agent-facing prompt templates and design diagnostics live under server/canvas; they are data, not UI copy.
-    const files = sourceFiles(root).filter(file => !/(server|shared)\/canvas\/(guide|repo|tools|check|prompts)\.ts$/.test(file));
+    const files = sourceFiles(root).filter(file => !/(server|shared)\/canvas\/(guide|repo|tools|check|prompts|gate-runner|intent)\.ts$/.test(file));
     expect(findUntranslated(root, files)).toEqual([]);
   });
 

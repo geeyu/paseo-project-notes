@@ -5,6 +5,7 @@ import {
   type FromRuntime,
   fromRuntimeSchema,
 } from "../../shared/canvas/runtime-protocol";
+import { buildSrcdocBootScript, type SrcdocBootOptions } from "./boot-script";
 import { injectHead } from "./csp";
 import { PREVIEW_SOURCE } from "./generated/preview-source";
 
@@ -23,8 +24,8 @@ export function fitScale(frameWidth: number, frameHeight: number, viewportWidth:
  * The artboard document for the viewer: the CSP first, then the esbuild-compiled preview runtime, then the page itself.
  * Note: imports `csp.ts` directly (never `runtime.ts`) so the desktop runtime is never pulled into mobile/UI chunks.
  */
-export function previewHtml(html: string): string {
-  return injectHead(html, PREVIEW_SOURCE);
+export function previewHtml(html: string, options?: SrcdocBootOptions): string {
+  return injectHead(html, `${buildSrcdocBootScript(options)}\n${PREVIEW_SOURCE}`);
 }
 
 /**

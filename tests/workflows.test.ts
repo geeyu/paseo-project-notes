@@ -37,7 +37,7 @@ describe("workflow templates", () => {
 
   it("ships a one-line design brief and auto roles instead of legacy hardcoded presets", () => {
     const doc = DEFAULT_WORKFLOW_CONFIG.templates.designDoc;
-    expect(doc).toContain("design_submit_review");
+    expect(doc).toContain("design_transition");
     expect(doc).not.toContain("V0 概念设计");
     expect(doc).not.toContain("V4 交付与验收");
     expect(doc.split("\n")).toHaveLength(1);

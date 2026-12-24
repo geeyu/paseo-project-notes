@@ -18,6 +18,7 @@ import {
   publishDesign,
   renameDesign,
   resolveDecision,
+  runDesignGate,
   startRevision,
   submitReview,
   syncRevisionToDev,
@@ -49,6 +50,7 @@ import { designDir, designKeyFor, designRoot } from "./paths";
 import * as store from "./store";
 import { watchVersions } from "./watcher";
 import { workspaceRoot } from "./workspace";
+import { runDesignQualityGate } from "./gate-runner";
 import { publishToHub } from "./publish";
 
 export interface CanvasHandlerOptions {
@@ -397,6 +399,18 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     const key = libraryKeyFor(root, workspaceId) ?? undefined;
     return publishToHub(root, slug, title, () => paseo.config.get(), { ...(key ? { key } : {}) });
+  });
+
+  server.handle(runDesignGate, async ({ workspaceId, slug, includeExternalUiGate, attachReport }, { paseo }) => {
+    const root = await workspaceRoot(paseo, workspaceId);
+    return runDesignQualityGate({
+      root,
+      slug,
+      store,
+      includeExternalUiGate: includeExternalUiGate ?? true,
+      attachReport: attachReport ?? false,
+      now,
+    });
   });
 
   server.handle(handoffDesign, async ({ workspaceId, slug, reportUrl }, { paseo }) => {

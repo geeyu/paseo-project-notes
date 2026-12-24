@@ -380,7 +380,7 @@ describe("NewDesignDialog", () => {
     expect(submit.props.accessibilityState?.disabled ?? false).toBe(false);
     await act(async () => { await submit.props.onPress(); });
     expect(host.calls.find(call => call.name === "project-notes.design-library.start-design")!.input).toEqual({
-      brief: "设计错题本导出 PDF 的手机端流程", poolId: "prj_web", noteId: null, profileId: null,
+      brief: "设计错题本导出 PDF 的手机端流程", poolId: "prj_web", noteId: null, profileId: null, archetype: "ui", focus: "app-demo",
     });
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(openAgent).toHaveBeenCalledWith("agent-1");

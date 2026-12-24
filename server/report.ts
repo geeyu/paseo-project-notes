@@ -10,7 +10,7 @@ import {
   type ReportExportRequest, type ReportExportRequestInput, type ReportLaunch, type ReportNote, type ReportOverview, type ReportStage,
   type ReportSpacePage, type ReportWorkflow,
 } from "../shared/report";
-import { injectDesignShareFrameScript } from "../shared/design-share-html";
+import { injectDesignShareFrameScript, renderDemoRedirectHtml } from "../shared/design-share-html";
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
 import { atomicWriteJson } from "./atomic-io";
 import { assertSafeSegment, copyDesignTree, DesignLibrary, readDesignState } from "./design-library";
@@ -824,6 +824,9 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
   await writeFile(path.join(exportDir, "snapshot.json"), `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
   await writeFile(path.join(exportDir, "index.html"), renderReportIndexHtml(snapshot), "utf8");
   await writeFile(path.join(exportDir, "player.html"), renderDesignPlayerHtml(snapshot), "utf8");
+  if (request.scope === "design") {
+    await writeFile(path.join(exportDir, "demo.html"), renderDemoRedirectHtml(title), "utf8");
+  }
   const record = exportRecordSchema.parse({
     id,
     dir: exportDir,
@@ -848,6 +851,7 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
 export interface PublishedDesignReport {
   id: string;
   url: string;
+  demoUrl?: string;
   title: string;
   artboards: Array<{ id: string; title: string; file: string; png: string | null }>;
   snapshot?: string;
@@ -936,9 +940,11 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
     ? formatShareUrl(rawUrl, savedConfig, listShareHostCandidates())
     : rawUrl;
   const design = result.snapshot.designs[0];
+  const demoUrl = options.request.scope === "design" ? `${url.replace(/\/?$/, "/")}demo.html` : undefined;
   const published: PublishedDesignReport = {
     id: result.record.id,
     url,
+    ...(demoUrl ? { demoUrl } : {}),
     title: updated.title,
     artboards: (design?.artboards ?? []).map(artboard => ({ id: artboard.id, title: artboard.title, file: artboard.file, png: null })),
     ...(result.designSnapshot ? {

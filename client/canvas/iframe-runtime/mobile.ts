@@ -1,5 +1,5 @@
 import { PAGE_ZOOM_MAX, PAGE_ZOOM_MIN, PROTOCOL_MARK } from "../../../shared/canvas/runtime-constants";
-import { clamp, createHandshake, cssPath, extractElementText, handleInteractClick, parseLinkTarget, postRuntime, resolveCommentTarget, viewRect } from "./shared";
+import { clamp, createHandshake, createMotionStateController, cssPath, extractElementText, handleInteractClick, parseLinkTarget, postRuntime, resolveCommentTarget, viewRect } from "./shared";
 
 /**
  * Mobile / read-only artboard iframe runtime. Compiled by esbuild to a self-contained minified IIFE
@@ -12,7 +12,8 @@ const PAN_LIMIT = 1e7;
 const DOUBLE_TAP_MS = 300;
 const DOUBLE_TAP_PX = 30;
 
-const handshake = createHandshake(["page-zoom"]);
+const handshake = createHandshake(["page-zoom", "motion", "dc-state"]);
+const motionState = createMotionStateController();
 let lastHeight = -1;
 let zoom = 1;
 let panX = 0;
@@ -180,6 +181,14 @@ window.addEventListener("message", (event) => {
   if (!message || message.mark !== PROTOCOL_MARK) return;
   if (message.type === "welcome") {
     handshake.onWelcome(message);
+    return;
+  }
+  if (message.type === "motion") {
+    motionState.applyMotion(message);
+    return;
+  }
+  if (message.type === "dc-state-sync") {
+    motionState.syncState(message.state);
     return;
   }
   if (message.type === "annotate") {

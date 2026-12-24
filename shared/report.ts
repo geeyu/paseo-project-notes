@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { attachedReportKindSchema, attachedReportMetaSchema, designArchetypeSchema, designLifecycleStateSchema } from "./canvas/design";
+import { designIntentFocusSchema } from "./canvas/intent";
 import { escapeHtml, safeJsonForScript } from "./html-utils";
 import { renderDesignShareHtml } from "./design-share-html";
 import { statusSchema } from "./schema";
@@ -960,6 +961,8 @@ export const designLibraryStartDesignInputSchema = z.object({
   noteId: z.string().max(160).nullable().optional(),
   profileId: z.string().max(512).nullable().optional(),
   archetype: designArchetypeSchema.optional(),
+  /** Optional fine-grained intent focus (`single-api`, `motion-lab`, `app-demo`, etc.); auto-inferred when omitted. */
+  focus: designIntentFocusSchema.optional(),
   /** `"none"` creates a repo-less pure-drawing workspace without requiring a Git repository. */
   repoMode: z.enum(["auto", "none"]).optional(),
 });

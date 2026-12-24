@@ -4,6 +4,7 @@ import {
   buildSelectionChain,
   clipText,
   createHandshake,
+  createMotionStateController,
   cssPath,
   extractElementText,
   extractRegionText,
@@ -48,7 +49,8 @@ interface ScanCache {
   uses: Record<string, { elements: Element[]; props: string[][] }>;
 }
 
-const handshake = createHandshake(["link-titles"]);
+const handshake = createHandshake(["link-titles", "motion", "dc-state"]);
+const motionState = createMotionStateController();
 let mode = "preview";
 let pins: PinData[] = [];
 let selectedId: string | null = null;
@@ -1128,6 +1130,10 @@ window.addEventListener("message", (event) => {
   if (!data || data.mark !== PROTOCOL_MARK) return;
   if (data.type === "welcome") {
     handshake.onWelcome(data);
+  } else if (data.type === "motion") {
+    motionState.applyMotion(data);
+  } else if (data.type === "dc-state-sync") {
+    motionState.syncState(data.state);
   } else if (data.type === "mode") {
     cancelPick();
     mode = typeof data.mode === "string" && ["move", "hand", "comment", "preview"].includes(data.mode) ? data.mode : "preview";
@@ -1523,11 +1529,17 @@ document.addEventListener("click", (event) => {
     }, 220);
     return;
   }
+}, true);
+
+// Bubble-phase inter-artboard link navigation in preview/demo mode so element click handlers
+// (e.g. writing `window.__dcState.set(...)` or aborting via `event.preventDefault()`) run first.
+document.addEventListener("click", (event) => {
+  if (event.defaultPrevented || mode !== "preview" || isOurs(event.target) || inEditor(event.target)) return;
   const jump = parseLinkTarget(event.target, isOurs);
   if (!jump) return;
   event.preventDefault();
   postRuntime(jump.message);
-}, true);
+}, false);
 
 let panning = false;
 function endPan(event: PointerEvent): void {

@@ -27,6 +27,7 @@ import { listDesignsForKeys, updateDesignKeyMeta, updateDesignMeta } from "./des
 import { LinkStore } from "./links";
 import { designRef, parseDesignRef } from "../shared/links";
 import type { DesignArchetype } from "../shared/canvas/design";
+import { buildDesignLaunchPrompt, inferDesignIntent, type DesignIntentFocus } from "../shared/canvas/intent";
 import { ENABLED_LABEL } from "../shared/canvas/prompts";
 import { formatSkillGuidance, resolveDesignStageSkills, type WorkflowStore } from "./workflows";
 
@@ -463,10 +464,12 @@ export class LaunchService {
    * (`repoMode: "none"` or when no Paseo repository exists).
    */
   async startStandaloneDesign(
-    input: { launchId: string; brief: string; poolId?: string; profileId?: string; archetype?: DesignArchetype; repoMode?: "auto" | "none" },
+    input: { launchId: string; brief: string; poolId?: string; profileId?: string; archetype?: DesignArchetype; focus?: DesignIntentFocus; repoMode?: "auto" | "none" },
     paseo: Paseo,
   ): Promise<{ agentId: string; workspaceId: string }> {
-    const { launchId, brief, poolId, profileId, archetype = "ui", repoMode = "auto" } = input;
+    const { launchId, brief, poolId, profileId, archetype, focus } = input;
+    const intent = inferDesignIntent(brief, { ...(archetype ? { archetype } : {}), ...(focus ? { focus } : {}) });
+    const repoMode = input.repoMode ?? (!poolId && intent.suggestedRepoMode === "none" ? "none" : "auto");
     const listed = await this.projects.list(paseo).catch(() => []);
     const valid = new Set(listed.map(project => project.projectId));
     const library = await this.options.taxonomy?.read().catch(() => null) ?? null;
@@ -530,11 +533,7 @@ export class LaunchService {
     }
     const workflowConfig = await this.workflowConfig().catch(() => null);
     const skillGuidance = workflowConfig ? formatSkillGuidance(resolveDesignStageSkills(workflowConfig), workflowConfig.skills.mode) : "";
-    const archetypeHint = archetype === "diagram"
-      ? "请按 diagram（速写/单图）分型使用 design_create(archetype='diagram', bindCurrentSpace=true) 产出 1 张高可读、可交互矢量 SVG 画板（无需创建任务或多余章节），跑通 design_check 后调用 design_transition(submit_review)：" // i18n-ignore
-      : archetype === "spec"
-        ? "请按 spec（技术方案）分型使用 design_create(archetype='spec', bindCurrentSpace=true) 按正交画板（流程/架构/ER/API）出稿并用 design_mutate 登记关键决策，跑通 design_check 后提交待审：" // i18n-ignore
-        : "请使用设计画布工具（design_create / design_mutate / design_check / design_transition）完成以下新设计，默认自动绑定当前 Space 并在 design_check 0 错后提交待审："; // i18n-ignore
+    const promptBody = buildDesignLaunchPrompt(brief, intent);
     const agent = await paseo.workspaces.ref(workspace.id).agents.create({
       idempotencyKey: `project-notes:${launchId}:agent`,
       config: {
@@ -546,7 +545,7 @@ export class LaunchService {
       title,
       autoArchive: false,
       labels: { [ENABLED_LABEL]: "true" },
-      prompt: `${archetypeHint}\n\n${brief.trim()}${skillGuidance}`,
+      prompt: `${promptBody}${skillGuidance}`,
     });
     return { agentId: agent.id, workspaceId: workspace.id };
   }

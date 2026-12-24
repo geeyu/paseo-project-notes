@@ -39,6 +39,7 @@ import { readSendCapabilitiesFromPaseo } from "./server/steerable-providers";
 import { QuickPrompts } from "./server/quick";
 import { quickSendRpc } from "./shared/quick-send";
 import { quickNoteRpc, quickSettings } from "./shared/quick-settings";
+import { buildDesignLaunchPrompt, inferDesignIntent } from "./shared/canvas/intent";
 import { designLibraryCleanRpc, designLibraryListRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc, reportExportRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "./shared/report-rpc";
 import { cleanDesign, renameLibraryDesign, setLibraryDesignState, updateDesignMeta } from "./server/design-library";
 import { listExportRecords, reportRoot, reviveServingHub, stopExport } from "./server/report";
@@ -323,15 +324,20 @@ export default function contribute(server: PluginServerContext) {
       ...meta,
     };
   });
-  handle(designLibraryStartDesignRpc, async ({ brief, poolId, noteId, profileId, archetype, repoMode }, { paseo }) => {
+  handle(designLibraryStartDesignRpc, async ({ brief, poolId, noteId, profileId, archetype, focus, repoMode }, { paseo }) => {
     const launchId = `design-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+    const intent = inferDesignIntent(brief, { ...(archetype ? { archetype } : {}), ...(focus ? { focus } : {}) });
     if (noteId) {
       const boards = await store.readAll();
       const note = boards.flatMap(board => board.items).find(item => item.id === noteId && !item.deletedAt);
       if (!note) throw new Error(t("serverLaunch.noteMissing"));
+      const workflowConfig = await workflows.read().then(r => r.config).catch(() => null);
+      const preferredWorkflow = intent.recommendedWorkflow === "tech-design" && workflowConfig?.workflows.items["tech-design"]
+        ? "tech-design"
+        : "design-first";
       const accepted = await orchestrateNote({
         launchId, sourceProjectId: note.projectId, itemId: note.id, projectId: note.projectId,
-        ...(profileId ? { profileId } : {}), workflow: "design-first", brief,
+        ...(profileId ? { profileId } : {}), workflow: preferredWorkflow, brief: buildDesignLaunchPrompt(brief, intent),
       }, paseo);
       const settled = await waitForLaunch(launchId, paseo);
       if (settled.stage === "rejected" || settled.stage === "uncertain") throw new Error(settled.error ?? `设计启动失败：${settled.stage}`); // i18n-ignore
@@ -342,7 +348,8 @@ export default function contribute(server: PluginServerContext) {
       brief,
       ...(poolId ? { poolId } : {}),
       ...(profileId ? { profileId } : {}),
-      ...(archetype ? { archetype } : {}),
+      archetype: intent.archetype,
+      focus: intent.focus,
       ...(repoMode ? { repoMode } : {}),
     }, paseo);
   });

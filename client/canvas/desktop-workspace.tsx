@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type
 import { copyText, Icon, useToast } from "@getpaseo/plugin/client/react-native";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { Anchor, AttachedReportMeta, Comment, CommentStatus, DesignWorkflowFile } from "../../shared/canvas/design";
-import { addComment, deleteComment, exportDesign, getDesign, getDesignVersion, getReport, markCommentsSent, saveTweaks, updateComment, type DesignView } from "../../shared/canvas/rpc";
+import { addComment, deleteComment, exportDesign, getDesign, getDesignVersion, getReport, markCommentsSent, runDesignGate, saveTweaks, updateComment, type DesignView, type RunDesignGateOutput } from "../../shared/canvas/rpc";
 import { commentsPrompt } from "../../shared/canvas/prompts";
 import { checkValue, effectiveValue, formatValue, prune, type Tweak, type TweakValue, type TweakValues } from "../../shared/canvas/tweaks";
 import {
@@ -21,6 +21,7 @@ import {
   starterDraftPrompt,
 } from "../../shared/canvas/view";
 import type { DesignLibraryEntryView } from "../../shared/report";
+import { DesktopDemo } from "./desktop-demo";
 import { DesktopDecisionCard, DesktopOverview } from "./desktop-overview";
 import { DesktopPresent } from "./desktop-present";
 import { DesktopReport, FONT } from "./desktop-report";
@@ -32,7 +33,7 @@ import { approveDesignRpc, discardRevisionRpc, handoffDesignRpc, publishDesignRp
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 type TranslateMessages = (key: string, values?: Record<string, string>) => string;
-type Mode = { kind: "overview" } | { kind: "present" } | { kind: "board" } | { kind: "report"; id: string };
+type Mode = { kind: "overview" } | { kind: "present" } | { kind: "board" } | { kind: "demo" } | { kind: "report"; id: string };
 type DrawerTab = "comments" | "decisions" | "baselines" | "tweaks";
 type ConfirmKind = "approve" | "sync" | "discard";
 
@@ -154,6 +155,9 @@ export function DesktopWorkspace({
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [publishedUrl, setPublishedUrl] = useState<string | null>(null);
+  const [publishedDemoUrl, setPublishedDemoUrl] = useState<string | null>(null);
+  const [gateResult, setGateResult] = useState<RunDesignGateOutput | null>(null);
+  const [gateOpen, setGateOpen] = useState(false);
   const landed = useRef<string | null>(null);
 
   const [pendingCommentFocus, setPendingCommentFocus] = useState<string | null>(null);
@@ -503,10 +507,43 @@ export function DesktopWorkspace({
       void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
       const copied = await copyUrl(result.url);
       setPublishedUrl(result.url);
+      setPublishedDemoUrl(result.demoUrl ?? null);
       setNotice(copied ? t("publishedCopied", { url: result.url }) : t("published", { url: result.url }));
       toast?.show(copied ? t("publishedCopiedToast") : t("published", { url: result.url }), { variant: "success" });
     });
   }, [callRpc, copyUrl, entry.slug, manifest, queryClient, runAction, t, toast, workspaceId]);
+
+  const publishDemoLinkAction = useCallback(async () => {
+    if (!entry.slug || !manifest) return;
+    await runAction("publish-demo", async () => {
+      const result = await publishDesignRpc(callRpc, { workspaceId, slug: entry.slug, title: manifest.title });
+      void queryClient.invalidateQueries({ queryKey: ["project-notes", "report", "exports"] });
+      const demoLink = result.demoUrl ?? result.url;
+      const copied = await copyUrl(demoLink);
+      setPublishedUrl(result.url);
+      setPublishedDemoUrl(demoLink);
+      setNotice(copied ? t("demoLinkCopied", { url: demoLink }) : t("published", { url: demoLink }));
+      toast?.show(copied ? t("demoLinkCopiedToast") : t("published", { url: demoLink }), { variant: "success" });
+    });
+  }, [callRpc, copyUrl, entry.slug, manifest, queryClient, runAction, t, toast, workspaceId]);
+
+  const runGateAction = useCallback(async (attachReport = false) => {
+    if (!entry.slug || !manifest) return;
+    await runAction(attachReport ? "gate-attach" : "gate", async () => {
+      const result = await callRpc(runDesignGate, {
+        workspaceId,
+        slug: entry.slug,
+        includeExternalUiGate: true,
+        attachReport,
+      }) as RunDesignGateOutput;
+      setGateResult(result);
+      setGateOpen(true);
+      if (attachReport && result.reportId) {
+        await query.refetch();
+        toast?.show(t("gateReportAttached"), { variant: "success" });
+      }
+    });
+  }, [callRpc, entry.slug, manifest, query, runAction, t, toast, workspaceId]);
 
   const startImplementationAction = useCallback(async () => {
     if (!entry.slug || !manifest) return;
@@ -699,6 +736,13 @@ export function DesktopWorkspace({
     setSelectedArtboard(firstId);
     if (artboardId) setPresentFocusSeq(seq => seq + 1);
     setMode({ kind: "present" });
+  };
+  const openDemo = (artboardId: string | null = null) => {
+    setBaselineVersion(null);
+    setDrawerOpen(false);
+    setGateOpen(false);
+    if (artboardId) setSelectedArtboard(artboardId);
+    setMode({ kind: "demo" });
   };
   const selectCatalogArtboard = (artboardId: string) => {
     if (mode.kind === "present" && !baselineVersion) {
@@ -988,6 +1032,34 @@ export function DesktopWorkspace({
         </View> : null}
         <View style={{ flex: 1 }} />
         {actionBusy ? <Text style={{ color: muted, fontSize: FONT.meta }}>{t("loading")}</Text> : null}
+        <Pressable accessibilityRole="button" accessibilityLabel={t("desktopDemoShort")}
+          disabled={!displayedView || totalArtboards === 0}
+          onPress={() => { closeMenus(); if (mode.kind === "demo") openPresent(selectedArtboard); else openDemo(selectedArtboard); }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1,
+            borderColor: mode.kind === "demo" ? toneColor(theme, "accent", "line") : colors.border,
+            backgroundColor: mode.kind === "demo" ? toneColor(theme, "accent", "soft") : colors.surface1,
+            opacity: !displayedView || totalArtboards === 0 ? 0.45 : 1 }}>
+          <Icon name="Play" size={13} color={mode.kind === "demo" ? accentMark : colors.foregroundMuted} />
+          <Text style={{ color: mode.kind === "demo" ? accentText : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopDemoShort")}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={t("desktopGateShort")}
+          disabled={!manifest || actionBusy !== null}
+          onPress={() => { closeMenus(); if (gateResult && gateOpen) { setGateOpen(false); } else { void runGateAction(false); } }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1,
+            borderColor: gateOpen ? toneColor(theme, gateResult?.passed === false ? "danger" : "accent", "line") : colors.border,
+            backgroundColor: gateOpen ? toneColor(theme, gateResult?.passed === false ? "danger" : "accent", "soft") : colors.surface1,
+            opacity: !manifest || actionBusy !== null ? 0.5 : 1 }}>
+          <Icon name="ShieldCheck" size={14} color={gateResult ? (gateResult.passed ? success : danger) : colors.foregroundMuted} />
+          <Text style={{ color: gateResult && !gateResult.passed ? danger : colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopGateShort")}</Text>
+          {gateResult ? (
+            <View style={{ minWidth: 18, height: 18, paddingHorizontal: 5, borderRadius: 9, alignItems: "center", justifyContent: "center",
+              backgroundColor: gateResult.passed ? toneColor(theme, "success", "soft") : toneColor(theme, "danger", "soft") }}>
+              <Text style={{ color: gateResult.passed ? success : danger, fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
+                {gateResult.passed ? (gateResult.warnings > 0 ? String(gateResult.warnings) : "✓") : String(gateResult.errors)}
+              </Text>
+            </View>
+          ) : null}
+        </Pressable>
         <Pressable accessibilityRole="button" accessibilityLabel={t("desktopPresentShort")}
           onPress={() => { closeMenus(); if (mode.kind === "present") openBoard(selectedArtboard); else openPresent(); }}
           style={{ flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1,
@@ -1050,15 +1122,83 @@ export function DesktopWorkspace({
             style={{ minHeight: 24, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
             <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("copyReportLink")}</Text>
           </Pressable>
+          {publishedDemoUrl ? (
+            <Pressable accessibilityRole="button" accessibilityLabel={t("demoCopyLink")}
+              onPress={() => { void copyUrl(publishedDemoUrl).then(ok => { if (ok) toast?.show(t("demoLinkCopiedToast"), { variant: "success" }); }); }}
+              style={{ minHeight: 24, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: toneColor(theme, "accent", "line"), backgroundColor: toneColor(theme, "accent", "soft") }}>
+              <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("demoCopyLink")}</Text>
+            </Pressable>
+          ) : null}
           <Pressable accessibilityRole="button" accessibilityLabel={t("openReportLink")}
             onPress={() => void openShareUrl(publishedUrl)}
             style={{ minHeight: 24, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
             <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("openReportLink")}</Text>
           </Pressable>
         </> : null}
-        <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={() => { setNotice(null); setPublishedUrl(null); setActionError(null); }}><Text style={{ color: muted, fontSize: FONT.meta }}>×</Text></Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={() => { setNotice(null); setPublishedUrl(null); setPublishedDemoUrl(null); setActionError(null); }}><Text style={{ color: muted, fontSize: FONT.meta }}>×</Text></Pressable>
       </View> : null}
 
+      {gateOpen && gateResult && mode.kind !== "demo" ? (
+        <View testID="desktop-gate-bar" style={{ paddingHorizontal: 14, paddingVertical: 10, gap: 8, borderBottomWidth: 1, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999,
+              backgroundColor: gateResult.passed ? toneColor(theme, "success", "soft") : toneColor(theme, "danger", "soft"),
+              borderWidth: 1, borderColor: gateResult.passed ? toneColor(theme, "success", "line") : toneColor(theme, "danger", "line") }}>
+              <Text style={{ color: gateResult.passed ? success : danger, fontSize: 11.5, fontWeight: "700" }}>
+                {gateResult.summary || t("gateCleanSummary")}
+              </Text>
+            </View>
+            <Text numberOfLines={1} style={{ flex: 1, minWidth: 160, color: muted, fontSize: FONT.meta }}>
+              {gateResult.externalUiGate.message}
+            </Text>
+            {!isReadOnly ? (
+              <Pressable accessibilityRole="button" accessibilityLabel={t("gateAttachReport")} disabled={actionBusy !== null}
+                onPress={() => void runGateAction(true)}
+                style={{ minHeight: 26, paddingHorizontal: 9, justifyContent: "center", borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, opacity: actionBusy ? 0.5 : 1 }}>
+                <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("gateAttachReport")}</Text>
+              </Pressable>
+            ) : null}
+            {gateResult.reportId ? (
+              <Pressable accessibilityRole="button" accessibilityLabel={t("gateViewReport")}
+                onPress={() => { setGateOpen(false); openReport(gateResult.reportId!); }}
+                style={{ minHeight: 26, paddingHorizontal: 9, justifyContent: "center", borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }}>
+                <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{t("gateViewReport")}</Text>
+              </Pressable>
+            ) : null}
+            <Pressable accessibilityRole="button" accessibilityLabel={t("close")} onPress={() => setGateOpen(false)}
+              style={{ width: 24, height: 24, alignItems: "center", justifyContent: "center" }}>
+              <Text style={{ color: muted, fontSize: FONT.body }}>×</Text>
+            </Pressable>
+          </View>
+          {gateResult.issues.length > 0 ? (
+            <View style={{ maxHeight: 150, overflow: "scroll" as never, gap: 4 }}>
+              {gateResult.issues.slice(0, 10).map((issue, idx) => (
+                <View key={`${issue.code}-${idx}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, paddingVertical: 3 }}>
+                  <Text style={{ color: issue.severity === "error" ? danger : warning, fontSize: 11, fontWeight: "700", minWidth: 34 }}>
+                    {issue.severity === "error" ? "ERR" : "WARN"}
+                  </Text>
+                  <Text style={{ color: muted, fontSize: 11.5, fontFamily: "monospace" as never }}>
+                    {[issue.artboardId, issue.code].filter(Boolean).join(" · ")}
+                  </Text>
+                  <Text style={{ flex: 1, color: colors.foreground, fontSize: 12 }}>{issue.message}</Text>
+                </View>
+              ))}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
+      {mode.kind === "demo" && displayedView && !baselineVersion ? (
+        <DesktopDemo
+          theme={theme}
+          view={displayedView}
+          t={t}
+          initialArtboardId={selectedArtboard}
+          busy={actionBusy === "publish-demo"}
+          onCopyDemoLink={() => void publishDemoLinkAction()}
+          onExit={() => setMode({ kind: "present" })}
+        />
+      ) : (
       <View style={{ flex: 1, minHeight: 0, flexDirection: "row" }}>
         <View style={{ width: leftOpen ? 268 : 44, borderRightWidth: 1, borderRightColor: colors.border, backgroundColor: colors.surface1 }}>
           <View style={{ height: 44, flexDirection: "row", alignItems: "center", justifyContent: leftOpen ? "space-between" : "center", paddingHorizontal: leftOpen ? 12 : 0, borderBottomWidth: 1, borderBottomColor: colors.border }}>
@@ -1546,6 +1686,7 @@ export function DesktopWorkspace({
           ) : null}
         </View> : null}
       </View>
+      )}
     </View>
   );
 }

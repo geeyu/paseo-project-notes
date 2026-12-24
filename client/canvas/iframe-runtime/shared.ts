@@ -402,3 +402,143 @@ export function createHandshake(caps: readonly string[]): {
     },
   };
 }
+
+interface DcStateHandle {
+  __applyHost?: (next: Record<string, unknown>) => void;
+}
+
+/**
+ * Live motion inspector + cross-board state sync controller shared by desktop and mobile runtimes.
+ * Scales WAAPI animations, CSS transitions/keyframes (via `animationstart`/`transitionrun` + `--dc-motion-scale`),
+ * simulates `prefers-reduced-motion` (CSS override + live `window.matchMedia` toggle), and replays entrance choreography.
+ */
+export function createMotionStateController(): {
+  applyMotion: (cmd: { speed?: unknown; reduced?: unknown; replay?: unknown }) => void;
+  syncState: (next: unknown) => void;
+} {
+  let speed = 1;
+  let reduced = false;
+  let animatePatched = false;
+  const REDUCED_STYLE_ID = "__dc_reduced_motion_style";
+
+  const applyPlaybackRate = (anim: Animation) => {
+    try {
+      if (reduced) {
+        if (anim.playState === "running") anim.finish();
+        return;
+      }
+      if (anim.playbackRate !== speed) anim.playbackRate = speed;
+    } catch {
+      /* ignore finished/immutable animations */
+    }
+  };
+
+  const applyAllAnimations = () => {
+    if (typeof document.getAnimations !== "function") return;
+    try {
+      const list = document.getAnimations();
+      for (let i = 0; i < list.length; i += 1) applyPlaybackRate(list[i]!);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const patchAnimate = () => {
+    if (animatePatched || typeof Element === "undefined" || typeof Element.prototype.animate !== "function") return;
+    animatePatched = true;
+    const orig = Element.prototype.animate;
+    Element.prototype.animate = function patchedAnimate(this: Element, ...args: Parameters<Element["animate"]>): Animation {
+      const anim = orig.apply(this, args);
+      if (reduced) {
+        try { anim.finish(); } catch { /* ignore */ }
+      } else if (speed !== 1) {
+        try { anim.playbackRate = speed; } catch { /* ignore */ }
+      }
+      return anim;
+    };
+  };
+
+  const syncReducedStyle = () => {
+    const root = document.documentElement;
+    if (root) {
+      root.style.setProperty("--dc-motion-scale", reduced ? "0" : String(speed > 0 ? 1 / speed : 1));
+      if (reduced) root.setAttribute("data-dc-reduced-motion", "true");
+      else root.removeAttribute("data-dc-reduced-motion");
+    }
+    const existing = document.getElementById(REDUCED_STYLE_ID);
+    if (reduced) {
+      if (!existing) {
+        const st = document.createElement("style");
+        st.id = REDUCED_STYLE_ID;
+        st.textContent =
+          "*,*::before,*::after{animation-duration:0.01ms!important;animation-iteration-count:1!important;transition-duration:0.01ms!important;scroll-behavior:auto!important;}";
+        (document.head || document.documentElement).appendChild(st);
+      }
+    } else if (existing) {
+      existing.remove();
+    }
+    const setter = (window as unknown as { __dcSetReducedMotion?: (v: boolean) => void }).__dcSetReducedMotion;
+    if (typeof setter === "function") {
+      try { setter(reduced); } catch { /* ignore */ }
+    }
+    try {
+      window.dispatchEvent(new CustomEvent("dc:reduced-motion", { detail: { reduced } }));
+    } catch { /* ignore */ }
+  };
+
+  const replayAnimations = () => {
+    if (typeof document.getAnimations === "function") {
+      try {
+        for (const anim of document.getAnimations()) {
+          try {
+            anim.cancel();
+            anim.play();
+            applyPlaybackRate(anim);
+          } catch { /* ignore */ }
+        }
+      } catch { /* ignore */ }
+    }
+    try {
+      window.dispatchEvent(new CustomEvent("dc:replay", { detail: { speed, reduced } }));
+    } catch { /* ignore */ }
+  };
+
+  const onAnimEvent = () => {
+    if (speed !== 1 || reduced) applyAllAnimations();
+  };
+  document.addEventListener("animationstart", onAnimEvent, true);
+  document.addEventListener("transitionrun", onAnimEvent, true);
+  patchAnimate();
+
+  const init = (window as unknown as { __DC_INITIAL_MOTION__?: { speed?: unknown; reduced?: unknown } }).__DC_INITIAL_MOTION__;
+  if (init && typeof init === "object") {
+    if (typeof init.speed === "number" && Number.isFinite(init.speed) && init.speed > 0) speed = init.speed;
+    if (init.reduced === true) reduced = true;
+    syncReducedStyle();
+    if (speed !== 1 || reduced) {
+      if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", applyAllAnimations, { once: true });
+      else applyAllAnimations();
+    }
+  }
+
+  return {
+    applyMotion(cmd) {
+      if (typeof cmd.speed === "number" && Number.isFinite(cmd.speed) && cmd.speed > 0) {
+        speed = clamp(cmd.speed, 0.05, 4);
+      }
+      if (typeof cmd.reduced === "boolean") {
+        reduced = cmd.reduced;
+      }
+      syncReducedStyle();
+      applyAllAnimations();
+      if (cmd.replay === true) replayAnimations();
+    },
+    syncState(next) {
+      if (!next || typeof next !== "object" || Array.isArray(next)) return;
+      const handle = (window as unknown as { __dcState?: DcStateHandle }).__dcState;
+      if (handle && typeof handle.__applyHost === "function") {
+        handle.__applyHost(next as Record<string, unknown>);
+      }
+    },
+  };
+}

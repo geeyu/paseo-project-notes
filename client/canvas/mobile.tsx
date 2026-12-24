@@ -15,6 +15,8 @@ import {
   type DesignView,
   getReport,
   markCommentsSent,
+  runDesignGate,
+  type RunDesignGateOutput,
 } from "../../shared/canvas/rpc";
 import { commentsPrompt, newDesignPrompt } from "../../shared/canvas/prompts";
 import { COMPARE_OPACITIES, starterDraftPrompt } from "../../shared/canvas/view";
@@ -170,6 +172,11 @@ function MobileCanvasPanelBody({
   const [, setPageScaleTick] = useState(0);
   // Artboard documents are large (their assets are inlined) and only change with the page's version.
   const documents = useRef(new Map<string, string>());
+  // Cross-artboard shared prototype state hosted in memory for mobile preview navigation.
+  const sharedDemoState = useRef<Record<string, unknown>>({});
+  const [motionSlow, setMotionSlow] = useState(false);
+  const [motionReduced, setMotionReduced] = useState(false);
+  const [gateBusy, setGateBusy] = useState(false);
   // One frame per artboard on screen, to answer its handshake without rebuilding its page.
   const frames = useRef(new Map<string, HtmlFrameHandle>());
   // A reflowing page's measured height per view mode, readable in the same tick its `ready` reports it.
@@ -366,6 +373,10 @@ function MobileCanvasPanelBody({
       pendingCenter.current.delete(artboard.id);
       sendScale(artboard, stored ?? defaultScaleFor(artboard), center);
       postCommand(artboard, { type: "annotate", on: annotate });
+      postCommand(artboard, { type: "motion", speed: motionSlow ? 0.25 : 1, reduced: motionReduced });
+      if (Object.keys(sharedDemoState.current).length > 0) {
+        postCommand(artboard, { type: "dc-state-sync", state: sharedDemoState.current });
+      }
       return;
     }
     if (parsed.type === "page-scale") {
@@ -379,6 +390,13 @@ function MobileCanvasPanelBody({
       pageScales.current = { ...pageScales.current, [key]: parsed.scale };
       pagePans.current = { ...pagePans.current, [key]: pan };
       setPageScaleTick((tick) => tick + 1);
+      return;
+    }
+    if (parsed.type === "dc-state-update") {
+      sharedDemoState.current = { ...parsed.state };
+      for (const board of artboards) {
+        if (board.id !== artboard.id) postCommand(board, { type: "dc-state-sync", state: sharedDemoState.current });
+      }
       return;
     }
     if (parsed.type === "pick") {
@@ -429,6 +447,49 @@ function MobileCanvasPanelBody({
   useEffect(() => {
     for (const artboard of artboards) postCommand(artboard, { type: "annotate", on: annotate });
   }, [annotate, artboards]);
+
+  useEffect(() => {
+    for (const artboard of artboards) postCommand(artboard, { type: "motion", speed: motionSlow ? 0.25 : 1, reduced: motionReduced });
+  }, [motionSlow, motionReduced, artboards]);
+
+  async function runMobileGate() {
+    if (!activeSlug || gateBusy || !current?.manifest) return;
+    setGateBusy(true);
+    try {
+      const result = await callRpc(runDesignGate, {
+        workspaceId,
+        slug: activeSlug,
+        includeExternalUiGate: true,
+        attachReport: false,
+      }) as RunDesignGateOutput;
+      toast.show(result.summary || t("gateCleanSummary"), { variant: result.passed ? "success" : "warning" });
+    } catch (failure) {
+      toast.error(describeError(failure));
+    } finally {
+      setGateBusy(false);
+    }
+  }
+
+  async function deliverDemo() {
+    if (!activeSlug || publishing || !current?.manifest) return;
+    const wanted = activeSlug;
+    const wantedTitle = current.manifest.title;
+    setPublishing(true);
+    setPublishError(null);
+    try {
+      const report = await publishDesignRpc(callRpc, { workspaceId, slug: wanted, title: wantedTitle });
+      const target = report.demoUrl ?? report.url;
+      setPublished({ slug: wanted, url: target, compareUrl: report.compareUrl ?? null, pdfUrl: report.pdfUrl ?? null });
+      await copyLink(target);
+    } catch (failure) {
+      const message = describeError(failure);
+      const text = /not found|unavailable/i.test(message) ? t("hubUnavailable") : t("publishFailed", { error: message });
+      setPublishError(text);
+      toast.error(text);
+    } finally {
+      setPublishing(false);
+    }
+  }
 
   /** Opens report share links via Paseo's unified link policy; falls back to copying if opening fails. */
   async function openUrl(url: string) {
@@ -932,7 +993,24 @@ function MobileCanvasPanelBody({
         icon: "Contrast",
         onPress: () => setGrayscale((prev) => !prev),
       });
+      actions.push({
+        key: "toggle-motion-slow",
+        label: motionSlow ? `${t("motionReplay")} · 1×` : `${t("motionReplay")} · 0.25×`,
+        icon: "Play",
+        onPress: () => {
+          setMotionReduced(false);
+          setMotionSlow((prev) => !prev);
+        },
+      });
+      actions.push({
+        key: "toggle-motion-reduced",
+        label: motionReduced ? `${t("motionReduced")} ✓` : t("motionReduced"),
+        icon: "EyeOff",
+        onPress: () => setMotionReduced((prev) => !prev),
+      });
     }
+    actions.push({ key: "run-gate", label: gateBusy ? t("gateRunning") : t("desktopGateShort"), icon: "ShieldCheck", disabled: gateBusy || !current?.manifest, onPress: () => void runMobileGate() });
+    actions.push({ key: "publish-demo", label: t("demoCopyLink"), icon: "Play", disabled: publishing || !current?.manifest, onPress: () => void deliverDemo() });
     if (onSwitchDesign) actions.push({ key: "switch-design", label: t("menuSwitchDesign"), icon: "Layers", onPress: onSwitchDesign });
     if (onRenameDesign) actions.push({ key: "rename-design", label: t("renameDesign"), icon: "Pencil", onPress: onRenameDesign });
     actions.push({ key: "history", label: t("menuHistory"), icon: "History", onPress: () => setHistoryOpen(true) });

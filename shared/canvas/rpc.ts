@@ -267,6 +267,8 @@ export const publishedReportSchema = z.object({
   versions: z.number().int().min(0).optional(),
   /** The report's PDF, once one was exported. */
   pdfUrl: reportUrlSchema.nullable().optional(),
+  /** Direct zero-chrome interactive Demo URL (`.../demo.html`), when exported for a design. */
+  demoUrl: reportUrlSchema.optional(),
 });
 export type PublishedReport = z.infer<typeof publishedReportSchema>;
 
@@ -361,4 +363,41 @@ export const getReport = defineRpc({
     html: z.string().optional(),
     compare: compareReportBodySchema.optional(),
   }),
+});
+
+export const gateIssueSchema = z.object({
+  severity: z.enum(["error", "warning"]),
+  source: z.enum(["design-check", "ui-gate"]),
+  code: z.string().max(80),
+  message: z.string().max(500),
+  artboardId: z.string().max(128).optional(),
+  file: z.string().max(512).optional(),
+  selector: z.string().max(240).optional(),
+});
+export type GateIssue = z.infer<typeof gateIssueSchema>;
+
+export const runDesignGateOutputSchema = z.object({
+  passed: z.boolean(),
+  errors: z.number().int().nonnegative(),
+  warnings: z.number().int().nonnegative(),
+  artboardCount: z.number().int().nonnegative(),
+  summary: z.string().max(400),
+  checkedAt: z.string(),
+  externalUiGate: z.object({
+    status: z.enum(["passed", "failed", "skipped", "unavailable"]),
+    message: z.string().max(400),
+  }),
+  issues: z.array(gateIssueSchema),
+  reportId: z.string().max(64).optional(),
+});
+export type RunDesignGateOutput = z.infer<typeof runDesignGateOutputSchema>;
+
+/** Runs built-in AST/APCA/OKLCH quality gate (+ optional external ui-gate) and optionally attaches a report. */
+export const runDesignGate = defineRpc({
+  name: "project-notes.canvas.run_gate",
+  input: designInput.extend({
+    includeExternalUiGate: z.boolean().optional(),
+    attachReport: z.boolean().optional(),
+  }),
+  output: runDesignGateOutputSchema,
 });

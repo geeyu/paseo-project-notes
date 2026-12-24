@@ -1,9 +1,10 @@
+import { buildSrcdocBootScript, type SrcdocBootOptions } from "./boot-script";
 import { DESIGN_CSP, escapeScript, injectHead } from "./csp";
 import { RUNTIME_SOURCE } from "./generated/runtime-source";
 
-export { DESIGN_CSP, escapeScript, RUNTIME_SOURCE };
+export { DESIGN_CSP, escapeScript, RUNTIME_SOURCE, type SrcdocBootOptions };
 
-/** The artboard document: the CSP first, then the esbuild-compiled IIFE runtime, then the design's own page. */
-export function buildSrcdoc(html: string): string {
-  return injectHead(html, RUNTIME_SOURCE);
+/** The artboard document: the CSP first, then synchronous state/motion boot + esbuild IIFE runtime, then the design page. */
+export function buildSrcdoc(html: string, options?: SrcdocBootOptions): string {
+  return injectHead(html, `${buildSrcdocBootScript(options)}\n${RUNTIME_SOURCE}`);
 }

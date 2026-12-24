@@ -7,8 +7,8 @@ export { PAGE_ZOOM_MAX, PAGE_ZOOM_MIN, PROTOCOL_MARK, RUNTIME_REV };
 /** Capability names a runtime and a host exchange; names neither side knows are ignored. */
 export const runtimeCapsSchema = z.array(z.string().min(1).max(40)).max(32);
 
-/** What this canvas offers a runtime: link titles in Preview, and the phone viewer's zoom tier. */
-export const HOST_CAPS = ["link-titles", "page-zoom"] as const;
+/** What this canvas offers a runtime: link titles, phone zoom, live motion inspector and cross-board state bridge. */
+export const HOST_CAPS = ["link-titles", "page-zoom", "motion", "dc-state"] as const;
 
 /** Move selects and drags elements, Hand pans, Comment pins comments, Preview clicks through the prototype. */
 export const canvasModeSchema = z.enum(["move", "hand", "comment", "preview"]);
@@ -108,6 +108,10 @@ export type ToRuntime =
   | { mark: typeof PROTOCOL_MARK; type: "host-options"; nativeScroll?: boolean; metaAnnotate?: boolean; showPinsInPreview?: boolean }
   /** Step the active comment pick up (+1) or down (-1) the element granularity chain. */
   | { mark: typeof PROTOCOL_MARK; type: "pick-step"; delta: 1 | -1 }
+  /** Live motion inspector controls: playback speed (1 / 0.25 / 0.1), reduced-motion simulation, and replay trigger. */
+  | { mark: typeof PROTOCOL_MARK; type: "motion"; speed?: number; reduced?: boolean; replay?: boolean }
+  /** Host pushes synchronized cross-artboard prototype state into `window.__dcState`. */
+  | { mark: typeof PROTOCOL_MARK; type: "dc-state-sync"; state: Record<string, unknown> }
   /** Answers a runtime's `hello`; the canvas sends it at the revision and with the caps it offers. */
   | { mark: typeof PROTOCOL_MARK; type: "welcome"; rev: number; caps: string[] };
 
@@ -217,5 +221,7 @@ export const fromRuntimeSchema = z.discriminatedUnion("type", [
   z.object({ ...base, type: z.literal("selection"), node: selectionSchema.nullable() }),
   /** Modifier key (Cmd/Ctrl) held inside the frame so the canvas shows the temporary-interact indicator. */
   z.object({ ...base, type: z.literal("interact-hold"), on: z.boolean() }),
+  /** Cross-artboard shared prototype state mutated inside the iframe via `window.__dcState`. */
+  z.object({ ...base, type: z.literal("dc-state-update"), state: z.record(z.string().max(120), z.unknown()) }),
 ]);
 export type FromRuntime = z.infer<typeof fromRuntimeSchema>;

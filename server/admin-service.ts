@@ -46,6 +46,7 @@ import {
   type DesignKind,
   type Manifest,
 } from "../shared/canvas/design";
+import { inferDesignIntent } from "../shared/canvas/intent";
 import { designRef, parseDesignRef, type LinkEdge } from "../shared/links";
 import { INBOX_PROJECT_ID, fieldsSchema, type BoardItem, type BoardProject } from "../shared/schema";
 import { checkPages } from "./canvas/check";
@@ -1168,7 +1169,8 @@ export class AdminService {
 
   async createDesign(raw: AdminDesignCreateInput, ctx: AdminContext = {}) {
     const input = adminDesignCreateInputSchema.parse(raw);
-    const archetype: DesignArchetype = input.archetype ?? (input.kind === "one-pager" ? "spec" : "ui");
+    const inferredIntent = inferDesignIntent(`${input.title} ${input.description ?? ""}`);
+    const archetype: DesignArchetype = input.archetype ?? (input.kind === "one-pager" ? (inferredIntent.archetype === "diagram" ? "diagram" : "spec") : inferredIntent.archetype);
     const kind: DesignKind = input.kind ?? defaultKindForArchetype(archetype);
     const manifest: Manifest = manifestSchema.parse({
       version: 1,
