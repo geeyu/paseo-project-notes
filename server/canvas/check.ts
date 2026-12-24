@@ -7,6 +7,8 @@
  * never produce false positives.
  */
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
+import type { DesignArchetype } from "../../shared/canvas/design";
+import { auditRuleContrast, auditSemanticTokens, type CssVarEntry } from "./color-gate";
 import { generateCss, parseCss, walkCss, type CssNode } from "./css-ast";
 
 export type FindingLevel = "error" | "warn";
@@ -17,6 +19,11 @@ export interface Finding {
   rule: string;
   level: FindingLevel;
   message: string;
+}
+
+export interface CheckOptions {
+  /** Design archetype: enables UI token discipline rules specifically for `ui` prototypes without false positives on `diagram`/`spec`. */
+  archetype?: DesignArchetype;
 }
 
 /** A page's HTML or an external stylesheet it links. */
@@ -117,15 +124,33 @@ interface CssBlock {
   context: "stylesheet" | "declarationList";
 }
 
+interface RuleColorPair {
+  fg: string;
+  bg: string;
+  line: number;
+}
+
 interface CssScanSummary {
   remoteCssLines: number[];
   transitionAllLines: number[];
   outlineNoneLines: number[];
   tinyTextLines: number[];
+  hardcodedColorLines: Array<{ line: number; prop: string; value: string }>;
+  cssVars: Array<{ name: string; value: string; line: number }>;
+  ruleColorPairs: RuleColorPair[];
   hasAnimation: boolean;
   hasReducedMotion: boolean;
   hasFocusVisible: boolean;
   hasNarrowMedia: boolean;
+}
+
+const STRICT_COLOR_PROPS = new Set(["color", "background-color", "border-color"]);
+const RAW_COLOR_LITERAL = /#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(|\boklch\(/i;
+const TOKEN_FILE_RE = /(?:^|\/)(?:tokens\.css|[^/]+\.tokens\.css|[^/]+-tokens\.css)$/i;
+
+function isTokenDefinitionSelector(prelude: string): boolean {
+  const s = prelude.toLowerCase();
+  return s.includes(":root") || s.includes("[data-theme") || s.includes(":host");
 }
 
 function parseCssSafe(css: string, context: "stylesheet" | "declarationList"): CssNode | null {
@@ -137,24 +162,91 @@ function parseCssSafe(css: string, context: "stylesheet" | "declarationList"): C
   }
 }
 
-function scanCssBlocks(blocks: readonly CssBlock[]): CssScanSummary {
+function scanCssBlocks(blocks: readonly CssBlock[], file: string): CssScanSummary {
   const summary: CssScanSummary = {
     remoteCssLines: [],
     transitionAllLines: [],
     outlineNoneLines: [],
     tinyTextLines: [],
+    hardcodedColorLines: [],
+    cssVars: [],
+    ruleColorPairs: [],
     hasAnimation: false,
     hasReducedMotion: false,
     hasFocusVisible: false,
     hasNarrowMedia: false,
   };
 
+  const isTokenFile = TOKEN_FILE_RE.test(file);
+
   for (const block of blocks) {
     const ast = parseCssSafe(block.css, block.context);
     if (!ast) continue;
     const lineOf = (node: CssNode): number => block.baseLine + ((node.loc?.start.line ?? 1) - 1);
 
+    // Inspect rule-level declarations so we know whether a declaration lives in :root and can pair fg/bg cleanly.
+    const inspectRuleBlock = (ruleNode: CssNode, inTokenSelector: boolean) => {
+      if (ruleNode.type !== "Block") return;
+      let ruleColor: string | null = null;
+      let ruleBg: string | null = null;
+      let pairLine = lineOf(ruleNode);
+
+      for (const child of ruleNode.children) {
+        if (child.type !== "Declaration") continue;
+        const prop = child.property.toLowerCase();
+        const rawVal = generateCss(child.value).trim();
+        const declLine = lineOf(child);
+
+        if (prop.startsWith("--") && (inTokenSelector || isTokenFile)) {
+          summary.cssVars.push({ name: child.property, value: rawVal, line: declLine });
+          continue;
+        }
+
+        if (prop === "color") {
+          ruleColor = rawVal;
+          pairLine = declLine;
+        } else if (prop === "background-color") {
+          ruleBg = rawVal;
+        }
+
+        if (!inTokenSelector && !isTokenFile && STRICT_COLOR_PROPS.has(prop)) {
+          if (!/\bvar\(/i.test(rawVal) && RAW_COLOR_LITERAL.test(rawVal)) {
+            summary.hardcodedColorLines.push({ line: declLine, prop, value: rawVal });
+          }
+        }
+      }
+
+      if (ruleColor && ruleBg) {
+        summary.ruleColorPairs.push({ fg: ruleColor, bg: ruleBg, line: pairLine });
+      }
+    };
+
+    if (block.context === "declarationList" && ast.type === "DeclarationList") {
+      let ruleColor: string | null = null;
+      let ruleBg: string | null = null;
+      for (const child of ast.children) {
+        if (child.type !== "Declaration") continue;
+        const prop = child.property.toLowerCase();
+        const rawVal = generateCss(child.value).trim();
+        const declLine = lineOf(child);
+        if (prop === "color") ruleColor = rawVal;
+        else if (prop === "background-color") ruleBg = rawVal;
+        if (!isTokenFile && STRICT_COLOR_PROPS.has(prop) && !/\bvar\(/i.test(rawVal) && RAW_COLOR_LITERAL.test(rawVal)) {
+          summary.hardcodedColorLines.push({ line: declLine, prop, value: rawVal });
+        }
+      }
+      if (ruleColor && ruleBg) {
+        summary.ruleColorPairs.push({ fg: ruleColor, bg: ruleBg, line: block.baseLine });
+      }
+    }
+
     walkCss(ast, (node) => {
+      if (node.type === "Rule") {
+        const sel = node.prelude ? generateCss(node.prelude) : "";
+        inspectRuleBlock(node.block, isTokenDefinitionSelector(sel));
+        return;
+      }
+
       if (node.type === "Atrule") {
         const name = node.name.toLowerCase();
         if (name === "keyframes") {
@@ -259,9 +351,16 @@ const MESSAGES = {
   outlineNone: "removes focus outline without a :focus-visible replacement; keyboard users lose the focus ring",
   tinyText: "font-size is below 12px; labels and captions should stay at 12px or more",
   viewportMeta: "page reflows to the phone's width, so it needs <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">",
+  zoomDisabled: "viewport disables pinch-zoom (user-scalable=no or maximum-scale=1); remove zoom restrictions for accessibility",
+  nonSemanticClick: "<div>/<span> uses an inline click handler without an interactive ARIA role; use <button> or <a> instead",
+  tailwindArbitrary: "class contains a Tailwind arbitrary magic value; bind a CSS token variable (var(--...)) or standard scale class instead",
+  hardcodedColor: "hardcoded color literal outside :root tokens; define a semantic custom property in :root/tokens.css and reference it via var(--...)",
   // i18n-ignore
   phoneLayout: "artboard has no fixed height, so the phone viewer's 手机 view reflows it to ~390px wide, but the design has no narrow-screen media query; add responsive CSS (e.g. @media (max-width: 820px): grids stack to one column, sidebars become a top bar, tables scroll inside their card, no horizontal body overflow) or give the artboard a height if it must stay at its designed size",
 } as const;
+
+const INTERACTIVE_ROLES = new Set(["button", "link", "tab", "option", "menuitem", "checkbox", "radio", "switch"]);
+const TAILWIND_ARBITRARY_RE = /(?:^|\s)([a-z0-9:/!-]+-\[(?!var\(--)[^\]]+\])/gi;
 
 interface AnalyzedSource {
   source: CheckSource;
@@ -273,7 +372,7 @@ function analyzeSource(source: CheckSource): AnalyzedSource {
   if (source.css !== undefined) {
     return {
       source,
-      cssSummary: scanCssBlocks([{ css: source.css, baseLine: 1, context: "stylesheet" }]),
+      cssSummary: scanCssBlocks([{ css: source.css, baseLine: 1, context: "stylesheet" }], source.file),
       elements: [],
     };
   }
@@ -295,17 +394,23 @@ function analyzeSource(source: CheckSource): AnalyzedSource {
   });
   return {
     source,
-    cssSummary: scanCssBlocks(cssBlocks),
+    cssSummary: scanCssBlocks(cssBlocks, source.file),
     elements,
   };
 }
 
 /** Checks every page and stylesheet of a design; a clean source yields no findings. */
-export function checkPages(sources: readonly CheckSource[]): Finding[] {
+export function checkPages(sources: readonly CheckSource[], options: CheckOptions = {}): Finding[] {
   const analyzed = sources.map(analyzeSource);
   // An artboard without a fixed height reflows to the phone viewer's width (~390px); a narrow-screen
   // media query in any page or linked stylesheet of the design is what makes it readable there.
   const hasNarrowLayout = analyzed.some((entry) => entry.cssSummary.hasNarrowMedia);
+  const allCssVars = new Map<string, CssVarEntry>();
+  for (const { source, cssSummary } of analyzed) {
+    for (const v of cssSummary.cssVars) {
+      allCssVars.set(v.name, { value: v.value, file: source.file, line: v.line });
+    }
+  }
   const findings: Finding[] = [];
 
   for (const { source, cssSummary, elements } of analyzed) {
@@ -325,6 +430,26 @@ export function checkPages(sources: readonly CheckSource[]): Finding[] {
 
         if (tag === "meta" && (attrs.get("name") ?? "").trim().toLowerCase() === "viewport") {
           hasViewportMeta = true;
+          const content = attrs.get("content") ?? "";
+          if (/user-scalable\s*=\s*(?:no|0)|maximum-scale\s*=\s*1(?:\.0+)?\b/i.test(content)) {
+            push(attrLine(element, "content"), "zoom-disabled", "error", MESSAGES.zoomDisabled);
+          }
+        }
+
+        if ((tag === "div" || tag === "span") && attrs.has("onclick")) {
+          const role = (attrs.get("role") ?? "").trim().toLowerCase();
+          if (!INTERACTIVE_ROLES.has(role)) {
+            push(attrLine(element, "onclick"), "non-semantic-click", "warn", MESSAGES.nonSemanticClick);
+          }
+        }
+
+        const classAttr = attrs.get("class");
+        if (classAttr) {
+          TAILWIND_ARBITRARY_RE.lastIndex = 0;
+          let m: RegExpExecArray | null;
+          while ((m = TAILWIND_ARBITRARY_RE.exec(classAttr)) !== null) {
+            push(attrLine(element, "class"), "tailwind-arbitrary", "warn", `${MESSAGES.tailwindArbitrary}: "${m[1]}"`);
+          }
         }
 
         if (NETWORK_RESOURCE_TAGS.has(tag)) {
@@ -411,6 +536,19 @@ export function checkPages(sources: readonly CheckSource[]): Finding[] {
     for (const line of cssSummary.tinyTextLines) {
       push(line, "tiny-text", "warn", MESSAGES.tinyText);
     }
+    for (const pair of cssSummary.ruleColorPairs) {
+      const contrastIssue = auditRuleContrast(pair.fg, pair.bg, allCssVars, source.file, pair.line);
+      if (contrastIssue) findings.push(contrastIssue);
+    }
+    if (options.archetype === "ui") {
+      for (const item of cssSummary.hardcodedColorLines) {
+        push(item.line, "hardcoded-color", "warn", `${MESSAGES.hardcodedColor} (${item.prop}: ${item.value})`);
+      }
+    }
+  }
+
+  for (const tokenFinding of auditSemanticTokens(allCssVars)) {
+    findings.push(tokenFinding);
   }
 
   return findings;

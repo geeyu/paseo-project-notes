@@ -292,10 +292,14 @@ export type PmLinkInput = z.input<typeof pmLinkInputSchema>;
 
 // ---- 8. design_create ----------------------------------------------------------------
 
+export const uiTokenThemeSchema = z.enum(["minimal-tool", "tactile-playful"]);
+export type UiTokenTheme = z.infer<typeof uiTokenThemeSchema>;
+
 export const adminDesignCreateInputSchema = z.object({
   slug: slugSchema.describe("Folder slug, e.g. payment-flow or pricing-page"),
   title: z.string().min(1).max(200).describe("Human-readable design title"),
   archetype: designArchetypeSchema.optional().describe("diagram (single SVG/flowchart/ER), spec (tech architecture/API), or ui (interactive screens)"),
+  theme: uiTokenThemeSchema.optional().describe("Optional verified UI token preset (minimal-tool | tactile-playful): writes tokens.css into the design folder and links it in placeholder HTML"),
   kind: designKindSchema.optional().describe("prototype, wireframe, one-pager, slides or other; inferred from archetype when omitted"),
   description: z.string().max(4000).optional(),
   overview: designOverviewSchema.optional(),
@@ -528,8 +532,8 @@ export const CORE_TOOL_SPECS: ReadonlyArray<{
     name: "design_create",
     domain: "design",
     kind: "write",
-    summary: "Create a standalone or linked design (archetype: diagram | spec | ui) using an independent dsn-<id> folder; binds to current Space by default without requiring a task or repo.",
-    cliEquivalent: "notes design create --slug <slug> --title <title> [--archetype diagram|spec|ui] [--project <id>] [--task <id>]",
+    summary: "Create a standalone or linked design (archetype: diagram | spec | ui) using an independent dsn-<id> folder; supports optional verified UI token preset (--theme minimal-tool|tactile-playful) and binds to current Space by default without requiring a task or repo.",
+    cliEquivalent: "notes design create --slug <slug> --title <title> [--archetype diagram|spec|ui] [--theme minimal-tool|tactile-playful] [--project <id>] [--task <id>]",
     guards: ["Zero mandatory task or repo binding", "Automatically registers design_space link when bindCurrentSpace=true"],
     schema: adminDesignCreateInputSchema,
   },
@@ -546,7 +550,7 @@ export const CORE_TOOL_SPECS: ReadonlyArray<{
     name: "design_check",
     domain: "design",
     kind: "read",
-    summary: "Run deterministic HTML5/CSS quality floor checks (offline self-containment, data-dc-id anchors, 390px reflow, accessibility, reduced-motion).",
+    summary: "Run deterministic HTML5/CSS quality floor checks (offline self-containment, data-dc-id anchors, 390px reflow, APCA/WCAG/OKLCH token contrast, UI token discipline, accessibility, reduced-motion).",
     cliEquivalent: "notes design check <designId> --json",
     guards: ["Read-only", "Must reach 0 errors before submitting for review"],
     schema: adminDesignCheckInputSchema,

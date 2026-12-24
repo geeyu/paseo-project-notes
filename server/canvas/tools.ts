@@ -15,6 +15,7 @@ import {
   designDecisionSchema,
   designKindSchema,
   designOverviewSchema,
+  effectiveDesignArchetype,
   isOpen,
   type Manifest,
   manifestSchema,
@@ -434,7 +435,7 @@ After each round run design_check and fix every error to 0, then call design_sub
     name: "design_check",
     title: "Check a design's pages",
     description:
-      "Run the canvas's deterministic quality floor over a design's HTML pages, including the local stylesheets they link: remote/network resources, localStorage (blocked in the sandbox), icon buttons without an accessible name, missing alt text or data-dc-id, clickable controls without data-dc-id, transition: all, missing reduced-motion fallback, outline: none without :focus-visible, text below 12px, and phone readability (an artboard without a fixed height reflows to ~390px on a phone and needs a viewport meta and a narrow-screen media query). Read-only. Run it before saying a design is done, and fix every error.",
+      "Run the canvas's deterministic quality floor over a design's HTML pages, including the local stylesheets they link: remote/network resources, localStorage (blocked in the sandbox), icon buttons without an accessible name, missing alt text or data-dc-id, clickable controls without data-dc-id, non-semantic <div onclick>, zoom-disabled viewport, Tailwind arbitrary magic values, transition: all, missing reduced-motion fallback, outline: none without :focus-visible, text below 12px, APCA/WCAG/OKLCH token contrast, UI hardcoded colors outside :root, and phone readability (an artboard without a fixed height reflows to ~390px on a phone and needs a viewport meta and a narrow-screen media query). Read-only. Run it before saying a design is done, and fix every error.",
     input: z.object({ slug: slugSchema }),
     async execute({ slug }, { agent, paseo }) {
       const designKey = await currentKey(paseo, agent);
@@ -471,7 +472,7 @@ After each round run design_check and fix every error to 0, then call design_sub
           }
         }
       }
-      const findings = checkPages([...pages, ...styles]);
+      const findings = checkPages([...pages, ...styles], { archetype: effectiveDesignArchetype(read.manifest) });
       const errors = findings.filter((finding) => finding.level === "error").length;
       const warns = findings.length - errors;
       const scope = styles.length === 0 ? `${pages.length} page(s)` : `${pages.length} page(s) and ${styles.length} stylesheet(s)`;

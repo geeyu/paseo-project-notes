@@ -99,6 +99,9 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const readableButton = button(t("readable"), null, () => readableView(), "dc-btn");
   const overviewButton = button(t("overview"), null, () => restoreOverview(), "dc-btn");
   const guidesButton = button(t("guides"), "grid", () => setGuides(!guides), "dc-btn dc-icon");
+  const grayscaleButton = button(t("grayscale"), "contrast", () => setGrayscale(!grayscale), "dc-btn dc-icon");
+  grayscaleButton.dataset.testid = "design-canvas-grayscale";
+  grayscaleButton.setAttribute("aria-pressed", "false");
   const shortcutsButton = button(`${t("shortcutsTitle")} (?)`, "help", () => openShortcuts(), "dc-btn dc-icon");
   const deliverButton = button(t("deliver"), "send", () => deliver.toggle(), "dc-btn dc-icon");
   deliverButton.dataset.testid = "design-canvas-deliver";
@@ -117,6 +120,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     readableButton,
     overviewButton,
     guidesButton,
+    grayscaleButton,
     ...(options.embeddedWorkspace ? [] : [deliverButton]),
     el("span", "dc-spacer"),
     gestureHint,
@@ -200,6 +204,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   let mode: CanvasMode = "comment";
   let unmovableToastAt = 0;
   let guides = false;
+  let grayscale = false;
   let showResolved = false;
   let structureOpen = false;
   /** A send the user asked for while the agent was working; it goes out once the agent is idle. */
@@ -1198,6 +1203,13 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     broadcast({ type: "guides", on });
   }
 
+  function setGrayscale(on: boolean): void {
+    grayscale = on;
+    grayscaleButton.classList.toggle("dc-on", on);
+    grayscaleButton.setAttribute("aria-pressed", String(on));
+    root.classList.toggle("dc-grayscale", on);
+  }
+
   function setSide(open: boolean): void {
     if (options.embeddedWorkspace) { side.hidden = true; return; }
     side.hidden = !open;
@@ -1370,6 +1382,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     else if (meta && key === "-") zoomStep(-1);
     else if (meta && key === "0") fit();
     else if (shift && (key === "G" || key === "g")) setGuides(!guides);
+    else if (shift && (key === "M" || key === "m")) setGrayscale(!grayscale);
     else if (meta && (key === "z" || key === "Z")) void (shift ? history.redo() : history.undo());
     else if (!meta && !shift && key.toLowerCase() === "p") togglePreview();
     else if (!meta && key === "?") openShortcuts();

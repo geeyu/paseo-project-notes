@@ -221,6 +221,7 @@ export function buildShortcutsModal(
         ["⌘/Ctrl −", t("shortcutZoomOut")],
         ["⌘/Ctrl 0", t("shortcutFit")],
         ["Shift+G", t("shortcutGuides")],
+        ["Shift+M", t("shortcutGrayscale")],
         [t("keySpace"), t("shortcutPan")],
       ],
     ],

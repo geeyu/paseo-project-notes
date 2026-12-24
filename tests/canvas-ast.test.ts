@@ -6,6 +6,7 @@ import { build } from "esbuild";
 import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkPages, htmlUsesCssVariable } from "../server/canvas/check";
+import { UI_TOKEN_PRESET_CSS } from "../server/canvas/color-gate";
 import { compressToWebp, dimensionsFromBytes, MAX_REFERENCE_BYTES } from "../server/canvas/compress";
 import { inlineHtml } from "../server/canvas/inline";
 import { resolvePluginDirs } from "../server/canvas/tools";
@@ -136,6 +137,70 @@ describe("AST-backed canvas checkPages & htmlUsesCssVariable", () => {
     expect(findings.find((f) => f.rule === "network-css")?.line).toBe(6);
     expect(findings.find((f) => f.rule === "image-alt")?.line).toBe(10);
     expect(findings.find((f) => f.rule === "network-fetch")?.line).toBe(12);
+  });
+
+  it("enforces APCA/WCAG/OKLCH contrast, zoom-disabled, non-semantic click, Tailwind arbitrary, and UI-only hardcoded color", () => {
+    const cleanUiHtml = [
+      "<!doctype html>",
+      "<html><head>",
+      `<meta name="viewport" content="width=device-width, initial-scale=1">`,
+      "<style>",
+      "@media (max-width: 820px) { .card { padding: var(--space-4); } }",
+      ".card { background-color: var(--color-bg-surface); color: var(--color-text-primary); border-color: var(--color-border-subtle); }",
+      ".cta { background-color: var(--color-accent-primary); color: var(--color-text-on-accent); }",
+      "</style></head><body>",
+      `<main data-dc-id="root"><div class="card"><button data-dc-id="go" class="cta p-[var(--space-3)]">Go</button></div></main>`,
+      "</body></html>",
+    ].join("\n");
+
+    for (const theme of ["minimal-tool", "tactile-playful"] as const) {
+      expect(
+        checkPages(
+          [
+            { file: "index.html", html: cleanUiHtml, reflow: true },
+            { file: "tokens.css", css: UI_TOKEN_PRESET_CSS[theme] },
+          ],
+          { archetype: "ui" },
+        ),
+      ).toEqual([]);
+    }
+
+    const badTokensCss = `:root {
+      --color-bg-canvas: #ffffff;
+      --color-bg-surface: #ffffff;
+      --color-text-primary: #cccccc;
+      --color-border-strong: #e5e7eb;
+    }`;
+    const badUiHtml = [
+      "<!doctype html>",
+      "<html><head>",
+      `<meta name="viewport" content="width=device-width, user-scalable=no">`,
+      "<style>",
+      "@media (max-width: 820px) { .box { padding: 8px; } }",
+      ".box { color: #dddddd; background-color: #ffffff; }",
+      "</style></head><body>",
+      `<main data-dc-id="root"><div class="p-[13px]" onclick="go()">click</div></main>`,
+      "</body></html>",
+    ].join("\n");
+
+    const uiFindings = checkPages(
+      [
+        { file: "index.html", html: badUiHtml, reflow: true },
+        { file: "tokens.css", css: badTokensCss },
+      ],
+      { archetype: "ui" },
+    );
+    const uiRules = new Set(uiFindings.map((f) => f.rule));
+    expect(uiRules.has("zoom-disabled")).toBe(true);
+    expect(uiRules.has("non-semantic-click")).toBe(true);
+    expect(uiRules.has("tailwind-arbitrary")).toBe(true);
+    expect(uiRules.has("token-contrast")).toBe(true);
+    expect(uiRules.has("surface-separation")).toBe(true);
+    expect(uiRules.has("hardcoded-color")).toBe(true);
+
+    // Diagram archetype must NOT emit hardcoded-color warnings for SVG/illustration palettes.
+    const diagramFindings = checkPages([{ file: "arch.html", html: badUiHtml, reflow: true }], { archetype: "diagram" });
+    expect(diagramFindings.some((f) => f.rule === "hardcoded-color")).toBe(false);
   });
 });
 

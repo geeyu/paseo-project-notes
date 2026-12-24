@@ -49,6 +49,7 @@ import {
 import { designRef, parseDesignRef, type LinkEdge } from "../shared/links";
 import { INBOX_PROJECT_ID, fieldsSchema, type BoardItem, type BoardProject } from "../shared/schema";
 import { checkPages } from "./canvas/check";
+import { UI_TOKEN_PRESET_CSS, type UiTokenTheme } from "./canvas/color-gate";
 import { compressToWebp } from "./canvas/compress";
 import { keyFromDirectory, resolveInside } from "./canvas/paths";
 import * as canvasStore from "./canvas/store";
@@ -125,7 +126,7 @@ function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
-function placeholderHtml(title: string, artboardTitle: string, archetype: DesignArchetype): string {
+function placeholderHtml(title: string, artboardTitle: string, archetype: DesignArchetype, theme?: UiTokenTheme): string {
   const safeTitle = escapeHtml(title);
   const safeArtboard = escapeHtml(artboardTitle);
   const hint = archetype === "diagram"
@@ -133,6 +134,30 @@ function placeholderHtml(title: string, artboardTitle: string, archetype: Design
     : archetype === "spec"
       ? "Replace with structured technical specification artboard (flowchart / architecture / ER / API)."
       : "Replace with interactive HTML prototype artboard.";
+  if (theme) {
+    return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${safeTitle} · ${safeArtboard}</title>
+<link rel="stylesheet" href="tokens.css">
+<style>
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background-color: var(--color-bg-canvas); color: var(--color-text-primary); font: var(--font-size-base)/var(--font-line-height-normal) system-ui, sans-serif; padding: var(--space-5); }
+  main { max-width: 560px; text-align: center; background-color: var(--color-bg-surface); border: var(--border-width-default) solid var(--color-border-subtle); border-radius: var(--radius-lg); padding: var(--space-6); }
+  p { color: var(--color-text-secondary); }
+  @media (max-width: 820px) { body { padding: var(--space-4); } }
+</style>
+</head>
+<body>
+  <main data-dc-id="placeholder">
+    <h1>${safeArtboard}</h1>
+    <p>${hint}</p>
+  </main>
+</body>
+</html>
+`;
+  }
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1170,9 +1195,12 @@ export class AdminService {
     }
     try {
       await writeFile(path.join(dir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+      if (input.theme) {
+        await writeFile(path.join(dir, "tokens.css"), UI_TOKEN_PRESET_CSS[input.theme], "utf8");
+      }
       for (const artboard of manifest.artboards) {
         if (artboardKind(artboard) !== "html") continue;
-        await writeFile(path.join(dir, artboard.file), placeholderHtml(manifest.title, artboard.title, archetype), "utf8");
+        await writeFile(path.join(dir, artboard.file), placeholderHtml(manifest.title, artboard.title, archetype, input.theme), "utf8");
       }
     } catch (error) {
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -1203,6 +1231,7 @@ export class AdminService {
       key,
       slug: input.slug,
       archetype,
+      ...(input.theme ? { theme: input.theme, tokensFile: path.join(dir, "tokens.css") } : {}),
       directory: dir,
       manifest,
       links: {
@@ -1400,7 +1429,8 @@ export class AdminService {
         if (css !== null) styles.push({ file: rel.split(path.sep).join("/"), css });
       }
     }
-    const findings = checkPages([...pages, ...styles]);
+    const archetype = effectiveDesignArchetype(read.manifest);
+    const findings = checkPages([...pages, ...styles], { archetype });
     const errors = findings.filter(f => f.level === "error").length;
     const warnings = findings.length - errors;
     return { designId: resolved.designId, pages: pages.length, stylesheets: styles.length, errors, warnings, findings };

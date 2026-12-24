@@ -206,6 +206,7 @@ export const CANVAS_CSS = `
 .dc-root[data-mode="move"] .dc-board-label { cursor: move; }
 .dc-root[data-mode="hand"] .dc-board-label { cursor: grab; }
 .dc-board.dc-focus .dc-board-frame, .dc-board.dc-focus .dc-board-image { outline: 2px solid var(--dc-accent); outline-offset: 2px; }
+.dc-root.dc-grayscale .dc-board-frame, .dc-root.dc-grayscale .dc-board-image { filter: grayscale(100%); }
 .dc-board-error { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
   padding: 24px; text-align: center; background: var(--dc-surface); border: 1px dashed var(--dc-border); }
 .dc-board-error-title { color: var(--dc-danger); font-size: var(--dc-font-base, 13px); font-weight: 600; }

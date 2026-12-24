@@ -23,6 +23,7 @@ export interface PageCanvasProps {
   /** The visible area under the top bar, in screen pixels: the page pans and fits inside it. */
   viewport: { width: number; height: number };
   viewMode: ViewMode;
+  grayscale?: boolean;
   measuredHeight: number | undefined;
   /** The page's own scale, as it last reported it; undefined until it first says. */
   zoom: number | undefined;
@@ -64,6 +65,7 @@ export function PageCanvas({
   html,
   viewport,
   viewMode,
+  grayscale = false,
   measuredHeight,
   zoom,
   pan,
@@ -136,7 +138,7 @@ export function PageCanvas({
           }}
         >
           <HtmlFrame
-            key={`${artboard.id}:${artboard.version}:${viewMode}`}
+            key={`${artboard.id}:${artboard.version}:${viewMode}:${grayscale ? "gray" : "color"}`}
             ref={onFrame}
             html={html}
             autoHeight={fixed ? false : { min: 160, max: 6000 }}

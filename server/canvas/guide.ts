@@ -165,12 +165,19 @@ and fix every error it reports.
 - Honest content: use real fields and real values; show \`—\` or "no data" rather than a fake \`0\`,
   and never fake a success message for a request that does not happen.
 - Type and colour: visible text at least 12px, body text at least 14px; body contrast at least 4.5:1
-  and icons, focus rings and field borders at least 3:1; do not use pure \`#000\` or \`#fff\` for large
-  surfaces. Put colour, type, spacing and radius in CSS custom properties on \`:root\`.
- - Controls: use \`<button>\` for actions and \`<a>\` for navigation; every icon-only button needs an
-   \`aria-label\`; every \`<img>\` needs \`alt\` (empty for decoration); touch targets on phone artboards
-   at least 44×44px; every clickable element (including buttons and controls your scripts render)
-   needs a \`data-dc-id\`.
+  (APCA Lc >= 75 primary, >= 60 secondary, >= 55 muted) and icons, focus rings and field borders at
+  least 3:1; keep surface/canvas separation readable on ordinary displays (OKLCH ΔL >= 0.025 or
+  border >= 2px). Put colour, type, spacing and radius in CSS custom properties on \`:root\` or a
+  shared \`tokens.css\` (for \`archetype: "ui"\`, \`design_check\` flags hardcoded color literals outside
+  \`:root\` and enforces APCA/WCAG/OKLCH contrast; you can scaffold a verified \`tokens.css\` with
+  \`design_create(..., theme: "minimal-tool" | "tactile-playful")\`). Use the canvas Grayscale toggle
+  (\`Shift+M\` on desktop, overflow menu on phone) to verify the 3-second visual focal point.
+- Controls: use \`<button>\` for actions and \`<a>\` for navigation (never bare \`<div onclick>\`);
+  never disable viewport pinch-zoom (\`user-scalable=no\` / \`maximum-scale=1\`); avoid Tailwind
+  arbitrary magic values (\`p-[13px]\`, \`text-[#555]\`); every icon-only button needs an
+  \`aria-label\`; every \`<img>\` needs \`alt\` (empty for decoration); touch targets on phone artboards
+  at least 44×44px; every clickable element (including buttons and controls your scripts render)
+  needs a \`data-dc-id\`.
 - Phone-readable: in the phone viewer's 手机 view an artboard without a fixed height is laid out at
   ~390px wide, so it must have a narrow-screen layout (see "Phone and narrow screens") with no
   horizontal overflow; the default 电脑 view shows the desktop layout at the designed width.

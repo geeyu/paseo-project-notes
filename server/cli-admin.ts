@@ -7,6 +7,7 @@ import { runMcpStdio } from "./mcp-stdio";
 import { CliError, type CliDeps, type ParsedArgs } from "./cli";
 import { linkEntityTypeSchema, linkRelationSchema, linkRoleSchema } from "../shared/links";
 import { designArchetypeSchema, designLifecycleStateSchema } from "../shared/canvas/design";
+import { uiTokenThemeSchema } from "../shared/admin-contract";
 import { statusSchema, workTypeSchema } from "../shared/schema";
 import { poolColorSchema } from "../shared/taxonomy-schema";
 
@@ -48,6 +49,7 @@ export const ADMIN_VALUE_OPTIONS = [
   "lifecycle",
   "query",
   "design",
+  "theme",
 ] as const;
 
 export const ADMIN_FLAG_OPTIONS = [
@@ -66,7 +68,7 @@ const ADMIN_USAGE = `Management API CLI commands (all support --json):
   notes task <ls|show|create|update|status|done|delete|restore> [--project <poolId>] [--work-type requirement|bug|chore] [--repo <id>] [--parent <id>] [--link-design <ref>] [--json]
   notes idea <ls|add|archive|to-task|to-design> [--archetype diagram|spec|ui] [--slug <s>] [--project <poolId>] [--keep-idea] [--json]
   notes prompt <ls|show|create|update|render|delete> [--var k=v] [--tags t1,t2] [--json]
-  notes design <ls|show|create|check|submit-review|start-revision|archive|unarchive|rename|share> [--slug <s>] [--title <t>] [--archetype diagram|spec|ui] [--project <poolId>] [--task <id>] [--workspace <id>] [--local] [--json]
+  notes design <ls|show|create|check|submit-review|start-revision|archive|unarchive|rename|share> [--slug <s>] [--title <t>] [--archetype diagram|spec|ui] [--theme minimal-tool|tactile-playful] [--project <poolId>] [--task <id>] [--workspace <id>] [--local] [--json]
   notes space <ls|show|sync-designs> [<workspaceId>] [<taskId>] [--json]
   notes link <ls|add|rm> [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--role primary|reference] [--json]
   notes migrate [--dry-run|--apply] [--json]
@@ -489,11 +491,13 @@ export async function runAdminCli(
       const title = args.values.get("title") ?? slug;
       if (!slug || !title) throw new CliError("design create requires --slug <slug> --title <title>");
       const archetype = args.values.has("archetype") ? designArchetypeSchema.parse(args.values.get("archetype")) : "diagram";
+      const theme = args.values.has("theme") ? uiTokenThemeSchema.parse(args.values.get("theme")) : undefined;
       const taskIds = splitCsv(args.values.get("task"));
       const data = await service.createDesign({
         slug,
         title,
         archetype,
+        ...(theme ? { theme } : {}),
         description: await readBody(args, deps),
         projectId: args.values.get("pool") ?? args.values.get("project") ?? null,
         taskIds,

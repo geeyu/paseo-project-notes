@@ -5,6 +5,7 @@
   "zoomIn": "Zoom in (⌘/Ctrl +)",
   "fit": "Fit to window (⌘/Ctrl+0)",
   "guides": "Layout guides (Shift+G)",
+  "grayscale": "Grayscale hierarchy (Shift+M)",
   "newDesign": "New design",
   "send": "Send",
   "addAnotherComment": "Add another",
@@ -173,6 +174,7 @@
   "shortcutZoomOut": "Zoom out",
   "shortcutFit": "Fit to window",
   "shortcutGuides": "Layout guides",
+  "shortcutGrayscale": "Grayscale hierarchy",
   "keySpace": "Space",
   "keyEnter": "Enter",
   "keyHover": "Hover",
@@ -399,5 +401,7 @@
   "desktopCommit": "Commit {{commit}}",
   "desktopNoDesign": "No design yet",
   "artboardPrev": "Previous block",
-  "artboardNext": "Next block"
+  "artboardNext": "Next block",
+  "menuGrayscaleOn": "Grayscale hierarchy",
+  "menuGrayscaleOff": "Exit grayscale"
 }

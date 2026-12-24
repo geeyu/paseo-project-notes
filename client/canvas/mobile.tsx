@@ -138,6 +138,7 @@ function MobileCanvasPanelBody({
   const [canvasHeight, setCanvasHeight] = useState(0);
   const [heights, setHeights] = useState<Record<string, number>>({});
   const [viewMode, setViewMode] = useState<ViewMode>("desktop");
+  const [grayscale, setGrayscale] = useState(false);
   const pendingCenter = useRef<Set<string>>(new Set());
   const [publishing, setPublishing] = useState(false);
   const [published, setPublished] = useState<{ slug: string; url: string; compareUrl: string | null; pdfUrl: string | null } | null>(null);
@@ -775,10 +776,14 @@ function MobileCanvasPanelBody({
   }
 
   function documentFor(artboard: ArtboardView): string {
-    const key = `${artboard.id}:${artboard.version}`;
+    const key = `${artboard.id}:${artboard.version}:${grayscale ? "gray" : "color"}`;
     const cached = documents.current.get(key);
     if (cached !== undefined) return cached;
-    const html = artboard.html === null ? "" : previewHtml(artboard.html);
+    let html = artboard.html === null ? "" : previewHtml(artboard.html);
+    if (grayscale && html) {
+      const grayStyle = "<style data-dc-grayscale=\"1\">html{filter:grayscale(100%)!important;}</style>";
+      html = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, `${grayStyle}</head>`) : `${grayStyle}${html}`;
+    }
     if (documents.current.size > 96) documents.current.clear();
     documents.current.set(key, html);
     return html;
@@ -803,6 +808,7 @@ function MobileCanvasPanelBody({
               html={artboard.html === null ? null : documentFor(artboard)}
               viewport={{ width: viewWidth, height: viewHeight }}
               viewMode={viewMode}
+              grayscale={grayscale}
               measuredHeight={heights[heightKey(artboard)]}
               zoom={pageScales.current[scaleKey(artboard)]}
               pan={pagePans.current[scaleKey(artboard)] ?? { x: 0, y: 0 }}
@@ -919,6 +925,12 @@ function MobileCanvasPanelBody({
         icon: "Layers",
         disabled: viewMode === "desktop",
         onPress: () => switchViewMode("desktop"),
+      });
+      actions.push({
+        key: "toggle-grayscale",
+        label: grayscale ? t("menuGrayscaleOff") : t("menuGrayscaleOn"),
+        icon: "Contrast",
+        onPress: () => setGrayscale((prev) => !prev),
       });
     }
     if (onSwitchDesign) actions.push({ key: "switch-design", label: t("menuSwitchDesign"), icon: "Layers", onPress: onSwitchDesign });

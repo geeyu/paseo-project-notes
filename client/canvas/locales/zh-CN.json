@@ -5,6 +5,7 @@
   "zoomIn": "放大（⌘/Ctrl +）",
   "fit": "适应窗口（⌘/Ctrl+0）",
   "guides": "布局参考线（Shift+G）",
+  "grayscale": "灰度层级检视（Shift+M）",
   "newDesign": "新建设计",
   "send": "发送",
   "addAnotherComment": "再加一条",
@@ -173,6 +174,7 @@
   "shortcutZoomOut": "缩小",
   "shortcutFit": "适应窗口",
   "shortcutGuides": "参考线",
+  "shortcutGrayscale": "灰度层级检视",
   "keySpace": "空格",
   "keyEnter": "回车",
   "keyHover": "悬停",
@@ -399,5 +401,7 @@
   "desktopCommit": "提交 {{commit}}",
   "desktopNoDesign": "还没有设计",
   "artboardPrev": "上一块",
-  "artboardNext": "下一块"
+  "artboardNext": "下一块",
+  "menuGrayscaleOn": "开启灰度层级检视",
+  "menuGrayscaleOff": "关闭灰度层级检视"
 }
