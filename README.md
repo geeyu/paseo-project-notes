@@ -1,6 +1,6 @@
 # Project Notes（项目）
 
-适用于 [Paseo](https://paseo.sh) 的项目管理、指令库与设计画布插件（版本 **0.21.0**，插件 ID `paseo-project-notes`）。
+适用于 [Paseo](https://paseo.sh) 的项目管理、指令库与设计画布插件（版本 **0.22.0**，插件 ID `paseo-project-notes`）。
 
 在 Paseo 内一站式管理跨项目任务、可复用指令、灵感记录与设计画布，支持直接从任务启动或排队编排 Agent，并内置只读设计分享服务与命令行工具 `bin/notes.mjs`——**开箱即用，不依赖任何外部私有工具、账号或额外服务**。
 

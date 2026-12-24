@@ -1,9 +1,15 @@
 # 变更记录
 
-## 未发布
+## 0.22.0 · 2026-12-25
 
-- **移除二级分组（模块）**：任务只归属一个需求池，「需求池 → 任务」单层分组；需求池恢复有序代码仓库绑定（`pool.repoIds`，第一个为默认仓库），新建任务、启动与 Space 解析都按需求池仓库顺序取值。筛选、搜索、看板范围、移动、对话页脚、AI 整理与工作流模板变量同步去掉模块概念；旧的 `taxonomy.json` 会在下次写入时丢掉 `modules` 字段，已有需求池仓库绑定保留。
-- 版本未发布。
+- **解耦领域模型与统一 12 工具 / CLI / Stdio MCP**：独立设计稿（`dsn-<8hex>/<slug>`）、全局指令库、Space 双锚点与 `links.json` 关联图，内置 `bin/notes.mjs` 与 `node bin/notes.mjs mcp`。
+- **6 套 APCA/WCAG/OKLCH 校验预设皮肤**：内置 `minimal-tool`、`tactile-playful`、`obsidian-dark`、`editorial-paper`、`glass-ios`、`high-contrast-pro`，自动生成合规 `tokens.css`。
+- **自然语言自动判型与粒度裁剪**：自动匹配流程图/单板 API/单板 DDL/四板技术方案/无限连线讲解画板/动效试验场/连贯 UI Demo，弹窗支持一键覆盖与皮肤色卡选择。
+- **无限连线讲解画板（Spatial Flow）与激光笔/画笔**：`design.json` 支持 `connections` 有向连线与 `storyOrder`；桌面白板与离线分享页均支持「分步讲解 (`S`)」边讲边引出下一个画框、分支跳转、激光笔 (`L`) 与临时画笔 (`D`)。
+- **一键演示模式 + 原生动效调试台 + 一键质检**：零评审壳全屏舞台、`window.__dcState` 跨画板同步状态桥、`demo.html` 直达分享、`1×/0.25×/0.1×` 慢放与真实 `prefers-reduced-motion` 开关，以及零外部依赖的内置质量门禁并一键挂入交付报告。
+- **开箱即用与通用 Skill**：内置 3 套通用工作流（`direct` / `design-first` / `tech-design`）、通用 Agent Skill（`skills/project-notes/SKILL.md`）与 `node bin/notes.mjs setup` 环境检查命令；零私人路径与零外部私有依赖。
+- **移除二级分组（模块）**：任务只归属一个需求池，「需求池 → 任务」单层分组；需求池恢复有序代码仓库绑定（`pool.repoIds`，第一个为默认仓库），新建任务、启动与 Space 解析都按需求池仓库顺序取值。
+- 版本 0.22.0。
 
 ## 0.21.0 · 2026-12-11
 

@@ -67,7 +67,7 @@ async function runExternalStaticUiGate(
   const cli = await resolveUiGateCli(env);
   if (!cli) {
     // i18n-ignore
-    return { status: "unavailable", message: "未检测到本机 ui-gate 工具链（已使用画布内置 APCA/WCAG/AST 硬门禁）", issues: [] };
+    return { status: "skipped", message: "已使用画布内置 AST / APCA / WCAG / OKLCH 质量门禁", issues: [] };
   }
   if (targetFiles.length === 0) {
     // i18n-ignore
@@ -185,7 +185,7 @@ export function renderGateReportHtml(title: string, output: RunDesignGateOutput)
       <div class="stat"><div class="stat-k">阻断 Error</div><div class="stat-v">${output.errors}</div></div>
       <div class="stat"><div class="stat-k">告警 Warning</div><div class="stat-v">${output.warnings}</div></div>
       <div class="stat"><div class="stat-k">检查画板数</div><div class="stat-v">${output.artboardCount}</div></div>
-      <div class="stat"><div class="stat-k">外部 ui-gate</div><div class="stat-v" style="font-size:14px;padding-top:4px">${escapeHtml(output.externalUiGate.status)}</div></div>
+      <div class="stat"><div class="stat-k">扩展门禁</div><div class="stat-v" style="font-size:14px;padding-top:4px">${escapeHtml(output.externalUiGate.status === "skipped" ? "内置模式" : output.externalUiGate.status)}</div></div>
     </section>
     <div class="meta">检查时间：${escapeHtml(output.checkedAt)} · ${escapeHtml(output.externalUiGate.message)}</div>
     <div class="table-wrap">
