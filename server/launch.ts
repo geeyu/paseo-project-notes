@@ -28,6 +28,7 @@ import { LinkStore } from "./links";
 import { designRef, parseDesignRef } from "../shared/links";
 import type { DesignArchetype } from "../shared/canvas/design";
 import { buildDesignLaunchPrompt, inferDesignIntent, type DesignIntentFocus } from "../shared/canvas/intent";
+import type { UiTokenTheme } from "../shared/canvas/themes";
 import { ENABLED_LABEL } from "../shared/canvas/prompts";
 import { formatSkillGuidance, resolveDesignStageSkills, type WorkflowStore } from "./workflows";
 
@@ -464,10 +465,10 @@ export class LaunchService {
    * (`repoMode: "none"` or when no Paseo repository exists).
    */
   async startStandaloneDesign(
-    input: { launchId: string; brief: string; poolId?: string; profileId?: string; archetype?: DesignArchetype; focus?: DesignIntentFocus; repoMode?: "auto" | "none" },
+    input: { launchId: string; brief: string; poolId?: string; profileId?: string; archetype?: DesignArchetype; focus?: DesignIntentFocus; theme?: UiTokenTheme; repoMode?: "auto" | "none" },
     paseo: Paseo,
   ): Promise<{ agentId: string; workspaceId: string }> {
-    const { launchId, brief, poolId, profileId, archetype, focus } = input;
+    const { launchId, brief, poolId, profileId, archetype, focus, theme } = input;
     const intent = inferDesignIntent(brief, { ...(archetype ? { archetype } : {}), ...(focus ? { focus } : {}) });
     const repoMode = input.repoMode ?? (!poolId && intent.suggestedRepoMode === "none" ? "none" : "auto");
     const listed = await this.projects.list(paseo).catch(() => []);
@@ -533,7 +534,7 @@ export class LaunchService {
     }
     const workflowConfig = await this.workflowConfig().catch(() => null);
     const skillGuidance = workflowConfig ? formatSkillGuidance(resolveDesignStageSkills(workflowConfig), workflowConfig.skills.mode) : "";
-    const promptBody = buildDesignLaunchPrompt(brief, intent);
+    const promptBody = buildDesignLaunchPrompt(brief, intent, theme);
     const agent = await paseo.workspaces.ref(workspace.id).agents.create({
       idempotencyKey: `project-notes:${launchId}:agent`,
       config: {

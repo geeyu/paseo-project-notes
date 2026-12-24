@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Platform, Pressable, SafeAreaView, Text, View, useWindowDimensions } from "react-native";
 import type { DesignArchetype } from "../shared/canvas/design";
 import { inferDesignIntent, type DesignIntentFocus } from "../shared/canvas/intent";
+import { UI_TOKEN_THEME_META, type UiTokenTheme } from "../shared/canvas/themes";
 import type { DesignLibraryEntryView } from "../shared/report";
 import { designLibraryCleanRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import { launchOptionsRpc } from "../shared/launch";
@@ -285,6 +286,7 @@ export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pool
   const [brief, setBrief] = useState("");
   const [archetypeOverride, setArchetypeOverride] = useState<DesignArchetype | "auto">("auto");
   const [focusOverride, setFocusOverride] = useState<DesignIntentFocus | null>(null);
+  const [themeOverride, setThemeOverride] = useState<UiTokenTheme | null>(null);
   const [pureDraw, setPureDraw] = useState(false);
   const [pureDrawTouched, setPureDrawTouched] = useState(false);
   const [poolId, setPoolId] = useState<string | null>(defaultPoolId);
@@ -296,7 +298,7 @@ export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pool
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (!open) return;
-    setBrief(initialBrief ?? ""); setArchetypeOverride("auto"); setFocusOverride(null); setPureDraw(false); setPureDrawTouched(false); setPoolId(defaultPoolId); setNoteId(null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setBusy(false); setError(null);
+    setBrief(initialBrief ?? ""); setArchetypeOverride("auto"); setFocusOverride(null); setThemeOverride(null); setPureDraw(false); setPureDrawTouched(false); setPoolId(defaultPoolId); setNoteId(null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setBusy(false); setError(null);
   }, [open, defaultPoolId, initialBrief]);
   const inferred = useMemo(
     () => inferDesignIntent(brief, {
@@ -312,6 +314,7 @@ export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pool
   const focusLabel = (focus: DesignIntentFocus) => {
     switch (focus) {
       case "diagram": return t("designGallery.focusDiagram");
+      case "spatial-flow": return t("designGallery.focusSpatialFlow");
       case "single-api": return t("designGallery.focusSingleApi");
       case "single-er": return t("designGallery.focusSingleEr");
       case "full-spec": return t("designGallery.focusFullSpec");
@@ -319,6 +322,16 @@ export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pool
       case "app-demo": return t("designGallery.focusAppDemo");
       case "single-ui": return t("designGallery.focusSingleUi");
       case "full-ui": return t("designGallery.focusFullUi");
+    }
+  };
+  const themeLabel = (id: UiTokenTheme) => {
+    switch (id) {
+      case "minimal-tool": return t("designGallery.themeMinimalTool");
+      case "tactile-playful": return t("designGallery.themeTactilePlayful");
+      case "obsidian-dark": return t("designGallery.themeObsidianDark");
+      case "editorial-paper": return t("designGallery.themeEditorialPaper");
+      case "glass-ios": return t("designGallery.themeGlassIos");
+      case "high-contrast-pro": return t("designGallery.themeHighContrastPro");
     }
   };
   const repoId = useMemo(() => {
@@ -348,6 +361,7 @@ export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pool
         profileId,
         archetype: inferred.archetype,
         focus: inferred.focus,
+        ...(themeOverride ? { theme: themeOverride } : {}),
         ...(pureDraw ? { repoMode: "none" as const } : {}),
       });
       await queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
@@ -358,7 +372,7 @@ export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pool
       setError(errorMessage(failure, t("designGallery.startFailed")));
     } finally { setBusy(false); }
   };
-  const chip = (key: string, label: string, selected: boolean, onPress: () => void, markName?: string) => <Pressable key={key} accessibilityRole="button" accessibilityLabel={label}
+  const chip = (key: string, label: string, selected: boolean, onPress: () => void, markName?: string, leading?: ReactNode) => <Pressable key={key} accessibilityRole="button" accessibilityLabel={label}
     accessibilityState={{ selected }} onPress={onPress}
     style={state => {
       const { pressed, hovered } = hoverable(state);
@@ -368,7 +382,7 @@ export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pool
         backgroundColor: selected ? toneColor(theme, "accent", "soft") : pressed || hovered ? colors.surface2 : colors.surface1,
       };
     }}>
-    {markName ? <ProjectMark theme={theme} name={markName} size={14} /> : null}
+    {leading ?? (markName ? <ProjectMark theme={theme} name={markName} size={14} /> : null)}
     <Text style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{label}</Text>
   </Pressable>;
   const dialogButton = (key: string, label: string, primary: boolean, disabled: boolean, onPress: () => void) => <Pressable key={key}
@@ -403,6 +417,7 @@ export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pool
             })}
             {([
               { id: "diagram" as const, focus: "diagram" as const, label: t("designGallery.archetypeDiagram") },
+              { id: "diagram" as const, focus: "spatial-flow" as const, label: t("designGallery.focusSpatialFlow") },
               { id: "spec" as const, focus: "single-api" as const, label: t("designGallery.focusSingleApi") },
               { id: "spec" as const, focus: "full-spec" as const, label: t("designGallery.archetypeSpec") },
               { id: "ui" as const, focus: "app-demo" as const, label: t("designGallery.archetypeUi") },
@@ -418,6 +433,22 @@ export function NewDesignDialog({ theme, open, defaultPoolId, initialBrief, pool
             ))}
           </View>
         </View>
+        {inferred.archetype === "ui" || inferred.focus === "spatial-flow" ? <View style={{ gap: space.xs }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.themeLabel")}</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+            {UI_TOKEN_THEME_META.map(meta => chip(
+              `theme:${meta.id}`,
+              themeLabel(meta.id),
+              (themeOverride ?? "minimal-tool") === meta.id,
+              () => setThemeOverride(meta.id),
+              undefined,
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+                <View style={{ width: 9, height: 9, borderRadius: 99, backgroundColor: meta.canvas, borderWidth: hairline, borderColor: colors.border }} />
+                <View style={{ width: 9, height: 9, borderRadius: 99, backgroundColor: meta.accent }} />
+              </View>,
+            ))}
+          </View>
+        </View> : null}
         <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: pureDraw }} accessibilityLabel={t("designGallery.pureDrawMode")}
           onPress={() => { setPureDrawTouched(true); setPureDraw(value => !value); }}
           style={state => {

@@ -6,6 +6,7 @@ import type { DesignView } from "../../shared/canvas/rpc";
 import { fromRuntimeSchema, HOST_CAPS, PROTOCOL_MARK, RUNTIME_REV, type LinkTitle, type RuntimeCommand } from "../../shared/canvas/runtime-protocol";
 import { toneColor } from "../kit";
 import { FONT } from "./desktop-report";
+import { createPresentationInk, INK_PALETTE, type PresentationInkController, type PresentationInkTool } from "./presentation-ink";
 import { buildSrcdoc } from "./runtime";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
@@ -56,10 +57,39 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
   const [pickerOpen, setPickerOpen] = useState(false);
   const [bootNonce, setBootNonce] = useState(0);
   const [stateKeysCount, setStateKeysCount] = useState(0);
+  const [inkTool, setInkTool] = useState<PresentationInkTool>("off");
+  const [inkColor, setInkColor] = useState<string>(INK_PALETTE[0]);
+  const [inkStrokes, setInkStrokes] = useState(0);
 
   // Shared cross-artboard state hosted in memory; synchronously bootstrapped on every board jump.
   const sharedStateRef = useRef<Record<string, unknown>>({});
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const stageRef = useRef<View | null>(null);
+  const inkRef = useRef<PresentationInkController | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS !== "web" || typeof document === "undefined") return;
+    const host = stageRef.current as unknown as HTMLElement | null;
+    if (!host || typeof host.append !== "function") return;
+    const ctrl = createPresentationInk(host, document, {
+      onChange(next) {
+        setInkTool(next.tool);
+        setInkColor(next.color);
+        setInkStrokes(next.strokeCount);
+      },
+    });
+    inkRef.current = ctrl;
+    return () => {
+      ctrl.destroy();
+      inkRef.current = null;
+    };
+  }, []);
+
+  const toggleInk = useCallback((next: PresentationInkTool) => {
+    const ctrl = inkRef.current;
+    if (!ctrl) return;
+    ctrl.setTool(ctrl.getTool() === next ? "off" : next);
+  }, []);
 
   useEffect(() => {
     if (!firstId) return;
@@ -233,7 +263,7 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
   );
 
   return (
-    <View testID="desktop-demo-stage" style={{ flex: 1, minHeight: 0, position: "relative" as never, backgroundColor: viewport === "mobile" ? colors.surface0 : "#ffffff" }}>
+    <View ref={stageRef} testID="desktop-demo-stage" style={{ flex: 1, minHeight: 0, position: "relative" as never, backgroundColor: viewport === "mobile" ? colors.surface0 : "#ffffff" }}>
       <View style={{
         flex: 1,
         minHeight: 0,
@@ -383,6 +413,29 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
             {SPEEDS.map(rate => pillBtn(`spd-${rate}`, `${rate}×`, speed === rate && !reduced, () => { setReduced(false); setSpeed(rate); }))}
             {pillBtn("replay", t("motionReplay"), false, replay, { icon: "RotateCcw" })}
             {pillBtn("reduced", t("motionReduced"), reduced, () => setReduced(v => !v), { icon: "EyeOff" })}
+
+            <View style={{ width: 1, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />
+
+            {pillBtn("ink-laser", t("inkLaser"), inkTool === "laser", () => toggleInk("laser"), { icon: "Crosshair" })}
+            {pillBtn("ink-pen", t("inkPen"), inkTool === "pen", () => toggleInk("pen"), { icon: "Pencil" })}
+            {inkTool === "pen" ? INK_PALETTE.map(hex => (
+              <Pressable
+                key={hex}
+                accessibilityRole="button"
+                accessibilityLabel={hex}
+                onPress={() => inkRef.current?.setColor(hex)}
+                style={{
+                  width: 16,
+                  height: 16,
+                  borderRadius: 99,
+                  backgroundColor: hex,
+                  borderWidth: inkColor === hex ? 2 : 1,
+                  borderColor: inkColor === hex ? colors.foreground : colors.border,
+                  marginHorizontal: 1,
+                }}
+              />
+            )) : null}
+            {inkStrokes > 0 ? pillBtn("ink-clear", t("inkClear"), false, () => inkRef.current?.clear(), { icon: "Trash2" }) : null}
 
             <View style={{ width: 1, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />
 

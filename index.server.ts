@@ -324,7 +324,7 @@ export default function contribute(server: PluginServerContext) {
       ...meta,
     };
   });
-  handle(designLibraryStartDesignRpc, async ({ brief, poolId, noteId, profileId, archetype, focus, repoMode }, { paseo }) => {
+  handle(designLibraryStartDesignRpc, async ({ brief, poolId, noteId, profileId, archetype, focus, theme, repoMode }, { paseo }) => {
     const launchId = `design-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
     const intent = inferDesignIntent(brief, { ...(archetype ? { archetype } : {}), ...(focus ? { focus } : {}) });
     if (noteId) {
@@ -337,7 +337,7 @@ export default function contribute(server: PluginServerContext) {
         : "design-first";
       const accepted = await orchestrateNote({
         launchId, sourceProjectId: note.projectId, itemId: note.id, projectId: note.projectId,
-        ...(profileId ? { profileId } : {}), workflow: preferredWorkflow, brief: buildDesignLaunchPrompt(brief, intent),
+        ...(profileId ? { profileId } : {}), workflow: preferredWorkflow, brief: buildDesignLaunchPrompt(brief, intent, theme),
       }, paseo);
       const settled = await waitForLaunch(launchId, paseo);
       if (settled.stage === "rejected" || settled.stage === "uncertain") throw new Error(settled.error ?? `设计启动失败：${settled.stage}`); // i18n-ignore
@@ -350,6 +350,7 @@ export default function contribute(server: PluginServerContext) {
       ...(profileId ? { profileId } : {}),
       archetype: intent.archetype,
       focus: intent.focus,
+      ...(theme ? { theme } : {}),
       ...(repoMode ? { repoMode } : {}),
     }, paseo);
   });

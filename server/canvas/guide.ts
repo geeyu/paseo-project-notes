@@ -144,9 +144,15 @@ before handing off and fix every error it reports.
   (APCA Lc >= 75 primary, >= 60 secondary, >= 55 muted) and icons, focus rings and field borders
   >= 3:1; keep surface/canvas separation readable on ordinary displays (OKLCH ΔL >= 0.025 or
   border >= 2px). For \`archetype: "ui"\`, scaffold a verified \`tokens.css\` with
-  \`design_create(..., theme: "minimal-tool" | "tactile-playful")\` and avoid hardcoded color literals
-  outside \`:root\`. Use the canvas Grayscale toggle (\`Shift+M\` on desktop, overflow menu on phone)
-  to verify the 3-second visual focal point.
+  \`design_create(..., theme: "minimal-tool" | "tactile-playful" | "obsidian-dark" | "editorial-paper" | "glass-ios" | "high-contrast-pro")\`
+  and avoid hardcoded color literals outside \`:root\`. Use the canvas Grayscale toggle (\`Shift+M\` on
+  desktop, overflow menu on phone) to verify the 3-second visual focal point.
+- Spatial storytelling flow boards: for mind-maps, architecture walkthroughs, or horizontal
+  branching flows, place artboards spatially with \`x\` / \`y\`, connect them via \`connections\`
+  (\`{ id, from, to, label?, style?, color?, fromPort?, toPort? }\`), and optionally set
+  \`storyOrder\`. On the infinite whiteboard (and exported offline share), presenters can press
+  \`S\` for progressive "reveal next" camera gliding, \`L\` for the laser pointer, and \`D\` for
+  ephemeral drawing ink.
 - Controls: use \`<button>\` for actions and \`<a>\` for navigation (never bare \`<div onclick>\`);
   never disable viewport pinch-zoom (\`user-scalable=no\` / \`maximum-scale=1\`); avoid Tailwind
   arbitrary magic values (\`p-[13px]\`, \`text-[#555]\`); icon-only buttons need \`aria-label\`;

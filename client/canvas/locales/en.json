@@ -421,5 +421,18 @@
   "gateAttachReport": "Attach report",
   "gateReportAttached": "Quality gate report attached to delivery",
   "gateViewReport": "Open report",
-  "gateCleanSummary": "All passed · 0 errors 0 warnings"
+  "gateCleanSummary": "All passed · 0 errors 0 warnings",
+  "storyToggle": "Story (S)",
+  "storyPrev": "Prev",
+  "storyNext": "Reveal next",
+  "storyOverview": "Fit all",
+  "storyReset": "Restart",
+  "storyExit": "Exit story",
+  "storyBranchPrefix": "Next",
+  "inkLaser": "Laser (L)",
+  "inkPen": "Pen (D)",
+  "inkHighlighter": "Highlight",
+  "inkUndo": "Undo",
+  "inkClear": "Clear",
+  "inkDone": "Done"
 }

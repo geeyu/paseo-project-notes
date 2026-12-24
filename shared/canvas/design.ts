@@ -108,6 +108,28 @@ export function artboardKind(artboard: Artboard): ArtboardKind {
   return artboard.kind ?? "html";
 }
 
+export const artboardPortSchema = z.enum(["auto", "right", "left", "top", "bottom"]);
+export type ArtboardPort = z.infer<typeof artboardPortSchema>;
+
+export const connectionStyleSchema = z.enum(["solid", "dashed", "emphasis"]);
+export type ConnectionStyle = z.infer<typeof connectionStyleSchema>;
+
+export const connectionColorSchema = z.enum(["default", "accent", "success", "danger"]);
+export type ConnectionColor = z.infer<typeof connectionColorSchema>;
+
+/** A directional connector arrow linking two artboards on the infinite spatial whiteboard. */
+export const artboardConnectionSchema = z.object({
+  id: slugSchema,
+  from: slugSchema,
+  to: slugSchema,
+  label: z.string().max(80).optional(),
+  style: connectionStyleSchema.optional(),
+  color: connectionColorSchema.optional(),
+  fromPort: artboardPortSchema.optional(),
+  toPort: artboardPortSchema.optional(),
+});
+export type ArtboardConnection = z.infer<typeof artboardConnectionSchema>;
+
 export const manifestSchema = z
   .object({
     version: z.literal(1),
@@ -121,6 +143,10 @@ export const manifestSchema = z
     /** Structured summary for the overview page; description is the fallback. */
     overview: designOverviewSchema.optional(),
     artboards: z.array(artboardSchema).min(1).max(48),
+    /** Directional edges connecting artboards into a spatial flow / mind-map / storytelling board. */
+    connections: z.array(artboardConnectionSchema).max(160).optional(),
+    /** Optional guided storytelling sequence of artboard IDs for progressive reveal on the whiteboard. */
+    storyOrder: z.array(slugSchema).max(48).optional(),
     /** Controls the canvas shows beside the design, each driving a CSS custom property. */
     tweaks: tweaksListSchema.optional(),
   })
@@ -159,6 +185,24 @@ export const manifestSchema = z
     manifest.artboards.forEach((artboard, index) => {
       if (artboard.pairWith !== undefined && (!ids.has(artboard.pairWith) || artboard.pairWith === artboard.id)) {
         ctx.addIssue({ code: "custom", path: ["artboards", index, "pairWith"], message: `pairWith must name another artboard, not ${artboard.pairWith}` });
+      }
+    });
+    const connIds = new Set<string>();
+    manifest.connections?.forEach((conn, index) => {
+      if (connIds.has(conn.id)) {
+        ctx.addIssue({ code: "custom", path: ["connections", index, "id"], message: `Duplicate connection id ${conn.id}` });
+      }
+      connIds.add(conn.id);
+      if (!ids.has(conn.from)) {
+        ctx.addIssue({ code: "custom", path: ["connections", index, "from"], message: `Connection from must name an artboard, not ${conn.from}` });
+      }
+      if (!ids.has(conn.to) || conn.to === conn.from) {
+        ctx.addIssue({ code: "custom", path: ["connections", index, "to"], message: `Connection to must name another artboard, not ${conn.to}` });
+      }
+    });
+    manifest.storyOrder?.forEach((boardId, index) => {
+      if (!ids.has(boardId)) {
+        ctx.addIssue({ code: "custom", path: ["storyOrder", index], message: `storyOrder entry must name an artboard, not ${boardId}` });
       }
     });
   });

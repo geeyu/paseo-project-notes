@@ -24,16 +24,19 @@ English and Simplified Chinese are built in. The device language is used unless 
 
 Turn on "One-tap send" in a prompt's details to show it as a short pill above every agent's composer; more than three fold into one menu pill. A tap sends immediately when the agent is idle, unloaded, or accepts mid-turn messages; otherwise it asks whether to wait for the current turn/approval or send now. Prompts with variables open their fill form. The ordered list is a host setting shared across devices.
 
-## Design canvas and one-click sharing
+## Design canvas, spatial storytelling and one-click sharing
 
 - Review multi-stage artboards, attached reports and open decisions in the desktop three-column workbench or mobile reader, drop element-anchored comments, lock baseline snapshots (`v1.0`, `v1.1`) and sync revisions to dev agents.
-- Clicking **Share** on a design gallery card or inside the canvas workbench publishes through the same built-in read-only share server, applies your configured share address (LAN IP, localhost, or custom origin), and copies the link directly to the clipboard.
-- Exported single-design share pages auto-measure each artboard's rendered height inside the sandboxed iframe so tall desktop and mobile pages scroll cleanly without bottom truncation. Manage active shares, stop links immediately, configure share addresses or export offline static folders from **Share manager**.
+- Choose from six built-in APCA/WCAG/OKLCH verified preset UI themes (`minimal-tool`, `tactile-playful`, `obsidian-dark`, `editorial-paper`, `glass-ios`, `high-contrast-pro`) and auto-routed design scopes (single-board API, schema/DDL, spatial flow board, motion lab, or cohesive app demo).
+- Infinite spatial flow boards connect artboards with directional arrows and optional `storyOrder`, enabling progressive "reveal next" storytelling (`S`), fading laser pointer (`L`), and ephemeral drawing ink (`D`) on both the desktop whiteboard and offline shares.
+- One-click Demo Mode opens a full-bleed zero-chrome stage with cross-board `window.__dcState`, live `1× / 0.25× / 0.1×` slow-motion, `dc:replay` and real `prefers-reduced-motion` controls; built-in AST/APCA/WCAG quality gating attaches verification reports directly to delivery.
+- Clicking **Share** on a design gallery card or inside the canvas workbench publishes through the built-in read-only share server (producing both `index.html` and direct `demo.html`), applies your configured share address, and copies the link directly to the clipboard.
 
 ## Starting work and task status
 
 - Tasks display live agents started from them (running, needs you, done unread, error, idle) along with sub-agent counts and last activity, driven by Paseo's agent directory and plugin launch records without waking unloaded agents.
-- Configurable workflows in plugin settings control Space reuse (`per-task`, `per-pool`, `per-repo`), concurrency limits, role-to-profile mappings and optional local skill directories. Shipped defaults are completely generic with no hardcoded private workflow or external tool.
+- Configurable workflows in plugin settings ship three generic built-in presets (`direct`, `design-first`, `tech-design`) with empty default skill lists, letting teams control Space reuse (`per-task`, `per-pool`, `per-repo`), concurrency limits, role-to-profile mappings and optionally attach their own local skills.
+- Ships a bundled generic skill (`skills/project-notes/SKILL.md`), unified CLI (`node bin/notes.mjs setup` / `--help`), and Stdio MCP server (`node bin/notes.mjs mcp`) with zero private dependencies.
 
 ## Data, CLI and privacy
 

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   artboardChangeKindSchema,
+  artboardConnectionSchema,
   artboardSchema,
   attachedReportFormatSchema,
   attachedReportKindSchema,
@@ -12,6 +13,7 @@ import {
   slugSchema,
   stageSchema,
 } from "./canvas/design";
+import { UI_TOKEN_THEMES, uiTokenThemeSchema, type UiTokenTheme } from "./canvas/themes";
 import { tweaksListSchema } from "./canvas/tweaks";
 import { linkEntityTypeSchema, linkRelationSchema, linkRoleSchema } from "./links";
 import { dueSchema, kindSchema, statusSchema, tagsSchema, workTypeSchema } from "./schema";
@@ -292,14 +294,13 @@ export type PmLinkInput = z.input<typeof pmLinkInputSchema>;
 
 // ---- 8. design_create ----------------------------------------------------------------
 
-export const uiTokenThemeSchema = z.enum(["minimal-tool", "tactile-playful"]);
-export type UiTokenTheme = z.infer<typeof uiTokenThemeSchema>;
+export { UI_TOKEN_THEMES, uiTokenThemeSchema, type UiTokenTheme };
 
 export const adminDesignCreateInputSchema = z.object({
   slug: slugSchema.describe("Folder slug, e.g. payment-flow or pricing-page"),
   title: z.string().min(1).max(200).describe("Human-readable design title"),
   archetype: designArchetypeSchema.optional().describe("diagram (single SVG/flowchart/ER), spec (tech architecture/API), or ui (interactive screens)"),
-  theme: uiTokenThemeSchema.optional().describe("Optional verified UI token preset (minimal-tool | tactile-playful): writes tokens.css into the design folder and links it in placeholder HTML"),
+  theme: uiTokenThemeSchema.optional().describe("Optional verified UI token preset (minimal-tool | tactile-playful | obsidian-dark | editorial-paper | glass-ios | high-contrast-pro): writes tokens.css into the design folder and links it in placeholder HTML"),
   kind: designKindSchema.optional().describe("prototype, wireframe, one-pager, slides or other; inferred from archetype when omitted"),
   description: z.string().max(4000).optional(),
   overview: designOverviewSchema.optional(),
@@ -312,6 +313,8 @@ export const adminDesignCreateInputSchema = z.object({
     .min(1)
     .max(48)
     .describe("Artboards to scaffold; file defaults to <id>.html and width defaults to 1440"),
+  connections: z.array(artboardConnectionSchema).max(160).optional().describe("Optional directional connector arrows linking artboards into a spatial flow / mind-map storytelling board"),
+  storyOrder: z.array(slugSchema).max(48).optional().describe("Optional guided presentation order of artboard IDs for progressive reveal on the infinite whiteboard"),
   projectId: z.string().max(512).nullable().optional().describe("Optional project/pool id to associate"),
   taskIds: z.array(z.string().uuid()).max(20).optional().describe("Optional task ids to associate (empty array = standalone design)"),
   bindCurrentSpace: z.boolean().default(true).describe("Attach this design to the current Space in links.json so it shows immediately in the chat footer"),
@@ -532,8 +535,8 @@ export const CORE_TOOL_SPECS: ReadonlyArray<{
     name: "design_create",
     domain: "design",
     kind: "write",
-    summary: "Create a standalone or linked design (archetype: diagram | spec | ui) using an independent dsn-<id> folder; supports optional verified UI token preset (--theme minimal-tool|tactile-playful) and binds to current Space by default without requiring a task or repo.",
-    cliEquivalent: "notes design create --slug <slug> --title <title> [--archetype diagram|spec|ui] [--theme minimal-tool|tactile-playful] [--project <id>] [--task <id>]",
+    summary: "Create a standalone or linked design (archetype: diagram | spec | ui) using an independent dsn-<id> folder; supports 6 verified UI token presets (--theme) and optional spatial connectors/storyOrder for infinite storytelling flow boards.",
+    cliEquivalent: "notes design create --slug <slug> --title <title> [--archetype diagram|spec|ui] [--theme minimal-tool|tactile-playful|obsidian-dark|editorial-paper|glass-ios|high-contrast-pro] [--project <id>] [--task <id>]",
     guards: ["Zero mandatory task or repo binding", "Automatically registers design_space link when bindCurrentSpace=true"],
     schema: adminDesignCreateInputSchema,
   },

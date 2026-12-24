@@ -50,6 +50,25 @@
             "role": "orchestrator"
           }
         ]
+      },
+      "tech-design": {
+        "name": "先技术方案再实现",
+        "stages": [
+          {
+            "id": "spec",
+            "skills": [],
+            "labels": {
+              "design-canvas/enabled": "true"
+            },
+            "role": "designer"
+          },
+          {
+            "id": "implement",
+            "skills": [],
+            "after": "spec",
+            "role": "orchestrator"
+          }
+        ]
       }
     }
   },

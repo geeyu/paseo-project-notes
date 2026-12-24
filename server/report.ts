@@ -10,6 +10,7 @@ import {
   type ReportExportRequest, type ReportExportRequestInput, type ReportLaunch, type ReportNote, type ReportOverview, type ReportStage,
   type ReportSpacePage, type ReportWorkflow,
 } from "../shared/report";
+import { artboardConnectionSchema, type ArtboardConnection } from "../shared/canvas/design";
 import { injectDesignShareFrameScript, renderDemoRedirectHtml } from "../shared/design-share-html";
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
 import { atomicWriteJson } from "./atomic-io";
@@ -232,6 +233,8 @@ const artboardManifestSchema = z.looseObject({
   group: z.string().optional(),
   stageId: z.string().optional(),
   note: z.string().optional(),
+  x: z.number().optional(),
+  y: z.number().optional(),
 });
 
 const stageManifestSchema = z.looseObject({
@@ -261,6 +264,8 @@ const manifestSchema = z.looseObject({
   overview: overviewManifestSchema.optional(),
   stages: z.array(stageManifestSchema).optional(),
   artboards: z.array(artboardManifestSchema).default([]),
+  connections: z.array(artboardConnectionSchema).optional(),
+  storyOrder: z.array(z.string().min(1)).optional(),
 });
 
 const SUMMARY_MAX_CHARS = 240;
@@ -283,6 +288,8 @@ export interface DesignManifestData {
   stages?: ReportStage[];
   stageTitles?: string[];
   artboards: ReportArtboard[];
+  connections?: ArtboardConnection[];
+  storyOrder?: string[];
 }
 
 /** Reads design.json; artboards with a path that could climb out of the design folder are dropped. */
@@ -306,6 +313,8 @@ export async function readDesignManifest(designDir: string): Promise<DesignManif
       ...(artboard.group ? { group: artboard.group } : {}),
       ...(artboard.stageId ? { stageId: artboard.stageId } : {}),
       ...(artboard.note ? { note: artboard.note } : {}),
+      ...(typeof artboard.x === "number" ? { x: Math.trunc(artboard.x) } : {}),
+      ...(typeof artboard.y === "number" ? { y: Math.trunc(artboard.y) } : {}),
     }));
   const rawOverview = result.data.overview;
   const overview: ReportOverview | undefined = rawOverview ? {
@@ -347,6 +356,8 @@ export async function readDesignManifest(designDir: string): Promise<DesignManif
     ...(stages.length ? { stages } : {}),
     ...(stageTitles.length ? { stageTitles } : {}),
     artboards,
+    ...(result.data.connections?.length ? { connections: result.data.connections } : {}),
+    ...(result.data.storyOrder?.length ? { storyOrder: result.data.storyOrder } : {}),
   };
 }
 
@@ -687,6 +698,8 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
       workflow: extras.workflow,
       ...(extras.reports.length ? { reports: extras.reports } : {}),
       artboards: manifest.artboards.map(artboard => ({ ...artboard, relPath: `${exportPath}/${artboard.file}` })),
+      ...(manifest.connections?.length ? { connections: manifest.connections } : {}),
+      ...(manifest.storyOrder?.length ? { storyOrder: manifest.storyOrder } : {}),
       snapshotPath: `designs/${result.dir}`,
       exportPath,
       lastCommit: result.commit,
@@ -775,6 +788,8 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
           ...(manifest.overview ? { overview: manifest.overview } : {}),
           ...(manifest.stages?.length ? { stages: manifest.stages } : {}),
           artboards: manifest.artboards.map(artboard => ({ ...artboard, relPath: `${exportPath}/${artboard.file}` })),
+          ...(manifest.connections?.length ? { connections: manifest.connections } : {}),
+          ...(manifest.storyOrder?.length ? { storyOrder: manifest.storyOrder } : {}),
           snapshotPath: `designs/${key}/${slug}`,
           exportPath,
           lastCommit: candidate.lastCommit,

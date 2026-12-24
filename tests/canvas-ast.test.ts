@@ -153,7 +153,7 @@ describe("AST-backed canvas checkPages & htmlUsesCssVariable", () => {
       "</body></html>",
     ].join("\n");
 
-    for (const theme of ["minimal-tool", "tactile-playful"] as const) {
+    for (const theme of ["minimal-tool", "tactile-playful", "obsidian-dark", "editorial-paper", "glass-ios", "high-contrast-pro"] as const) {
       expect(
         checkPages(
           [

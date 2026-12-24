@@ -421,5 +421,18 @@
   "gateAttachReport": "挂入交付报告",
   "gateReportAttached": "质检报告已挂入交付章节",
   "gateViewReport": "查看报告",
-  "gateCleanSummary": "全部通过 · 0 阻断 0 告警"
+  "gateCleanSummary": "全部通过 · 0 阻断 0 告警",
+  "storyToggle": "讲解 (S)",
+  "storyPrev": "上一步",
+  "storyNext": "引出下一个",
+  "storyOverview": "看全局",
+  "storyReset": "重头讲",
+  "storyExit": "退出讲解",
+  "storyBranchPrefix": "引出",
+  "inkLaser": "激光笔 (L)",
+  "inkPen": "画笔 (D)",
+  "inkHighlighter": "荧光笔",
+  "inkUndo": "撤销",
+  "inkClear": "清屏",
+  "inkDone": "结束标注"
 }

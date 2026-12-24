@@ -3,6 +3,10 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildDesignLaunchPrompt, inferDesignIntent } from "../shared/canvas/intent";
+import { manifestSchema } from "../shared/canvas/design";
+import { UI_TOKEN_THEMES } from "../shared/canvas/themes";
+import { UI_TOKEN_PRESET_CSS } from "../server/canvas/generated-presets";
+import { computeStoryOrder, routeConnection } from "../client/canvas/spatial-flow";
 import { injectDesignShareFrameScript, renderDemoRedirectHtml, renderDesignShareHtml } from "../shared/design-share-html";
 import { buildSrcdoc } from "../client/canvas/runtime";
 import { previewHtml } from "../client/canvas/preview";
@@ -51,7 +55,15 @@ describe("auto-intent routing and scope trimming", () => {
     const motion = inferDesignIntent("设计一套按钮微交互和弹窗转场动效");
     expect(motion.archetype).toBe("ui");
     expect(motion.focus).toBe("motion-lab");
-    expect(buildDesignLaunchPrompt("微交互动效", motion)).toContain("--dc-motion-scale");
+    const motionPrompt = buildDesignLaunchPrompt("微交互动效", motion, "obsidian-dark");
+    expect(motionPrompt).toContain("--dc-motion-scale");
+    expect(motionPrompt).toContain('theme="obsidian-dark"');
+    expect(motionPrompt).not.toContain("design/references/");
+
+    const spatial = inferDesignIntent("做一个无限横屏连线讲解画板，讲清整个订单履约架构");
+    expect(spatial.archetype).toBe("diagram");
+    expect(spatial.focus).toBe("spatial-flow");
+    expect(buildDesignLaunchPrompt("订单履约讲解", spatial)).toContain("connections");
 
     const demo = inferDesignIntent("帮我设计一个订单管理后台");
     expect(demo.archetype).toBe("ui");
@@ -192,5 +204,59 @@ describe("one-click quality gate RPC & demo.html export bundle", () => {
     expect(indexHtml).toContain('id="demo-capsule"');
     expect(indexHtml).toContain('data-demo-speed="0.1"');
     expect(renderDesignShareHtml(built.snapshot, built.snapshot.designs[0]!)).toContain('id="view-demo"');
+  });
+
+  it("validates all 6 built-in themes, spatial connectors/storyOrder, and offline spatial whiteboard export", async () => {
+    expect(UI_TOKEN_THEMES).toHaveLength(6);
+    for (const id of UI_TOKEN_THEMES) {
+      expect(UI_TOKEN_PRESET_CSS[id]).toContain("--color-bg-canvas");
+      expect(UI_TOKEN_PRESET_CSS[id]).toContain("--color-accent-primary");
+    }
+
+    const parsed = manifestSchema.parse({
+      version: 1,
+      title: "连线讲解测试",
+      kind: "one-pager",
+      archetype: "diagram",
+      artboards: [
+        { id: "n1", title: "01 痛点", file: "n1.html", width: 900, height: 600, x: 0, y: 80 },
+        { id: "n2", title: "02 架构", file: "n2.html", width: 900, height: 600, x: 1120, y: 80 },
+        { id: "n3", title: "03 落地", file: "n3.html", width: 900, height: 600, x: 2240, y: 80 },
+      ],
+      connections: [
+        { id: "e1", from: "n1", to: "n2", label: "拆解架构", color: "accent", style: "emphasis" },
+        { id: "e2", from: "n2", to: "n3", label: "工程落地", color: "success" },
+      ],
+      storyOrder: ["n1", "n2", "n3"],
+    });
+    expect(computeStoryOrder(["n1", "n2", "n3"], parsed.connections, parsed.storyOrder)).toEqual(["n1", "n2", "n3"]);
+    const routed = routeConnection(
+      parsed.connections![0]!,
+      { x: 0, y: 80, width: 900, height: 600 },
+      { x: 1120, y: 80, width: 900, height: 600 },
+    );
+    expect(routed.d).toMatch(/^M 900\.0 380\.0 C /);
+    expect(routed.labelX).toBeCloseTo(1010, 0);
+
+    expect(() => manifestSchema.parse({
+      ...parsed,
+      connections: [{ id: "bad", from: "n1", to: "n1" }],
+    })).toThrow();
+
+    const dir = await tempDir("notes-spatial-src-");
+    await writeFile(join(dir, "design.json"), JSON.stringify(parsed));
+    await writeFile(join(dir, "n1.html"), "<!doctype html><html><body><h1>N1</h1></body></html>");
+    await writeFile(join(dir, "n2.html"), "<!doctype html><html><body><h1>N2</h1></body></html>");
+    await writeFile(join(dir, "n3.html"), "<!doctype html><html><body><h1>N3</h1></body></html>");
+    const exportRoot = await tempDir("notes-spatial-exp-");
+    const built = await buildExport(
+      { scope: "design", designDir: dir, key: "dsn-spatial", slug: "flow-demo", title: "连线讲解测试" },
+      { root: exportRoot },
+    );
+    const html = await readFile(join(built.dir, "index.html"), "utf8");
+    expect(html).toContain('id="view-spatial"');
+    expect(html).toContain('id="spatial-edges"');
+    expect(html).toContain('id="ink-overlay"');
+    expect(html).toContain('"connections":[{"id":"e1"');
   });
 });

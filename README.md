@@ -12,11 +12,12 @@
 
 - **多项目看板与独立筛选栏**：按项目目录组织任务、指令和灵感，支持三列看板 / 列表切换与移动端分页；工具栏下方提供可折叠的独立筛选栏，高频项（项目目录、需要处理、需求/缺陷/杂项、重点）一键切换。
 - **防误触状态管理**：卡片与列表行上的状态图标为只读指示，避免误点改状态；将任务标记为「已完成」前统一弹窗二次确认，防止意外触发 Space 归档。
-- **任务启动与工作流编排**：支持「保存待办」「创建并开始」与「选智能体…」；复用 Paseo 宿主配置的 Agent Profiles，支持在插件设置中自定义空间策略、角色映射、工作流阶段与本地技能目录（默认全部为通用配置，不内置私有流程）。
-- **设计画布与分章评审**：桌面三栏工作台与手机端沉浸阅读器，支持分章画板浏览、元素打点批注、待决策项拍板、基线版本锁定（`v1.0` / `v1.1`）与变更增量同步给开发 Agent。
-- **一键分享与离线导出**：内置只读局域网分享服务与离线静态 HTML 导出，**设计列表卡片与画布内共用同一套发布链路，点击分享即生成链接并自动复制到剪贴板**；支持在「分享管理」中切换局域网 / 本机 / 自定义访问地址、查看监听网卡或即时停止分享。
-- **指令库与一键发送胶囊**：支持 `{{变量}}` 模板、原生跨端「填入输入框」（桌面 / 网页 / 手机端及分屏均可用，带撤销）、输入框胶囊与常用指令「一键发送」；内置防打断发送队列并对接 Paseo 原生 `AgentQueue`，Agent 运行中或待审批时不会直接打断当前回合。
-- **命令行工具（CLI）**：内置 `bin/notes.mjs`，供 Agent 或终端脚本读写看板、更新任务状态、发布或停止分享，与插件共用跨进程文件锁。
+- **基础流程编排（开箱即用，支持按需挂载自定义 Skill）**：内置 **3 套通用工作流**（`direct` 通用直接实现、`design-first` 先设计再实现、`tech-design` 先技术方案再实现），自动按自然语言需求判型（单板 API / ER 建模 / 架构图 / 连线讲解画板 / 动效试验场 / 连贯 UI Demo），默认不绑定任何私有流程；你随时可在插件设置中挂载自己的本地 Skill。
+- **6 套 APCA/WCAG 校验预设皮肤**：内置 `minimal-tool`（极简工具）、`tactile-playful`（温暖触感）、`obsidian-dark`（深邃暗色）、`editorial-paper`（纸感画报）、`glass-ios`（轻透液态）、`high-contrast-pro`（高对比专业），一键生成合规 `tokens.css`。
+- **无限连线讲解画板（Spatial Flow）+ 激光笔/画笔**：支持在 `design.json` 中用 `x/y` 坐标与 `connections` / `storyOrder` 编排分支流程与思维导图式大画板；白板模式与离线分享页均支持 **「分步讲解 (`S`)」边讲边引出下一个画框**、**激光笔 (`L`)** 与 **临时画笔 (`D`)**。
+- **一键演示 + 原生动效调试台 + 一键质检**：零评审壳全屏体验连贯 Demo（支持跨画板 `window.__dcState` 状态桥与 `demo.html` 直达链接），内置 `1× / 0.25× / 0.1×` 慢放、重播、真实 `prefers-reduced-motion` 模拟，以及零外部依赖的 AST / APCA / WCAG / OKLCH 一键质量门禁。
+- **内置通用 Skill + CLI + Stdio MCP**：附带可独立复用的通用 [skills/project-notes/SKILL.md](skills/project-notes/SKILL.md)、命令行工具 `bin/notes.mjs` 与标准 MCP 服务（`node bin/notes.mjs mcp`），运行 `node bin/notes.mjs setup` 即可检查环境并获取配置。
+- **指令库与一键发送胶囊**：支持 `{{变量}}` 模板、原生跨端「填入输入框」（带撤销）、输入框胶囊与常用指令「一键发送」；内置防打断发送队列。
 - **多语言支持**：内置简体中文与英文（默认跟随系统），支持在 `$PASEO_HOME/plugin-data/paseo-project-notes/locales/` 下添加自定义语言包。
 
 ---
@@ -112,23 +113,30 @@ paseo plugin ls paseo-project-notes
 - **工作流设置**：在 Paseo「设置 → 插件 → 项目」中可自定义 Space 复用策略（`per-task` / `per-pool` / `per-repo`）、并发上限、角色对应的 Agent Profile、工作流阶段与自定义技能目录，并支持导入/导出工作流配置。
 - **语言设置**：在「设置 → 插件 → 项目 → 语言」选择「跟随系统」、简体中文或英文；也可复制 `$PASEO_HOME/plugin-data/paseo-project-notes/locales/templates/` 下的模板添加自定义语言。
 
-### 6. 命令行工具（CLI）
+### 6. 命令行工具（CLI）、MCP 与内置通用 Skill
 
-插件目录内附带构建后的 `bin/notes.mjs`（通过 Git 安装时可用 `paseo plugin ls paseo-project-notes --json` 查看实际安装目录）：
+插件目录内附带构建后的 `bin/notes.mjs` 与一份完全通用的 Agent 指南 [skills/project-notes/SKILL.md](skills/project-notes/SKILL.md)（不含任何私人定制规则）。安装后可先运行环境自检：
 
 ```sh
+# 1. 检查 Node (>=22) / Paseo (>=0.22.0) 版本并输出 MCP 配置与内置皮肤清单
+node bin/notes.mjs setup
+
+# 2. （可选，给 Claude Code / Cursor / Codex 等外部 Agent 使用）安装通用 Skill 到 ~/.agents/skills/
+node bin/notes.mjs setup --install-skill
+
+# 3. 启动标准 Stdio MCP 服务（Paseo 会话内已自动注入全部 12 工具，无需手配）
+node bin/notes.mjs mcp
+
+# 4. 常用 CLI 命令（全部支持 --json）
 node bin/notes.mjs --help
-node bin/notes.mjs projects
-node bin/notes.mjs list --project inbox --kind task
-node bin/notes.mjs add --project inbox --title "待整理的任务" --high --body-file - <<'EOF'
-多行任务说明…
-EOF
-node bin/notes.mjs update <ITEM_ID> --status doing
-node bin/notes.mjs done <ITEM_ID>
-node bin/notes.mjs report list
+node bin/notes.mjs overview --json
+node bin/notes.mjs design create --slug my-flow --title "系统连线讲解" --archetype diagram --theme minimal-tool --json
+node bin/notes.mjs design check <designId> --json
+node bin/notes.mjs design share <designId> --json
 ```
 
 > 隐私提示：命令行参数对同主机其他用户可见，传递敏感或长文本正文时请使用 `--body-file -` 通过标准输入传入，不要直接写在 `--body` 或 `--title` 中。
+> 自定义风格提示：内置 3 套工作流（`direct` / `design-first` / `tech-design`）默认 `skills: []`，你可以随时在「设置 → 插件 → 项目 → 工作流」中绑定自己的私人设计/研发 Skill。
 
 ---
 

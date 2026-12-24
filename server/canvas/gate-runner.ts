@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import { access, readFile } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { artboardKind, effectiveDesignArchetype } from "../../shared/canvas/design";
@@ -42,7 +41,6 @@ const UI_GATE_CLI_ENTRY = ["cli", "mjs"].join(".");
 async function resolveUiGateCli(env: Record<string, string | undefined>): Promise<string | null> {
   const candidates = [
     env.UI_GATE_HOME ? path.join(env.UI_GATE_HOME, "src", UI_GATE_CLI_ENTRY) : null,
-    path.join(homedir(), "space", "code", "geeyu", "tools", "ui-gate", "src", UI_GATE_CLI_ENTRY),
   ].filter((value): value is string => Boolean(value));
   for (const candidate of candidates) {
     try {

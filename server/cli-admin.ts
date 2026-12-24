@@ -1,5 +1,8 @@
 import { execFile } from "node:child_process";
+import { copyFile, mkdir, readFile, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { AdminService, getAdminSchemaManifest } from "./admin-service";
@@ -22,6 +25,7 @@ export const ADMIN_COMMANDS = new Set([
   "link",
   "migrate",
   "meta",
+  "setup",
   "mcp",
 ]);
 
@@ -60,15 +64,17 @@ export const ADMIN_FLAG_OPTIONS = [
   "include-archived",
   "keep-idea",
   "no-bind-space",
+  "install-skill",
 ] as const;
 
 const ADMIN_USAGE = `Management API CLI commands (all support --json):
+  notes setup [--install-skill] [--json]
   notes overview [--scope context|all] [--workspace <id>] [--json]
   notes project <ls|create|update|delete> [--name <n>] [--color <c>] [--repos id1,id2] [--json]
   notes task <ls|show|create|update|status|done|delete|restore> [--project <poolId>] [--work-type requirement|bug|chore] [--repo <id>] [--parent <id>] [--link-design <ref>] [--json]
   notes idea <ls|add|archive|to-task|to-design> [--archetype diagram|spec|ui] [--slug <s>] [--project <poolId>] [--keep-idea] [--json]
   notes prompt <ls|show|create|update|render|delete> [--var k=v] [--tags t1,t2] [--json]
-  notes design <ls|show|create|check|submit-review|start-revision|archive|unarchive|rename|share> [--slug <s>] [--title <t>] [--archetype diagram|spec|ui] [--theme minimal-tool|tactile-playful] [--project <poolId>] [--task <id>] [--workspace <id>] [--local] [--json]
+  notes design <ls|show|create|check|submit-review|start-revision|archive|unarchive|rename|share> [--slug <s>] [--title <t>] [--archetype diagram|spec|ui] [--theme minimal-tool|tactile-playful|obsidian-dark|editorial-paper|glass-ios|high-contrast-pro] [--project <poolId>] [--task <id>] [--workspace <id>] [--local] [--json]
   notes space <ls|show|sync-designs> [<workspaceId>] [<taskId>] [--json]
   notes link <ls|add|rm> [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--role primary|reference] [--json]
   notes migrate [--dry-run|--apply] [--json]
@@ -141,6 +147,60 @@ export async function runAdminCli(
   },
 ): Promise<number> {
   const { emit, readBody } = helpers;
+
+  if (args.command === "setup") {
+    const cliEntry = fileURLToPath(import.meta.url);
+    const pluginRoot = path.basename(path.dirname(cliEntry)) === "bin" ? path.resolve(path.dirname(cliEntry), "..") : path.resolve(path.dirname(cliEntry), "..");
+    const bundledSkill = path.join(pluginRoot, "skills", "project-notes", "SKILL.md");
+    const hasBundledSkill = await stat(bundledSkill).then(s => s.isFile()).catch(() => false);
+    const nodeMajor = Number(process.versions.node.split(".")[0] ?? 0);
+    const nodeOk = nodeMajor >= 22;
+    let paseoVersion: string | null = null;
+    try {
+      const { stdout } = await promisify(execFile)("paseo", ["--version"], { env: deps.env as NodeJS.ProcessEnv, timeout: 4000 });
+      paseoVersion = stdout.trim() || null;
+    } catch {
+      paseoVersion = null;
+    }
+    const installTarget = path.join(deps.env.HOME || homedir(), ".agents", "skills", "project-notes", "SKILL.md");
+    let skillInstalled = false;
+    if (args.flags.has("install-skill")) {
+      if (!hasBundledSkill) throw new CliError(`Bundled skill not found at ${bundledSkill}`);
+      await mkdir(path.dirname(installTarget), { recursive: true });
+      await copyFile(bundledSkill, installTarget);
+      skillInstalled = true;
+    }
+    const manifest = getAdminSchemaManifest();
+    const pkgMeta: { requirements?: { paseo?: string; app?: string } } = await readFile(path.join(pluginRoot, "paseo-plugin.json"), "utf8")
+      .then(s => JSON.parse(s) as { requirements?: { paseo?: string; app?: string } })
+      .catch(() => ({}));
+    const reqPaseo = pkgMeta.requirements?.paseo ?? ">=0.22.0";
+    const reqApp = pkgMeta.requirements?.app ?? ">=0.22.0";
+    const data = {
+      pluginId: manifest.pluginId,
+      pluginVersion: manifest.pluginVersion,
+      pluginRoot,
+      cliPath: path.join(pluginRoot, "bin", "notes.mjs"),
+      requirements: { node: ">=22", paseo: reqPaseo, app: reqApp },
+      detected: { node: process.versions.node, nodeOk, paseo: paseoVersion },
+      bundledSkill: hasBundledSkill ? bundledSkill : null,
+      skillInstalledTo: skillInstalled ? installTarget : null,
+      mcpConfig: { command: "node", args: [path.join(pluginRoot, "bin", "notes.mjs"), "mcp"] },
+      builtinThemes: ["minimal-tool", "tactile-playful", "obsidian-dark", "editorial-paper", "glass-ios", "high-contrast-pro"],
+    };
+    const lines = [
+      `Project Notes (${manifest.pluginId} v${manifest.pluginVersion}) — Environment & Setup`,
+      `  Node.js:       ${process.versions.node} (${nodeOk ? "OK, requires >=22" : "UPGRADE REQUIRED: >=22"})`,
+      `  Paseo CLI:     ${paseoVersion ?? "not found on PATH"} (requires Daemon ${reqPaseo}, App ${reqApp})`,
+      `  CLI Binary:    ${data.cliPath}`,
+      `  Bundled Skill: ${hasBundledSkill ? bundledSkill : "missing"}`,
+      ...(skillInstalled ? [`  Skill Copied:  ${installTarget}`] : hasBundledSkill ? [`  Install Skill: node "${data.cliPath}" setup --install-skill`] : []),
+      `  MCP Server:    node "${data.cliPath}" mcp`,
+      `  Preset Themes: ${data.builtinThemes.join(", ")}`,
+    ];
+    emit(lines.join("\n"), data);
+    return 0;
+  }
 
   if (args.command === "meta") {
     const sub = args.positionals[0];

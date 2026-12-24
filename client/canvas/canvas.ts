@@ -46,6 +46,8 @@ import { createDeliverController } from "./deliver-panel";
 import { createFeedController } from "./canvas-feeds";
 import { createCanvasHistory } from "./canvas-history";
 import { createTweaksController } from "./canvas-tweaks";
+import { createPresentationInk, INK_PALETTE, type PresentationInkTool } from "./presentation-ink";
+import { computeStoryOrder, renderEdgesSvg } from "./spatial-flow";
 
 export type { AgentStatus, CanvasApi, CanvasHandle, CanvasOptions, DesignList, Translate };
 
@@ -102,6 +104,15 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const grayscaleButton = button(t("grayscale"), "contrast", () => setGrayscale(!grayscale), "dc-btn dc-icon");
   grayscaleButton.dataset.testid = "design-canvas-grayscale";
   grayscaleButton.setAttribute("aria-pressed", "false");
+  const storyButton = button(t("storyToggle"), "story", () => toggleStory(), "dc-btn");
+  storyButton.dataset.testid = "design-canvas-story";
+  storyButton.setAttribute("aria-pressed", "false");
+  const laserButton = button(t("inkLaser"), "laser", () => toggleInkTool("laser"), "dc-btn dc-icon");
+  laserButton.dataset.testid = "design-canvas-laser";
+  laserButton.setAttribute("aria-pressed", "false");
+  const penButton = button(t("inkPen"), "pen", () => toggleInkTool("pen"), "dc-btn dc-icon");
+  penButton.dataset.testid = "design-canvas-pen";
+  penButton.setAttribute("aria-pressed", "false");
   const shortcutsButton = button(`${t("shortcutsTitle")} (?)`, "help", () => openShortcuts(), "dc-btn dc-icon");
   const deliverButton = button(t("deliver"), "send", () => deliver.toggle(), "dc-btn dc-icon");
   deliverButton.dataset.testid = "design-canvas-deliver";
@@ -112,6 +123,10 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   if (!options.embedded && !options.embeddedWorkspace) toolbar.append(picker, el("span", "dc-sep"));
   toolbar.append(
     modeSeg,
+    el("span", "dc-sep"),
+    storyButton,
+    laserButton,
+    penButton,
     el("span", "dc-sep"),
     zoomOut,
     zoomLabel,
@@ -132,9 +147,16 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const body = el("div", "dc-body");
   const viewport = el("div", "dc-viewport");
   const world = el("div", "dc-world");
+  const edgesSvg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+  edgesSvg.setAttribute("class", "dc-edges");
+  world.append(edgesSvg);
   const previewPill = el("div", "dc-preview-pill", t("runPill"));
   const interactPill = el("div", "dc-interact-pill", t("interactPill"));
-  viewport.append(world, previewPill, interactPill);
+  const storyBar = el("div", "dc-story-bar");
+  storyBar.hidden = true;
+  const inkBar = el("div", "dc-ink-bar");
+  inkBar.hidden = true;
+  viewport.append(world, previewPill, interactPill, storyBar, inkBar);
   const side = el("div", "dc-side");
   const sideHead = el("div", "dc-side-head");
   const sideTitle = el("span", "dc-side-head-title", t("streamTitle"));
@@ -366,13 +388,287 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     positionPopover();
   }
 
+  let viewAnimRaf = 0;
+  function cancelViewAnim(): void {
+    if (viewAnimRaf && win) {
+      win.cancelAnimationFrame(viewAnimRaf);
+      viewAnimRaf = 0;
+    }
+  }
+  function animateView(target: View, durationMs = 380): void {
+    cancelViewAnim();
+    const reduced = typeof win?.matchMedia === "function" && win.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || durationMs <= 0 || !win) {
+      setView(target, true);
+      return;
+    }
+    const start: View = { ...view };
+    const t0 = performance.now();
+    const step = (now: number) => {
+      const p = Math.min(1, (now - t0) / durationMs);
+      const ease = 1 - Math.pow(1 - p, 3);
+      view = {
+        x: start.x + (target.x - start.x) * ease,
+        y: start.y + (target.y - start.y) * ease,
+        zoom: start.zoom + (target.zoom - start.zoom) * ease,
+      };
+      userMoved = true;
+      pendingFocusBoardId = null;
+      applyView();
+      if (p < 1 && !destroyed) viewAnimRaf = win!.requestAnimationFrame(step);
+      else viewAnimRaf = 0;
+    };
+    viewAnimRaf = win.requestAnimationFrame(step);
+  }
+
   function setView(next: View, byUser: boolean): void {
+    cancelViewAnim();
     view = next;
     if (byUser) {
       userMoved = true;
       pendingFocusBoardId = null;
     }
     applyView();
+  }
+
+  // ---- Presentation Ink (Laser Pointer & Drawing Pen) & Progressive Storytelling -----------
+
+  let storyActive = false;
+  let storySequence: string[] = [];
+  let storyVisited: string[] = [];
+  let storyCursor = 0;
+  let storyRevealed = new Set<string>();
+  let newestEdgeId: string | null = null;
+
+  const ink = createPresentationInk(viewport, doc, {
+    onChange() { renderInkBar(); },
+  });
+
+  function toggleInkTool(next: PresentationInkTool): void {
+    const target: PresentationInkTool = ink.getTool() === next ? "off" : next;
+    ink.setTool(target);
+  }
+
+  function renderInkBar(): void {
+    const activeTool = ink.getTool();
+    laserButton.classList.toggle("dc-on", activeTool === "laser");
+    laserButton.setAttribute("aria-pressed", String(activeTool === "laser"));
+    penButton.classList.toggle("dc-on", activeTool === "pen" || activeTool === "highlighter");
+    penButton.setAttribute("aria-pressed", String(activeTool === "pen" || activeTool === "highlighter"));
+    inkBar.hidden = activeTool === "off" && !ink.hasStrokes();
+    inkBar.replaceChildren();
+    if (inkBar.hidden) return;
+    const laserMini = button(t("inkLaser"), "laser", () => toggleInkTool("laser"), `dc-btn${activeTool === "laser" ? " dc-on" : ""}`);
+    const penMini = button(t("inkPen"), "pen", () => toggleInkTool("pen"), `dc-btn${activeTool === "pen" ? " dc-on" : ""}`);
+    const hlMini = button(t("inkHighlighter"), null, () => toggleInkTool("highlighter"), `dc-btn${activeTool === "highlighter" ? " dc-on" : ""}`);
+    inkBar.append(laserMini, penMini, hlMini);
+    if (activeTool === "pen" || activeTool === "highlighter") {
+      inkBar.append(el("span", "dc-sep"));
+      for (const hex of INK_PALETTE) {
+        const sw = el("button", `dc-ink-swatch${ink.getColor() === hex ? " dc-on" : ""}`);
+        sw.type = "button";
+        sw.style.backgroundColor = hex;
+        sw.setAttribute("aria-label", hex);
+        sw.addEventListener("click", () => ink.setColor(hex));
+        inkBar.append(sw);
+      }
+    }
+    if (ink.hasStrokes()) {
+      inkBar.append(
+        el("span", "dc-sep"),
+        button(t("inkUndo"), "reopen", () => ink.undo(), "dc-btn"),
+        button(t("inkClear"), "trash", () => ink.clear(), "dc-btn"),
+      );
+    }
+    if (activeTool !== "off") {
+      inkBar.append(el("span", "dc-sep"), button(t("inkDone"), "close", () => ink.setTool("off"), "dc-btn"));
+    }
+  }
+
+  function boardCameraFor(boardId: string): View | null {
+    const board = boards.get(boardId);
+    if (!board?.placed) return null;
+    const { width, height } = viewportSize();
+    const padX = 88;
+    const padY = 96;
+    const fitW = (width - padX * 2) / Math.max(board.placed.width, 1);
+    const fitH = (height - padY * 2) / Math.max(Math.min(board.placed.height, 960), 1);
+    const zoom = Math.max(0.28, Math.min(1.08, Math.min(fitW, fitH)));
+    return {
+      zoom,
+      x: (width - board.placed.width * zoom) / 2 - board.placed.x * zoom,
+      y: Math.max(40, (height - Math.min(board.placed.height, 960) * zoom) / 2) - board.placed.y * zoom,
+    };
+  }
+
+  function renderSpatialEdges(): void {
+    const connections = design?.manifest?.connections ?? [];
+    const rects = new Map<string, { x: number; y: number; width: number; height: number }>();
+    for (const [id, b] of boards) {
+      if (b.placed) rects.set(id, b.placed);
+    }
+    const activeId = storyActive ? (storyVisited[storyCursor] ?? null) : null;
+    renderEdgesSvg({
+      svg: edgesSvg,
+      doc,
+      rects,
+      connections,
+      storyActive,
+      revealedIds: storyRevealed,
+      activeBoardId: activeId,
+      newestEdgeId,
+      onSelectTarget(targetId, edgeId) {
+        if (storyActive) {
+          revealAndFocusStoryBoard(targetId, edgeId);
+        } else {
+          const cam = boardCameraFor(targetId);
+          if (cam) animateView(cam, 360);
+          else focusBoard(targetId);
+        }
+      },
+    });
+    for (const [id, b] of boards) {
+      b.wrap.classList.toggle("dc-story-hidden", storyActive && !storyRevealed.has(id));
+      b.wrap.classList.toggle("dc-story-active", storyActive && id === activeId);
+    }
+  }
+
+  function revealAndFocusStoryBoard(boardId: string, viaEdgeId: string | null = null): void {
+    if (!boards.has(boardId)) return;
+    storyRevealed.add(boardId);
+    newestEdgeId = viaEdgeId;
+    const existingIdx = storyVisited.indexOf(boardId);
+    if (existingIdx >= 0 && existingIdx <= storyCursor) {
+      storyCursor = existingIdx;
+    } else {
+      storyVisited = [...storyVisited.slice(0, storyCursor + 1), boardId];
+      storyCursor = storyVisited.length - 1;
+    }
+    renderSpatialEdges();
+    renderStoryBar();
+    const cam = boardCameraFor(boardId);
+    if (cam) animateView(cam, 420);
+  }
+
+  function stepStory(delta: 1 | -1): void {
+    if (!storyActive) return;
+    if (delta < 0) {
+      if (storyCursor <= 0) return;
+      storyCursor -= 1;
+      newestEdgeId = null;
+      const targetId = storyVisited[storyCursor]!;
+      renderSpatialEdges();
+      renderStoryBar();
+      const cam = boardCameraFor(targetId);
+      if (cam) animateView(cam, 360);
+      return;
+    }
+    if (storyCursor < storyVisited.length - 1) {
+      storyCursor += 1;
+      newestEdgeId = null;
+      const targetId = storyVisited[storyCursor]!;
+      renderSpatialEdges();
+      renderStoryBar();
+      const cam = boardCameraFor(targetId);
+      if (cam) animateView(cam, 380);
+      return;
+    }
+    const curId = storyVisited[storyCursor];
+    const connections = design?.manifest?.connections ?? [];
+    const outgoing = connections.filter((c) => c.from === curId && !storyRevealed.has(c.to));
+    if (outgoing.length > 0) {
+      revealAndFocusStoryBoard(outgoing[0]!.to, outgoing[0]!.id);
+      return;
+    }
+    const nextUnvisited = storySequence.find((id) => !storyRevealed.has(id));
+    if (nextUnvisited) {
+      const edge = connections.find((c) => c.to === nextUnvisited && storyRevealed.has(c.from));
+      revealAndFocusStoryBoard(nextUnvisited, edge?.id ?? null);
+    } else {
+      const { width, height } = viewportSize();
+      animateView(fitView(contentBounds(), width, height), 420);
+    }
+  }
+
+  function renderStoryBar(): void {
+    storyButton.classList.toggle("dc-on", storyActive);
+    storyButton.setAttribute("aria-pressed", String(storyActive));
+    storyBar.hidden = !storyActive;
+    storyBar.replaceChildren();
+    if (!storyActive) return;
+
+    const curId = storyVisited[storyCursor] ?? storySequence[0] ?? null;
+    const curBoard = curId ? boards.get(curId) : null;
+    const connections = design?.manifest?.connections ?? [];
+    const outgoing = curId ? connections.filter((c) => c.from === curId) : [];
+    const hasMoreUnrevealed = storySequence.some((id) => !storyRevealed.has(id)) || storyCursor < storyVisited.length - 1;
+
+    const prevBtn = button(t("storyPrev"), "arrowLeft", () => stepStory(-1), "dc-btn");
+    prevBtn.disabled = storyCursor <= 0;
+    const pos = el(
+      "span",
+      "dc-story-pos",
+      `${storyRevealed.size}/${storySequence.length} · ${curBoard?.view.title ?? curId ?? ""}`,
+    );
+    storyBar.append(prevBtn, pos);
+
+    if (outgoing.length >= 2) {
+      for (const edge of outgoing.slice(0, 3)) {
+        const targetBoard = boards.get(edge.to);
+        const label = edge.label || targetBoard?.view.title || edge.to;
+        const bBtn = button(`${t("storyBranchPrefix")}: ${label}`, "arrowRight", () => revealAndFocusStoryBoard(edge.to, edge.id), "dc-btn dc-story-branch");
+        storyBar.append(bBtn);
+      }
+    } else {
+      const nextBtn = button(hasMoreUnrevealed ? t("storyNext") : t("storyOverview"), "arrowRight", () => stepStory(1), "dc-btn dc-primary");
+      storyBar.append(nextBtn);
+    }
+
+    storyBar.append(
+      el("span", "dc-sep"),
+      button(t("storyOverview"), "fit", () => {
+        const { width, height } = viewportSize();
+        animateView(fitView(contentBounds(), width, height), 400);
+      }, "dc-btn"),
+      button(t("storyReset"), "reopen", () => {
+        if (storySequence.length === 0) return;
+        storyRevealed = new Set([storySequence[0]!]);
+        storyVisited = [storySequence[0]!];
+        storyCursor = 0;
+        newestEdgeId = null;
+        renderSpatialEdges();
+        renderStoryBar();
+        const cam = boardCameraFor(storySequence[0]!);
+        if (cam) animateView(cam, 380);
+      }, "dc-btn"),
+      button(t("storyExit"), "close", () => toggleStory(false), "dc-btn"),
+    );
+  }
+
+  function toggleStory(force?: boolean): void {
+    const next = force ?? !storyActive;
+    storyActive = next;
+    if (!storyActive) {
+      newestEdgeId = null;
+      renderSpatialEdges();
+      renderStoryBar();
+      return;
+    }
+    const ids = design?.artboards.map((a) => a.id) ?? [];
+    if (ids.length === 0) {
+      storyActive = false;
+      renderStoryBar();
+      return;
+    }
+    storySequence = computeStoryOrder(ids, design?.manifest?.connections ?? [], design?.manifest?.storyOrder);
+    storyRevealed = new Set([storySequence[0]!]);
+    storyVisited = [storySequence[0]!];
+    storyCursor = 0;
+    newestEdgeId = null;
+    renderSpatialEdges();
+    renderStoryBar();
+    const cam = boardCameraFor(storySequence[0]!);
+    if (cam) animateView(cam, 420);
   }
 
   function contentBounds() {
@@ -472,6 +768,8 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     }
     if (!userMoved) fit();
     else applyView();
+    renderSpatialEdges();
+    if (storyActive) renderStoryBar();
   }
 
   function queueLayout(): void {
@@ -1385,9 +1683,21 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     else if (shift && (key === "M" || key === "m")) setGrayscale(!grayscale);
     else if (meta && (key === "z" || key === "Z")) void (shift ? history.redo() : history.undo());
     else if (!meta && !shift && key.toLowerCase() === "p") togglePreview();
+    else if (!meta && !shift && key.toLowerCase() === "s") toggleStory();
+    else if (!meta && !shift && key.toLowerCase() === "l") toggleInkTool("laser");
+    else if (!meta && !shift && key.toLowerCase() === "d") toggleInkTool("pen");
+    else if (!meta && !shift && key.toLowerCase() === "c" && (ink.getTool() !== "off" || ink.hasStrokes())) ink.clear();
+    else if (!meta && storyActive && key === "ArrowRight") stepStory(1);
+    else if (!meta && storyActive && key === "ArrowLeft") stepStory(-1);
+    else if (!meta && !shift && key === "0" && storyActive) {
+      const { width, height } = viewportSize();
+      animateView(fitView(contentBounds(), width, height), 380);
+    }
     else if (!meta && key === "?") openShortcuts();
     else if (key === "Escape") {
-      if (menu) closeMenu();
+      if (ink.getTool() !== "off") ink.setTool("off");
+      else if (storyActive) toggleStory(false);
+      else if (menu) closeMenu();
       else if (deliver.isOpen()) deliver.close();
       else if (modal) closeModal();
       else if (popover) closePopover();
@@ -2226,6 +2536,8 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     },
     destroy() {
       destroyed = true;
+      cancelViewAnim();
+      ink.destroy();
       history.flushAll();
       feeds.destroy();
       if (toastTimer) clearTimeout(toastTimer);

@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { attachedReportKindSchema, attachedReportMetaSchema, designArchetypeSchema, designLifecycleStateSchema } from "./canvas/design";
+import { artboardConnectionSchema, attachedReportKindSchema, attachedReportMetaSchema, designArchetypeSchema, designLifecycleStateSchema } from "./canvas/design";
 import { designIntentFocusSchema } from "./canvas/intent";
+import { uiTokenThemeSchema } from "./canvas/themes";
 import { escapeHtml, safeJsonForScript } from "./html-utils";
 import { renderDesignShareHtml } from "./design-share-html";
 import { statusSchema } from "./schema";
@@ -119,6 +120,8 @@ export const reportArtboardSchema = z.object({
   group: z.string().max(200).optional(),
   stageId: z.string().max(128).optional(),
   note: z.string().max(4000).optional(),
+  x: z.number().int().optional(),
+  y: z.number().int().optional(),
 });
 export type ReportArtboard = z.infer<typeof reportArtboardSchema>;
 
@@ -194,6 +197,8 @@ export const reportDesignSchema = z.object({
   workflow: reportWorkflowSchema.optional(),
   reports: z.array(reportAttachedReportSchema).optional(),
   artboards: z.array(reportArtboardSchema),
+  connections: z.array(artboardConnectionSchema).optional(),
+  storyOrder: z.array(z.string().max(128)).optional(),
   /** Relative to the design library root: `<key>/<slug>`. */
   snapshotPath: z.string().min(1).max(1024),
   /** Relative to the export bundle when the design files were copied; null for metadata-only entries. */
@@ -961,8 +966,10 @@ export const designLibraryStartDesignInputSchema = z.object({
   noteId: z.string().max(160).nullable().optional(),
   profileId: z.string().max(512).nullable().optional(),
   archetype: designArchetypeSchema.optional(),
-  /** Optional fine-grained intent focus (`single-api`, `motion-lab`, `app-demo`, etc.); auto-inferred when omitted. */
+  /** Optional fine-grained intent focus (`single-api`, `motion-lab`, `app-demo`, `spatial-flow`, etc.); auto-inferred when omitted. */
   focus: designIntentFocusSchema.optional(),
+  /** Optional verified preset UI token skin (`minimal-tool`, `tactile-playful`, `obsidian-dark`, `editorial-paper`, `glass-ios`, `high-contrast-pro`). */
+  theme: uiTokenThemeSchema.optional(),
   /** `"none"` creates a repo-less pure-drawing workspace without requiring a Git repository. */
   repoMode: z.enum(["auto", "none"]).optional(),
 });

@@ -375,4 +375,30 @@ export const CANVAS_CSS = `
 .dc-keys kbd { padding: 1px 6px; border-radius: 5px; border: 1px solid var(--dc-border); background: var(--dc-bg);
   color: var(--dc-fg); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 16px; }
 .dc-shortcut > span:last-child { color: var(--dc-muted); font-size: var(--dc-font-sm, 12px); }
+.dc-edges { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; z-index: 0; }
+.dc-edge { pointer-events: auto; }
+.dc-edge-draw { animation: dc-edge-flow 460ms cubic-bezier(0.2, 0, 0, 1) forwards; }
+@keyframes dc-edge-flow { from { stroke-dashoffset: var(--dc-edge-len, 300); } to { stroke-dashoffset: 0; } }
+.dc-board { transition: opacity 280ms cubic-bezier(0.2, 0, 0, 1), filter 280ms cubic-bezier(0.2, 0, 0, 1); }
+.dc-board.dc-story-hidden { opacity: 0.14; filter: grayscale(60%); pointer-events: none; }
+.dc-board.dc-story-active { outline: 3px solid var(--dc-accent); outline-offset: 6px; border-radius: 10px; }
+.dc-story-bar { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 48;
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: center; gap: 6px;
+  padding: 6px 10px; border-radius: 14px; border: 1px solid var(--dc-border);
+  background: var(--dc-surface); box-shadow: 0 12px 32px color-mix(in srgb, var(--dc-fg) 18%, transparent);
+  max-width: calc(100% - 28px); }
+.dc-story-bar[hidden] { display: none; }
+.dc-story-pos { font-size: 12px; font-weight: 600; color: var(--dc-fg); padding: 0 6px; font-variant-numeric: tabular-nums; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dc-story-branch { background: color-mix(in srgb, var(--dc-accent) 14%, transparent); color: var(--dc-accent); border-color: color-mix(in srgb, var(--dc-accent) 40%, transparent); font-weight: 600; }
+.dc-ink-bar { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); z-index: 48;
+  display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
+  border: 1px solid var(--dc-border); background: var(--dc-surface);
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--dc-fg) 16%, transparent); }
+.dc-ink-bar[hidden] { display: none; }
+.dc-ink-swatch { width: 18px; height: 18px; border-radius: 999px; border: 2px solid transparent; padding: 0; cursor: pointer; }
+.dc-ink-swatch.dc-on { border-color: var(--dc-fg); transform: scale(1.12); }
+@media (prefers-reduced-motion: reduce) {
+  .dc-edge-draw { animation: none; stroke-dashoffset: 0; }
+  .dc-board { transition: none; }
+}
 `;

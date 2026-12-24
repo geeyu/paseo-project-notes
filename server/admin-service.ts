@@ -1181,6 +1181,8 @@ export class AdminService {
       ...(input.overview ? { overview: input.overview } : {}),
       ...(input.stages ? { stages: input.stages } : {}),
       artboards: input.artboards.map(ab => ({ ...ab, file: ab.file ?? `${ab.id}.html` })),
+      ...(input.connections?.length ? { connections: input.connections } : {}),
+      ...(input.storyOrder?.length ? { storyOrder: input.storyOrder } : {}),
     });
 
     // Independent decoupled design key (`dsn-<8hex>`), never welded to task or cwd hash.

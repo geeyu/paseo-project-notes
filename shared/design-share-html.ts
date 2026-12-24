@@ -208,6 +208,17 @@ const L = {
   modeDeck: "演讲", // i18n-ignore
   modeSingle: "单页", // i18n-ignore
   modeDemo: "演示", // i18n-ignore
+  modeSpatial: "白板", // i18n-ignore
+  spatialStoryStart: "分步讲解", // i18n-ignore
+  spatialStoryNext: "引出下一个", // i18n-ignore
+  spatialStoryPrev: "上一步", // i18n-ignore
+  spatialStoryFit: "看全局", // i18n-ignore
+  spatialStoryReset: "重头讲", // i18n-ignore
+  spatialStoryExit: "退出讲解", // i18n-ignore
+  spatialBranchPrefix: "引出", // i18n-ignore
+  inkLaser: "激光笔", // i18n-ignore
+  inkPen: "画笔", // i18n-ignore
+  inkClear: "清屏", // i18n-ignore
   demoDesktop: "桌面", // i18n-ignore
   demoMobile: "手机 390", // i18n-ignore
   demoReplay: "重播", // i18n-ignore
@@ -532,7 +543,11 @@ export function renderDesignShareHtml(snapshot: ExportSnapshot, design: ReportDe
       height: artboard.height && artboard.height > 0 ? artboard.height : undefined,
       note: artboard.note ?? "",
       kind: artboard.kind ?? "html",
+      ...(typeof artboard.x === "number" ? { x: artboard.x } : {}),
+      ...(typeof artboard.y === "number" ? { y: artboard.y } : {}),
     })),
+    connections: design.connections ?? [],
+    storyOrder: design.storyOrder ?? [],
     reports: (design.reports ?? []).map(report => ({
       id: report.id,
       title: report.title,
@@ -1068,14 +1083,41 @@ html.kw-embed .comments-drawer { top: 40px; }
 
 .mobile-bar, .mobile-drawer { display: none; }
 
-/* Zero-chrome Interactive Demo Mode */
-body[data-view="demo"] { display: block !important; overflow: hidden; }
+/* Zero-chrome Interactive Demo Mode & Infinite Spatial Storytelling Whiteboard */
+body[data-view="demo"],
+body[data-view="spatial"][data-spatial-immersive="true"] { display: block !important; overflow: hidden; }
 body[data-view="demo"] .topbar,
 body[data-view="demo"] .sidebar,
 body[data-view="demo"] .mobile-bar,
-body[data-view="demo"] .comments-drawer { display: none !important; }
-body[data-view="demo"] .main { position: fixed; inset: 0; width: 100%; height: 100%; overflow: hidden; background: var(--t-bg-canvas); }
-#view-demo { position: relative; width: 100%; height: 100%; }
+body[data-view="demo"] .comments-drawer,
+body[data-view="spatial"][data-spatial-immersive="true"] .topbar,
+body[data-view="spatial"][data-spatial-immersive="true"] .sidebar,
+body[data-view="spatial"][data-spatial-immersive="true"] .mobile-bar,
+body[data-view="spatial"][data-spatial-immersive="true"] .comments-drawer { display: none !important; }
+body[data-view="demo"] .main,
+body[data-view="spatial"][data-spatial-immersive="true"] .main { position: fixed; inset: 0; width: 100%; height: 100%; overflow: hidden; background: var(--t-bg-canvas); }
+#view-demo, #view-spatial { position: relative; width: 100%; height: 100%; overflow: hidden; }
+.spatial-stage { position: relative; width: 100%; height: 100%; overflow: hidden; background-color: var(--t-bg-canvas); background-image: radial-gradient(color-mix(in srgb, var(--t-text-muted) 22%, transparent) 1px, transparent 1px); background-size: 24px 24px; cursor: grab; touch-action: none; }
+.spatial-stage.is-dragging { cursor: grabbing; }
+.spatial-world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.spatial-world.is-dragging iframe { pointer-events: none; }
+.spatial-edges { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; z-index: 0; }
+.spatial-edge { pointer-events: auto; cursor: pointer; }
+.spatial-edge-draw { animation: sp-edge-flow 460ms cubic-bezier(0.2, 0, 0, 1) forwards; }
+@keyframes sp-edge-flow { from { stroke-dashoffset: var(--sp-edge-len, 300); } to { stroke-dashoffset: 0; } }
+.spatial-node { position: absolute; border-radius: 12px; background: #fff; border: 1px solid var(--t-border-subtle); box-shadow: 0 10px 28px rgba(15, 23, 42, 0.1); transition: opacity 280ms cubic-bezier(0.2, 0, 0, 1), filter 280ms cubic-bezier(0.2, 0, 0, 1); }
+.spatial-node.is-hidden { opacity: 0.14; filter: grayscale(65%); pointer-events: none; }
+.spatial-node.is-active { outline: 3px solid var(--t-accent); outline-offset: 6px; }
+.spatial-node-label { position: absolute; left: 0; bottom: calc(100% + 10px); transform-origin: left bottom; font: 600 13px/1.2 var(--t-font-sans); color: var(--t-text-primary); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--t-bg-surface); border: 1px solid var(--t-border-subtle); box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08); cursor: pointer; }
+.spatial-node iframe { width: 100%; height: 100%; border: 0; display: block; border-radius: 11px; background: #fff; }
+.spatial-bar-wrap { position: fixed; bottom: 14px; left: 0; right: 0; display: flex; justify-content: center; pointer-events: none; z-index: 62; padding: 0 12px; }
+.ink-overlay { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 55; touch-action: none; }
+.ink-dot { width: 15px; height: 15px; border-radius: 999px; border: 2px solid transparent; padding: 0; cursor: pointer; }
+.ink-dot.active { border-color: var(--t-text-primary); transform: scale(1.15); }
+@media (prefers-reduced-motion: reduce) {
+  .spatial-edge-draw { animation: none; stroke-dashoffset: 0; }
+  .spatial-node { transition: none; }
+}
 .demo-stage { width: 100%; height: 100%; display: flex; align-items: stretch; justify-content: center; }
 .demo-stage.is-phone { align-items: center; padding: 16px; background: var(--t-bg-canvas); }
 .demo-frame-wrap { width: 100%; height: 100%; background: #fff; overflow: hidden; }
@@ -1221,7 +1263,7 @@ body[data-view="demo"] .main { position: fixed; inset: 0; width: 100%; height: 1
   <div class="top-right">
     <div class="segmented" role="tablist" aria-label="${L.viewModeLabel}">
       <button type="button" class="seg-btn" id="mode-overview" role="tab" data-goto="overview" title="${L.modeOverview} (1)">${L.modeOverview}</button>
-      ${allBoards.length ? `<button type="button" class="seg-btn active" id="mode-deck" role="tab" data-goto="deck" title="${L.modeDeck} (2)">${L.modeDeck}</button><button type="button" class="seg-btn" id="mode-single" role="tab" data-goto="single" title="${L.modeSingle} (3)">${L.modeSingle}</button><button type="button" class="seg-btn" id="mode-demo" role="tab" data-goto="demo" title="${L.modeDemo} (4)">${L.modeDemo}</button>` : ""}
+      ${allBoards.length ? `<button type="button" class="seg-btn active" id="mode-deck" role="tab" data-goto="deck" title="${L.modeDeck} (2)">${L.modeDeck}</button><button type="button" class="seg-btn" id="mode-single" role="tab" data-goto="single" title="${L.modeSingle} (3)">${L.modeSingle}</button><button type="button" class="seg-btn" id="mode-demo" role="tab" data-goto="demo" title="${L.modeDemo} (4)">${L.modeDemo}</button><button type="button" class="seg-btn" id="mode-spatial" role="tab" data-goto="spatial" title="${L.modeSpatial} (5)">${L.modeSpatial}</button>` : ""}
     </div>
     ${allBoards.length ? `<div id="zoom-controls" class="segmented hide-mobile" role="group" aria-label="${L.zoomModeLabel}">
       <button type="button" class="seg-btn active" id="zoom-fit" data-zoom="fit" title="${L.zoomFit} (f)">${L.zoomFit}</button>
@@ -1293,6 +1335,10 @@ body[data-view="demo"] .main { position: fixed; inset: 0; width: 100%; height: 1
         <button type="button" class="demo-btn" id="demo-replay">${L.demoReplay}</button>
         <button type="button" class="demo-btn" id="demo-reduced">${L.demoReduced}</button>
         <span class="demo-sep"></span>
+        <button type="button" class="demo-btn" data-ink-toggle="laser">${L.inkLaser}</button>
+        <button type="button" class="demo-btn" data-ink-toggle="pen">${L.inkPen}</button>
+        <button type="button" class="demo-btn" data-ink-clear hidden>${L.inkClear}</button>
+        <span class="demo-sep"></span>
         <button type="button" class="demo-btn" id="demo-reset">${L.demoReset}</button>
         <button type="button" class="demo-btn" id="demo-copy">${L.demoCopy}</button>
         <button type="button" class="demo-btn" id="demo-collapse" title="▾">▾</button>
@@ -1300,6 +1346,18 @@ body[data-view="demo"] .main { position: fixed; inset: 0; width: 100%; height: 1
       </div>
     </div>
   </section>
+
+  <section class="view" id="view-spatial" data-view="spatial">
+    <div class="spatial-stage" id="spatial-stage">
+      <div class="spatial-world" id="spatial-world">
+        <svg class="spatial-edges" id="spatial-edges"></svg>
+      </div>
+    </div>
+    <div class="spatial-bar-wrap">
+      <div class="demo-capsule" id="spatial-bar"></div>
+    </div>
+  </section>
+  <canvas class="ink-overlay" id="ink-overlay"></canvas>
 </main>
 
 ${commentsCount ? `<aside class="comments-drawer" id="comments-drawer" hidden>
@@ -1344,6 +1402,14 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   var modeDeckBtn = document.getElementById("mode-deck");
   var modeSingleBtn = document.getElementById("mode-single");
   var modeDemoBtn = document.getElementById("mode-demo");
+  var modeSpatialBtn = document.getElementById("mode-spatial");
+  var spatialStage = document.getElementById("spatial-stage");
+  var spatialWorld = document.getElementById("spatial-world");
+  var spatialEdges = document.getElementById("spatial-edges");
+  var spatialBar = document.getElementById("spatial-bar");
+  var inkCanvas = document.getElementById("ink-overlay");
+  var connections = data.connections || [];
+  var explicitStoryOrder = data.storyOrder || [];
   var demoStage = document.getElementById("demo-stage");
   var demoFrame = document.getElementById("demo-frame");
   var demoCapsule = document.getElementById("demo-capsule");
@@ -1497,6 +1563,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (modeDeckBtn) modeDeckBtn.classList.toggle("active", state.view === "deck");
     if (modeSingleBtn) modeSingleBtn.classList.toggle("active", state.view === "board");
     if (modeDemoBtn) modeDemoBtn.classList.toggle("active", state.view === "demo");
+    if (modeSpatialBtn) modeSpatialBtn.classList.toggle("active", state.view === "spatial");
     syncEmbedCrumb();
   }
   function showView(view) {
@@ -1891,6 +1958,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (kind === "overview") selectOverview(true);
     else if (kind === "deck") selectDeck(null, true);
     else if (kind === "single") selectBoard(state.boardId || (boards[0] && boards[0].id) || "", true);
+    else if (kind === "spatial") selectSpatial(false, true);
     else if (kind === "board") {
       if (state.view === "deck") { scrollDeckToBoard(id, true); setHash("#deck=" + encodeURIComponent(id)); if (mobileDrawer) mobileDrawer.hidden = true; }
       else selectBoard(id, true);
@@ -1932,6 +2000,15 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (event.key === "2" && boards.length) { event.preventDefault(); selectDeck(null, true); return; }
     if (event.key === "3" && boards.length) { event.preventDefault(); selectBoard(state.boardId || boards[0].id, true); return; }
     if (event.key === "4" && boards.length) { event.preventDefault(); selectDemo(state.boardId || null, true); return; }
+    if (event.key === "5" && boards.length) { event.preventDefault(); selectSpatial(false, true); return; }
+    if (event.key === "l" || event.key === "L") { event.preventDefault(); toggleShareInk("laser"); return; }
+    if (event.key === "d" || event.key === "D") { event.preventDefault(); toggleShareInk("pen"); return; }
+    if ((event.key === "c" || event.key === "C") && (inkState.tool !== "off" || inkState.strokes.length)) { event.preventDefault(); clearShareInk(); return; }
+    if (state.view === "spatial" && spatialStory.active && (event.key === " " || event.key === "ArrowRight")) { event.preventDefault(); stepSpatialStory(1); return; }
+    if (state.view === "spatial" && spatialStory.active && event.key === "ArrowLeft") { event.preventDefault(); stepSpatialStory(-1); return; }
+    if (state.view === "spatial" && event.key === "0") { event.preventDefault(); fitSpatial(true); return; }
+    if (event.key === "Escape" && inkState.tool !== "off") { event.preventDefault(); setShareInk("off"); return; }
+    if (event.key === "Escape" && state.view === "spatial" && spatialStory.active) { event.preventDefault(); exitSpatialStory(); return; }
     if (event.key === "Escape" && state.view === "demo") { event.preventDefault(); selectDeck(state.boardId, true); return; }
     if (event.key === "f" && (state.view === "deck" || state.view === "board")) { event.preventDefault(); setZoom(state.zoom === "fit" ? "actual" : "fit"); return; }
     if (event.key === "c" && commentsDrawer) { event.preventDefault(); toggleComments(); return; }
@@ -2175,11 +2252,522 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
       });
     }, { passive: true });
   }
+  // ---- Offline Presentation Ink (Laser Pointer + Marker Pen) ------------------------------------
+  var INK_COLORS = ["#ef4444", "#f59e0b", "#2563eb", "#16a34a"];
+  var inkState = { tool: "off", color: INK_COLORS[0], strokes: [], active: null, trail: [], cursor: null, raf: 0, w: 0, h: 0, dpr: 1 };
+  var inkCtx = inkCanvas && inkCanvas.getContext ? inkCanvas.getContext("2d") : null;
+  function resizeInk() {
+    if (!inkCanvas) return;
+    var w = Math.max(1, window.innerWidth || 1);
+    var h = Math.max(1, window.innerHeight || 1);
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (w === inkState.w && h === inkState.h && dpr === inkState.dpr) return;
+    inkState.w = w; inkState.h = h; inkState.dpr = dpr;
+    inkCanvas.width = Math.round(w * dpr);
+    inkCanvas.height = Math.round(h * dpr);
+    drawInk();
+  }
+  function drawInkStroke(s) {
+    if (!inkCtx || !s.points.length) return;
+    inkCtx.save();
+    inkCtx.lineCap = "round"; inkCtx.lineJoin = "round";
+    inkCtx.strokeStyle = s.color; inkCtx.lineWidth = s.width; inkCtx.globalAlpha = 0.94;
+    inkCtx.beginPath();
+    inkCtx.moveTo(s.points[0].x, s.points[0].y);
+    for (var i = 1; i < s.points.length; i += 1) inkCtx.lineTo(s.points[i].x, s.points[i].y);
+    inkCtx.stroke();
+    inkCtx.restore();
+  }
+  function drawInk() {
+    if (!inkCtx) return;
+    inkCtx.setTransform(inkState.dpr, 0, 0, inkState.dpr, 0, 0);
+    inkCtx.clearRect(0, 0, inkState.w, inkState.h);
+    for (var i = 0; i < inkState.strokes.length; i += 1) drawInkStroke(inkState.strokes[i]);
+    if (inkState.active) drawInkStroke(inkState.active);
+    var now = performance.now();
+    var ttl = 880;
+    inkState.trail = inkState.trail.filter(function (p) { return now - p.t < ttl; });
+    if (inkState.trail.length > 1) {
+      inkCtx.save();
+      inkCtx.lineCap = "round"; inkCtx.lineJoin = "round";
+      for (var j = 1; j < inkState.trail.length; j += 1) {
+        var a = inkState.trail[j - 1], b = inkState.trail[j];
+        var life = Math.max(0, 1 - (now - b.t) / ttl);
+        inkCtx.strokeStyle = "rgba(239,68,68," + (life * 0.34).toFixed(3) + ")";
+        inkCtx.lineWidth = Math.max(2, life * 12);
+        inkCtx.beginPath(); inkCtx.moveTo(a.x, a.y); inkCtx.lineTo(b.x, b.y); inkCtx.stroke();
+        inkCtx.strokeStyle = "rgba(254,226,226," + (life * 0.92).toFixed(3) + ")";
+        inkCtx.lineWidth = Math.max(1, life * 3.5);
+        inkCtx.beginPath(); inkCtx.moveTo(a.x, a.y); inkCtx.lineTo(b.x, b.y); inkCtx.stroke();
+      }
+      inkCtx.restore();
+    }
+    if (inkState.tool === "laser" && inkState.cursor) {
+      inkCtx.save();
+      var r = inkState.cursor.down ? 8 : 6;
+      var g = inkCtx.createRadialGradient(inkState.cursor.x, inkState.cursor.y, 1, inkState.cursor.x, inkState.cursor.y, r * 2.8);
+      g.addColorStop(0, "rgba(255,255,255,0.98)");
+      g.addColorStop(0.28, "rgba(239,68,68,0.95)");
+      g.addColorStop(0.6, "rgba(239,68,68,0.32)");
+      g.addColorStop(1, "rgba(239,68,68,0)");
+      inkCtx.fillStyle = g;
+      inkCtx.beginPath(); inkCtx.arc(inkState.cursor.x, inkState.cursor.y, r * 2.8, 0, Math.PI * 2); inkCtx.fill();
+      inkCtx.restore();
+    }
+    if (inkState.trail.length > 0) inkState.raf = requestAnimationFrame(drawInk);
+    else inkState.raf = 0;
+  }
+  function syncInkButtons() {
+    var btns = document.querySelectorAll("[data-ink-toggle]");
+    for (var i = 0; i < btns.length; i += 1) {
+      btns[i].classList.toggle("active", btns[i].getAttribute("data-ink-toggle") === inkState.tool);
+    }
+    var clears = document.querySelectorAll("[data-ink-clear]");
+    for (var j = 0; j < clears.length; j += 1) clears[j].hidden = inkState.strokes.length === 0;
+    if (state.view === "spatial") renderSpatialBar();
+  }
+  function setShareInk(next) {
+    inkState.tool = next;
+    inkState.active = null;
+    if (next !== "laser") inkState.cursor = null;
+    if (inkCanvas) {
+      inkCanvas.style.pointerEvents = next === "off" ? "none" : "auto";
+      inkCanvas.style.cursor = next === "laser" ? "none" : next === "pen" ? "crosshair" : "default";
+    }
+    drawInk();
+    syncInkButtons();
+  }
+  function toggleShareInk(t) { setShareInk(inkState.tool === t ? "off" : t); }
+  function clearShareInk() { inkState.strokes = []; inkState.active = null; inkState.trail = []; drawInk(); syncInkButtons(); }
+  if (inkCanvas) {
+    resizeInk();
+    window.addEventListener("resize", resizeInk);
+    inkCanvas.addEventListener("pointerdown", function (ev) {
+      if (inkState.tool === "off" || ev.button !== 0) return;
+      ev.preventDefault();
+      var pt = { x: ev.clientX, y: ev.clientY };
+      if (inkState.tool === "laser") {
+        inkState.cursor = { x: pt.x, y: pt.y, down: true };
+        inkState.trail.push({ x: pt.x, y: pt.y, t: performance.now() });
+        if (!inkState.raf) inkState.raf = requestAnimationFrame(drawInk);
+        return;
+      }
+      inkState.active = { color: inkState.color, width: 3.2, points: [pt] };
+      drawInk();
+    });
+    inkCanvas.addEventListener("pointermove", function (ev) {
+      if (inkState.tool === "off") return;
+      var pt = { x: ev.clientX, y: ev.clientY };
+      if (inkState.tool === "laser") {
+        inkState.cursor = { x: pt.x, y: pt.y, down: (ev.buttons & 1) === 1 };
+        inkState.trail.push({ x: pt.x, y: pt.y, t: performance.now() });
+        if (!inkState.raf) inkState.raf = requestAnimationFrame(drawInk);
+        return;
+      }
+      if (!inkState.active) return;
+      inkState.active.points.push(pt);
+      drawInk();
+    });
+    function finishInkStroke() {
+      if (inkState.tool === "laser") { if (inkState.cursor) inkState.cursor.down = false; return; }
+      if (!inkState.active) return;
+      inkState.strokes.push(inkState.active);
+      inkState.active = null;
+      drawInk();
+      syncInkButtons();
+    }
+    inkCanvas.addEventListener("pointerup", finishInkStroke);
+    inkCanvas.addEventListener("pointercancel", finishInkStroke);
+  }
+  document.addEventListener("click", function (ev) {
+    var tBtn = ev.target && ev.target.closest ? ev.target.closest("[data-ink-toggle]") : null;
+    if (tBtn) { toggleShareInk(tBtn.getAttribute("data-ink-toggle")); return; }
+    var cBtn = ev.target && ev.target.closest ? ev.target.closest("[data-ink-clear]") : null;
+    if (cBtn) { clearShareInk(); return; }
+  });
+
+  // ---- Infinite Spatial Whiteboard + Progressive Storytelling (reveal-next tour) ---------------
+  var spatialView = { x: 48, y: 64, zoom: 0.55, animRaf: 0, mounted: false, drag: null };
+  var spatialNodes = Object.create(null);
+  var spatialRects = Object.create(null);
+  var spatialStory = { active: false, immersive: false, seq: [], visited: [], cursor: 0, revealed: Object.create(null), newestEdgeId: null };
+
+  function computeShareStoryOrder() {
+    var ids = boards.map(function (b) { return b.id; });
+    var valid = Object.create(null);
+    for (var i = 0; i < ids.length; i += 1) valid[ids[i]] = true;
+    var out = [], seen = Object.create(null);
+    for (var j = 0; j < explicitStoryOrder.length; j += 1) {
+      var id = explicitStoryOrder[j];
+      if (valid[id] && !seen[id]) { seen[id] = true; out.push(id); }
+    }
+    if (connections.length && out.length < ids.length) {
+      var adj = Object.create(null), deg = Object.create(null);
+      for (var k = 0; k < ids.length; k += 1) { adj[ids[k]] = []; deg[ids[k]] = 0; }
+      for (var c = 0; c < connections.length; c += 1) {
+        var e = connections[c];
+        if (valid[e.from] && valid[e.to]) { adj[e.from].push(e.to); deg[e.to] += 1; }
+      }
+      var q = ids.filter(function (id) { return !seen[id] && deg[id] === 0; });
+      if (!q.length) { var first = ids.find(function (id) { return !seen[id]; }); if (first) q.push(first); }
+      while (q.length) {
+        var cur = q.shift();
+        if (seen[cur]) continue;
+        seen[cur] = true; out.push(cur);
+        for (var n = 0; n < adj[cur].length; n += 1) if (!seen[adj[cur][n]]) q.push(adj[cur][n]);
+      }
+    }
+    for (var m = 0; m < ids.length; m += 1) if (!seen[ids[m]]) { seen[ids[m]] = true; out.push(ids[m]); }
+    return out;
+  }
+  function applySpatialTransform() {
+    if (!spatialWorld) return;
+    spatialWorld.style.transform = "translate(" + spatialView.x + "px," + spatialView.y + "px) scale(" + spatialView.zoom + ")";
+    var showLbl = spatialView.zoom >= 0.18;
+    for (var i = 0; i < boards.length; i += 1) {
+      var node = spatialNodes[boards[i].id];
+      if (node && node.label) {
+        node.label.style.transform = "scale(" + (showLbl ? (1 / spatialView.zoom) : 1) + ")";
+        node.label.style.opacity = showLbl ? "1" : "0";
+      }
+    }
+  }
+  function animateSpatialTo(target, animate) {
+    if (spatialView.animRaf) { cancelAnimationFrame(spatialView.animRaf); spatialView.animRaf = 0; }
+    var reduced = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (!animate || reduced) {
+      spatialView.x = target.x; spatialView.y = target.y; spatialView.zoom = target.zoom;
+      applySpatialTransform();
+      return;
+    }
+    var sx = spatialView.x, sy = spatialView.y, sz = spatialView.zoom, t0 = performance.now(), dur = 400;
+    function tick(now) {
+      var p = Math.min(1, (now - t0) / dur);
+      var ease = 1 - Math.pow(1 - p, 3);
+      spatialView.x = sx + (target.x - sx) * ease;
+      spatialView.y = sy + (target.y - sy) * ease;
+      spatialView.zoom = sz + (target.zoom - sz) * ease;
+      applySpatialTransform();
+      if (p < 1) spatialView.animRaf = requestAnimationFrame(tick);
+      else spatialView.animRaf = 0;
+    }
+    spatialView.animRaf = requestAnimationFrame(tick);
+  }
+  function spatialBounds() {
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (var i = 0; i < boards.length; i += 1) {
+      var r = spatialRects[boards[i].id];
+      if (!r) continue;
+      if (r.x < minX) minX = r.x;
+      if (r.y - 44 < minY) minY = r.y - 44;
+      if (r.x + r.width > maxX) maxX = r.x + r.width;
+      if (r.y + r.height > maxY) maxY = r.y + r.height;
+    }
+    return isFinite(minX) ? { x: minX, y: minY, width: Math.max(1, maxX - minX), height: Math.max(1, maxY - minY) } : { x: 0, y: 0, width: 1200, height: 800 };
+  }
+  function fitSpatial(animate) {
+    if (!spatialStage) return;
+    var rect = spatialStage.getBoundingClientRect();
+    var vw = Math.max(320, rect.width || window.innerWidth), vh = Math.max(320, rect.height || window.innerHeight);
+    var b = spatialBounds(), pad = 64;
+    var z = Math.max(0.08, Math.min(1, Math.min((vw - pad * 2) / b.width, (vh - pad * 2) / b.height)));
+    animateSpatialTo({ zoom: z, x: (vw - b.width * z) / 2 - b.x * z, y: (vh - b.height * z) / 2 - b.y * z }, animate);
+  }
+  function focusSpatialNode(id, animate) {
+    if (!spatialStage || !spatialRects[id]) return;
+    var rect = spatialStage.getBoundingClientRect();
+    var vw = Math.max(320, rect.width || window.innerWidth), vh = Math.max(320, rect.height || window.innerHeight);
+    var r = spatialRects[id], padX = 76, padY = 88;
+    var z = Math.max(0.24, Math.min(1.05, Math.min((vw - padX * 2) / r.width, (vh - padY * 2) / Math.min(r.height, 920))));
+    animateSpatialTo({ zoom: z, x: (vw - r.width * z) / 2 - r.x * z, y: Math.max(44, (vh - Math.min(r.height, 920) * z) / 2) - r.y * z }, animate);
+  }
+  function renderSpatialEdges() {
+    if (!spatialEdges) return;
+    var NS = "http://www.w3.org/2000/svg";
+    while (spatialEdges.firstChild) spatialEdges.removeChild(spatialEdges.firstChild);
+    var activeId = spatialStory.active ? spatialStory.visited[spatialStory.cursor] : null;
+    for (var bi = 0; bi < boards.length; bi += 1) {
+      var bid = boards[bi].id, nd = spatialNodes[bid];
+      if (!nd) continue;
+      nd.el.classList.toggle("is-hidden", spatialStory.active && !spatialStory.revealed[bid]);
+      nd.el.classList.toggle("is-active", spatialStory.active && bid === activeId);
+    }
+    if (!connections.length) return;
+    var COLORS = { default: "#64748b", accent: "#2563eb", success: "#16a34a", danger: "#dc2626" };
+    var defs = document.createElementNS(NS, "defs");
+    Object.keys(COLORS).forEach(function (k) {
+      var mk = document.createElementNS(NS, "marker");
+      mk.setAttribute("id", "sp-arrow-" + k); mk.setAttribute("viewBox", "0 0 12 12");
+      mk.setAttribute("refX", "10"); mk.setAttribute("refY", "6"); mk.setAttribute("markerWidth", "10"); mk.setAttribute("markerHeight", "10"); mk.setAttribute("orient", "auto-start-reverse");
+      var p = document.createElementNS(NS, "path"); p.setAttribute("d", "M 1 1.5 L 10.5 6 L 1 10.5 z"); p.setAttribute("fill", COLORS[k]);
+      mk.appendChild(p); defs.appendChild(mk);
+    });
+    spatialEdges.appendChild(defs);
+    function anchorOf(r, side) {
+      if (side === "left") return { x: r.x, y: r.y + r.height / 2, nx: -1, ny: 0 };
+      if (side === "top") return { x: r.x + r.width / 2, y: r.y, nx: 0, ny: -1 };
+      if (side === "bottom") return { x: r.x + r.width / 2, y: r.y + r.height, nx: 0, ny: 1 };
+      return { x: r.x + r.width, y: r.y + r.height / 2, nx: 1, ny: 0 };
+    }
+    for (var ci = 0; ci < connections.length; ci += 1) {
+      var conn = connections[ci], fr = spatialRects[conn.from], tr = spatialRects[conn.to];
+      if (!fr || !tr) continue;
+      var bothRev = !spatialStory.active || (spatialStory.revealed[conn.from] && spatialStory.revealed[conn.to]);
+      var isHint = spatialStory.active && conn.from === activeId && !spatialStory.revealed[conn.to];
+      if (spatialStory.active && !bothRev && !isHint) continue;
+      var dx = (tr.x + tr.width / 2) - (fr.x + fr.width / 2), dy = (tr.y + tr.height / 2) - (fr.y + fr.height / 2);
+      var sPort = Math.abs(dx) >= Math.abs(dy) * 0.72 ? (dx >= 0 ? "right" : "left") : (dy >= 0 ? "bottom" : "top");
+      var ePort = Math.abs(dx) >= Math.abs(dy) * 0.72 ? (dx >= 0 ? "left" : "right") : (dy >= 0 ? "top" : "bottom");
+      if (conn.fromPort && conn.fromPort !== "auto") sPort = conn.fromPort;
+      if (conn.toPort && conn.toPort !== "auto") ePort = conn.toPort;
+      var p1 = anchorOf(fr, sPort), p2 = anchorOf(tr, ePort);
+      var dist = Math.hypot(p2.x - p1.x, p2.y - p1.y), tension = Math.min(260, Math.max(64, dist * 0.36));
+      var c1x = p1.x + p1.nx * tension, c1y = p1.y + p1.ny * tension, c2x = p2.x + p2.nx * tension, c2y = p2.y + p2.ny * tension;
+      var d = "M " + p1.x.toFixed(1) + " " + p1.y.toFixed(1) + " C " + c1x.toFixed(1) + " " + c1y.toFixed(1) + ", " + c2x.toFixed(1) + " " + c2y.toFixed(1) + ", " + p2.x.toFixed(1) + " " + p2.y.toFixed(1);
+      var mx = 0.125 * p1.x + 0.375 * c1x + 0.375 * c2x + 0.125 * p2.x;
+      var my = 0.125 * p1.y + 0.375 * c1y + 0.375 * c2y + 0.125 * p2.y;
+      var cKey = conn.color && COLORS[conn.color] ? conn.color : "default", stroke = COLORS[cKey];
+      var g = document.createElementNS(NS, "g");
+      g.setAttribute("class", "spatial-edge");
+      (function (toId, edgeId) {
+        g.addEventListener("click", function (ev) {
+          ev.stopPropagation();
+          if (spatialStory.active) revealSpatialStoryNode(toId, edgeId);
+          else focusSpatialNode(toId, true);
+        });
+      })(conn.to, conn.id);
+      var hit = document.createElementNS(NS, "path");
+      hit.setAttribute("d", d); hit.setAttribute("fill", "none"); hit.setAttribute("stroke", "transparent"); hit.setAttribute("stroke-width", "24");
+      g.appendChild(hit);
+      var path = document.createElementNS(NS, "path");
+      path.setAttribute("d", d); path.setAttribute("fill", "none"); path.setAttribute("stroke", stroke);
+      path.setAttribute("stroke-width", conn.style === "emphasis" ? "3.5" : "2.4"); path.setAttribute("stroke-linecap", "round");
+      path.setAttribute("marker-end", "url(#sp-arrow-" + cKey + ")");
+      if (conn.style === "dashed" || isHint) path.setAttribute("stroke-dasharray", "8 6");
+      if (isHint) path.setAttribute("opacity", "0.52");
+      if (conn.id === spatialStory.newestEdgeId && conn.style !== "dashed") {
+        var est = Math.max(120, Math.round(dist * 1.25));
+        path.setAttribute("stroke-dasharray", String(est)); path.setAttribute("stroke-dashoffset", String(est));
+        path.style.setProperty("--sp-edge-len", String(est)); path.classList.add("spatial-edge-draw");
+      }
+      g.appendChild(path);
+      if (conn.label) {
+        var tw = Math.min(220, Math.max(48, conn.label.length * 13 + 22));
+        var box = document.createElementNS(NS, "rect");
+        box.setAttribute("x", String(mx - tw / 2)); box.setAttribute("y", String(my - 14)); box.setAttribute("width", String(tw)); box.setAttribute("height", "28"); box.setAttribute("rx", "14");
+        box.setAttribute("fill", "#ffffff"); box.setAttribute("stroke", stroke); box.setAttribute("stroke-width", "1.5");
+        g.appendChild(box);
+        var txt = document.createElementNS(NS, "text");
+        txt.setAttribute("x", String(mx)); txt.setAttribute("y", String(my + 4)); txt.setAttribute("text-anchor", "middle");
+        txt.setAttribute("fill", "#111827"); txt.setAttribute("font-size", "12"); txt.setAttribute("font-weight", "600");
+        txt.textContent = conn.label;
+        g.appendChild(txt);
+      }
+      spatialEdges.appendChild(g);
+    }
+  }
+  function revealSpatialStoryNode(id, edgeId) {
+    spatialStory.revealed[id] = true;
+    spatialStory.newestEdgeId = edgeId || null;
+    var exIdx = spatialStory.visited.indexOf(id);
+    if (exIdx >= 0 && exIdx <= spatialStory.cursor) spatialStory.cursor = exIdx;
+    else { spatialStory.visited = spatialStory.visited.slice(0, spatialStory.cursor + 1).concat([id]); spatialStory.cursor = spatialStory.visited.length - 1; }
+    renderSpatialEdges();
+    renderSpatialBar();
+    focusSpatialNode(id, true);
+  }
+  function stepSpatialStory(delta) {
+    if (!spatialStory.active) return;
+    if (delta < 0) {
+      if (spatialStory.cursor <= 0) return;
+      spatialStory.cursor -= 1; spatialStory.newestEdgeId = null;
+      renderSpatialEdges(); renderSpatialBar();
+      focusSpatialNode(spatialStory.visited[spatialStory.cursor], true);
+      return;
+    }
+    if (spatialStory.cursor < spatialStory.visited.length - 1) {
+      spatialStory.cursor += 1; spatialStory.newestEdgeId = null;
+      renderSpatialEdges(); renderSpatialBar();
+      focusSpatialNode(spatialStory.visited[spatialStory.cursor], true);
+      return;
+    }
+    var curId = spatialStory.visited[spatialStory.cursor];
+    var out = connections.filter(function (c) { return c.from === curId && !spatialStory.revealed[c.to]; });
+    if (out.length) { revealSpatialStoryNode(out[0].to, out[0].id); return; }
+    var nextId = spatialStory.seq.find(function (id) { return !spatialStory.revealed[id]; });
+    if (nextId) {
+      var edge = connections.find(function (c) { return c.to === nextId && spatialStory.revealed[c.from]; });
+      revealSpatialStoryNode(nextId, edge ? edge.id : null);
+    } else {
+      fitSpatial(true);
+    }
+  }
+  function startSpatialStory() {
+    spatialStory.seq = computeShareStoryOrder();
+    if (!spatialStory.seq.length) return;
+    spatialStory.active = true;
+    spatialStory.revealed = Object.create(null);
+    spatialStory.revealed[spatialStory.seq[0]] = true;
+    spatialStory.visited = [spatialStory.seq[0]];
+    spatialStory.cursor = 0;
+    spatialStory.newestEdgeId = null;
+    renderSpatialEdges();
+    renderSpatialBar();
+    focusSpatialNode(spatialStory.seq[0], true);
+  }
+  function exitSpatialStory() {
+    spatialStory.active = false;
+    spatialStory.newestEdgeId = null;
+    if (spatialStory.immersive) {
+      spatialStory.immersive = false;
+      document.body.removeAttribute("data-spatial-immersive");
+      selectDeck(state.boardId, true);
+      return;
+    }
+    renderSpatialEdges();
+    renderSpatialBar();
+    fitSpatial(true);
+  }
+  function renderSpatialBar() {
+    if (!spatialBar) return;
+    while (spatialBar.firstChild) spatialBar.removeChild(spatialBar.firstChild);
+    function mkBtn(label, cls, onClick, disabled) {
+      var b = document.createElement("button");
+      b.type = "button"; b.className = "demo-btn" + (cls ? " " + cls : "");
+      b.textContent = label; b.disabled = Boolean(disabled);
+      b.addEventListener("click", onClick);
+      return b;
+    }
+    function mkSep() { var s = document.createElement("span"); s.className = "demo-sep"; return s; }
+    if (!spatialStory.active) {
+      spatialBar.appendChild(mkBtn("${L.spatialStoryStart}", "active", startSpatialStory, false));
+      spatialBar.appendChild(mkBtn("${L.spatialStoryFit}", "", function () { fitSpatial(true); }, false));
+    } else {
+      var curId = spatialStory.visited[spatialStory.cursor] || spatialStory.seq[0];
+      var curBoard = boards[boardIndex(curId)];
+      var revCount = Object.keys(spatialStory.revealed).length;
+      spatialBar.appendChild(mkBtn("‹ ${L.spatialStoryPrev}", "", function () { stepSpatialStory(-1); }, spatialStory.cursor <= 0));
+      var posSpan = document.createElement("span");
+      posSpan.style.cssText = "font:600 12px/1 var(--t-font-sans);padding:0 6px;color:var(--t-text-primary);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      posSpan.textContent = revCount + "/" + spatialStory.seq.length + " · " + (curBoard ? curBoard.title : curId);
+      spatialBar.appendChild(posSpan);
+      var outgoing = connections.filter(function (c) { return c.from === curId; });
+      if (outgoing.length >= 2) {
+        for (var i = 0; i < Math.min(3, outgoing.length); i += 1) {
+          (function (edge) {
+            var tb = boards[boardIndex(edge.to)];
+            var lbl = edge.label || (tb ? tb.title : edge.to);
+            spatialBar.appendChild(mkBtn("${L.spatialBranchPrefix}: " + lbl + " ›", "active", function () { revealSpatialStoryNode(edge.to, edge.id); }, false));
+          })(outgoing[i]);
+        }
+      } else {
+        var hasMore = revCount < spatialStory.seq.length || spatialStory.cursor < spatialStory.visited.length - 1;
+        spatialBar.appendChild(mkBtn((hasMore ? "${L.spatialStoryNext}" : "${L.spatialStoryFit}") + " ›", "active", function () { stepSpatialStory(1); }, false));
+      }
+      spatialBar.appendChild(mkSep());
+      spatialBar.appendChild(mkBtn("${L.spatialStoryFit}", "", function () { fitSpatial(true); }, false));
+      spatialBar.appendChild(mkBtn("${L.spatialStoryReset}", "", startSpatialStory, false));
+      spatialBar.appendChild(mkBtn("${L.spatialStoryExit}", "", exitSpatialStory, false));
+    }
+    spatialBar.appendChild(mkSep());
+    spatialBar.appendChild(mkBtn("${L.inkLaser}", inkState.tool === "laser" ? "active" : "", function () { toggleShareInk("laser"); }, false));
+    spatialBar.appendChild(mkBtn("${L.inkPen}", inkState.tool === "pen" ? "active" : "", function () { toggleShareInk("pen"); }, false));
+    if (inkState.tool === "pen") {
+      for (var ci = 0; ci < INK_COLORS.length; ci += 1) {
+        (function (hex) {
+          var d = document.createElement("button");
+          d.type = "button"; d.className = "ink-dot" + (inkState.color === hex ? " active" : "");
+          d.style.backgroundColor = hex;
+          d.addEventListener("click", function () { inkState.color = hex; renderSpatialBar(); });
+          spatialBar.appendChild(d);
+        })(INK_COLORS[ci]);
+      }
+    }
+    if (inkState.strokes.length) spatialBar.appendChild(mkBtn("${L.inkClear}", "", clearShareInk, false));
+  }
+  function mountSpatialOnce() {
+    if (spatialView.mounted || !spatialWorld || !spatialStage) return;
+    spatialView.mounted = true;
+    var cursorX = 0;
+    for (var i = 0; i < boards.length; i += 1) {
+      var b = boards[i];
+      var bw = b.width || 1100, bh = b.height || 720;
+      var bx = typeof b.x === "number" ? b.x : cursorX;
+      var by = typeof b.y === "number" ? b.y : 64;
+      cursorX = Math.max(cursorX, bx + bw + 180);
+      spatialRects[b.id] = { x: bx, y: by, width: bw, height: bh };
+      var wrap = document.createElement("div");
+      wrap.className = "spatial-node";
+      wrap.style.left = bx + "px"; wrap.style.top = by + "px"; wrap.style.width = bw + "px"; wrap.style.height = bh + "px";
+      var lbl = document.createElement("div");
+      lbl.className = "spatial-node-label";
+      lbl.textContent = b.title;
+      (function (bid) { lbl.addEventListener("click", function (ev) { ev.stopPropagation(); focusSpatialNode(bid, true); }); })(b.id);
+      var ifr = document.createElement("iframe");
+      ifr.setAttribute("sandbox", "allow-scripts");
+      ifr.title = b.title;
+      ifr.src = b.src;
+      wrap.appendChild(lbl); wrap.appendChild(ifr);
+      spatialWorld.appendChild(wrap);
+      spatialNodes[b.id] = { el: wrap, label: lbl, iframe: ifr };
+    }
+    spatialStage.addEventListener("wheel", function (ev) {
+      ev.preventDefault();
+      var rect = spatialStage.getBoundingClientRect();
+      var px = ev.clientX - rect.left, py = ev.clientY - rect.top;
+      if (ev.ctrlKey || ev.metaKey || Math.abs(ev.deltaY) > 0 && Math.abs(ev.deltaX) === 0) {
+        var factor = Math.exp(-Math.max(-60, Math.min(60, ev.deltaY)) * 0.008);
+        var nextZ = Math.max(0.08, Math.min(3, spatialView.zoom * factor));
+        var wx = (px - spatialView.x) / spatialView.zoom, wy = (py - spatialView.y) / spatialView.zoom;
+        spatialView.zoom = nextZ; spatialView.x = px - wx * nextZ; spatialView.y = py - wy * nextZ;
+      } else {
+        spatialView.x -= ev.deltaX; spatialView.y -= ev.deltaY;
+      }
+      applySpatialTransform();
+    }, { passive: false });
+    spatialStage.addEventListener("pointerdown", function (ev) {
+      if (ev.button !== 0 && ev.button !== 1) return;
+      if (ev.target && ev.target.closest && ev.target.closest(".spatial-node-label, .spatial-edge")) return;
+      spatialView.drag = { x: ev.clientX, y: ev.clientY, vx: spatialView.x, vy: spatialView.y, id: ev.pointerId };
+      spatialStage.classList.add("is-dragging"); spatialWorld.classList.add("is-dragging");
+      if (spatialStage.setPointerCapture) try { spatialStage.setPointerCapture(ev.pointerId); } catch (e) {}
+    });
+    spatialStage.addEventListener("pointermove", function (ev) {
+      if (!spatialView.drag || ev.pointerId !== spatialView.drag.id) return;
+      spatialView.x = spatialView.drag.vx + ev.clientX - spatialView.drag.x;
+      spatialView.y = spatialView.drag.vy + ev.clientY - spatialView.drag.y;
+      applySpatialTransform();
+    });
+    function endSpatialDrag(ev) {
+      if (!spatialView.drag || ev.pointerId !== spatialView.drag.id) return;
+      spatialView.drag = null;
+      spatialStage.classList.remove("is-dragging"); spatialWorld.classList.remove("is-dragging");
+    }
+    spatialStage.addEventListener("pointerup", endSpatialDrag);
+    spatialStage.addEventListener("pointercancel", endSpatialDrag);
+  }
+  function selectSpatial(immersive, pushHash) {
+    if (!boards.length) return;
+    mountSpatialOnce();
+    spatialStory.immersive = Boolean(immersive);
+    if (spatialStory.immersive) document.body.setAttribute("data-spatial-immersive", "true");
+    else document.body.removeAttribute("data-spatial-immersive");
+    showView("spatial");
+    if (pushHash) setHash("#spatial");
+    if (immersive || connections.length) startSpatialStory();
+    else { spatialStory.active = false; renderSpatialEdges(); renderSpatialBar(); fitSpatial(false); }
+  }
+
   window.addEventListener("resize", function () { layoutBoard(); layoutDeck(); });
   window.addEventListener("hashchange", function () { routeFromHash(); });
   function routeFromHash() {
     var hash = (location.hash || "").replace(/^#/, "");
-    if (hash === "demo") { selectDemo(null, false); return true; }
+    if (hash === "spatial") { selectSpatial(false, false); return true; }
+    if (hash === "demo") {
+      if (connections.length) selectSpatial(true, false);
+      else selectDemo(null, false);
+      return true;
+    }
     if (hash.indexOf("demo=") === 0) {
       var demoBoard = decodeURIComponent(hash.slice(5));
       if (boardIndex(demoBoard) >= 0) { selectDemo(demoBoard, false); return true; }
@@ -2203,7 +2791,11 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   var initialModeParam = "";
   try { initialModeParam = new URLSearchParams(location.search).get("mode") || ""; } catch (e) {}
   if (!routeFromHash()) {
-    if (initialModeParam === "demo" && boards.length >= 1) selectDemo(null, false);
+    if (initialModeParam === "spatial" && boards.length >= 1) selectSpatial(false, false);
+    else if (initialModeParam === "demo" && boards.length >= 1) {
+      if (connections.length) selectSpatial(true, false);
+      else selectDemo(null, false);
+    }
     else if (boards.length >= 1) selectDeck(null, false);
     else selectOverview(false);
   }
