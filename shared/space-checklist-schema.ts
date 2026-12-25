@@ -18,7 +18,8 @@ export const AGENT_META_KEYS = {
   LAST_DIGEST_TURN: "project-notes.lastDigestTurnId",
 } as const;
 
-export const TURN_DIGEST_TIMELINE_KIND = "project-notes.turn-digest" as const;
+/** Paseo timeline renderer `kind` MUST strictly match `/^[a-z][a-z0-9-]*$/` (no dots or uppercase). */
+export const TURN_DIGEST_TIMELINE_KIND = "turn-digest" as const;
 
 export const checklistItemKindSchema = z.enum(["item", "suggested", "decision_pin"]);
 export type ChecklistItemKind = z.infer<typeof checklistItemKindSchema>;

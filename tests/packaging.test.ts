@@ -145,7 +145,7 @@ describe("packaging", () => {
     const minimum = /^>=(\d+\.\d+\.\d+)$/.exec(manifest.requirements.paseo)?.[1];
     expect(minimum).toBe("0.22.0");
     expect(manifest.requirements.app).toBe(">=0.22.0");
-    expect(manifest.name).toBe("Project Notes");
+    expect(manifest.name).toBe("Paseo Project Notes");
     expect(manifest.description).toEqual(expect.any(String));
     expect(manifest.description.length).toBeGreaterThan(20);
     expect(manifest.description).not.toMatch(/[\u4e00-\u9fff]/);

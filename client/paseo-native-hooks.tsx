@@ -142,6 +142,14 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
   const own = (remove: (() => void) | void) => {
     if (typeof remove === "function") removers.push(remove);
   };
+  const safeRun = (label: string, fn: () => void) => {
+    try {
+      fn();
+    } catch (error) {
+      // Never let a single optional native hook abort the entire plugin boot on an older or stricter client.
+      console.error(`[paseo-project-notes] ${label} registration skipped:`, error);
+    }
+  };
 
   const registerLocalized = (register: () => (() => void) | readonly (() => void)[]) => {
     if (deps.localized) {
@@ -203,22 +211,30 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       for (const workspaceId of activeWorkspaces) {
         const existing = headerHandles.get(workspaceId);
         if (existing) {
-          existing.update({ title: nextTitle, label: nextLabel });
+          try {
+            existing.update({ title: nextTitle, label: nextLabel });
+          } catch {
+            // Host removed or rejected button update; ignore.
+          }
         } else {
-          const handle = client.addHeaderButton({
-            id: "project-notes-hub",
-            workspaceId,
-            button: {
-              title: nextTitle,
-              label: nextLabel,
-              icon: "ListChecks",
-              behavior: {
-                kind: "action",
-                onPress: () => openSpaceCockpit(client, workspaceId),
+          try {
+            const handle = client.addHeaderButton({
+              id: "project-notes-hub",
+              workspaceId,
+              button: {
+                title: nextTitle,
+                label: nextLabel,
+                icon: "ListChecks",
+                behavior: {
+                  kind: "action",
+                  onPress: () => openSpaceCockpit(client, workspaceId),
+                },
               },
-            },
-          });
-          headerHandles.set(workspaceId, handle);
+            });
+            headerHandles.set(workspaceId, handle);
+          } catch (error) {
+            console.error("[paseo-project-notes] header button skipped:", error);
+          }
         }
       }
       for (const [workspaceId, handle] of [...headerHandles]) {
@@ -302,12 +318,14 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       });
     }
 
-    registerLocalized(() =>
-      client.addComposerPillItem({
-        id: "space-checklist",
-        title: t("boot.checklistPillTitle"),
-        Component: SpaceChecklistPill,
-      }),
+    safeRun("composer-pill-item", () =>
+      registerLocalized(() =>
+        client.addComposerPillItem({
+          id: "space-checklist",
+          title: t("boot.checklistPillTitle"),
+          Component: SpaceChecklistPill,
+        }),
+      ),
     );
   }
 
@@ -350,13 +368,15 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       return createElement(Fragment, null, ...badges);
     }
 
-    registerLocalized(() =>
-      client.addWorkspaceRowBadgeItem({
-        id: "space-status",
-        title: t("boot.checklistPillTitle"),
-        icon: "ListChecks",
-        Component: SpaceStatusBadges,
-      }),
+    safeRun("workspace-row-badge", () =>
+      registerLocalized(() =>
+        client.addWorkspaceRowBadgeItem({
+          id: "space-status",
+          title: t("boot.checklistPillTitle"),
+          icon: "ListChecks",
+          Component: SpaceStatusBadges,
+        }),
+      ),
     );
   }
 
@@ -404,11 +424,13 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       });
     }
 
-    own(
-      client.addNewWorkspaceItem({
-        id: "space-project-pool",
-        Component: NewWorkspaceProjectField,
-      }),
+    safeRun("new-workspace-item", () =>
+      own(
+        client.addNewWorkspaceItem({
+          id: "space-project-pool",
+          Component: NewWorkspaceProjectField,
+        }),
+      ),
     );
   }
 
@@ -619,19 +641,22 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       );
     }
 
-    own(
-      client.addTimelineRenderer({
-        kind: TURN_DIGEST_TIMELINE_KIND,
-        version: 1,
-        schema: turnDigestTimelineSchema,
-        Component: TurnDigestCard,
-      }),
+    safeRun("timeline-renderer", () =>
+      own(
+        client.addTimelineRenderer({
+          kind: TURN_DIGEST_TIMELINE_KIND,
+          version: 1,
+          schema: turnDigestTimelineSchema,
+          Component: TurnDigestCard,
+        }),
+      ),
     );
   }
 
   // ---- 6. Five High-Frequency Slash Commands + Toggle Cockpit Action & Keybinding ---------
   if (typeof client.addSlashCommand === "function") {
-    registerLocalized(() => [
+    safeRun("slash-commands", () =>
+      registerLocalized(() => [
       client.addSlashCommand({
         name: "todo",
         description: t("boot.todoDescription"),
@@ -722,41 +747,46 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
           }
         },
       }),
-    ]);
+      ]),
+    );
   }
 
   if (typeof client.addAction === "function") {
-    registerLocalized(() =>
-      client.addAction({
-        id: "toggle-space-cockpit",
-        title: t("boot.headerHubTitle"),
-        icon: "ListChecks",
-        context: "workspace",
-        run({ workspaceLayout }) {
-          try {
-            const state = typeof workspaceLayout.get === "function" ? workspaceLayout.get() : null;
-            const existing = state?.tabs.find(
-              tab => tab.panelId === "project-notes" || tab.panelId.endsWith("/project-notes"),
-            );
-            if (existing && typeof workspaceLayout.close === "function") {
-              workspaceLayout.close(existing.id);
-              return;
+    safeRun("toggle-cockpit-action", () => {
+      registerLocalized(() =>
+        client.addAction({
+          id: "toggle-space-cockpit",
+          title: t("boot.headerHubTitle"),
+          icon: "ListChecks",
+          context: "workspace",
+          run({ workspaceLayout }) {
+            try {
+              const state = typeof workspaceLayout.get === "function" ? workspaceLayout.get() : null;
+              const existing = state?.tabs.find(
+                tab => tab.panelId === "project-notes" || tab.panelId.endsWith("/project-notes"),
+              );
+              if (existing && typeof workspaceLayout.close === "function") {
+                workspaceLayout.close(existing.id);
+                return;
+              }
+            } catch {
+              // Fall through to open when layout inspection is unavailable.
             }
-          } catch {
-            // Fall through to open when layout inspection is unavailable.
-          }
-          workspaceLayout.open({ panelId: "project-notes" }, { placement: { type: "beside" } });
-        },
-      }),
-    );
-    if (typeof client.addKeybinding === "function") {
-      own(
-        client.addKeybinding({
-          action: "toggle-space-cockpit",
-          combo: "Mod+Shift+L",
+            workspaceLayout.open({ panelId: "project-notes" }, { placement: { type: "beside" } });
+          },
         }),
       );
-    }
+      if (typeof client.addKeybinding === "function") {
+        safeRun("toggle-cockpit-keybinding", () =>
+          own(
+            client.addKeybinding({
+              action: "toggle-space-cockpit",
+              combo: "Mod+Shift+L",
+            }),
+          ),
+        );
+      }
+    });
   }
 
   let disposed = false;

@@ -1,6 +1,6 @@
 {
   "id": "paseo-project-notes",
-  "name": "Project Notes",
+  "name": "Paseo Project Notes",
   "description": "Self-reconciling engineering workspace for Paseo: manage tasks, prompts, ideas, and an upgraded interactive Design Canvas with 6-state lifecycle sync, version compare, 390px mobile reading, SVG geometry gating, and read-only LAN sharing.",
   "icon": "assets/icon.png",
   "media": [

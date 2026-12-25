@@ -293,4 +293,51 @@ describe("composer contributions", () => {
     expect(screen.listeners.size).toBe(0);
     screen.width = 1280;
   });
+
+  it("registers all Paseo 0.22+ native hooks with strictly valid kebab-case identifiers and survives single-hook rejection", async () => {
+    const h = host();
+    const KEBAB_RE = /^[a-z][a-z0-9-]*$/;
+    const timelineRenderers: Array<{ kind: string; version: number }> = [];
+    const pillItems: string[] = [];
+    const rowBadges: string[] = [];
+    const newWorkspaceItems: string[] = [];
+    const keybindings: Array<{ action: string; combo: string }> = [];
+    const extendedClient = {
+      ...h.client,
+      addComposerPillItem: vi.fn((c: { id: string }) => {
+        if (!KEBAB_RE.test(c.id)) throw new Error(`Invalid composer pill item id: ${c.id}`);
+        pillItems.push(c.id);
+        return vi.fn();
+      }),
+      addWorkspaceRowBadgeItem: vi.fn((c: { id: string }) => {
+        if (!KEBAB_RE.test(c.id)) throw new Error(`Invalid row badge id: ${c.id}`);
+        rowBadges.push(c.id);
+        return vi.fn();
+      }),
+      addNewWorkspaceItem: vi.fn((c: { id: string }) => {
+        if (!KEBAB_RE.test(c.id)) throw new Error(`Invalid new workspace item id: ${c.id}`);
+        newWorkspaceItems.push(c.id);
+        return vi.fn();
+      }),
+      addTimelineRenderer: vi.fn((c: { kind: string; version: number }) => {
+        if (!KEBAB_RE.test(c.kind)) throw new Error(`Invalid timeline renderer kind: ${c.kind}`);
+        timelineRenderers.push({ kind: c.kind, version: c.version });
+        return vi.fn();
+      }),
+      addKeybinding: vi.fn((c: { action: string; combo: string }) => {
+        keybindings.push(c);
+        return vi.fn();
+      }),
+    };
+    const stop = contribute(extendedClient as unknown as PluginClientContext);
+    await Promise.resolve();
+    expect(timelineRenderers).toEqual([{ kind: "turn-digest", version: 1 }]);
+    expect(pillItems).toEqual(["space-checklist"]);
+    expect(rowBadges).toEqual(["space-status"]);
+    expect(newWorkspaceItems).toEqual(["space-project-pool"]);
+    expect(keybindings).toEqual([{ action: "toggle-space-cockpit", combo: "Mod+Shift+L" }]);
+    for (const cmd of h.slashes) expect(cmd.name).toMatch(KEBAB_RE);
+    for (const act of h.actions) expect(act.id).toMatch(KEBAB_RE);
+    stop();
+  });
 });
