@@ -486,12 +486,18 @@ export function FilterPanel({ theme, pools = [], onManagePools, poolOnly = false
   </View>;
 }
 
-/** Zero-noise top blocker strip: renders ONLY when at least one real human-blocking item exists. */
-export function NeedsYouStrip({ theme, items, compact = false, onJump }: {
-  theme: PluginTheme; items: readonly NeedsYouItem[]; compact?: boolean; onJump: (entry: NeedsYouItem) => void;
+/** Zero-noise top blocker strip: strictly single horizontal row, renders ONLY when real blockers exist, with 1-tap dismiss. */
+export function NeedsYouStrip({ theme, items, compact = false, onJump, onDismiss, onClearAll }: {
+  theme: PluginTheme;
+  items: readonly NeedsYouItem[];
+  compact?: boolean;
+  onJump: (entry: NeedsYouItem) => void;
+  onDismiss?: (entry: NeedsYouItem) => void;
+  onClearAll?: () => void;
 }) {
   if (!items.length) return null;
   const { colors } = theme;
+  const dismissibleCount = items.filter(entry => Boolean(entry.designKey && entry.designSlug)).length;
   const kindMeta = (kind: NeedsYouItem["kind"]): { icon: string; tone: Tone } => {
     switch (kind) {
       case "error": return { icon: "CircleAlert", tone: "danger" };
@@ -503,47 +509,69 @@ export function NeedsYouStrip({ theme, items, compact = false, onJump }: {
   };
   const renderChip = (entry: NeedsYouItem) => {
     const meta = kindMeta(entry.kind);
-    return <Pressable key={entry.id} testID={`needs-you-item-${entry.id}`} accessibilityRole="button"
-      accessibilityLabel={`${entry.title} - ${t("cockpit.needsYouJump")}`}
-      hitSlop={compact ? { top: 6, bottom: 6, left: 2, right: 2 } : undefined}
-      onPress={() => onJump(entry)}
-      style={state => ({
-        flexDirection: "row", alignItems: "center", gap: 6,
-        minHeight: compact ? 32 : 26, paddingHorizontal: compact ? 10 : 9, borderRadius: radius.full,
-        borderWidth: hairline, borderColor: toneColor(theme, meta.tone, "line"),
-        backgroundColor: hover(state).pressed ? colors.surface2 : colors.surface0,
-        maxWidth: compact ? 300 : 320, flexShrink: 0,
-      })}>
-      <Icon name={meta.icon} size={13} color={toneColor(theme, meta.tone, "mark")} />
-      <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>{entry.title}</Text>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
-        <Text style={{ color: toneColor(theme, meta.tone, "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.needsYouJump")}</Text>
-        <Icon name="ArrowUpRight" size={12} color={toneColor(theme, meta.tone, "mark")} />
-      </View>
-    </Pressable>;
+    const canDismiss = Boolean(onDismiss && entry.designKey && entry.designSlug);
+    return <View key={entry.id} style={{
+      flexDirection: "row", alignItems: "center",
+      minHeight: compact ? 32 : 26, borderRadius: radius.full,
+      borderWidth: hairline, borderColor: toneColor(theme, meta.tone, "line"),
+      backgroundColor: colors.surface0, maxWidth: compact ? 300 : 320, flexShrink: 0, overflow: "hidden",
+    }}>
+      <Pressable testID={`needs-you-item-${entry.id}`} accessibilityRole="button"
+        accessibilityLabel={`${entry.title} - ${t("cockpit.needsYouJump")}`}
+        hitSlop={compact ? { top: 6, bottom: 6, left: 2, right: 2 } : undefined}
+        onPress={() => onJump(entry)}
+        style={state => ({
+          flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1, minWidth: 0,
+          minHeight: compact ? 32 : 26, paddingLeft: compact ? 10 : 9, paddingRight: canDismiss ? 6 : (compact ? 10 : 9),
+          backgroundColor: hover(state).pressed ? colors.surface2 : "transparent",
+        })}>
+        <Icon name={meta.icon} size={13} color={toneColor(theme, meta.tone, "mark")} />
+        <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>{entry.title}</Text>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
+          <Text style={{ color: toneColor(theme, meta.tone, "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.needsYouJump")}</Text>
+          <Icon name="ArrowUpRight" size={12} color={toneColor(theme, meta.tone, "mark")} />
+        </View>
+      </Pressable>
+      {canDismiss ? <Pressable testID={`needs-you-dismiss-${entry.id}`} accessibilityRole="button"
+        accessibilityLabel={`${t("cockpit.needsYouDismiss")}: ${entry.title}`}
+        hitSlop={{ top: 8, bottom: 8, left: 4, right: 6 }}
+        onPress={() => onDismiss?.(entry)}
+        style={state => ({
+          minHeight: compact ? 32 : 26, paddingHorizontal: 7, alignItems: "center", justifyContent: "center",
+          borderLeftWidth: hairline, borderLeftColor: toneColor(theme, meta.tone, "line"),
+          backgroundColor: hover(state).pressed ? colors.surface2 : "transparent",
+        })}>
+        <Icon name="X" size={12} color={colors.foregroundMuted} />
+      </Pressable> : null}
+    </View>;
   };
   const header = <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}>
     <Icon name="AlertTriangle" size={13} color={toneColor(theme, "warning", "mark")} />
     <Text numberOfLines={1} style={{ color: toneColor(theme, "warning", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
       {t("cockpit.needsYouTitle", { count: items.length })}
     </Text>
+    {onClearAll && dismissibleCount >= 2 ? <Pressable testID="needs-you-clear-all" accessibilityRole="button"
+      accessibilityLabel={t("cockpit.needsYouClearAll")}
+      hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+      onPress={onClearAll}
+      style={state => ({
+        minHeight: compact ? 28 : 22, paddingHorizontal: 8, borderRadius: radius.full, justifyContent: "center",
+        borderWidth: hairline, borderColor: toneColor(theme, "warning", "line"),
+        backgroundColor: hover(state).pressed ? colors.surface2 : colors.surface0,
+      })}>
+      <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+        {t("cockpit.needsYouClearAll")}
+      </Text>
+    </Pressable> : null}
   </View>;
 
-  if (compact) {
-    return <View testID="needs-you-strip" style={{ flexGrow: 0, flexShrink: 0, borderBottomWidth: hairline, borderBottomColor: toneColor(theme, "warning", "line"), backgroundColor: toneColor(theme, "warning", "soft") }}>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" nestedScrollEnabled
-        style={{ flexGrow: 0, flexShrink: 0 }}
-        contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs }}>
-        {header}
-        {items.map(renderChip)}
-      </ScrollView>
-    </View>;
-  }
-
-  return <View testID="needs-you-strip" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.sm, rowGap: space.xs, paddingHorizontal: space.md, paddingVertical: 5,
-    borderBottomWidth: hairline, borderBottomColor: toneColor(theme, "warning", "line"), backgroundColor: toneColor(theme, "warning", "soft") }}>
-    {header}
-    {items.map(renderChip)}
+  return <View testID="needs-you-strip" style={{ flexGrow: 0, flexShrink: 0, borderBottomWidth: hairline, borderBottomColor: toneColor(theme, "warning", "line"), backgroundColor: toneColor(theme, "warning", "soft") }}>
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" nestedScrollEnabled
+      style={{ flexGrow: 0, flexShrink: 0 }}
+      contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: compact ? space.xs + 2 : space.sm, paddingHorizontal: space.md, paddingVertical: compact ? space.xs : 5 }}>
+      {header}
+      {items.map(renderChip)}
+    </ScrollView>
   </View>;
 }
 

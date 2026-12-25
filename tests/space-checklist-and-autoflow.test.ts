@@ -852,18 +852,17 @@ describe("Zero-Burden Flow Slice 1", () => {
       };
 
       const full = await inbox.read({}, busyPaseo);
+      // One blocker chip max per design: `web-nav` merges decision + in_review into a single `decision` chip.
       expect(full.needsYou.map(n => n.kind)).toEqual([
         "permission",
         "error",
         "decision",
-        "design_review",
         "dev_sync",
       ]);
       expect(full.needsYou[0]).toMatchObject({ kind: "permission", agentId: "ag_dev_core", count: 2, poolId: poolCore });
       expect(full.needsYou[1]).toMatchObject({ kind: "error", agentId: "ag_web_err", poolId: poolWeb });
       expect(full.needsYou[2]).toMatchObject({ kind: "decision", designSlug: "web-nav", count: 1, poolId: poolWeb });
-      expect(full.needsYou[3]).toMatchObject({ kind: "design_review", designSlug: "web-nav", poolId: poolWeb });
-      expect(full.needsYou[4]).toMatchObject({ kind: "dev_sync", designSlug: "api-flow", poolId: poolCore });
+      expect(full.needsYou[3]).toMatchObject({ kind: "dev_sync", designSlug: "api-flow", poolId: poolCore });
 
       const coreSpace = full.spaces.find(s => s.workspaceId === "wks_core")!;
       expect(coreSpace).toMatchObject({
@@ -882,7 +881,7 @@ describe("Zero-Burden Flow Slice 1", () => {
         hasUndo: true,
       });
       expect(full.totals).toMatchObject({
-        needsYouCount: 5,
+        needsYouCount: 4,
         activeSpacesWithChecklist: 1,
         openChecklistItems: 1,
         todoTasks: 1,
@@ -893,9 +892,9 @@ describe("Zero-Burden Flow Slice 1", () => {
       // Pool filter narrows spaces, needsYou, and totals strictly to poolWeb.
       const webOnly = await inbox.read({ poolId: poolWeb }, busyPaseo);
       expect(webOnly.spaces.map(s => s.workspaceId)).toEqual(["wks_web"]);
-      expect(webOnly.needsYou.map(n => n.kind)).toEqual(["error", "decision", "design_review"]);
+      expect(webOnly.needsYou.map(n => n.kind)).toEqual(["error", "decision"]);
       expect(webOnly.totals).toMatchObject({
-        needsYouCount: 3,
+        needsYouCount: 2,
         todoTasks: 1,
         doingTasks: 0,
         doneTasks: 0,
@@ -905,6 +904,50 @@ describe("Zero-Burden Flow Slice 1", () => {
       const coreOnly = await inbox.read({ workspaceId: "wks_core" }, busyPaseo);
       expect(coreOnly.spaces.map(s => s.workspaceId)).toEqual(["wks_core"]);
       expect(coreOnly.needsYou.map(n => n.kind)).toEqual(["permission", "dev_sync"]);
+    });
+
+    it("runs AI summary or deterministic fallback on manual trigger and populates live unlocked items", async () => {
+      const { env, boards, taxonomy, links, stateBus, checklists } = await makeEnv();
+      const reconciler = new StateReconciler({
+        boards,
+        taxonomy,
+        links,
+        checklists,
+        stateBus,
+        env,
+        debounceMs: 0,
+        probeGit: async () => null,
+        planWithLlm: async () => null,
+      });
+      const fakePaseo = {
+        workspaces: { list: async () => ({ entries: [{ id: "wks_chat_only", title: "Planning Chat" }] }) },
+        agents: {
+          list: async () => ({
+            entries: [{ agent: { id: "ag_plan", workspaceId: "wks_chat_only", status: "idle", updatedAt: "2026-12-25T10:00:00.000Z" } }],
+          }),
+          ref: () => ({
+            timeline: {
+              refetch: async () => ({
+                entries: [
+                  { item: { type: "user_message", text: "Help me review our cache invalidation plan" } },
+                  { item: { type: "assistant_message", text: "Reviewed the cache invalidation strategy and identified two concrete steps:\n- Completed audit of Redis TTL keys\n- Add version prefix before rollout" } },
+                ],
+              }),
+            },
+          }),
+        },
+      } as never;
+
+      await reconciler.reconcileWorkspace({
+        workspaceId: "wks_chat_only",
+        trigger: "manual",
+        paseo: fakePaseo,
+      });
+
+      const file = await checklists.read("wks_chat_only");
+      expect(file.summaryDigest?.text).toContain("cache invalidation");
+      expect(file.items.filter(i => i.kind === "item" && i.source === "reconciler").length).toBeGreaterThanOrEqual(2);
+      expect(file.items.every(i => !i.locked)).toBe(true);
     });
   });
 });

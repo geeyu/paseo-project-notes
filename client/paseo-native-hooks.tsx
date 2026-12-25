@@ -311,7 +311,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
         ? t("boot.checklistPillLabel", { open, total })
         : t("boot.checklistPillEmpty");
       return createElement(ComposerPillComp, {
-        icon: "ListChecks",
+        icon: total > 0 ? "ListChecks" : "Sparkles",
         title: t("boot.checklistPillTitle"),
         label,
         onPress: () => openPopover(SpacePopover),

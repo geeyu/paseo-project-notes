@@ -8,7 +8,7 @@ import { Platform } from "react-native";
 import { INBOX_PROJECT_ID, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
 import { undoTaskTransitionRpc, watchWorkspaceStateSub, type WorkspaceStateEvent } from "../shared/reconcile";
-import { WORKSPACE_META_KEYS, spaceChecklistMutateRpc, spaceInboxRpc, type NeedsYouItem, type SpaceInboxEntry, type SpaceInboxSnapshot } from "../shared/space-checklist";
+import { WORKSPACE_META_KEYS, spaceChecklistMutateRpc, spaceDismissNeedsYouRpc, spaceInboxRpc, type NeedsYouItem, type SpaceInboxEntry, type SpaceInboxSnapshot } from "../shared/space-checklist";
 import type { DashboardData } from "./sync";
 import { collectTags } from "../shared/organize";
 import type { Editor } from "./editor";
@@ -136,6 +136,7 @@ export function useBoardController({ host, navigation, services, params, default
   const orchestrate = useRpc(orchestrateRpc);
   const loadSpaceInbox = useRpc(spaceInboxRpc);
   const mutateChecklist = useRpc(spaceChecklistMutateRpc);
+  const dismissNeedsYouRpc = useRpc(spaceDismissNeedsYouRpc);
   const undoTaskTransition = useRpc(undoTaskTransitionRpc);
   const paseo = useSafePaseo();
   const toast = useToast();
@@ -668,6 +669,38 @@ export function useBoardController({ host, navigation, services, params, default
     }
   };
 
+  const dismissNeedsYouRefs = async (designRefs: string[]) => {
+    if (!designRefs.length) return;
+    const refSet = new Set(designRefs);
+    queryClient.setQueriesData<SpaceInboxSnapshot | null>({ queryKey: ["project-notes", "space-inbox", host.id] }, current => {
+      if (!current) return current;
+      const nextNeeds = current.needsYou.filter(item => !(item.designKey && item.designSlug && refSet.has(`${item.designKey}/${item.designSlug}`)));
+      return { ...current, needsYou: nextNeeds, totals: { ...current.totals, needsYouCount: nextNeeds.length } };
+    });
+    try {
+      await dismissNeedsYouRpc({ designRefs });
+      await queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", host.id] });
+      if (mounted.current) toast.show(t("cockpit.needsYouDismissed"), { variant: "success" });
+    } catch (error) {
+      await queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", host.id] });
+      if (mounted.current) setOperationError(errorText(error));
+    }
+  };
+
+  const dismissNeedsYou = (entry: NeedsYouItem) => {
+    if (!entry.designKey || !entry.designSlug) return;
+    void dismissNeedsYouRefs([`${entry.designKey}/${entry.designSlug}`]);
+  };
+
+  const dismissAllNeedsYou = () => {
+    const refs = [...new Set(
+      (spaceInbox?.needsYou ?? [])
+        .filter(entry => Boolean(entry.designKey && entry.designSlug))
+        .map(entry => `${entry.designKey}/${entry.designSlug}`),
+    )];
+    if (refs.length) void dismissNeedsYouRefs(refs);
+  };
+
   const openNeedsYou = (entry: NeedsYouItem) => {
     if ((entry.kind === "design_review" || entry.kind === "decision" || entry.kind === "dev_sync") && (entry.designKey || entry.designSlug)) {
       const matched = rawDesigns.find(design => (entry.designKey ? design.key === entry.designKey : true) && (!entry.designSlug || design.slug === entry.designSlug));
@@ -815,7 +848,7 @@ export function useBoardController({ host, navigation, services, params, default
     closedSections, openSection, toggleSection,
     sheet, setSheet, sheetItem, editor, editorRepos, editorChangedElsewhere, latestEditorItem,
     detailOnOpenSpace,
-    spaceInbox, checklistBusyKey, toggleChecklistItem, promoteChecklistItem, undoAutoTransition, openNeedsYou, openInboxSpace, startingSpace, instantStartSpace,
+    spaceInbox, checklistBusyKey, toggleChecklistItem, promoteChecklistItem, undoAutoTransition, openNeedsYou, dismissNeedsYou, dismissAllNeedsYou, openInboxSpace, startingSpace, instantStartSpace,
     openCreate, closeSheet, cancelEditor, backFromDetail, dismissSheet, updateDraft, save,
     launchItem, launchOpen, closeLaunch, chooseAgent,
     bindItem, setBindItem, purgeItem, setPurgeItem, purging, confirmPurge, actionPurge, actionEmptyTrash,

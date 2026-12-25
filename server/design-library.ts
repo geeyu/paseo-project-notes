@@ -963,6 +963,7 @@ export interface DesignMeta {
   poolId?: string | null;
   noteId?: string | null;
   archived?: boolean;
+  dismissedNeedsYouAt?: string | null;
   updatedAt?: string;
 }
 
@@ -984,10 +985,14 @@ export async function readDesignMeta(env: Record<string, string | undefined> = p
       const poolId = record.poolId === null ? null : typeof record.poolId === "string" && record.poolId.trim() ? record.poolId.trim().slice(0, 512) : undefined;
       const noteId = record.noteId === null ? null : typeof record.noteId === "string" && record.noteId.trim() ? record.noteId.trim().slice(0, 160) : undefined;
       const archived = typeof record.archived === "boolean" ? record.archived : undefined;
+      const dismissedNeedsYouAt = typeof record.dismissedNeedsYouAt === "string" && record.dismissedNeedsYouAt.trim()
+        ? record.dismissedNeedsYouAt.trim()
+        : undefined;
       out[id] = {
         ...(poolId !== undefined ? { poolId } : {}),
         ...(noteId !== undefined ? { noteId } : {}),
         ...(archived !== undefined ? { archived } : {}),
+        ...(dismissedNeedsYouAt !== undefined ? { dismissedNeedsYouAt } : {}),
         ...(typeof record.updatedAt === "string" ? { updatedAt: record.updatedAt } : {}),
       };
     }
@@ -1009,7 +1014,7 @@ async function writeDesignMetaAll(all: Record<string, DesignMeta>, env: Record<s
 export async function updateDesignMeta(
   key: string,
   slug: string,
-  patch: { poolId?: string | null; noteId?: string | null; archived?: boolean | null },
+  patch: { poolId?: string | null; noteId?: string | null; archived?: boolean | null; dismissedNeedsYouAt?: string | null },
   env: Record<string, string | undefined> = process.env,
 ): Promise<DesignMeta> {
   assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
@@ -1029,6 +1034,10 @@ export async function updateDesignMeta(
     };
     if (patch.archived === null) delete next.archived;
     else if (typeof patch.archived === "boolean") next.archived = patch.archived;
+    if (patch.dismissedNeedsYouAt === null) delete next.dismissedNeedsYouAt;
+    else if (typeof patch.dismissedNeedsYouAt === "string" && patch.dismissedNeedsYouAt.trim()) {
+      next.dismissedNeedsYouAt = patch.dismissedNeedsYouAt.trim();
+    }
     all[id] = next;
     await writeDesignMetaAll(all, env, owned);
     return next;

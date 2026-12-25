@@ -104,7 +104,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     openDesign, openDesignArtboard, openDesignReport, view, switchView, exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen,
     manageOpen, setManageOpen, openMenu, closedSections, toggleSection, sheet, setSheet, sheetItem, editor, editorRepos,
     editorChangedElsewhere, latestEditorItem, detailOnOpenSpace, spaceInbox, checklistBusyKey, toggleChecklistItem, promoteChecklistItem,
-    undoAutoTransition, openNeedsYou, openInboxSpace, startingSpace, instantStartSpace, openCreate, cancelEditor, backFromDetail,
+    undoAutoTransition, openNeedsYou, dismissNeedsYou, dismissAllNeedsYou, openInboxSpace, startingSpace, instantStartSpace, openCreate, cancelEditor, backFromDetail,
     dismissSheet, updateDraft, save, launchItem, launchOpen, closeLaunch, chooseAgent, bindItem,
     setBindItem, purgeItem, setPurgeItem, purging, confirmPurge, actionPurge, actionEmptyTrash, operationError, setOperationError, pendingKey,
     selectedIds, setSelectedIds, selectedItems, toggleSelect, moving, setMoving, bulkBusy, bulkChange, requestBulkDone, bulkDelete, moveSelected, cardMenu, setCardMenu,
@@ -621,7 +621,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     {toolbar}
     {filterBar}
     {view !== "prompt" && spaceInbox && spaceInbox.needsYou.length > 0
-      ? <NeedsYouStrip theme={theme} items={spaceInbox.needsYou} compact={compact} onJump={openNeedsYou} />
+      ? <NeedsYouStrip theme={theme} items={spaceInbox.needsYou} compact={compact} onJump={openNeedsYou} onDismiss={dismissNeedsYou} onClearAll={dismissAllNeedsYou} />
       : null}
     {view === "prompt" ? <View testID="prompt-global-banner" style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.md, paddingVertical: space.xs + 1, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
       <Icon name={KIND_ICONS.prompt} size={13} color={toneColor(theme, "violet", "mark")} />

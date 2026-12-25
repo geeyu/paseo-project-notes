@@ -57,3 +57,15 @@ export const spaceInboxRpc = defineRpc({
   }),
   output: spaceInboxSnapshotSchema,
 });
+
+export const spaceDismissNeedsYouRpc = defineRpc({
+  name: "project-notes.space.dismiss-needs-you",
+  input: z.object({
+    designRefs: z.array(z.string().min(1).max(320)).min(1).max(100),
+    archive: z.boolean().optional(),
+  }),
+  output: z.object({
+    ok: z.literal(true),
+    dismissedCount: z.number().int().nonnegative(),
+  }),
+});

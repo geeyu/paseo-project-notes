@@ -13,6 +13,7 @@ import {
   emptySpaceChecklist,
   spaceChecklistMutateRpc,
   spaceChecklistReadRpc,
+  spaceDismissNeedsYouRpc,
   spaceInboxRpc,
   spaceSetProjectRpc,
   type ChecklistItem,
@@ -208,6 +209,7 @@ export function SpaceCockpitPanel({
   const readChecklist = paseoClient.useRpc(spaceChecklistReadRpc);
   const mutateChecklist = paseoClient.useRpc(spaceChecklistMutateRpc);
   const readInbox = paseoClient.useRpc(spaceInboxRpc);
+  const dismissNeedsYouRpc = paseoClient.useRpc(spaceDismissNeedsYouRpc);
   const setSpaceProject = paseoClient.useRpc(spaceSetProjectRpc);
   const readTaxonomy = paseoClient.useRpc(readTaxonomyRpc);
   const reconcileNow = paseoClient.useRpc(reconcileNowRpc);
@@ -497,12 +499,17 @@ export function SpaceCockpitPanel({
     }
   }, [setSpaceProject, workspaceId, loadInbox]);
 
-  const handleReconcile = useCallback(async () => {
+  const handleReconcile = useCallback(async (targetWsId?: string, targetAgentId?: string | null) => {
     if (summarizing) return;
     setSummarizing(true);
     setError(null);
     try {
-      await reconcileNow({ scope: "workspace", workspaceId, dryRun: false });
+      await reconcileNow({
+        scope: "workspace",
+        workspaceId: targetWsId ?? workspaceId,
+        ...(targetAgentId ? { agentId: targetAgentId } : {}),
+        dryRun: false,
+      });
       if (!mountedRef.current) return;
       toast.show(t("boot.summaryDone"), { variant: "success" });
       await Promise.all([loadChecklist(true), loadInbox(true), loadDesigns(true)]);
@@ -513,6 +520,28 @@ export function SpaceCockpitPanel({
       if (mountedRef.current) setSummarizing(false);
     }
   }, [summarizing, reconcileNow, workspaceId, toast, loadChecklist, loadInbox, loadDesigns]);
+
+  const handleDismissNeedsYou = useCallback(async (designRefs: string[]) => {
+    if (!designRefs.length) return;
+    const refSet = new Set(designRefs);
+    setInbox(prev => {
+      if (!prev) return prev;
+      const nextNeeds = prev.needsYou.filter(item => !(item.designKey && item.designSlug && refSet.has(`${item.designKey}/${item.designSlug}`)));
+      return { ...prev, needsYou: nextNeeds, totals: { ...prev.totals, needsYouCount: nextNeeds.length } };
+    });
+    try {
+      await dismissNeedsYouRpc({ designRefs });
+      if (mountedRef.current) {
+        toast.show(t("cockpit.needsYouDismissed"), { variant: "success" });
+        void loadInbox(true);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : t("board.operationFailed"));
+        void loadInbox(true);
+      }
+    }
+  }, [dismissNeedsYouRpc, toast, loadInbox]);
 
   const handleUndoTaskAuto = useCallback(async (projectId: string, itemId: string) => {
     const key = `${projectId}:${itemId}`;
@@ -924,7 +953,19 @@ export function SpaceCockpitPanel({
                 <ActivityIndicator color={colors.foregroundMuted} />
               </View>
             ) : regularItems.length === 0 && suggestedItems.length === 0 ? (
-              <EmptyState theme={theme} icon="ListChecks" title={t("cockpit.emptyChecklist")} tone="neutral" />
+              <View style={{ alignItems: "center", gap: space.sm, paddingVertical: space.md }}>
+                <EmptyState theme={theme} icon="Sparkles" title={t("cockpit.emptyChecklist")} tone="neutral" />
+                <Button
+                  theme={theme}
+                  label={summarizing ? t("cockpit.summarizing") : t("cockpit.aiSummarizeAction")}
+                  icon="Sparkles"
+                  variant="primary"
+                  size={layout.compact ? "lg" : "md"}
+                  busy={summarizing}
+                  disabled={summarizing}
+                  onPress={() => void handleReconcile()}
+                />
+              </View>
             ) : (
               <>
                 {regularItems.map(item => (
@@ -1146,6 +1187,16 @@ export function SpaceCockpitPanel({
                 </Text>
                 {selectedSpace.poolName ? <Badge theme={theme} label={selectedSpace.poolName} tone="neutral" /> : null}
               </View>
+              <Button
+                theme={theme}
+                label={summarizing ? t("cockpit.summarizing") : t("cockpit.summarizeNow")}
+                icon="Sparkles"
+                size={layout.compact ? "lg" : "sm"}
+                tone="accent"
+                busy={summarizing}
+                disabled={summarizing}
+                onPress={() => void handleReconcile(selectedSpace.workspaceId, selectedSpace.agentId)}
+              />
               {selectedSpace.agentId ? (
                 <Button
                   theme={theme}
@@ -1466,6 +1517,17 @@ export function SpaceCockpitPanel({
                       <Text style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
                         {t("cockpit.needsYouTitle", { count: inbox.totals.needsYouCount || inbox.needsYou.length })}
                       </Text>
+                      {inbox.needsYou.filter(i => Boolean(i.designKey && i.designSlug)).length >= 2 ? (
+                        <Button
+                          theme={theme}
+                          label={t("cockpit.needsYouClearAll")}
+                          size="sm"
+                          variant="ghost"
+                          onPress={() => void handleDismissNeedsYou(
+                            [...new Set(inbox.needsYou.filter(i => i.designKey && i.designSlug).map(i => `${i.designKey}/${i.designSlug}`))],
+                          )}
+                        />
+                      ) : null}
                     </View>
                     {inbox.needsYou.map(item => (
                       <View
@@ -1500,6 +1562,15 @@ export function SpaceCockpitPanel({
                           tone="warning"
                           onPress={() => handleNeedsYouJump(item)}
                         />
+                        {item.designKey && item.designSlug ? (
+                          <IconButton
+                            theme={theme}
+                            icon="X"
+                            size="sm"
+                            label={`${t("cockpit.needsYouDismiss")}: ${item.title}`}
+                            onPress={() => void handleDismissNeedsYou([`${item.designKey}/${item.designSlug}`])}
+                          />
+                        ) : null}
                       </View>
                     ))}
                   </View>

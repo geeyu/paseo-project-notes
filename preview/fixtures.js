@@ -482,6 +482,7 @@ const previewSpaceLog = scenario === "empty" ? [] : [
 let checklistSeq = 100;
 const spacePoolOverrides = new Map();
 const spaceChecklists = new Map();
+const dismissedNeedsYouRefs = new Set();
 
 function computeChecklistStatsLocal(file) {
   let open = 0;
@@ -776,12 +777,13 @@ function buildSpaceInbox(input = {}) {
     else if (task.status === "done") doneTasks += 1;
   }
 
+  const filteredNeedsYou = needsYou.filter(entry => !(entry.designKey && entry.designSlug && dismissedNeedsYouRefs.has(`${entry.designKey}/${entry.designSlug}`)));
   return {
     generatedAt: new Date().toISOString(),
-    needsYou,
+    needsYou: filteredNeedsYou,
     spaces,
     totals: {
-      needsYouCount: needsYou.length,
+      needsYouCount: filteredNeedsYou.length,
       activeSpacesWithChecklist,
       openChecklistItems,
       todoTasks,
@@ -1985,6 +1987,16 @@ export async function call(method, input) {
 
     case "project-notes.space.inbox":
       return buildSpaceInbox(input);
+
+    case "project-notes.space.dismiss-needs-you": {
+      let dismissedCount = 0;
+      for (const ref of input.designRefs ?? []) {
+        dismissedNeedsYouRefs.add(ref);
+        dismissedCount += 1;
+      }
+      emitWorkspaceState("*", "attention");
+      return { ok: true, dismissedCount };
+    }
 
     case "project-notes.task.undo-auto-transition": {
       let targetBoard = board(input.projectId);

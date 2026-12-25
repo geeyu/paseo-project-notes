@@ -690,7 +690,29 @@ export class SpaceInboxService {
       }
     }
 
+    const STALE_ORPHAN_DESIGN_MS = 72 * 60 * 60 * 1000;
+    const nowMs = Date.parse(generatedAt);
+
     for (const design of designsByRef.values()) {
+      // Skip already-delivered designs and designs explicitly dismissed by the user (until updated again).
+      if (design.lifecycleState === "delivered") continue;
+      const dismissedAt = designMetas[design.ref]?.dismissedNeedsYouAt;
+      if (dismissedAt && dismissedAt >= design.updatedAt) continue;
+
+      // Skip historical designs whose linked tasks are all done, or whose linked Spaces are all archived.
+      const linkedTaskList = [...design.taskIds].map(id => taskById.get(id)).filter((item): item is BoardItem => Boolean(item));
+      const hasActiveTask = linkedTaskList.some(item => item.status !== "done");
+      if (design.taskIds.size > 0 && !hasActiveTask) continue;
+
+      const linkedSpacesList = [...design.workspaceIds].map(wsId => spaceById.get(wsId)).filter((s): s is SpaceInboxEntry => Boolean(s));
+      const hasActiveSpace = linkedSpacesList.some(s => !s.archived);
+      if (design.workspaceIds.size > 0 && !hasActiveSpace && !hasActiveTask) continue;
+
+      // Orphan designs with neither an active Space nor an active task expire from `Needs You` after 72h.
+      const designAgeMs = Number.isFinite(Date.parse(design.updatedAt)) ? nowMs - Date.parse(design.updatedAt) : 0;
+      if (!hasActiveSpace && !hasActiveTask && designAgeMs > STALE_ORPHAN_DESIGN_MS) continue;
+
+      // Strictly emit AT MOST ONE blocker chip per design (decision > design_review > dev_sync) to prevent duplicates.
       const designTitle = design.title.slice(0, 240);
       if (design.openDecisions > 0) {
         allNeedsYou.push({
@@ -705,8 +727,7 @@ export class SpaceInboxService {
           count: design.openDecisions,
           at: design.updatedAt,
         });
-      }
-      if (design.lifecycleState === "in_review") {
+      } else if (design.lifecycleState === "in_review") {
         allNeedsYou.push({
           id: `design_review:${design.ref}`,
           kind: "design_review",
@@ -718,8 +739,7 @@ export class SpaceInboxService {
           poolId: design.poolId,
           at: design.updatedAt,
         });
-      }
-      if (design.needsDevSync) {
+      } else if (design.needsDevSync) {
         allNeedsYou.push({
           id: `dev_sync:${design.ref}`,
           kind: "dev_sync",

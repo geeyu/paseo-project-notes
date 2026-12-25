@@ -757,19 +757,23 @@ export class StateReconciler {
     const dryRun = Boolean(input.dryRun);
     const probe = await this.probeWorkspace(input.workspaceId, input.agentId, input.paseo);
 
-    // Stage 1: zero-cost signal gate. Pure chat/reading/single-query turns short-circuit at 0 LLM cost.
+    // Stage 1: zero-cost signal gate. Pure trivial greetings short-circuit at 0 LLM cost;
+    // substantive multi-turn chats, code edits, open designs, active tasks, and manual triggers proceed.
     const hasActiveTasks = probe.linkedTasks.some(task => task.status !== "done");
     const hasOpenDesigns = probe.linkedDesigns.some(
       d => d.workflow.state !== "delivered" || d.workflow.decisions.some(dec => dec.status === "open"),
     );
     const hasCodeChange = Boolean(probe.git && (probe.git.changedFiles >= 2 || probe.commitChanged));
     const latestUser = [...probe.excerpts].reverse().find(e => e.role === "user")?.text ?? "";
+    const latestAssistant = [...probe.excerpts].reverse().find(e => e.role === "assistant")?.text ?? "";
     const hasExplicitSignal = Boolean(
       latestUser && EXPLICIT_SIGNAL_RE.test(latestUser) && (probe.git || probe.linkedDesigns.length > 0 || probe.linkedTasks.length > 0),
     );
-    const forceProbe = input.trigger === "manual" || input.trigger === "workspace.archive.after";
+    const hasSubstantiveChat = probe.excerpts.length >= 2 && latestAssistant.trim().length >= 80;
+    const isManual = input.trigger === "manual";
+    const forceProbe = isManual || input.trigger === "workspace.archive.after";
 
-    if (!forceProbe && !hasActiveTasks && !hasOpenDesigns && !hasCodeChange && !hasExplicitSignal) {
+    if (!forceProbe && !hasActiveTasks && !hasOpenDesigns && !hasCodeChange && !hasExplicitSignal && !hasSubstantiveChat) {
       return {
         scope: "workspace",
         dryRun,
@@ -797,28 +801,35 @@ export class StateReconciler {
     // Stage 2A: deterministic high-confidence rules (zero hallucination, works even without LLM).
     await this.applyDeterministicWorkspaceRules(probe, dryRun, nowIso, turnId, actions, runOutcome);
 
-    // Stage 2B: background LLM semantic reconciliation (only when justified and background agent is available).
-    const needSemantic = hasCodeChange || hasOpenDesigns || hasActiveTasks || hasExplicitSignal;
+    // Stage 2B: background LLM semantic reconciliation (always runs on manual AI summarize or substantive turns).
+    const needSemantic = isManual || hasCodeChange || hasOpenDesigns || hasActiveTasks || hasExplicitSignal || hasSubstantiveChat;
     let planApplied = false;
     if (needSemantic) {
       const plan = await this.runSemanticPlanner(probe, pools, input.paseo);
       if (plan) {
         planApplied = true;
-        await this.applyReconcilePlan(probe, plan, pools, dryRun, nowIso, turnId, actions, runOutcome);
+        await this.applyReconcilePlan(probe, plan, pools, dryRun, nowIso, turnId, actions, runOutcome, isManual);
       }
     }
 
-    // If deterministic transitions happened without a semantic plan, refresh the checklist summaryDigest too.
-    if (!dryRun && !planApplied && this.deps.checklists && runOutcome.newSummaryText) {
-      const upserted = await this.deps.checklists.upsertFromReconciler({
-        workspaceId: input.workspaceId,
-        ...(turnId ? { turnId } : {}),
-        ...(probe.git?.headCommit ? { headCommit: probe.git.headCommit } : {}),
-        summaryText: runOutcome.newSummaryText,
-      }).catch(() => null);
-      if (upserted) {
-        runOutcome.latestChecklist = upserted.file;
-        if (upserted.changed) runOutcome.checklistChanged = true;
+    // Deterministic local fallback when LLM is unavailable/timed out on manual summarize or substantive chats:
+    // ensures clicking 「AI 总结」 or finishing a real turn ALWAYS populates a useful digest + checklist items.
+    if (!dryRun && !planApplied && this.deps.checklists && (isManual || hasSubstantiveChat || hasCodeChange)) {
+      const fallback = this.buildFallbackDigest(probe);
+      const summaryText = runOutcome.newSummaryText ?? fallback.summaryText;
+      if (summaryText || fallback.autoItems.length > 0) {
+        if (summaryText) runOutcome.newSummaryText = summaryText;
+        const upserted = await this.deps.checklists.upsertFromReconciler({
+          workspaceId: probe.workspaceId,
+          ...(turnId ? { turnId } : {}),
+          ...(probe.git?.headCommit ? { headCommit: probe.git.headCommit } : {}),
+          ...(summaryText ? { summaryText } : {}),
+          ...(fallback.autoItems.length > 0 ? { autoItems: fallback.autoItems } : {}),
+        }).catch(() => null);
+        if (upserted) {
+          runOutcome.latestChecklist = upserted.file;
+          if (upserted.changed) runOutcome.checklistChanged = true;
+        }
       }
     }
 
@@ -1442,6 +1453,64 @@ export class StateReconciler {
     }
   }
 
+  private buildFallbackDigest(probe: WorkspaceProbe): { summaryText?: string; autoItems: Array<{ text: string; done?: boolean }> } {
+    const cleanLine = (raw: string) => raw
+      .replace(/^[\s\-*•\d.)]+/, "")
+      .replace(/\*\*(.+?)\*\*/g, "$1")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    const latestUser = [...probe.excerpts].reverse().find(e => e.role === "user")?.text ?? "";
+    const latestAssistant = [...probe.excerpts].reverse().find(e => e.role === "assistant")?.text ?? "";
+    const autoItems: Array<{ text: string; done?: boolean }> = [];
+    const seen = new Set<string>();
+    const pushItem = (raw: string, done = false) => {
+      const text = cleanLine(raw).slice(0, 120);
+      if (text.length < 4) return;
+      const key = text.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      autoItems.push({ text, done });
+    };
+
+    // Extract concrete bullet/numbered lines from the latest assistant conclusion.
+    if (latestAssistant) {
+      for (const line of latestAssistant.split("\n")) {
+        if (autoItems.length >= 4) break;
+        const trimmed = line.trim();
+        if (/^(?:[-*•]|\d+[.)])\s+/.test(trimmed)) {
+          const isDone = /已(?:完成|修复|更新|推送|通过|落地|重载)|done|fixed|passed|completed/i.test(trimmed);
+          pushItem(trimmed, isDone);
+        }
+      }
+    }
+
+    // Build a concise 1-line summary from assistant conclusion, user goal, or git status.
+    let summaryText: string | undefined;
+    if (latestAssistant) {
+      const firstMeaningful = latestAssistant
+        .split("\n")
+        .map(cleanLine)
+        .find(line => line.length >= 8 && !line.startsWith("#"));
+      if (firstMeaningful) summaryText = firstMeaningful.slice(0, 220);
+    }
+    if (!summaryText && latestUser) {
+      const userLine = cleanLine(latestUser.split("\n")[0] ?? "");
+      if (userLine.length >= 4) summaryText = userLine.slice(0, 220);
+    }
+    if (!summaryText && probe.git) {
+      const branch = probe.git.branch ? `${probe.git.branch}` : "workspace";
+      summaryText = probe.git.changedFiles > 0
+        ? `${branch}: ${probe.git.changedFiles} changed files (${probe.git.changedPaths.slice(0, 3).join(", ")})`.slice(0, 220)
+        : `${branch} @ ${probe.git.headCommit ?? "HEAD"}`.slice(0, 220);
+    }
+    if (autoItems.length === 0 && probe.git && probe.git.changedPaths.length > 0) {
+      pushItem(`git: ${probe.git.changedPaths.slice(0, 3).join(", ")}`, false);
+    }
+    return { ...(summaryText ? { summaryText } : {}), autoItems };
+  }
+
   private async applyReconcilePlan(
     probe: WorkspaceProbe,
     plan: ReconcilePlan,
@@ -1451,6 +1520,7 @@ export class StateReconciler {
     turnId: string | undefined,
     actions: ReconcileActionItem[],
     runOutcome: WorkspaceRunOutcome,
+    isManual = false,
   ): Promise<void> {
     const validPoolIds = new Set(pools.map(p => p.id));
     const poolById = new Map(pools.map(p => [p.id, p]));
@@ -1483,16 +1553,28 @@ export class StateReconciler {
       }
     }
 
+    // On explicit AI summarize (`manual`), populate extracted items directly into live unlocked AI rows (zero extra click).
+    // On background auto-turns, write completed milestones directly as done AI rows while keeping speculative next steps in suggested.
+    const autoItems: Array<{ text: string; done?: boolean }> = [];
+    if (isManual) {
+      for (const doneItem of completedMatches.slice(0, 4)) autoItems.push({ text: doneItem, done: true });
+      for (const nextItem of suggestedTexts.slice(0, 4)) autoItems.push({ text: nextItem, done: false });
+    } else {
+      for (const doneItem of completedMatches.slice(0, 3)) autoItems.push({ text: doneItem, done: true });
+    }
+    const finalSuggested = isManual ? [] : suggestedTexts;
+
     if (summaryText) runOutcome.newSummaryText = summaryText.slice(0, 400);
 
-    if (!dryRun && this.deps.checklists && (summaryText || completedMatches.length > 0 || suggestedTexts.length > 0)) {
+    if (!dryRun && this.deps.checklists && (summaryText || completedMatches.length > 0 || finalSuggested.length > 0 || autoItems.length > 0)) {
       const upserted = await this.deps.checklists.upsertFromReconciler({
         workspaceId: probe.workspaceId,
         ...(turnId ? { turnId } : {}),
         ...(probe.git?.headCommit ? { headCommit: probe.git.headCommit } : {}),
         ...(summaryText ? { summaryText } : {}),
         ...(completedMatches.length > 0 ? { completedMatches } : {}),
-        ...(suggestedTexts.length > 0 ? { suggestedTexts } : {}),
+        ...(finalSuggested.length > 0 ? { suggestedTexts: finalSuggested } : {}),
+        ...(autoItems.length > 0 ? { autoItems } : {}),
       }).catch(() => null);
       if (upserted) {
         runOutcome.latestChecklist = upserted.file;

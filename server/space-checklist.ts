@@ -55,6 +55,8 @@ export interface ReconcilerChecklistUpsertInput {
   summaryText?: string;
   completedMatches?: string[];
   suggestedTexts?: string[];
+  /** Auto-populated live checklist items (source="reconciler", locked=false; auto-cleaned on archive). */
+  autoItems?: Array<{ text: string; done?: boolean }>;
 }
 
 /**
@@ -431,8 +433,37 @@ export class SpaceChecklistStore {
           }
         }
 
-        // 2. Append deduplicated reconciler suggestions up to MAX_SUGGESTED_ITEMS (never touching locked items).
+        // 2. Append deduplicated live AI items (source="reconciler", locked=false) when explicitly summarized.
         const existingNormTexts = new Set(current.items.map(item => normalizeChecklistText(item.text)));
+        let autoItemCount = current.items.filter(item => item.kind === "item" && !item.locked && item.source === "reconciler").length;
+        const MAX_AUTO_ITEMS = 12;
+        for (const rawEntry of input.autoItems ?? []) {
+          if (autoItemCount >= MAX_AUTO_ITEMS) break;
+          const clean = rawEntry.text.trim().slice(0, 300);
+          if (!clean) continue;
+          const norm = normalizeChecklistText(clean);
+          if (!norm || existingNormTexts.has(norm)) continue;
+          if (current.items.length >= MAX_CHECKLIST_ITEMS && !evictOldestUnlockedDone(current.items)) {
+            break;
+          }
+          current.items.push({
+            id: `ai_${randomUUID().slice(0, 12)}`,
+            text: clean,
+            done: Boolean(rawEntry.done),
+            locked: false,
+            source: "reconciler",
+            kind: "item",
+            promotedTaskId: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            lastTurnId: input.turnId ?? null,
+          });
+          existingNormTexts.add(norm);
+          autoItemCount += 1;
+          changed = true;
+        }
+
+        // 3. Append deduplicated reconciler suggestions up to MAX_SUGGESTED_ITEMS (never touching locked items).
         let suggestedCount = current.items.filter(item => item.kind === "suggested").length;
         for (const rawText of input.suggestedTexts ?? []) {
           if (suggestedCount >= MAX_SUGGESTED_ITEMS) break;

@@ -54,7 +54,7 @@ import { createAdminTools } from "./server/admin-tools";
 import { AdminService, type AdminServiceDeps } from "./server/admin-service";
 import type { PmTaskInput } from "./shared/admin-contract";
 import { LinkStore } from "./server/links";
-import { designRef } from "./shared/links";
+import { designRef, parseDesignRef } from "./shared/links";
 import { ENABLED_LABEL } from "./shared/canvas/prompts";
 import { buildDesignLibraryView } from "./server/design-library-view";
 import { createTaxonomyHelpers } from "./server/taxonomy-helpers";
@@ -71,6 +71,7 @@ import {
   WORKSPACE_META_KEYS,
   spaceChecklistMutateRpc,
   spaceChecklistReadRpc,
+  spaceDismissNeedsYouRpc,
   spaceInboxRpc,
   spaceSetProjectRpc,
 } from "./shared/space-checklist";
@@ -611,6 +612,22 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const, workspaceId, poolId };
   });
   handle(spaceInboxRpc, (input, { paseo }) => spaceInbox.read(input, paseo));
+  handle(spaceDismissNeedsYouRpc, async ({ designRefs, archive }) => {
+    const now = new Date().toISOString();
+    let dismissedCount = 0;
+    for (const ref of designRefs) {
+      const parsed = parseDesignRef(ref);
+      if (!parsed) continue;
+      await updateDesignMeta(
+        parsed.key,
+        parsed.slug,
+        archive ? { archived: true, dismissedNeedsYouAt: now } : { dismissedNeedsYouAt: now },
+      ).catch(() => undefined);
+      dismissedCount += 1;
+    }
+    stateBus.emit("*", "attention");
+    return { ok: true as const, dismissedCount };
+  });
   handle(undoTaskTransitionRpc, input => reconciler.undoTaskTransition(input));
   // 一键发送: the list is a host setting (every app follows a change at once); the server only reads the note to send it.
   if (typeof server.registerSettings === "function") server.registerSettings(quickSettings);

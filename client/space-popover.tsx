@@ -3,7 +3,7 @@ import type { PluginComposerPillPopoverProps } from "@getpaseo/plugin/client";
 import { Icon, ScrollView, TextInput, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
-import { watchWorkspaceStateSub } from "../shared/reconcile";
+import { reconcileNowRpc, watchWorkspaceStateSub } from "../shared/reconcile";
 import {
   emptySpaceChecklist,
   spaceChecklistMutateRpc,
@@ -97,8 +97,10 @@ export function SpaceQuickPopover({
 
   const readChecklist = paseoClient.useRpc(spaceChecklistReadRpc);
   const mutateChecklist = paseoClient.useRpc(spaceChecklistMutateRpc);
+  const reconcileNow = paseoClient.useRpc(reconcileNowRpc);
   const toast = useToast();
   const layoutHandle = useSafeWorkspaceLayout(workspaceId);
+  const [summarizing, setSummarizing] = useState(false);
 
   const agentSelector = useMemo<paseoClient.PluginComposerSelector>(() => ({ agentId }), [agentId]);
   const focusedSelector = useMemo<paseoClient.PluginComposerSelector>(() => ({ focused: true }), []);
@@ -223,6 +225,23 @@ export function SpaceQuickPopover({
     }
   }, [busyId, runMutation, toast]);
 
+  const handleSummarize = useCallback(async () => {
+    if (summarizing) return;
+    setSummarizing(true);
+    setError(null);
+    try {
+      await reconcileNow({ scope: "workspace", workspaceId, agentId, dryRun: false });
+      if (!mountedRef.current) return;
+      toast.show(t("boot.summaryDone"), { variant: "success" });
+      await load(true);
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setError(err instanceof Error ? err.message : t("board.operationFailed"));
+    } finally {
+      if (mountedRef.current) setSummarizing(false);
+    }
+  }, [summarizing, reconcileNow, workspaceId, agentId, toast, load]);
+
   const handlePinSplit = useCallback(() => {
     if (openSplit) {
       openSplit(workspaceId);
@@ -270,6 +289,16 @@ export function SpaceQuickPopover({
           {t("boot.checklistPillTitle")}
         </Text>
         {openCount > 0 ? <Badge theme={theme} label={String(openCount)} tone="accent" /> : null}
+        <Button
+          theme={theme}
+          label={summarizing ? t("cockpit.summarizing") : t("cockpit.summarizeNow")}
+          icon="Sparkles"
+          size={layout.compact ? "md" : "sm"}
+          tone="accent"
+          busy={summarizing}
+          disabled={summarizing}
+          onPress={() => void handleSummarize()}
+        />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={t("cockpit.pinSplit")}
@@ -367,6 +396,27 @@ export function SpaceQuickPopover({
         />
       </View>
 
+      {/* Latest AI summary digest banner */}
+      {activeFile.summaryDigest?.text ? (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "flex-start",
+            gap: space.xs + 2,
+            padding: space.sm,
+            borderRadius: radius.md,
+            backgroundColor: colors.surface1,
+            borderWidth: hairline,
+            borderColor: colors.border,
+          }}
+        >
+          <Icon name="Sparkles" size={14} color={toneColor(theme, "accent", "mark")} />
+          <Text numberOfLines={2} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>
+            {activeFile.summaryDigest.text}
+          </Text>
+        </View>
+      ) : null}
+
       {error ? <Banner theme={theme} tone="danger" message={error} onDismiss={() => setError(null)} /> : null}
 
       {/* Scrollable checklist + AI suggested items */}
@@ -380,10 +430,20 @@ export function SpaceQuickPopover({
             <ActivityIndicator color={colors.foregroundMuted} />
           </View>
         ) : regularItems.length === 0 && suggestedItems.length === 0 ? (
-          <View style={{ paddingVertical: space.lg, paddingHorizontal: space.sm, alignItems: "center" }}>
+          <View style={{ paddingVertical: space.md, paddingHorizontal: space.sm, alignItems: "center", gap: space.sm }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 20, textAlign: "center" }}>
               {t("cockpit.emptyChecklist")}
             </Text>
+            <Button
+              theme={theme}
+              label={summarizing ? t("cockpit.summarizing") : t("cockpit.aiSummarizeAction")}
+              icon="Sparkles"
+              variant="primary"
+              size={layout.compact ? "lg" : "md"}
+              busy={summarizing}
+              disabled={summarizing}
+              onPress={() => void handleSummarize()}
+            />
           </View>
         ) : (
           <>

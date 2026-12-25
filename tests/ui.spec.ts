@@ -552,9 +552,13 @@ test("design canvas: desktop topbar switches modes and command palette closes on
 
 test("zero-burden flow: Needs You strip, Active Space checklist tray promote/toggle, auto-flow undo, and zero legacy subtask UI", async ({ page }) => {
   await open(page);
-  // 1. Pure blocker Needs You strip renders and stays overflow-free.
+  // 1. Pure blocker Needs You strip renders on a single horizontal row, stays overflow-free, and supports 1-tap clear-all.
   await expect(page.getByTestId("needs-you-strip")).toBeVisible();
   expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth && document.getElementById('root').scrollWidth <= innerWidth")).toBe(true);
+  const clearAllBtn = page.getByTestId("needs-you-clear-all");
+  await expect(clearAllBtn).toBeVisible();
+  await clearAllBtn.click();
+  await expect.poll(async () => (await calls(page)).some(call => call.method === "project-notes.space.dismiss-needs-you")).toBe(true);
 
   // 2. Active Space Tray expands, toggles an open checklist item, and promotes another into a flat board task.
   await expect(page.getByTestId("active-space-tray")).toBeVisible();
