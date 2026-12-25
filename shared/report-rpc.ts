@@ -13,7 +13,7 @@ import {
   reportExportRpcOutputSchema,
   shareHostCandidateSchema,
   shareHostConfigSchema,
-} from "./report";
+} from "./report-schema";
 
 export const designLibraryListRpc = defineRpc({
   name: "project-notes.design-library.list",

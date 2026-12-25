@@ -1,4 +1,4 @@
-import { PROTOCOL_MARK } from "../../shared/canvas/runtime-constants";
+import { PROTOCOL_MARK } from "./runtime-constants";
 
 export interface SrcdocBootOptions {
   /** Initial cross-artboard state map injected synchronously before any page script executes. */

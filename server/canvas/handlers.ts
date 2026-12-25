@@ -35,6 +35,7 @@ import {
 import { reopenDecisionRpc, undoReconcileDesignRpc } from "../../shared/reconcile";
 import { revisionIdSchema } from "../../shared/canvas/design";
 import { designRef } from "../../shared/links";
+import { t } from "../../shared/text";
 import { assertSafeSegment, designLibraryRoot, listRevisionSnapshots, readDesignMeta, resolveRevisionSnapshotDir, restoreDesignSnapshot, snapshotDesign, trashLibraryDesign } from "../design-library";
 import {
   ITEM_LABEL,
@@ -189,13 +190,15 @@ function buildSyncMessage(
 ): string {
   const baseline = workflow.baselines.find((candidate) => candidate.version === baselineVersion);
   const changes = baseline?.changes ?? [];
-  const lines = [`设计稿「${title}」已更新到基线 ${baselineVersion}（${slug}），请按新基线更新实现。`]; // i18n-ignore
+  const lines = [t("serverCanvas.syncHeader", { title, version: baselineVersion, slug })];
   if (changes.length > 0) {
-    lines.push("", "变更条目："); // i18n-ignore
+    lines.push("", t("serverCanvas.syncChangesHeading"));
     for (const change of changes) {
       const artboard = change.artboardId ? manifest?.artboards.find((candidate) => candidate.id === change.artboardId) : undefined;
-      const target = change.artboardId ?? change.stageId ?? "整体"; // i18n-ignore
-      lines.push(`- [${change.kind}] ${target}${artboard ? `（${artboard.title}）` : ""}：${change.summary}`); // i18n-ignore
+      const target = change.artboardId ?? change.stageId ?? t("serverCanvas.syncTargetOverall");
+      lines.push(artboard
+        ? t("serverCanvas.syncChangeItemWithArtboard", { kind: change.kind, target, artboard: artboard.title, summary: change.summary })
+        : t("serverCanvas.syncChangeItem", { kind: change.kind, target, summary: change.summary }));
     }
     const files = [
       ...new Set(
@@ -205,7 +208,7 @@ function buildSyncMessage(
       ),
     ];
     if (files.length > 0) {
-      lines.push("", "受影响画板路径："); // i18n-ignore
+      lines.push("", t("serverCanvas.syncAffectedFilesHeading"));
       for (const file of files) lines.push(`- ${file}`);
     }
   }
@@ -284,7 +287,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       ]);
       if (revisionIdSchema.safeParse(baselineVersion).success) {
         const revisionDir = await resolveRevisionSnapshotDir(liveDir, baselineVersion);
-        if (!revisionDir) throw new Error(`找不到修订快照 ${baselineVersion}`); // i18n-ignore
+        if (!revisionDir) throw new Error(t("serverCanvas.revisionNotFound", { version: baselineVersion }));
         const snapshot = await store.viewDesignFromDir(revisionDir, slug, liveDir);
         return {
           ...snapshot,
@@ -295,13 +298,13 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         };
       }
       const baseline = liveWorkflow.baselines.find((candidate) => candidate.version === baselineVersion);
-      if (!baseline) throw new Error(`找不到基线 ${baselineVersion}`); // i18n-ignore
+      if (!baseline) throw new Error(t("serverCanvas.baselineNotFound", { version: baselineVersion }));
       const key = libraryKeyFor(root, workspaceId);
-      if (!key) throw new Error(`找不到基线 ${baselineVersion} 的快照库`); // i18n-ignore
-      const version = assertSafeSegment(baselineVersion, "基线版本"); // i18n-ignore
+      if (!key) throw new Error(t("serverCanvas.baselineLibraryMissing", { version: baselineVersion }));
+      const version = assertSafeSegment(baselineVersion, t("serverDesign.segmentBaselineVersion"));
       const baselineDir = path.join(designLibraryRoot(), key, slug, "baselines", version);
       if (!(await stat(baselineDir).catch(() => null))?.isDirectory()) {
-        throw new Error(`找不到基线 ${baselineVersion} 的文件快照`); // i18n-ignore
+        throw new Error(t("serverCanvas.baselineSnapshotMissing", { version: baselineVersion }));
       }
       const snapshot = await store.viewDesignFromDir(baselineDir, slug, liveDir);
       const idx = liveWorkflow.baselines.findIndex((candidate) => candidate.version === baseline.version);
@@ -410,7 +413,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(deleteDesign, async ({ workspaceId, slug }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const key = libraryKeyFor(root, workspaceId);
-    if (!key) throw new Error("无法确定设计库 key，不能删除设计"); // i18n-ignore
+    if (!key) throw new Error(t("serverCanvas.missingLibraryKeyDelete"));
     return trashLibraryDesign(key, slug, now());
   });
 
@@ -518,7 +521,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const read = await store.readManifest(root, slug);
     if (!read.manifest) throw new Error(read.error);
     const key = libraryKeyFor(root, workspaceId);
-    if (!key) throw new Error("无法确定设计库 key，不能锁定基线"); // i18n-ignore
+    if (!key) throw new Error(t("serverCanvas.missingLibraryKeyApprove"));
     const result = await store.approveDesign(
       root,
       slug,
@@ -549,7 +552,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(discardRevision, async ({ workspaceId, slug, requestId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const key = libraryKeyFor(root, workspaceId);
-    if (!key) throw new Error("无法确定设计库 key，不能还原基线"); // i18n-ignore
+    if (!key) throw new Error(t("serverCanvas.missingLibraryKeyDiscard"));
     const workflow = await store.discardRevision(
       root,
       slug,
@@ -606,7 +609,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     return withPathLock(lockFile, async () => {
       const [workflow, read] = await Promise.all([store.readWorkflow(root, slug), store.readManifest(root, slug)]);
       if (!workflow.baselines.some((baseline) => baseline.version === baselineVersion)) {
-        throw new store.DesignWorkflowError("BASELINE_NOT_FOUND", `找不到基线 ${baselineVersion}`); // i18n-ignore
+        throw new store.DesignWorkflowError("BASELINE_NOT_FOUND", t("serverCanvas.baselineNotFound", { version: baselineVersion }));
       }
       const message = buildSyncMessage(slug, read.manifest?.title ?? slug, baselineVersion, workflow, read.manifest);
       if ((workflow.processedRequestIds ?? []).includes(requestId)) {
@@ -624,16 +627,16 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         targetId = agents[0]?.agentId;
       }
       if (!targetId) {
-        throw new store.DesignWorkflowError("NO_DEV_AGENT", "当前任务没有活跃的实现 Agent"); // i18n-ignore
+        throw new store.DesignWorkflowError("NO_DEV_AGENT", t("serverCanvas.noDevAgent"));
       }
       const view = await deferredSend.enqueue({
         agentId: targetId,
         text: message,
         messageId: requestId,
-        source: "设计稿同步", // i18n-ignore
+        source: t("serverCanvas.syncSource"),
       }, paseo);
       if (view.state === "discarded" || view.state === "held") {
-        throw new store.DesignWorkflowError("SYNC_NOT_SENT", view.note || "设计稿同步消息未能发送"); // i18n-ignore
+        throw new store.DesignWorkflowError("SYNC_NOT_SENT", view.note || t("serverCanvas.syncNotSent"));
       }
       const next = await store.markRevisionSynced(
         root,

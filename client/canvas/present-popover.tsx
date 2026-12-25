@@ -1,0 +1,497 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { createElement, type RefObject } from "react";
+import { Platform } from "react-native";
+import type { Comment } from "../../shared/canvas/design";
+import type { Picked } from "../../shared/canvas/runtime-protocol";
+import { toneColor } from "../kit";
+import type { PresentTranslate, ScreenBox } from "./present-slide";
+
+export type PresentPopover =
+  | {
+      kind: "new";
+      artboardId: string;
+      picked: Picked;
+      anchorRect: ScreenBox;
+      canExpand: boolean;
+      canShrink: boolean;
+    }
+  | {
+      kind: "existing";
+      artboardId: string;
+      commentId: string;
+      anchorRect: ScreenBox;
+      editing: boolean;
+    };
+
+export interface PresentCommentPopoverProps {
+  theme: PluginTheme;
+  t: PresentTranslate;
+  popover: PresentPopover | null;
+  activeExistingComment: Comment | null;
+  draftText: string;
+  submitting: boolean;
+  popoverError: string | null;
+  textareaRef: RefObject<HTMLTextAreaElement | null>;
+  canUpdate: boolean;
+  canDelete: boolean;
+  onChangeDraft(value: string): void;
+  onClose(): void;
+  onStepPick(delta: 1 | -1): void;
+  onSubmitNew(): void;
+  onSubmitEdit(comment: Comment): void;
+  onToggleStatus(comment: Comment): void;
+  onDelete(comment: Comment): void;
+  onSetEditing(editing: boolean, initialBody?: string): void;
+}
+
+function formatTargetChip(
+  target: { dcId?: string; tag: string; text: string; rect: { width: number; height: number } },
+  t: PresentTranslate,
+): string {
+  const clip = (value: string, max: number): string => {
+    const flat = value.replace(/\s+/g, " ").trim();
+    return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+  };
+  if (target.tag === "region") {
+    const snippet = clip(target.text, 18);
+    return snippet ? `${t("commentRegion")} · ${snippet}` : t("commentRegion");
+  }
+  if (target.dcId) {
+    const snippet = clip(target.text, 16);
+    return snippet ? `${target.dcId} · ${snippet}` : target.dcId;
+  }
+  const snippet = clip(target.text, 22);
+  return snippet ? `<${target.tag}> ${snippet}` : `<${target.tag}>`;
+}
+
+function popoverCoordinates(anchor: ScreenBox): { left: number; top: number } {
+  const width = 320;
+  const height = 240;
+  const margin = 12;
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  let left = anchor.left + anchor.width + 12;
+  if (left + width > vw - margin) {
+    const onLeft = anchor.left - width - 12;
+    left = onLeft >= margin ? onLeft : Math.max(margin, Math.min(vw - width - margin, anchor.left));
+  }
+  const top = Math.max(margin, Math.min(vh - height - margin, anchor.top));
+  return { left: Math.round(left), top: Math.round(top) };
+}
+
+export function PresentCommentPopover({
+  theme,
+  t,
+  popover,
+  activeExistingComment,
+  draftText,
+  submitting,
+  popoverError,
+  textareaRef,
+  canUpdate,
+  canDelete,
+  onChangeDraft,
+  onClose,
+  onStepPick,
+  onSubmitNew,
+  onSubmitEdit,
+  onToggleStatus,
+  onDelete,
+  onSetEditing,
+}: PresentCommentPopoverProps) {
+  if (!popover || Platform.OS !== "web" || typeof document === "undefined") return null;
+  if (popover.kind === "existing" && !activeExistingComment) return null;
+
+  const { colors } = theme;
+  const muted = colors.foregroundMuted;
+  const accentText = toneColor(theme, "accent", "text");
+  const accentSoft = toneColor(theme, "accent", "soft");
+  const warningText = toneColor(theme, "warning", "text");
+  const warningSoft = toneColor(theme, "warning", "soft");
+  const successText = toneColor(theme, "success", "text");
+  const successSoft = toneColor(theme, "success", "soft");
+  const successLine = toneColor(theme, "success", "line");
+  const danger = colors.statusDanger ?? accentText;
+
+  const pos = popoverCoordinates(popover.anchorRect);
+  const btnStyle = (primary = false, dangerBtn = false): Record<string, string | number> => ({
+    height: "28px",
+    padding: "0 10px",
+    borderRadius: "7px",
+    border: primary ? "none" : `1px solid ${colors.border}`,
+    backgroundColor: primary ? colors.accent : colors.surface0,
+    color: primary ? colors.accentForeground : dangerBtn ? danger : colors.foreground,
+    fontSize: "12px",
+    fontWeight: 600,
+    cursor: submitting ? "default" : "pointer",
+    opacity: submitting ? 0.6 : 1,
+  });
+
+  const cardChildren =
+    popover.kind === "new"
+      ? [
+          createElement(
+            "div",
+            {
+              key: "head",
+              style: { display: "flex", alignItems: "center", gap: "6px", fontSize: "12px" },
+            },
+            createElement("strong", { style: { color: colors.foreground, flexShrink: 0 } }, t("newComment")),
+            createElement(
+              "span",
+              {
+                title: popover.picked.dcId || popover.picked.text || popover.picked.path,
+                style: {
+                  flex: 1,
+                  minWidth: 0,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  color: muted,
+                  fontSize: "12px",
+                },
+              },
+              formatTargetChip(popover.picked, t),
+            ),
+            createElement(
+              "span",
+              { style: { color: muted, fontSize: "12px", fontVariantNumeric: "tabular-nums", flexShrink: 0 } },
+              `${Math.round(popover.picked.rect.width)}×${Math.round(popover.picked.rect.height)}`,
+            ),
+            popover.canExpand || popover.canShrink
+              ? createElement(
+                  "span",
+                  { style: { display: "inline-flex", gap: "3px", flexShrink: 0 } },
+                  createElement(
+                    "button",
+                    {
+                      type: "button",
+                      "data-testid": "present-pick-expand",
+                      "aria-label": t("commentExpandTarget"),
+                      title: t("commentExpandTarget"),
+                      disabled: !popover.canExpand,
+                      onClick: () => onStepPick(1),
+                      style: {
+                        width: "22px",
+                        height: "22px",
+                        borderRadius: "5px",
+                        border: `1px solid ${colors.border}`,
+                        backgroundColor: colors.surface0,
+                        color: colors.foreground,
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        cursor: popover.canExpand ? "pointer" : "default",
+                        opacity: popover.canExpand ? 1 : 0.35,
+                      },
+                    },
+                    "↑",
+                  ),
+                  createElement(
+                    "button",
+                    {
+                      type: "button",
+                      "data-testid": "present-pick-shrink",
+                      "aria-label": t("commentShrinkTarget"),
+                      title: t("commentShrinkTarget"),
+                      disabled: !popover.canShrink,
+                      onClick: () => onStepPick(-1),
+                      style: {
+                        width: "22px",
+                        height: "22px",
+                        borderRadius: "5px",
+                        border: `1px solid ${colors.border}`,
+                        backgroundColor: colors.surface0,
+                        color: colors.foreground,
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        cursor: popover.canShrink ? "pointer" : "default",
+                        opacity: popover.canShrink ? 1 : 0.35,
+                      },
+                    },
+                    "↓",
+                  ),
+                )
+              : null,
+          ),
+          createElement("textarea", {
+            key: "input",
+            ref: textareaRef,
+            value: draftText,
+            placeholder: t("commentPlaceholder"),
+            rows: 3,
+            disabled: submitting,
+            onChange: (event: { target: { value: string } }) => onChangeDraft(event.target.value),
+            onKeyDown: (event: KeyboardEvent) => {
+              event.stopPropagation();
+              if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                event.preventDefault();
+                onSubmitNew();
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                event.stopPropagation();
+                onClose();
+              }
+            },
+            style: {
+              width: "100%",
+              boxSizing: "border-box",
+              resize: "vertical",
+              minHeight: "72px",
+              padding: "8px 10px",
+              borderRadius: "8px",
+              border: `1px solid ${colors.border}`,
+              backgroundColor: colors.surface0,
+              color: colors.foreground,
+              fontFamily: "inherit",
+              fontSize: "13px",
+              lineHeight: 1.45,
+              outline: "none",
+            },
+          }),
+          popoverError
+            ? createElement("div", { key: "err", style: { color: danger, fontSize: "12px" } }, popoverError)
+            : null,
+          createElement(
+            "div",
+            { key: "foot", style: { display: "flex", alignItems: "center", gap: "6px" } },
+            createElement("span", { style: { flex: 1, color: muted, fontSize: "12px" } }, t("submitHint")),
+            createElement("button", { type: "button", disabled: submitting, onClick: onClose, style: btnStyle() }, t("cancel")),
+            createElement(
+              "button",
+              {
+                type: "button",
+                disabled: submitting || !draftText.trim(),
+                onClick: onSubmitNew,
+                style: { ...btnStyle(true), opacity: submitting || !draftText.trim() ? 0.5 : 1 },
+              },
+              submitting ? t("savingComment") : t("addComment"),
+            ),
+          ),
+        ]
+      : (() => {
+          const comment = activeExistingComment!;
+          const badgeBg =
+            comment.status === "resolved" ? successSoft : comment.status === "sent" ? accentSoft : warningSoft;
+          const badgeFg =
+            comment.status === "resolved" ? successText : comment.status === "sent" ? accentText : warningText;
+          return [
+            createElement(
+              "div",
+              { key: "head", style: { display: "flex", alignItems: "center", gap: "6px", fontSize: "12px" } },
+              createElement(
+                "span",
+                {
+                  style: {
+                    padding: "1px 7px",
+                    borderRadius: "999px",
+                    backgroundColor: badgeBg,
+                    color: badgeFg,
+                    fontWeight: 700,
+                    fontSize: "12px",
+                  },
+                },
+                `#${comment.number}`,
+              ),
+              createElement("strong", { style: { color: colors.foreground, flex: 1 } }, t(`status_${comment.status}`)),
+              createElement(
+                "button",
+                {
+                  type: "button",
+                  "aria-label": t("close"),
+                  onClick: onClose,
+                  style: {
+                    border: "none",
+                    background: "transparent",
+                    color: muted,
+                    fontSize: "16px",
+                    cursor: "pointer",
+                    padding: "0 4px",
+                  },
+                },
+                "×",
+              ),
+            ),
+            createElement(
+              "div",
+              {
+                key: "anchor",
+                style: {
+                  padding: "3px 7px",
+                  borderRadius: "6px",
+                  border: `1px solid ${colors.border}`,
+                  backgroundColor: colors.surface0,
+                  color: muted,
+                  fontSize: "12px",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                },
+              },
+              formatTargetChip(comment.anchor, t),
+            ),
+            popover.editing
+              ? createElement("textarea", {
+                  key: "edit-input",
+                  ref: textareaRef,
+                  value: draftText,
+                  rows: 3,
+                  disabled: submitting,
+                  onChange: (event: { target: { value: string } }) => onChangeDraft(event.target.value),
+                  onKeyDown: (event: KeyboardEvent) => {
+                    event.stopPropagation();
+                    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+                      event.preventDefault();
+                      onSubmitEdit(comment);
+                    } else if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      onSetEditing(false);
+                    }
+                  },
+                  style: {
+                    width: "100%",
+                    boxSizing: "border-box",
+                    resize: "vertical",
+                    minHeight: "68px",
+                    padding: "8px 10px",
+                    borderRadius: "8px",
+                    border: `1px solid ${colors.border}`,
+                    backgroundColor: colors.surface0,
+                    color: colors.foreground,
+                    fontFamily: "inherit",
+                    fontSize: "13px",
+                    lineHeight: 1.45,
+                    outline: "none",
+                  },
+                })
+              : createElement(
+                  "div",
+                  {
+                    key: "body",
+                    style: {
+                      color: colors.foreground,
+                      fontSize: "13px",
+                      lineHeight: 1.5,
+                      whiteSpace: "pre-wrap",
+                      wordBreak: "break-word",
+                    },
+                  },
+                  comment.body,
+                ),
+            comment.resolution && !popover.editing
+              ? createElement(
+                  "div",
+                  {
+                    key: "resolution",
+                    style: {
+                      padding: "6px 8px",
+                      borderRadius: "6px",
+                      border: `1px solid ${successLine}`,
+                      backgroundColor: successSoft,
+                      color: colors.foreground,
+                      fontSize: "12px",
+                      lineHeight: 1.45,
+                    },
+                  },
+                  `✓ ${comment.resolution}`,
+                )
+              : null,
+            popoverError
+              ? createElement("div", { key: "err", style: { color: danger, fontSize: "12px" } }, popoverError)
+              : null,
+            popover.editing
+              ? createElement(
+                  "div",
+                  { key: "edit-foot", style: { display: "flex", justifyContent: "flex-end", gap: "6px" } },
+                  createElement(
+                    "button",
+                    {
+                      type: "button",
+                      disabled: submitting,
+                      onClick: () => onSetEditing(false),
+                      style: btnStyle(),
+                    },
+                    t("cancel"),
+                  ),
+                  createElement(
+                    "button",
+                    {
+                      type: "button",
+                      disabled: submitting || !draftText.trim(),
+                      onClick: () => onSubmitEdit(comment),
+                      style: btnStyle(true),
+                    },
+                    t("save"),
+                  ),
+                )
+              : createElement(
+                  "div",
+                  { key: "actions", style: { display: "flex", alignItems: "center", gap: "6px" } },
+                  canDelete
+                    ? createElement(
+                        "button",
+                        { type: "button", disabled: submitting, onClick: () => onDelete(comment), style: btnStyle(false, true) },
+                        t("delete"),
+                      )
+                    : null,
+                  createElement("span", { style: { flex: 1 } }),
+                  canUpdate && comment.status !== "resolved"
+                    ? createElement(
+                        "button",
+                        {
+                          type: "button",
+                          disabled: submitting,
+                          onClick: () => onSetEditing(true, comment.body),
+                          style: btnStyle(),
+                        },
+                        t("edit"),
+                      )
+                    : null,
+                  canUpdate
+                    ? createElement(
+                        "button",
+                        { type: "button", disabled: submitting, onClick: () => onToggleStatus(comment), style: btnStyle() },
+                        comment.status === "resolved" ? t("reopen") : t("resolve"),
+                      )
+                    : null,
+                ),
+          ];
+        })();
+
+  return createElement(
+    "div",
+    {
+      key: "popover-root",
+      style: { position: "fixed", inset: 0, zIndex: 80, pointerEvents: "none" },
+    },
+    createElement("div", {
+      onClick: onClose,
+      style: { position: "fixed", inset: 0, pointerEvents: "auto" },
+    }),
+    createElement(
+      "div",
+      {
+        "data-testid": "present-comment-popover",
+        onClick: (event: MouseEvent) => event.stopPropagation(),
+        style: {
+          position: "fixed",
+          left: `${pos.left}px`,
+          top: `${pos.top}px`,
+          width: "320px",
+          maxWidth: "calc(100vw - 24px)",
+          padding: "12px",
+          display: "flex",
+          flexDirection: "column",
+          gap: "8px",
+          borderRadius: "11px",
+          border: `1px solid ${colors.border}`,
+          backgroundColor: colors.surface1,
+          boxShadow: "0 16px 40px rgba(15, 23, 42, 0.24)",
+          pointerEvents: "auto",
+          fontFamily: "inherit",
+        },
+      },
+      ...cardChildren,
+    ),
+  );
+}

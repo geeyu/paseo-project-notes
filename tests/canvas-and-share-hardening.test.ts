@@ -122,6 +122,10 @@ function makeFakeSvgNode(tag: string) {
     style: {
       display: "",
       cursor: "",
+      left: "",
+      top: "",
+      width: "",
+      height: "",
       setProperty(name: string, value: string) {
         styleProps.set(name, value);
       },
@@ -170,6 +174,10 @@ interface FakeSvgNode {
   style: {
     display: string;
     cursor: string;
+    left: string;
+    top: string;
+    width: string;
+    height: string;
     setProperty(name: string, value: string): void;
     getPropertyValue(name: string): string;
   };
@@ -338,6 +346,9 @@ describe("spatial-flow geometry, topology, and SVG edge rendering", () => {
       onSelectTarget: (to, edgeId) => selected.push({ to, edgeId }),
     });
     expect(svg.style.display).toBe("block");
+    expect(svg.getAttribute("viewBox")).toBe("-320 -320 1640 760");
+    expect(svg.style.width).toBe("1640px");
+    expect(svg.style.height).toBe("760px");
     const lightGroups = svg.children.filter((c) => c.tag === "g");
     expect(lightGroups).toHaveLength(2);
     const e1Path = lightGroups[0]!.children[1]!;
@@ -372,6 +383,20 @@ describe("spatial-flow geometry, topology, and SVG edge rendering", () => {
     expect(darkGroups[1]!.children[1]!.getAttribute("stroke")).toBe("#4ade80");
     const darkPill = darkGroups[0]!.children.find((c) => c.tag === "rect")!;
     expect(darkPill.getAttribute("fill")).toContain("#1e293b");
+
+    // Non-empty connections whose boards are all missing hide the SVG cleanly.
+    renderEdgesSvg({
+      svg: svg as unknown as SVGSVGElement,
+      doc,
+      rects: new Map(),
+      connections,
+      storyActive: false,
+      revealedIds: new Set(),
+      activeBoardId: null,
+      newestEdgeId: null,
+      onSelectTarget: () => undefined,
+    });
+    expect(svg.style.display).toBe("none");
   });
 });
 

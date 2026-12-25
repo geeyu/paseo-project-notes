@@ -1,0 +1,221 @@
+import { createHash } from "node:crypto";
+import { readdir, readFile, stat } from "node:fs/promises";
+import path from "node:path";
+import pLimit from "p-limit";
+import {
+  artboardKind,
+  CANVAS_FILE,
+  MANIFEST_FILE,
+  type Artboard,
+  type Manifest,
+  manifestSchema,
+  README_FILE,
+  REVISIONS_DIR,
+} from "../../shared/canvas/design";
+import type { ArtboardView } from "../../shared/canvas/rpc";
+import { atomicWriteFile } from "../atomic-io";
+import { designGuide } from "./guide";
+import { inlineHtml } from "./inline";
+import { designDir, designRoot, resolveInside } from "./paths";
+import { ensureDesign, type EnsureDesignOptions } from "./repo";
+
+/** A design folder holds a few dozen files; this bounds a runaway one. */
+export const MAX_VERSIONED_FILES = 2000;
+
+export function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function isMissing(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null)?.code === "ENOENT";
+}
+
+export function formatZodError(error: { issues: ReadonlyArray<{ path: PropertyKey[]; message: string }> }): string {
+  return error.issues
+    .map((issue) => (issue.path.length ? `${issue.path.map(String).join(".")}: ${issue.message}` : issue.message))
+    .join("; ");
+}
+
+/** Writes through a temporary file, so a reader never sees half a file; cleans up the temp file on failure. */
+export function writeFileAtomic(file: string, text: string): Promise<void> {
+  return atomicWriteFile(file, text, { ensureDir: false });
+}
+
+const locks = new Map<string, Promise<unknown>>();
+
+/** Runs `task` after every earlier task on the same key. */
+export function serialize<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = locks.get(key) ?? Promise.resolve();
+  const next = previous.then(task, task);
+  locks.set(key, next);
+  const release = () => {
+    if (locks.get(key) === next) locks.delete(key);
+  };
+  next.then(release, release);
+  return next;
+}
+
+export async function isInitialized(root: string, designKey?: string, env?: Record<string, string | undefined>): Promise<boolean> {
+  try {
+    return (await stat(path.join(designRoot(root, designKey, env), CANVAS_FILE))).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Points the workspace at its folder in the design repository and writes the agents' guide and the
+ * canvas.json marker there when missing. Returns where the designs now live.
+ */
+export async function initCanvas(
+  root: string,
+  options: EnsureDesignOptions = {},
+): Promise<{ created: boolean; directory: string; designKey: string; migrated: boolean }> {
+  const design = await ensureDesign(root, options);
+  await refreshGuide(root, design.designKey);
+  return design;
+}
+
+/** How every version of the guide starts, so an older copy of it can be told from a file the user wrote. */
+const GUIDE_START = "# Designs\n\nThis folder holds designs shown on the Design canvas in Paseo.";
+
+/** Writes design/README.md when it is missing or an older version of the guide; a README of the user's stays. */
+export async function refreshGuide(root: string, designKey?: string, env?: Record<string, string | undefined>): Promise<void> {
+  const readme = path.join(designRoot(root, designKey, env), README_FILE);
+  let current: string | null = null;
+  try {
+    current = await readFile(readme, "utf8");
+  } catch (error) {
+    if (!isMissing(error)) throw error;
+  }
+  const guide = designGuide();
+  if (current === guide || (current !== null && !current.startsWith(GUIDE_START))) return;
+  await writeFileAtomic(readme, guide);
+}
+
+export type ManifestRead = { manifest: Manifest; error: null } | { manifest: null; error: string };
+
+export async function readManifestFromDir(dir: string, slug: string): Promise<ManifestRead> {
+  const file = path.join(dir, MANIFEST_FILE);
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    return { manifest: null, error: isMissing(error) ? `${slug}/${MANIFEST_FILE} is missing` : describe(error) };
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    return { manifest: null, error: `${slug}/${MANIFEST_FILE} is not valid JSON: ${describe(error)}` };
+  }
+  const parsed = manifestSchema.safeParse(json);
+  if (!parsed.success) return { manifest: null, error: `${slug}/${MANIFEST_FILE}: ${formatZodError(parsed.error)}` };
+  return { manifest: parsed.data, error: null };
+}
+
+export function readManifest(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<ManifestRead> {
+  return readManifestFromDir(designDir(root, slug, designKey, env), slug);
+}
+
+export async function writeManifest(
+  root: string,
+  slug: string,
+  manifest: Manifest,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<void> {
+  const checked = manifestSchema.parse(manifest);
+  await writeFileAtomic(path.join(designDir(root, slug, designKey, env), MANIFEST_FILE), `${JSON.stringify(checked, null, 2)}\n`);
+}
+
+export async function ensureDesignExists(dir: string, slug: string): Promise<void> {
+  try {
+    await stat(path.join(dir, MANIFEST_FILE));
+  } catch (error) {
+    throw isMissing(error) ? new Error(`No design ${slug}`) : error;
+  }
+}
+
+export async function statKey(file: string): Promise<string> {
+  try {
+    const info = await stat(file);
+    return `${file}:${info.size}:${info.mtimeMs}`;
+  } catch {
+    return `${file}:missing`;
+  }
+}
+
+export function hash(parts: readonly string[]): string {
+  return createHash("sha1").update(parts.join("\n")).digest("hex").slice(0, 16);
+}
+
+export function contentHash(text: string): string {
+  return createHash("sha1").update(text).digest("hex").slice(0, 16);
+}
+
+export async function walk(dir: string, out: string[]): Promise<void> {
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (out.length >= MAX_VERSIONED_FILES) return;
+    if (entry.name === "baselines" || entry.name === REVISIONS_DIR) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) await walk(full, out);
+    else if (entry.isFile()) out.push(full);
+  }
+}
+
+function imageMimeFromBytes(bytes: Buffer): string {
+  if (bytes.length >= 8 && bytes.readUInt32BE(0) === 0x89504e47) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  return "image/webp";
+}
+
+/** One artboard as the canvas shows it: the inlined page, or the image file as a data URI. */
+export async function renderArtboard(
+  root: string,
+  slug: string,
+  artboard: Artboard,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<ArtboardView> {
+  return renderArtboardFromDir(designDir(root, slug, designKey, env), artboard);
+}
+
+export async function renderArtboardFromDir(dir: string, artboard: Artboard): Promise<ArtboardView> {
+  if (artboardKind(artboard) === "image") {
+    try {
+      const file = await resolveInside(dir, dir, artboard.file);
+      const bytes = await readFile(file);
+      const info = await stat(file);
+      return {
+        ...artboard,
+        html: null,
+        image: `data:${imageMimeFromBytes(bytes)};base64,${bytes.toString("base64")}`,
+        error: null,
+        // The file's own age and size, so a replaced reference reloads the canvas.
+        version: hash([`${file}:${info.size}:${info.mtimeMs}`]),
+        source: createHash("sha1").update(bytes).digest("hex").slice(0, 16),
+      };
+    } catch (error) {
+      const message = isMissing(error) ? `${artboard.file} is missing` : describe(error);
+      return { ...artboard, html: null, image: null, error: message, version: "missing", source: "missing" };
+    }
+  }
+  try {
+    const file = await resolveInside(dir, dir, artboard.file);
+    const source = await readFile(file, "utf8");
+    const { html, files } = await inlineHtml(source, file, dir);
+    const statLimit = pLimit(16);
+    const keys = await Promise.all([file, ...files].map((target) => statLimit(() => statKey(target))));
+    return { ...artboard, html, image: null, error: null, version: hash(keys), source: contentHash(source) };
+  } catch (error) {
+    const message = isMissing(error) ? `${artboard.file} is missing` : describe(error);
+    return { ...artboard, html: null, image: null, error: message, version: "missing", source: "missing" };
+  }
+}

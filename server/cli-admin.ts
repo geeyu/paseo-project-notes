@@ -14,6 +14,7 @@ import { designArchetypeSchema, designLifecycleStateSchema } from "../shared/can
 import { UI_TOKEN_THEMES, uiTokenThemeSchema } from "../shared/admin-contract";
 import { statusSchema, workTypeSchema } from "../shared/schema";
 import { poolColorSchema } from "../shared/taxonomy-schema";
+import { t } from "../shared/text";
 
 export const ADMIN_COMMANDS = new Set([
   "overview",
@@ -151,8 +152,12 @@ const SUBCOMMAND_HELP: Record<string, string> = {
   Start the newline-delimited JSON-RPC 2.0 Stdio MCP server exposing all 12 management tools.`,
 };
 
+export function adminUsage(): string {
+  return t("cli.adminUsage", { themes: THEME_LIST });
+}
+
 export function adminSubcommandUsage(command: string): string {
-  return SUBCOMMAND_HELP[command] ?? ADMIN_USAGE;
+  return SUBCOMMAND_HELP[command] ?? adminUsage();
 }
 
 import type { BoardProject } from "../shared/schema";
@@ -250,7 +255,7 @@ export async function runAdminCli(
     const installTarget = path.join(deps.env.HOME || homedir(), ".agents", "skills", "project-notes", "SKILL.md");
     let skillInstalled = false;
     if (args.flags.has("install-skill")) {
-      if (!hasBundledSkill) throw new CliError(`Bundled skill not found at ${bundledSkill}`);
+      if (!hasBundledSkill) throw new CliError(t("cli.adminBundledSkillMissing", { path: bundledSkill }));
       await mkdir(path.dirname(installTarget), { recursive: true });
       await copyFile(bundledSkill, installTarget);
       skillInstalled = true;
@@ -298,7 +303,7 @@ export async function runAdminCli(
       );
       return 0;
     }
-    deps.stdout(`${ADMIN_USAGE}\n`);
+    deps.stdout(`${adminUsage()}\n`);
     return 0;
   }
 
@@ -348,19 +353,19 @@ export async function runAdminCli(
       const data = await service.query({ entity: "projects", query: args.values.get("query"), limit: 200 });
       const lines = (data.items as Array<{ id: string; name: string; color: string; repoIds: string[] }>)
         .map(p => `${p.id}\t${p.name}\t${p.color}\trepos=${p.repoIds.length}`);
-      emit(lines.join("\n") || "(no projects)", data);
+      emit(lines.join("\n") || t("cli.adminNoProjects"), data);
       return 0;
     }
     if (action === "show") {
       const id = args.positionals[1] ?? args.values.get("id") ?? args.values.get("project") ?? args.values.get("pool");
-      if (!id) throw new CliError("project show requires <projectId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "project show", arg: "<projectId>" }));
       const data = await service.get({ entity: "project", id }, ctx);
       emit(JSON.stringify(data, null, 2), data);
       return 0;
     }
     if (action === "create") {
       const name = args.values.get("name") ?? args.values.get("title") ?? args.positionals[1];
-      if (!name) throw new CliError("project create requires --name <name>");
+      if (!name) throw new CliError(t("cli.adminRequires", { command: "project create", arg: "--name <name>" }));
       const color = args.values.has("color") ? poolColorSchema.parse(args.values.get("color")) : undefined;
       const repoIds = args.values.has("repos") ? splitCsv(args.values.get("repos")) : undefined;
       const data = await service.mutateProject({ action: "create", name, ...(color ? { color } : {}), ...(repoIds ? { repoIds } : {}) });
@@ -369,7 +374,7 @@ export async function runAdminCli(
     }
     if (action === "update") {
       const id = args.positionals[1] ?? args.values.get("id");
-      if (!id) throw new CliError("project update requires <projectId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "project update", arg: "<projectId>" }));
       const name = args.values.get("name") ?? args.values.get("title");
       const color = args.values.has("color") ? poolColorSchema.parse(args.values.get("color")) : undefined;
       const repoIds = args.values.has("repos") ? splitCsv(args.values.get("repos")) : undefined;
@@ -379,12 +384,12 @@ export async function runAdminCli(
     }
     if (action === "delete") {
       const id = args.positionals[1] ?? args.values.get("id");
-      if (!id) throw new CliError("project delete requires <projectId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "project delete", arg: "<projectId>" }));
       const data = await service.mutateProject({ action: "delete", id });
       emit(`Deleted project ${id}`, data);
       return 0;
     }
-    throw new CliError(`Unknown project action: ${action}`);
+    throw new CliError(t("cli.adminUnknownAction", { command: "project", action }));
   }
 
   if (args.command === "task") {
@@ -403,12 +408,12 @@ export async function runAdminCli(
       });
       const lines = (data.items as Array<{ id: string; status: string; workType: string; title: string }>)
         .map(item => `${item.id}\t${item.status}\t${item.workType}\t${item.title}`);
-      emit(lines.join("\n") || "(no tasks)", data);
+      emit(lines.join("\n") || t("cli.adminNoTasks"), data);
       return 0;
     }
     if (action === "show") {
       const id = args.positionals[1] ?? args.values.get("id");
-      if (!id) throw new CliError("task show requires <taskId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "task show", arg: "<taskId>" }));
       const data = await service.get({
         entity: "task",
         id,
@@ -419,7 +424,7 @@ export async function runAdminCli(
     }
     if (action === "create" || action === "add") {
       const title = args.values.get("title") ?? args.positionals[1];
-      if (!title) throw new CliError("task create requires --title <title>");
+      if (!title) throw new CliError(t("cli.adminRequires", { command: "task create", arg: "--title <title>" }));
       const body = (await readBody(args, deps)) ?? "";
       const data = await service.mutateTask({
         action: "create",
@@ -443,21 +448,21 @@ export async function runAdminCli(
     if (action === "status" || action === "done") {
       const id = args.positionals[1] ?? args.values.get("id");
       const status = action === "done" ? "done" : statusSchema.parse(args.positionals[2] ?? args.values.get("status"));
-      if (!id) throw new CliError(`task ${action} requires <taskId>`);
+      if (!id) throw new CliError(t("cli.adminRequires", { command: `task ${action}`, arg: "<taskId>" }));
       const data = await service.mutateTask({ action: "transition", id, status, requestId: args.values.get("request-id") }, ctx);
       emit(`Task ${id} -> ${status}`, data);
       return 0;
     }
     if (action === "delete" || action === "restore") {
       const id = args.positionals[1] ?? args.values.get("id");
-      if (!id) throw new CliError(`task ${action} requires <taskId>`);
+      if (!id) throw new CliError(t("cli.adminRequires", { command: `task ${action}`, arg: "<taskId>" }));
       const data = await service.mutateTask({ action, id, requestId: args.values.get("request-id") }, ctx);
       emit(`Task ${id} ${action}d`, data);
       return 0;
     }
     if (action === "update") {
       const id = args.positionals[1] ?? args.values.get("id");
-      if (!id) throw new CliError("task update requires <taskId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "task update", arg: "<taskId>" }));
       const body = await readBody(args, deps);
       const data = await service.mutateTask({
         action: "update",
@@ -478,7 +483,7 @@ export async function runAdminCli(
       emit(`Updated task ${id}`, data);
       return 0;
     }
-    throw new CliError(`Unknown task action: ${action}`);
+    throw new CliError(t("cli.adminUnknownAction", { command: "task", action }));
   }
 
   if (args.command === "idea") {
@@ -492,19 +497,19 @@ export async function runAdminCli(
         limit: args.values.has("limit") ? Number(args.values.get("limit")) : 50,
       });
       const lines = (data.items as Array<{ id: string; title: string }>).map(i => `${i.id}\t${i.title}`);
-      emit(lines.join("\n") || "(no ideas)", data);
+      emit(lines.join("\n") || t("cli.adminNoIdeas"), data);
       return 0;
     }
     if (action === "show") {
       const id = args.positionals[1] ?? args.values.get("id");
-      if (!id) throw new CliError("idea show requires <ideaId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "idea show", arg: "<ideaId>" }));
       const data = await service.get({ entity: "idea", id }, ctx);
       emit(JSON.stringify(data, null, 2), data);
       return 0;
     }
     if (action === "add" || action === "create") {
       const title = args.values.get("title") ?? args.positionals[1];
-      if (!title) throw new CliError("idea add requires --title <title>");
+      if (!title) throw new CliError(t("cli.adminRequires", { command: "idea add", arg: "--title <title>" }));
       const body = (await readBody(args, deps)) ?? "";
       const data = await service.mutateIdeaPrompt({
         action: "idea_create",
@@ -521,14 +526,14 @@ export async function runAdminCli(
     }
     if (action === "archive") {
       const id = args.positionals[1] ?? args.values.get("id");
-      if (!id) throw new CliError("idea archive requires <ideaId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "idea archive", arg: "<ideaId>" }));
       const data = await service.mutateIdeaPrompt({ action: "idea_archive", id }, ctx);
       emit(`Archived idea ${id}`, data);
       return 0;
     }
     if (action === "to-task") {
       const id = args.positionals[1] ?? args.values.get("id");
-      if (!id) throw new CliError("idea to-task requires <ideaId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "idea to-task", arg: "<ideaId>" }));
       const data = await service.mutateIdeaPrompt({
         action: "idea_to_task",
         id,
@@ -541,7 +546,7 @@ export async function runAdminCli(
     }
     if (action === "to-design") {
       const id = args.positionals[1] ?? args.values.get("id");
-      if (!id) throw new CliError("idea to-design requires <ideaId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "idea to-design", arg: "<ideaId>" }));
       const data = await service.mutateIdeaPrompt({
         action: "idea_to_design",
         id,
@@ -554,7 +559,7 @@ export async function runAdminCli(
       emit(`Promoted idea ${id} -> design ${data.design?.designId ?? ""}`, data);
       return 0;
     }
-    throw new CliError(`Unknown idea action: ${action}`);
+    throw new CliError(t("cli.adminUnknownAction", { command: "idea", action }));
   }
 
   if (args.command === "prompt") {
@@ -562,12 +567,12 @@ export async function runAdminCli(
     if (action === "ls" || action === "list") {
       const data = await service.query({ entity: "prompts", query: args.values.get("query"), limit: 100 });
       const lines = (data.items as Array<{ id: string; title: string }>).map(p => `${p.id}\t${p.title}`);
-      emit(lines.join("\n") || "(no prompts)", data);
+      emit(lines.join("\n") || t("cli.adminNoPrompts"), data);
       return 0;
     }
     if (action === "show") {
       const id = args.positionals[1] ?? args.values.get("id");
-      if (!id) throw new CliError("prompt show requires <promptId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "prompt show", arg: "<promptId>" }));
       const data = await service.get({ entity: "prompt", id }, ctx);
       emit(JSON.stringify(data, null, 2), data);
       return 0;
@@ -575,7 +580,7 @@ export async function runAdminCli(
     if (action === "create" || action === "add") {
       const title = args.values.get("title") ?? args.positionals[1];
       const body = (await readBody(args, deps)) ?? "";
-      if (!title) throw new CliError("prompt create requires --title <title>");
+      if (!title) throw new CliError(t("cli.adminRequires", { command: "prompt create", arg: "--title <title>" }));
       const data = await service.mutateIdeaPrompt({
         action: "prompt_create",
         title,
@@ -589,7 +594,7 @@ export async function runAdminCli(
     }
     if (action === "update") {
       const id = args.positionals[1] ?? args.values.get("id");
-      if (!id) throw new CliError("prompt update requires <promptId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "prompt update", arg: "<promptId>" }));
       const body = await readBody(args, deps);
       const data = await service.mutateIdeaPrompt({
         action: "prompt_update",
@@ -604,19 +609,19 @@ export async function runAdminCli(
     }
     if (action === "render") {
       const id = args.positionals[1] ?? args.values.get("id");
-      if (!id) throw new CliError("prompt render requires <promptId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "prompt render", arg: "<promptId>" }));
       const data = await service.mutateIdeaPrompt({ action: "prompt_render", id, vars: parseVars(args.multiValues.get("var")) }, ctx);
       emit(data.rendered ?? "", data);
       return 0;
     }
     if (action === "delete") {
       const id = args.positionals[1] ?? args.values.get("id");
-      if (!id) throw new CliError("prompt delete requires <promptId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "prompt delete", arg: "<promptId>" }));
       const data = await service.mutateIdeaPrompt({ action: "prompt_delete", id }, ctx);
       emit(`Deleted prompt ${id}`, data);
       return 0;
     }
-    throw new CliError(`Unknown prompt action: ${action}`);
+    throw new CliError(t("cli.adminUnknownAction", { command: "prompt", action }));
   }
 
   if (args.command === "design") {
@@ -636,12 +641,12 @@ export async function runAdminCli(
       });
       const lines = (data.items as Array<{ designId: string; archetype: string; lifecycleState: string; title: string }>)
         .map(d => `${d.designId}\t${d.archetype}\t${d.lifecycleState}\t${d.title}`);
-      emit(lines.join("\n") || "(no designs)", data);
+      emit(lines.join("\n") || t("cli.adminNoDesigns"), data);
       return 0;
     }
     if (action === "show") {
       const id = args.positionals[1] ?? args.values.get("design") ?? args.values.get("slug");
-      if (!id) throw new CliError("design show requires <designId|slug>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "design show", arg: "<designId|slug>" }));
       const data = await service.get({ entity: "design", id }, ctx);
       emit(JSON.stringify(data, null, 2), data);
       return 0;
@@ -649,7 +654,7 @@ export async function runAdminCli(
     if (action === "create") {
       const slug = args.values.get("slug") ?? args.positionals[1];
       const title = args.values.get("title") ?? slug;
-      if (!slug || !title) throw new CliError("design create requires --slug <slug> --title <title>");
+      if (!slug || !title) throw new CliError(t("cli.adminRequires", { command: "design create", arg: "--slug <slug> --title <title>" }));
       const archetype = args.values.has("archetype") ? designArchetypeSchema.parse(args.values.get("archetype")) : "diagram";
       const theme = args.values.has("theme") ? uiTokenThemeSchema.parse(args.values.get("theme")) : undefined;
       const taskIds = splitCsv(args.values.get("task"));
@@ -669,14 +674,14 @@ export async function runAdminCli(
     }
     if (action === "check") {
       const id = args.positionals[1] ?? args.values.get("design") ?? args.values.get("slug");
-      if (!id) throw new CliError("design check requires <designId|slug>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "design check", arg: "<designId|slug>" }));
       const data = await service.checkDesign({ designId: id }, ctx);
       emit(`${data.designId}: ${data.errors} error(s), ${data.warnings} warning(s)`, data);
       return data.errors > 0 ? 1 : 0;
     }
     if (["submit-review", "start-revision", "implementing", "delivered", "archive", "unarchive"].includes(action)) {
       const id = args.positionals[1] ?? args.values.get("design") ?? args.values.get("slug");
-      if (!id) throw new CliError(`design ${action} requires <designId|slug>`);
+      if (!id) throw new CliError(t("cli.adminRequires", { command: `design ${action}`, arg: "<designId|slug>" }));
       const mapped = action === "implementing"
         ? "start_implementing"
         : action === "delivered"
@@ -697,7 +702,7 @@ export async function runAdminCli(
     if (action === "rename") {
       const id = args.positionals[1] ?? args.values.get("design");
       const title = args.values.get("title") ?? args.positionals[2];
-      if (!id || !title) throw new CliError("design rename requires <designId> --title <title>");
+      if (!id || !title) throw new CliError(t("cli.adminRequires", { command: "design rename", arg: "<designId> --title <title>" }));
       const data = await service.mutateDesign({ op: "rename", designId: id, title }, ctx);
       emit(`Renamed ${id} -> ${title}`, data);
       return 0;
@@ -710,23 +715,23 @@ export async function runAdminCli(
         };
         const lines = data.exports.length
           ? data.exports.map(item => `${item.id}\t${item.status}\t${item.scope}\t${item.title}\t${item.url ?? ""}`)
-          : ["(no shares)"];
+          : [t("cli.adminNoShares")];
         emit(lines.join("\n"), data);
         return 0;
       }
       if (!args.values.has("design") && sub === "stop") {
         const exportId = args.positionals[2] ?? args.values.get("id");
-        if (!exportId) throw new CliError("design share stop requires <exportId>");
+        if (!exportId) throw new CliError(t("cli.adminRequires", { command: "design share stop", arg: "<exportId>" }));
         const data = await service.shareDesign({ action: "stop", exportId }, ctx);
-        emit(`Stopped share ${exportId}`, data);
+        emit(t("cli.adminStoppedShare", { id: exportId }), data);
         return 0;
       }
       const id = sub ?? args.values.get("design") ?? args.values.get("slug");
-      if (!id) throw new CliError("design share requires <designId|slug> | list | stop <exportId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "design share", arg: "<designId|slug> | list | stop <exportId>" }));
       const rawPort = args.values.get("port");
       const port = rawPort !== undefined ? Number(rawPort) : undefined;
       if (rawPort !== undefined && (!Number.isInteger(port) || port! < 1 || port! > 65535)) {
-        throw new CliError(`Invalid port: ${rawPort}`);
+        throw new CliError(t("serverReport.invalidPort", { port: rawPort }));
       }
       const data = await service.shareDesign({
         action: "publish",
@@ -739,7 +744,7 @@ export async function runAdminCli(
       emit(`${(data as { title?: string }).title ?? id}\n${(data as { url?: string }).url ?? ""}`, data);
       return 0;
     }
-    throw new CliError(`Unknown design action: ${action}`);
+    throw new CliError(t("cli.adminUnknownAction", { command: "design", action }));
   }
 
   if (args.command === "space") {
@@ -748,12 +753,12 @@ export async function runAdminCli(
       const data = await service.query({ entity: "spaces", includeArchived: args.flags.has("all") || args.flags.has("include-archived"), limit: 100 });
       const lines = (data.items as Array<{ workspaceId: string; title: string; taskIds: string[]; designIds: string[] }>)
         .map(s => `${s.workspaceId}\t${s.title}\ttasks=${s.taskIds.length}\tdesigns=${s.designIds.length}`);
-      emit(lines.join("\n") || "(no spaces)", data);
+      emit(lines.join("\n") || t("cli.adminNoSpaces"), data);
       return 0;
     }
     if (action === "show") {
       const id = args.positionals[1] ?? args.values.get("workspace");
-      if (!id) throw new CliError("space show requires <workspaceId>");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "space show", arg: "<workspaceId>" }));
       const data = await service.get({ entity: "space", id }, ctx);
       emit(JSON.stringify(data, null, 2), data);
       return 0;
@@ -761,7 +766,7 @@ export async function runAdminCli(
     if (action === "sync-designs") {
       const workspaceId = args.positionals[1] ?? args.values.get("workspace");
       const taskId = args.positionals[2] ?? args.values.get("task");
-      if (!workspaceId || !taskId) throw new CliError("space sync-designs requires <workspaceId> <taskId>");
+      if (!workspaceId || !taskId) throw new CliError(t("cli.adminRequires", { command: "space sync-designs", arg: "<workspaceId> <taskId>" }));
       const data = await service.mutateLink({
         action: "sync_space_to_task",
         workspaceId,
@@ -771,7 +776,7 @@ export async function runAdminCli(
       emit(`Synced ${data.syncedDesignIds.length} design(s) from ${workspaceId} to ${taskId}`, data);
       return 0;
     }
-    throw new CliError(`Unknown space action: ${action}`);
+    throw new CliError(t("cli.adminUnknownAction", { command: "space", action }));
   }
 
   if (args.command === "link") {
@@ -786,14 +791,14 @@ export async function runAdminCli(
         ...(args.values.has("to") ? { toId: args.values.get("to") } : {}),
       }, ctx) as { total: number; edges: LinkEdge[] };
       const lines = data.edges.map(e => `${e.relation}\t${e.fromType}:${e.fromId} -> ${e.toType}:${e.toId}${e.role ? ` (${e.role})` : ""}`);
-      emit(lines.join("\n") || "(no links)", data);
+      emit(lines.join("\n") || t("cli.adminNoLinks"), data);
       return 0;
     }
     if (action === "add") {
       const relation = linkRelationSchema.parse(args.values.get("relation"));
       const fromId = args.values.get("from");
       const toId = args.values.get("to");
-      if (!fromId || !toId) throw new CliError("link add requires --relation <rel> --from <id> --to <id>");
+      if (!fromId || !toId) throw new CliError(t("cli.adminRequires", { command: "link add", arg: "--relation <rel> --from <id> --to <id>" }));
       const defaultFrom = relation === "space_task" ? "space" : relation === "idea_origin" ? "idea" : "design";
       const defaultTo = relation === "design_project" ? "project" : relation === "design_space" ? "space" : "task";
       const fromType = args.values.has("from-type") ? linkEntityTypeSchema.parse(args.values.get("from-type")) : defaultFrom;
@@ -815,7 +820,7 @@ export async function runAdminCli(
       emit(`Removed ${data.removed} link(s)`, data);
       return 0;
     }
-    throw new CliError(`Unknown link action: ${action}`);
+    throw new CliError(t("cli.adminUnknownAction", { command: "link", action }));
   }
 
   if (args.command === "reconcile") {
@@ -839,5 +844,5 @@ export async function runAdminCli(
     return 0;
   }
 
-  throw new CliError(`Unknown admin command: ${args.command}`);
+  throw new CliError(t("cli.adminUnknownCommand", { command: args.command }));
 }

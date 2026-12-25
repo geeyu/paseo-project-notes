@@ -1,4 +1,4 @@
-import { buildSrcdocBootScript, type SrcdocBootOptions } from "./boot-script";
+import { buildSrcdocBootScript, type SrcdocBootOptions } from "../../shared/canvas/boot-script";
 import { DESIGN_CSP, escapeScript, injectHead } from "./csp";
 import { RUNTIME_SOURCE } from "./generated/runtime-source";
 

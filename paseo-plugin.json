@@ -5,6 +5,7 @@
   "icon": "assets/icon.png",
   "media": [
     "assets/screenshot-board.png",
+    "assets/screenshot-canvas.png",
     "assets/screenshot-launch.png",
     "assets/screenshot-prompts.png",
     "assets/screenshot-phone.png"
@@ -16,7 +17,14 @@
   "translations": {
     "zh-CN": {
       "name": "项目",
-      "description": "跨项目管理任务、指令库、灵感与交互式设计画布：支持子任务与自动整理、关联文件预览、一键启动智能体，以及内置只读局域网分享。"
+      "description": "跨项目管理任务、指令库、灵感与交互式设计画布：支持子任务与自动整理、关联文件预览、一键启动智能体，以及内置只读局域网分享。",
+      "media": [
+        "assets/screenshot-board-zh.png",
+        "assets/screenshot-canvas-zh.png",
+        "assets/screenshot-launch-zh.png",
+        "assets/screenshot-prompts-zh.png",
+        "assets/screenshot-phone-zh.png"
+      ]
     }
   },
   "build": [

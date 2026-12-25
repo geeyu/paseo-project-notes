@@ -1,12 +1,13 @@
 import { build, transform } from "esbuild";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 /**
- * 1. Compiles the desktop and mobile iframe runtimes from strict TypeScript (`client/canvas/iframe-runtime/*.ts`)
- *    into self-contained minified IIFE strings (`client/canvas/generated/*.ts`) with zero external bundler helpers.
+ * 1. Compiles the desktop, mobile, and offline-share iframe runtimes from strict TypeScript
+ *    into self-contained minified IIFE strings with zero external bundler helpers.
  * 2. Bundles the client chunks the plugin serves over RPC (`client-chunks.json`) as CJS with Paseo host modules left
  *    external and pure-JS plugin helpers (e.g. fuse.js) bundled inline.
  */
@@ -42,14 +43,16 @@ export function fixHermesInteropLoopBinding(code) {
   return fixed;
 }
 
-const IFRAME_RUNTIMES = [
+export const IFRAME_RUNTIMES = [
   { entry: "client/canvas/iframe-runtime/desktop.ts", out: "client/canvas/generated/runtime-source.ts", exportName: "RUNTIME_SOURCE" },
   { entry: "client/canvas/iframe-runtime/mobile.ts", out: "client/canvas/generated/preview-source.ts", exportName: "PREVIEW_SOURCE" },
+  { entry: "client/canvas/share-runtime/index.ts", out: "shared/canvas/generated/share-runtime-source.ts", exportName: "SHARE_RUNTIME_SOURCE", optional: true },
 ];
 
 /** Compiles each iframe runtime TypeScript entry into a self-contained minified ES2020 IIFE string module. */
 export async function buildIframeRuntimes(base = root) {
   for (const rt of IFRAME_RUNTIMES) {
+    if (rt.optional && !existsSync(join(base, rt.entry))) continue;
     const result = await build({
       absWorkingDir: base,
       entryPoints: [rt.entry],
@@ -87,6 +90,7 @@ export async function renderChunk(chunk, base = root) {
     target: ["es2020"],
     supported: { "async-await": false },
     jsx: "automatic",
+    charset: "utf8",
     external: HOST_EXTERNALS,
     logLevel: "warning",
   });
@@ -95,7 +99,7 @@ export async function renderChunk(chunk, base = root) {
     minify: true,
     target: "es2020",
     supported: { "async-await": false },
-    charset: "ascii",
+    charset: "utf8",
   });
   const bundled = minified.code.trimEnd();
   if (MINIFIED_UNFIXED_COPY_PROPS_GETTER.test(bundled)) {

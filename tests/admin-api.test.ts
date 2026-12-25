@@ -249,4 +249,42 @@ describe("AdminService & Management API CLI", () => {
       store.close();
     }
   });
+
+  it("avoids double-firing onTaskDone when onTaskTransition handles Paseo completion and flags missing HTML in design_check", async () => {
+    let directDoneCount = 0;
+    let transitionCount = 0;
+    const svc = new AdminService({
+      env,
+      loadRepos: async () => [{ id: "prj_repo1", name: "app-repo", path: "/srv/app-repo" }],
+      onTaskDone: async () => { directDoneCount += 1; },
+      onTaskTransition: () => { transitionCount += 1; },
+    });
+    try {
+      const created = await svc.mutateTask({ action: "create", title: "Verify single done hook" });
+      const fakePaseo = {} as NonNullable<Parameters<typeof svc.mutateTask>[1]>["paseo"];
+      await svc.mutateTask({ action: "transition", id: created.task!.id, status: "done" }, { paseo: fakePaseo });
+      expect(transitionCount).toBe(1);
+      expect(directDoneCount).toBe(0);
+
+      // Without Paseo (CLI / standalone MCP), direct onTaskDone still fires once.
+      const created2 = await svc.mutateTask({ action: "create", title: "Verify CLI done hook" });
+      await svc.mutateTask({ action: "transition", id: created2.task!.id, status: "done" });
+      expect(directDoneCount).toBe(1);
+      expect(transitionCount).toBe(2);
+
+      // checkDesign reports missing HTML artboards instead of silently returning 0 errors.
+      const dsn = await svc.createDesign({
+        slug: "missing-page-check",
+        title: "Missing Page Check",
+        artboards: [{ id: "home", title: "Home", file: "home.html", width: 1280 }],
+      });
+      const designDirPath = path.join(pluginDataRoot(env), "designs", dsn.key, "missing-page-check");
+      await rm(path.join(designDirPath, "home.html"));
+      const checked = await svc.checkDesign({ designId: dsn.designId });
+      expect(checked.errors).toBeGreaterThanOrEqual(1);
+      expect(checked.findings.some(f => f.rule === "missing-file" && f.file === "home.html")).toBe(true);
+    } finally {
+      svc.boards.close();
+    }
+  });
 });

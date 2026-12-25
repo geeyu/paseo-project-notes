@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFile, stat } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { PLUGIN_ID, pluginDataRoot } from "../server/store";
@@ -50,7 +50,12 @@ describe("packaging", () => {
     const inputs = allInputs.filter(input => !languageInputs.includes(input));
     expect(inputs.filter(input => packageOf(input) === null).sort()).toEqual([
       "server/admin-service.ts",
+      "server/admin/board-ops.ts",
+      "server/admin/design-ops.ts",
+      "server/admin/migration.ts",
+      "server/admin/read-queries.ts",
       "server/atomic-io.ts",
+      "server/canvas/check-sources.ts",
       "server/canvas/check.ts",
       "server/canvas/color-gate.ts",
       "server/canvas/compress.ts",
@@ -60,9 +65,13 @@ describe("packaging", () => {
       "server/canvas/html-patch.ts",
       "server/canvas/inline.ts",
       "server/canvas/markdown.ts",
+      "server/canvas/page-ops.ts",
       "server/canvas/paths.ts",
       "server/canvas/repo.ts",
+      "server/canvas/store-core.ts",
       "server/canvas/store.ts",
+      "server/canvas/workflow-store.ts",
+      "server/canvas/zip-exchange.ts",
       "server/canvas/zip.ts",
       "server/cli-admin.ts",
       "server/cli.ts",
@@ -79,8 +88,11 @@ describe("packaging", () => {
       "server/taxonomy.ts",
       "server/timeout.ts",
       "shared/admin-contract.ts",
+      "shared/canvas/boot-script.ts",
       "shared/canvas/design.ts",
+      "shared/canvas/generated/share-runtime-source.ts",
       "shared/canvas/intent.ts",
+      "shared/canvas/runtime-constants.ts",
       "shared/canvas/themes.ts",
       "shared/canvas/tweaks.ts",
       "shared/design-share-html.ts",
@@ -88,6 +100,7 @@ describe("packaging", () => {
       "shared/links.ts",
       "shared/organize.ts",
       "shared/precision-tokens.ts",
+      "shared/report-schema.ts",
       "shared/report.ts",
       "shared/schema.ts",
       "shared/share-hub-html.ts",
@@ -150,9 +163,12 @@ describe("packaging", () => {
     expect(icon.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
     expect([icon.readUInt32BE(16), icon.readUInt32BE(20)]).toEqual([512, 512]);
     expect(manifest.media.length).toBeGreaterThan(0);
-    for (const file of manifest.media) {
+    const localizedMedia = Object.values((manifest.translations ?? {}) as Record<string, { media?: string[] }>).flatMap(entry => entry.media ?? []);
+    for (const file of [...manifest.media, ...localizedMedia]) {
       expect(file).toMatch(/^assets\/[\w-]+\.png$/);
-      expect((await stat(join(root, file))).size).toBeLessThan(400_000);
+      const bytes = await readFile(join(root, file));
+      expect(bytes.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+      expect(bytes.byteLength).toBeLessThan(400_000);
     }
   });
 
@@ -225,6 +241,28 @@ describe("packaging", () => {
       expect(requires, `chunk "${chunk.name}" must not import deprecated @getpaseo/plugin/client/react-native`).not.toContain("@getpaseo/plugin/client/react-native");
       expect(requires.filter(dep => !allowed.has(dep))).toEqual([]);
     }
+  });
+
+  it("keeps index.server.ts isolated from client/ and React modules", async () => {
+    const serverEntry = await build({
+      absWorkingDir: root,
+      entryPoints: ["index.server.ts"],
+      bundle: true,
+      platform: "node",
+      target: "node22",
+      format: "esm",
+      packages: "external",
+      write: false,
+      metafile: true,
+      logLevel: "silent",
+    });
+    const localInputs = Object.keys(serverEntry.metafile.inputs).filter(input => packageOf(input) === null);
+    expect(localInputs.filter(input => input.startsWith("client/"))).toEqual([]);
+    const externals = new Set<string>();
+    for (const out of Object.values(serverEntry.metafile.outputs)) {
+      for (const imp of out.imports) if (imp.external) externals.add(imp.path);
+    }
+    expect([...externals].filter(dep => /^(react|react-dom|react-native)(\/|$)/.test(dep))).toEqual([]);
   });
 
   it("resolves pluginDataRoot directly under plugin-data/paseo-project-notes", () => {

@@ -1,7 +1,11 @@
+> **归档说明（Archive Notice）**  
+> 本文档为 **v0.22 前的历史设计草稿**，仅保留作为设计演进讨论素材与背景参考，不代表现行实现全貌。  
+> 现行权威规范与使用说明请查阅 [`README.md`](../README.md) 与 [`skills/project-notes/SKILL.md`](../skills/project-notes/SKILL.md)。
+
 # 项目插件 · UI 与交互设计（Space 复用版）
 
 状态：设计稿，未施工。2026-12-17。
-画板：`paseo-designs/designs/ws-622f6d5cd2b0/project-notes-ui/`（16 张：`board` / `launch` / `space` / `search` / `archive` / `library` / `create` / `records` / `quick` / `settings` / `onboarding` / `mobile` / `states` / `slides` / `designs` / `export`；全部自适应高度，不写死 `height`，避免在设计插件里被裁剪）。
+画板：`paseo-designs/designs/ws-<workspace-hash>/project-notes-ui/`（16 张：`board` / `launch` / `space` / `search` / `archive` / `library` / `create` / `records` / `quick` / `settings` / `onboarding` / `mobile` / `states` / `slides` / `designs` / `export`；全部自适应高度，不写死 `height`，避免在设计插件里被裁剪）。
 配套：`docs/redesign-full-flow.md`（模型、配置、切片、验收）。
 
 ## 1. 信息架构

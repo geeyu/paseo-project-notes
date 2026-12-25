@@ -1,9 +1,8 @@
 import { t } from "../shared/text";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { mkdir, open, readdir, readFile, stat, unlink } from "node:fs/promises";
 import path from "node:path";
-import { LRUCache } from "lru-cache";
 import pLimit from "p-limit";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
@@ -14,26 +13,44 @@ import { launchInputSchema, launchReceiptSchema, type BindableWorkspace, type Ch
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import type { AnalyzeInput, AnalyzeResult } from "../shared/analyze";
 import { fileReferences } from "../shared/files";
-import { inferFields } from "../shared/infer";
 import { fileMeta } from "./files";
-import { ProjectDirectory, withTimeout, type PaseoProject } from "./dashboard";
-import { BoardStore, defaultStorageRoot, paseoHome, pluginDataRoot } from "./store";
+import { ProjectDirectory, withTimeout } from "./dashboard";
+import { BoardStore, defaultStorageRoot, pluginDataRoot } from "./store";
 import { acquireFileLock, isFileLockHeld, withFileLock } from "./file-lock";
 import { SpacesService, spaceKeyForNote, spaceTitle } from "./spaces";
 import type { WorkflowConfig } from "../shared/workflows";
 import { resolveNoteRepoId } from "./orchestrate";
 import { keyFromDirectory } from "./canvas/paths";
-import { listDesignsForKeys, updateDesignKeyMeta, updateDesignMeta } from "./design-library";
+import { updateDesignKeyMeta } from "./design-library";
 import { LinkStore } from "./links";
-import { designRef, parseDesignRef } from "../shared/links";
 import type { DesignArchetype } from "../shared/canvas/design";
 import { buildDesignLaunchPrompt, inferDesignIntent, type DesignIntentFocus } from "../shared/canvas/intent";
 import type { UiTokenTheme } from "../shared/canvas/themes";
 import { ENABLED_LABEL } from "../shared/canvas/prompts";
 import { formatSkillGuidance, resolveDesignStageSkills, type WorkflowStore } from "./workflows";
+import {
+  agentPresets,
+  budget,
+  clearProviderCatalogs,
+  clip,
+  defaultProvider,
+  loadLaunchOptions,
+  MAX_ERROR_CHARS,
+  providerCatalog,
+  type AgentPreset,
+} from "./launch-presets";
+import {
+  bindableWorkspaces as listBindableWorkspaces,
+  bindNewWorkspace,
+  bindWorkspace,
+  draftFromAgent as buildDraftFromAgent,
+  unbindWorkspace,
+  type LaunchBindRuntime,
+} from "./launch-bind";
+
+export { agentPresets, clearProviderCatalogs, loadLaunchOptions, type AgentPreset };
 
 type Paseo = PluginHandlerContext["paseo"];
-type ListProjects = () => Promise<PaseoProject[]>;
 const journalSchema = launchReceiptSchema.omit({ replayed: true }).extend({
   inputHash: z.string(), projectId: launchInputSchema.shape.projectId.optional(), isolation: launchInputSchema.shape.isolation.optional(),
   // Since 0.12: the note it started from and when, for the status on task cards. Older records lack them.
@@ -49,22 +66,6 @@ type Journal = z.infer<typeof journalSchema>;
 type Attachment = { type: "text"; mimeType: "text/plain"; contextKind?: string; title?: string; text: string } | { type: "uploaded_file"; id: string; fileName: string; mimeType: string; size: number; path: string };
 type Prepared = { project: LaunchOptions["projects"][number]; note: BoardItem; attachments: Attachment[]; options?: Record<string, unknown> };
 const message = (e: unknown) => e instanceof Error ? e.message : t("serverLaunch.operationFailed");
-/**
- * Provider and launch errors come from the daemon and the providers as they are. The dialog shows them in full and every
- * connected app can read them, so a stack trace or a dumped request stays bounded; 500 characters still fit any diagnosis.
- */
-const MAX_ERROR_CHARS = 500;
-function clip(text: string, max = MAX_ERROR_CHARS): string {
-  const chars = Array.from(text); // code points: never split a surrogate pair
-  return chars.length <= max ? text : chars.slice(0, max - 1).join("") + "…";
-}
-/** Per-call timeouts that together stay inside the host's 30 s plugin RPC limit. */
-function budget(totalMs: number) { const end = Date.now() + totalMs; return (maxMs: number) => Math.max(1, Math.min(maxMs, end - Date.now())); }
-
-function absoluteDirectory(value: string) {
-  if (!path.isAbsolute(value)) throw new Error(t("serverLaunch.absolutePathRequired"));
-  return value;
-}
 
 /** The text a first prompt carries for a non-text attachment; the daemon renders uploaded_file the same way. */
 function attachmentText(attachment: Attachment): string {
@@ -84,201 +85,11 @@ const MAX_JOURNAL_BYTES = 64 * 1024;
 /** The board-wide list carries at most this many records, newest first. */
 const MAX_LISTED_RECORDS = 500;
 const JOURNAL_FILE = /^[a-zA-Z0-9_-]{8,100}\.json$/;
-
 const PENDING_STAGES = new Set<LaunchReceipt["stage"]>(["prepared", "creating_workspace", "workspace_ready", "creating_agent", "agent_ready", "sending"]);
-const SPACE_DRAFT_TITLE_MAX = 20;
-const PLACEHOLDER_TITLES = /^(?:新对话|new chat|未命名(?:对话)?|untitled)(?:\s*\d+)?$/i;
 
-/** A real conversation title, never a placeholder the app assigns to an empty chat. */
-function usableAgentTitle(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const title = raw.trim();
-  return title && !PLACEHOLDER_TITLES.test(title) ? title : null;
-}
-
-/** Reads the agent's own Paseo title and project ID; a missing reader or failed lookup leaves each field null. */
-async function readAgentContext(paseo: Paseo, agentId: string): Promise<{ title: string | null; projectId: string | null }> {
-  const pick = (value: unknown): { title: string | null; projectId: string | null } | null => {
-    if (!value || typeof value !== "object") return null;
-    const record = ("agent" in value && value.agent && typeof value.agent === "object" ? value.agent : value) as Record<string, unknown>;
-    const title = usableAgentTitle(record.title);
-    const projectId = typeof record.projectId === "string" && record.projectId.trim() ? record.projectId.trim() : null;
-    return title || projectId ? { title, projectId } : null;
-  };
-  try {
-    const ref: unknown = paseo.agents.ref(agentId);
-    if (ref && typeof ref === "object") {
-      const read = "get" in ref && typeof ref.get === "function" ? ref.get
-        : "refresh" in ref && typeof ref.refresh === "function" ? ref.refresh
-        : null;
-      if (read) {
-        const found = pick(await withTimeout(Promise.resolve(read.call(ref)), 1_500, t("serverLaunch.timelineTimeout")));
-        if (found) return found;
-      }
-    }
-  } catch { /* try the directory next */ }
-  try {
-    const listed = await withTimeout(paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } }), 1_500, t("serverLaunch.timelineTimeout"));
-    const entry = listed.entries?.find(candidate => candidate?.agent?.id === agentId);
-    return (entry ? pick(entry.agent) : null) ?? { title: null, projectId: null };
-  } catch { return { title: null, projectId: null }; }
-}
-
-/** One concise line from what the user said: filler lead-ins stripped, first clause, capped so it never reads as a transcript. */
-function conciseDraftTitle(said: readonly string[]): string {
-  const first = said[0] ?? "";
-  let text = first.replace(/\s+/g, " ").trim();
-  const lead = /^(?:请你|请|你|帮我|麻烦你|麻烦|能不能|可以|现在|先|查一查|看一下|看看|分析一下|整理一下|总结一下|处理一下|一下)[，,、:：\s]*/u;
-  for (let i = 0; i < 4; i += 1) {
-    const next = text.replace(lead, "").trim();
-    if (next === text) break;
-    text = next;
-  }
-  const clause = text.split(/[，,。；;！!？?\n]/).map(part => part.trim()).find(part => part.length > 0) ?? text;
-  return Array.from(clause).slice(0, SPACE_DRAFT_TITLE_MAX).join("").trim();
-}
 /** The labels `start()` puts on the agent it creates. */
 export const LAUNCH_LABEL = "project-notes.launch-id", ITEM_LABEL = "project-notes.item-id";
 const terminal = (stage: LaunchReceipt["stage"]) => stage === "started" || stage === "rejected" || stage === "uncertain";
-
-/**
- * Provider catalogues change when a provider starts, stops, or is reconfigured. One catalogue per project directory is
- * reused across dialog opens and launch validation; a provider snapshot update or a short TTL brings it back.
- */
-const CATALOG_TTL_MS = 5 * 60_000;
-/** A provider that is still starting makes the catalogue partial: keep it only long enough for the next read. */
-const UNREADY_CATALOG_TTL_MS = 5_000;
-type Catalog = LaunchOptions["providers"];
-/** The Paseo Agent 配置 a launch can pick; provider options stay server-side. */
-export type AgentPreset = { id: string; name: string; provider: string; model: string | null; modeId: string | null; thinkingOptionId: string | null; notes: string | null; options?: Record<string, unknown> };
-const agentsCache = new WeakMap<Paseo, { at: number; value: Promise<AgentPreset[]> }>();
-
-/** Paseo's configured agents, one cache for the dialog and launch validation. */
-export function agentPresets(paseo: Paseo): Promise<AgentPreset[]> {
-  const cached = agentsCache.get(paseo);
-  if (cached && Date.now() - cached.at < CATALOG_TTL_MS) return cached.value;
-  const readProfiles = (raw: unknown) => ((raw as { daemon?: { agentProfiles?: unknown }; agentProfiles?: unknown } | null)?.daemon?.agentProfiles
-    ?? (raw as { agentProfiles?: unknown } | null)?.agentProfiles ?? []) as {
-    id: string; name: string; provider: string; model?: string; modeId?: string; thinkingOptionId?: string; notes?: string; description?: string;
-    options?: Record<string, unknown>; featureValues?: Record<string, unknown>;
-  }[];
-  const value = paseo.config.get().then(async ({ config }) => {
-    let profiles = readProfiles(config);
-    if (!profiles.length) {
-      // Some daemon builds answer config.get without daemon.agentProfiles; the on-disk config is the same authority.
-      try {
-        const disk: unknown = JSON.parse(await readFile(path.join(paseoHome(), "config.json"), "utf8"));
-        profiles = readProfiles(disk);
-      } catch { /* no disk config */ }
-    }
-    return profiles.map(profile => {
-      // Paseo 0.22 stores profile provider settings under `options`, falling back to legacy `featureValues`.
-      const mergedOptions = profile.options || profile.featureValues
-        ? { ...(profile.featureValues ?? {}), ...(profile.options ?? {}) }
-        : undefined;
-      return {
-        id: profile.id, name: profile.name, provider: profile.provider, model: profile.model ?? null,
-        modeId: profile.modeId ?? null, thinkingOptionId: profile.thinkingOptionId ?? null,
-        notes: typeof profile.notes === "string" && profile.notes.trim() ? profile.notes.trim()
-          : typeof profile.description === "string" && profile.description.trim() ? profile.description.trim() : null,
-        ...(mergedOptions ? { options: mergedOptions } : {}),
-      };
-    });
-  });
-  agentsCache.set(paseo, { at: Date.now(), value });
-  value.catch(() => { if (agentsCache.get(paseo)?.value === value) agentsCache.delete(paseo); });
-  return value;
-}
-type CatalogEntry = Map<string, { at: number; value: Promise<Catalog>; ttl: number }>;
-const catalogCache = new LRUCache<object, { state: CatalogEntry; off: (() => void) | null }>({
-  max: 4,
-  dispose(entry) {
-    entry.state.clear();
-    if (entry.off) {
-      try { entry.off(); } catch { /* already released */ }
-    }
-  },
-});
-
-function catalogState(paseo: Paseo): CatalogEntry {
-  const key = (paseo.providers && typeof paseo.providers === "object" ? paseo.providers : paseo) as object;
-  let cached = catalogCache.get(key);
-  if (!cached) {
-    const state: CatalogEntry = new Map();
-    let off: (() => void) | null = null;
-    try {
-      const unsub = paseo.providers.subscribe(() => state.clear());
-      if (typeof unsub === "function") off = unsub;
-    } catch { /* Without updates the TTL still expires it. */ }
-    cached = { state, off };
-    catalogCache.set(key, cached);
-  }
-  return cached.state;
-}
-
-/** Releases all cached provider catalog subscriptions (called on LaunchService.stop / plugin unload). */
-export function clearProviderCatalogs(): void {
-  catalogCache.clear();
-}
-
-async function readCatalog(paseo: Paseo, cwd: string, left: (maxMs: number) => number): Promise<Catalog> {
-  const timedOut = t("serverLaunch.optionsTimeout");
-  let catalog = await withTimeout(paseo.providers.snapshot({ cwd }), left(9_000), timedOut);
-  if (!catalog.entries.some(p => p.enabled !== false && p.status === "ready")) {
-    const waitMs = Math.max(1, left(8_000) - 500);
-    catalog = await withTimeout(paseo.providers.waitForReady({ cwd, timeoutMs: waitMs }), waitMs + 500, timedOut)
-      .catch(() => withTimeout(paseo.providers.snapshot({ cwd }), left(5_000), timedOut));
-  }
-  return catalog.entries.filter(p => p.enabled !== false).map(p => {
-    const models = (p.models ?? []).filter(m => m.isSelectable !== false).map(m => ({
-      id: m.id, label: m.label || m.id, isDefault: Boolean(m.isDefault),
-      thinkingOptions: (m.thinkingOptions ?? []).map(o => ({ id: o.id, label: o.label })),
-      defaultThinkingOptionId: m.defaultThinkingOptionId ?? m.thinkingOptions?.find(o => o.isDefault)?.id ?? null,
-    }));
-    // The SDK requires provider/model; the daemon normalizes "default" to the provider's configured model.
-    if (p.status === "ready" && !models.length) models.push({ id: "default", label: t("serverLaunch.defaultModel"), isDefault: true, thinkingOptions: [], defaultThinkingOptionId: null });
-    return {
-      id: p.provider, label: p.label || p.provider, status: p.status, error: p.error ? clip(p.error) : null, models,
-      modes: (p.modes ?? []).map(m => ({ id: m.id, label: m.label })), defaultModeId: p.defaultModeId ?? null,
-    };
-  });
-}
-
-async function providerCatalog(paseo: Paseo, cwd: string, left: (maxMs: number) => number, fresh = false): Promise<Catalog> {
-  const state = catalogState(paseo), cached = state.get(cwd);
-  if (!fresh && cached && Date.now() - cached.at < cached.ttl) return cached.value;
-  const value = readCatalog(paseo, cwd, left).then(catalog => {
-    // Only a settled catalogue earns the full TTL; a provider mid-start would otherwise stay missing for minutes.
-    if (state.get(cwd)?.value === value) {
-      state.set(cwd, { at: Date.now(), value, ttl: catalog.every(provider => provider.status !== "loading") ? CATALOG_TTL_MS : UNREADY_CATALOG_TTL_MS });
-    }
-    return catalog;
-  });
-  state.set(cwd, { at: Date.now(), value, ttl: CATALOG_TTL_MS });
-  value.catch(() => { if (state.get(cwd)?.value === value) state.delete(cwd); });
-  return value;
-}
-
-export async function loadLaunchOptions(paseo: Paseo, projectId?: string, listProjects: ListProjects = async () => (await paseo.projects.list()).projects): Promise<LaunchOptions> {
-  const projects = (await listProjects()).map(p => ({ id: p.projectId, name: p.projectDisplayName, path: p.projectRootPath, kind: p.projectKind }));
-  const project = projects.find(p => p.id === projectId) ?? null;
-  if (!project) {
-    const agents = await agentPresets(paseo).catch(() => []);
-    return {
-      projects, project: null, providers: [],
-      agents: agents.map(({ id, name, provider, model, modeId, thinkingOptionId, notes }) => ({ id, name, provider, model, modeId, thinkingOptionId, notes })),
-    };
-  }
-  absoluteDirectory(project.path);
-  const [catalog, agents] = await Promise.all([providerCatalog(paseo, project.path, budget(24_000)), agentPresets(paseo)]);
-  // Paseo starts providers lazily. A catalogue read while one was starting hides it for the whole TTL, and every
-  // launch below needs a ready provider: read once more rather than fail on a half-filled list.
-  const providers = catalog.some(provider => provider.status === "loading") ? await providerCatalog(paseo, project.path, budget(24_000), true) : catalog;
-  return {
-    projects, project, providers,
-    agents: agents.map(({ id, name, provider, model, modeId, thinkingOptionId, notes }) => ({ id, name, provider, model, modeId, thinkingOptionId, notes })),
-  };
-}
 
 export interface LaunchServiceOptions {
   /** When present, launches follow the configured Space mode; absent keeps the legacy per-task behaviour. */
@@ -303,6 +114,7 @@ export class LaunchService {
   private spaceGates = new Map<string, Promise<void>>();
   private readonly spaces: SpacesService;
   private readonly links: LinkStore;
+  private readonly bindRuntime: LaunchBindRuntime;
   constructor(
     private readonly boards: BoardStore,
     private readonly projects = new ProjectDirectory(),
@@ -311,6 +123,16 @@ export class LaunchService {
   ) {
     this.spaces = options.spaces ?? new SpacesService();
     this.links = options.links ?? new LinkStore();
+    this.bindRuntime = {
+      boards: this.boards,
+      links: this.links,
+      scanRecords: () => this.scanRecords(),
+      save: record => this.save(record),
+      invalidateRecord: name => this.invalidateRecord(name),
+      file: id => this.file(id),
+      journalLock: id => this.journalLock(id),
+      read: id => this.read(id),
+    };
   }
 
   private async workflowConfig(): Promise<WorkflowConfig | null> {
@@ -419,6 +241,7 @@ export class LaunchService {
     }
     return this.receipt(record, true);
   }
+
   private async findAgent(paseo: Paseo, id: string): Promise<{ agentId: string; workspaceId: string | null } | null> {
     const result = await withTimeout(paseo.agents.list({ filter: { labels: { [LAUNCH_LABEL]: id }, includeArchived: true }, page: { limit: 5 } }), 5_000, t("serverLaunch.agentLookupTimeout"));
     const agent = result.entries.find(entry => entry.agent.labels?.[LAUNCH_LABEL] === id)?.agent;
@@ -505,18 +328,7 @@ export class LaunchService {
       }));
     }
 
-    const explicit = profileId ? agents.find(agent => agent.id === profileId) : undefined;
-    const providerReady = (agent: { provider: string }) => providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0);
-    if (profileId && (!explicit || !providerReady(explicit))) throw new Error(`Agent 配置不可用或未就绪：${profileId}`); // i18n-ignore
-    const preset = explicit ?? agents.find(providerReady) ?? null;
-    const provider = preset
-      ? providers.find(value => value.id === preset.provider && value.status === "ready" && value.models.length > 0)
-      : providers.find(value => value.status === "ready" && value.models.length > 0);
-    if (!provider) throw new Error("没有就绪的 Agent 配置，无法开始新设计"); // i18n-ignore
-    const model = provider.models.find(value => value.id === preset?.model) ?? provider.models.find(value => value.isDefault) ?? provider.models[0]!;
-    const modeId = preset?.modeId ?? provider.defaultModeId;
-    const thinkingOptionId = model.thinkingOptions.some(value => value.id === preset?.thinkingOptionId) ? preset!.thinkingOptionId : model.defaultThinkingOptionId;
-    const presetMeta = preset ? await agentPresets(paseo).then(list => list.find(agent => agent.id === preset.id)).catch(() => undefined) : undefined;
+    const picked = await defaultProvider(paseo, providers, agents, profileId);
     const title = `设计：${brief.trim().slice(0, 40)}`; // i18n-ignore
     const workspace = await paseo.workspaces.create({
       idempotencyKey: `project-notes:${launchId}:workspace`,
@@ -538,10 +350,10 @@ export class LaunchService {
     const agent = await paseo.workspaces.ref(workspace.id).agents.create({
       idempotencyKey: `project-notes:${launchId}:agent`,
       config: {
-        provider: `${provider.id}/${model.id}`,
-        ...(modeId ? { modeId } : {}),
-        ...(thinkingOptionId ? { thinkingOptionId } : {}),
-        ...(presetMeta?.options ? { options: presetMeta.options } : {}),
+        provider: `${picked.providerId}/${picked.modelId}`,
+        ...(picked.modeId ? { modeId: picked.modeId } : {}),
+        ...(picked.thinkingOptionId ? { thinkingOptionId: picked.thinkingOptionId } : {}),
+        ...(picked.options ? { options: picked.options } : {}),
       },
       title,
       autoArchive: false,
@@ -871,6 +683,7 @@ export class LaunchService {
     this.reclaiming = run;
     return run;
   }
+
   private async doReclaim(paseo: Paseo): Promise<void> {
     const config = await this.workflowConfig();
     if (!config || config.space.mode === "per-task") return;
@@ -917,6 +730,7 @@ export class LaunchService {
         .catch(() => undefined);
     }
   }
+
   private async rejectQueued(launchId: string, error: string) {
     const record = await this.read(launchId);
     if (!record || record.stage !== "queued") return;
@@ -938,190 +752,34 @@ export class LaunchService {
       if (record.stage === "queued" && record.workspaceId === workspaceId) await this.rejectQueued(record.launchId, t("spaces.spaceClosed"));
     }
   }
-  /**
-   * Launch records for task cards (every note, newest first) or one note's detail (`itemId`). Reads only this plugin's
-   * own small record files: regular files, no symbolic links, at most 64 KiB, parsed again only after they change. The
-   * revision covers what the list shows, so polling it answers `unchanged` cheaply. With `itemId` and a daemon, the
-   * note's agents come from the agent directory by their note label (archived ones too), which also finds launches
-   * whose records predate the note id. Never reads a timeline, so it wakes no unloaded agent.
-   */
-  /** Paseo's active workspaces and their most recently used agent, for linking one to a note. */
-  async bindableWorkspaces(paseo: Paseo): Promise<BindableWorkspace[]> {
-    const [workspaces, agents] = await Promise.all([
-      paseo.workspaces.list({ page: { limit: 200 } }),
-      paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } }),
-    ]);
-    const latest = new Map<string, (typeof agents.entries)[number]["agent"]>();
-    for (const { agent } of agents.entries) {
-      if (agent.archivedAt || !agent.workspaceId || agent.background || agent.labels?.["paseo.parent-agent-id"]) continue;
-      const previous = latest.get(agent.workspaceId);
-      const stamp = (value: typeof agent) => value.lastUserMessageAt ?? value.updatedAt ?? value.createdAt ?? "";
-      if (!previous || stamp(agent) > stamp(previous)) latest.set(agent.workspaceId, agent);
-    }
-    return workspaces.entries.filter(workspace => !workspace.internal).map(workspace => {
-      const agent = latest.get(workspace.id) ?? null;
-      return {
-        id: workspace.id, name: workspace.name, title: workspace.title ?? null,
-        projectId: workspace.projectId ?? null, projectName: workspace.projectDisplayName ?? null,
-        directory: workspace.workspaceDirectory ?? workspace.projectRootPath ?? null, status: workspace.status,
-        activityAt: workspace.activityAt ?? workspace.statusEnteredAt ?? null,
-        agentId: agent?.id ?? null, agentTitle: agent?.title ?? null, provider: agent?.provider ?? null,
-      };
-    }).sort((a, b) => (b.activityAt ?? "").localeCompare(a.activityAt ?? ""));
+
+  // ---- Workspace binding & agent draft delegation ------------------------------------
+
+  bindableWorkspaces(paseo: Paseo): Promise<BindableWorkspace[]> {
+    return listBindableWorkspaces(paseo);
   }
 
-  /**
-   * Links a workspace that already exists to a note. The record lives beside the plugin's launches so cards, the detail
-   * and the status chip show it like any other session; `bound` keeps the task lifecycle from archiving someone else's
-   * workspace when the note is completed.
-   */
-  async bind(input: { itemId: string; sourceProjectId: string; workspaceId: string; syncDesigns?: boolean }, paseo: Paseo): Promise<LaunchRecord> {
-    const board = await this.boards.read(input.sourceProjectId);
-    const note = board.items.find(item => item.id === input.itemId && !item.deletedAt);
-    if (!note) throw new Error(t("serverLaunch.noteMissing"));
-    // Idempotent per (workspaceId, itemId) pair; a Space may link multiple tasks cleanly.
-    const existingRecords = (await this.scanRecords()).filter(record => record.workspaceId === input.workspaceId);
-    const samePair = existingRecords.find(record => record.itemId === input.itemId);
-    if (samePair) return samePair;
-    const workspace = (await this.bindableWorkspaces(paseo)).find(entry => entry.id === input.workspaceId);
-    if (!workspace) throw new Error(t("serverLaunch.workspaceMissing"));
-    const launchId = `bind-${createHash("sha256").update(`${input.sourceProjectId}:${input.itemId}:${input.workspaceId}`).digest("hex").slice(0, 16)}`;
-    const at = new Date().toISOString();
-    const record: Journal = {
-      launchId, stage: "started", workspaceId: input.workspaceId, agentId: workspace.agentId, error: null,
-      inputHash: createHash("sha256").update(`bind:${input.workspaceId}`).digest("hex"),
-      itemId: input.itemId, sourceProjectId: input.sourceProjectId, ...(workspace.projectId ? { projectId: workspace.projectId } : {}), createdAt: at, archivedAt: null, bound: true,
-    };
-    await this.save(record);
-    this.scanned.delete(`${launchId}.json`);
-    const linkIndexBefore = await this.links.snapshotIndex().catch(() => null);
-    const existingLinkTaskIds = (linkIndexBefore?.tasksBySpace.get(input.workspaceId) ?? []).filter(id => id !== input.itemId);
-    // Always mirror the Space↔Task binding into links.json (single source of truth).
-    await this.links.link({
-      relation: "space_task",
-      fromType: "space",
-      fromId: input.workspaceId,
-      toType: "task",
-      toId: input.itemId,
-    }).catch(() => undefined);
-    const hasOtherBoundTasks = existingRecords.some(r => r.itemId && r.itemId !== input.itemId) || existingLinkTaskIds.length > 0;
-    const shouldSyncDesigns = input.syncDesigns !== undefined ? input.syncDesigns : !hasOtherBoundTasks;
-    if (shouldSyncDesigns) {
-      const legacyRefs: string[] = [];
-      if (workspace.directory) {
-        const wsKey = keyFromDirectory(workspace.directory);
-        const wsEntries = await listDesignsForKeys([wsKey]).catch(() => []);
-        for (const entry of wsEntries) legacyRefs.push(designRef(entry.key, entry.slug));
-      }
-      const synced = await this.links.syncSpaceToTask(input.workspaceId, input.itemId, { extraDesignRefs: legacyRefs }).catch(() => ({ syncedDesignIds: [] as string[], totalLinks: 0 }));
-      for (const ref of synced.syncedDesignIds) {
-        const parsed = parseDesignRef(ref);
-        if (!parsed) continue;
-        await updateDesignMeta(parsed.key, parsed.slug, {
-          noteId: input.itemId,
-          ...(note.poolId ? { poolId: note.poolId } : {}),
-        }).catch(() => undefined);
-      }
-    }
-    return { launchId, itemId: input.itemId, stage: "started", workspaceId: input.workspaceId, agentId: workspace.agentId, error: null, at, archivedAt: null, bound: true };
+  bind(input: { itemId: string; sourceProjectId: string; workspaceId: string; syncDesigns?: boolean }, paseo: Paseo): Promise<LaunchRecord> {
+    return bindWorkspace(this.bindRuntime, input, paseo);
   }
 
-  /**
-   * The conversation so far as a starting draft: deduplicated user messages, an AI-refined title/type/pool with the
-   * agent's own title as the fast fallback. The person still edits and files the note before anything is written.
-   */
-  async draftFromAgent(
+  draftFromAgent(
     agentId: string,
     paseo: Paseo,
     options: { pools?: ReadonlyArray<{ id: string; name: string; repoIds?: readonly string[] }>; analyze?: (input: AnalyzeInput) => Promise<AnalyzeResult> } = {},
   ): Promise<{ title: string; body: string; workType: "requirement" | "bug" | "chore"; poolId: string | null }> {
-    const [page, agentContext] = await Promise.all([
-      withTimeout(paseo.agents.ref(agentId).timeline.refetch({ direction: "tail", limit: 60, projection: "projected" }), 8_000, t("serverLaunch.timelineTimeout")) as
-        Promise<{ entries?: unknown[]; rows?: unknown[] } | null>,
-      readAgentContext(paseo, agentId),
-    ]);
-    const said: string[] = [];
-    const seen = new Set<string>();
-    for (const row of page?.entries ?? page?.rows ?? []) {
-      const item = (row as { item?: { type?: unknown; text?: unknown } } | null)?.item;
-      if (item?.type !== "user_message" || typeof item.text !== "string") continue;
-      const text = item.text.trim();
-      // Repeated user messages (same text twice) add nothing to the draft.
-      if (!text || seen.has(text)) continue;
-      seen.add(text);
-      said.push(text);
-    }
-    const body = said.join("\n\n").slice(0, 32000);
-    const pools = options.pools ?? [];
-    const agentTitle = agentContext.title;
-    const localTitle = conciseDraftTitle(said);
-    const fallbackTitle = agentTitle || localTitle || t("serverLaunch.newNoteTitle");
-    const local = inferFields({ title: fallbackTitle, body, kind: "task", pools, knownTags: [] });
-    const repoPoolId = agentContext.projectId
-      ? pools.find(pool => pool.repoIds?.includes(agentContext.projectId!))?.id ?? null
-      : null;
-    let title = fallbackTitle;
-    let workType = local.workType;
-    let poolId = local.poolId ?? repoPoolId;
-    if (options.analyze && body.trim()) {
-      try {
-        const result = await options.analyze({
-          projectId: INBOX_PROJECT_ID,
-          title: agentTitle ?? localTitle,
-          body,
-          kind: "task",
-          pools: pools.map(({ id, name }) => ({ id, name })),
-          knownTags: [],
-        });
-        if (result.source === "ai" && result.suggestion) {
-          const refined = Array.from(result.suggestion.title.trim()).slice(0, SPACE_DRAFT_TITLE_MAX).join("").trim();
-          if (refined) title = refined;
-          workType = local.workType === "bug" ? "bug" : result.suggestion.workType;
-          if (result.suggestion.poolId) poolId = result.suggestion.poolId;
-        }
-      } catch { /* fall back to the agent title or cleaned summary */ }
-    }
-    return { title, body, workType, poolId };
+    return buildDraftFromAgent(agentId, paseo, options);
   }
 
-  /** Types a note in the Space itself: it is created in 收集箱 and linked in one step, so the Space is never left half bound. */
-  async bindNew(input: { workspaceId: string; title: string; body: string; workType?: "requirement" | "bug" | "chore"; poolId?: string | null; syncDesigns?: boolean }, paseo: Paseo): Promise<LaunchRecord> {
-    const workspace = (await this.bindableWorkspaces(paseo)).find(entry => entry.id === input.workspaceId);
-    if (!workspace) throw new Error(t("serverLaunch.workspaceMissing"));
-    const created = await this.boards.write({
-      projectId: INBOX_PROJECT_ID, requestId: `bindnew-${randomUUID()}`,
-      operation: { type: "create", fields: {
-        kind: "task", title: input.title, body: input.body, status: "doing", priority: "normal", pinned: false,
-        ...(input.workType ? { workType: input.workType } : {}), poolId: input.poolId ?? null, ...(workspace.projectId ? { repoId: workspace.projectId } : {}),
-      } },
-    });
-    return this.bind({
-      itemId: created.itemId,
-      sourceProjectId: INBOX_PROJECT_ID,
-      workspaceId: input.workspaceId,
-      ...(input.syncDesigns !== undefined ? { syncDesigns: input.syncDesigns } : {}),
-    }, paseo);
+  bindNew(
+    input: { workspaceId: string; title: string; body: string; workType?: "requirement" | "bug" | "chore"; poolId?: string | null; syncDesigns?: boolean },
+    paseo: Paseo,
+  ): Promise<LaunchRecord> {
+    return bindNewWorkspace(this.bindRuntime, input, paseo);
   }
 
-  async unbind(launchId: string): Promise<{ workspaceId: string | null }> {
-    this.file(launchId);
-    const removed = await withFileLock(this.journalLock(launchId), async () => {
-      const record = await this.read(launchId);
-      if (!record || record.bound !== true) throw new Error(t("serverLaunch.notBound"));
-      await unlink(this.file(launchId)).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
-      this.invalidateRecord(`${launchId}.json`);
-      return record;
-    });
-    if (this.links && removed.workspaceId && removed.itemId) {
-      await this.links.unlink({
-        relation: "space_task",
-        fromType: "space",
-        fromId: removed.workspaceId,
-        toType: "task",
-        toId: removed.itemId,
-      }).catch(() => undefined);
-    }
-    return { workspaceId: removed.workspaceId ?? null };
+  unbind(launchId: string): Promise<{ workspaceId: string | null }> {
+    return unbindWorkspace(this.bindRuntime, launchId);
   }
 
   /** Tries to unarchive the session/workspace; false means the caller should restart a new session for the note. */
@@ -1143,6 +801,10 @@ export class LaunchService {
     return { restored: false, agentId, workspaceId };
   }
 
+  /**
+   * Launch records for task cards (every note, newest first) or one note's detail (`itemId`). Reads only this plugin's
+   * own small record files: regular files, no symbolic links, at most 64 KiB, parsed again only after they change.
+   */
   async records(options: { itemId?: string; paseo?: Paseo } = {}): Promise<{ revision: string; records: LaunchRecord[]; agents?: LaunchAgent[] }> {
     // A launch this process no longer runs (a reload or crash cut it short) is uncertain, as status() would report it.
     const records = (await this.scanRecords()).map(record => PENDING_STAGES.has(record.stage) && !this.active.has(record.launchId) && !this.accepting.has(record.launchId) ? { ...record, stage: "uncertain" as const } : record);
@@ -1152,6 +814,7 @@ export class LaunchService {
     const launched = new Set(agents.flatMap(agent => agent.launchId ? [agent.launchId] : []));
     return { revision, records: records.filter(record => record.itemId === options.itemId || (record.itemId === null && launched.has(record.launchId))), agents };
   }
+
   private scanned = new Map<string, { key: string; record: LaunchRecord | null; sourceProjectId: string | null }>();
   private scanInFlight: Promise<LaunchRecord[]> | null = null;
   private scanRecords(): Promise<LaunchRecord[]> {
@@ -1172,6 +835,7 @@ export class LaunchService {
       if (this.scanInFlight === run) this.scanInFlight = null;
     });
   }
+
   private async scanOne(name: string): Promise<LaunchRecord | null> {
     const full = path.join(this.root, name);
     let info: BigIntStats;
@@ -1213,6 +877,7 @@ export class LaunchService {
       return record;
     } finally { await handle.close(); }
   }
+
   private async itemAgents(paseo: Paseo, itemId: string): Promise<LaunchAgent[]> {
     const result = await withTimeout(paseo.agents.list({ filter: { labels: { [ITEM_LABEL]: itemId }, includeArchived: true }, page: { limit: 50 } }), 5_000, t("serverLaunch.agentLookupTimeout"));
     return result.entries.filter(entry => entry.agent.labels?.[ITEM_LABEL] === itemId).map(({ agent }) => ({
@@ -1220,11 +885,13 @@ export class LaunchService {
       provider: agent.provider, status: agent.status, archivedAt: agent.archivedAt ?? null, createdAt: agent.createdAt, updatedAt: agent.updatedAt,
     }));
   }
+
   /** All task ids linked to a workspace via launch journals (used by reconciler to merge with links.json). */
   async taskIdsForWorkspace(workspaceId: string): Promise<string[]> {
     const records = (await this.scanRecords()).filter(entry => entry.workspaceId === workspaceId && entry.itemId);
     return [...new Set(records.map(r => r.itemId!))];
   }
+
   /** All active (non-deleted) notes linked to a workspace, unifying `links.json` (`space_task`) and launch journals. */
   async notesForWorkspace(workspaceId: string): Promise<ChatNote[]> {
     const [records, linkIndex, allBoards] = await Promise.all([
@@ -1271,11 +938,13 @@ export class LaunchService {
     }
     return results.sort((a, b) => b.sortKey.localeCompare(a.sortKey)).map(r => r.note);
   }
+
   /** The primary note a workspace is linked to (launched, bound, or linked via `links.json`); null when none. */
   async noteForWorkspace(workspaceId: string): Promise<ChatNote | null> {
     const notes = await this.notesForWorkspace(workspaceId);
     return notes[0] ?? null;
   }
+
   /** Point a Space's launch records at its rebuilt workspace after an archived Space could not be restored. */
   async migrateWorkspace(fromWorkspaceId: string, toWorkspaceId: string): Promise<number> {
     if (fromWorkspaceId === toWorkspaceId) return 0;
@@ -1295,6 +964,7 @@ export class LaunchService {
   async markArchived(launchId: string, archived: boolean): Promise<void> {
     await this.updateJournal(launchId, record => ({ ...record, archivedAt: archived ? new Date().toISOString() : null }));
   }
+
   async stop() {
     this.stopping = true;
     clearProviderCatalogs();

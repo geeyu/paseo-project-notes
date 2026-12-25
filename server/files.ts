@@ -97,17 +97,17 @@ export async function fileMeta(raw: string): Promise<{ path: string; name: strin
  */
 export async function readFilePreview(raw: string, options: FilePreviewOptions = {}): Promise<FilePreview> {
   const file = absolute(raw);
-  if (isSensitivePath(file, options.env)) throw new Error(`拒绝读取敏感文件：${basename(file)}`); // i18n-ignore
+  if (isSensitivePath(file, options.env)) throw new Error(t("serverFiles.sensitive", { name: basename(file) }));
   const real = await realpath(file).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") throw new Error(t("serverFiles.missing"));
     throw error;
   });
-  if (isSensitivePath(real, options.env)) throw new Error(`拒绝读取敏感文件：${basename(file)}`); // i18n-ignore
+  if (isSensitivePath(real, options.env)) throw new Error(t("serverFiles.sensitive", { name: basename(file) }));
   const paseoConfigReals = await Promise.all(
     [path.join(homedir(), ".paseo", "config.json"), path.join(paseoHome(options.env), "config.json")]
       .map(candidate => realpath(candidate).catch(() => path.resolve(candidate))),
   );
-  if (paseoConfigReals.includes(real)) throw new Error(`拒绝读取敏感文件：${basename(file)}`); // i18n-ignore
+  if (paseoConfigReals.includes(real)) throw new Error(t("serverFiles.sensitive", { name: basename(file) }));
   const rootCandidates = [pluginDataRoot(options.env), ...(options.allowedRoots ?? [])];
   const roots = await Promise.all(rootCandidates.map(async root => realpath(root).catch(() => path.resolve(root))));
   const explicit = new Set<string>();
@@ -117,7 +117,7 @@ export async function readFilePreview(raw: string, options: FilePreviewOptions =
     explicit.add(await realpath(resolved).catch(() => resolved));
   }
   if (!roots.some(root => real === root || real.startsWith(`${root}${path.sep}`)) && !explicit.has(real) && !explicit.has(file)) {
-    throw new Error(`文件路径不在允许范围内：${basename(file)}`); // i18n-ignore
+    throw new Error(t("serverFiles.outsideAllowedRoots", { name: basename(file) }));
   }
   const meta = await fileMeta(file);
   if (!meta) throw new Error(t("serverFiles.missing"));

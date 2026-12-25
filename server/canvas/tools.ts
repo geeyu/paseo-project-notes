@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { open, readFile, realpath, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { open, readFile, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
@@ -29,12 +29,13 @@ import { formatComment, formatTweaks } from "../../shared/canvas/prompts";
 import { escapeHtml } from "../../shared/html-utils";
 import { designRef, parseDesignRef } from "../../shared/links";
 import { checkPages } from "./check";
+import { collectDesignCheckSources, missingFilesToFindings } from "./check-sources";
 import { TWEAKS_CSS, tweaksListSchema } from "../../shared/canvas/tweaks";
 import { listDesigns, REPORT_LIBRARY_KEY } from "../design-library";
 import { LinkStore } from "../links";
 import { PLUGIN_ID } from "../store";
 import { compressToWebp } from "./compress";
-import { designDir, designKeyFor, designRoot, resolveInside } from "./paths";
+import { designDir, designKeyFor, designRoot } from "./paths";
 import { agentLabels, designKeyFromLabels } from "./repo";
 import * as store from "./store";
 
@@ -113,21 +114,6 @@ const slugOrRefSchema = z.string().min(1).max(260).refine(
   (value) => slugSchema.safeParse(value).success || parseDesignRef(value) !== null,
   "Must be a valid design slug or <key>/<slug>",
 );
-
-/** Local stylesheet hrefs a page links via <link rel="stylesheet">. */
-function linkedStylesheets(html: string): string[] {
-  const hrefs: string[] = [];
-  for (const match of html.matchAll(/<link\b([^>]*)>/gi)) {
-    const attrs = match[1] ?? "";
-    const rel = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
-    const relValue = rel?.[1] ?? rel?.[2] ?? rel?.[3] ?? "";
-    if (!relValue.toLowerCase().split(/\s+/).includes("stylesheet")) continue;
-    const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
-    const value = href?.[1] ?? href?.[2] ?? href?.[3];
-    if (value) hrefs.push(value.replace(/&amp;/g, "&"));
-  }
-  return hrefs;
-}
 
 /** A reference image's artboard id: ASCII from the title, with a stable fallback for other scripts. */
 function referenceId(title: string): string {
@@ -531,49 +517,24 @@ After each round run design_check and fix every error to 0, then call design_sub
         return failure(error instanceof Error ? error.message : String(error));
       }
       const dir = designDir(agent.cwd, slug, designKey);
-      const realDir = await realpath(dir).catch(() => dir);
       const read = await store.readManifest(agent.cwd, slug, designKey);
       if (!read.manifest) return failure(read.error);
-      const pages: { file: string; html: string; reflow: boolean }[] = [];
-      const styles: { file: string; css: string }[] = [];
-      const seenStyles = new Set<string>();
-      for (const artboard of read.manifest.artboards) {
-        if (artboardKind(artboard) !== "html") continue;
-        const pagePath = await resolveInside(dir, dir, artboard.file).catch(() => null);
-        if (!pagePath) continue;
-        let html: string;
-        try {
-          html = await readFile(pagePath, "utf8");
-        } catch {
-          // A missing page is reported by design_read; the check only reads what exists.
-          continue;
-        }
-        pages.push({ file: artboard.file, html, reflow: artboard.height == null });
-        for (const href of linkedStylesheets(html)) {
-          if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) continue;
-          const clean = (href.split(/[?#]/)[0] ?? "").trim();
-          if (clean === "") continue;
-          const abs = await resolveInside(dir, path.dirname(pagePath), clean).catch(() => null);
-          if (!abs || seenStyles.has(abs)) continue;
-          seenStyles.add(abs);
-          const rel = path.relative(realDir, abs);
-          try {
-            styles.push({ file: rel.split(path.sep).join("/"), css: await readFile(abs, "utf8") });
-          } catch {
-            // A missing stylesheet is reported by design_read; the check only reads what exists.
-          }
-        }
-      }
-      const findings = checkPages([...pages, ...styles], { archetype: effectiveDesignArchetype(read.manifest) });
+      const collected = await collectDesignCheckSources(dir, read.manifest);
+      const findings = [
+        ...missingFilesToFindings(collected.missingFiles),
+        ...checkPages(collected.sources, { archetype: effectiveDesignArchetype(read.manifest) }),
+      ];
       const errors = findings.filter((finding) => finding.level === "error").length;
       const warns = findings.length - errors;
-      const scope = styles.length === 0 ? `${pages.length} page(s)` : `${pages.length} page(s) and ${styles.length} stylesheet(s)`;
+      const pageCount = collected.pages.length;
+      const styleCount = collected.stylesheets.length;
+      const scope = styleCount === 0 ? `${pageCount} page(s)` : `${pageCount} page(s) and ${styleCount} stylesheet(s)`;
       if (findings.length === 0) {
-        return text(`Checked ${scope} of "${slug}": no findings.`, { findings, pages: pages.length, stylesheets: styles.length });
+        return text(`Checked ${scope} of "${slug}": no findings.`, { findings, pages: pageCount, stylesheets: styleCount });
       }
       const lines = findings.map((finding) => `${finding.file}:${finding.line} [${finding.level}] ${finding.rule}: ${finding.message}`);
       const summary = `Checked ${scope} of "${slug}": ${errors} error(s), ${warns} warning(s).\n\n${lines.join("\n")}`;
-      return { text: summary, structuredContent: { findings, pages: pages.length, stylesheets: styles.length }, isError: errors > 0 };
+      return { text: summary, structuredContent: { findings, pages: pageCount, stylesheets: styleCount }, isError: errors > 0 };
     },
   });
 

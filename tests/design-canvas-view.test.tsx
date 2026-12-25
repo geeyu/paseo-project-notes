@@ -4,7 +4,7 @@ import { create } from "react-test-renderer";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { PluginRpcContract } from "@getpaseo/plugin";
 import type { BoardItem } from "../shared/board";
-import type { DesignLibraryEntryView } from "../shared/report";
+import type { DesignLibraryEntryView } from "../shared/report-schema";
 
 const host = vi.hoisted(() => ({
   calls: [] as Array<{ name: string; input: unknown }>,
@@ -16,6 +16,12 @@ const host = vi.hoisted(() => ({
   openAgent: null as null | ((agentId: string) => void),
   send: null as null | ((text: string) => Promise<void>),
   refIds: [] as string[],
+  mobileProps: null as null | {
+    workspaceId: string;
+    initialSlug: string | null;
+    rpc: (contract: PluginRpcContract, input: unknown) => Promise<unknown>;
+    onStartImplementation?: (input: { title: string; prompt: string }) => Promise<"agent" | "chat">;
+  },
   createAgent: null as null | ((input: unknown) => Promise<{ id: string }>),
 }));
 
@@ -30,7 +36,12 @@ vi.mock("../client/canvas/canvas", () => ({
   },
 }));
 vi.mock("../client/canvas/files", () => ({ pickZip: async () => null }));
-vi.mock("../client/canvas/mobile", () => ({ MobileCanvasPanel: () => null }));
+vi.mock("../client/canvas/mobile", () => ({
+  MobileCanvasPanel: (props: typeof host.mobileProps) => {
+    host.mobileProps = props;
+    return null;
+  },
+}));
 vi.mock("@getpaseo/plugin/client/ui", () => ({
   Icon: "Icon",
   copyText: async () => undefined,
@@ -52,7 +63,10 @@ vi.mock("@getpaseo/plugin/client", () => ({
   useAgent: () => ({ status: "idle" }),
 }));
 
-const { DesignCanvasView } = await import("../client/design-canvas-view-impl");
+const { DesignCanvasView, DesignCanvasDesktopView, DesignCanvasMobileView } = await import("../client/design-canvas-view-impl");
+const { DesignCanvasView: LazyDesignCanvasView, designChunkVariant } = await import("../client/design-canvas-view");
+const { DESIGN_DESKTOP_CHUNK } = await import("../shared/generated/design-desktop-chunk-manifest");
+const { DESIGN_MOBILE_CHUNK } = await import("../shared/generated/design-mobile-chunk-manifest");
 const canvasMock = await import("../client/canvas/canvas");
 
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground"].map(key => [key, "#000000"])) } as never;
@@ -85,6 +99,7 @@ beforeEach(() => {
   host.calls.length = 0;
   host.handlers.clear();
   host.api = null;
+  host.mobileProps = null;
   host.openAgent = vi.fn();
   host.refIds.length = 0;
   host.send = vi.fn(async () => undefined);
@@ -343,5 +358,70 @@ describe("DesignCanvasView implementation handoff", () => {
     expect(via).toBe("agent");
     expect(host.createAgent).toHaveBeenCalledTimes(1);
     expect(host.calls.some(call => call.name === "project-notes.orchestrate")).toBe(false);
+  });
+
+  it("mounts DesignCanvasMobileView independently and routes mobile implementation handoff without mounting desktop canvas", async () => {
+    host.handlers.set("project-notes.workflows.read", async () => workflows);
+    host.handlers.set("project-notes.orchestrate", async input => ({
+      launchId: (input as { launchId: string }).launchId,
+      stage: "started",
+      workspaceId: "wks_1",
+      agentId: "agent-mobile-impl",
+      error: null,
+      replayed: false,
+    }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const local: DesignLibraryEntryView = { ...entry, noteProjectId: task.projectId, noteRepoId: "repo-1" };
+    await act(async () => {
+      create(createElement(QueryClientProvider, { client },
+        createElement(DesignCanvasMobileView, { theme, entry: local, openAgent: host.openAgent! } as never)) as never);
+    });
+    expect(host.api).toBeNull();
+    expect(host.mobileProps).not.toBeNull();
+    expect(host.mobileProps?.workspaceId).toBe(`pn:key:${local.key}`);
+    expect(host.mobileProps?.initialSlug).toBe("home");
+    let via: "agent" | "chat" = "chat";
+    await act(async () => {
+      via = await host.mobileProps!.onStartImplementation!({ title: "首页", prompt: "实现首页" });
+    });
+    expect(via).toBe("agent");
+    expect(host.openAgent).toHaveBeenCalledWith("agent-mobile-impl");
+  });
+
+  it("exports DesignCanvasDesktopView as a standalone component", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const renderer = await act(async () => create(createElement(QueryClientProvider, { client },
+      createElement(DesignCanvasDesktopView, { theme, entry: { ...entry, agentId: "agent-1" }, openAgent: host.openAgent! } as never)) as never, { createNodeMock: () => ({}) }));
+    await activateBoard(renderer);
+    expect(host.api).not.toBeNull();
+    expect(host.mobileProps).toBeNull();
+  });
+
+  it("routes the lazy DesignCanvasView boundary to design-desktop on desktop and design-mobile on compact layouts", async () => {
+    expect(designChunkVariant(false)).toBe("desktop");
+    expect(designChunkVariant(true)).toBe("mobile");
+
+    const requested: Array<{ name: string; hash: string }> = [];
+    const fakeChunkRpc = vi.fn(async (_contract: PluginRpcContract, input: unknown) => {
+      const req = input as { name: string; hash: string; part: number };
+      requested.push({ name: req.name, hash: req.hash });
+      const code = `(function(){ return { default: function(){ return { api: 1, createSurfaces: function(){ return { DesignCanvasView: function Stub(){ return null; } }; } }; } }; })`;
+      return { name: req.name, hash: req.hash, api: 1, part: 0, parts: 1, code };
+    });
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    await act(async () => {
+      create(createElement(QueryClientProvider, { client },
+        createElement(LazyDesignCanvasView, { theme, entry, rpc: fakeChunkRpc as never } as never)) as never);
+    });
+    await act(async () => {
+      create(createElement(QueryClientProvider, { client },
+        createElement(LazyDesignCanvasView, { theme, entry, compact: true, rpc: fakeChunkRpc as never } as never)) as never);
+    });
+
+    expect(requested).toEqual([
+      { name: DESIGN_DESKTOP_CHUNK.name, hash: DESIGN_DESKTOP_CHUNK.hash },
+      { name: DESIGN_MOBILE_CHUNK.name, hash: DESIGN_MOBILE_CHUNK.hash },
+    ]);
   });
 });

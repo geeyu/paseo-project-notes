@@ -6,9 +6,15 @@
     "api": 1
   },
   {
-    "name": "design",
-    "entry": "design-chunk.client.tsx",
-    "manifest": "DESIGN_CHUNK",
+    "name": "design-desktop",
+    "entry": "design-desktop-chunk.client.tsx",
+    "manifest": "DESIGN_DESKTOP_CHUNK",
+    "api": 1
+  },
+  {
+    "name": "design-mobile",
+    "entry": "design-mobile-chunk.client.tsx",
+    "manifest": "DESIGN_MOBILE_CHUNK",
     "api": 1
   },
   {

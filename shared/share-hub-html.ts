@@ -65,6 +65,8 @@ const HUB_LABELS_ZH = {
   updatedPrefix: "更新于 ", // i18n-ignore
   filterAria: "按类型筛选", // i18n-ignore
   itemUnit: " 项", // i18n-ignore
+  langSwitch: "EN",
+  langSwitchTitle: "Switch to English",
 };
 
 type ShareHubLabels = typeof HUB_LABELS_ZH;
@@ -98,6 +100,8 @@ const HUB_LABELS_EN: ShareHubLabels = {
   updatedPrefix: "Updated ",
   filterAria: "Filter by type",
   itemUnit: " items",
+  langSwitch: "中文", // i18n-ignore
+  langSwitchTitle: "切换到中文", // i18n-ignore
 };
 
 function formatLocalTime(iso: string | undefined): string {
@@ -122,6 +126,7 @@ function formatNow(input?: string): string {
  */
 export function renderShareHubHtml(items: readonly ShareHubItem[], options: ShareHubRenderOptions): string {
   const lang: ShareHubLang = options.lang === "en" ? "en" : "zh-CN";
+  const nextLang: ShareHubLang = lang === "en" ? "zh-CN" : "en";
   const L = lang === "en" ? HUB_LABELS_EN : HUB_LABELS_ZH;
   const scopeLabels = SCOPE_LABELS[lang];
   const sorted = [...items].sort((a, b) => {
@@ -137,7 +142,7 @@ export function renderShareHubHtml(items: readonly ShareHubItem[], options: Shar
   const sharePrefix = options.sharePrefix ?? "s/";
   const rowsHtml = sorted.map(({ record, broken, artboardCount }) => {
     const shareHref = `${sharePrefix}${encodeURIComponent(record.shareId)}/`;
-    const openHref = `${shareHref}?from=hub`;
+    const openHref = lang === "en" ? `${shareHref}?from=hub&lang=en` : `${shareHref}?from=hub`;
     const scopeLabel = scopeLabels[record.scope] ?? record.scope;
     const scopeTone = record.scope === "design" ? "accent" : "ok";
     const kind = broken ? "broken" : record.scope === "design" ? "design" : "report";
@@ -272,6 +277,26 @@ html.kw-embed .wrap { padding-top: var(--t-sp-4); }
 }
 .icon-btn:active { transform: scale(0.96); }
 .icon-btn.copied { color: var(--t-ok); background: var(--t-ok-soft); }
+.lang-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--t-r-sm);
+  border: 1px solid var(--t-border-control);
+  background: var(--t-bg-surface);
+  color: var(--t-text-secondary);
+  font-size: var(--t-fs-caption);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background-color var(--t-dur-fast) var(--t-ease-out), border-color var(--t-dur-fast) var(--t-ease-out), color var(--t-dur-fast) var(--t-ease-out);
+}
+@media (hover: hover) {
+  .lang-btn:hover { background: var(--t-bg-subtle); border-color: var(--t-border-strong); color: var(--t-text-primary); }
+}
+.lang-btn:active { transform: scale(0.96); }
 
 .wrap {
   max-width: 1040px;
@@ -608,6 +633,7 @@ footer code {
   </div>
 
   <div class="top-actions">
+    <a class="lang-btn" id="lang-toggle" href="?lang=${nextLang}" data-next-lang="${nextLang}" title="${L.langSwitchTitle}" aria-label="${L.langSwitchTitle}">${L.langSwitch}</a>
     <button class="icon-btn" id="copy-url" type="button" data-url="${escapeHtml(`${baseDisplay}/s/`)}" title="${L.copyDirTitle}" aria-label="${L.copyDirTitle}">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
     </button>
@@ -817,6 +843,22 @@ footer code {
   });
   var refreshBtn = document.getElementById('refresh');
   if (refreshBtn) refreshBtn.addEventListener('click', function () { location.reload(); });
+  var langToggleBtn = document.getElementById('lang-toggle');
+  if (langToggleBtn) langToggleBtn.addEventListener('click', function (e) {
+    if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    var nextLang = langToggleBtn.getAttribute('data-next-lang');
+    if (!nextLang) return;
+    e.preventDefault();
+    try {
+      var target = new URL(location.href);
+      target.searchParams.set('lang', nextLang);
+      var dest = target.pathname + target.search + target.hash;
+      if (isEmbedded) location.replace(dest);
+      else location.assign(dest);
+    } catch {
+      location.search = '?lang=' + encodeURIComponent(nextLang);
+    }
+  });
 
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Escape' && q && document.activeElement === q) {

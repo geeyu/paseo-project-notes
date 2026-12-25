@@ -22,8 +22,7 @@ import {
   updateComment,
 } from "../../shared/canvas/rpc";
 import { commentsPrompt, newDesignPrompt } from "../../shared/canvas/prompts";
-import { COMPARE_OPACITIES, starterDraftPrompt } from "../../shared/canvas/view";
-import { reopenDecisionRpc, undoReconcileDesignRpc } from "../../shared/reconcile";
+import { COMPARE_OPACITIES } from "../../shared/canvas/view";
 import { HOST_CAPS, PROTOCOL_MARK, RUNTIME_REV, type RuntimeCommand } from "../../shared/canvas/runtime-protocol";
 
 import { MobileMoreMenu, MobileNavDrawer, type MobileMoreAction } from "./mobile-drawer";
@@ -50,16 +49,21 @@ import { MobileAnnotateOffHint, MobileEmptyState, MobileNotice, MobilePublishedB
 import { PageCanvas, type PageCanvasControl, type ViewMode } from "./mobile-page-canvas";
 import { fitScale, parseRuntimeMessage, previewHtml } from "./preview";
 import { describeError, type CallRpc } from "./types";
-import { useMobileDesign } from "./use-mobile-design";
 import {
-  approveDesignRpc,
+  approveAndHandoffDesign,
   discardRevisionRpc,
-  handoffDesignRpc,
+  formatWorkflowStatusLabel,
   publishDesignRpc,
+  reopenDesignDecision,
   resolveDecisionRpc as resolveDecisionRequest,
+  sendAgentQueued,
+  sendStarterDraftRequest,
+  startDesignImplementation,
   startRevisionRpc,
-  syncRevisionToDevRpc,
-} from "./workflow-actions";
+  syncDesignToDev,
+  undoDesignReconcile,
+} from "./use-design-workflow";
+import { useMobileDesign } from "./use-mobile-design";
 
 /**
  * The design as a phone shows it: one compact top bar, switchable overview/artboard/report
@@ -97,24 +101,6 @@ export interface MobileCanvasPanelProps {
   /** Renames the open design from the overflow menu. */
   onRenameDesign?(): void;
   t(key: string, values?: Record<string, string | number>): string;
-}
-
-const QUEUE_UNSUPPORTED_RE =
-  /activeTurnBehavior|sourceAgentId|nonAgentMessageQueue|queue a message|Update the Paseo host|unrecognized|unknown\s+(?:key|option|field|param)|invalid\s+(?:option|argument|param)|unsupported|too many arguments|expected\s+1\s+argument/i;
-
-async function sendAgentQueued(
-  paseo: { agents: { ref(id: string): { send(text: string, options?: { activeTurnBehavior?: "queue" | "interrupt" | "steer" }): Promise<void> } } },
-  agentId: string,
-  text: string,
-): Promise<void> {
-  const ref = paseo.agents.ref(agentId);
-  try {
-    await ref.send(text, { activeTurnBehavior: "queue" });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error ?? "");
-    if (!QUEUE_UNSUPPORTED_RE.test(message)) throw error;
-    await ref.send(text);
-  }
 }
 
 export function MobileCanvasPanel(props: MobileCanvasPanelProps) {
@@ -754,31 +740,30 @@ function MobileCanvasPanelBody({
     setConfirmBusy(true);
     setConfirmError(null);
     try {
-      // The active conversation receives the handoff right below, so the baseline is recorded as synced with it
-      // in the same approval — no second sync call and no duplicate message.
-      const chatAgentId = agentId;
-      const result = await approveDesignRpc(callRpc, {
+      const outcome = await approveAndHandoffDesign({
+        callRpc,
+        paseo,
         workspaceId,
         slug: activeSlug,
-        acceptRecommendedDefaults: acceptRecommended,
-        ...(chatAgentId ? { syncedAgentId: chatAgentId } : {}),
+        title: current?.manifest?.title ?? activeSlug,
+        acceptRecommended,
+        agentId,
+        onApproved(result) {
+          applyWorkflow(activeSlug, result.workflow);
+          setConfirm(null);
+          const message = t("approvedToast", { version: result.baseline.version });
+          toast.show(message, { variant: "success" });
+          notify("success", message);
+        },
+        onStartImplementation,
       });
-      applyWorkflow(activeSlug, result.workflow);
-      setConfirm(null);
-      const message = t("approvedToast", { version: result.baseline.version });
-      toast.show(message, { variant: "success" });
-      notify("success", message);
-      if (chatAgentId) {
-        const prompt = await handoffDesignRpc(callRpc, { workspaceId, slug: activeSlug });
-        const via = onStartImplementation
-          ? await onStartImplementation({ slug: activeSlug, title: current?.manifest?.title ?? activeSlug, prompt })
-          : (await sendAgentQueued(paseo, chatAgentId, prompt), "chat" as const);
-        const sent = t("implementationChatStartedToast");
-        toast.show(sent, { variant: "success" });
-        notify("success", sent);
-        if (via === "chat") {
+      if (outcome.handoffVia) {
+        const sentMsg = t("implementationChatStartedToast");
+        toast.show(sentMsg, { variant: "success" });
+        notify("success", sentMsg);
+        if (outcome.handoffVia === "chat") {
           if (onClose) onClose();
-          else if (openAgent) openAgent(chatAgentId);
+          else if (openAgent && agentId) openAgent(agentId);
         }
       }
     } catch (failure) {
@@ -838,11 +823,12 @@ function MobileCanvasPanelBody({
     setConfirmBusy(true);
     setConfirmError(null);
     try {
-      const result = await syncRevisionToDevRpc(callRpc, {
+      const result = await syncDesignToDev({
+        callRpc,
         workspaceId,
         slug: activeSlug,
         baselineVersion,
-        ...(agentId ? { targetAgentId: agentId } : {}),
+        agentId,
       });
       setView((previous) =>
         previous && previous.slug === activeSlug
@@ -883,7 +869,7 @@ function MobileCanvasPanelBody({
     }
     setActionBusy("draft");
     try {
-      await sendAgentQueued(paseo, agentId, starterDraftPrompt(current.manifest.title, activeSlug));
+      await sendStarterDraftRequest({ paseo, agentId, title: current.manifest.title, slug: activeSlug });
       toast.show(t("starterDraftSent"), { variant: "success" });
       notify("success", t("starterDraftSent"));
     } catch (failure) {
@@ -904,8 +890,13 @@ function MobileCanvasPanelBody({
     }
     setActionBusy("start");
     try {
-      const prompt = await handoffDesignRpc(callRpc, { workspaceId, slug: activeSlug });
-      const via = await onStartImplementation({ slug: activeSlug, title: current.manifest.title, prompt });
+      const via = await startDesignImplementation({
+        callRpc,
+        workspaceId,
+        slug: activeSlug,
+        title: current.manifest.title,
+        onStartImplementation,
+      });
       if (via === "chat") {
         toast.show(t("implementationChatStartedToast"), { variant: "success" });
         notify("success", t("implementationChatStartedToast"));
@@ -1019,7 +1010,7 @@ function MobileCanvasPanelBody({
           if (!activeSlug || actionBusy) return;
           setActionBusy(`reopen:${decisionId}`);
           try {
-            await callRpc(reopenDecisionRpc, { workspaceId, slug: activeSlug, decisionId });
+            await reopenDesignDecision(callRpc, workspaceId, activeSlug, decisionId);
             await refresh();
           } catch (failure) {
             const message = t("actionFailed", { error: describeError(failure) });
@@ -1033,7 +1024,7 @@ function MobileCanvasPanelBody({
           if (!activeSlug || actionBusy) return;
           setActionBusy("undo-reconcile");
           try {
-            const res = await callRpc(undoReconcileDesignRpc, { workspaceId, slug: activeSlug, reopenDecisions: true }) as { restoredState: string };
+            const res = await undoDesignReconcile(callRpc, workspaceId, activeSlug);
             await refresh();
             toast.show(t("overviewUndoSuccess", { state: res.restoredState }), { variant: "success" });
           } catch (failure) {
@@ -1062,16 +1053,7 @@ function MobileCanvasPanelBody({
     );
   }
 
-  const statusLabel = (() => {
-    if (isReadOnly) return workflow?.activeBaseline ? `${t("statusArchived")} · ${workflow.activeBaseline}` : t("statusArchived");
-    if (!workflow) return null;
-    if (workflow.state === "drafting") return t("statusDraft");
-    if (workflow.state === "in_review") return t("statusInReview");
-    if (workflow.state === "revising") return t("statusRevising", { version: workflow.workingVersion });
-    if (workflow.state === "delivered") return t("statusDelivered", { version: workflow.activeBaseline ?? workflow.workingVersion });
-    if (workflow.state === "implementing") return t("statusImplementing", { version: workflow.activeBaseline ?? workflow.workingVersion });
-    return t("statusApproved", { version: workflow.activeBaseline ?? workflow.workingVersion });
-  })();
+  const statusLabel = formatWorkflowStatusLabel(workflow, isReadOnly, t);
 
   const orderedArtboards = useMemo(() => {
     if (!current) return [];

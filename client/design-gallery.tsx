@@ -5,7 +5,7 @@ import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
-import type { AttachedReportSummary, DesignLibraryEntryView } from "../shared/report";
+import type { AttachedReportSummary, DesignLibraryEntryView } from "../shared/report-schema";
 import { reportListRpc } from "../shared/report-rpc";
 import { reconcileNowRpc } from "../shared/reconcile";
 import { EmptyState, IconButton, ProjectMark, Skeleton, Spacer, StatusDot, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type Tone } from "./kit";

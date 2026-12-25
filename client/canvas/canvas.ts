@@ -1,6 +1,6 @@
 import { type Comment, type CommentStatus, isOpen } from "../../shared/canvas/design";
 import { commentsPrompt } from "../../shared/canvas/prompts";
-import type { ArtboardView, DesignSummary, DesignView } from "../../shared/canvas/rpc";
+import type { ArtboardView, DesignView } from "../../shared/canvas/rpc";
 import {
   type CanvasMode,
   type FromRuntime,
@@ -13,25 +13,8 @@ import {
   type RuntimeCommand,
   type Selection,
 } from "../../shared/canvas/runtime-protocol";
-import { fileToBase64 } from "./files";
-import { icon } from "./icons";
-import {
-  bounds,
-  centerOn,
-  DEFAULT_PAGE_HEIGHT,
-  fitView,
-  layoutBoards,
-  MAX_PAGE_HEIGHT,
-  stepZoom,
-  type View,
-  zoomAt,
-} from "./layout";
-import { buildSrcdoc } from "./runtime";
-import { applyTheme, CANVAS_CSS } from "./styles";
 import { COMPARE_OPACITIES } from "../../shared/canvas/view";
-import { describeError } from "./types";
 import {
-  buildShortcutsModal,
   createCanvasDom,
   type AgentStatus,
   type Board,
@@ -39,15 +22,22 @@ import {
   type CanvasHandle,
   type CanvasOptions,
   type DesignList,
-  type Popover,
   type Translate,
 } from "./canvas-dom";
-import { createDeliverController } from "./deliver-panel";
 import { createFeedController } from "./canvas-feeds";
 import { createCanvasHistory } from "./canvas-history";
+import { createCanvasMenu } from "./canvas-menu";
+import { createCanvasPopover } from "./canvas-popover";
+import { createCanvasStory } from "./canvas-story";
 import { createTweaksController } from "./canvas-tweaks";
+import { createCanvasViewport } from "./canvas-viewport";
+import { createDeliverController } from "./deliver-panel";
+import { icon } from "./icons";
+import { DEFAULT_PAGE_HEIGHT, MAX_PAGE_HEIGHT } from "./layout";
 import { createPresentationInk, INK_PALETTE, type PresentationInkTool } from "./presentation-ink";
-import { computeStoryOrder, renderEdgesSvg } from "./spatial-flow";
+import { buildSrcdoc } from "./runtime";
+import { applyTheme, CANVAS_CSS } from "./styles";
+import { describeError } from "./types";
 
 export type { AgentStatus, CanvasApi, CanvasHandle, CanvasOptions, DesignList, Translate };
 
@@ -93,9 +83,9 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   picker.insertAdjacentHTML("beforeend", icon("chevron"));
   picker.addEventListener("click", (event) => {
     event.stopPropagation();
-    if (menu) closeMenu();
-    else openMenu();
+    menuCtrl.toggle();
   });
+
   const tools: Array<[CanvasMode, HTMLButtonElement]> = [
     ["comment", button(t("toolComment"), "comment", () => setMode("comment"), "dc-btn dc-mode-btn")],
     ["preview", button(`${t("toolRun")} (P)`, "play", () => setMode("preview"), "dc-btn dc-mode-btn")],
@@ -106,17 +96,17 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     modeSeg.append(node);
   }
   const gestureHint = el("span", "dc-gesture-hint", t("canvasGestureHint"));
-  const zoomOut = button(t("zoomOut"), "minus", () => zoomStep(-1), "dc-btn dc-icon");
+  const zoomOut = button(t("zoomOut"), "minus", () => viewportCtrl.zoomStep(-1), "dc-btn dc-icon");
   const zoomLabel = el("span", "dc-zoom", "100%");
-  const zoomIn = button(t("zoomIn"), "plus", () => zoomStep(1), "dc-btn dc-icon");
-  const fitButton = button(t("fit"), "fit", () => fit(), "dc-btn dc-icon");
-  const readableButton = button(t("readable"), null, () => readableView(), "dc-btn");
-  const overviewButton = button(t("overview"), null, () => restoreOverview(), "dc-btn");
+  const zoomIn = button(t("zoomIn"), "plus", () => viewportCtrl.zoomStep(1), "dc-btn dc-icon");
+  const fitButton = button(t("fit"), "fit", () => viewportCtrl.fit(), "dc-btn dc-icon");
+  const readableButton = button(t("readable"), null, () => viewportCtrl.readableView(selection?.boardId), "dc-btn");
+  const overviewButton = button(t("overview"), null, () => viewportCtrl.restoreOverview(), "dc-btn");
   const guidesButton = button(t("guides"), "grid", () => setGuides(!guides), "dc-btn dc-icon");
   const grayscaleButton = button(t("grayscale"), "contrast", () => setGrayscale(!grayscale), "dc-btn dc-icon");
   grayscaleButton.dataset.testid = "design-canvas-grayscale";
   grayscaleButton.setAttribute("aria-pressed", "false");
-  const storyButton = button(t("storyToggle"), "story", () => toggleStory(), "dc-btn");
+  const storyButton = button(t("storyToggle"), "story", () => storyCtrl.toggle(), "dc-btn");
   storyButton.dataset.testid = "design-canvas-story";
   storyButton.setAttribute("aria-pressed", "false");
   const laserButton = button(t("inkLaser"), "laser", () => toggleInkTool("laser"), "dc-btn dc-icon");
@@ -125,11 +115,10 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const penButton = button(t("inkPen"), "pen", () => toggleInkTool("pen"), "dc-btn dc-icon");
   penButton.dataset.testid = "design-canvas-pen";
   penButton.setAttribute("aria-pressed", "false");
-  const shortcutsButton = button(`${t("shortcutsTitle")} (?)`, "help", () => openShortcuts(), "dc-btn dc-icon");
+  const shortcutsButton = button(`${t("shortcutsTitle")} (?)`, "help", () => menuCtrl.openShortcuts(), "dc-btn dc-icon");
   const deliverButton = button(t("deliver"), "send", () => deliver.toggle(), "dc-btn dc-icon");
   deliverButton.dataset.testid = "design-canvas-deliver";
   const status = el("span", "dc-status");
-  // One toolbar button opens and closes the review stream.
   const panelButton = button(t("panel"), "sliders", () => togglePanel(), "dc-btn dc-icon");
   panelButton.dataset.testid = "design-canvas-panel";
   if (!options.embedded && !options.embeddedWorkspace) toolbar.append(picker, el("span", "dc-sep"));
@@ -169,6 +158,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const inkBar = el("div", "dc-ink-bar");
   inkBar.hidden = true;
   viewport.append(world, previewPill, interactPill, storyBar, inkBar);
+
   const side = el("div", "dc-side");
   const sideHead = el("div", "dc-side-head");
   const sideTitle = el("span", "dc-side-head-title", t("streamTitle"));
@@ -220,7 +210,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   root.append(toolbar, body);
   if (options.embeddedWorkspace) {
     root.classList.add("dc-embedded-workspace");
-    // Keep the stage view controls (preview, zoom, fit, guides, shortcuts), hide only the duplicate review drawer.
     side.hidden = true;
   }
   host.append(root);
@@ -233,40 +222,146 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   let design: DesignView | null = null;
   let comments: Comment[] = [];
   const boards = new Map<string, Board>();
-  let view: View = { x: 48, y: 48, zoom: 1 };
-  let userMoved = false;
   let mode: CanvasMode = "comment";
   let unmovableToastAt = 0;
   let guides = false;
   let grayscale = false;
   let showResolved = false;
   let structureOpen = false;
-  /** A send the user asked for while the agent was working; it goes out once the agent is idle. */
   let queuedSend = false;
-  /** Unsent text of new comments, by artboard and element, so switching targets keeps the draft. */
-  const commentDrafts = new Map<string, string>();
-  /** The latest agent update on this design, shown at the top of the review stream until dismissed. */
   let updateNotice: { version: string; items: Array<{ number: number; resolution: string }> } | null = null;
-  /** What the Move tool has selected, as the Properties panel shows it. */
   let selection: { boardId: string; node: Selection } | null = null;
-  /** Tree rows the user folded: an artboard id, or artboard id and element id. */
   const folded = new Set<string>();
-  let menu: HTMLDivElement | null = null;
-  let popover: { state: Popover; node: HTMLDivElement } | null = null;
   let agentStatus: AgentStatus = null;
   let sending = false;
-  /** While the agent draws a new design: the designs there were before, so the new one can be shown. */
   let expectingNew: Set<string> | null = null;
-  let pendingFocusBoardId: string | null = null;
-  let spaceHeld = false;
   let interactHeld = false;
   let banner: HTMLDivElement | null = null;
-  let empty: HTMLDivElement | null = null;
-  let modal: HTMLDivElement | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let syncRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let pendingSyncDesign: DesignView | null = null;
-  let layoutQueued = false;
+
+  // ---- Core helpers ------------------------------------------------------------------------
+
+  function toast(message: string): void {
+    root.querySelector(".dc-toast")?.remove();
+    const node = el("div", "dc-toast", message);
+    root.append(node);
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => node.remove(), 3500);
+  }
+
+  function fail(error: unknown): void {
+    toast(t("error", { error: describeError(error) }));
+  }
+
+  function post(board: Board, message: RuntimeCommand): void {
+    board.frame?.contentWindow?.postMessage({ mark: PROTOCOL_MARK, ...message }, "*");
+  }
+
+  function broadcast(message: RuntimeCommand): void {
+    for (const board of boards.values()) if (board.ready) post(board, message);
+  }
+
+  function pending(): Comment[] {
+    return comments.filter((comment) => comment.status === "pending");
+  }
+
+  // ---- Sub-controllers ---------------------------------------------------------------------
+
+  const viewportCtrl = createCanvasViewport({
+    win,
+    root,
+    viewport,
+    world,
+    zoomLabel,
+    readableButton,
+    overviewButton,
+    boards,
+    api,
+    t,
+    isDestroyed: () => destroyed,
+    getSlug: () => slug,
+    getDesign: () => design,
+    getMode: () => mode,
+    broadcast,
+    hasOpenPopover: () => popoverCtrl.isOpen(),
+    closePopover: () => popoverCtrl.close(),
+    positionPopover: () => popoverCtrl.position(),
+    onAfterLayout() {
+      storyCtrl.renderEdges();
+      if (storyCtrl.isActive()) storyCtrl.renderBar();
+    },
+    recordArtboardMove: (boardId, before, after) => history.recordArtboardMove(boardId, before, after),
+    toast,
+  });
+
+  const storyCtrl = createCanvasStory({
+    doc,
+    dom,
+    t,
+    edgesSvg,
+    storyBar,
+    storyButton,
+    boards,
+    darkTheme,
+    getDesign: () => design,
+    viewportSize: () => viewportCtrl.viewportSize(),
+    contentBounds: () => viewportCtrl.contentBounds(),
+    boardCameraFor: (boardId) => viewportCtrl.boardCameraFor(boardId),
+    animateView: (target, durationMs) => viewportCtrl.animateView(target, durationMs),
+    focusBoard: (boardId) => viewportCtrl.focusBoard(boardId),
+  });
+
+  const popoverCtrl = createCanvasPopover({
+    viewport,
+    dom,
+    t,
+    api,
+    boards,
+    getSlug: () => slug,
+    getComments: () => comments,
+    setComments(next) {
+      comments = next;
+    },
+    viewportSize: () => viewportCtrl.viewportSize(),
+    toScreen: (boardId, rect) => viewportCtrl.toScreen(boardId, rect),
+    post,
+    broadcast,
+    sendPins,
+    renderSide,
+    refreshComments,
+    fail,
+  });
+
+  const menuCtrl = createCanvasMenu({
+    doc,
+    win,
+    root,
+    viewport,
+    picker,
+    pickerLabel,
+    dom,
+    t,
+    api,
+    sendDisabledReason,
+    isDestroyed: () => destroyed,
+    getSlug: () => slug,
+    getList: () => list,
+    setList(next) {
+      list = next;
+    },
+    setExpectingNew(known) {
+      expectingNew = known;
+    },
+    closeDeliver: (restoreFocus) => deliver.close(restoreFocus),
+    renderDeliver: () => deliver.render(),
+    clearDeliverAsking: () => deliver.clearAsking(),
+    selectDesign,
+    loadList,
+    toast,
+    fail,
+  });
 
   const deliver = createDeliverController({
     doc,
@@ -280,13 +375,13 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     getDesign: () => design,
     getList: () => list,
     pendingCount: () => pending().length,
-    titleOf,
+    titleOf: menuCtrl.titleOf,
     toast,
-    closeMenu,
-    exportFromMenu,
-    importFromFile,
-    renameDesignTo,
-    deleteDesignAction,
+    closeMenu: menuCtrl.close,
+    exportFromMenu: menuCtrl.exportFromMenu,
+    importFromFile: menuCtrl.importFromFile,
+    renameDesignTo: menuCtrl.renameDesignTo,
+    deleteDesignAction: menuCtrl.deleteDesignAction,
   });
 
   const history = createCanvasHistory({
@@ -297,7 +392,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     post,
     toast,
     loadDesign,
-    setBoardPosition,
+    setBoardPosition: viewportCtrl.setBoardPosition,
     isDestroyed: () => destroyed,
   });
 
@@ -331,135 +426,21 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     isDestroyed: () => destroyed,
     getSlug: () => slug,
     getDesign: () => design,
-    isBusy: () => popoverEditing() || [...boards.values()].some((board) => board.editing),
+    isBusy: () => popoverCtrl.isEditing() || [...boards.values()].some((board) => board.editing),
     loadList,
     loadDesign,
   });
 
-  // ---- Small helpers -----------------------------------------------------------------------
-
-  function toast(message: string): void {
-    root.querySelector(".dc-toast")?.remove();
-    const node = el("div", "dc-toast", message);
-    root.append(node);
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => node.remove(), 3500);
-  }
-
-  function fail(error: unknown): void {
-    toast(t("error", { error: describeError(error) }));
-  }
-
-  function post(board: Board, message: RuntimeCommand): void {
-    board.frame?.contentWindow?.postMessage({ mark: PROTOCOL_MARK, ...message }, "*");
-  }
-
-  function broadcast(message: RuntimeCommand): void {
-    for (const board of boards.values()) if (board.ready) post(board, message);
-  }
-
-  function viewportSize(): { width: number; height: number } {
-    return { width: viewport.clientWidth, height: viewport.clientHeight };
-  }
-
-  /** A box inside a board's page, in viewport pixels. */
-  function toScreen(boardId: string, rect: { x: number; y: number; width: number; height: number }) {
-    const placed = boards.get(boardId)?.placed;
-    if (!placed) return null;
-    return {
-      x: view.x + (placed.x + rect.x) * view.zoom,
-      y: view.y + (placed.y + rect.y) * view.zoom,
-      width: rect.width * view.zoom,
-      height: rect.height * view.zoom,
-    };
-  }
-
-  // ---- View --------------------------------------------------------------------------------
-
-  let sentZoom = 0;
-  let zoomQueued = false;
-  function sendZoom(): void {
-    zoomQueued = false;
-    if (sentZoom === view.zoom) return;
-    sentZoom = view.zoom;
-    broadcast({ type: "zoom", zoom: view.zoom });
-  }
-
-  function applyView(): void {
-    if (!zoomQueued && sentZoom !== view.zoom) {
-      zoomQueued = true;
-      win!.requestAnimationFrame(sendZoom);
-    }
-    world.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`;
-    zoomLabel.textContent = `${Math.round(view.zoom * 100)}%`;
-    // Counter-scaled titles overlap into unreadable rows when zoomed far out (e.g. a 40-artboard design at 5%).
-    const showLabels = view.zoom >= 0.22;
-    for (const board of boards.values()) {
-      board.label.style.transform = `scale(${showLabels ? 1 / view.zoom : 1})`;
-      board.label.style.opacity = showLabels ? "1" : "0";
-    }
-    positionPopover();
-  }
-
-  let viewAnimRaf = 0;
-  function cancelViewAnim(): void {
-    if (viewAnimRaf && win) {
-      win.cancelAnimationFrame(viewAnimRaf);
-      viewAnimRaf = 0;
-    }
-  }
-  function animateView(target: View, durationMs = 380): void {
-    cancelViewAnim();
-    const reduced = typeof win?.matchMedia === "function" && win.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (reduced || durationMs <= 0 || !win) {
-      setView(target, true);
-      return;
-    }
-    const start: View = { ...view };
-    const t0 = performance.now();
-    const step = (now: number) => {
-      const p = Math.min(1, (now - t0) / durationMs);
-      const ease = 1 - Math.pow(1 - p, 3);
-      view = {
-        x: start.x + (target.x - start.x) * ease,
-        y: start.y + (target.y - start.y) * ease,
-        zoom: start.zoom + (target.zoom - start.zoom) * ease,
-      };
-      userMoved = true;
-      pendingFocusBoardId = null;
-      applyView();
-      if (p < 1 && !destroyed) viewAnimRaf = win!.requestAnimationFrame(step);
-      else viewAnimRaf = 0;
-    };
-    viewAnimRaf = win.requestAnimationFrame(step);
-  }
-
-  function setView(next: View, byUser: boolean): void {
-    cancelViewAnim();
-    view = next;
-    if (byUser) {
-      userMoved = true;
-      pendingFocusBoardId = null;
-    }
-    applyView();
-  }
-
-  // ---- Presentation Ink (Laser Pointer & Drawing Pen) & Progressive Storytelling -----------
-
-  let storyActive = false;
-  let storySequence: string[] = [];
-  let storyVisited: string[] = [];
-  let storyCursor = 0;
-  let storyRevealed = new Set<string>();
-  let newestEdgeId: string | null = null;
+  // ---- Presentation Ink --------------------------------------------------------------------
 
   const ink = createPresentationInk(viewport, doc, {
-    onChange() { renderInkBar(); },
+    onChange() {
+      renderInkBar();
+    },
   });
 
   function toggleInkTool(next: PresentationInkTool): void {
-    const target: PresentationInkTool = ink.getTool() === next ? "off" : next;
-    ink.setTool(target);
+    ink.setTool(ink.getTool() === next ? "off" : next);
   }
 
   function renderInkBar(): void {
@@ -471,10 +452,16 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     inkBar.hidden = activeTool === "off" && !ink.hasStrokes();
     inkBar.replaceChildren();
     if (inkBar.hidden) return;
-    const laserMini = button(t("inkLaser"), "laser", () => toggleInkTool("laser"), `dc-btn${activeTool === "laser" ? " dc-on" : ""}`);
-    const penMini = button(t("inkPen"), "pen", () => toggleInkTool("pen"), `dc-btn${activeTool === "pen" ? " dc-on" : ""}`);
-    const hlMini = button(t("inkHighlighter"), null, () => toggleInkTool("highlighter"), `dc-btn${activeTool === "highlighter" ? " dc-on" : ""}`);
-    inkBar.append(laserMini, penMini, hlMini);
+    inkBar.append(
+      button(t("inkLaser"), "laser", () => toggleInkTool("laser"), `dc-btn${activeTool === "laser" ? " dc-on" : ""}`),
+      button(t("inkPen"), "pen", () => toggleInkTool("pen"), `dc-btn${activeTool === "pen" ? " dc-on" : ""}`),
+      button(
+        t("inkHighlighter"),
+        null,
+        () => toggleInkTool("highlighter"),
+        `dc-btn${activeTool === "highlighter" ? " dc-on" : ""}`,
+      ),
+    );
     if (activeTool === "pen" || activeTool === "highlighter") {
       inkBar.append(el("span", "dc-sep"));
       for (const hex of INK_PALETTE) {
@@ -498,313 +485,15 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     }
   }
 
-  function boardCameraFor(boardId: string): View | null {
-    const board = boards.get(boardId);
-    if (!board?.placed) return null;
-    const { width, height } = viewportSize();
-    const padX = 88;
-    const padY = 96;
-    const fitW = (width - padX * 2) / Math.max(board.placed.width, 1);
-    const fitH = (height - padY * 2) / Math.max(Math.min(board.placed.height, 960), 1);
-    const zoom = Math.max(0.28, Math.min(1.08, Math.min(fitW, fitH)));
-    return {
-      zoom,
-      x: (width - board.placed.width * zoom) / 2 - board.placed.x * zoom,
-      y: Math.max(40, (height - Math.min(board.placed.height, 960) * zoom) / 2) - board.placed.y * zoom,
-    };
-  }
-
-  function renderSpatialEdges(): void {
-    const connections = design?.manifest?.connections ?? [];
-    const rects = new Map<string, { x: number; y: number; width: number; height: number }>();
-    for (const [id, b] of boards) {
-      if (b.placed) rects.set(id, b.placed);
-    }
-    const activeId = storyActive ? (storyVisited[storyCursor] ?? null) : null;
-    renderEdgesSvg({
-      svg: edgesSvg,
-      doc,
-      rects,
-      connections,
-      storyActive,
-      revealedIds: storyRevealed,
-      activeBoardId: activeId,
-      newestEdgeId,
-      dark: darkTheme,
-      onSelectTarget(targetId, edgeId) {
-        if (storyActive) {
-          revealAndFocusStoryBoard(targetId, edgeId);
-        } else {
-          const cam = boardCameraFor(targetId);
-          if (cam) animateView(cam, 360);
-          else focusBoard(targetId);
-        }
-      },
-    });
-    for (const [id, b] of boards) {
-      b.wrap.classList.toggle("dc-story-hidden", storyActive && !storyRevealed.has(id));
-      b.wrap.classList.toggle("dc-story-active", storyActive && id === activeId);
-    }
-  }
-
-  function revealAndFocusStoryBoard(boardId: string, viaEdgeId: string | null = null): void {
-    if (!boards.has(boardId)) return;
-    storyRevealed.add(boardId);
-    newestEdgeId = viaEdgeId;
-    const existingIdx = storyVisited.indexOf(boardId);
-    if (existingIdx >= 0 && existingIdx <= storyCursor) {
-      storyCursor = existingIdx;
-    } else {
-      storyVisited = [...storyVisited.slice(0, storyCursor + 1), boardId];
-      storyCursor = storyVisited.length - 1;
-    }
-    renderSpatialEdges();
-    renderStoryBar();
-    const cam = boardCameraFor(boardId);
-    if (cam) animateView(cam, 420);
-  }
-
-  function stepStory(delta: 1 | -1): void {
-    if (!storyActive) return;
-    if (delta < 0) {
-      if (storyCursor <= 0) return;
-      storyCursor -= 1;
-      newestEdgeId = null;
-      const targetId = storyVisited[storyCursor]!;
-      renderSpatialEdges();
-      renderStoryBar();
-      const cam = boardCameraFor(targetId);
-      if (cam) animateView(cam, 360);
-      return;
-    }
-    if (storyCursor < storyVisited.length - 1) {
-      storyCursor += 1;
-      newestEdgeId = null;
-      const targetId = storyVisited[storyCursor]!;
-      renderSpatialEdges();
-      renderStoryBar();
-      const cam = boardCameraFor(targetId);
-      if (cam) animateView(cam, 380);
-      return;
-    }
-    const curId = storyVisited[storyCursor];
-    const connections = design?.manifest?.connections ?? [];
-    const outgoing = connections.filter((c) => c.from === curId && !storyRevealed.has(c.to));
-    if (outgoing.length > 0) {
-      revealAndFocusStoryBoard(outgoing[0]!.to, outgoing[0]!.id);
-      return;
-    }
-    const nextUnvisited = storySequence.find((id) => !storyRevealed.has(id));
-    if (nextUnvisited) {
-      const edge = connections.find((c) => c.to === nextUnvisited && storyRevealed.has(c.from));
-      revealAndFocusStoryBoard(nextUnvisited, edge?.id ?? null);
-    } else {
-      const { width, height } = viewportSize();
-      animateView(fitView(contentBounds(), width, height), 420);
-    }
-  }
-
-  function renderStoryBar(): void {
-    storyButton.classList.toggle("dc-on", storyActive);
-    storyButton.setAttribute("aria-pressed", String(storyActive));
-    storyBar.hidden = !storyActive;
-    storyBar.replaceChildren();
-    if (!storyActive) return;
-
-    const curId = storyVisited[storyCursor] ?? storySequence[0] ?? null;
-    const curBoard = curId ? boards.get(curId) : null;
-    const connections = design?.manifest?.connections ?? [];
-    const outgoing = curId ? connections.filter((c) => c.from === curId) : [];
-    const hasMoreUnrevealed = storySequence.some((id) => !storyRevealed.has(id)) || storyCursor < storyVisited.length - 1;
-
-    const prevBtn = button(t("storyPrev"), "arrowLeft", () => stepStory(-1), "dc-btn");
-    prevBtn.disabled = storyCursor <= 0;
-    const pos = el(
-      "span",
-      "dc-story-pos",
-      `${storyRevealed.size}/${storySequence.length} · ${curBoard?.view.title ?? curId ?? ""}`,
-    );
-    storyBar.append(prevBtn, pos);
-
-    if (outgoing.length >= 2) {
-      for (const edge of outgoing.slice(0, 3)) {
-        const targetBoard = boards.get(edge.to);
-        const label = edge.label || targetBoard?.view.title || edge.to;
-        const bBtn = button(`${t("storyBranchPrefix")}: ${label}`, "arrowRight", () => revealAndFocusStoryBoard(edge.to, edge.id), "dc-btn dc-story-branch");
-        storyBar.append(bBtn);
-      }
-    } else {
-      const nextBtn = button(hasMoreUnrevealed ? t("storyNext") : t("storyOverview"), "arrowRight", () => stepStory(1), "dc-btn dc-primary");
-      storyBar.append(nextBtn);
-    }
-
-    storyBar.append(
-      el("span", "dc-sep"),
-      button(t("storyOverview"), "fit", () => {
-        const { width, height } = viewportSize();
-        animateView(fitView(contentBounds(), width, height), 400);
-      }, "dc-btn"),
-      button(t("storyReset"), "reopen", () => {
-        if (storySequence.length === 0) return;
-        storyRevealed = new Set([storySequence[0]!]);
-        storyVisited = [storySequence[0]!];
-        storyCursor = 0;
-        newestEdgeId = null;
-        renderSpatialEdges();
-        renderStoryBar();
-        const cam = boardCameraFor(storySequence[0]!);
-        if (cam) animateView(cam, 380);
-      }, "dc-btn"),
-      button(t("storyExit"), "close", () => toggleStory(false), "dc-btn"),
-    );
-  }
-
-  function toggleStory(force?: boolean): void {
-    const next = force ?? !storyActive;
-    storyActive = next;
-    if (!storyActive) {
-      newestEdgeId = null;
-      renderSpatialEdges();
-      renderStoryBar();
-      return;
-    }
-    const ids = design?.artboards.map((a) => a.id) ?? [];
-    if (ids.length === 0) {
-      storyActive = false;
-      renderStoryBar();
-      return;
-    }
-    storySequence = computeStoryOrder(ids, design?.manifest?.connections ?? [], design?.manifest?.storyOrder);
-    storyRevealed = new Set([storySequence[0]!]);
-    storyVisited = [storySequence[0]!];
-    storyCursor = 0;
-    newestEdgeId = null;
-    renderSpatialEdges();
-    renderStoryBar();
-    const cam = boardCameraFor(storySequence[0]!);
-    if (cam) animateView(cam, 420);
-  }
-
-  function contentBounds() {
-    return bounds([...boards.values()].flatMap((board) => (board.placed ? [board.placed] : [])));
-  }
-
-  // Readable view: one artboard at a human-readable size (down to 1x for phone frames), top-aligned and
-  // centered horizontally. The previous view is kept so "overview" restores exactly how it looked before.
-  let readableReturn: View | null = null;
-  function centeredBoard(): Board | null {
-    const selected = selection ? boards.get(selection.boardId) : undefined;
-    if (selected?.placed) return selected;
-    const { width, height } = viewportSize();
-    const cx = (width / 2 - view.x) / view.zoom, cy = (height / 2 - view.y) / view.zoom;
-    let best: Board | null = null, bestDistance = Infinity;
-    for (const board of boards.values()) {
-      const placed = board.placed;
-      if (!placed) continue;
-      const distance = Math.hypot(placed.x + placed.width / 2 - cx, placed.y + placed.height / 2 - cy);
-      if (distance < bestDistance) { bestDistance = distance; best = board; }
-    }
-    return best;
-  }
-  function readableView(): void {
-    const board = centeredBoard();
-    if (!board?.placed) { fit(); return; }
-    const { width } = viewportSize();
-    const placed = board.placed;
-    if (!readableReturn) readableReturn = view;
-    const zoom = Math.max(0.35, Math.min(1.25, (width - 48) / placed.width));
-    setView({ x: (width - placed.width * zoom) / 2 - placed.x * zoom, y: 24 - placed.y * zoom, zoom }, true);
-    readableButton.classList.add("dc-on");
-    overviewButton.classList.add("dc-on");
-  }
-  function restoreOverview(): void {
-    if (readableReturn) { setView(readableReturn, false); readableReturn = null; }
-    else fit();
-    readableButton.classList.remove("dc-on");
-    overviewButton.classList.remove("dc-on");
-  }
-  function fit(): void {
-    const { width, height } = viewportSize();
-    setView(fitView(contentBounds(), width, height), false);
-    userMoved = false;
-    readableReturn = null;
-    readableButton.classList.remove("dc-on");
-    overviewButton.classList.remove("dc-on");
-  }
-
-  function zoomStep(direction: 1 | -1): void {
-    const { width, height } = viewportSize();
-    setView(zoomAt(view, stepZoom(view.zoom, direction), width / 2, height / 2), true);
-  }
-
-  function wheel(deltaX: number, deltaY: number, zoom: boolean, px: number, py: number): void {
-    if (zoom) {
-      const step = Math.max(-60, Math.min(60, deltaY));
-      setView(zoomAt(view, view.zoom * Math.exp(-step * 0.01), px, py), true);
-    } else {
-      setView({ ...view, x: view.x - deltaX, y: view.y - deltaY }, true);
-    }
-  }
-
-  function relayout(): void {
-    layoutQueued = false;
-    if (!design?.manifest) return;
-    const order = design.artboards.map((artboard) => boards.get(artboard.id)).filter((b): b is Board => !!b);
-    const placed = layoutBoards(
-      order.map((board) => ({
-        id: board.view.id,
-        width: board.view.width,
-        height: board.height,
-        ...(board.view.group !== undefined ? { group: board.view.group } : {}),
-        ...(board.view.x !== undefined && board.view.y !== undefined ? { x: board.view.x, y: board.view.y } : {}),
-      })),
-    );
-    for (const rect of placed) {
-      const board = boards.get(rect.id);
-      if (!board) continue;
-      board.placed = rect;
-      Object.assign(board.wrap.style, {
-        left: `${rect.x}px`,
-        top: `${rect.y}px`,
-        width: `${rect.width}px`,
-        height: `${rect.height}px`,
-      });
-      if (board.frame) board.frame.style.height = `${rect.height}px`;
-      if (board.picture) board.picture.style.height = `${rect.height}px`;
-    }
-    if (pendingFocusBoardId) {
-      const targetId = pendingFocusBoardId;
-      if (boards.get(targetId)?.placed) {
-        pendingFocusBoardId = null;
-        focusBoard(targetId);
-        return;
-      }
-    }
-    if (!userMoved) fit();
-    else applyView();
-    renderSpatialEdges();
-    if (storyActive) renderStoryBar();
-  }
-
-  function queueLayout(): void {
-    if (layoutQueued) return;
-    layoutQueued = true;
-    win!.requestAnimationFrame(relayout);
-  }
-
   // ---- Boards ------------------------------------------------------------------------------
 
-  /** The image artboard that carries this page's implementation, when one is paired with it. */
   function compareImage(artboard: ArtboardView): ArtboardView | null {
-    // A picture is the implementation itself; only a page has one laid over it.
     if (artboard.kind === "image") return null;
     return design?.artboards.find((candidate) => candidate.kind === "image" && candidate.pairWith === artboard.id) ?? null;
   }
 
-  /** Points the overlay at this board's paired image, or removes it when there is none. */
   function refreshCompare(board: Board): void {
     const src = compareImage(board.view)?.image ?? null;
-    // Another image, or none at all, closes the compare: a stale opacity would otherwise carry over.
     if (src !== board.compareSource) {
       board.compareSource = src;
       board.compare = 0;
@@ -824,7 +513,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       board.wrap.append(overlay);
     }
     if (overlay.getAttribute("src") !== src) overlay.src = src;
-    // Closed means out of the paint and the accessibility tree, not merely transparent.
     overlay.hidden = board.compare === 0;
     overlay.style.opacity = String(COMPARE_OPACITIES[board.compare] ?? 0);
   }
@@ -833,7 +521,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     const { view: artboard } = board;
     board.label.innerHTML = "";
     const size = artboard.height ? `${artboard.width} × ${artboard.height}` : `${artboard.width}`;
-    // The count of what the hovered tweak drives sits by the name, where a long label can't push it off.
     board.badge = el("span", "dc-count");
     const shown = tweaks.getShown();
     const n = shown && board.tweakCounts ? board.tweakCounts[shown] ?? 0 : 0;
@@ -849,8 +536,9 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     toggle.dataset.testid = "compare-toggle";
     toggle.classList.toggle("dc-on", step > 0);
     toggle.innerHTML = icon("layers");
-    toggle.append(doc.createTextNode(step === 0 ? t("compare") : `${t("compare")} ${Math.round(COMPARE_OPACITIES[step]! * 100)}%`));
-    // The label drags the artboard in the Move tool; the toggle must not start that drag.
+    toggle.append(
+      doc.createTextNode(step === 0 ? t("compare") : `${t("compare")} ${Math.round(COMPARE_OPACITIES[step]! * 100)}%`),
+    );
     toggle.addEventListener("pointerdown", (event) => event.stopPropagation());
     toggle.addEventListener("click", (event) => {
       event.stopPropagation();
@@ -861,7 +549,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     board.label.append(toggle);
   }
 
-  /** Shows why a board has nothing to draw: a page that could not be read, or an image that is gone. */
   function showBoardError(board: Board, title: string, detail: string | null): void {
     board.frame?.remove();
     board.frame = null;
@@ -897,7 +584,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         created.draggable = false;
         created.addEventListener("load", () => {
           if (board.picture !== created) return;
-          // Without a fixed height the picture's own ratio decides; the contract always gives one.
           if (board.view.height || created.naturalWidth <= 0) return;
           const height = Math.min(
             MAX_PAGE_HEIGHT,
@@ -905,11 +591,10 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
           );
           if (Math.abs(height - board.height) < 1) return;
           board.height = height;
-          queueLayout();
+          viewportCtrl.queueLayout();
         });
-        // A picture has no elements: a click only picks the artboard, as its title does.
         created.addEventListener("click", () => {
-          if (mode !== "move" && mode !== "hand") focusBoard(board.view.id);
+          if (mode !== "move" && mode !== "hand") viewportCtrl.focusBoard(board.view.id);
         });
         board.picture = created;
         board.wrap.append(created);
@@ -928,7 +613,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     }
     if (!board.frame) {
       const frame = el("iframe", "dc-board-frame");
-      // No allow-same-origin: the design runs in an opaque origin and cannot reach Paseo.
       frame.setAttribute("sandbox", "allow-scripts allow-modals");
       frame.title = board.view.title;
       frame.style.width = `${board.view.width}px`;
@@ -965,7 +649,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       layers: null,
       badge: null,
     };
-    label.addEventListener("pointerdown", (event) => startBoardDrag(board, event));
+    label.addEventListener("pointerdown", (event) => viewportCtrl.startBoardDrag(board, event));
     boardLabel(board);
     loadFrame(board);
     return board;
@@ -1018,36 +702,32 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       if (reload) loadFrame(existing);
       if (resized || reload) structureChanged = true;
     }
-    if (structureChanged) queueLayout();
+    if (structureChanged) viewportCtrl.queueLayout();
     if (selection && !boards.has(selection.boardId)) selection = null;
     if (structureChanged) renderTree();
     return structureChanged;
   }
 
-  function focusBoard(boardId: string): void {
-    const board = boards.get(boardId);
-    if (!board?.placed) {
-      pendingFocusBoardId = boardId;
-      return;
+  function clearBoards(): void {
+    for (const board of boards.values()) {
+      board.frame?.remove();
+      board.frame = null;
+      board.picture?.remove();
+      board.picture = null;
+      board.overlay?.remove();
+      board.overlay = null;
+      board.wrap.remove();
     }
-    pendingFocusBoardId = null;
-    for (const other of boards.values()) other.wrap.classList.toggle("dc-focus", other === board);
-    const { width, height } = viewportSize();
-    const top = { ...board.placed, height: Math.min(board.placed.height, height / view.zoom) };
-    setView(centerOn(view, top, width, height), true);
-    setTimeout(() => board.wrap.classList.remove("dc-focus"), 1600);
+    boards.clear();
+    popoverCtrl.close();
   }
 
-  // ---- Delivery ----------------------------------------------------------------------------
-
-  /** What the delivery panel and the top bar button say about the publish state. */
-  // ---- Pins and comments -------------------------------------------------------------------
+  // ---- Pins, comments & review stream ------------------------------------------------------
 
   function visibleComments(): Comment[] {
     return comments.filter((comment) => showResolved || isOpen(comment));
   }
 
-  /** Every page and artboard of the design with its title, so Preview can name a link's target. */
   function linkTitles(): LinkTitle[] {
     return (design?.artboards ?? []).flatMap((artboard) => [
       { file: artboard.file, title: artboard.title },
@@ -1056,7 +736,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   }
 
   function sendPins(): void {
-    const selectedId = popover?.state.kind === "existing" ? popover.state.id : null;
+    const selectedId = popoverCtrl.getSelectedId();
     for (const board of boards.values()) {
       if (!board.ready) continue;
       const pins: Pin[] = visibleComments()
@@ -1073,8 +753,30 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     }
   }
 
-  function pending(): Comment[] {
-    return comments.filter((comment) => comment.status === "pending");
+  function commentCard(comment: Comment): HTMLElement {
+    const item = el("div", "dc-item");
+    item.dataset.comment = comment.id;
+    if (popoverCtrl.getSelectedId() === comment.id) item.classList.add("dc-on");
+    const head = el("div", "dc-item-head");
+    const artboard = design?.artboards.find((candidate) => candidate.id === comment.anchor.artboardId);
+    head.append(
+      el("span", `dc-num ${comment.status}`, String(comment.number)),
+      el("span", "", artboard?.title ?? comment.anchor.artboardId),
+    );
+    const meta = el("div", "dc-item-meta", comment.anchor.text || comment.anchor.dcId || `<${comment.anchor.tag}>`);
+    item.append(head, el("div", "dc-item-body", comment.body), meta);
+    if (comment.resolution) item.append(el("div", "dc-item-meta", `✓ ${comment.resolution}`));
+    item.addEventListener("click", () => revealComment(comment.id));
+    const actions = el("div", "dc-item-actions");
+    actions.append(
+      button(t("locate"), "pointer", () => revealComment(comment.id), "dc-btn dc-mini"),
+      comment.status === "resolved"
+        ? button(t("reopen"), "reopen", () => void changeCommentStatus(comment, "pending"), "dc-btn dc-mini")
+        : button(t("edit"), "edit", () => revealComment(comment.id, true), "dc-btn dc-mini"),
+      button(t("delete"), "trash", () => void removeComment(comment), "dc-btn dc-mini dc-act-danger"),
+    );
+    item.append(actions);
+    return item;
   }
 
   function renderSide(): void {
@@ -1084,21 +786,32 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       card.dataset.testid = "design-canvas-update";
       const head = el("div", "dc-update-head");
       head.append(
-        el("span", "dc-update-title", updateNotice.items.length
-          ? t("updateArrived", { count: String(updateNotice.items.length) })
-          : t("updateArrivedPlain")),
+        el(
+          "span",
+          "dc-update-title",
+          updateNotice.items.length
+            ? t("updateArrived", { count: String(updateNotice.items.length) })
+            : t("updateArrivedPlain"),
+        ),
       );
-      const dismiss = button(t("close"), "close", () => {
-        updateNotice = null;
-        renderSide();
-      }, "dc-btn dc-icon");
+      const dismiss = button(
+        t("close"),
+        "close",
+        () => {
+          updateNotice = null;
+          renderSide();
+        },
+        "dc-btn dc-icon",
+      );
       dismiss.dataset.testid = "design-canvas-update-dismiss";
       head.append(dismiss);
       card.append(head);
       if (updateNotice.items.length) {
-        const list = el("ul", "dc-update-list");
-        for (const item of updateNotice.items) list.append(el("li", "dc-update-item", `#${item.number} ✓ ${item.resolution}`));
-        card.append(list);
+        const itemsList = el("ul", "dc-update-list");
+        for (const item of updateNotice.items) {
+          itemsList.append(el("li", "dc-update-item", `#${item.number} ✓ ${item.resolution}`));
+        }
+        card.append(itemsList);
       }
       streamFeed.append(card);
     }
@@ -1141,33 +854,10 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     tweaks.renderButtons();
   }
 
-  function commentCard(comment: Comment): HTMLElement {
-    const item = el("div", "dc-item");
-    item.dataset.comment = comment.id;
-    if (popover?.state.kind === "existing" && popover.state.id === comment.id) item.classList.add("dc-on");
-    const head = el("div", "dc-item-head");
-    const artboard = design?.artboards.find((candidate) => candidate.id === comment.anchor.artboardId);
-    head.append(el("span", `dc-num ${comment.status}`, String(comment.number)), el("span", "", artboard?.title ?? comment.anchor.artboardId));
-    const meta = el("div", "dc-item-meta", comment.anchor.text || comment.anchor.dcId || `<${comment.anchor.tag}>`);
-    item.append(head, el("div", "dc-item-body", comment.body), meta);
-    if (comment.resolution) item.append(el("div", "dc-item-meta", `✓ ${comment.resolution}`));
-    item.addEventListener("click", () => revealComment(comment.id));
-    const actions = el("div", "dc-item-actions");
-    actions.append(
-      button(t("locate"), "pointer", () => revealComment(comment.id), "dc-btn dc-mini"),
-      comment.status === "resolved"
-        ? button(t("reopen"), "reopen", () => void changeCommentStatus(comment, "pending"), "dc-btn dc-mini")
-        : button(t("edit"), "edit", () => revealComment(comment.id, true), "dc-btn dc-mini"),
-      button(t("delete"), "trash", () => void removeComment(comment), "dc-btn dc-mini dc-act-danger"),
-    );
-    item.append(actions);
-    return item;
-  }
-
-  async function changeCommentStatus(comment: Comment, status: CommentStatus): Promise<void> {
+  async function changeCommentStatus(comment: Comment, statusNext: CommentStatus): Promise<void> {
     if (!slug) return;
     try {
-      const updated = await api.updateComment(slug, comment.id, { status });
+      const updated = await api.updateComment(slug, comment.id, { status: statusNext });
       comments = comments.map((candidate) => (candidate.id === updated.id ? updated : candidate));
       refreshComments();
     } catch (error) {
@@ -1180,7 +870,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     try {
       await api.deleteComment(slug, comment.id);
       comments = comments.filter((candidate) => candidate.id !== comment.id);
-      if (popover?.state.kind === "existing" && popover.state.id === comment.id) closePopover();
+      if (popoverCtrl.getSelectedId() === comment.id) popoverCtrl.close();
       refreshComments();
     } catch (error) {
       fail(error);
@@ -1201,11 +891,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   function refreshComments(): void {
     renderSide();
     sendPins();
-    if (popover?.state.kind === "existing" && !comments.some((comment) => popover?.state.kind === "existing" && comment.id === popover.state.id)) {
-      closePopover();
-    } else if (popover?.state.kind === "existing") {
-      renderPopover();
-    }
+    popoverCtrl.syncAfterCommentsChange();
   }
 
   function revealComment(id: string, editing = false): void {
@@ -1213,242 +899,18 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     if (!comment) return;
     const board = boards.get(comment.anchor.artboardId);
     if (!board?.placed) return;
-    const { width, height } = viewportSize();
     const rect = comment.anchor.rect;
-    setView(centerOn(view, { x: board.placed.x + rect.x, y: board.placed.y + rect.y, width: rect.width, height: rect.height }, width, height), true);
-    openPopover({ kind: "existing", id, boardId: board.view.id, viewport: rect, editing });
+    viewportCtrl.centerRect(board.view.id, rect);
+    popoverCtrl.open({ kind: "existing", id, boardId: board.view.id, viewport: rect, editing });
   }
-
-  // ---- Popover -----------------------------------------------------------------------------
-
-  function closePopover(clearSelection = true): void {
-    if (!popover) return;
-    popover.node.remove();
-    popover = null;
-    if (clearSelection) broadcast({ type: "clear-selection" });
-    sendPins();
-    renderSide();
-  }
-
-  function openPopover(state: Popover): void {
-    popover?.node.remove();
-    popover = { state, node: el("div", "dc-popover") };
-    popover.node.dataset.testid = "design-canvas-popover";
-    popover.node.addEventListener("pointerdown", (event) => event.stopPropagation());
-    popover.node.addEventListener("wheel", (event) => event.stopPropagation());
-    viewport.append(popover.node);
-    renderPopover();
-    sendPins();
-    renderSide();
-  }
-
-  function positionPopover(): void {
-    if (!popover) return;
-    const screen = toScreen(popover.state.boardId, popover.state.viewport);
-    if (!screen) return;
-    const { width, height } = viewportSize();
-    const boxWidth = 320;
-    const boxHeight = popover.node.offsetHeight || 160;
-    const left = Math.min(Math.max(8, screen.x), Math.max(8, width - boxWidth - 8));
-    let top = screen.y + screen.height + 8;
-    if (top + boxHeight > height - 8) top = Math.max(8, screen.y - boxHeight - 8);
-    popover.node.style.left = `${left}px`;
-    popover.node.style.top = `${top}px`;
-  }
-
-  function composer(
-    initial: string,
-    submitLabel: string,
-    onSubmit: (text: string) => Promise<void>,
-    onCancel: () => void,
-    options: { focus?: boolean; onInput?: (value: string) => void } = {},
-  ): HTMLElement {
-    const wrap = el("div");
-    const area = el("textarea", "dc-textarea");
-    area.value = initial;
-    area.placeholder = t("commentPlaceholder");
-    area.addEventListener("input", () => options.onInput?.(area.value));
-    const row = el("div", "dc-row");
-    const hint = el("span", "dc-hint", t("submitHint"));
-    const cancel = button(t("cancel"), null, onCancel);
-    const submit = button(submitLabel, null, () => void go(), "dc-btn dc-primary");
-    async function go(): Promise<void> {
-      const text = area.value.trim();
-      if (!text || submit.disabled) return;
-      submit.disabled = true;
-      try {
-        await onSubmit(text);
-      } catch (error) {
-        submit.disabled = false;
-        fail(error);
-      }
-    }
-    area.addEventListener("keydown", (event) => {
-      event.stopPropagation();
-      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-        event.preventDefault();
-        void go();
-      } else if (event.key === "Escape") {
-        event.preventDefault();
-        onCancel();
-      }
-    });
-    row.append(hint, cancel, submit);
-    wrap.append(area, row);
-    if (options.focus) setTimeout(() => area.focus(), 0);
-    return wrap;
-  }
-
-  function formatPickedTarget(picked: Popover extends infer _ ? { dcId?: string; tag: string; text: string; rect: { width: number; height: number } } : never): string {
-    const clip = (value: string, max: number): string => {
-      const flat = value.replace(/\s+/g, " ").trim();
-      return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-    };
-    if (picked.tag === "region") {
-      const snippet = clip(picked.text, 18);
-      return snippet ? `${t("commentRegion")} · ${snippet}` : t("commentRegion");
-    }
-    if (picked.dcId) return picked.dcId;
-    const snippet = clip(picked.text, 22);
-    return snippet ? `<${picked.tag}> ${snippet}` : `<${picked.tag}>`;
-  }
-
-  let carryDraft: string | null = null;
-
-  function stepPick(boardId: string, delta: 1 | -1): void {
-    const board = boards.get(boardId);
-    if (!board) return;
-    const area = popover?.node.querySelector<HTMLTextAreaElement>(".dc-textarea");
-    carryDraft = area?.value ?? null;
-    post(board, { type: "pick-step", delta });
-  }
-
-  function renderPopover(): void {
-    if (!popover) return;
-    const { state, node } = popover;
-    node.innerHTML = "";
-    if (state.kind === "new") {
-      const head = el("div", "dc-popover-head");
-      const targetText = formatPickedTarget(state.picked);
-      const targetSpan = el("span", "dc-popover-target", targetText);
-      targetSpan.title = state.picked.dcId || state.picked.text || state.picked.path;
-      const sizeSpan = el("span", "dc-popover-size", `${Math.round(state.picked.rect.width)}×${Math.round(state.picked.rect.height)}`);
-      head.append(el("b", "", t("newComment")), targetSpan, sizeSpan);
-      if (state.canExpand || state.canShrink) {
-        const stepper = el("span", "dc-popover-step");
-        const up = el("button", "dc-step-btn", "↑");
-        up.type = "button";
-        up.title = t("commentExpandTarget");
-        up.setAttribute("aria-label", t("commentExpandTarget"));
-        up.dataset.testid = "design-canvas-pick-expand";
-        up.disabled = !state.canExpand;
-        up.addEventListener("click", () => stepPick(state.boardId, 1));
-        const down = el("button", "dc-step-btn", "↓");
-        down.type = "button";
-        down.title = t("commentShrinkTarget");
-        down.setAttribute("aria-label", t("commentShrinkTarget"));
-        down.dataset.testid = "design-canvas-pick-shrink";
-        down.disabled = !state.canShrink;
-        down.addEventListener("click", () => stepPick(state.boardId, -1));
-        stepper.append(up, down);
-        head.append(stepper);
-      }
-      const draftKey = `${state.boardId}:${state.picked.dcId ?? state.picked.path}`;
-      const initialDraft = carryDraft !== null ? carryDraft : (commentDrafts.get(draftKey) ?? "");
-      if (carryDraft !== null) {
-        if (carryDraft) commentDrafts.set(draftKey, carryDraft);
-        carryDraft = null;
-      }
-      node.append(
-        head,
-        composer(initialDraft, t("addComment"), async (text) => {
-          if (!slug) return;
-          const comment = await api.addComment(slug, text, { artboardId: state.boardId, ...state.picked });
-          commentDrafts.delete(draftKey);
-          comments = [...comments, comment];
-          closePopover();
-          refreshComments();
-        }, closePopover, {
-          focus: true,
-          onInput: (value) => {
-            if (value) commentDrafts.set(draftKey, value);
-            else commentDrafts.delete(draftKey);
-          },
-        }),
-      );
-    } else {
-      const comment = comments.find((candidate) => candidate.id === state.id);
-      if (!comment) return;
-      const head = el("div", "dc-popover-head");
-      head.append(el("span", `dc-num ${comment.status}`, String(comment.number)), el("b", "", t(`status_${comment.status}`)));
-      head.append(el("span", "dc-spacer"), button(t("close"), "close", closePopover, "dc-btn dc-icon"));
-      node.append(head);
-      const anchorChip = el("div", "dc-popover-anchor", formatPickedTarget(comment.anchor));
-      anchorChip.title = comment.anchor.dcId || comment.anchor.text || comment.anchor.path;
-      node.append(anchorChip);
-      if (state.editing) {
-        node.append(
-          composer(comment.body, t("save"), async (text) => {
-            if (!slug) return;
-            // An edited comment the agent already saw goes out again with the next batch.
-            const patch = comment.status === "sent" ? { body: text, status: "pending" as const } : { body: text };
-            const updated = await api.updateComment(slug, comment.id, patch);
-            comments = comments.map((candidate) => (candidate.id === updated.id ? updated : candidate));
-            state.editing = false;
-            refreshComments();
-          }, () => {
-            state.editing = false;
-            renderPopover();
-          }, { focus: true }),
-        );
-      } else {
-        node.append(el("div", "dc-popover-body", comment.body));
-        if (comment.resolution) node.append(el("div", "dc-resolution", `✓ ${comment.resolution}`));
-        const row = el("div", "dc-row");
-        const change = async (patch: { status: CommentStatus }) => {
-          if (!slug) return;
-          try {
-            const updated = await api.updateComment(slug, comment.id, patch);
-            comments = comments.map((candidate) => (candidate.id === updated.id ? updated : candidate));
-            refreshComments();
-          } catch (error) {
-            fail(error);
-          }
-        };
-        row.append(
-          button(t("delete"), "trash", () => {
-            if (!slug) return;
-            api.deleteComment(slug, comment.id).then(() => {
-              comments = comments.filter((candidate) => candidate.id !== comment.id);
-              closePopover();
-              refreshComments();
-            }, fail);
-          }, "dc-btn dc-icon"),
-          el("span", "dc-spacer"),
-        );
-        if (comment.status !== "resolved") {
-          row.append(
-            button(t("edit"), "edit", () => {
-              state.editing = true;
-              renderPopover();
-            }),
-            button(t("resolve"), "check", () => void change({ status: "resolved" })),
-          );
-        } else {
-          row.append(button(t("reopen"), "reopen", () => void change({ status: "pending" })));
-        }
-        node.append(row);
-      }
-    }
-    positionPopover();
-  }
-
-  // ---- Sending -----------------------------------------------------------------------------
 
   async function sendComments(): Promise<void> {
     const batch = pending();
     if (!slug || !design || batch.length === 0 || sending) return;
-    if (sendDisabledReason) { fail(new Error(sendDisabledReason)); return; }
+    if (sendDisabledReason) {
+      fail(new Error(sendDisabledReason));
+      return;
+    }
     queuedSend = false;
     sending = true;
     renderSide();
@@ -1457,7 +919,9 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       await api.markSent(slug, batch.map((comment) => comment.id));
       const sentIds = new Set(batch.map((comment) => comment.id));
       const now = Date.now();
-      comments = comments.map((comment) => (sentIds.has(comment.id) ? { ...comment, status: "sent" as const, sentAt: now } : comment));
+      comments = comments.map((comment) =>
+        sentIds.has(comment.id) ? { ...comment, status: "sent" as const, sentAt: now } : comment,
+      );
       toast(t("sent", { count: String(batch.length) }));
     } catch (error) {
       fail(error);
@@ -1475,9 +939,8 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     }
   }
 
-  // ---- Modes -------------------------------------------------------------------------------
+  // ---- Modes & side panels -----------------------------------------------------------------
 
-  /** Run shows the page as a prototype; pressing P or Esc again returns to reviewing. */
   function togglePreview(): void {
     setMode(mode === "preview" ? "comment" : "preview");
   }
@@ -1500,12 +963,9 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     root.dataset.mode = mode;
     syncInteractPill();
     for (const [name, node] of tools) node.classList.toggle("dc-on", name === mode);
-    // Hand: the artboards stop taking the pointer, so a drag anywhere pans
-    const panning = mode === "hand" || spaceHeld;
-    viewport.classList.toggle("dc-grab", panning);
-    world.classList.toggle("dc-panning", panning);
+    viewportCtrl.syncPanningClasses();
     broadcast({ type: "mode", mode });
-    if (mode !== "comment" && mode !== "preview" && popover?.state.kind === "new") closePopover();
+    if (mode !== "comment" && mode !== "preview" && popoverCtrl.isNew()) popoverCtrl.close();
     renderSide();
   }
 
@@ -1523,7 +983,10 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   }
 
   function setSide(open: boolean): void {
-    if (options.embeddedWorkspace) { side.hidden = true; return; }
+    if (options.embeddedWorkspace) {
+      side.hidden = true;
+      return;
+    }
     side.hidden = !open;
     panelButton.classList.toggle("dc-on", open);
     tweaks.sendTweakScan();
@@ -1532,7 +995,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     if (open) renderSide();
   }
 
-  /** Opens the review stream, or closes it. */
   function togglePanel(): void {
     setSide(side.hidden);
   }
@@ -1541,7 +1003,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     setSide(false);
   }
 
-  /** The structure tree stays folded in the stream until asked for. */
   function toggleStructure(): void {
     structureOpen = !structureOpen;
     structureSection.hidden = !structureOpen;
@@ -1551,13 +1012,12 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     renderTree();
   }
 
-  // ---- Properties --------------------------------------------------------------------------
+  // ---- Layers & properties inspector -------------------------------------------------------
 
   function propertiesShown(): boolean {
     return !side.hidden && structureOpen;
   }
 
-  /** The pages report their named elements and the selection only while the panel is open. */
   function sendLayers(board?: Board): void {
     const on = propertiesShown();
     if (board) post(board, { type: "layers", on });
@@ -1567,7 +1027,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   function selectLayer(board: Board, id: string): void {
     for (const other of boards.values()) if (other !== board && other.ready) post(other, { type: "select", id: null });
     post(board, { type: "select", id });
-    // The arrow keys nudge from inside the page, as after a click on the element there.
     board.frame?.focus({ preventScroll: true });
   }
 
@@ -1576,7 +1035,9 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       const before = selection && selection.boardId !== board.view.id ? boards.get(selection.boardId) : undefined;
       if (before?.ready) post(before, { type: "select", id: null });
       selection = { boardId: board.view.id, node };
-    } else if (selection?.boardId === board.view.id) selection = null;
+    } else if (selection?.boardId === board.view.id) {
+      selection = null;
+    }
     renderTree(true);
   }
 
@@ -1595,17 +1056,17 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         else folded.add(key);
         renderTree();
       });
-    } else fold.disabled = true;
+    } else {
+      fold.disabled = true;
+    }
     row.append(fold);
     row.addEventListener("click", onClick);
     return row;
   }
 
-  /** Each artboard, and the elements the agent named in it, nested as they are in the page. */
   function renderTree(reveal = false): void {
     if (!propertiesShown()) return;
     const scroll = tree.scrollTop;
-    // The focused fold button goes with the rows; keep the keys on the canvas.
     const hadFocus = tree.contains(doc.activeElement);
     tree.innerHTML = "";
     let named = 0;
@@ -1616,11 +1077,11 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       named += nodes.length;
       const children = new Map<number, number[]>();
       nodes.forEach((node, index) => {
-        const list = children.get(node.parent) ?? [];
-        list.push(index);
-        children.set(node.parent, list);
+        const listKids = children.get(node.parent) ?? [];
+        listKids.push(index);
+        children.set(node.parent, listKids);
       });
-      const head = treeRow(0, artboard.id, nodes.length > 0, () => focusBoard(artboard.id));
+      const head = treeRow(0, artboard.id, nodes.length > 0, () => viewportCtrl.focusBoard(artboard.id));
       head.classList.add("dc-tree-board");
       head.append(el("span", "dc-tree-name", artboard.title));
       tree.append(head);
@@ -1639,24 +1100,22 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         tree.append(row);
         if (!folded.has(key)) for (const kid of kids) add(kid, depth + 1);
       };
-      for (const root of children.get(-1) ?? []) add(root, 1);
+      for (const rootIdx of children.get(-1) ?? []) add(rootIdx, 1);
     }
     if (named === 0 && (design?.artboards.length ?? 0) > 0) tree.append(el("div", "dc-side-empty", t("noLayers")));
     if (hadFocus) root.focus({ preventScroll: true });
-    // The properties below the tree take room from it, so lay them out before revealing the row.
     renderProps();
     tree.scrollTop = scroll;
     if (reveal) tree.querySelector<HTMLElement>(".dc-tree-row.dc-on")?.scrollIntoView?.({ block: "nearest" });
   }
 
-  /** The selected element's box, text and the styles worth knowing, leaving out the defaults. */
   function renderProps(): void {
     props.innerHTML = "";
     props.hidden = !selection;
     if (!selection) return;
     const { node } = selection;
-    // 13.3333px reads as 13.3px
-    const style = (name: string) => (node.styles[name] ?? "").replace(/\d+\.\d{2,}/g, (n) => String(Math.round(Number(n) * 10) / 10));
+    const styleOf = (name: string) =>
+      (node.styles[name] ?? "").replace(/\d+\.\d{2,}/g, (n) => String(Math.round(Number(n) * 10) / 10));
     const round = (n: number) => String(Math.round(n));
     const head = el("div", "dc-props-head");
     head.append(el("span", "", node.id), el("span", "dc-tree-tag", node.tag));
@@ -1672,133 +1131,26 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       cell.append(doc.createTextNode(value));
       grid.append(el("span", "dc-props-label", t(key)), cell);
     };
-    const blank = (value: string) => !value || /^(0px\s*)+$/.test(value) || value === "rgba(0, 0, 0, 0)" || value === "transparent";
+    const blank = (value: string) =>
+      !value || /^(0px\s*)+$/.test(value) || value === "rgba(0, 0, 0, 0)" || value === "transparent";
     row("propPosition", `${round(node.rect.x)}, ${round(node.rect.y)}`);
     row("propSize", `${round(node.rect.width)} × ${round(node.rect.height)}`);
     row("propText", node.text);
-    const family = (style("font-family").split(",")[0] ?? "").replace(/["']/g, "").trim();
-    row("propFont", [family, style("font-size"), style("font-weight")].filter(Boolean).join(" · "));
-    if (style("line-height") !== "normal") row("propLineHeight", style("line-height"));
-    row("propColor", style("color"), style("color"));
-    if (!blank(style("background-color"))) row("propBackground", style("background-color"), style("background-color"));
-    if (!blank(style("padding"))) row("propPadding", style("padding"));
-    if (!blank(style("margin"))) row("propMargin", style("margin"));
-    if (!blank(style("border-radius"))) row("propRadius", style("border-radius"));
-    if (style("opacity") && style("opacity") !== "1") row("propOpacity", style("opacity"));
-    row("propDisplay", style("display"));
+    const family = (styleOf("font-family").split(",")[0] ?? "").replace(/["']/g, "").trim();
+    row("propFont", [family, styleOf("font-size"), styleOf("font-weight")].filter(Boolean).join(" · "));
+    if (styleOf("line-height") !== "normal") row("propLineHeight", styleOf("line-height"));
+    row("propColor", styleOf("color"), styleOf("color"));
+    if (!blank(styleOf("background-color"))) row("propBackground", styleOf("background-color"), styleOf("background-color"));
+    if (!blank(styleOf("padding"))) row("propPadding", styleOf("padding"));
+    if (!blank(styleOf("margin"))) row("propMargin", styleOf("margin"));
+    if (!blank(styleOf("border-radius"))) row("propRadius", styleOf("border-radius"));
+    if (styleOf("opacity") && styleOf("opacity") !== "1") row("propOpacity", styleOf("opacity"));
+    row("propDisplay", styleOf("display"));
     props.append(head, grid);
   }
 
-  function handleKey(key: string, meta: boolean, shift: boolean): boolean {
-    if (meta && (key === "=" || key === "+")) zoomStep(1);
-    else if (meta && key === "-") zoomStep(-1);
-    else if (meta && key === "0") fit();
-    else if (shift && (key === "G" || key === "g")) setGuides(!guides);
-    else if (shift && (key === "M" || key === "m")) setGrayscale(!grayscale);
-    else if (meta && (key === "z" || key === "Z")) void (shift ? history.redo() : history.undo());
-    else if (!meta && !shift && key.toLowerCase() === "p") togglePreview();
-    else if (!meta && !shift && key.toLowerCase() === "s") toggleStory();
-    else if (!meta && !shift && key.toLowerCase() === "l") toggleInkTool("laser");
-    else if (!meta && !shift && key.toLowerCase() === "d") toggleInkTool("pen");
-    else if (!meta && !shift && key.toLowerCase() === "c" && (ink.getTool() !== "off" || ink.hasStrokes())) ink.clear();
-    else if (!meta && storyActive && key === "ArrowRight") stepStory(1);
-    else if (!meta && storyActive && key === "ArrowLeft") stepStory(-1);
-    else if (!meta && !shift && key === "0" && storyActive) {
-      const { width, height } = viewportSize();
-      animateView(fitView(contentBounds(), width, height), 380);
-    }
-    else if (!meta && key === "?") openShortcuts();
-    else if (key === "Escape") {
-      if (ink.getTool() !== "off") ink.setTool("off");
-      else if (storyActive) toggleStory(false);
-      else if (menu) closeMenu();
-      else if (deliver.isOpen()) deliver.close();
-      else if (modal) closeModal();
-      else if (popover) closePopover();
-      else if (mode === "preview") setMode("comment");
-      else if (selection) {
-        selection = null;
-        broadcast({ type: "clear-selection" });
-        renderTree();
-      } else return false;
-    } else return false;
-    return true;
-  }
+  // ---- Design lifecycle & banner -----------------------------------------------------------
 
-  function setBoardPosition(board: Board, position: { x: number; y: number } | null): void {
-    const { x: _x, y: _y, ...rest } = board.view;
-    board.view = position ? { ...rest, x: position.x, y: position.y } : rest;
-    queueLayout();
-  }
-
-  /** An artboard's title drags the artboard, unless Pan is held; a click without dragging centres it. */
-  function startBoardDrag(board: Board, event: PointerEvent): void {
-    if (event.button !== 0) return;
-    event.stopPropagation();
-    if (!board.placed || mode === "hand") return;
-    event.preventDefault();
-    const start = { x: board.placed.x, y: board.placed.y };
-    const before = board.view.x !== undefined && board.view.y !== undefined ? { x: board.view.x, y: board.view.y } : null;
-    const from = { x: event.clientX, y: event.clientY };
-    let moved = false;
-    board.label.setPointerCapture(event.pointerId);
-    world.classList.add("dc-panning");
-    const move = (next: PointerEvent) => {
-      const dx = (next.clientX - from.x) / view.zoom;
-      const dy = (next.clientY - from.y) / view.zoom;
-      if (!moved && Math.abs(dx) + Math.abs(dy) < 3 / view.zoom) return;
-      moved = true;
-      if (!board.placed) return;
-      board.placed = { ...board.placed, x: Math.round(start.x + dx), y: Math.round(start.y + dy) };
-      board.wrap.style.left = `${board.placed.x}px`;
-      board.wrap.style.top = `${board.placed.y}px`;
-      positionPopover();
-    };
-    const up = () => {
-      board.label.removeEventListener("pointermove", move);
-      board.label.removeEventListener("pointerup", up);
-      board.label.removeEventListener("pointercancel", up);
-      if (mode !== "hand" && !spaceHeld) world.classList.remove("dc-panning");
-      if (!moved) {
-        focusBoard(board.view.id);
-        return;
-      }
-      if (!board.placed || !slug) return;
-      const after = { x: board.placed.x, y: board.placed.y };
-      userMoved = true;
-      setBoardPosition(board, after);
-      api.moveArtboard(slug, board.view.id, after).then(
-        () => {
-          history.recordArtboardMove(board.view.id, before, after);
-        },
-        (error) => {
-          setBoardPosition(board, before);
-          toast(t("moveFailed", { error: describeError(error) }));
-        },
-      );
-    };
-    board.label.addEventListener("pointermove", move);
-    board.label.addEventListener("pointerup", up);
-    board.label.addEventListener("pointercancel", up);
-  }
-
-  // ---- Designs -----------------------------------------------------------------------------
-
-  function clearBoards(): void {
-    for (const board of boards.values()) {
-      board.frame?.remove();
-      board.frame = null;
-      board.picture?.remove();
-      board.picture = null;
-      board.overlay?.remove();
-      board.overlay = null;
-      board.wrap.remove();
-    }
-    boards.clear();
-    closePopover();
-  }
-
-  /** A line over the canvas; "warn" marks a degraded part (such as comments) rather than a failed design. */
   function showBanner(message: string | null, tone: "error" | "warn" = "error"): void {
     banner?.remove();
     banner = null;
@@ -1806,259 +1158,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     banner = el("div", tone === "warn" ? "dc-banner dc-warn" : "dc-banner", message);
     banner.setAttribute("role", tone === "warn" ? "status" : "alert");
     viewport.append(banner);
-  }
-
-  function renderPicker(): void {
-    const designs = list?.designs ?? [];
-    const current = designs.find((summary) => summary.slug === slug);
-    pickerLabel.textContent = current ? (current.error ? `${current.slug} ⚠` : current.title) : "";
-    picker.hidden = designs.length === 0;
-    if (menu) renderMenu();
-  }
-
-  // ---- Design menu -------------------------------------------------------------------------
-  // One row per design, by its name; the menu only switches between designs or starts a new one.
-
-  function openMenu(): void {
-    closeMenu();
-    deliver.close(false);
-    menu = el("div", "dc-menu");
-    menu.setAttribute("role", "menu");
-    menu.dataset.testid = "design-canvas-menu";
-    menu.addEventListener("pointerdown", (event) => event.stopPropagation());
-    menu.addEventListener("keydown", menuKey);
-    root.append(menu);
-    renderMenu();
-    const at = picker.getBoundingClientRect();
-    const box = root.getBoundingClientRect();
-    menu.style.left = `${at.left - box.left}px`;
-    menu.style.top = `${at.bottom - box.top + 4}px`;
-    picker.classList.add("dc-on");
-    picker.setAttribute("aria-expanded", "true");
-    (menu.querySelector<HTMLElement>(".dc-current .dc-menu-pick") ?? menu.querySelector<HTMLElement>(".dc-menu-pick"))?.focus();
-  }
-
-  function closeMenu(): void {
-    if (!menu) return;
-    menu.remove();
-    menu = null;
-    picker.classList.remove("dc-on");
-    picker.setAttribute("aria-expanded", "false");
-  }
-
-  function titleOf(summary: DesignSummary): string {
-    return summary.error ? summary.slug : summary.title;
-  }
-
-  function menuRow(summary: DesignSummary): HTMLElement {
-    const current = summary.slug === slug;
-    const item = el("div", "dc-menu-item");
-    item.dataset.design = summary.slug;
-    item.classList.toggle("dc-current", current);
-    const mark = el("span", "dc-menu-icon");
-    if (current) mark.innerHTML = icon("check");
-    const pick = el("button", "dc-menu-pick");
-    pick.type = "button";
-    pick.setAttribute("role", "menuitemradio");
-    pick.setAttribute("aria-checked", String(current));
-    pick.append(mark, el("span", "dc-menu-title", titleOf(summary)));
-    pick.addEventListener("click", () => {
-      closeMenu();
-      void selectDesign(summary.slug);
-    });
-    item.append(pick);
-    return item;
-  }
-
-  async function exportFromMenu(summary: DesignSummary): Promise<void> {
-    const view = win;
-    if (!view) return;
-    try {
-      const { fileName, base64 } = await api.exportDesign(summary.slug);
-      const binary = view.atob(base64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-      const url = view.URL.createObjectURL(new view.Blob([bytes], { type: "application/zip" }));
-      const link = doc.createElement("a");
-      link.href = url;
-      link.download = fileName;
-      link.style.display = "none";
-      root.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => view.URL.revokeObjectURL(url), 30_000);
-      toast(t("designExported", { file: fileName }));
-    } catch (error) {
-      fail(error);
-    }
-  }
-
-  function renderMenu(): void {
-    if (!menu) return;
-    menu.innerHTML = "";
-    for (const summary of list?.designs ?? []) menu.append(menuRow(summary));
-    menu.append(el("div", "dc-menu-sep"));
-    const add = el("button", "dc-menu-pick dc-menu-new");
-    add.type = "button";
-    add.setAttribute("role", "menuitem");
-    const plus = el("span", "dc-menu-icon");
-    plus.innerHTML = icon("plus");
-    add.append(plus, el("span", "dc-menu-title", t("newDesign")));
-    add.addEventListener("click", () => {
-      closeMenu();
-      openNewDesign();
-    });
-    // In a row like the designs', so its hover spans the same width.
-    const row = el("div", "dc-menu-item");
-    row.append(add);
-    menu.append(row);
-  }
-
-  let importing = false;
-  async function importFromFile(): Promise<void> {
-    if (importing) return;
-    const file = await api.pickZip();
-    if (!file) return;
-    importing = true;
-    try {
-      const { slug: imported, title, kept } = await api.importDesign(await fileToBase64(file));
-      toast(kept.length ? t("designImportedKept", { title, files: kept.join(", ") }) : t("designImported", { title }));
-      await loadList();
-      hideEmpty();
-      await selectDesign(imported);
-    } catch (error) {
-      fail(error);
-    } finally {
-      importing = false;
-    }
-  }
-
-  async function renameDesignTo(summary: DesignSummary, title: string): Promise<void> {
-    try {
-      await api.renameDesign(summary.slug, title);
-      if (list) list = { ...list, designs: list.designs.map((d) => (d.slug === summary.slug ? { ...d, title } : d)) };
-      renderPicker();
-      deliver.render();
-      await loadList();
-    } catch (error) {
-      fail(error);
-      deliver.render();
-    }
-  }
-
-  async function deleteDesignAction(summary: DesignSummary, confirm: HTMLButtonElement): Promise<void> {
-    if (confirm.disabled) return;
-    confirm.disabled = true;
-    try {
-      const where = await api.deleteDesign(summary.slug);
-      deliver.clearAsking();
-      toast(t("designDeleted", { title: titleOf(summary), path: where }));
-      if (slug === summary.slug) await selectDesign(null);
-      await loadList();
-      deliver.render();
-    } catch (error) {
-      confirm.disabled = false;
-      fail(error);
-    }
-  }
-
-  function menuKey(event: KeyboardEvent): void {
-    if (!menu) return;
-    event.stopPropagation();
-    const items = [...menu.querySelectorAll<HTMLElement>(".dc-menu-pick")];
-    const at = items.indexOf(doc.activeElement as HTMLElement);
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      items[(at + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length]?.focus();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      closeMenu();
-      picker.focus();
-    }
-  }
-
-  function showEmpty(): void {
-    // The list is polled; keep the card that is up, or a half-typed brief would be lost.
-    if (empty) return;
-    empty = el("div", "dc-empty");
-    empty.append(newDesignCard(false));
-    viewport.append(empty);
-  }
-
-  function hideEmpty(): void {
-    empty?.remove();
-    empty = null;
-  }
-
-  function newDesignCard(inModal: boolean): HTMLElement {
-    const card = el("div", "dc-card");
-    card.dataset.testid = "design-canvas-new";
-    card.append(el("h2", "", t(inModal ? "newDesignTitle" : "emptyTitle")));
-    if (sendDisabledReason) {
-      card.append(el("p", "", sendDisabledReason));
-      const row = el("div", "dc-row");
-      if (inModal) row.append(button(t("cancel"), null, closeModal));
-      else row.append(el("span", "dc-hint", t("submitHint")), button(t("importDesign"), "upload", () => void importFromFile()));
-      card.append(row);
-      return card;
-    }
-    const area = el("textarea", "dc-textarea");
-    const row = el("div", "dc-row");
-    const submit = button(t("startDesign"), "sparkles", () => void go(), "dc-btn dc-primary");
-    async function go(): Promise<void> {
-      const brief = area.value.trim();
-      if (!brief || submit.disabled) return;
-      submit.disabled = true;
-      try {
-        await api.startDesign(brief);
-        expectingNew = new Set(list?.designs.map((summary) => summary.slug) ?? []);
-        closeModal();
-        toast(t("startedDesign"));
-        area.value = "";
-      } catch (error) {
-        fail(error);
-      } finally {
-        submit.disabled = false;
-      }
-    }
-    area.addEventListener("keydown", (event) => {
-      event.stopPropagation();
-      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-        event.preventDefault();
-        void go();
-      } else if (event.key === "Escape" && inModal) closeModal();
-    });
-    if (inModal) row.append(el("span", "dc-hint", t("submitHint")), button(t("cancel"), null, closeModal), submit);
-    else row.append(el("span", "dc-hint", t("submitHint")), button(t("importDesign"), "upload", () => void importFromFile()), submit);
-    card.append(area, row);
-    setTimeout(() => area.focus(), 0);
-    return card;
-  }
-
-  function openNewDesign(): void {
-    closeModal();
-    modal = el("div", "dc-modal");
-    modal.addEventListener("pointerdown", (event) => {
-      if (event.target === modal) closeModal();
-    });
-    modal.append(newDesignCard(true));
-    root.append(modal);
-  }
-
-  function closeModal(): void {
-    modal?.remove();
-    modal = null;
-    // The canvas holds the shortcuts again; a text field in the card is gone with it.
-    if (!destroyed) root.focus({ preventScroll: true });
-  }
-
-  /** The modal every shortcut the canvas handles is listed in, opened from the ? key or its button. */
-  function openShortcuts(): void {
-    closeModal();
-    const built = buildShortcutsModal(dom, t, closeModal);
-    modal = built.modal;
-    root.append(modal);
-    built.close.focus();
   }
 
   async function selectDesign(next: string | null): Promise<void> {
@@ -2073,10 +1172,10 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     updateNotice = null;
     queuedSend = false;
     clearBoards();
-    pendingFocusBoardId = null;
-    userMoved = false;
+    viewportCtrl.resetForDesignSwitch();
+    storyCtrl.resetForDesignSwitch();
     deliver.resetForDesignSwitch();
-    renderPicker();
+    menuCtrl.renderPicker();
     renderSide();
     if (!next) return;
     await loadDesign();
@@ -2086,12 +1185,16 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     if (destroyed || slug !== next.slug) return;
     const previous = design;
     const previousComments = comments;
-    // Our own move or text edit bumps one page; an agent update bumps something we did not write.
     const sameComments =
       next.comments.length === previousComments.length &&
       next.comments.every((comment, index) => {
         const before = previousComments[index];
-        return before && comment.id === before.id && comment.status === before.status && comment.resolution === before.resolution;
+        return (
+          before &&
+          comment.id === before.id &&
+          comment.status === before.status &&
+          comment.resolution === before.resolution
+        );
       });
     const ours =
       sameComments &&
@@ -2104,15 +1207,15 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     comments = next.comments;
     if (previous && next.version !== previous.version && hadSent && !ours) {
       const sentIds = new Set(previousComments.filter((comment) => comment.status === "sent").map((comment) => comment.id));
-      const resolved = next.comments.filter((comment) => comment.status === "resolved" && comment.resolution && sentIds.has(comment.id));
+      const resolved = next.comments.filter(
+        (comment) => comment.status === "resolved" && comment.resolution && sentIds.has(comment.id),
+      );
       updateNotice = {
         version: next.version,
         items: resolved.map((comment) => ({ number: comment.number, resolution: comment.resolution! })),
       };
     }
-    // Values the user is still changing win over the saved ones.
     tweaks.onDesignLoaded(next.tweakValues);
-    // The design reads fine when only its comments do not; say so without failing the canvas.
     showBanner(
       next.error ?? (next.commentsError ? `${t("comments")}: ${next.commentsError}` : null),
       next.error ? "error" : "warn",
@@ -2135,7 +1238,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     syncRetryTimer = setTimeout(() => {
       syncRetryTimer = null;
       if (destroyed || !pendingSyncDesign) return;
-      if (popoverEditing() || [...boards.values()].some((board) => board.editing)) {
+      if (popoverCtrl.isEditing() || [...boards.values()].some((board) => board.editing)) {
         schedulePendingDesignSync();
         return;
       }
@@ -2162,14 +1265,14 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     if (destroyed) return;
     const changed = list?.version !== next.version;
     list = next;
-    if (changed) renderPicker();
+    if (changed) menuCtrl.renderPicker();
     const slugs = next.designs.map((summary) => summary.slug);
     if (slugs.length === 0) {
-      showEmpty();
+      menuCtrl.showEmpty();
       if (slug) await selectDesign(null);
       return;
     }
-    hideEmpty();
+    menuCtrl.hideEmpty();
     const known = expectingNew;
     const added = known ? slugs.find((candidate) => !known.has(candidate)) : undefined;
     if (added) {
@@ -2182,24 +1285,44 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     }
   }
 
-  /** Reloading under an open comment box would move it; wait until it closes. */
-  function popoverEditing(): boolean {
-    return popover?.state.kind === "new" || (popover?.state.kind === "existing" && popover.state.editing);
-  }
+  // ---- Keyboard & iframe message dispatch --------------------------------------------------
 
-  // ---- Events ------------------------------------------------------------------------------
+  function handleKey(key: string, meta: boolean, shift: boolean): boolean {
+    if (meta && (key === "=" || key === "+")) viewportCtrl.zoomStep(1);
+    else if (meta && key === "-") viewportCtrl.zoomStep(-1);
+    else if (meta && key === "0") viewportCtrl.fit();
+    else if (shift && (key === "G" || key === "g")) setGuides(!guides);
+    else if (shift && (key === "M" || key === "m")) setGrayscale(!grayscale);
+    else if (meta && (key === "z" || key === "Z")) void (shift ? history.redo() : history.undo());
+    else if (!meta && !shift && key.toLowerCase() === "p") togglePreview();
+    else if (!meta && !shift && key.toLowerCase() === "s") storyCtrl.toggle();
+    else if (!meta && !shift && key.toLowerCase() === "l") toggleInkTool("laser");
+    else if (!meta && !shift && key.toLowerCase() === "d") toggleInkTool("pen");
+    else if (!meta && !shift && key.toLowerCase() === "c" && (ink.getTool() !== "off" || ink.hasStrokes())) ink.clear();
+    else if (!meta && storyCtrl.isActive() && key === "ArrowRight") storyCtrl.step(1);
+    else if (!meta && storyCtrl.isActive() && key === "ArrowLeft") storyCtrl.step(-1);
+    else if (!meta && !shift && key === "0" && storyCtrl.isActive()) storyCtrl.fitOverview();
+    else if (!meta && key === "?") menuCtrl.openShortcuts();
+    else if (key === "Escape") {
+      if (ink.getTool() !== "off") ink.setTool("off");
+      else if (storyCtrl.isActive()) storyCtrl.toggle(false);
+      else if (menuCtrl.isOpen()) menuCtrl.close();
+      else if (deliver.isOpen()) deliver.close();
+      else if (menuCtrl.isModalOpen()) menuCtrl.closeModal();
+      else if (popoverCtrl.isOpen()) popoverCtrl.close();
+      else if (mode === "preview") setMode("comment");
+      else if (selection) {
+        selection = null;
+        broadcast({ type: "clear-selection" });
+        renderTree();
+      } else return false;
+    } else return false;
+    return true;
+  }
 
   function boardFor(source: unknown): Board | null {
     for (const board of boards.values()) if (board.frame && board.frame.contentWindow === source) return board;
     return null;
-  }
-
-  function onMessage(event: MessageEvent): void {
-    const board = boardFor(event.source);
-    if (!board) return;
-    const parsed = fromRuntimeSchema.safeParse(event.data);
-    if (!parsed.success) return;
-    handle(board, parsed.data);
   }
 
   function handle(board: Board, message: FromRuntime): void {
@@ -2213,22 +1336,24 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         post(board, { type: "mode", mode });
         if (interactHeld) post(board, { type: "interact-hold", on: true });
         post(board, { type: "guides", on: guides });
-        post(board, { type: "zoom", zoom: view.zoom });
+        post(board, { type: "zoom", zoom: viewportCtrl.getView().zoom });
         post(board, { type: "link-titles", entries: linkTitles() });
         tweaks.sendTweaks(board);
         tweaks.sendTweakScan(board);
         sendLayers(board);
-        const shown = tweaks.getShown();
-        if (shown) post(board, { type: "tweak-show", name: shown });
+        {
+          const shown = tweaks.getShown();
+          if (shown) post(board, { type: "tweak-show", name: shown });
+        }
         sendPins();
-        resize(board, message.height);
+        viewportCtrl.resizeBoard(board, message.height);
         break;
       case "size":
-        resize(board, message.height);
+        viewportCtrl.resizeBoard(board, message.height);
         break;
       case "pick":
         if ((mode === "comment" || mode === "preview") && !board.editing) {
-          openPopover({
+          popoverCtrl.open({
             kind: "new",
             boardId: board.view.id,
             picked: message.picked,
@@ -2239,21 +1364,20 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         }
         break;
       case "pin":
-        openPopover({ kind: "existing", id: message.id, boardId: board.view.id, viewport: message.viewport, editing: false });
+        popoverCtrl.open({ kind: "existing", id: message.id, boardId: board.view.id, viewport: message.viewport, editing: false });
         break;
       case "wheel": {
-        const screen = toScreen(board.view.id, { x: message.x, y: message.y, width: 0, height: 0 });
-        if (screen) wheel(message.deltaX, message.deltaY, message.zoom, screen.x, screen.y);
+        const screen = viewportCtrl.toScreen(board.view.id, { x: message.x, y: message.y, width: 0, height: 0 });
+        if (screen) viewportCtrl.wheel(message.deltaX, message.deltaY, message.zoom, screen.x, screen.y);
         break;
       }
       case "pan":
-        if (message.phase === "start") panFrom(board, message.x, message.y);
-        else if (drag?.pointer === null) stopDrag();
+        if (message.phase === "start") viewportCtrl.panFrom(board, message.x, message.y);
+        else viewportCtrl.stopMiddlePanIfActive();
         break;
       case "key":
         if (!handleKey(message.key, message.meta, message.shift) && message.key === "Escape") {
           if (options.embeddedWorkspace && typeof KeyboardEvent === "function") {
-            // Dispatch a cancelable bubbling Escape from root so DesktopWorkspace drawers/confirms run before the modal shell.
             root.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
           } else {
             options.onEscape?.();
@@ -2268,7 +1392,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         break;
       case "editing":
         board.editing = message.on;
-        if (message.on && popover?.state.kind === "new") closePopover(false);
+        if (message.on && popoverCtrl.isNew()) popoverCtrl.close(false);
         break;
       case "tweak-uses":
         board.tweakCounts = message.counts;
@@ -2307,7 +1431,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         const target = message.file
           ? design?.artboards.find((artboard) => artboard.file === message.file)
           : design?.artboards.find((artboard) => artboard.id === message.artboard);
-        if (target) focusBoard(target.id);
+        if (target) viewportCtrl.focusBoard(target.id);
         else if (message.file) toast(t("noSuchPage", { file: message.file }));
         else toast(t("noSuchArtboard", { id: message.artboard ?? "" }));
         break;
@@ -2315,76 +1439,15 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     }
   }
 
-  function resize(board: Board, height: number): void {
-    if (board.view.height) return;
-    const next = Math.min(MAX_PAGE_HEIGHT, Math.max(120, Math.ceil(height)));
-    if (Math.abs(next - board.height) < 1) return;
-    board.height = next;
-    queueLayout();
-  }
-
+  const onMessage = (event: MessageEvent) => {
+    const board = boardFor(event.source);
+    if (!board) return;
+    const parsed = fromRuntimeSchema.safeParse(event.data);
+    if (!parsed.success) return;
+    handle(board, parsed.data);
+  };
   win.addEventListener("message", onMessage);
 
-  viewport.addEventListener(
-    "wheel",
-    (event) => {
-      event.preventDefault();
-      const rect = viewport.getBoundingClientRect();
-      wheel(event.deltaX, event.deltaY, event.ctrlKey || event.metaKey, event.clientX - rect.left, event.clientY - rect.top);
-    },
-    { passive: false },
-  );
-
-  /**
-   * A pan in progress, in client coordinates. `pointer` is null for a middle-button drag that
-   * began over an artboard: its press went to the iframe, and the window follows the rest.
-   */
-  let drag: { x: number; y: number; view: View; pointer: number | null } | null = null;
-  function startDrag(x: number, y: number, pointer: number | null): void {
-    drag = { x, y, view, pointer };
-    viewport.classList.add("dc-grabbing");
-    world.classList.add("dc-panning");
-    root.focus({ preventScroll: true });
-  }
-  function dragTo(x: number, y: number): void {
-    if (drag) setView({ ...drag.view, x: drag.view.x + x - drag.x, y: drag.view.y + y - drag.y }, true);
-  }
-  function stopDrag(): void {
-    drag = null;
-    viewport.classList.remove("dc-grabbing");
-    if (!spaceHeld && mode !== "hand") world.classList.remove("dc-panning");
-  }
-  /** A middle-button press over an artboard, at a point in its page. */
-  function panFrom(board: Board, x: number, y: number): void {
-    if (drag) return;
-    const screen = toScreen(board.view.id, { x, y, width: 0, height: 0 });
-    if (!screen) return;
-    const rect = viewport.getBoundingClientRect();
-    startDrag(rect.left + screen.x, rect.top + screen.y, null);
-  }
-  viewport.addEventListener("pointerdown", (event) => {
-    const onBackground = event.target === viewport || event.target === world;
-    if (!(onBackground || spaceHeld || mode === "hand" || event.button === 1)) return;
-    if (event.button !== 0 && event.button !== 1) return;
-    if (popover && onBackground && !spaceHeld && mode !== "hand") closePopover();
-    startDrag(event.clientX, event.clientY, event.pointerId);
-    viewport.setPointerCapture(event.pointerId);
-    event.preventDefault();
-  });
-  // The artboards let the pointer through once the pan starts, so the window hears the rest.
-  const followPan = (event: PointerEvent) => {
-    if (drag?.pointer !== null || event.pointerType !== "mouse") return;
-    if (event.buttons & 4) dragTo(event.clientX, event.clientY);
-    else stopDrag();
-  };
-  const endPan = (event: PointerEvent) => {
-    if (drag?.pointer !== null || event.button !== 1) return;
-    dragTo(event.clientX, event.clientY);
-    stopDrag();
-  };
-  win.addEventListener("pointermove", followPan);
-  win.addEventListener("pointerup", endPan);
-  // The canvas only hears the pointer when it is not over an artboard.
   let hoverClearedAt = 0;
   root.addEventListener("pointermove", (event) => {
     if (interactHeld && !event.metaKey && !event.ctrlKey) setInteractHeld(false);
@@ -2394,16 +1457,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     hoverClearedAt = now;
     broadcast({ type: "clear-hover" });
   });
-  viewport.addEventListener("pointermove", (event) => {
-    if (!drag || event.pointerId !== drag.pointer) return;
-    dragTo(event.clientX, event.clientY);
-  });
-  const endDrag = (event: PointerEvent) => {
-    if (!drag || event.pointerId !== drag.pointer) return;
-    stopDrag();
-  };
-  viewport.addEventListener("pointerup", endDrag);
-  viewport.addEventListener("pointercancel", endDrag);
 
   function typing(target: EventTarget | null): boolean {
     return target instanceof win!.HTMLElement && !!target.closest("textarea, input, select, [contenteditable]");
@@ -2412,9 +1465,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   root.addEventListener("keydown", (event) => {
     if (typing(event.target)) return;
     if (event.key === " " && !event.repeat) {
-      spaceHeld = true;
-      viewport.classList.add("dc-grab");
-      world.classList.add("dc-panning");
+      viewportCtrl.setSpaceHeld(true);
       event.preventDefault();
       return;
     }
@@ -2428,7 +1479,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
           event.preventDefault();
           options.onEscape();
         }
-        // Never let Escape bubble to Paseo's global shortcut when standalone.
         event.stopPropagation();
         event.stopImmediatePropagation();
       }
@@ -2436,42 +1486,29 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     }
     if (handleKey(event.key, event.metaKey || event.ctrlKey, event.shiftKey)) event.preventDefault();
   });
+
   root.addEventListener("keyup", (event) => {
     if (event.key !== " ") return;
-    spaceHeld = false;
-    if (mode === "hand") return;
-    viewport.classList.remove("dc-grab");
-    if (!drag) world.classList.remove("dc-panning");
+    viewportCtrl.setSpaceHeld(false);
   });
 
-  // A press anywhere else, or into an artboard (which takes focus), closes the design menu.
   const closeMenuOutside = (event: PointerEvent) => {
     const target = event.target as Node;
     if (deliver.isOpen() && !deliver.contains(target)) deliver.close(false);
-    if (menu && !menu.contains(target) && !picker.contains(target)) closeMenu();
+    if (menuCtrl.isOpen() && !menuCtrl.contains(target) && !picker.contains(target)) menuCtrl.close();
   };
   const onWinKeyDown = (event: KeyboardEvent) => {
     if (typing(event.target)) return;
-    if ((event.key === "Meta" || event.key === "Control") && !event.repeat) {
-      setInteractHeld(true);
-    }
+    if ((event.key === "Meta" || event.key === "Control") && !event.repeat) setInteractHeld(true);
   };
   const onWinKeyUp = (event: KeyboardEvent) => {
-    if ((event.key === "Meta" || event.key === "Control") && !event.metaKey && !event.ctrlKey) {
-      setInteractHeld(false);
-    }
+    if ((event.key === "Meta" || event.key === "Control") && !event.metaKey && !event.ctrlKey) setInteractHeld(false);
   };
   const onWinBlur = () => {
-    closeMenu();
+    menuCtrl.close();
     const focusedArtboard = doc.activeElement instanceof win!.HTMLIFrameElement && root.contains(doc.activeElement);
     if (!focusedArtboard) setInteractHeld(false);
-    if (spaceHeld) {
-      spaceHeld = false;
-      if (mode !== "hand") {
-        viewport.classList.remove("dc-grab");
-        if (!drag) world.classList.remove("dc-panning");
-      }
-    }
+    if (viewportCtrl.isSpaceHeld()) viewportCtrl.setSpaceHeld(false);
   };
   const onDocKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.defaultPrevented || typing(event.target)) return;
@@ -2482,34 +1519,25 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       event.stopImmediatePropagation();
     }
   };
+  const endTweakDrag = (event: PointerEvent) => tweaks.onPointerUp(event);
+
   doc.addEventListener("pointerdown", closeMenuOutside, true);
   doc.addEventListener("keydown", onDocKeyDown);
   win.addEventListener("keydown", onWinKeyDown);
   win.addEventListener("keyup", onWinKeyUp);
   win.addEventListener("blur", onWinBlur);
-  // A slider dragged past its row keeps the outlines until it is let go.
-  const endTweakDrag = (event: PointerEvent) => tweaks.onPointerUp(event);
   win.addEventListener("pointerup", endTweakDrag);
   resolvedBox.addEventListener("change", () => {
     showResolved = resolvedBox.checked;
     refreshComments();
   });
 
-  const resizeObserver = new win.ResizeObserver(() => {
-    if (!userMoved) fit();
-    else positionPopover();
-  });
-  resizeObserver.observe(viewport);
-
   setMode("comment");
-  // Focus the canvas so its shortcuts work right away; the chat keeps its own focus when shown beside it.
   if (!doc.activeElement || doc.activeElement === doc.body) root.focus({ preventScroll: true });
   if (!options.embeddedWorkspace) setSide(host.clientWidth >= 900);
   renderSide();
-  applyView();
-  if (options.initialDesign && options.initialDesign.slug === slug) {
-    applyDesign(options.initialDesign);
-  }
+  viewportCtrl.applyView();
+  if (options.initialDesign && options.initialDesign.slug === slug) applyDesign(options.initialDesign);
   if ((options.pollMs ?? 1500) <= 0 && !api.watchList && !api.watchDesign) {
     if (!design && slug) void loadDesign();
   } else {
@@ -2529,7 +1557,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       const nextDark = isDarkColor(colors.surface0);
       if (nextDark !== darkTheme) {
         darkTheme = nextDark;
-        renderSpatialEdges();
+        storyCtrl.setDarkTheme(darkTheme);
       }
     },
     setAgentStatus(next) {
@@ -2559,7 +1587,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       void loadList().catch(() => {});
     },
     focusBoard(artboardId) {
-      focusBoard(artboardId);
+      viewportCtrl.focusBoard(artboardId);
     },
     revealComment(commentId) {
       revealComment(commentId);
@@ -2570,7 +1598,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     },
     syncDesign(next) {
       if (destroyed || next.slug !== slug || next.version === design?.version) return;
-      if (popoverEditing() || [...boards.values()].some((board) => board.editing)) {
+      if (popoverCtrl.isEditing() || [...boards.values()].some((board) => board.editing)) {
         pendingSyncDesign = next;
         schedulePendingDesignSync();
         return;
@@ -2580,7 +1608,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     },
     destroy() {
       destroyed = true;
-      cancelViewAnim();
+      viewportCtrl.destroy();
       ink.destroy();
       tweaks.destroy();
       history.flushAll();
@@ -2591,7 +1619,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       clearBoards();
       design = null;
       comments = [];
-      resizeObserver.disconnect();
       win.removeEventListener("message", onMessage);
       doc.removeEventListener("pointerdown", closeMenuOutside, true);
       doc.removeEventListener("keydown", onDocKeyDown);
@@ -2599,8 +1626,6 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       win.removeEventListener("keyup", onWinKeyUp);
       win.removeEventListener("blur", onWinBlur);
       win.removeEventListener("pointerup", endTweakDrag);
-      win.removeEventListener("pointermove", followPan);
-      win.removeEventListener("pointerup", endPan);
       root.remove();
     },
   };

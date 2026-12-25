@@ -1,9 +1,11 @@
 import { createElement, useEffect, useMemo, useState, type ComponentType } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import type { DesignLibraryEntryView } from "../shared/report";
-import { DESIGN_CHUNK } from "../shared/generated/design-chunk-manifest";
+import type { ClientChunkManifest } from "../shared/client-chunk";
+import type { DesignLibraryEntryView } from "../shared/report-schema";
+import { DESIGN_DESKTOP_CHUNK } from "../shared/generated/design-desktop-chunk-manifest";
+import { DESIGN_MOBILE_CHUNK } from "../shared/generated/design-mobile-chunk-manifest";
 import { getClientChunk } from "../shared/ui-chunk";
 import { addDefaults, t } from "../shared/i18n";
 import { kitLazy } from "../shared/locales/kit/zh-CN.json";
@@ -38,65 +40,98 @@ export function canvasWorkspaceId(entry: Pick<DesignLibraryEntryView, "key" | "l
   return `${entry.live ? "pn:key" : "pn:snap"}:${entry.key}`;
 }
 
-type DesignViewComponent = ComponentType<DesignCanvasViewProps>;
-let loadedView: DesignViewComponent | null = null;
-let pendingView: Promise<DesignViewComponent> | null = null;
-let textHash: string | null = null;
+export type DesignChunkVariant = "desktop" | "mobile";
 
-function mismatch(): Error {
-  return new Error(t("kitLazy.mismatch", { label: DESIGN_CHUNK.name }));
+/** Selects the desktop workbench chunk on wide web layouts and the lightweight mobile viewer chunk elsewhere. */
+export function designChunkVariant(compact?: boolean): DesignChunkVariant {
+  return Platform.OS !== "web" || compact ? "mobile" : "desktop";
 }
 
-function loadDesignView(callRpc: CallRpc): Promise<DesignViewComponent> {
-  if (loadedView) return Promise.resolve(loadedView);
-  if (pendingView) return pendingView;
-  pendingView = fetchChunkText(callRpc, getClientChunk, DESIGN_CHUNK, mismatch)
+function manifestFor(variant: DesignChunkVariant): ClientChunkManifest {
+  return variant === "mobile" ? DESIGN_MOBILE_CHUNK : DESIGN_DESKTOP_CHUNK;
+}
+
+type DesignViewComponent = ComponentType<DesignCanvasViewProps>;
+interface DesignChunkSlot {
+  loaded: DesignViewComponent | null;
+  pending: Promise<DesignViewComponent> | null;
+  textHash: string | null;
+}
+
+const slots: Record<DesignChunkVariant, DesignChunkSlot> = {
+  desktop: { loaded: null, pending: null, textHash: null },
+  mobile: { loaded: null, pending: null, textHash: null },
+};
+
+function mismatch(manifest: ClientChunkManifest): Error {
+  return new Error(t("kitLazy.mismatch", { label: manifest.name }));
+}
+
+function loadDesignView(variant: DesignChunkVariant, callRpc: CallRpc): Promise<DesignViewComponent> {
+  const slot = slots[variant];
+  if (slot.loaded) return Promise.resolve(slot.loaded);
+  if (slot.pending) return slot.pending;
+  const manifest = manifestFor(variant);
+  const fail = () => mismatch(manifest);
+  slot.pending = fetchChunkText(callRpc, getClientChunk, manifest, fail)
     .then((fetched) => {
-      textHash = fetched.hash;
-      const chunk = evalChunkFactory(fetched.code, DESIGN_CHUNK, mismatch, (name) => `Design chunk dependency unavailable: ${name}`);
+      slot.textHash = fetched.hash;
+      const chunk = evalChunkFactory(fetched.code, manifest, fail, (name) => `Design chunk dependency unavailable: ${name}`);
       const surfaces = chunk.createSurfaces(undefined, { text: currentTextSource() }) as { DesignCanvasView?: unknown } | null | undefined;
-      if (!surfaces || typeof surfaces.DesignCanvasView !== "function") throw mismatch();
-      loadedView = surfaces.DesignCanvasView as DesignViewComponent;
-      return loadedView;
+      if (!surfaces || typeof surfaces.DesignCanvasView !== "function") throw fail();
+      slot.loaded = surfaces.DesignCanvasView as DesignViewComponent;
+      return slot.loaded;
     })
     .catch((error) => {
-      if (textHash) deleteCachedChunkText(textHash);
-      pendingView = null;
+      if (slot.textHash) deleteCachedChunkText(slot.textHash);
+      slot.pending = null;
       throw error;
     });
-  return pendingView;
+  return slot.pending;
 }
 
 function LazyDesignCanvasBody(props: DesignCanvasViewProps & { chunkRpc: CallRpc }) {
   const { chunkRpc, ...viewProps } = props;
-  const [state, setState] = useState<{ Component?: DesignViewComponent; error?: string }>(() => ({ Component: loadedView ?? undefined }));
+  const variant = designChunkVariant(props.compact);
+  const manifest = manifestFor(variant);
+  const [state, setState] = useState<{ variant: DesignChunkVariant; Component?: DesignViewComponent; error?: string }>(() => ({
+    variant,
+    Component: slots[variant].loaded ?? undefined,
+  }));
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    if (state.Component) return;
+    const cached = slots[variant].loaded;
+    if (cached) {
+      setState(prev => (prev.variant === variant && prev.Component === cached ? prev : { variant, Component: cached }));
+      return;
+    }
+    setState(prev => (prev.variant === variant && !prev.Component && !prev.error ? prev : { variant }));
     let live = true;
-    loadDesignView(chunkRpc).then(
-      (Component) => { if (live) setState({ Component }); },
-      (error: unknown) => { if (live) setState({ error: error instanceof Error ? error.message : String(error) }); },
+    loadDesignView(variant, chunkRpc).then(
+      (Component) => { if (live) setState({ variant, Component }); },
+      (error: unknown) => { if (live) setState({ variant, error: error instanceof Error ? error.message : String(error) }); },
     );
     return () => { live = false; };
-  }, [attempt, chunkRpc, state.Component]);
+  }, [attempt, chunkRpc, variant]);
 
-  if (state.Component) return createElement(state.Component, viewProps);
+  const activeComponent = state.variant === variant ? state.Component : slots[variant].loaded ?? undefined;
+  if (activeComponent) return createElement(activeComponent, viewProps);
+  const activeError = state.variant === variant ? state.error : undefined;
   const colors = props.theme.colors;
   return (
     <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 16 }}>
-      {state.error ? (
+      {activeError ? (
         <>
-          <Text style={{ color: colors.foreground }}>{t("kitLazy.failed", { label: DESIGN_CHUNK.name, error: state.error })}</Text>
-          <Pressable accessibilityRole="button" onPress={() => { setState({}); setAttempt((n) => n + 1); }}>
+          <Text style={{ color: colors.foreground }}>{t("kitLazy.failed", { label: manifest.name, error: activeError })}</Text>
+          <Pressable accessibilityRole="button" onPress={() => { setState({ variant }); setAttempt((n) => n + 1); }}>
             <Text style={{ color: toneColor(props.theme, "accent", "text") }}>{t("kitLazy.retry")}</Text>
           </Pressable>
         </>
       ) : (
         <>
           <ActivityIndicator color={colors.foregroundMuted} />
-          <Text style={{ color: colors.foregroundMuted }}>{t("kitLazy.loading", { label: DESIGN_CHUNK.name })}</Text>
+          <Text style={{ color: colors.foregroundMuted }}>{t("kitLazy.loading", { label: manifest.name })}</Text>
         </>
       )}
     </View>
@@ -112,7 +147,7 @@ function LazyDesignCanvasHostRpc(props: DesignCanvasViewProps) {
   return <LazyDesignCanvasBody {...props} chunkRpc={chunkRpc} />;
 }
 
-/** Lazy boundary for the design canvas workspace, keeping heavy desktop/mobile canvas code out of `ui-chunk`. */
+/** Lazy boundary for the design canvas workspace, routing desktop and mobile clients to separate chunks. */
 export function DesignCanvasView(props: DesignCanvasViewProps) {
   if (props.rpc) return <LazyDesignCanvasBody {...props} chunkRpc={props.rpc} />;
   return <LazyDesignCanvasHostRpc {...props} />;

@@ -11,8 +11,10 @@ import {
   type ReportSpacePage, type ReportWorkflow,
 } from "../shared/report";
 import { artboardConnectionSchema, type ArtboardConnection } from "../shared/canvas/design";
-import { injectDesignShareFrameScript, renderDemoRedirectHtml } from "../shared/design-share-html";
+import { injectDesignShareFrameScript, renderDemoRedirectHtml, renderDesignShareHtml } from "../shared/design-share-html";
+import { currentLanguage } from "../shared/i18n";
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
+import { t } from "../shared/text";
 import { atomicWriteJson } from "./atomic-io";
 import { assertSafeSegment, copyDesignTree, DesignLibrary, readDesignState } from "./design-library";
 import { withFileLock } from "./file-lock";
@@ -310,11 +312,11 @@ export interface DesignManifestData {
 export async function readDesignManifest(designDir: string): Promise<DesignManifestData> {
   let raw: string;
   try { raw = await readFile(path.join(designDir, "design.json"), "utf8"); }
-  catch { throw new Error(`设计目录缺少 design.json：${designDir}`); } // i18n-ignore
+  catch { throw new Error(t("serverReport.missingManifest", { dir: designDir })); }
   let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { throw new Error(`design.json 不是有效的 JSON：${designDir}`); } // i18n-ignore
+  try { parsed = JSON.parse(raw); } catch { throw new Error(t("serverReport.invalidManifestJson", { dir: designDir })); }
   const result = manifestSchema.safeParse(parsed);
-  if (!result.success) throw new Error(`design.json 格式不正确：${result.error.issues[0]?.message ?? "unknown"}`); // i18n-ignore
+  if (!result.success) throw new Error(t("serverReport.invalidManifestFormat", { message: result.error.issues[0]?.message ?? "unknown" }));
   const artboards: ReportArtboard[] = result.data.artboards
     .filter(artboard => isSafeRelativeFile(artboard.file))
     .map(artboard => ({
@@ -344,7 +346,7 @@ export async function readDesignManifest(designDir: string): Promise<DesignManif
     .filter((stage, index) => Boolean(stage.id || stage.title?.trim()))
     .map((stage, index) => ({
       id: stage.id ?? `stage-${index + 1}`,
-      title: stage.title?.trim() || `章节 ${index + 1}`, // i18n-ignore
+      title: stage.title?.trim() || t("serverReport.defaultStageTitle", { index: index + 1 }),
       ...(stage.kind ? { kind: stage.kind } : {}),
       ...(stage.summary?.trim() ? { summary: stage.summary.trim() } : {}),
       order: typeof stage.order === "number" ? stage.order : index,
@@ -353,7 +355,7 @@ export async function readDesignManifest(designDir: string): Promise<DesignManif
   if (!stages.length && artboards.length) {
     const titles: string[] = [];
     for (const artboard of artboards) {
-      const title = artboard.group?.trim() || "画板"; // i18n-ignore
+      const title = artboard.group?.trim() || t("serverReport.defaultArtboardGroup");
       if (!titles.includes(title)) titles.push(title);
     }
     stages = titles.map((title, index) => ({ id: `stage-${index + 1}`, title, order: index }));
@@ -560,11 +562,11 @@ async function readRecords(root: string): Promise<ExportRecord[]> {
   });
   if (raw === null) return [];
   let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { throw new Error("导出记录文件 exports.json 已损坏，无法解析"); } // i18n-ignore
+  try { parsed = JSON.parse(raw); } catch { throw new Error(t("serverReport.recordsCorrupted")); }
   let rows: unknown[] | null = null;
   if (Array.isArray(parsed)) rows = parsed;
   else if (parsed && typeof parsed === "object" && "exports" in parsed && Array.isArray(parsed.exports)) rows = parsed.exports;
-  if (!rows) throw new Error("导出记录文件 exports.json 格式不正确"); // i18n-ignore
+  if (!rows) throw new Error(t("serverReport.recordsInvalidFormat"));
   return rows.flatMap(row => {
     const checked = exportRecordSchema.safeParse(row);
     return checked.success ? [checked.data] : [];
@@ -685,18 +687,18 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
   let resolvedDesignKey: string | undefined;
   let resolvedDesignSlug: string | undefined;
   const designsToCopy: Array<{ sourceDir: string; target: string }> = [];
-  let title = request.title?.trim() || "项目笔记导出"; // i18n-ignore
+  let title = request.title?.trim() || t("serverReport.defaultExportTitle");
   let spacePages: ReportSpacePage[] | undefined;
   let launches: ReportLaunch[] | undefined;
 
   if (request.scope === "design") {
-    if (!request.designDir) throw new Error("导出设计稿需要 designDir"); // i18n-ignore
+    if (!request.designDir) throw new Error(t("serverReport.designDirRequired"));
     const sourceDir = path.resolve(request.designDir);
     const info = await stat(sourceDir).catch(() => null);
-    if (!info?.isDirectory()) throw new Error(`设计目录不存在：${request.designDir}`); // i18n-ignore
+    if (!info?.isDirectory()) throw new Error(t("serverReport.designDirMissing", { dir: request.designDir }));
     const manifest = await readDesignManifest(sourceDir);
-    const slug = assertSafeSegment(request.slug ?? path.basename(sourceDir), "设计 slug"); // i18n-ignore
-    const key = assertSafeSegment(request.key ?? slug, "设计库 key"); // i18n-ignore
+    const slug = assertSafeSegment(request.slug ?? path.basename(sourceDir), t("serverDesign.segmentDesignSlug"));
+    const key = assertSafeSegment(request.key ?? slug, t("serverDesign.segmentLibraryKey"));
     resolvedDesignKey = key;
     resolvedDesignSlug = slug;
     title = request.title?.trim() || manifest.title || slug;
@@ -787,8 +789,8 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
       for (const candidate of selected) {
         let key: string, slug: string;
         try {
-          key = assertSafeSegment(candidate.key, "设计库 key"); // i18n-ignore
-          slug = assertSafeSegment(candidate.slug, "设计 slug"); // i18n-ignore
+          key = assertSafeSegment(candidate.key, t("serverDesign.segmentLibraryKey"));
+          slug = assertSafeSegment(candidate.slug, t("serverDesign.segmentDesignSlug"));
         } catch { continue; }
         const info = await stat(candidate.dir).catch(() => null);
         if (!info?.isDirectory()) continue;
@@ -856,11 +858,15 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     ...(spacePages ? { spacePages } : {}),
     ...(launches ? { launches } : {}),
   }, [homedir(), paseoHome(env), root]));
+  const shareLang: "en" | "zh-CN" = currentLanguage().toLowerCase().startsWith("en") ? "en" : "zh-CN";
+  const indexHtml = snapshot.scope === "design" && snapshot.designs.length === 1 && snapshot.designs[0]!.exportPath
+    ? renderDesignShareHtml(snapshot, snapshot.designs[0]!, { lang: shareLang })
+    : renderReportIndexHtml(snapshot);
   await writeFile(path.join(exportDir, "snapshot.json"), `${JSON.stringify(snapshot, null, 2)}\n`, "utf8");
-  await writeFile(path.join(exportDir, "index.html"), renderReportIndexHtml(snapshot), "utf8");
+  await writeFile(path.join(exportDir, "index.html"), indexHtml, "utf8");
   await writeFile(path.join(exportDir, "player.html"), renderDesignPlayerHtml(snapshot), "utf8");
   if (request.scope === "design") {
-    await writeFile(path.join(exportDir, "demo.html"), renderDemoRedirectHtml(title), "utf8");
+    await writeFile(path.join(exportDir, "demo.html"), renderDemoRedirectHtml(title, { lang: shareLang }), "utf8");
   }
   const record = exportRecordSchema.parse({
     id,
@@ -925,15 +931,17 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
   const effectiveLocal = options.local ?? (options.host === undefined && savedConfig.mode === "local");
   const host = selectReportHost({ host: options.host, local: effectiveLocal });
   const port = options.port;
-  if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) throw new Error(`端口不合法：${options.port}`); // i18n-ignore
+  if (port !== undefined && (!Number.isInteger(port) || port < 0 || port > 65535)) {
+    throw new Error(t("serverReport.invalidPort", { port: String(options.port) }));
+  }
 
   // Single-live policy for design shares: reuse the active shareId of the same design so previously
   // sent links seamlessly serve the updated export and /s/ never accumulates duplicate cards.
   let reuseShareId: string | undefined;
   let supersedeDesign: { designKey: string; designSlug: string } | undefined;
   if (options.request.scope === "design" && options.request.designDir) {
-    const targetSlug = assertSafeSegment(options.request.slug ?? path.basename(path.resolve(options.request.designDir)), "设计 slug"); // i18n-ignore
-    const targetKey = assertSafeSegment(options.request.key ?? targetSlug, "设计库 key"); // i18n-ignore
+    const targetSlug = assertSafeSegment(options.request.slug ?? path.basename(path.resolve(options.request.designDir)), t("serverDesign.segmentDesignSlug"));
+    const targetKey = assertSafeSegment(options.request.key ?? targetSlug, t("serverDesign.segmentLibraryKey"));
     supersedeDesign = { designKey: targetKey, designSlug: targetSlug };
     const existing = (await listExportRecords({ root }).catch(() => []))
       .filter(item => item.status === "serving" && isSameDesignShare(item, targetKey, targetSlug))
@@ -969,7 +977,7 @@ export async function publishReport(options: PublishReportOptions): Promise<Publ
     { host: hub.host, port: hub.port, url: rawUrl, status: "serving" },
     supersedeDesign,
   );
-  if (!updated) throw new Error("导出记录写入失败"); // i18n-ignore
+  if (!updated) throw new Error(t("serverReport.recordWriteFailed"));
   if (replacedDirs.length) await removeObsoleteExportDirs(root, replacedDirs, updated.dir);
   const url = options.host === undefined && options.local === undefined
     ? formatShareUrl(rawUrl, savedConfig, listShareHostCandidates())
@@ -1026,7 +1034,7 @@ export async function reviveServingHub(options: { root?: string; cliPath?: strin
 export async function stopExport(id: string, options: ExportRecordOptions & { stopHub?: (root: string) => Promise<void> } = {}): Promise<{ id: string; status: "stopped"; serverStopped: boolean }> {
   const root = recordRoot(options);
   const stopped = await updateExportRecord(id, { status: "stopped" }, { root });
-  if (!stopped) throw new Error(`找不到导出记录：${id}`); // i18n-ignore
+  if (!stopped) throw new Error(t("serverReport.exportRecordNotFound", { id }));
   const serverStopped = await withHubLock(root, async () => {
     const remaining = (await listExportRecords({ root })).filter(record => record.status === "serving");
     if (remaining.length > 0) return false;

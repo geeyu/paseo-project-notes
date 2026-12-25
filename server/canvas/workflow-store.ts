@@ -1,0 +1,718 @@
+import { randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import {
+  type DesignBaseline,
+  designBaselineSchema,
+  type DesignDecision,
+  designDecisionSchema,
+  type DesignDelivery,
+  designDeliverySchema,
+  type DesignLifecycleState,
+  defaultWorkflow,
+  designWorkflowFileSchema,
+  isUserResolvedDecision,
+  nextMinorVersion,
+  type RevisionChangeItem,
+  revisionChangeItemSchema,
+  type StateActor,
+  type StateEvidence,
+  type DesignWorkflowFile,
+  type WorkflowTransitionAudit,
+  WORKFLOW_FILE,
+} from "../../shared/canvas/design";
+import { externalLockFile, withPathLock } from "../path-lock";
+import { designDir } from "./paths";
+import {
+  describe,
+  ensureDesignExists,
+  formatZodError,
+  isMissing,
+  readManifest,
+  serialize,
+  writeFileAtomic,
+} from "./store-core";
+
+/** A workflow rule or transition was refused; `code` names the reason (NO_ARTBOARDS, BLOCKING_DECISIONS_OPEN…). */
+export class DesignWorkflowError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(`${code}: ${message}`);
+    this.name = "DesignWorkflowError";
+  }
+}
+
+export async function readWorkflowFromDir(dir: string): Promise<DesignWorkflowFile> {
+  const file = path.join(dir, WORKFLOW_FILE);
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    if (isMissing(error)) return defaultWorkflow();
+    throw error;
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch (error) {
+    throw new Error(`${path.basename(dir)}/${WORKFLOW_FILE} is not valid JSON: ${describe(error)}`);
+  }
+  const parsed = designWorkflowFileSchema.safeParse(json);
+  if (!parsed.success) throw new Error(`${path.basename(dir)}/${WORKFLOW_FILE}: ${formatZodError(parsed.error)}`);
+  return parsed.data;
+}
+
+export function readWorkflow(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<DesignWorkflowFile> {
+  return readWorkflowFromDir(designDir(root, slug, designKey, env));
+}
+
+async function writeWorkflowFile(dir: string, workflow: DesignWorkflowFile): Promise<void> {
+  await writeFileAtomic(path.join(dir, WORKFLOW_FILE), `${JSON.stringify(designWorkflowFileSchema.parse(workflow), null, 2)}\n`);
+}
+
+/** Reads, changes and writes workflow.json under the same per-design lock as comments. */
+export function updateWorkflow<T>(
+  root: string,
+  slug: string,
+  change: (current: { file: DesignWorkflowFile }) => { file: DesignWorkflowFile; result: T },
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<T> {
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow", env), async () => {
+    await ensureDesignExists(dir, slug);
+    const current = await readWorkflowFromDir(dir);
+    const { file, result } = change({ file: current });
+    const parsed = designWorkflowFileSchema.parse(file);
+    if (JSON.stringify(parsed) !== JSON.stringify(current)) await writeWorkflowFile(dir, parsed);
+    return result;
+  }));
+}
+
+function appendRequestId(workflow: DesignWorkflowFile, requestId: string | undefined): string[] | undefined {
+  if (!requestId) return workflow.processedRequestIds;
+  const ids = [...(workflow.processedRequestIds ?? []).filter((id) => id !== requestId), requestId];
+  return ids.slice(-200);
+}
+
+/** approved/implementing/delivered → revising when an artboard is edited after confirmation. */
+export async function enterRevisingIfApproved(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await updateWorkflow(root, slug, ({ file }) => {
+    const confirmed = file.state === "approved" || file.state === "implementing" || file.state === "delivered";
+    if (!confirmed || !file.activeBaseline) return { file, result: undefined };
+    return {
+      file: { ...file, state: "revising", workingVersion: nextMinorVersion(file.activeBaseline), lastActor: "user", userLockedState: false, updatedAt: nowIso },
+      result: undefined,
+    };
+  }, designKey, env).catch(() => undefined);
+}
+
+/** Sending comments returns an in-review design to drafting; on an approved/implementing/delivered design it starts a revision. */
+export async function transitionAfterCommentsSent(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await updateWorkflow(root, slug, ({ file }) => {
+    const confirmed = file.state === "approved" || file.state === "implementing" || file.state === "delivered";
+    if (confirmed && file.activeBaseline) {
+      return {
+        file: { ...file, state: "revising", workingVersion: nextMinorVersion(file.activeBaseline), lastActor: "user", userLockedState: false, updatedAt: nowIso },
+        result: undefined,
+      };
+    }
+    if (file.state === "in_review") {
+      return { file: { ...file, state: "drafting", lastActor: "user", updatedAt: nowIso }, result: undefined };
+    }
+    return { file, result: undefined };
+  }, designKey, env).catch(() => undefined);
+}
+
+export function appendAudit(
+  history: readonly WorkflowTransitionAudit[] | undefined,
+  entry: WorkflowTransitionAudit,
+): WorkflowTransitionAudit[] {
+  return [...(history ?? []), entry].slice(-40);
+}
+
+export async function submitReview(
+  root: string,
+  slug: string,
+  nowIso: string = new Date().toISOString(),
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<DesignWorkflowFile> {
+  const read = await readManifest(root, slug, designKey, env);
+  if (!read.manifest || read.manifest.artboards.length === 0) {
+    throw new DesignWorkflowError("NO_ARTBOARDS", "设计稿至少需要一张画板才能提交待确认"); // i18n-ignore
+  }
+  return updateWorkflow(root, slug, ({ file }) => {
+    if (file.state === "in_review") return { file, result: file };
+    if (file.state !== "drafting") {
+      throw new DesignWorkflowError("INVALID_STATE", `只能从 drafting 提交待审，当前为 ${file.state}`); // i18n-ignore
+    }
+    const next: DesignWorkflowFile = { ...file, state: "in_review", updatedAt: nowIso };
+    return { file: next, result: next };
+  }, designKey, env);
+}
+
+export interface ApproveDesignInput {
+  note?: string;
+  acceptRecommendedDefaults?: boolean;
+  requestId: string;
+  /** Already notified by the caller when the baseline is locked (the active conversation). */
+  syncedAgentId?: string;
+}
+
+export interface ApproveDesignResult {
+  workflow: DesignWorkflowFile;
+  baseline: DesignBaseline;
+  snapshotCommit: string;
+}
+
+/**
+ * Confirms a design (or a revision) and locks a baseline. The snapshot is taken before anything is written:
+ * if it fails, workflow.json stays exactly as it was.
+ */
+export function approveDesign(
+  root: string,
+  slug: string,
+  input: ApproveDesignInput,
+  nowIso: string,
+  snapshot: (version: string) => Promise<{ commit: string }>,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<ApproveDesignResult> {
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow", env), async () => {
+    await ensureDesignExists(dir, slug);
+    const read = await readManifest(root, slug, designKey, env);
+    if (!read.manifest || read.manifest.artboards.length === 0) {
+      throw new DesignWorkflowError("NO_ARTBOARDS", "设计稿至少需要一张画板才能确认"); // i18n-ignore
+    }
+    const current = await readWorkflowFromDir(dir);
+    if ((current.processedRequestIds ?? []).includes(input.requestId)) {
+      const baseline =
+        current.baselines.find((candidate) => candidate.version === current.activeBaseline) ?? current.baselines.at(-1);
+      if (!baseline) throw new DesignWorkflowError("INVALID_STATE", `requestId ${input.requestId} 已处理但没有基线`); // i18n-ignore
+      return { workflow: current, baseline, snapshotCommit: baseline.commit };
+    }
+    if (current.state === "approved") {
+      throw new DesignWorkflowError("INVALID_STATE", "设计稿已确认为 approved，不能重复确认"); // i18n-ignore
+    }
+    const openBlocking = current.decisions.filter((decision) => decision.status === "open" && decision.blocking);
+    let decisions = current.decisions;
+    if (openBlocking.length > 0) {
+      if (!input.acceptRecommendedDefaults) {
+        throw new DesignWorkflowError(
+          "BLOCKING_DECISIONS_OPEN", // i18n-ignore
+          `存在未拍板的阻塞决策：${openBlocking.map((decision) => `${decision.id}（${decision.title}）`).join("、")}`, // i18n-ignore
+        );
+      }
+      const blockingIds = new Set(openBlocking.map((decision) => decision.id));
+      decisions = current.decisions.map((decision) => {
+        if (!blockingIds.has(decision.id)) return decision;
+        const chosen =
+          decision.options.find((option) => option.recommended) ?? decision.options[0];
+        return {
+          ...decision,
+          status: "resolved" as const,
+          chosenOptionId: chosen?.id ?? null,
+          ...(decision.resolutionNote ? {} : { resolutionNote: "采纳推荐选项" }), // i18n-ignore
+          resolvedAt: nowIso,
+        };
+      });
+    }
+    const isRevision = current.state === "revising" || current.activeBaseline !== null;
+    const version = isRevision
+      ? current.workingVersion && current.workingVersion !== current.activeBaseline
+        ? current.workingVersion
+        : nextMinorVersion(current.activeBaseline)
+      : current.baselines.length === 0 && (!current.workingVersion || /^v0(?:\.|$)/.test(current.workingVersion))
+        ? "v1.0"
+        : current.workingVersion || "v1.0";
+    const snap = await snapshot(version);
+    if (!snap?.commit) throw new Error("设计库快照未返回 commit"); // i18n-ignore
+    const baseline = {
+      version,
+      commit: snap.commit,
+      approvedAt: nowIso,
+      ...(input.note ? { note: input.note } : {}),
+      changes: current.pendingChanges,
+      syncedAgentIds: input.syncedAgentId ? [input.syncedAgentId] : [],
+    };
+    const baselineChecked = designBaselineSchema.parse(baseline);
+    const next: DesignWorkflowFile = {
+      ...current,
+      state: "approved",
+      activeBaseline: version,
+      workingVersion: version,
+      pendingChanges: [],
+      baselines: [...current.baselines, baselineChecked],
+      decisions,
+      lastActor: "user",
+      userLockedState: false,
+      stateHistory: appendAudit(current.stateHistory, {
+        id: `t-${randomBytes(4).toString("hex")}`,
+        from: current.state,
+        to: "approved",
+        actor: "user",
+        reason: input.note?.trim() || `确认定稿 ${version}`, // i18n-ignore
+        at: nowIso,
+      }),
+      updatedAt: nowIso,
+      processedRequestIds: appendRequestId(current, input.requestId),
+    };
+    await writeWorkflowFile(dir, next);
+    return { workflow: next, baseline: baselineChecked, snapshotCommit: baselineChecked.commit };
+  }));
+}
+
+export function startRevision(
+  root: string,
+  slug: string,
+  reason?: string,
+  nowIso: string = new Date().toISOString(),
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<DesignWorkflowFile> {
+  return updateWorkflow(root, slug, ({ file }) => {
+    if (file.state === "revising") return { file, result: file };
+    if (!file.activeBaseline && file.state !== "implementing" && file.state !== "delivered") {
+      throw new DesignWorkflowError("NO_BASELINE", "尚未确认过基线，不能发起修订"); // i18n-ignore
+    }
+    if (file.state !== "approved" && file.state !== "implementing" && file.state !== "delivered") {
+      throw new DesignWorkflowError("INVALID_STATE", `只能从 approved/implementing/delivered 发起修订，当前为 ${file.state}`); // i18n-ignore
+    }
+    const next: DesignWorkflowFile = {
+      ...file,
+      state: "revising",
+      workingVersion: nextMinorVersion(file.activeBaseline ?? file.workingVersion),
+      lastActor: "user",
+      userLockedState: false,
+      stateHistory: appendAudit(file.stateHistory, {
+        id: `t-${randomBytes(4).toString("hex")}`,
+        from: file.state,
+        to: "revising",
+        actor: "user",
+        reason: reason?.trim() || "发起新修订", // i18n-ignore
+        at: nowIso,
+      }),
+      updatedAt: nowIso,
+    };
+    return { file: next, result: next };
+  }, designKey, env);
+}
+
+export interface DiscardRevisionInput {
+  requestId?: string;
+}
+
+export function discardRevision(
+  root: string,
+  slug: string,
+  input: DiscardRevisionInput,
+  nowIso: string,
+  restore: (version: string) => Promise<void>,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<DesignWorkflowFile> {
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow", env), async () => {
+    await ensureDesignExists(dir, slug);
+    const current = await readWorkflowFromDir(dir);
+    if (input.requestId && (current.processedRequestIds ?? []).includes(input.requestId)) return current;
+    if (current.state !== "revising") {
+      throw new DesignWorkflowError("INVALID_STATE", `当前状态 ${current.state} 没有可放弃的修订`); // i18n-ignore
+    }
+    if (!current.activeBaseline) throw new DesignWorkflowError("NO_BASELINE", "没有可还原的基线"); // i18n-ignore
+    const baseline = current.baselines.find((candidate) => candidate.version === current.activeBaseline);
+    if (!baseline) throw new DesignWorkflowError("NO_BASELINE", `找不到基线 ${current.activeBaseline}`); // i18n-ignore
+    await restore(baseline.version);
+    const next: DesignWorkflowFile = {
+      ...current,
+      state: "approved",
+      workingVersion: current.activeBaseline,
+      pendingChanges: [],
+      updatedAt: nowIso,
+      processedRequestIds: appendRequestId(current, input.requestId),
+    };
+    await writeWorkflowFile(dir, next);
+    return next;
+  }));
+}
+
+export interface ResolveDecisionInput {
+  decisionId: string;
+  chosenOptionId?: string | null;
+  resolutionNote?: string;
+}
+
+export function resolveDecision(
+  root: string,
+  slug: string,
+  input: ResolveDecisionInput,
+  nowIso: string,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ decision: DesignDecision; workflow: DesignWorkflowFile }> {
+  return updateWorkflow(root, slug, ({ file }) => {
+    const index = file.decisions.findIndex((decision) => decision.id === input.decisionId);
+    const current = file.decisions[index];
+    if (!current) throw new DesignWorkflowError("DECISION_NOT_FOUND", `没有决策 ${input.decisionId}`); // i18n-ignore
+    const decision: DesignDecision = {
+      ...current,
+      status: "resolved",
+      actor: "user",
+      ...(input.chosenOptionId !== undefined ? { chosenOptionId: input.chosenOptionId } : {}),
+      ...(input.resolutionNote !== undefined ? { resolutionNote: input.resolutionNote } : {}),
+      resolvedAt: nowIso,
+    };
+    const decisions = [...file.decisions];
+    decisions[index] = decision;
+    const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
+    return { file: next, result: { decision, workflow: next } };
+  }, designKey, env);
+}
+
+/** Reopens a previously resolved/converged/dropped decision back to `open` (human override). */
+export function reopenDecision(
+  root: string,
+  slug: string,
+  decisionId: string,
+  nowIso: string,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ decision: DesignDecision; workflow: DesignWorkflowFile }> {
+  return updateWorkflow(root, slug, ({ file }) => {
+    const index = file.decisions.findIndex((decision) => decision.id === decisionId);
+    const current = file.decisions[index];
+    if (!current) throw new DesignWorkflowError("DECISION_NOT_FOUND", `没有决策 ${decisionId}`); // i18n-ignore
+    const { evidence: _e, resolutionNote: _n, ...rest } = current;
+    const decision: DesignDecision = {
+      ...rest,
+      status: "open",
+      actor: "user",
+      chosenOptionId: null,
+      resolvedAt: null,
+    };
+    const decisions = [...file.decisions];
+    decisions[index] = decision;
+    const lockState = file.state === "approved" || file.state === "delivered" ? true : file.userLockedState;
+    const next: DesignWorkflowFile = { ...file, decisions, ...(lockState !== undefined ? { userLockedState: lockState } : {}), updatedAt: nowIso };
+    return { file: next, result: { decision, workflow: next } };
+  }, designKey, env);
+}
+
+export interface ConvergeDecisionInput {
+  decisionId: string;
+  status: "resolved" | "converged" | "dropped";
+  chosenOptionId?: string | null;
+  resolutionNote: string;
+  actor: StateActor;
+  evidence?: StateEvidence;
+}
+
+/**
+ * Settles an open (or previously reconciler-settled) decision with auditable evidence.
+ * Strictly refuses overwriting any decision explicitly resolved by the human.
+ */
+export function convergeDecision(
+  root: string,
+  slug: string,
+  input: ConvergeDecisionInput,
+  nowIso: string,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ decision: DesignDecision; workflow: DesignWorkflowFile }> {
+  return updateWorkflow(root, slug, ({ file }) => {
+    const index = file.decisions.findIndex((decision) => decision.id === input.decisionId);
+    const current = file.decisions[index];
+    if (!current) throw new DesignWorkflowError("DECISION_NOT_FOUND", `没有决策 ${input.decisionId}`); // i18n-ignore
+    if (isUserResolvedDecision(current)) {
+      throw new DesignWorkflowError("DECISION_RESOLVED", `决策 ${input.decisionId} 已由用户拍板，不能覆盖`); // i18n-ignore
+    }
+    const chosenOptionId = input.chosenOptionId !== undefined
+      ? input.chosenOptionId
+      : (current.options.find(opt => opt.recommended)?.id ?? current.chosenOptionId ?? null);
+    const decision: DesignDecision = {
+      ...current,
+      status: input.status,
+      actor: input.actor,
+      chosenOptionId,
+      resolutionNote: input.resolutionNote,
+      ...(input.evidence ? { evidence: input.evidence } : {}),
+      resolvedAt: nowIso,
+    };
+    const decisions = [...file.decisions];
+    decisions[index] = decision;
+    const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
+    return { file: next, result: { decision, workflow: next } };
+  }, designKey, env);
+}
+
+export interface ReconcileDesignInput {
+  targetState?: DesignLifecycleState;
+  actor: StateActor;
+  reason: string;
+  evidence?: StateEvidence;
+  delivery?: Omit<DesignDelivery, "deliveredAt" | "actor"> & { deliveredAt?: string };
+  decisionUpdates?: ReadonlyArray<{
+    decisionId: string;
+    status: "resolved" | "converged" | "dropped";
+    chosenOptionId?: string | null;
+    resolutionNote: string;
+    evidence?: StateEvidence;
+  }>;
+  /** When true on transition to `delivered`, automatically settle any remaining open decisions as `converged`. */
+  convergeRemainingOpen?: boolean;
+  /** Bypass `userLockedState` only when explicitly invoked by the human or explicit CLI transition. */
+  force?: boolean;
+}
+
+/**
+ * Advances a design's lifecycle and/or converges open decisions atomically with an audit trail
+ * that supports one-click undo in the UI.
+ */
+export function reconcileDesignWorkflow(
+  root: string,
+  slug: string,
+  input: ReconcileDesignInput,
+  nowIso: string = new Date().toISOString(),
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ changed: boolean; workflow: DesignWorkflowFile; settledDecisionIds: string[] }> {
+  return updateWorkflow<{ changed: boolean; workflow: DesignWorkflowFile; settledDecisionIds: string[] }>(root, slug, ({ file }) => {
+    if (file.userLockedState && !input.force && input.actor !== "user") {
+      return { file, result: { changed: false, workflow: file, settledDecisionIds: [] } };
+    }
+    const settledDecisionIds: string[] = [];
+    let decisionsChanged = false;
+    const updateMap = new Map((input.decisionUpdates ?? []).map(item => [item.decisionId, item]));
+    const decisions = file.decisions.map(decision => {
+      if (isUserResolvedDecision(decision)) return decision;
+      const explicit = updateMap.get(decision.id);
+      if (explicit) {
+        if (
+          decision.status === explicit.status
+          && (explicit.chosenOptionId === undefined || decision.chosenOptionId === explicit.chosenOptionId)
+          && decision.resolutionNote === explicit.resolutionNote
+        ) return decision;
+        decisionsChanged = true;
+        if (decision.status === "open") settledDecisionIds.push(decision.id);
+        return {
+          ...decision,
+          status: explicit.status,
+          actor: input.actor,
+          ...(explicit.chosenOptionId !== undefined ? { chosenOptionId: explicit.chosenOptionId } : {}),
+          resolutionNote: explicit.resolutionNote,
+          ...(explicit.evidence ?? input.evidence ? { evidence: explicit.evidence ?? input.evidence } : {}),
+          resolvedAt: nowIso,
+        };
+      }
+      if (input.convergeRemainingOpen && input.targetState === "delivered" && decision.status === "open") {
+        const chosen = decision.options.find(opt => opt.recommended)?.id ?? decision.chosenOptionId ?? null;
+        decisionsChanged = true;
+        settledDecisionIds.push(decision.id);
+        return {
+          ...decision,
+          status: "converged" as const,
+          actor: input.actor,
+          chosenOptionId: chosen,
+          resolutionNote: input.delivery?.summary || input.reason || "已随实现落地自动收敛", // i18n-ignore
+          ...(input.evidence ? { evidence: input.evidence } : {}),
+          resolvedAt: nowIso,
+        };
+      }
+      return decision;
+    });
+
+    const nextState = input.targetState ?? file.state;
+    const stateChanged = nextState !== file.state;
+    const delivery = input.targetState === "delivered"
+      ? designDeliverySchema.parse({
+          deliveredAt: input.delivery?.deliveredAt ?? nowIso,
+          ...(input.delivery?.commit ?? input.evidence?.commit ? { commit: input.delivery?.commit ?? input.evidence?.commit } : {}),
+          ...(input.delivery?.branch ? { branch: input.delivery.branch } : {}),
+          ...(input.delivery?.taskId ?? input.evidence?.taskId ? { taskId: input.delivery?.taskId ?? input.evidence?.taskId } : {}),
+          ...(input.delivery?.summary ? { summary: input.delivery.summary } : { summary: input.reason }),
+          actor: input.actor,
+        })
+      : file.delivery;
+
+    if (!stateChanged && !decisionsChanged) {
+      return { file, result: { changed: false, workflow: file, settledDecisionIds: [] } };
+    }
+    const audit: WorkflowTransitionAudit = {
+      id: `t-${randomBytes(4).toString("hex")}`,
+      from: file.state,
+      to: nextState,
+      actor: input.actor,
+      reason: input.reason,
+      ...(input.evidence ? { evidence: input.evidence } : {}),
+      ...(settledDecisionIds.length > 0 ? { settledDecisionIds } : {}),
+      at: nowIso,
+    };
+    const next: DesignWorkflowFile = {
+      ...file,
+      state: nextState,
+      decisions,
+      ...(delivery !== undefined ? { delivery } : {}),
+      lastActor: input.actor,
+      ...(input.actor === "user" ? { userLockedState: false } : {}),
+      stateHistory: appendAudit(file.stateHistory, audit),
+      updatedAt: nowIso,
+    };
+    return { file: next, result: { changed: true, workflow: next, settledDecisionIds } };
+  }, designKey, env);
+}
+
+/** One-click undo of the latest reconciler transition: restores `from` state, optionally reopens auto-settled decisions, and sets `userLockedState`. */
+export function undoLastReconcile(
+  root: string,
+  slug: string,
+  options: { reopenDecisions?: boolean } = {},
+  nowIso: string = new Date().toISOString(),
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ restoredState: DesignLifecycleState; reopenedDecisions: number; workflow: DesignWorkflowFile }> {
+  return updateWorkflow(root, slug, ({ file }) => {
+    const history = file.stateHistory ?? [];
+    let target: WorkflowTransitionAudit | null = null;
+    for (let i = history.length - 1; i >= 0; i--) {
+      const entry = history[i]!;
+      if (entry.actor === "reconciler" && entry.to === file.state) {
+        target = entry;
+        break;
+      }
+    }
+    if (!target) {
+      throw new DesignWorkflowError("INVALID_STATE", "没有可撤回的自动状态推进记录"); // i18n-ignore
+    }
+    const reopenSet = new Set(options.reopenDecisions !== false ? (target.settledDecisionIds ?? []) : []);
+    let reopenedDecisions = 0;
+    const decisions = file.decisions.map(decision => {
+      if (!reopenSet.has(decision.id) || isUserResolvedDecision(decision)) return decision;
+      reopenedDecisions += 1;
+      const { evidence: _e, resolutionNote: _n, ...rest } = decision;
+      return { ...rest, status: "open" as const, actor: "user" as const, chosenOptionId: null, resolvedAt: null };
+    });
+    const next: DesignWorkflowFile = {
+      ...file,
+      state: target.from,
+      decisions,
+      ...(target.to === "delivered" ? { delivery: null } : {}),
+      lastActor: "user",
+      userLockedState: true,
+      stateHistory: appendAudit(file.stateHistory, {
+        id: `t-${randomBytes(4).toString("hex")}`,
+        from: file.state,
+        to: target.from,
+        actor: "user",
+        reason: `撤回自动推进（${target.from} → ${target.to}）`, // i18n-ignore
+        at: nowIso,
+      }),
+      updatedAt: nowIso,
+    };
+    return { file: next, result: { restoredState: target.from, reopenedDecisions, workflow: next } };
+  }, designKey, env);
+}
+
+/** Agents register or update open decisions; a decision the person already resolved is never overwritten. */
+export function addDecision(
+  root: string,
+  slug: string,
+  decision: DesignDecision,
+  nowIso: string,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ decision: DesignDecision; workflow: DesignWorkflowFile }> {
+  const incoming = designDecisionSchema.parse(decision);
+  return updateWorkflow(root, slug, ({ file }) => {
+    const index = file.decisions.findIndex((candidate) => candidate.id === incoming.id);
+    if (index >= 0) {
+      const existing = file.decisions[index]!;
+      if (isUserResolvedDecision(existing)) {
+        throw new DesignWorkflowError("DECISION_RESOLVED", `决策 ${incoming.id} 已由用户拍板，Agent 不能覆盖`); // i18n-ignore
+      }
+      const updated: DesignDecision = {
+        ...incoming,
+        status: existing.status === "open" ? "open" : existing.status,
+        createdAt: existing.createdAt,
+        resolvedAt: existing.resolvedAt,
+        chosenOptionId: existing.chosenOptionId,
+        resolutionNote: existing.resolutionNote,
+        ...(existing.actor ? { actor: existing.actor } : {}),
+        ...(existing.evidence ? { evidence: existing.evidence } : {}),
+      };
+      const decisions = [...file.decisions];
+      decisions[index] = updated;
+      const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
+      return { file: next, result: { decision: updated, workflow: next } };
+    }
+    if (incoming.status !== "open") {
+      throw new DesignWorkflowError("INVALID_DECISION_STATE", "Agent 只能登记未拍板的决策"); // i18n-ignore
+    }
+    const decisions = [...file.decisions, incoming];
+    const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
+    return { file: next, result: { decision: incoming, workflow: next } };
+  }, designKey, env);
+}
+
+/** Records (or replaces) one pending revision change; editing an approved design enters revising first. */
+export function recordRevisionChange(
+  root: string,
+  slug: string,
+  item: RevisionChangeItem,
+  nowIso: string,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ change: RevisionChangeItem; workflow: DesignWorkflowFile }> {
+  const parsed = revisionChangeItemSchema.parse(item);
+  return updateWorkflow(root, slug, ({ file }) => {
+    let base = file;
+    if (base.state === "approved" && base.activeBaseline) {
+      base = { ...base, state: "revising", workingVersion: nextMinorVersion(base.activeBaseline) };
+    }
+    if (base.state !== "revising") {
+      throw new DesignWorkflowError("INVALID_STATE", `只能在 revising 阶段记录变更，当前为 ${base.state}`); // i18n-ignore
+    }
+    const pending = [...base.pendingChanges];
+    const index = parsed.artboardId === undefined ? -1 : pending.findIndex((candidate) => candidate.artboardId === parsed.artboardId);
+    if (index >= 0) pending[index] = parsed;
+    else pending.push(parsed);
+    const next: DesignWorkflowFile = { ...base, pendingChanges: pending.slice(-60), updatedAt: nowIso };
+    return { file: next, result: { change: parsed, workflow: next } };
+  }, designKey, env);
+}
+
+export interface MarkSyncedInput {
+  baselineVersion: string;
+  agentId: string;
+  requestId: string;
+}
+
+export function markRevisionSynced(
+  root: string,
+  slug: string,
+  input: MarkSyncedInput,
+  nowIso: string,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<DesignWorkflowFile> {
+  return updateWorkflow(root, slug, ({ file }) => {
+    if ((file.processedRequestIds ?? []).includes(input.requestId)) return { file, result: file };
+    const index = file.baselines.findIndex((baseline) => baseline.version === input.baselineVersion);
+    const baseline = file.baselines[index];
+    if (!baseline) throw new DesignWorkflowError("BASELINE_NOT_FOUND", `找不到基线 ${input.baselineVersion}`); // i18n-ignore
+    const syncedAgentIds = baseline.syncedAgentIds.includes(input.agentId)
+      ? baseline.syncedAgentIds
+      : [...baseline.syncedAgentIds, input.agentId];
+    const baselines = [...file.baselines];
+    baselines[index] = { ...baseline, syncedAgentIds };
+    const next: DesignWorkflowFile = {
+      ...file,
+      baselines,
+      updatedAt: nowIso,
+      processedRequestIds: appendRequestId(file, input.requestId),
+    };
+    return { file: next, result: next };
+  }, designKey, env);
+}

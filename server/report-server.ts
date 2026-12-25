@@ -17,6 +17,8 @@ import {
   exportRecordSchema, shareHostConfigSchema, type ExportRecord, type ShareHostCandidate, type ShareHostConfig,
 } from "../shared/report";
 import { renderShareHubHtml, type ShareHubItem } from "../shared/share-hub-html";
+import { currentLanguage } from "../shared/i18n";
+import { t } from "../shared/text";
 import { atomicWriteJson } from "./atomic-io";
 import { withFileLock } from "./file-lock";
 
@@ -67,22 +69,24 @@ function firstLanIPv4(ifaces: ReturnType<typeof networkInterfaces> = networkInte
 
 export function assertBindHost(host: string): string {
   const value = host.trim();
-  if (FORBIDDEN_HOSTS.has(value) || !ipaddr.IPv4.isValid(value)) throw new Error(`拒绝监听非具体 IPv4 地址：${value || "(空)"}`); // i18n-ignore
+  if (FORBIDDEN_HOSTS.has(value) || !ipaddr.IPv4.isValid(value)) {
+    throw new Error(t("serverReport.refuseNonSpecificHost", { host: value || t("serverReport.emptyHost") }));
+  }
   return value;
 }
 
 export function selectReportHost(options: HostSelectionOptions = {}): string {
   if (options.local) {
-    if (options.host && options.host !== "127.0.0.1") throw new Error("--local 不能与不同的 --host 同时使用"); // i18n-ignore
+    if (options.host && options.host !== "127.0.0.1") throw new Error(t("serverReport.localConflictHost"));
     return "127.0.0.1";
   }
   const explicit = options.host?.trim();
   if (explicit) {
-    if (explicit === "127.0.0.1" || explicit === "::1") throw new Error("绑定 127.0.0.1 需要显式使用 --local"); // i18n-ignore
+    if (explicit === "127.0.0.1" || explicit === "::1") throw new Error(t("serverReport.loopbackRequiresLocal"));
     return assertBindHost(explicit);
   }
   const lan = firstLanIPv4();
-  if (!lan) throw new Error("未找到可用的局域网 IPv4 地址；请使用 --local 或 --host 指定地址"); // i18n-ignore
+  if (!lan) throw new Error(t("serverReport.noLanIpv4"));
   return assertBindHost(lan);
 }
 
@@ -320,6 +324,16 @@ function createRequestHandler(
     const rawUrl = req.url ?? "/";
     if (rawUrl.length > 8192) { sendText(res, 404, "Not Found\n"); return; }
     const rawPath = rawUrl.split("?")[0] ?? "/";
+    const redirectLangQuery = (() => {
+      const qIdx = rawUrl.indexOf("?");
+      if (qIdx === -1) return "";
+      const params = new URLSearchParams(rawUrl.slice(qIdx + 1));
+      const langParam = params.get("lang")?.trim().toLowerCase();
+      if (!langParam) return "";
+      if (langParam === "en" || langParam.startsWith("en-")) return "?lang=en";
+      if (langParam === "zh" || langParam.startsWith("zh-")) return "?lang=zh-CN";
+      return "";
+    })();
     if (rawPath === HEALTH_PATH) {
       res.statusCode = 200;
       res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -335,7 +349,7 @@ function createRequestHandler(
       }
       if (rawPath === "/s") {
         res.statusCode = 302;
-        res.setHeader("Location", "/s/");
+        res.setHeader("Location", `/s/${redirectLangQuery}`);
         res.end();
         return;
       }
@@ -357,7 +371,7 @@ function createRequestHandler(
     const restRaw = slash === -1 ? "" : afterPrefix.slice(slash);
     if (restRaw === "") {
       res.statusCode = 302;
-      res.setHeader("Location", `/s/${shareId}/`);
+      res.setHeader("Location", `/s/${shareId}/${redirectLangQuery}`);
       res.end();
       return;
     }
@@ -441,15 +455,15 @@ function listenOn(server: http.Server, host: string, port: number): Promise<numb
   return new Promise((resolve, reject) => {
     const fail = (error: NodeJS.ErrnoException) => {
       server.off("listening", ready);
-      if (error.code === "EADDRINUSE") reject(new Error(`无法监听 ${host}:${port}：端口已被占用`)); // i18n-ignore
-      else if (error.code === "EADDRNOTAVAIL") reject(new Error(`无法监听 ${host}:${port}：本机没有该地址`)); // i18n-ignore
-      else reject(new Error(`无法监听 ${host}:${port}：${error.message}`)); // i18n-ignore
+      if (error.code === "EADDRINUSE") reject(new Error(t("serverReport.portInUse", { host, port })));
+      else if (error.code === "EADDRNOTAVAIL") reject(new Error(t("serverReport.addrNotAvailable", { host, port })));
+      else reject(new Error(t("serverReport.listenFailed", { host, port, message: error.message })));
     };
     const ready = () => {
       server.off("error", fail);
       const address = server.address();
       if (address && typeof address === "object") resolve(address.port);
-      else reject(new Error("服务器未能取得监听端口")); // i18n-ignore
+      else reject(new Error(t("serverReport.noListenPort")));
     };
     server.once("error", fail);
     server.once("listening", ready);
@@ -467,7 +481,7 @@ function closeServer(server: http.Server): Promise<void> {
 
 function validatePort(port: number | undefined): number {
   const value = port ?? DEFAULT_REPORT_PORT;
-  if (!Number.isInteger(value) || value < 0 || value > 65535) throw new Error(`端口不合法：${port}`); // i18n-ignore
+  if (!Number.isInteger(value) || value < 0 || value > 65535) throw new Error(t("serverReport.invalidPort", { port: String(port) }));
   return value;
 }
 
@@ -486,7 +500,7 @@ async function pickReportPort(bindHost: string, start = DEFAULT_REPORT_PORT, end
     ...(bindHost === "127.0.0.1" ? { host: "127.0.0.1" } : {}),
     port: portNumbers(start, end),
   }).catch(() => -1);
-  if (picked < start || picked > end) throw new Error(`端口 ${start}-${end} 均已被占用`); // i18n-ignore
+  if (picked < start || picked > end) throw new Error(t("serverReport.portRangeInUse", { start, end }));
   return picked;
 }
 
@@ -531,11 +545,11 @@ export interface ReportServerHandle {
 export async function createReportServer(options: ReportServerOptions): Promise<ReportServerHandle> {
   const dir = path.resolve(options.dir);
   const info = await stat(dir).catch(() => null);
-  if (!info?.isDirectory()) throw new Error(`导出目录不存在：${options.dir}`); // i18n-ignore
+  if (!info?.isDirectory()) throw new Error(t("serverReport.exportDirMissing", { dir: options.dir }));
   const host = assertBindHost(options.host);
   const port = await resolvePort(host, options.port);
   const shareId = options.shareId ?? randomBytes(16).toString("hex");
-  if (!SHARE_ID.test(shareId)) throw new Error("shareId 必须是 32 位小写十六进制字符串（128 bit）"); // i18n-ignore
+  if (!SHARE_ID.test(shareId)) throw new Error(t("serverReport.invalidShareId"));
   const server = http.createServer(
     createRequestHandler(shareIdValue => shareIdValue === shareId ? dir : null, undefined, { host, bindHost: host }),
   );
@@ -621,9 +635,20 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
   const renderHubIndex: HubIndexRenderer = async (req, validatedHost) => {
     const items = await collectHubItems(root);
     const trustedHost = validatedHost || `${host}:${actualPort}`;
-    const rawPath = (req.url ?? "/").split("?")[0] ?? "/";
+    const rawUrl = req.url ?? "/";
+    const queryIndex = rawUrl.indexOf("?");
+    const rawPath = queryIndex === -1 ? rawUrl : rawUrl.slice(0, queryIndex);
+    const query = queryIndex === -1 ? "" : rawUrl.slice(queryIndex + 1);
+    const langParam = new URLSearchParams(query).get("lang")?.trim().toLowerCase() ?? "";
+    const lang: "zh-CN" | "en" = langParam === "en" || langParam.startsWith("en-")
+      ? "en"
+      : langParam === "zh" || langParam === "zh-cn" || langParam.startsWith("zh-")
+        ? "zh-CN"
+        : currentLanguage().toLowerCase().startsWith("en")
+          ? "en"
+          : "zh-CN";
     const sharePrefix = rawPath === "/s/" || rawPath === "/s/index.html" ? "" : "s/";
-    return renderShareHubHtml(items, { baseUrl: `http://${trustedHost}`, sharePrefix });
+    return renderShareHubHtml(items, { baseUrl: `http://${trustedHost}`, sharePrefix, lang });
   };
   const server = http.createServer(
     createRequestHandler(shareId => resolveServingDir(root, shareId), renderHubIndex, { host, bindHost, root }),
@@ -672,14 +697,14 @@ export function listShareHostCandidates(ifaces: ReturnType<typeof networkInterfa
       if (entry.internal || entry.family !== "IPv4" || ipv4Range(entry.address) === "linkLocal" || seen.has(entry.address)) continue;
       seen.add(entry.address);
       if (VIRTUAL_INTERFACE.test(name)) {
-        virtual.push({ address: entry.address, kind: "virtual", label: `虚拟网卡 ${name}` }); // i18n-ignore
+        virtual.push({ address: entry.address, kind: "virtual", label: t("serverReport.nicVirtual", { name }) });
       } else {
-        lan.push({ address: entry.address, kind: "lan", label: `局域网 ${name}`, private: isPrivateIPv4(entry.address) }); // i18n-ignore
+        lan.push({ address: entry.address, kind: "lan", label: t("serverReport.nicLan", { name }), private: isPrivateIPv4(entry.address) });
       }
     }
   }
   lan.sort((a, b) => Number(b.private) - Number(a.private));
-  return [...lan.map(({ private: _private, ...candidate }) => candidate), ...virtual, { address: "127.0.0.1", kind: "local", label: "本机" }]; // i18n-ignore
+  return [...lan.map(({ private: _private, ...candidate }) => candidate), ...virtual, { address: "127.0.0.1", kind: "local", label: t("serverReport.nicLocal") }];
 }
 
 export const reportServerStateSchema = z.object({
@@ -917,7 +942,7 @@ async function ensureHubServerUnlocked(options: EnsureHubOptions): Promise<HubSt
     return { host: existing.host, bindHost: existingBind, port: existing.port, reused: true };
   }
   const script = options.cliPath ?? process.argv[1];
-  if (!script || !/\.[cm]?[jt]s$/.test(script) || !(await stat(script).then(s => s.isFile(), () => false))) throw new Error("无法定位 notes CLI 入口，不能启动局域网服务"); // i18n-ignore
+  if (!script || !/\.[cm]?[jt]s$/.test(script) || !(await stat(script).then(s => s.isFile(), () => false))) throw new Error(t("serverReport.cliEntryMissing"));
   if (existing) await stopHubProcess(root).catch(() => undefined);
   await mkdir(root, { recursive: true });
   const readyFile = path.join(tmpdir(), `pn-report-ready-${randomUUID()}.json`);
@@ -936,10 +961,10 @@ async function ensureHubServerUnlocked(options: EnsureHubOptions): Promise<HubSt
   child.unref();
   const deadline = Date.now() + waitMs;
   while (Date.now() < deadline) {
-    if (spawnErrors.length) throw new Error(`启动局域网服务失败：${spawnErrors[0]!.message}`); // i18n-ignore
+    if (spawnErrors.length) throw new Error(t("serverReport.hubSpawnFailed", { message: spawnErrors[0]!.message }));
     if (exited !== null) {
       await unlink(readyFile).catch(() => undefined);
-      throw new Error(`局域网服务启动失败（退出码 ${exited}）`); // i18n-ignore
+      throw new Error(t("serverReport.hubExitFailed", { code: exited }));
     }
     const raw = await readFile(readyFile, "utf8").catch(() => null);
     if (raw) {
@@ -963,7 +988,7 @@ async function ensureHubServerUnlocked(options: EnsureHubOptions): Promise<HubSt
     }
   }
   await unlink(readyFile).catch(() => undefined);
-  throw new Error("局域网服务启动超时"); // i18n-ignore
+  throw new Error(t("serverReport.hubStartTimeout"));
 }
 
 /** Reuses a verified live hub bound exactly as configured, otherwise spawns a detached `notes report serve` hub and waits for it. */

@@ -9,7 +9,7 @@ import { Platform, Pressable, Text, TextInput, View, useWindowDimensions } from 
 import {
   defaultShareHostConfig, formatShareUrl, isShareHostUsable, toReportExportRpcInput,
   type ExportRecord, type ReportExportResult, type ShareHostCandidate, type ShareHostConfig,
-} from "../shared/report";
+} from "../shared/report-schema";
 import { reportExportRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "../shared/report-rpc";
 import { Banner, Button, Chip, EmptyState, Segmented, Skeleton, fontSize, hairline, radius, space, toneColor } from "./kit";
 

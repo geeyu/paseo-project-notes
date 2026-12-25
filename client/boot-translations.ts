@@ -1,30 +1,14 @@
 import * as paseoClient from "@getpaseo/plugin/client";
 import type { PluginTranslations } from "@getpaseo/plugin/client";
 import {
-  board as boardEn,
   boot as bootEn,
-  composer as composerEn,
-  designLibrary as designLibraryEn,
-  detail as detailEn,
-  editor as editorEn,
   files as filesEn,
-  launchUi as launchUiEn,
   schema as schemaEn,
-  spacePanelUi as spacePanelUiEn,
-  ui as uiEn,
 } from "../shared/locales/en.json";
 import {
-  board as boardZh,
   boot as bootZh,
-  composer as composerZh,
-  designLibrary as designLibraryZh,
-  detail as detailZh,
-  editor as editorZh,
   files as filesZh,
-  launchUi as launchUiZh,
   schema as schemaZh,
-  spacePanelUi as spacePanelUiZh,
-  ui as uiZh,
 } from "../shared/locales/zh-CN.json";
 import {
   kitDeferred as kitDeferredEn,
@@ -41,19 +25,59 @@ import {
   kitUi as kitUiZh,
 } from "../shared/locales/kit/zh-CN.json";
 
+/**
+ * Compact resident translation bundle for `index.client.tsx`:
+ * - Small namespaces used almost completely at boot (`boot`, `files`, `schema`, `kit*`) are imported directly.
+ * - Large view namespaces (`board`, `composer`, `designLibrary`, `detail`, `editor`, `launchUi`, `spacePanelUi`, `ui`)
+ *   carry ONLY the exact keys referenced by the resident stub, keeping ~30 KB of board/editor copy out of boot.
+ * - Parity against `shared/locales/{en,zh-CN}.json` is enforced by `tests/client-chunks.test.ts`.
+ */
 export const BOOT_RESOURCES = {
   en: {
-    board: boardEn,
+    board: {
+      cancel: "Cancel",
+      confirmDoneAction: "Mark as done",
+      confirmDoneWarning: "Mark \"{{title}}\" as done? The workflow will automatically close and archive its linked Space and session (you can reopen it from Completed).",
+      detail: "{{kind}} details",
+      operationFailed: "The operation did not finish. Try again.",
+      readFailed: "Records are temporarily unavailable",
+      taskNoun: "task",
+    },
     boot: bootEn,
-    composer: composerEn,
-    designLibrary: designLibraryEn,
-    detail: detailEn,
-    editor: editorEn,
+    composer: {
+      noteContext: "Source: note #{{id}}\n{{title}}{{body}}",
+    },
+    designLibrary: {
+      close: "Close",
+      loadFailed: "Could not load the design library: {{message}}",
+      noSpaceDesignBody: "Ask an agent in this Space to create a design canvas, or link a task first; designs from other Spaces are never mixed in.",
+      noSpaceDesignTitle: "No design in this Space yet",
+      noTaskDesignBody: "Once the design agent draws artboards in this task's session, they open here directly; other tasks' designs are never mixed in.",
+      noTaskDesignTitle: "No design for this task yet",
+      openLibrary: "Open design library",
+      switchDesign: "Switch design",
+    },
+    detail: {
+      noBody: "No body",
+    },
+    editor: {
+      body: "Body",
+      title: "Title",
+    },
     files: filesEn,
-    launchUi: launchUiEn,
+    launchUi: {
+      requestFailed: "The request did not complete. Try again.",
+    },
     schema: schemaEn,
-    spacePanelUi: spacePanelUiEn,
-    ui: uiEn,
+    spacePanelUi: {
+      close: "Close",
+      exitFullscreen: "Exit fullscreen",
+      fullscreen: "Fullscreen",
+      sheetExpandCollapse: "Expand or collapse",
+    },
+    ui: {
+      priority: "Important",
+    },
     kitDeferred: kitDeferredEn,
     kitLazy: kitLazyEn,
     kitText: kitTextEn,
@@ -61,17 +85,50 @@ export const BOOT_RESOURCES = {
     kitUi: kitUiEn,
   },
   "zh-CN": {
-    board: boardZh,
+    board: {
+      cancel: "取消", // i18n-ignore
+      confirmDoneAction: "确认完成", // i18n-ignore
+      confirmDoneWarning: "将「{{title}}」标记为已完成？按流程会自动结束并归档关联的 Space 与会话（可在「已完成」中重新打开）。", // i18n-ignore
+      detail: "{{kind}}详情", // i18n-ignore
+      operationFailed: "操作没有完成，请重试。", // i18n-ignore
+      readFailed: "暂时无法读取记录", // i18n-ignore
+      taskNoun: "任务", // i18n-ignore
+    },
     boot: bootZh,
-    composer: composerZh,
-    designLibrary: designLibraryZh,
-    detail: detailZh,
-    editor: editorZh,
+    composer: {
+      noteContext: "来源：记录 #{{id}}\n{{title}}{{body}}", // i18n-ignore
+    },
+    designLibrary: {
+      close: "关闭", // i18n-ignore
+      loadFailed: "加载设计库失败：{{message}}", // i18n-ignore
+      noSpaceDesignBody: "在这个 Space 里让 Agent 创建设计画板，或先绑定已有任务，设计稿会直接在这里打开；不会混入其他 Space 的设计。", // i18n-ignore
+      noSpaceDesignTitle: "当前 Space 还没有设计", // i18n-ignore
+      noTaskDesignBody: "在设计会话里让 Agent 画出画板后，会直接在这里打开；不会显示其他任务的设计。", // i18n-ignore
+      noTaskDesignTitle: "这个任务还没有设计", // i18n-ignore
+      openLibrary: "打开设计库", // i18n-ignore
+      switchDesign: "切换设计", // i18n-ignore
+    },
+    detail: {
+      noBody: "没有正文", // i18n-ignore
+    },
+    editor: {
+      body: "正文", // i18n-ignore
+      title: "标题", // i18n-ignore
+    },
     files: filesZh,
-    launchUi: launchUiZh,
+    launchUi: {
+      requestFailed: "请求未完成，请重试。", // i18n-ignore
+    },
     schema: schemaZh,
-    spacePanelUi: spacePanelUiZh,
-    ui: uiZh,
+    spacePanelUi: {
+      close: "关闭", // i18n-ignore
+      exitFullscreen: "退出全屏", // i18n-ignore
+      fullscreen: "全屏", // i18n-ignore
+      sheetExpandCollapse: "展开或收起", // i18n-ignore
+    },
+    ui: {
+      priority: "重点", // i18n-ignore
+    },
     kitDeferred: kitDeferredZh,
     kitLazy: kitLazyZh,
     kitText: kitTextZh,
@@ -91,10 +148,12 @@ export function sdkExport<K extends keyof typeof paseoClient>(name: K): (typeof 
   }
 }
 
-const defineSdkTranslations = sdkExport("defineTranslations");
-
-/** Paseo 0.22 native translations for the resident stub (boot, chat footer, dialogs, kit UI/time, and lazy-loader copy). */
-export const bootTranslations: PluginTranslations<BootResource> | null =
-  typeof defineSdkTranslations === "function"
+function createBootTranslations(): PluginTranslations<BootResource> | null {
+  const defineSdkTranslations = sdkExport("defineTranslations");
+  return typeof defineSdkTranslations === "function"
     ? defineSdkTranslations({ resources: BOOT_RESOURCES })
     : null;
+}
+
+/** Paseo 0.22 native translations for the resident stub (boot, chat footer, dialogs, kit UI/time, and lazy-loader copy). */
+export const bootTranslations: PluginTranslations<BootResource> | null = /* @__PURE__ */ createBootTranslations();

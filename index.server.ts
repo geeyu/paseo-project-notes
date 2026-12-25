@@ -51,6 +51,8 @@ import { workspaceRoot } from "./server/canvas/workspace";
 import { designKeyFromLabels } from "./server/canvas/repo";
 import { createDesignTools } from "./server/canvas/tools";
 import { createAdminTools } from "./server/admin-tools";
+import { AdminService, type AdminServiceDeps } from "./server/admin-service";
+import type { PmTaskInput } from "./shared/admin-contract";
 import { LinkStore } from "./server/links";
 import { designRef } from "./shared/links";
 import { ENABLED_LABEL } from "./shared/canvas/prompts";
@@ -104,9 +106,57 @@ export default function contribute(server: PluginServerContext) {
     launchTaskIdsForWorkspace: workspaceId => launches.taskIdsForWorkspace(workspaceId),
   });
   const onTaskDone = async (itemId: string) => { await reconciler.onTaskCompleted(itemId); };
+  const lifecycleState = typeof server.registerSettings === "function" ? server.registerSettings(lifecycleSettings) : null;
+  const lifecycle = new TaskLifecycle(launches, async () => {
+    const state = lifecycleState ? await lifecycleState.read() : null;
+    return state?.status === "ready" ? state.values : { archiveOnDone: true, restoreOnReopen: true };
+  }, { spaces, boards: store, links, onTaskDone, workflows: async () => (await workflows.read()).config });
+  const onTaskTransition: NonNullable<AdminServiceDeps["onTaskTransition"]> = event => {
+    const paseo = event.paseo;
+    if (!paseo) return;
+    if (event.deleted) lifecycle.scheduleDelete(event.itemId, paseo);
+    else if (event.restored) lifecycle.scheduleRestore(event.itemId, paseo);
+    else if (event.previousStatus !== event.nextStatus && (event.nextStatus === "todo" || event.nextStatus === "doing" || event.nextStatus === "done")) {
+      lifecycle.schedule(event.itemId, event.nextStatus, paseo);
+    }
+  };
   // Top-level interactive agents receive all 12 management + design tools; background/subagent helpers receive
   // strictly read-only tools (pm_overview, pm_query, pm_get) so they can inspect context without mutating the board.
-  const adminTools = createAdminTools({ boards: store, taxonomy, links, stateBus, onTaskDone, resolveCliPath: paseo => notesCliPath(paseo as never) });
+  const baseAdminTools = createAdminTools({ boards: store, taxonomy, links, stateBus, onTaskDone, resolveCliPath: paseo => notesCliPath(paseo as never) });
+  // Route pm_task through AdminService with onTaskTransition wired to TaskLifecycle so agent-driven
+  // status transitions / deletes / restores trigger Space archival & restoration identically to UI writes.
+  const adminTools = baseAdminTools.map(tool => (
+    tool.name !== "pm_task"
+      ? tool
+      : {
+        ...tool,
+        async execute(input: unknown, context: Parameters<typeof tool.execute>[1]) {
+          const { agent, paseo } = context;
+          try {
+            const service = new AdminService({
+              boards: store,
+              taxonomy,
+              links,
+              stateBus,
+              onTaskDone,
+              onTaskTransition,
+              resolveCliPath: () => notesCliPath(paseo as never),
+            });
+            const data = await service.mutateTask(input as PmTaskInput, {
+              workspaceId: agent.workspaceId,
+              agentId: agent.id,
+              cwd: agent.cwd,
+              parentAgentId: agent.parentAgentId ?? null,
+              background: Boolean(agent.background),
+              paseo,
+            });
+            return { text: JSON.stringify(data, null, 2), structuredContent: data };
+          } catch (error) {
+            return { text: error instanceof Error ? error.message : String(error), isError: true };
+          }
+        },
+      }
+  ));
   const readOnlyToolNames = new Set(["pm_overview", "pm_query", "pm_get"]);
   const readOnlyAdminTools = adminTools.filter(tool => readOnlyToolNames.has(tool.name));
   const adminToolNames = new Set(adminTools.map(tool => tool.name));
@@ -160,11 +210,6 @@ export default function contribute(server: PluginServerContext) {
       ...(appendSystemPrompt !== undefined ? { appendSystemPrompt } : {}),
     };
   }) : () => undefined;
-  const lifecycleState = typeof server.registerSettings === "function" ? server.registerSettings(lifecycleSettings) : null;
-  const lifecycle = new TaskLifecycle(launches, async () => {
-    const state = lifecycleState ? await lifecycleState.read() : null;
-    return state?.status === "ready" ? state.values : { archiveOnDone: true, restoreOnReopen: true };
-  }, { spaces, boards: store, links, onTaskDone, workflows: async () => (await workflows.read()).config });
   const composer = new ComposerLibrary(store, projects);
   // One ledger for every prompt sent to an existing agent, sent now or queued for 「等这一轮结束再发」, in one file beside
   // the boards, kept across reloads. It plans a send now again from the daemon's provider config. After a reload it has

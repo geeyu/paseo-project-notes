@@ -1,5 +1,7 @@
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import * as paseoPlugin from "@getpaseo/plugin";
 import * as reactQuery from "@tanstack/react-query";
@@ -9,22 +11,36 @@ import * as ts from "typescript";
 import { describe, expect, it } from "vitest";
 import * as zod from "zod";
 // @ts-expect-error - plain ESM build script, no type declarations.
-import { renderChunk, root } from "../scripts/build-client-chunks.mjs";
+import { HOST_EXTERNALS, renderChunk, root } from "../scripts/build-client-chunks.mjs";
+import { BOOT_RESOURCES } from "../client/boot-translations";
 import { PREVIEW_SOURCE } from "../client/canvas/generated/preview-source";
 import { RUNTIME_SOURCE } from "../client/canvas/generated/runtime-source";
 import { CANVAS_CHUNK } from "../shared/generated/canvas-chunk-manifest";
-import { DESIGN_CHUNK } from "../shared/generated/design-chunk-manifest";
+import { DESIGN_DESKTOP_CHUNK } from "../shared/generated/design-desktop-chunk-manifest";
+import { DESIGN_MOBILE_CHUNK } from "../shared/generated/design-mobile-chunk-manifest";
 import { PROMPT_CHUNK } from "../shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "../shared/generated/quick-chunk-manifest";
 import { UI_CHUNK } from "../shared/generated/ui-chunk-manifest";
 import { getClientChunk } from "../shared/ui-chunk";
+import { CLIENT_CHUNK_REPLY_BYTES, createClientChunkHandler, splitReply } from "../server/client-chunks";
 import { registerClientChunks } from "../server/ui-chunk";
+import en from "../shared/locales/en.json";
+import zh from "../shared/locales/zh-CN.json";
+import kitEn from "../shared/locales/kit/en.json";
+import kitZh from "../shared/locales/kit/zh-CN.json";
 
 /**
  * The host serves `server/generated/*-chunk.txt` and caches it by the manifest hash, so a committed product that no
  * longer matches its source would ship stale UI. Re-bundling here fails the suite until `npm run build:client` runs.
  */
-const manifests: Record<string, { name: string; hash: string; api: number; bytes: number }> = { ui: UI_CHUNK, design: DESIGN_CHUNK, prompt: PROMPT_CHUNK, quick: QUICK_CHUNK, canvas: CANVAS_CHUNK };
+const manifests: Record<string, { name: string; hash: string; api: number; bytes: number }> = {
+  ui: UI_CHUNK,
+  "design-desktop": DESIGN_DESKTOP_CHUNK,
+  "design-mobile": DESIGN_MOBILE_CHUNK,
+  prompt: PROMPT_CHUNK,
+  quick: QUICK_CHUNK,
+  canvas: CANVAS_CHUNK,
+};
 const chunks: { name: string; entry: string; manifest: string; api: number }[] = JSON.parse(await readFile(join(root, "client-chunks.json"), "utf8"));
 
 function hasAsyncKeyword(source: string): boolean {
@@ -42,12 +58,39 @@ function hasAsyncKeyword(source: string): boolean {
   return found;
 }
 
+async function bundleInputs(entry: string): Promise<string[]> {
+  const result = await build({
+    absWorkingDir: root,
+    entryPoints: [entry],
+    bundle: true,
+    write: false,
+    format: "cjs",
+    platform: "neutral",
+    mainFields: ["module", "main"],
+    target: ["es2020"],
+    supported: { "async-await": false },
+    jsx: "automatic",
+    charset: "utf8",
+    external: HOST_EXTERNALS,
+    metafile: true,
+    logLevel: "silent",
+  });
+  return Object.keys(result.metafile.inputs);
+}
+
 describe("client chunks", () => {
-  it("iframe runtimes: committed runtime-source.ts and preview-source.ts match live esbuild output", async () => {
-    const runtimes = [
+  it("iframe runtimes: committed runtime-source.ts, preview-source.ts, and share-runtime-source.ts (when present) match live esbuild output", async () => {
+    const runtimes: Array<{ entry: string; committed: string | undefined; name: string }> = [
       { entry: "client/canvas/iframe-runtime/desktop.ts", committed: RUNTIME_SOURCE, name: "RUNTIME_SOURCE" },
       { entry: "client/canvas/iframe-runtime/mobile.ts", committed: PREVIEW_SOURCE, name: "PREVIEW_SOURCE" },
-    ] as const;
+    ];
+    const shareEntry = "client/canvas/share-runtime/index.ts";
+    if (existsSync(join(root, shareEntry))) {
+      const shareOut = join(root, "shared", "canvas", "generated", "share-runtime-source.ts");
+      expect(existsSync(shareOut), "shared/canvas/generated/share-runtime-source.ts missing; run npm run build:client").toBe(true);
+      const shareMod = (await import(/* @vite-ignore */ pathToFileURL(shareOut).href)) as { SHARE_RUNTIME_SOURCE?: string };
+      runtimes.push({ entry: shareEntry, committed: shareMod.SHARE_RUNTIME_SOURCE, name: "SHARE_RUNTIME_SOURCE" });
+    }
     for (const rt of runtimes) {
       const result = await build({
         absWorkingDir: root,
@@ -127,6 +170,59 @@ describe("client chunks", () => {
     });
   }
 
+  it("isolates design-mobile from desktop workbench / DesktopDemo / RUNTIME_SOURCE and keeps it lean", async () => {
+    const mobileCode = await readFile(join(root, "server", "generated", "design-mobile-chunk.txt"), "utf8");
+    const desktopCode = await readFile(join(root, "server", "generated", "design-desktop-chunk.txt"), "utf8");
+    const mobileInputs = await bundleInputs("design-mobile-chunk.client.tsx");
+    const desktopInputs = await bundleInputs("design-desktop-chunk.client.tsx");
+
+    expect(mobileInputs).not.toContain("client/canvas/desktop-workspace.tsx");
+    expect(mobileInputs).not.toContain("client/canvas/desktop-demo.tsx");
+    expect(mobileInputs).not.toContain("client/canvas/desktop-present.tsx");
+    expect(mobileInputs).not.toContain("client/canvas/generated/runtime-source.ts");
+    expect(mobileInputs).not.toContain("client/canvas/load-canvas-chunk.ts");
+    expect(mobileCode).not.toContain("DesktopWorkspace");
+    expect(mobileCode).not.toContain("DesktopDemo");
+    expect(mobileCode).not.toContain("RUNTIME_SOURCE");
+    expect(mobileCode).not.toContain(RUNTIME_SOURCE.slice(0, 120));
+
+    expect(desktopInputs).not.toContain("client/canvas/mobile.tsx");
+    expect(desktopInputs).not.toContain("client/canvas/generated/preview-source.ts");
+    expect(desktopCode).not.toContain("MobileCanvasPanel");
+
+    // Legacy monolithic design-chunk was ~538 KB; split mobile chunk stays well below 320 KB and smaller than desktop.
+    expect(DESIGN_MOBILE_CHUNK.bytes).toBeLessThan(320_000);
+    expect(DESIGN_MOBILE_CHUNK.bytes).toBeLessThan(DESIGN_DESKTOP_CHUNK.bytes);
+  });
+
+  it("keeps design-share-html.ts and HTML report renderers out of ui-chunk and index.client.tsx", async () => {
+    const uiInputs = await bundleInputs("ui-chunk.client.tsx");
+    const bootInputs = await bundleInputs("index.client.tsx");
+    const uiCode = await readFile(join(root, "server", "generated", "ui-chunk.txt"), "utf8");
+
+    expect(uiInputs).not.toContain("shared/design-share-html.ts");
+    expect(uiInputs).not.toContain("shared/report.ts");
+    expect(bootInputs).not.toContain("shared/design-share-html.ts");
+    expect(bootInputs).not.toContain("shared/report.ts");
+    expect(uiCode).not.toContain("design-share-frame/1");
+    expect(uiCode).not.toContain("design-share-boot/1");
+  });
+
+  it("keeps compact BOOT_RESOURCES strictly synchronized with canonical en and zh-CN catalogs", () => {
+    const canonical = {
+      en: { ...en, ...kitEn } as Record<string, Record<string, string>>,
+      "zh-CN": { ...zh, ...kitZh } as Record<string, Record<string, string>>,
+    };
+    for (const locale of ["en", "zh-CN"] as const) {
+      const bootSections = BOOT_RESOURCES[locale] as Record<string, Record<string, string>>;
+      for (const [section, entries] of Object.entries(bootSections)) {
+        for (const [key, value] of Object.entries(entries)) {
+          expect(value, `BOOT_RESOURCES[${locale}].${section}.${key} drifted from canonical locale`).toBe(canonical[locale][section]?.[key]);
+        }
+      }
+    }
+  });
+
   it("accepts and serves every configured chunk through the getClientChunk RPC schema and server handler", async () => {
     let handler: ((input: unknown) => Promise<unknown>) | undefined;
     registerClientChunks({
@@ -144,6 +240,39 @@ describe("client chunks", () => {
       expect(parsedOutput.name).toBe(chunk.name);
       expect(parsedOutput.hash).toBe(manifest.hash);
       expect(parsedOutput.code.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("partitions and reassembles every real UTF-8 chunk through createClientChunkHandler within reply byte budgets", async () => {
+    const loaded = await Promise.all(chunks.map(async chunk => ({
+      ...manifests[chunk.name]!,
+      code: await readFile(join(root, "server", "generated", `${chunk.name}-chunk.txt`), "utf8"),
+    })));
+    const realHandler = createClientChunkHandler(loaded);
+
+    for (const item of loaded) {
+      const firstInput = getClientChunk.input.parse({ name: item.name, hash: item.hash, part: 0 });
+      const firstOutput = getClientChunk.output.parse(realHandler(firstInput));
+      expect(Buffer.byteLength(JSON.stringify(firstOutput))).toBeLessThanOrEqual(CLIENT_CHUNK_REPLY_BYTES);
+      const parts = [firstOutput.code];
+      for (let part = 1; part < firstOutput.parts; part += 1) {
+        const nextInput = getClientChunk.input.parse({ name: item.name, hash: item.hash, part });
+        const nextOutput = getClientChunk.output.parse(realHandler(nextInput));
+        expect(nextOutput.part).toBe(part);
+        expect(nextOutput.parts).toBe(firstOutput.parts);
+        expect(Buffer.byteLength(JSON.stringify(nextOutput))).toBeLessThanOrEqual(CLIENT_CHUNK_REPLY_BYTES);
+        parts.push(nextOutput.code);
+      }
+      expect(parts.join("")).toBe(item.code);
+    }
+
+    // Explicit UTF-8 Chinese + emoji surrogate-pair boundary check for splitReply.
+    const utf8Sample = "设计稿看板中文测试🎨🚀\"\\".repeat(200);
+    const sliced = splitReply(utf8Sample, 128);
+    expect(sliced.length).toBeGreaterThan(10);
+    expect(sliced.join("")).toBe(utf8Sample);
+    for (const part of sliced) {
+      expect(Buffer.byteLength(JSON.stringify(part)) - 2).toBeLessThanOrEqual(128);
     }
   });
 });

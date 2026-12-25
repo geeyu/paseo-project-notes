@@ -164,6 +164,37 @@ export function renderEdgesSvg(opts: RenderEdgesOptions): void {
   }
   svg.style.display = "block";
 
+  // Give the SVG an explicit world-space bounding box and matching 1:1 viewBox covering
+  // every connected artboard plus Bézier tension/label margin. A 1x1 overflow:visible SVG
+  // gets sub-pixel culled by Blink/Skia when zoomed below ~50%.
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  for (const conn of connections) {
+    const fromRect = rects.get(conn.from);
+    const toRect = rects.get(conn.to);
+    if (!fromRect || !toRect) continue;
+    minX = Math.min(minX, fromRect.x, toRect.x);
+    minY = Math.min(minY, fromRect.y, toRect.y);
+    maxX = Math.max(maxX, fromRect.x + fromRect.width, toRect.x + toRect.width);
+    maxY = Math.max(maxY, fromRect.y + fromRect.height, toRect.y + toRect.height);
+  }
+  if (!Number.isFinite(minX)) {
+    svg.style.display = "none";
+    return;
+  }
+  const pad = 320;
+  const vx = Math.floor(minX - pad);
+  const vy = Math.floor(minY - pad);
+  const vw = Math.max(1, Math.ceil(maxX - minX + pad * 2));
+  const vh = Math.max(1, Math.ceil(maxY - minY + pad * 2));
+  svg.style.left = `${vx}px`;
+  svg.style.top = `${vy}px`;
+  svg.style.width = `${vw}px`;
+  svg.style.height = `${vh}px`;
+  svg.setAttribute("viewBox", `${vx} ${vy} ${vw} ${vh}`);
+
   const defs = doc.createElementNS(SVG_NS, "defs");
   for (const [key, stroke] of Object.entries(palette)) {
     const marker = doc.createElementNS(SVG_NS, "marker");

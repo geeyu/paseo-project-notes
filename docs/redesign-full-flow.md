@@ -1,3 +1,7 @@
+> **归档说明（Archive Notice）**  
+> 本文档为 **v0.22 前的历史设计草稿**，仅保留作为设计演进讨论素材与背景参考，不代表现行实现全貌。  
+> 现行权威规范与使用说明请查阅 [`README.md`](../README.md) 与 [`skills/project-notes/SKILL.md`](../skills/project-notes/SKILL.md)。
+
 # 项目插件 · 全链路重设计（Space 复用 + 工作流配置化）
 
 状态：设计稿，未施工。2026-12-17。

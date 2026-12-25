@@ -4,7 +4,7 @@ import {
   type FromRuntime,
   fromRuntimeSchema,
 } from "../../shared/canvas/runtime-protocol";
-import { buildSrcdocBootScript, type SrcdocBootOptions } from "./boot-script";
+import { buildSrcdocBootScript, type SrcdocBootOptions } from "../../shared/canvas/boot-script";
 import { injectHead } from "./csp";
 import { PREVIEW_SOURCE } from "./generated/preview-source";
 

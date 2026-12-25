@@ -10,7 +10,7 @@ import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot, type NoteKind, type TaskStatus } from "../shared/board";
 import { DetailMarkButtons, NoteDetail, detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail";
 import { WideSheet } from "./wide-sheet";
-import { defaultShareHostConfig, toReportExportRpcInput, type AttachedReportSummary, type DesignLibraryEntryView, type ExportRecord, type ShareHostCandidate, type ShareHostConfig } from "../shared/report";
+import { defaultShareHostConfig, toReportExportRpcInput, type AttachedReportSummary, type DesignLibraryEntryView, type ExportRecord, type ShareHostCandidate, type ShareHostConfig } from "../shared/report-schema";
 import { reportExportRpc, reportListRpc } from "../shared/report-rpc";
 import { EditorForm, editorFor } from "./editor";
 import { ActionMenu, Banner, Button, Chip, ChipBar, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, space, toneColor, withAlpha, type MenuAction } from "./kit";
@@ -248,7 +248,10 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         onRemove: () => setSelection({ kind: "all" }),
       }
     : null;
-  const viewLabels = (value: BoardView) => value === "design" ? t("designLibrary.title") : kindNoun(value);
+  const viewLabels = (value: BoardView) => value === "design" ? t("designLibrary.title")
+    : value === "task" ? t("library.tasks")
+    : value === "prompt" ? t("library.prompts")
+    : t("library.ideas");
   const viewIcons = (value: BoardView) => value === "design" ? "LayoutGrid" : KIND_ICONS[value];
   const viewTone = (value: BoardView) => value === "design" ? "green" as const : KIND_TONES[value];
   const galleryDesigns = useMemo(() => rawDesigns.filter(design => design.kind !== "report" && design.key !== "reports"), [rawDesigns]);
@@ -431,7 +434,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     testID="filter-bar-toggle" onPress={() => setFilterBarOpen(value => !value)} />;
   const kindSegmented = <Segmented theme={theme} size="sm" value={view === "prompt" ? "" : view} accessibilityLabel={t("boardShell.kindLabel")}
     options={[
-      { value: "task", label: t("board.taskNoun"), count: kindCounts.task },
+      { value: "task", label: t("library.tasks"), count: kindCounts.task },
       { value: "design", label: t("designLibrary.title"), count: designCountForFilter },
       { value: "idea", label: t("library.ideas"), count: kindCounts.idea },
     ]} onChange={next => { if (next) switchView(next as BoardView); }} />;
@@ -490,7 +493,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     {sync}{create}{more}
   </Toolbar>;
   const kindActions: MenuAction[] = [
-    { key: "kind-task", label: `${t("board.taskNoun")} (${kindCounts.task})`, icon: KIND_ICONS.task, onPress: () => { switchView("task"); setKindMenuOpen(false); } },
+    { key: "kind-task", label: `${t("library.tasks")} (${kindCounts.task})`, icon: KIND_ICONS.task, onPress: () => { switchView("task"); setKindMenuOpen(false); } },
     { key: "kind-design", label: `${t("designLibrary.title")} (${designCountForFilter})`, icon: "LayoutGrid", onPress: () => { switchView("design"); setKindMenuOpen(false); } },
     { key: "kind-idea", label: `${t("library.ideas")} (${kindCounts.idea})`, icon: KIND_ICONS.idea, onPress: () => { switchView("idea"); setKindMenuOpen(false); } },
     { key: "kind-prompt", label: `${t("library.prompts")} (${kindCounts.prompt})`, icon: KIND_ICONS.prompt, onPress: () => { switchView("prompt"); setKindMenuOpen(false); } },

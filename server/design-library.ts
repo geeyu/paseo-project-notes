@@ -17,6 +17,8 @@ import {
   reportsFileSchema,
   type AttachedReportMeta,
 } from "../shared/canvas/design";
+import { currentLanguage } from "../shared/i18n";
+import { t } from "../shared/text";
 import { atomicWriteJson, statKey } from "./atomic-io";
 import { externalLockFile, withPathLock } from "./path-lock";
 import { pluginDataRoot } from "./store";
@@ -140,16 +142,18 @@ export const REPORT_LIBRARY_KEY = "reports";
 
 /** Resolves a design folder by key + slug inside the single flat library. */
 export async function resolveDesignFolder(key: string, slug: string, env: Record<string, string | undefined> = process.env): Promise<{ dir: string; live: boolean; kind?: "report" } | null> {
-  const safeKey = assertSafeSegment(key, "设计库 key"); // i18n-ignore
-  const safeSlug = assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+  const safeKey = assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
+  const safeSlug = assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
   const dir = path.join(designLibraryRoot(env), safeKey, safeSlug);
   if (!(await stat(dir).catch(() => null))?.isDirectory()) return null;
   const manifest = await readDesignFolderManifest(dir);
   return { dir, live: true, ...(safeKey === REPORT_LIBRARY_KEY || manifest?.kind === "report" ? { kind: "report" } : {}) };
 }
 
-export function assertSafeSegment(value: string, label: string): string { // i18n-ignore
-  if (!SEGMENT.test(value) || value === "." || value === "..") throw new Error(`非法的${label}：${value}`); // i18n-ignore
+export function assertSafeSegment(value: string, label: string): string {
+  if (!SEGMENT.test(value) || value === "." || value === "..") {
+    throw new Error(t("serverDesign.invalidSegment", { label, value }));
+  }
   return value;
 }
 
@@ -447,10 +451,10 @@ export class DesignLibrary {
   }
 
   private targetDir(key: string, slug: string): { key: string; slug: string; dir: string; absolute: string } {
-    assertSafeSegment(key, "设计库 key"); // i18n-ignore
-    assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+    assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
+    assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
     const absolute = path.resolve(this.root, key, slug);
-    if (!isInside(this.root, absolute)) throw new Error(`路径越界：${key}/${slug}`); // i18n-ignore
+    if (!isInside(this.root, absolute)) throw new Error(t("serverDesign.pathOutOfBounds", { path: `${key}/${slug}` }));
     return { key, slug, dir: `${key}/${slug}`, absolute };
   }
 
@@ -480,7 +484,7 @@ export class DesignLibrary {
       const { key, slug, dir, absolute } = this.targetDir(input.key, input.slug);
       const source = path.resolve(input.sourceDir);
       const info = await stat(source).catch(() => null);
-      if (!info?.isDirectory()) throw new Error(`设计目录不存在：${input.sourceDir}`); // i18n-ignore
+      if (!info?.isDirectory()) throw new Error(t("serverDesign.dirMissing", { dir: input.sourceDir }));
       const createdAt = this.now().toISOString();
 
       if (source === absolute) {
@@ -488,7 +492,7 @@ export class DesignLibrary {
         let files: string[] = [];
         let skipped: string[] = [];
         if (input.version !== undefined) {
-          const version = assertSafeSegment(input.version, "基线版本"); // i18n-ignore
+          const version = assertSafeSegment(input.version, t("serverDesign.segmentBaselineVersion"));
           const baselinesRoot = path.join(absolute, BASELINES_DIR);
           const target = path.join(baselinesRoot, version);
           await mkdir(baselinesRoot, { recursive: true });
@@ -607,12 +611,12 @@ export class DesignLibrary {
   /** Explicit deletion only: removes one design or a whole key group from the flat library. */
   cleanDesign(key: string, slug?: string): Promise<CleanDesignResult> {
     return this.serialize(async () => {
-      assertSafeSegment(key, "设计库 key"); // i18n-ignore
+      assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
       const parts = [key];
-      if (slug !== undefined) { assertSafeSegment(slug, "设计 slug"); parts.push(slug); } // i18n-ignore
+      if (slug !== undefined) { assertSafeSegment(slug, t("serverDesign.segmentDesignSlug")); parts.push(slug); }
       const relative = parts.join("/");
       const absolute = path.resolve(this.root, ...parts);
-      if (!isInside(this.root, absolute) || absolute === this.root) throw new Error(`路径越界：${relative}`); // i18n-ignore
+      if (!isInside(this.root, absolute) || absolute === this.root) throw new Error(t("serverDesign.pathOutOfBounds", { path: relative }));
       const removed: string[] = [];
       const removeOne = async (pathRelative: string, pathAbsolute: string) => {
         if (await exists(pathAbsolute)) { await rm(pathAbsolute, { recursive: true, force: true }); removed.push(pathRelative); }
@@ -659,19 +663,19 @@ async function removeTrashMatching(root: string, key: string, slug: string | und
 }
 
 async function trashLibraryDesignAt(root: string, key: string, slug: string, nowMs: number): Promise<{ trashedTo: string }> {
-  assertSafeSegment(key, "设计库 key"); // i18n-ignore
-  assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+  assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
+  assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
   const rootAbsolute = path.resolve(root);
   const keyDir = path.join(rootAbsolute, key);
   const dir = path.join(keyDir, slug);
-  if (!isInside(rootAbsolute, dir)) throw new Error(`路径越界：${key}/${slug}`); // i18n-ignore
+  if (!isInside(rootAbsolute, dir)) throw new Error(t("serverDesign.pathOutOfBounds", { path: `${key}/${slug}` }));
   let info: Stats;
   try {
     info = await lstat(dir);
   } catch (error) {
-    throw (error as NodeJS.ErrnoException).code === "ENOENT" ? new Error(`No design ${slug}`) : error;
+    throw (error as NodeJS.ErrnoException).code === "ENOENT" ? new Error(t("serverDesign.designNotFound", { design: `${key}/${slug}` })) : error;
   }
-  if (!info.isDirectory() && !info.isSymbolicLink()) throw new Error(`No design ${slug}`);
+  if (!info.isDirectory() && !info.isSymbolicLink()) throw new Error(t("serverDesign.designNotFound", { design: `${key}/${slug}` }));
   const trash = path.join(keyDir, TRASH_DIR);
   await mkdir(trash, { recursive: true });
   const stamp = new Date(nowMs).toISOString().replace(/\.\d+Z$/, "Z").replace(/[:]/g, "-");
@@ -698,7 +702,7 @@ export interface TrashedDesignEntry {
 /** Designs currently waiting in the library trash; an empty list when there is none. */
 export async function listDesignTrash(key?: string, options: DesignLibraryFunctionsOptions = {}): Promise<TrashedDesignEntry[]> {
   const root = path.resolve(options.root ?? designLibraryRoot(options.env));
-  const keys = key !== undefined ? [assertSafeSegment(key, "设计库 key")] : (await readdir(root, { withFileTypes: true }).catch(() => [])) // i18n-ignore
+  const keys = key !== undefined ? [assertSafeSegment(key, t("serverDesign.segmentLibraryKey"))] : (await readdir(root, { withFileTypes: true }).catch(() => []))
     .filter(entry => entry.isDirectory() && !entry.name.startsWith("."))
     .map(entry => entry.name);
   const entries: TrashedDesignEntry[] = [];
@@ -716,8 +720,8 @@ export async function listDesignTrash(key?: string, options: DesignLibraryFuncti
 /** Explicitly empties trashed copies (optionally one design slug) without touching live designs. */
 export async function cleanDesignTrash(key: string, slug?: string, options: DesignLibraryFunctionsOptions = {}): Promise<{ removed: string[] }> {
   const root = path.resolve(options.root ?? designLibraryRoot(options.env));
-  const safeKey = assertSafeSegment(key, "设计库 key"); // i18n-ignore
-  const safeSlug = slug !== undefined ? assertSafeSegment(slug, "设计 slug") : undefined; // i18n-ignore
+  const safeKey = assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
+  const safeSlug = slug !== undefined ? assertSafeSegment(slug, t("serverDesign.segmentDesignSlug")) : undefined;
   return withLibraryLock(root, async () => {
     const removed: string[] = [];
     await removeTrashMatching(root, safeKey, safeSlug, removed);
@@ -841,20 +845,22 @@ const PRESERVED_ON_RESTORE = new Set([BASELINES_DIR, REVISIONS_DIR, "workflow.js
  * `baselines/`, `revisions/` (including `.revision.json`), `workflow.json`, `comments.json`, `reports.json` and `reports/` untouched.
  */
 export async function restoreDesignSnapshot(input: RestoreDesignSnapshotInput, options: { root?: string } = {}): Promise<{ files: string[] }> {
-  const key = assertSafeSegment(input.key, "设计库 key"); // i18n-ignore
-  const slug = assertSafeSegment(input.slug, "设计 slug"); // i18n-ignore
-  const version = assertSafeSegment(input.version, "基线版本"); // i18n-ignore
+  const key = assertSafeSegment(input.key, t("serverDesign.segmentLibraryKey"));
+  const slug = assertSafeSegment(input.slug, t("serverDesign.segmentDesignSlug"));
+  const version = assertSafeSegment(input.version, t("serverDesign.segmentBaselineVersion"));
   const root = path.resolve(options.root ?? designLibraryRoot());
-  if (!/^v\d+\.\d+$/.test(version)) throw new Error(`非法的基线版本：${input.version}`); // i18n-ignore
+  if (!/^v\d+\.\d+$/.test(version)) {
+    throw new Error(t("serverDesign.invalidSegment", { label: t("serverDesign.segmentBaselineVersion"), value: input.version }));
+  }
   const source = path.join(root, key, slug, BASELINES_DIR, version);
-  if (!isInside(root, source)) throw new Error(`路径越界：${key}/${slug}/${version}`); // i18n-ignore
+  if (!isInside(root, source)) throw new Error(t("serverDesign.pathOutOfBounds", { path: `${key}/${slug}/${version}` }));
   return withLibraryLock(root, async (owned) => {
     const info = await stat(source).catch(() => null);
-    if (!info?.isDirectory()) throw new Error(`设计库中没有基线 ${version}：${key}/${slug}`); // i18n-ignore
+    if (!info?.isDirectory()) throw new Error(t("serverDesign.baselineNotFound", { version, design: `${key}/${slug}` }));
     const entries = await workingFiles(source);
-    if (!entries.length) throw new Error(`基线 ${version} 为空：${key}/${slug}`); // i18n-ignore
+    if (!entries.length) throw new Error(t("serverDesign.baselineEmpty", { version, design: `${key}/${slug}` }));
     for (const entry of entries) {
-      if (!isSafeRelative(entry)) throw new Error(`快照文件路径不安全：${entry}`); // i18n-ignore
+      if (!isSafeRelative(entry)) throw new Error(t("serverDesign.unsafeSnapshotFile", { file: entry }));
     }
     const targetDir = path.resolve(input.targetDir);
     const staging = `${targetDir}.restore-${randomUUID().slice(0, 8)}`;
@@ -935,7 +941,7 @@ export async function readDesignFolders(env: Record<string, string | undefined> 
 }
 
 export async function updateDesignFolder(folderKey: string, patch: { title?: string; note?: string }, env: Record<string, string | undefined> = process.env): Promise<DesignFolderMeta> {
-  assertSafeSegment(folderKey, "文件夹 key"); // i18n-ignore
+  assertSafeSegment(folderKey, t("serverDesign.segmentFolderKey"));
   const file = designFoldersFile(env);
   return withPathLock(`${file}.lock`, async (owned) => {
     const all = await readDesignFolders(env);
@@ -1006,8 +1012,8 @@ export async function updateDesignMeta(
   patch: { poolId?: string | null; noteId?: string | null; archived?: boolean | null },
   env: Record<string, string | undefined> = process.env,
 ): Promise<DesignMeta> {
-  assertSafeSegment(key, "设计库 key"); // i18n-ignore
-  assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+  assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
+  assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
   const file = designMetaFile(env);
   return withPathLock(`${file}.lock`, async (owned) => {
     const all = await readDesignMeta(env);
@@ -1039,11 +1045,11 @@ export async function setLibraryDesignState(
   state: DesignWorkflowFile["state"],
   env: Record<string, string | undefined> = process.env,
 ): Promise<{ state: DesignWorkflowFile["state"]; updatedAt: string }> {
-  assertSafeSegment(key, "设计库 key"); // i18n-ignore
-  assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+  assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
+  assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
   const dir = path.join(designLibraryRoot(env), key, slug);
   const info = await stat(dir).catch(() => null);
-  if (!info?.isDirectory()) throw new Error(`设计不存在：${key}/${slug}`); // i18n-ignore
+  if (!info?.isDirectory()) throw new Error(t("serverDesign.designNotFound", { design: `${key}/${slug}` }));
   const workflowFile = path.join(dir, "workflow.json");
   return withPathLock(externalLockFile(dir, "workflow", env), async (owned) => {
     let current = defaultWorkflow();
@@ -1065,7 +1071,7 @@ export async function setLibraryDesignState(
     };
     const isManualRollback = order[state] < order[current.state];
     const delivery = state === "delivered"
-      ? (current.delivery ?? { deliveredAt: nowIso, summary: "手动标记已落地", actor: "user" as const }) // i18n-ignore
+      ? (current.delivery ?? { deliveredAt: nowIso, summary: t("serverDesign.manualDeliveredSummary"), actor: "user" as const })
       : state === "drafting" || state === "in_review" || isManualRollback ? null : current.delivery;
     const next = designWorkflowFileSchema.parse({
       ...current,
@@ -1080,7 +1086,7 @@ export async function setLibraryDesignState(
           from: current.state,
           to: state,
           actor: "user" as const,
-          reason: `手动切换状态为 ${state}`, // i18n-ignore
+          reason: t("serverDesign.manualStateReason", { state }),
           at: nowIso,
         },
       ].slice(-40),
@@ -1098,7 +1104,7 @@ export async function updateDesignKeyMeta(
   patch: { poolId?: string | null },
   env: Record<string, string | undefined> = process.env,
 ): Promise<DesignMeta> {
-  assertSafeSegment(key, "设计库 key"); // i18n-ignore
+  assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
   const file = designMetaFile(env);
   return withPathLock(`${file}.lock`, async (owned) => {
     const all = await readDesignMeta(env);
@@ -1117,20 +1123,20 @@ export async function updateDesignKeyMeta(
 
 /** Renames one design's title in its design.json; validated and written atomically under a file lock. */
 export async function renameLibraryDesign(key: string, slug: string, title: string, env: Record<string, string | undefined> = process.env): Promise<{ title: string }> {
-  assertSafeSegment(key, "设计库 key"); // i18n-ignore
-  assertSafeSegment(slug, "设计 slug"); // i18n-ignore
+  assertSafeSegment(key, t("serverDesign.segmentLibraryKey"));
+  assertSafeSegment(slug, t("serverDesign.segmentDesignSlug"));
   const clean = title.trim().slice(0, 200);
-  if (!clean) throw new Error("设计稿名称不能为空"); // i18n-ignore
+  if (!clean) throw new Error(t("serverDesign.titleRequired"));
   const dir = path.join(designLibraryRoot(env), key, slug);
   const manifestFile = path.join(dir, "design.json");
   return withPathLock(externalLockFile(dir, "manifest", env), async (owned) => {
     const raw = await readFile(manifestFile, "utf8").catch(() => null);
-    if (raw === null) throw new Error(`设计不存在：${key}/${slug}`); // i18n-ignore
+    if (raw === null) throw new Error(t("serverDesign.designNotFound", { design: `${key}/${slug}` }));
     let parsedRaw: unknown;
-    try { parsedRaw = JSON.parse(raw); } catch { throw new Error(`design.json 无法解析：${key}/${slug}`); } // i18n-ignore
-    if (!parsedRaw || typeof parsedRaw !== "object") throw new Error(`design.json 无法解析：${key}/${slug}`); // i18n-ignore
+    try { parsedRaw = JSON.parse(raw); } catch { throw new Error(t("serverDesign.manifestUnparseable", { design: `${key}/${slug}` })); }
+    if (!parsedRaw || typeof parsedRaw !== "object") throw new Error(t("serverDesign.manifestUnparseable", { design: `${key}/${slug}` }));
     const checked = manifestSchema.safeParse({ ...(parsedRaw as Record<string, unknown>), title: clean });
-    if (!checked.success) throw new Error(`design.json 校验失败：${key}/${slug}`); // i18n-ignore
+    if (!checked.success) throw new Error(t("serverDesign.manifestValidationFailed", { design: `${key}/${slug}` }));
     await atomicWriteJson(manifestFile, checked.data, { beforeRename: owned });
     clearJsonCache(manifestFile);
     return { title: checked.data.title };
@@ -1139,32 +1145,37 @@ export async function renameLibraryDesign(key: string, slug: string, title: stri
 
 /** Creates a new empty design directly inside the flat library under its folder key. */
 export async function createLibraryDesign(folderKey: string, title: string, env: Record<string, string | undefined> = process.env): Promise<{ key: string; slug: string; title: string }> {
-  assertSafeSegment(folderKey, "文件夹 key"); // i18n-ignore
+  assertSafeSegment(folderKey, t("serverDesign.segmentFolderKey"));
   return withLibraryLock(designLibraryRoot(env), () => createLibraryDesignUnlocked(folderKey, title, env));
 }
 
 async function createLibraryDesignUnlocked(folderKey: string, title: string, env: Record<string, string | undefined>): Promise<{ key: string; slug: string; title: string }> {
   const clean = title.trim().slice(0, 200);
-  if (!clean) throw new Error("设计稿名称不能为空"); // i18n-ignore
+  if (!clean) throw new Error(t("serverDesign.titleRequired"));
   const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 12);
   const slug = `design-${stamp}-${randomUUID().slice(0, 4)}`;
-  if (!SEGMENT.test(slug)) throw new Error(`无法生成设计 slug：${slug}`); // i18n-ignore
+  if (!SEGMENT.test(slug)) throw new Error(t("serverDesign.slugGenerationFailed", { slug }));
   const key = folderKey;
   const absolute = path.join(designLibraryRoot(env), key, slug);
-  if ((await stat(absolute).catch(() => null))?.isDirectory()) throw new Error(`design exists: ${key}/${slug}`); // i18n-ignore
+  if ((await stat(absolute).catch(() => null))?.isDirectory()) throw new Error(t("serverDesign.designExists", { design: `${key}/${slug}` }));
   const source = path.join(path.dirname(designLibraryRoot(env)), `.new-${slug}-${randomUUID().slice(0, 6)}`);
   await mkdir(source, { recursive: true });
-  const html = `<!doctype html>\n<html lang="zh-CN" data-dc-starter="true">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>${clean.replace(/[<>&]/g, "")}</title>\n</head>\n<body style="margin:0;font-family:system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100vh;background:#f6f7f9;color:#1f2328">\n  <div data-dc-starter="true" style="width:100%;max-width:340px;margin:16px;padding:24px;border-radius:16px;background:#fff;border:1px solid #e5e7eb;box-shadow:0 8px 24px rgba(15,23,42,0.06);text-align:center">\n    <div style="width:44px;height:44px;margin:0 auto 14px;border-radius:12px;background:#eef2ff;color:#4f46e5;display:grid;place-items:center;font-size:20px">✦</div>\n    <h1 style="font-size:18px;margin:0 0 8px">${clean.replace(/[<>&]/g, "")}</h1>\n    <p style="margin:0 0 10px;color:#111827;font-size:14px;font-weight:600">已创建空白设计画板 · 尚未绘制具体界面</p>\n    <p style="margin:0;color:#6b7280;font-size:13px;line-height:1.7">点击下方「让 Agent 出稿」即可开始绘制设计稿，也可切回对话直接告诉 Agent 你的想法。</p>\n  </div>\n</body>\n</html>\n`; // i18n-ignore
+  const htmlLang = currentLanguage().toLowerCase().startsWith("en") ? "en" : "zh-CN";
+  const stageTitle = t("serverDesign.starterStageTitle");
+  const artboardTitle = t("serverDesign.starterArtboardTitle");
+  const starterHeading = t("serverDesign.starterHeading");
+  const starterHint = t("serverDesign.starterHint");
+  const html = `<!doctype html>\n<html lang="${htmlLang}" data-dc-starter="true">\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width,initial-scale=1">\n<title>${clean.replace(/[<>&]/g, "")}</title>\n</head>\n<body style="margin:0;font-family:system-ui,-apple-system,sans-serif;display:grid;place-items:center;min-height:100vh;background:#f6f7f9;color:#1f2328">\n  <div data-dc-starter="true" style="width:100%;max-width:340px;margin:16px;padding:24px;border-radius:16px;background:#fff;border:1px solid #e5e7eb;box-shadow:0 8px 24px rgba(15,23,42,0.06);text-align:center">\n    <div style="width:44px;height:44px;margin:0 auto 14px;border-radius:12px;background:#eef2ff;color:#4f46e5;display:grid;place-items:center;font-size:20px">✦</div>\n    <h1 style="font-size:18px;margin:0 0 8px">${clean.replace(/[<>&]/g, "")}</h1>\n    <p style="margin:0 0 10px;color:#111827;font-size:14px;font-weight:600">${starterHeading}</p>\n    <p style="margin:0;color:#6b7280;font-size:13px;line-height:1.7">${starterHint}</p>\n  </div>\n</body>\n</html>\n`;
   const manifest = {
     version: 1, title: clean, kind: "prototype",
-    stages: [{ id: "initial", title: "初始", kind: "custom", order: 1 }], // i18n-ignore
-    artboards: [{ id: "starter", title: "空白画板", file: "index.html", width: 390, height: 844, group: "初始", stageId: "initial", layout: "fixed", viewport: "mobile" }], // i18n-ignore
+    stages: [{ id: "initial", title: stageTitle, kind: "custom", order: 1 }],
+    artboards: [{ id: "starter", title: artboardTitle, file: "index.html", width: 390, height: 844, group: stageTitle, stageId: "initial", layout: "fixed", viewport: "mobile" }],
   };
   try {
     await writeFile(path.join(source, "index.html"), html, "utf8");
     await writeFile(path.join(source, "design.json"), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
     await mkdir(path.dirname(absolute), { recursive: true });
-    if (await exists(absolute)) throw new Error(`design exists: ${key}/${slug}`); // i18n-ignore
+    if (await exists(absolute)) throw new Error(t("serverDesign.designExists", { design: `${key}/${slug}` }));
     await rename(source, absolute);
   } catch (error) {
     await rm(source, { recursive: true, force: true }).catch(() => undefined);

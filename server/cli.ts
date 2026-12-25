@@ -31,7 +31,7 @@ import {
 import { t } from "../shared/text";
 import { joinList } from "../shared/i18n";
 import { loadLocaleFromDisk } from "./i18n-server";
-import { ADMIN_COMMANDS, ADMIN_FLAG_OPTIONS, ADMIN_USAGE, ADMIN_VALUE_OPTIONS, adminSubcommandUsage, runAdminCli } from "./cli-admin";
+import { ADMIN_COMMANDS, ADMIN_FLAG_OPTIONS, ADMIN_VALUE_OPTIONS, adminSubcommandUsage, adminUsage, runAdminCli } from "./cli-admin";
 
 export class CliError extends Error { constructor(message: string, readonly exitCode = 2) { super(message); } }
 
@@ -203,7 +203,7 @@ async function resolveCliProject(ref: string | undefined, projects: readonly Boa
   return projects.find(candidate => candidate.id === project.id)!;
 }
 
-export const usage = () => `${t("cli.usage").trimEnd()}\n\n${ADMIN_USAGE}\n`;
+export const usage = () => `${t("cli.usage").trimEnd()}\n\n${adminUsage()}\n`;
 
 /**
  * Human-readable output escapes control characters that come from notes, project names or paths: ESC sequences could
@@ -338,13 +338,13 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   const emit = (human: string, data: unknown) => deps.stdout(json ? JSON.stringify(data, null, 2) + "\n" : terminalSafe(human.endsWith("\n") ? human : human + "\n"));
   if (args.command === "help") {
     const topic = args.positionals[0];
-    if (topic === "report") { deps.stdout(REPORT_USAGE + "\n"); return 0; }
+    if (topic === "report") { deps.stdout(reportUsage() + "\n"); return 0; }
     if (topic && ADMIN_COMMANDS.has(topic)) { deps.stdout(adminSubcommandUsage(topic) + "\n"); return 0; }
     deps.stdout(usage());
     return 0;
   }
   if (args.flags.has("help")) {
-    if (args.command === "report") { deps.stdout(REPORT_USAGE + "\n"); return 0; }
+    if (args.command === "report") { deps.stdout(reportUsage() + "\n"); return 0; }
     if (ADMIN_COMMANDS.has(args.command)) { deps.stdout(adminSubcommandUsage(args.command) + "\n"); return 0; }
     deps.stdout(usage());
     return 0;
@@ -444,29 +444,17 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   throw new CliError(t("cli.unknownCommand", { command: args.command, usage: usage() }));
 }
 
-// i18n-ignore
-const REPORT_USAGE = `用法：notes report <publish|list|stop|serve> [选项]
-
-  publish --dir <设计目录> --slug <slug> [--key <key>] [--title <标题>]
-          快照到设计库、生成导出包并确保局域网只读服务在跑；--json 输出画布可用的发布结果。
-          另有 --host <IP>、--port <端口>（默认从 18788 起自动探测空闲端口）、--local。
-  list [--json]
-          列出导出记录。
-  stop --id <id> [--json]
-          停止导出记录对应的局域网服务。
-  serve --dir <导出目录> --host <IP> [--port <端口>] [--share-id <id>] [--ready-file <文件>]
-          前台运行只读局域网服务（单目录）；不传 --dir 时按 --root 的 exports.json 服务全部 serving 导出。
-          默认只绑定所选网卡 IP；显式加 --all-interfaces 才监听 0.0.0.0。`;
+const reportUsage = () => t("cli.reportUsage");
 
 async function runReportCli(args: ParsedArgs, deps: CliDeps, emit: (human: string, data: unknown) => void): Promise<number> {
   const injected = deps.report;
   const rootArg = args.values.get("root");
   const root = injected?.root ?? (rootArg ? path.resolve(deps.cwd, rootArg) : reportRoot(deps.env));
   const action = args.positionals[0];
-  if (!action || action === "help") { deps.stdout(REPORT_USAGE + "\n"); return 0; }
+  if (!action || action === "help") { deps.stdout(reportUsage() + "\n"); return 0; }
   if (action === "publish") {
     const dir = args.values.get("dir");
-    if (!dir) throw new CliError("report publish 需要 --dir <设计目录>"); // i18n-ignore
+    if (!dir) throw new CliError(t("cli.reportPublishDirRequired"));
     const designDir = path.resolve(deps.cwd, dir);
     const slug = args.values.get("slug") ?? path.basename(designDir);
     const key = args.values.get("key");
@@ -493,15 +481,15 @@ async function runReportCli(args: ParsedArgs, deps: CliDeps, emit: (human: strin
     const records = await listExportRecords({ root });
     const lines = records.length
       ? records.map(record => `${record.id}\t${record.status}\t${record.scope}\t${record.snapshotAt}\t${record.title}\t${record.url ?? ""}`)
-      : ["没有导出记录"]; // i18n-ignore
+      : [t("cli.reportListEmpty")];
     emit(lines.join("\n"), { exports: records });
     return 0;
   }
   if (action === "stop") {
     const id = args.positionals[1] ?? args.values.get("id");
-    if (!id) throw new CliError("report stop 需要 --id <导出记录 ID>"); // i18n-ignore
+    if (!id) throw new CliError(t("cli.reportStopIdRequired"));
     const result = await stopExport(id, { root, ...(injected?.stopHub ? { stopHub: injected.stopHub } : {}) });
-    emit(`已停止 ${id}`, result); // i18n-ignore
+    emit(t("cli.reportStopped", { id }), result);
     return 0;
   }
   if (action === "serve") {
@@ -524,7 +512,7 @@ async function runReportCli(args: ParsedArgs, deps: CliDeps, emit: (human: strin
     const state: ReportServerState = { pid: process.pid, host: hub.host, bindHost: hub.bindHost, port: hub.port, startedAt: new Date().toISOString() };
     await writeReportServerState(root, state);
     if (readyFile) await writeFile(readyFile, JSON.stringify({ host: hub.host, port: hub.port, url }), "utf8");
-    emit(`局域网只读服务已启动：${url}`, { url, host: hub.host, port: hub.port, root, single: Boolean(singleDir), pid: process.pid }); // i18n-ignore
+    emit(t("cli.reportServerStarted", { url }), { url, host: hub.host, port: hub.port, root, single: Boolean(singleDir), pid: process.pid });
     // 进程随 HTTP 服务保持存活；停止信号先关闭服务再清理状态文件。
     await new Promise<void>(resolve => {
       const done = () => {
@@ -537,14 +525,14 @@ async function runReportCli(args: ParsedArgs, deps: CliDeps, emit: (human: strin
     });
     return 0;
   }
-  throw new CliError(`未知的 report 子命令：${action}`); // i18n-ignore
+  throw new CliError(t("cli.reportUnknownAction", { action }));
 }
 
 function parseReportPort(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
-  if (!/^\d{1,5}$/.test(raw)) throw new CliError(`端口不合法：${raw}`); // i18n-ignore
+  if (!/^\d{1,5}$/.test(raw)) throw new CliError(t("serverReport.invalidPort", { port: raw }));
   const value = Number(raw);
-  if (value > 65535) throw new CliError(`端口不合法：${raw}`); // i18n-ignore
+  if (value > 65535) throw new CliError(t("serverReport.invalidPort", { port: raw }));
   return value;
 }
 

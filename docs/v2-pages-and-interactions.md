@@ -1,3 +1,7 @@
+> **归档说明（Archive Notice）**  
+> 本文档为 **v0.22 前的历史设计草稿**，仅保留作为设计演进讨论素材与背景参考，不代表现行实现全貌。  
+> 现行权威规范与使用说明请查阅 [`README.md`](../README.md) 与 [`skills/project-notes/SKILL.md`](../skills/project-notes/SKILL.md)。
+
 # V2/V3 完整流程与页面交互规格（5 大核心页面 · 手机端优先）
 
 > 状态：V2/V3 交互与页面规格稿（待确认后出高保真画板 / 进入施工）  

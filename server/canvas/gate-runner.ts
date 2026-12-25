@@ -1,12 +1,13 @@
 import { execFile } from "node:child_process";
-import { access, readFile, realpath } from "node:fs/promises";
+import { access } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { artboardKind, effectiveDesignArchetype } from "../../shared/canvas/design";
+import { effectiveDesignArchetype } from "../../shared/canvas/design";
 import { escapeHtml } from "../../shared/html-utils";
 import type { GateIssue, RunDesignGateOutput } from "../../shared/canvas/rpc";
-import { checkPages, type CheckSource, type Finding } from "./check";
-import { designDir, resolveInside } from "./paths";
+import { checkPages, type Finding } from "./check";
+import { collectDesignCheckSources } from "./check-sources";
+import { designDir } from "./paths";
 import type * as storeModule from "./store";
 
 const execFileAsync = promisify(execFile);
@@ -20,20 +21,6 @@ export interface RunDesignGateOptions {
   attachReport?: boolean;
   now?: () => number;
   env?: Record<string, string | undefined>;
-}
-
-function linkedStylesheets(html: string): string[] {
-  const hrefs: string[] = [];
-  for (const match of html.matchAll(/<link\b([^>]*)>/gi)) {
-    const attrs = match[1] ?? "";
-    const rel = /\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
-    const relValue = rel?.[1] ?? rel?.[2] ?? rel?.[3] ?? "";
-    if (!relValue.toLowerCase().split(/\s+/).includes("stylesheet")) continue;
-    const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs);
-    const value = href?.[1] ?? href?.[2] ?? href?.[3];
-    if (value) hrefs.push(value.replace(/&amp;/g, "&"));
-  }
-  return hrefs;
 }
 
 const UI_GATE_CLI_ENTRY = ["cli", "mjs"].join(".");
@@ -221,44 +208,23 @@ export async function runDesignQualityGate(options: RunDesignGateOptions): Promi
       file: "design.json",
     });
   } else {
-    const htmlBoards = read.manifest.artboards.filter(artboard => artboardKind(artboard) === "html");
-    artboardCount = htmlBoards.length;
-    const sources: CheckSource[] = [];
-    const seenCss = new Set<string>();
-    const fileToBoardId = new Map<string, string>();
-    const realDir = await realpath(dir).catch(() => dir);
-    for (const artboard of htmlBoards) {
-      fileToBoardId.set(artboard.file, artboard.id);
-      const pagePath = await resolveInside(dir, dir, artboard.file).catch(() => null);
-      const html = pagePath ? await readFile(pagePath, "utf8").catch(() => null) : null;
-      if (!pagePath || html === null) {
-        issues.push({
-          severity: "error",
-          source: "design-check",
-          code: "missing-file",
-          // i18n-ignore
-          message: `找不到画板文件：${artboard.file}`,
-          artboardId: artboard.id,
-          file: artboard.file,
-        });
-        continue;
-      }
-      activeHtmlFiles.push(artboard.file);
-      sources.push({ file: artboard.file, html, reflow: artboard.height === undefined });
-      for (const href of linkedStylesheets(html)) {
-        if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) continue;
-        const clean = (href.split(/[?#]/, 1)[0] ?? "").trim();
-        if (!clean) continue;
-        const abs = await resolveInside(dir, path.dirname(pagePath), clean).catch(() => null);
-        if (!abs || seenCss.has(abs)) continue;
-        seenCss.add(abs);
-        const rel = path.relative(realDir, abs).split(path.sep).join("/");
-        const css = await readFile(abs, "utf8").catch(() => null);
-        if (css !== null) sources.push({ file: rel, css });
-      }
+    const collected = await collectDesignCheckSources(dir, read.manifest);
+    artboardCount = collected.artboardCount;
+    activeHtmlFiles.push(...collected.activeHtmlFiles);
+    for (const missing of collected.missingFiles) {
+      if (missing.kind !== "html") continue;
+      issues.push({
+        severity: "error",
+        source: "design-check",
+        code: "missing-file",
+        // i18n-ignore
+        message: `找不到画板文件：${missing.file}`,
+        ...(missing.artboardId ? { artboardId: missing.artboardId } : {}),
+        file: missing.file,
+      });
     }
-    const findings = checkPages(sources, { archetype: effectiveDesignArchetype(read.manifest) });
-    issues.push(...mapFindings(findings, fileToBoardId));
+    const findings = checkPages(collected.sources, { archetype: effectiveDesignArchetype(read.manifest) });
+    issues.push(...mapFindings(findings, collected.fileToBoardId));
   }
 
   const external: ExternalGateSummary = includeExternalUiGate
