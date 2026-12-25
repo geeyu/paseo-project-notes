@@ -33,6 +33,7 @@ import {
 import { prune } from "../../shared/canvas/tweaks";
 import type { DesignSummary, DesignView } from "../../shared/canvas/rpc";
 import type { MarkdownBlock } from "../../shared/canvas/markdown";
+import { t } from "../../shared/text";
 import { externalLockFile, withPathLock } from "../path-lock";
 import {
   captureRevisionSnapshot as captureDesignRevisionSnapshot,
@@ -180,10 +181,10 @@ export function addReport(
     const extension = reportExtension(input.format);
     const name = input.fileName ?? `${input.id}.${extension}`;
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:md|html|json)$/.test(name) || name.includes("..")) {
-      throw new DesignWorkflowError("INVALID_REPORT_FILE", `报告文件名不合法：${name}`); // i18n-ignore
+      throw new DesignWorkflowError("INVALID_REPORT_FILE", t("serverCanvas.reportInvalidFileName", { name }));
     }
     if (!name.endsWith(`.${extension}`)) {
-      throw new DesignWorkflowError("INVALID_REPORT_FILE", `format ${input.format} 需要 .${extension} 文件`); // i18n-ignore
+      throw new DesignWorkflowError("INVALID_REPORT_FILE", t("serverCanvas.reportFormatExtensionMismatch", { format: input.format, extension }));
     }
     const meta = attachedReportMetaSchema.parse({
       id: input.id,
@@ -202,7 +203,7 @@ export function addReport(
     const target = path.resolve(dir, meta.file);
     const relative = path.relative(reportsDir, target);
     if (relative.startsWith("..") || path.isAbsolute(relative)) {
-      throw new DesignWorkflowError("INVALID_REPORT_FILE", `报告路径越界：${meta.file}`); // i18n-ignore
+      throw new DesignWorkflowError("INVALID_REPORT_FILE", t("serverCanvas.reportPathOutOfBounds", { file: meta.file }));
     }
     await mkdir(reportsDir, { recursive: true });
     await writeFileAtomic(target, input.content);
@@ -234,23 +235,23 @@ export async function readReportContent(
   const dir = designDir(root, slug, designKey, env);
   const file = await readReportsFromDir(dir);
   const meta = file.reports.find((candidate) => candidate.id === reportId);
-  if (!meta) throw new DesignWorkflowError("REPORT_NOT_FOUND", `没有报告 ${reportId}`); // i18n-ignore
+  if (!meta) throw new DesignWorkflowError("REPORT_NOT_FOUND", t("serverCanvas.reportNotFound", { id: reportId }));
   if (!meta.file.startsWith(`${REPORTS_DIR}/`) || meta.file.includes("..") || meta.file.includes("\\")) {
-    throw new DesignWorkflowError("INVALID_REPORT_FILE", `报告路径不合法：${meta.file}`); // i18n-ignore
+    throw new DesignWorkflowError("INVALID_REPORT_FILE", t("serverCanvas.reportInvalidPath", { file: meta.file }));
   }
   const reportsDir = path.join(dir, REPORTS_DIR);
   let target: string;
   try {
     target = await resolveInside(reportsDir, dir, meta.file);
   } catch (error) {
-    if (isMissing(error)) throw new DesignWorkflowError("REPORT_FILE_MISSING", `报告文件缺失：${meta.file}`); // i18n-ignore
-    throw new DesignWorkflowError("INVALID_REPORT_FILE", `报告路径越界：${meta.file}`); // i18n-ignore
+    if (isMissing(error)) throw new DesignWorkflowError("REPORT_FILE_MISSING", t("serverCanvas.reportFileMissing", { file: meta.file }));
+    throw new DesignWorkflowError("INVALID_REPORT_FILE", t("serverCanvas.reportPathOutOfBounds", { file: meta.file }));
   }
   let text: string;
   try {
     text = await readFile(target, "utf8");
   } catch (error) {
-    throw isMissing(error) ? new DesignWorkflowError("REPORT_FILE_MISSING", `报告文件缺失：${meta.file}`) : error; // i18n-ignore
+    throw isMissing(error) ? new DesignWorkflowError("REPORT_FILE_MISSING", t("serverCanvas.reportFileMissing", { file: meta.file })) : error;
   }
   if (meta.format === "markdown") return { meta, markdown: text, blocks: parseMarkdown(text) };
   if (meta.format === "html") return { meta, html: text };
@@ -258,10 +259,12 @@ export async function readReportContent(
   try {
     json = JSON.parse(text);
   } catch {
-    throw new DesignWorkflowError("INVALID_REPORT_CONTENT", `报告 ${meta.id} 不是有效 JSON`); // i18n-ignore
+    throw new DesignWorkflowError("INVALID_REPORT_CONTENT", t("serverCanvas.reportInvalidJson", { id: meta.id }));
   }
   const parsed = compareReportBodySchema.safeParse(json);
-  if (!parsed.success) throw new DesignWorkflowError("INVALID_REPORT_CONTENT", `报告 ${meta.id}: ${formatZodError(parsed.error)}`); // i18n-ignore
+  if (!parsed.success) {
+    throw new DesignWorkflowError("INVALID_REPORT_CONTENT", t("serverCanvas.reportValidationFailed", { id: meta.id, detail: formatZodError(parsed.error) }));
+  }
   return { meta, compare: parsed.data };
 }
 

@@ -21,6 +21,8 @@ import {
   type WorkflowTransitionAudit,
   WORKFLOW_FILE,
 } from "../../shared/canvas/design";
+import { joinList } from "../../shared/i18n";
+import { t } from "../../shared/text";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { designDir } from "./paths";
 import {
@@ -141,12 +143,12 @@ export async function submitReview(
 ): Promise<DesignWorkflowFile> {
   const read = await readManifest(root, slug, designKey, env);
   if (!read.manifest || read.manifest.artboards.length === 0) {
-    throw new DesignWorkflowError("NO_ARTBOARDS", "设计稿至少需要一张画板才能提交待确认"); // i18n-ignore
+    throw new DesignWorkflowError("NO_ARTBOARDS", t("serverCanvas.workflowNoArtboardsSubmit"));
   }
   return updateWorkflow(root, slug, ({ file }) => {
     if (file.state === "in_review") return { file, result: file };
     if (file.state !== "drafting") {
-      throw new DesignWorkflowError("INVALID_STATE", `只能从 drafting 提交待审，当前为 ${file.state}`); // i18n-ignore
+      throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowSubmitInvalidState", { state: file.state }));
     }
     const next: DesignWorkflowFile = { ...file, state: "in_review", updatedAt: nowIso };
     return { file: next, result: next };
@@ -185,25 +187,32 @@ export function approveDesign(
     await ensureDesignExists(dir, slug);
     const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest || read.manifest.artboards.length === 0) {
-      throw new DesignWorkflowError("NO_ARTBOARDS", "设计稿至少需要一张画板才能确认"); // i18n-ignore
+      throw new DesignWorkflowError("NO_ARTBOARDS", t("serverCanvas.workflowNoArtboardsApprove"));
     }
     const current = await readWorkflowFromDir(dir);
     if ((current.processedRequestIds ?? []).includes(input.requestId)) {
       const baseline =
         current.baselines.find((candidate) => candidate.version === current.activeBaseline) ?? current.baselines.at(-1);
-      if (!baseline) throw new DesignWorkflowError("INVALID_STATE", `requestId ${input.requestId} 已处理但没有基线`); // i18n-ignore
+      if (!baseline) {
+        throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowProcessedMissingBaseline", { requestId: input.requestId }));
+      }
       return { workflow: current, baseline, snapshotCommit: baseline.commit };
     }
     if (current.state === "approved") {
-      throw new DesignWorkflowError("INVALID_STATE", "设计稿已确认为 approved，不能重复确认"); // i18n-ignore
+      throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowAlreadyApproved"));
     }
     const openBlocking = current.decisions.filter((decision) => decision.status === "open" && decision.blocking);
     let decisions = current.decisions;
     if (openBlocking.length > 0) {
       if (!input.acceptRecommendedDefaults) {
+        const items = joinList(
+          openBlocking.map((decision) =>
+            t("serverCanvas.workflowBlockingDecisionItem", { id: decision.id, title: decision.title }),
+          ),
+        );
         throw new DesignWorkflowError(
-          "BLOCKING_DECISIONS_OPEN", // i18n-ignore
-          `存在未拍板的阻塞决策：${openBlocking.map((decision) => `${decision.id}（${decision.title}）`).join("、")}`, // i18n-ignore
+          "BLOCKING_DECISIONS_OPEN",
+          t("serverCanvas.workflowBlockingDecisionsOpen", { items }),
         );
       }
       const blockingIds = new Set(openBlocking.map((decision) => decision.id));
@@ -215,7 +224,7 @@ export function approveDesign(
           ...decision,
           status: "resolved" as const,
           chosenOptionId: chosen?.id ?? null,
-          ...(decision.resolutionNote ? {} : { resolutionNote: "采纳推荐选项" }), // i18n-ignore
+          ...(decision.resolutionNote ? {} : { resolutionNote: t("serverCanvas.workflowAdoptedRecommended") }),
           resolvedAt: nowIso,
         };
       });
@@ -229,7 +238,7 @@ export function approveDesign(
         ? "v1.0"
         : current.workingVersion || "v1.0";
     const snap = await snapshot(version);
-    if (!snap?.commit) throw new Error("设计库快照未返回 commit"); // i18n-ignore
+    if (!snap?.commit) throw new Error(t("serverCanvas.workflowSnapshotMissingCommit"));
     const baseline = {
       version,
       commit: snap.commit,
@@ -254,7 +263,7 @@ export function approveDesign(
         from: current.state,
         to: "approved",
         actor: "user",
-        reason: input.note?.trim() || `确认定稿 ${version}`, // i18n-ignore
+        reason: input.note?.trim() || t("serverCanvas.workflowApproveReason", { version }),
         at: nowIso,
       }),
       updatedAt: nowIso,
@@ -276,10 +285,10 @@ export function startRevision(
   return updateWorkflow(root, slug, ({ file }) => {
     if (file.state === "revising") return { file, result: file };
     if (!file.activeBaseline && file.state !== "implementing" && file.state !== "delivered") {
-      throw new DesignWorkflowError("NO_BASELINE", "尚未确认过基线，不能发起修订"); // i18n-ignore
+      throw new DesignWorkflowError("NO_BASELINE", t("serverCanvas.workflowNoBaselineStartRevision"));
     }
     if (file.state !== "approved" && file.state !== "implementing" && file.state !== "delivered") {
-      throw new DesignWorkflowError("INVALID_STATE", `只能从 approved/implementing/delivered 发起修订，当前为 ${file.state}`); // i18n-ignore
+      throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowStartRevisionInvalidState", { state: file.state }));
     }
     const next: DesignWorkflowFile = {
       ...file,
@@ -292,7 +301,7 @@ export function startRevision(
         from: file.state,
         to: "revising",
         actor: "user",
-        reason: reason?.trim() || "发起新修订", // i18n-ignore
+        reason: reason?.trim() || t("serverCanvas.workflowStartRevisionReason"),
         at: nowIso,
       }),
       updatedAt: nowIso,
@@ -320,11 +329,11 @@ export function discardRevision(
     const current = await readWorkflowFromDir(dir);
     if (input.requestId && (current.processedRequestIds ?? []).includes(input.requestId)) return current;
     if (current.state !== "revising") {
-      throw new DesignWorkflowError("INVALID_STATE", `当前状态 ${current.state} 没有可放弃的修订`); // i18n-ignore
+      throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowDiscardInvalidState", { state: current.state }));
     }
-    if (!current.activeBaseline) throw new DesignWorkflowError("NO_BASELINE", "没有可还原的基线"); // i18n-ignore
+    if (!current.activeBaseline) throw new DesignWorkflowError("NO_BASELINE", t("serverCanvas.workflowNoBaselineToRestore"));
     const baseline = current.baselines.find((candidate) => candidate.version === current.activeBaseline);
-    if (!baseline) throw new DesignWorkflowError("NO_BASELINE", `找不到基线 ${current.activeBaseline}`); // i18n-ignore
+    if (!baseline) throw new DesignWorkflowError("NO_BASELINE", t("serverCanvas.baselineNotFound", { version: current.activeBaseline }));
     await restore(baseline.version);
     const next: DesignWorkflowFile = {
       ...current,
@@ -356,7 +365,7 @@ export function resolveDecision(
   return updateWorkflow(root, slug, ({ file }) => {
     const index = file.decisions.findIndex((decision) => decision.id === input.decisionId);
     const current = file.decisions[index];
-    if (!current) throw new DesignWorkflowError("DECISION_NOT_FOUND", `没有决策 ${input.decisionId}`); // i18n-ignore
+    if (!current) throw new DesignWorkflowError("DECISION_NOT_FOUND", t("serverCanvas.workflowDecisionNotFound", { id: input.decisionId }));
     const decision: DesignDecision = {
       ...current,
       status: "resolved",
@@ -384,7 +393,7 @@ export function reopenDecision(
   return updateWorkflow(root, slug, ({ file }) => {
     const index = file.decisions.findIndex((decision) => decision.id === decisionId);
     const current = file.decisions[index];
-    if (!current) throw new DesignWorkflowError("DECISION_NOT_FOUND", `没有决策 ${decisionId}`); // i18n-ignore
+    if (!current) throw new DesignWorkflowError("DECISION_NOT_FOUND", t("serverCanvas.workflowDecisionNotFound", { id: decisionId }));
     const { evidence: _e, resolutionNote: _n, ...rest } = current;
     const decision: DesignDecision = {
       ...rest,
@@ -425,9 +434,9 @@ export function convergeDecision(
   return updateWorkflow(root, slug, ({ file }) => {
     const index = file.decisions.findIndex((decision) => decision.id === input.decisionId);
     const current = file.decisions[index];
-    if (!current) throw new DesignWorkflowError("DECISION_NOT_FOUND", `没有决策 ${input.decisionId}`); // i18n-ignore
+    if (!current) throw new DesignWorkflowError("DECISION_NOT_FOUND", t("serverCanvas.workflowDecisionNotFound", { id: input.decisionId }));
     if (isUserResolvedDecision(current)) {
-      throw new DesignWorkflowError("DECISION_RESOLVED", `决策 ${input.decisionId} 已由用户拍板，不能覆盖`); // i18n-ignore
+      throw new DesignWorkflowError("DECISION_RESOLVED", t("serverCanvas.workflowDecisionResolvedByUser", { id: input.decisionId }));
     }
     const chosenOptionId = input.chosenOptionId !== undefined
       ? input.chosenOptionId
@@ -516,7 +525,7 @@ export function reconcileDesignWorkflow(
           status: "converged" as const,
           actor: input.actor,
           chosenOptionId: chosen,
-          resolutionNote: input.delivery?.summary || input.reason || "已随实现落地自动收敛", // i18n-ignore
+          resolutionNote: input.delivery?.summary || input.reason || t("serverCanvas.workflowAutoConvergedOnDelivery"),
           ...(input.evidence ? { evidence: input.evidence } : {}),
           resolvedAt: nowIso,
         };
@@ -584,7 +593,7 @@ export function undoLastReconcile(
       }
     }
     if (!target) {
-      throw new DesignWorkflowError("INVALID_STATE", "没有可撤回的自动状态推进记录"); // i18n-ignore
+      throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowNoReconcileToUndo"));
     }
     const reopenSet = new Set(options.reopenDecisions !== false ? (target.settledDecisionIds ?? []) : []);
     let reopenedDecisions = 0;
@@ -606,7 +615,7 @@ export function undoLastReconcile(
         from: file.state,
         to: target.from,
         actor: "user",
-        reason: `撤回自动推进（${target.from} → ${target.to}）`, // i18n-ignore
+        reason: t("serverCanvas.workflowUndoReconcileReason", { from: target.from, to: target.to }),
         at: nowIso,
       }),
       updatedAt: nowIso,
@@ -630,7 +639,7 @@ export function addDecision(
     if (index >= 0) {
       const existing = file.decisions[index]!;
       if (isUserResolvedDecision(existing)) {
-        throw new DesignWorkflowError("DECISION_RESOLVED", `决策 ${incoming.id} 已由用户拍板，Agent 不能覆盖`); // i18n-ignore
+        throw new DesignWorkflowError("DECISION_RESOLVED", t("serverCanvas.workflowDecisionResolvedAgentCannotOverwrite", { id: incoming.id }));
       }
       const updated: DesignDecision = {
         ...incoming,
@@ -648,7 +657,7 @@ export function addDecision(
       return { file: next, result: { decision: updated, workflow: next } };
     }
     if (incoming.status !== "open") {
-      throw new DesignWorkflowError("INVALID_DECISION_STATE", "Agent 只能登记未拍板的决策"); // i18n-ignore
+      throw new DesignWorkflowError("INVALID_DECISION_STATE", t("serverCanvas.workflowAgentOnlyOpenDecision"));
     }
     const decisions = [...file.decisions, incoming];
     const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
@@ -672,7 +681,7 @@ export function recordRevisionChange(
       base = { ...base, state: "revising", workingVersion: nextMinorVersion(base.activeBaseline) };
     }
     if (base.state !== "revising") {
-      throw new DesignWorkflowError("INVALID_STATE", `只能在 revising 阶段记录变更，当前为 ${base.state}`); // i18n-ignore
+      throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowRecordChangeInvalidState", { state: base.state }));
     }
     const pending = [...base.pendingChanges];
     const index = parsed.artboardId === undefined ? -1 : pending.findIndex((candidate) => candidate.artboardId === parsed.artboardId);
@@ -701,7 +710,7 @@ export function markRevisionSynced(
     if ((file.processedRequestIds ?? []).includes(input.requestId)) return { file, result: file };
     const index = file.baselines.findIndex((baseline) => baseline.version === input.baselineVersion);
     const baseline = file.baselines[index];
-    if (!baseline) throw new DesignWorkflowError("BASELINE_NOT_FOUND", `找不到基线 ${input.baselineVersion}`); // i18n-ignore
+    if (!baseline) throw new DesignWorkflowError("BASELINE_NOT_FOUND", t("serverCanvas.baselineNotFound", { version: input.baselineVersion }));
     const syncedAgentIds = baseline.syncedAgentIds.includes(input.agentId)
       ? baseline.syncedAgentIds
       : [...baseline.syncedAgentIds, input.agentId];

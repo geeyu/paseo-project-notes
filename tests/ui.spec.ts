@@ -5,12 +5,16 @@ type Call = { method: string; input: any };
 declare global { var __notesCalls: Call[]; var __notesToasts: { message: string }[]; var __clipboard: string | null; var __notesNavigation: unknown[] }
 
 let problems: string[] = [];
+const watchedPages = new WeakSet<Page>();
+test.beforeEach(() => { problems = []; });
 async function open(page: Page, query = "", options: { onboarded?: boolean } = {}) {
-  problems = [];
-  page.on("pageerror", error => problems.push(error.message));
-  page.on("console", message => { if (message.type() === "error" || message.type() === "warning") problems.push(message.text()); });
-  // Every flow except the first-run guide case starts as a returning user.
-  if (options.onboarded !== false) await page.addInitScript(() => { localStorage.setItem("project-notes.onboarded", "1"); });
+  if (!watchedPages.has(page)) {
+    watchedPages.add(page);
+    page.on("pageerror", error => problems.push(error.message));
+    page.on("console", message => { if (message.type() === "error" || message.type() === "warning") problems.push(message.text()); });
+  }
+  // Every flow except the first-run guide case starts as a returning user (guard sandboxed srcdoc iframes).
+  if (options.onboarded !== false) await page.addInitScript(() => { if (window.top === window) { try { localStorage.setItem("project-notes.onboarded", "1"); } catch {} } });
   await page.goto(`/?chrome=0${query}`);
 }
 const calls = (page: Page) => page.evaluate(() => globalThis.__notesCalls.map(({ method, input }) => ({ method, input })));
@@ -22,15 +26,15 @@ test.afterEach(() => { expect(problems).toEqual([]); });
 test("onboarding: first run shows the guide on an empty board, skipping remembers it, and returning boards stay clean", async ({ page }) => {
   // Returning users with existing tasks/pools are never ambushed by onboarding on a fresh browser.
   await open(page, "", { onboarded: false });
-  await expect(page.getByRole("dialog", { name: "首次使用引导" })).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => localStorage.getItem("project-notes.onboarded"))).toBe("1");
+  await expect(page.getByRole("dialog", { name: "首次使用引导" })).toHaveCount(0);
 
   // Brand-new empty install still gets the two-step onboarding guide.
   await page.evaluate(() => localStorage.removeItem("project-notes.onboarded"));
   await open(page, "&scenario=empty", { onboarded: false });
   const dialog = page.getByRole("dialog", { name: "首次使用引导" });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole("button", { name: "跳过引导", exact: true }).click();
+  await dialog.getByRole("button", { name: "先看看板", exact: true }).click();
   await expect(dialog).toBeHidden();
   expect(await page.evaluate(() => localStorage.getItem("project-notes.onboarded"))).toBe("1");
   await page.reload();
@@ -43,7 +47,7 @@ test("create: 保存 stays enabled with body only and derives the title", async 
   const dialog = page.getByRole("dialog", { name: "新建任务" });
   const save = dialog.getByRole("button", { name: "创建", exact: true });
   await expect(save).toBeDisabled();
-  await expect(dialog.getByRole("textbox", { name: "标题" })).toHaveCount(0);
+  await expect(dialog.getByRole("textbox", { name: "标题" })).toHaveAttribute("placeholder", "留空自动取正文首行");
   await expect(dialog.getByRole("button", { name: "AI 整理", exact: true })).toHaveCount(0);
   await dialog.getByRole("textbox", { name: "正文" }).fill("整理周报");
   await expect(save).toBeEnabled();
@@ -186,7 +190,7 @@ test("delete moves the note to 回收站 in one write; 恢复 brings it back", a
 test("copy: a prompt row copies its body without any RPC", async ({ page }, info) => {
   await open(page);
   if (info.project.name === "mobile") { await button(page, "内容类型").click(); await page.getByRole("button", { name: /^指令 \(\d+\)$/ }).click(); }
-  else await page.getByRole("tab", { name: /^指令/ }).click();
+  else await page.getByRole("button", { name: /^指令/ }).click();
   const before = (await calls(page)).length;
   await button(page, "复制：排查线上告警").click();
   expect(await page.evaluate(() => globalThis.__clipboard)).toBe("你是值班工程师。先确认影响面（哪些服务、多少请求、从何时开始），再给出最可能的三个原因和各自的验证命令。只做只读操作，不要改配置。");
@@ -279,9 +283,14 @@ test("design gallery: project view shows a square gallery, status filters, searc
     await expect(page.getByRole("tab", { name: "全部 6", exact: true })).toBeVisible();
     await expect(button(page, "打开设计白板：核心链路架构")).toBeVisible();
     await expect(button(page, "打开设计白板：统一登录失败提示")).toHaveCount(0);
-    await page.getByRole("tab", { name: "已确认 2", exact: true }).click();
+    await page.getByRole("tab", { name: "已确认 1", exact: true }).click();
     await expect(button(page, "打开设计白板：核心链路架构")).toBeVisible();
     await expect(button(page, "打开设计白板：结果页改版")).toHaveCount(0);
+    await page.getByRole("tab", { name: "已落地 1", exact: true }).click();
+    await expect(button(page, "打开设计白板：项目插件全端体验重构")).toBeVisible();
+    await expect(button(page, "打开设计白板：核心链路架构")).toHaveCount(0);
+    await expect(page.getByRole("tab", { name: "施工中 1", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "对账校准", exact: true })).toBeVisible();
     await page.getByRole("tab", { name: "全部 6", exact: true }).click();
     await page.getByRole("textbox", { name: "搜索设计、摘要、画板" }).fill("链路");
     await expect(button(page, "打开设计白板：核心链路架构")).toBeVisible();
@@ -441,7 +450,7 @@ test("back: closing the editor returns to the detail it came from", async ({ pag
 test("start: 开始处理 hands a prompt to a session without opening the Agent picker", async ({ page }, info) => {
   await open(page);
   if (info.project.name === "mobile") { await button(page, "内容类型").click(); await page.getByRole("button", { name: /^指令 \(\d+\)$/ }).click(); }
-  else await page.getByRole("tab", { name: /^指令/ }).click();
+  else await page.getByRole("button", { name: /^指令/ }).click();
   await button(page, "写一条 CHANGELOG").click();
   await button(page, "开始处理").click();
   await expect(page.getByRole("dialog", { name: "开始处理" })).toHaveCount(0);
@@ -512,4 +521,30 @@ test("states: skeleton while loading, a retry when the host is unreachable", asy
   await expect(page.getByText("暂时无法读取记录")).toBeVisible();
   await button(page, "重试").click();
   await expect.poll(async () => (await calls(page)).filter(call => call.method === "project-notes.dashboard").length).toBeGreaterThanOrEqual(2);
+});
+
+test("design canvas: desktop topbar switches modes and command palette closes on Escape; mobile canvas stays overflow-free", async ({ page }, info) => {
+  await open(page, "&view=design");
+  await button(page, "打开设计白板：核心链路架构").click();
+  if (info.project.name === "desktop") {
+    const seg = page.getByTestId("topbar-mode-segment");
+    await expect(seg).toBeVisible();
+    await page.getByTestId("topbar-command-palette-trigger").click();
+    await expect(page.getByTestId("command-palette")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("command-palette")).toHaveCount(0);
+    await expect(seg).toBeVisible();
+    await seg.getByRole("button", { name: "演讲", exact: true }).click();
+    await expect(page.getByTestId("present-viewport-switcher")).toBeVisible();
+    await seg.getByRole("button", { name: "演示", exact: true }).click();
+    await expect(page.getByTestId("desktop-demo-stage")).toBeVisible();
+    await seg.getByRole("button", { name: "白板", exact: true }).click();
+    await expect(page.locator(".dc-root")).toBeVisible();
+    expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth")).toBe(true);
+  } else {
+    await expect(page.getByRole("button", { name: "返回" })).toBeVisible();
+    expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth && document.getElementById('root').scrollWidth <= innerWidth")).toBe(true);
+    await page.getByRole("button", { name: "返回" }).click();
+    await expect(button(page, "打开设计白板：核心链路架构")).toBeVisible();
+  }
 });

@@ -5,6 +5,8 @@ import { promisify } from "node:util";
 import { effectiveDesignArchetype } from "../../shared/canvas/design";
 import { escapeHtml } from "../../shared/html-utils";
 import type { GateIssue, RunDesignGateOutput } from "../../shared/canvas/rpc";
+import { currentLanguage } from "../../shared/i18n";
+import { t } from "../../shared/text";
 import { checkPages, type Finding } from "./check";
 import { collectDesignCheckSources } from "./check-sources";
 import { designDir } from "./paths";
@@ -53,12 +55,10 @@ async function runExternalStaticUiGate(
 ): Promise<ExternalGateSummary> {
   const cli = await resolveUiGateCli(env);
   if (!cli) {
-    // i18n-ignore
-    return { status: "skipped", message: "已使用画布内置 AST / APCA / WCAG / OKLCH 质量门禁", issues: [] };
+    return { status: "skipped", message: t("serverCanvas.gateExternalSkippedBuiltin"), issues: [] };
   }
   if (targetFiles.length === 0) {
-    // i18n-ignore
-    return { status: "skipped", message: "当前设计无可检查的 HTML 画板", issues: [] };
+    return { status: "skipped", message: t("serverCanvas.gateExternalNoHtml"), issues: [] };
   }
   try {
     const { stdout, stderr } = await execFileAsync(
@@ -67,13 +67,11 @@ async function runExternalStaticUiGate(
       { timeout: EXTERNAL_GATE_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 },
     );
     const out = `${stdout}\n${stderr}`.trim();
-    // i18n-ignore
-    return { status: "passed", message: out.split("\n").filter(Boolean).slice(-1)[0] ?? "ui-gate markup gate passed", issues: [] };
+    return { status: "passed", message: out.split("\n").filter(Boolean).slice(-1)[0] ?? t("serverCanvas.gateExternalPassed"), issues: [] };
   } catch (error) {
     const err = error as { stdout?: string; stderr?: string; killed?: boolean; message?: string };
     if (err.killed) {
-      // i18n-ignore
-      return { status: "unavailable", message: "外部 ui-gate 超时（15s），已回退画布内置门禁结果", issues: [] };
+      return { status: "unavailable", message: t("serverCanvas.gateExternalTimeout"), issues: [] };
     }
     const combined = `${err.stdout ?? ""}\n${err.stderr ?? ""}`.trim();
     const lines = combined
@@ -88,8 +86,7 @@ async function runExternalStaticUiGate(
     }));
     return {
       status: "failed",
-      // i18n-ignore
-      message: issues[0]?.message ?? (err.message?.slice(0, 200) || "ui-gate 检查发现告警"),
+      message: issues[0]?.message ?? (err.message?.slice(0, 200) || t("serverCanvas.gateExternalFailedFallback")),
       issues,
     };
   }
@@ -130,13 +127,20 @@ function summarizeIssuesByCategory(issues: readonly GateIssue[]): Record<string,
 
 /** Builds a clean, self-contained HTML verification report attached to the design's `delivery` chapter. */
 export function renderGateReportHtml(title: string, output: RunDesignGateOutput): string {
+  const htmlLang = currentLanguage().toLowerCase().startsWith("en") ? "en" : "zh-CN";
   const badgeColor = output.passed ? "#15803d" : "#b91c1c";
   const badgeBg = output.passed ? "#dcfce7" : "#fee2e2";
-  // i18n-ignore
-  const badgeText = output.passed ? "通过" : "未通过";
+  const badgeText = output.passed ? t("serverCanvas.gateBadgePassed") : t("serverCanvas.gateBadgeFailed");
+  const reportHeading = t("serverCanvas.gateReportHeading", { title });
+  const externalStatusLabel = output.externalUiGate.status === "skipped"
+    ? t("serverCanvas.gateReportExternalBuiltin")
+    : output.externalUiGate.status;
+  const metaLine = t("serverCanvas.gateReportMeta", {
+    checkedAt: output.checkedAt,
+    message: output.externalUiGate.message,
+  });
   const rows = output.issues.length === 0
-    // i18n-ignore
-    ? `<tr><td colspan="4" class="ok">全部硬门禁检查项 0 错 0 告警通过。</td></tr>`
+    ? `<tr><td colspan="4" class="ok">${escapeHtml(t("serverCanvas.gateReportAllClear"))}</td></tr>`
     : output.issues.map(issue => {
         const sev = issue.severity === "error" ? "ERR" : "WARN";
         const sevClass = issue.severity === "error" ? "sev-err" : "sev-warn";
@@ -151,13 +155,12 @@ export function renderGateReportHtml(title: string, output: RunDesignGateOutput)
         </tr>`;
       }).join("\n");
 
-  // i18n-ignore
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${escapeHtml(htmlLang)}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)} · 质量门禁报告</title>
+<title>${escapeHtml(reportHeading)}</title>
 <style>
   :root { --bg: #f6f7f9; --surface: #ffffff; --ink: #111827; --muted: #4b5563; --line: #d8dee6; }
   * { box-sizing: border-box; }
@@ -187,19 +190,19 @@ export function renderGateReportHtml(title: string, output: RunDesignGateOutput)
 <body>
   <main class="card">
     <header class="head">
-      <h1>${escapeHtml(title)} · 质量门禁报告</h1>
-      <span class="badge">${badgeText}</span>
+      <h1>${escapeHtml(reportHeading)}</h1>
+      <span class="badge">${escapeHtml(badgeText)}</span>
     </header>
     <section class="stats">
-      <div class="stat"><div class="stat-k">阻断 Error</div><div class="stat-v">${output.errors}</div></div>
-      <div class="stat"><div class="stat-k">告警 Warning</div><div class="stat-v">${output.warnings}</div></div>
-      <div class="stat"><div class="stat-k">检查画板数</div><div class="stat-v">${output.artboardCount}</div></div>
-      <div class="stat"><div class="stat-k">扩展门禁</div><div class="stat-v" style="font-size:14px;padding-top:4px">${escapeHtml(output.externalUiGate.status === "skipped" ? "内置模式" : output.externalUiGate.status)}</div></div>
+      <div class="stat"><div class="stat-k">${escapeHtml(t("serverCanvas.gateReportStatErrors"))}</div><div class="stat-v">${output.errors}</div></div>
+      <div class="stat"><div class="stat-k">${escapeHtml(t("serverCanvas.gateReportStatWarnings"))}</div><div class="stat-v">${output.warnings}</div></div>
+      <div class="stat"><div class="stat-k">${escapeHtml(t("serverCanvas.gateReportStatArtboards"))}</div><div class="stat-v">${output.artboardCount}</div></div>
+      <div class="stat"><div class="stat-k">${escapeHtml(t("serverCanvas.gateReportStatExternal"))}</div><div class="stat-v" style="font-size:14px;padding-top:4px">${escapeHtml(externalStatusLabel)}</div></div>
     </section>
-    <div class="meta">检查时间：${escapeHtml(output.checkedAt)} · ${escapeHtml(output.externalUiGate.message)}</div>
+    <div class="meta">${escapeHtml(metaLine)}</div>
     <div class="table-wrap">
       <table>
-        <thead><tr><th>级别</th><th>规则</th><th>位置</th><th>说明</th></tr></thead>
+        <thead><tr><th>${escapeHtml(t("serverCanvas.gateReportColSeverity"))}</th><th>${escapeHtml(t("serverCanvas.gateReportColRule"))}</th><th>${escapeHtml(t("serverCanvas.gateReportColLocation"))}</th><th>${escapeHtml(t("serverCanvas.gateReportColMessage"))}</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
@@ -226,8 +229,7 @@ export async function runDesignQualityGate(options: RunDesignGateOptions): Promi
       source: "design-check",
       code: "manifest",
       category: "html",
-      // i18n-ignore
-      message: read.error || "无法读取 design.json",
+      message: read.error || t("serverCanvas.gateManifestReadFailed"),
       file: "design.json",
     });
   } else {
@@ -241,8 +243,7 @@ export async function runDesignQualityGate(options: RunDesignGateOptions): Promi
           source: "design-check",
           code: "path-outside-design",
           category: missing.kind === "css" ? "css" : "html",
-          // i18n-ignore
-          message: `文件越界（禁止符号链接或目录穿越）：${missing.file}`,
+          message: t("serverCanvas.gatePathOutsideDesign", { file: missing.file }),
           hint: "Keep all referenced HTML and stylesheet assets strictly inside the design folder without symlinks or parent traversal.",
           ...(missing.artboardId ? { artboardId: missing.artboardId } : {}),
           file: missing.file,
@@ -255,8 +256,7 @@ export async function runDesignQualityGate(options: RunDesignGateOptions): Promi
         source: "design-check",
         code: "missing-file",
         category: "html",
-        // i18n-ignore
-        message: `找不到画板文件：${missing.file}`,
+        message: t("serverCanvas.gateMissingArtboardFile", { file: missing.file }),
         hint: `Create ${missing.file} inside the design folder or remove its entry from design.json.`,
         ...(missing.artboardId ? { artboardId: missing.artboardId } : {}),
         file: missing.file,
@@ -272,23 +272,21 @@ export async function runDesignQualityGate(options: RunDesignGateOptions): Promi
 
   const external: ExternalGateSummary = includeExternalUiGate
     ? await runExternalStaticUiGate(dir, activeHtmlFiles, env)
-    // i18n-ignore
-    : { status: "skipped", message: "仅运行画布内置 AST / APCA / OKLCH / SVG 门禁", issues: [] };
+    : { status: "skipped", message: t("serverCanvas.gateBuiltinOnly"), issues: [] };
 
   const allIssues = [...issues, ...external.issues];
   const errors = allIssues.filter(issue => issue.severity === "error").length;
   const warnings = allIssues.filter(issue => issue.severity === "warning").length;
   const byCategory = summarizeIssuesByCategory(allIssues);
   const passed = errors === 0;
-  // i18n-ignore
   const summary = passed
     ? (warnings === 0
-      // i18n-ignore
-      ? `质检通过：${artboardCount} 张画板 0 错 0 告警`
-      // i18n-ignore
-      : `质检通过（含 ${warnings} 条建议告警，0 阻断）`)
-    // i18n-ignore
-    : `质检未通过：${errors} 个阻断错误，${warnings} 条告警`;
+      ? t("serverCanvas.gateSummaryPassedClean", { count: artboardCount })
+      : t("serverCanvas.gateSummaryPassedWithWarnings", { count: warnings }))
+    : t("serverCanvas.gateSummaryFailed", {
+        errors: t("serverCanvas.gateCountErrors", { count: errors }),
+        warnings: t("serverCanvas.gateCountWarnings", { count: warnings }),
+      });
 
   const output: RunDesignGateOutput = {
     passed,
@@ -309,8 +307,9 @@ export async function runDesignQualityGate(options: RunDesignGateOptions): Promi
       slug,
       {
         id: "r-quality-gate",
-        // i18n-ignore
-        title: passed ? "质量门禁报告（通过）" : `质量门禁报告（${errors} 阻断）`,
+        title: passed
+          ? t("serverCanvas.gateReportTitlePassed")
+          : t("serverCanvas.gateReportTitleFailed", { count: errors }),
         kind: "verify",
         format: "html",
         summary,

@@ -15,7 +15,7 @@ export function WideSheet({ theme, title, open, onClose, onMore, moreLabel, acti
   const { colors } = theme;
   const dialogRef = useRef<unknown>(null);
   useEffect(() => {
-    if (!open || Platform.OS !== "web" || typeof window === "undefined") return;
+    if (!open || Platform?.OS !== "web" || typeof window === "undefined" || typeof window.addEventListener !== "function") return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       // If a nested modal or dialog sits above this sheet, let that topmost layer handle Escape first.
@@ -30,7 +30,11 @@ export function WideSheet({ theme, title, open, onClose, onMore, moreLabel, acti
       onClose();
     };
     window.addEventListener("keydown", onKey, true);
-    return () => { if (typeof window !== "undefined") window.removeEventListener("keydown", onKey, true); };
+    return () => {
+      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+        window.removeEventListener("keydown", onKey, true);
+      }
+    };
   }, [open, onClose]);
   if (!open) return null;
   return <View style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex: 40, alignItems: "center", justifyContent: "center", padding: space.lg }}>

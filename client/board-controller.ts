@@ -463,7 +463,7 @@ export function useBoardController({ host, navigation, services, params, default
     || cardMenu !== null || menuOpen || launchOpen || bindItem !== null || purgeItem !== null || quickOpen || moving !== null;
   // Web shortcuts, ignored while typing or when any modal/menu/terminal overlay is open.
   useEffect(() => {
-    if (Platform?.OS !== "web" || typeof window === "undefined" || shortcutsBlocked) return;
+    if (Platform?.OS !== "web" || typeof window === "undefined" || typeof window.addEventListener !== "function" || shortcutsBlocked) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
@@ -478,7 +478,11 @@ export function useBoardController({ host, navigation, services, params, default
       else if (event.key === "Escape") resetViewFilters();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+        window.removeEventListener("keydown", onKey);
+      }
+    };
   }, [shortcutsBlocked, resetViewFilters]);
   const selectedItems = useMemo(() => selectedItemsOf(activeItems, selectedIds), [activeItems, selectedIds]);
   const toggleSelect = (id: string) => setSelectedIds(current => { const next = new Set(current ?? []); if (next.has(id)) next.delete(id); else next.add(id); return next; });

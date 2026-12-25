@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -25,6 +25,9 @@ import { approveDesign, getDesign, submitReview, syncRevisionToDev } from "../sh
 import { runCli, type CliDeps } from "../server/cli";
 import { AdminService } from "../server/admin-service";
 import * as canvasStore from "../server/canvas/store";
+import { runDesignQualityGate } from "../server/canvas/gate-runner";
+import { designDir, designRoot } from "../server/canvas/paths";
+import { designDecisionSchema } from "../shared/canvas/design";
 import { LinkStore } from "../server/links";
 import { StateReconciler } from "../server/reconciler";
 import { WorkspaceStateBus } from "../server/state-bus";
@@ -360,7 +363,7 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     }
   });
 
-  it("keeps cleaned server modules (including server/reconciler.ts) at zero // i18n-ignore debt", async () => {
+  it("keeps cleaned server modules (including server/reconciler.ts and server/canvas/*) at zero // i18n-ignore debt", async () => {
     const root = path.resolve(import.meta.dirname, "..");
     const zeroDebtFiles = [
       "server/reconciler.ts",
@@ -369,6 +372,9 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
       "server/report.ts",
       "server/design-library.ts",
       "server/canvas/handlers.ts",
+      "server/canvas/workflow-store.ts",
+      "server/canvas/gate-runner.ts",
+      "server/canvas/store.ts",
       "server/cli-admin.ts",
     ];
     for (const rel of zeroDebtFiles) {
@@ -379,7 +385,12 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     // server/cli.ts retains at most 1 documented legacy Chinese CLI input alias guard.
     const cliContent = await readFile(path.join(root, "server/cli.ts"), "utf8");
     expect((cliContent.match(/i18n-ignore/g) ?? []).length).toBeLessThanOrEqual(1);
-    expect(findUntranslated(root, [path.join(root, "server/reconciler.ts")])).toEqual([]);
+    expect(findUntranslated(root, [
+      path.join(root, "server/reconciler.ts"),
+      path.join(root, "server/canvas/workflow-store.ts"),
+      path.join(root, "server/canvas/gate-runner.ts"),
+      path.join(root, "server/canvas/store.ts"),
+    ])).toEqual([]);
   });
 
   it("outputs bilingual English (zero CJK) and Chinese copy in StateReconciler.onTaskCompleted", async () => {
@@ -869,5 +880,499 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     );
     expect(zh.autoDry.actions[0]?.reason).toBe("检测到实质工程推进，拟自动立项并绑定当前工作区");
     expect(zh.autoApplied.actions[0]?.reason).toBe("检测到实质工程推进，自动立项并绑定当前工作区");
+  });
+
+  it("outputs bilingual English (zero CJK) and Chinese copy in server/canvas/gate-runner.ts", async () => {
+    const cleanHtml = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clean Screen</title>
+<style>
+  :root {
+    --color-bg-canvas: #f2f4f7;
+    --color-bg-surface: #ffffff;
+    --color-text-primary: #111827;
+    --color-text-secondary: #4b5563;
+    --color-text-muted: #5b6472;
+    --color-border-subtle: #d8dee6;
+    --color-accent-primary: #1d4ed8;
+    --color-text-on-accent: #ffffff;
+  }
+  body { margin: 0; background-color: var(--color-bg-canvas); color: var(--color-text-primary); font: 15px/1.6 system-ui, sans-serif; }
+  button { background-color: var(--color-accent-primary); color: var(--color-text-on-accent); border: 0; border-radius: 8px; padding: 10px 16px; transition: transform calc(180ms * var(--dc-motion-scale, 1)) ease-out; }
+  button:focus-visible { outline: 2px solid var(--color-accent-primary); outline-offset: 2px; }
+  @media (max-width: 820px) { body { padding: 12px; } }
+  @media (prefers-reduced-motion: reduce) { * { transition-duration: 0.01ms !important; } }
+</style>
+</head>
+<body>
+  <main data-dc-id="main">
+    <h1 data-dc-id="title">Checkout</h1>
+    <button type="button" data-dc-id="cta">Continue</button>
+  </main>
+</body>
+</html>`;
+
+    const runGateSuite = async (lang: "en" | "zh-CN") => {
+      if (lang === "en") useEnglish();
+      else useChinese();
+
+      const prevHome = process.env.PASEO_HOME;
+      const home = await makeTemp(`pn-i18n-gate-${lang}-`);
+      process.env.PASEO_HOME = home;
+      try {
+        const root = `pn:key:gate-${lang}`;
+        await mkdir(designRoot(root), { recursive: true });
+        await writeFile(path.join(designRoot(root), "canvas.json"), JSON.stringify({ version: 1 }), "utf8");
+
+        // 1. Clean design (1 artboard) with external ui-gate enabled but no UI_GATE_HOME configured, plus attachReport
+        const cleanSlug = "clean-pass";
+        const cleanDir = designDir(root, cleanSlug);
+        await mkdir(cleanDir, { recursive: true });
+        await writeFile(path.join(cleanDir, "design.json"), JSON.stringify({
+          version: 1,
+          title: "Checkout Flow",
+          kind: "prototype",
+          archetype: "ui",
+          artboards: [{ id: "home", title: "Home", file: "home.html", width: 1440 }],
+        }), "utf8");
+        await writeFile(path.join(cleanDir, "home.html"), cleanHtml, "utf8");
+
+        const cleanWithExternal = await runDesignQualityGate({
+          root,
+          slug: cleanSlug,
+          store: canvasStore,
+          includeExternalUiGate: true,
+          attachReport: true,
+          env: {},
+        });
+        const cleanReport = await canvasStore.readReportContent(root, cleanSlug, "r-quality-gate");
+
+        // 2. Clean design with includeExternalUiGate: false
+        const cleanBuiltinOnly = await runDesignQualityGate({
+          root,
+          slug: cleanSlug,
+          store: canvasStore,
+          includeExternalUiGate: false,
+        });
+
+        // 3. Missing artboard + escaped CSS & escaped HTML symlinks + attachReport
+        const badSlug = "broken-escape";
+        const badDir = designDir(root, badSlug);
+        const outsideDir = await makeTemp(`pn-i18n-gate-out-${lang}-`);
+        await mkdir(badDir, { recursive: true });
+        const outsideCss = path.join(outsideDir, "secret.css");
+        const outsideHtml = path.join(outsideDir, "secret.html");
+        await writeFile(outsideCss, "body { color: red; }", "utf8");
+        await writeFile(outsideHtml, "<!doctype html><html><body><h1>Secret</h1></body></html>", "utf8");
+        await symlink(outsideCss, path.join(badDir, "escape.css"));
+        await symlink(outsideHtml, path.join(badDir, "escaped.html"));
+        await writeFile(path.join(badDir, "design.json"), JSON.stringify({
+          version: 1,
+          title: "Escape Gate",
+          kind: "prototype",
+          archetype: "ui",
+          artboards: [
+            { id: "p1", title: "P1", file: "p1.html", width: 1280 },
+            { id: "p2", title: "P2", file: "escaped.html", width: 1280 },
+            { id: "p3", title: "P3", file: "missing.html", width: 1280 },
+          ],
+        }), "utf8");
+        await writeFile(
+          path.join(badDir, "p1.html"),
+          `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="escape.css"><link rel="stylesheet" href="../traversal.css"><style>@media (max-width: 820px){body{padding:8px}}</style></head><body><main data-dc-id="m"><h1>P1</h1></main></body></html>`,
+          "utf8",
+        );
+
+        const failedGate = await runDesignQualityGate({
+          root,
+          slug: badSlug,
+          store: canvasStore,
+          includeExternalUiGate: false,
+          attachReport: true,
+        });
+        const failedReport = await canvasStore.readReportContent(root, badSlug, "r-quality-gate");
+
+        return { cleanWithExternal, cleanReport, cleanBuiltinOnly, failedGate, failedReport };
+      } finally {
+        if (prevHome === undefined) delete process.env.PASEO_HOME;
+        else process.env.PASEO_HOME = prevHome;
+      }
+    };
+
+    const en = await runGateSuite("en");
+    expect(en.cleanWithExternal.passed).toBe(true);
+    expect(en.cleanWithExternal.summary).toBe("Quality gate passed: 1 artboard, 0 errors, 0 warnings");
+    expect(en.cleanWithExternal.externalUiGate.status).toBe("skipped");
+    expect(en.cleanWithExternal.externalUiGate.message).toBe("Using built-in canvas AST / APCA / WCAG / OKLCH quality gate");
+    expect(en.cleanBuiltinOnly.externalUiGate.message).toBe("Ran built-in canvas AST / APCA / OKLCH / SVG gate only");
+    expect(en.cleanReport.meta.title).toBe("Quality Gate Report (Passed)");
+    expect(en.cleanReport.html).toContain('<html lang="en">');
+    expect(en.cleanReport.html).toContain("Checkout Flow · Quality Gate Report");
+    expect(en.cleanReport.html).toContain("All quality gate checks passed with 0 errors and 0 warnings.");
+    expect(en.cleanReport.html).toContain("Built-in");
+    expect(en.cleanReport.html).not.toMatch(CJK);
+
+    expect(en.failedGate.passed).toBe(false);
+    expect(en.failedGate.summary).toMatch(/^Quality gate failed: \d+ blocking error/);
+    const enMissingIssue = en.failedGate.issues.find((i) => i.code === "missing-file");
+    const enCssEscapeIssue = en.failedGate.issues.find((i) => i.code === "path-outside-design" && i.category === "css");
+    const enHtmlEscapeIssue = en.failedGate.issues.find((i) => i.code === "path-outside-design" && i.category === "html");
+    expect(enMissingIssue?.message).toBe("Artboard file not found: missing.html");
+    expect(enCssEscapeIssue?.message).toContain("Path escapes design directory");
+    expect(enHtmlEscapeIssue?.message).toBe("Path escapes design directory (symlinks and parent traversal are forbidden): escaped.html");
+    expect(en.failedReport.meta.title).toMatch(/^Quality Gate Report \(\d+ blocking error/);
+    expect(en.failedReport.html).toContain('<html lang="en">');
+    expect(en.failedReport.html).toContain(">Failed<");
+    expect(en.failedReport.html).not.toMatch(CJK);
+    for (const text of [
+      en.cleanWithExternal.summary,
+      en.cleanWithExternal.externalUiGate.message,
+      en.cleanBuiltinOnly.externalUiGate.message,
+      en.cleanReport.meta.title,
+      en.failedGate.summary,
+      en.failedReport.meta.title,
+      ...en.failedGate.issues.map((i) => i.message),
+    ]) {
+      expect(text).not.toMatch(CJK);
+    }
+
+    const zh = await runGateSuite("zh-CN");
+    expect(zh.cleanWithExternal.passed).toBe(true);
+    expect(zh.cleanWithExternal.summary).toBe("质检通过：1 张画板 0 错 0 告警");
+    expect(zh.cleanWithExternal.externalUiGate.message).toBe("已使用画布内置 AST / APCA / WCAG / OKLCH 质量门禁");
+    expect(zh.cleanBuiltinOnly.externalUiGate.message).toBe("仅运行画布内置 AST / APCA / OKLCH / SVG 门禁");
+    expect(zh.cleanReport.meta.title).toBe("质量门禁报告（通过）");
+    expect(zh.cleanReport.html).toContain('<html lang="zh-CN">');
+    expect(zh.cleanReport.html).toContain("质量门禁报告");
+    expect(zh.cleanReport.html).toContain("内置模式");
+    expect(zh.failedGate.summary).toMatch(/^质检未通过：\d+ 个阻断错误，\d+ 条告警$/);
+    expect(zh.failedGate.issues.find((i) => i.code === "missing-file")?.message).toBe("找不到画板文件：missing.html");
+    expect(zh.failedGate.issues.find((i) => i.code === "path-outside-design" && i.category === "html")?.message).toBe(
+      "文件越界（禁止符号链接或目录穿越）：escaped.html",
+    );
+    expect(zh.failedReport.meta.title).toMatch(/^质量门禁报告（\d+ 阻断）$/);
+  });
+
+  it("outputs bilingual English (zero CJK) and Chinese errors and audit reasons in server/canvas/workflow-store.ts", async () => {
+    const runWorkflowSuite = async (lang: "en" | "zh-CN") => {
+      if (lang === "en") useEnglish();
+      else useChinese();
+
+      const home = await makeTemp(`pn-i18n-wf-${lang}-`);
+      const env = { PASEO_HOME: home };
+      const root = `pn:key:wf-${lang}`;
+      const base = designRoot(root, undefined, env);
+      await mkdir(base, { recursive: true });
+      await writeFile(path.join(base, "canvas.json"), JSON.stringify({ version: 1 }), "utf8");
+
+      const catchMsg = async (fn: () => Promise<unknown>): Promise<string> =>
+        fn().then(() => "").catch((e: Error) => e.message);
+
+      // Empty design (no artboards)
+      const emptyDir = designDir(root, "empty", undefined, env);
+      await mkdir(emptyDir, { recursive: true });
+      await writeFile(path.join(emptyDir, "design.json"), JSON.stringify({
+        version: 1,
+        title: "Empty Design",
+        kind: "prototype",
+        artboards: [],
+      }), "utf8");
+
+      const noArtboardsSubmit = await catchMsg(() => canvasStore.submitReview(root, "empty", "2026-12-25T09:00:00.000Z", undefined, env));
+      const noArtboardsApprove = await catchMsg(() =>
+        canvasStore.approveDesign(root, "empty", { requestId: "req-empty" }, "2026-12-25T09:00:00.000Z", async () => ({ commit: "abc" }), undefined, env),
+      );
+
+      // Regular design with 1 artboard
+      const slug = "checkout";
+      const dir = designDir(root, slug, undefined, env);
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, "design.json"), JSON.stringify({
+        version: 1,
+        title: "Checkout",
+        kind: "prototype",
+        artboards: [{ id: "home", title: "Home", file: "home.html", width: 1440 }],
+      }), "utf8");
+      await writeFile(path.join(dir, "home.html"), "<!doctype html><h1>Home</h1>", "utf8");
+
+      const noBaselineStart = await catchMsg(() => canvasStore.startRevision(root, slug, undefined, "2026-12-25T09:00:00.000Z", undefined, env));
+      const discardInvalid = await catchMsg(() =>
+        canvasStore.discardRevision(root, slug, {}, "2026-12-25T09:00:00.000Z", async () => {}, undefined, env),
+      );
+      const decisionNotFound = await catchMsg(() =>
+        canvasStore.resolveDecision(root, slug, { decisionId: "d-missing" }, "2026-12-25T09:00:00.000Z", undefined, env),
+      );
+      const undoNone = await catchMsg(() => canvasStore.undoLastReconcile(root, slug, {}, "2026-12-25T09:00:00.000Z", undefined, env));
+      const recordChangeInvalid = await catchMsg(() =>
+        canvasStore.recordRevisionChange(root, slug, { kind: "modified", summary: "Tweaked layout" }, "2026-12-25T09:00:00.000Z", undefined, env),
+      );
+      const nonOpenDecision = await catchMsg(() =>
+        canvasStore.addDecision(
+          root,
+          slug,
+          designDecisionSchema.parse({
+            id: "d-closed",
+            title: "Already closed",
+            blocking: false,
+            options: [{ id: "a", label: "A" }],
+            status: "resolved",
+            createdAt: "2026-12-25T09:00:00.000Z",
+          }),
+          "2026-12-25T09:00:00.000Z",
+          undefined,
+          env,
+        ),
+      );
+
+      // Register two open blocking decisions
+      await canvasStore.addDecision(
+        root,
+        slug,
+        designDecisionSchema.parse({
+          id: "d-blk01",
+          title: "Primary color",
+          blocking: true,
+          options: [{ id: "blue", label: "Blue", recommended: true }],
+          status: "open",
+          createdAt: "2026-12-25T09:00:00.000Z",
+        }),
+        "2026-12-25T09:00:00.000Z",
+        undefined,
+        env,
+      );
+      await canvasStore.addDecision(
+        root,
+        slug,
+        designDecisionSchema.parse({
+          id: "d-blk02",
+          title: "Density",
+          blocking: true,
+          options: [{ id: "cozy", label: "Cozy", recommended: true }],
+          status: "open",
+          createdAt: "2026-12-25T09:00:00.000Z",
+        }),
+        "2026-12-25T09:00:00.000Z",
+        undefined,
+        env,
+      );
+
+      const blockingErr = await catchMsg(() =>
+        canvasStore.approveDesign(root, slug, { requestId: "req-block" }, "2026-12-25T09:01:00.000Z", async () => ({ commit: "abc1234" }), undefined, env),
+      );
+
+      // Approve with recommended defaults
+      const approved = await canvasStore.approveDesign(
+        root,
+        slug,
+        { requestId: "req-ok-1", acceptRecommendedDefaults: true },
+        "2026-12-25T09:02:00.000Z",
+        async () => ({ commit: "abc1234" }),
+        undefined,
+        env,
+      );
+      const adoptedNote = approved.workflow.decisions.find((d) => d.id === "d-blk01")?.resolutionNote ?? "";
+      const approveReason = approved.workflow.stateHistory?.at(-1)?.reason ?? "";
+
+      const alreadyApprovedErr = await catchMsg(() =>
+        canvasStore.approveDesign(root, slug, { requestId: "req-ok-2" }, "2026-12-25T09:03:00.000Z", async () => ({ commit: "def5678" }), undefined, env),
+      );
+      const baselineMissingErr = await catchMsg(() =>
+        canvasStore.markRevisionSynced(root, slug, { baselineVersion: "v9.9", agentId: "a1", requestId: "req-sync" }, "2026-12-25T09:03:00.000Z", undefined, env),
+      );
+
+      // User resolves a decision; agent cannot overwrite it
+      await canvasStore.addDecision(
+        root,
+        slug,
+        designDecisionSchema.parse({
+          id: "d-user",
+          title: "Footer links",
+          blocking: false,
+          options: [{ id: "compact", label: "Compact" }],
+          status: "open",
+          createdAt: "2026-12-25T09:04:00.000Z",
+        }),
+        "2026-12-25T09:04:00.000Z",
+        undefined,
+        env,
+      );
+      await canvasStore.resolveDecision(root, slug, { decisionId: "d-user", chosenOptionId: "compact" }, "2026-12-25T09:04:10.000Z", undefined, env);
+      const overwriteResolvedErr = await catchMsg(() =>
+        canvasStore.convergeDecision(
+          root,
+          slug,
+          { decisionId: "d-user", status: "converged", resolutionNote: "auto", actor: "reconciler" },
+          "2026-12-25T09:04:20.000Z",
+          undefined,
+          env,
+        ),
+      );
+
+      // Reconciler advances approved -> delivered, then undoLastReconcile restores approved
+      await canvasStore.reconcileDesignWorkflow(
+        root,
+        slug,
+        { targetState: "delivered", actor: "reconciler", reason: "Auto delivered" },
+        "2026-12-25T09:05:00.000Z",
+        undefined,
+        env,
+      );
+      const undone = await canvasStore.undoLastReconcile(root, slug, {}, "2026-12-25T09:06:00.000Z", undefined, env);
+      const undoReason = undone.workflow.stateHistory?.at(-1)?.reason ?? "";
+
+      // Start revision with default reason
+      const revWf = await canvasStore.startRevision(root, slug, undefined, "2026-12-25T09:07:00.000Z", undefined, env);
+      const revReason = revWf.stateHistory?.at(-1)?.reason ?? "";
+
+      return {
+        noArtboardsSubmit,
+        noArtboardsApprove,
+        noBaselineStart,
+        discardInvalid,
+        decisionNotFound,
+        undoNone,
+        recordChangeInvalid,
+        nonOpenDecision,
+        blockingErr,
+        adoptedNote,
+        approveReason,
+        alreadyApprovedErr,
+        baselineMissingErr,
+        overwriteResolvedErr,
+        undoReason,
+        revReason,
+      };
+    };
+
+    const en = await runWorkflowSuite("en");
+    expect(en.noArtboardsSubmit).toBe("NO_ARTBOARDS: A design needs at least one artboard before submitting for review");
+    expect(en.noArtboardsApprove).toBe("NO_ARTBOARDS: A design needs at least one artboard before approval");
+    expect(en.noBaselineStart).toBe("NO_BASELINE: Cannot start a revision before a baseline has been approved");
+    expect(en.discardInvalid).toBe("INVALID_STATE: No active revision to discard in state drafting");
+    expect(en.decisionNotFound).toBe("DECISION_NOT_FOUND: Decision d-missing not found");
+    expect(en.undoNone).toBe("INVALID_STATE: No automatic state transition to undo");
+    expect(en.recordChangeInvalid).toBe("INVALID_STATE: Can only record revision changes while revising; current state is drafting");
+    expect(en.nonOpenDecision).toBe("INVALID_DECISION_STATE: Agents can only register open decisions");
+    expect(en.blockingErr).toBe("BLOCKING_DECISIONS_OPEN: Open blocking decisions must be resolved first: d-blk01 (Primary color), d-blk02 (Density)");
+    expect(en.adoptedNote).toBe("Adopted recommended option");
+    expect(en.approveReason).toBe("Approved baseline v1.0");
+    expect(en.alreadyApprovedErr).toBe("INVALID_STATE: Design is already approved and cannot be approved again");
+    expect(en.baselineMissingErr).toBe("BASELINE_NOT_FOUND: Baseline v9.9 not found");
+    expect(en.overwriteResolvedErr).toBe("DECISION_RESOLVED: Decision d-user was already resolved by the user and cannot be overwritten");
+    expect(en.undoReason).toBe("Undid automatic transition (approved → delivered)");
+    expect(en.revReason).toBe("Started new revision");
+    for (const text of Object.values(en)) {
+      expect(text.length).toBeGreaterThan(0);
+      expect(text).not.toMatch(CJK);
+    }
+
+    const zh = await runWorkflowSuite("zh-CN");
+    expect(zh.noArtboardsSubmit).toBe("NO_ARTBOARDS: 设计稿至少需要一张画板才能提交待确认");
+    expect(zh.blockingErr).toBe("BLOCKING_DECISIONS_OPEN: 存在未拍板的阻塞决策：d-blk01（Primary color）、d-blk02（Density）");
+    expect(zh.decisionNotFound).toBe("DECISION_NOT_FOUND: 没有决策 d-missing");
+    expect(zh.undoNone).toBe("INVALID_STATE: 没有可撤回的自动状态推进记录");
+    expect(zh.undoReason).toBe("撤回自动推进（approved → delivered）");
+    expect(zh.approveReason).toBe("确认定稿 v1.0");
+    expect(zh.revReason).toBe("发起新修订");
+  });
+
+  it("outputs bilingual English (zero CJK) and Chinese report errors in server/canvas/store.ts", async () => {
+    const runStoreReportSuite = async (lang: "en" | "zh-CN") => {
+      if (lang === "en") useEnglish();
+      else useChinese();
+
+      const home = await makeTemp(`pn-i18n-store-${lang}-`);
+      const env = { PASEO_HOME: home };
+      const root = `pn:key:store-${lang}`;
+      const slug = "reports-check";
+      const dir = designDir(root, slug, undefined, env);
+      await mkdir(path.join(dir, "reports"), { recursive: true });
+      await writeFile(path.join(designRoot(root, undefined, env), "canvas.json"), JSON.stringify({ version: 1 }), "utf8");
+      await writeFile(path.join(dir, "design.json"), JSON.stringify({
+        version: 1,
+        title: "Reports Check",
+        kind: "prototype",
+        artboards: [{ id: "home", title: "Home", file: "home.html", width: 1440 }],
+      }), "utf8");
+      await writeFile(path.join(dir, "home.html"), "<!doctype html><h1>Home</h1>", "utf8");
+
+      const catchMsg = async (fn: () => Promise<unknown>): Promise<string> =>
+        fn().then(() => "").catch((e: Error) => e.message);
+
+      const badName = await catchMsg(() =>
+        canvasStore.addReport(root, slug, {
+          id: "r-bad",
+          title: "Bad",
+          kind: "verify",
+          format: "markdown",
+          fileName: "../escape.md",
+          content: "# x",
+        }, "2026-12-25T09:00:00.000Z", undefined, env),
+      );
+      const extMismatch = await catchMsg(() =>
+        canvasStore.addReport(root, slug, {
+          id: "r-ext",
+          title: "Ext",
+          kind: "verify",
+          format: "markdown",
+          fileName: "r-ext.html",
+          content: "# x",
+        }, "2026-12-25T09:00:00.000Z", undefined, env),
+      );
+      const notFound = await catchMsg(() => canvasStore.readReportContent(root, slug, "r-nope", undefined, env));
+
+      // Seed reports.json entries to trigger invalid path, missing file, symlink escape, invalid JSON, and schema error
+      const outside = await makeTemp(`pn-i18n-store-out-${lang}-`);
+      const secret = path.join(outside, "secret.md");
+      await writeFile(secret, "top-secret", "utf8");
+      await symlink(secret, path.join(dir, "reports", "escape.md"));
+      await writeFile(path.join(dir, "reports", "bad.json"), "{not-json", "utf8");
+      await writeFile(path.join(dir, "reports", "bad-schema.json"), JSON.stringify({ verdict: "unknown" }), "utf8");
+      await writeFile(path.join(dir, "reports.json"), JSON.stringify({
+        version: 1,
+        reports: [
+          { id: "r-trav01", title: "Trav", kind: "verify", format: "markdown", file: "reports/a..b.md", createdBy: "agent", createdAt: "2026-12-25T09:00:00.000Z", updatedAt: "2026-12-25T09:00:00.000Z" },
+          { id: "r-miss01", title: "Miss", kind: "verify", format: "markdown", file: "reports/missing.md", createdBy: "agent", createdAt: "2026-12-25T09:00:00.000Z", updatedAt: "2026-12-25T09:00:00.000Z" },
+          { id: "r-sym001", title: "Sym", kind: "verify", format: "markdown", file: "reports/escape.md", createdBy: "agent", createdAt: "2026-12-25T09:00:00.000Z", updatedAt: "2026-12-25T09:00:00.000Z" },
+          { id: "r-json01", title: "Json", kind: "verify", format: "compare", file: "reports/bad.json", createdBy: "agent", createdAt: "2026-12-25T09:00:00.000Z", updatedAt: "2026-12-25T09:00:00.000Z" },
+          { id: "r-schema1", title: "Schema", kind: "verify", format: "compare", file: "reports/bad-schema.json", createdBy: "agent", createdAt: "2026-12-25T09:00:00.000Z", updatedAt: "2026-12-25T09:00:00.000Z" },
+        ],
+      }), "utf8");
+
+      const invalidPath = await catchMsg(() => canvasStore.readReportContent(root, slug, "r-trav01", undefined, env));
+      const missingFile = await catchMsg(() => canvasStore.readReportContent(root, slug, "r-miss01", undefined, env));
+      const symlinkEscape = await catchMsg(() => canvasStore.readReportContent(root, slug, "r-sym001", undefined, env));
+      const invalidJson = await catchMsg(() => canvasStore.readReportContent(root, slug, "r-json01", undefined, env));
+      const invalidSchema = await catchMsg(() => canvasStore.readReportContent(root, slug, "r-schema1", undefined, env));
+
+      return { badName, extMismatch, notFound, invalidPath, missingFile, symlinkEscape, invalidJson, invalidSchema };
+    };
+
+    const en = await runStoreReportSuite("en");
+    expect(en.badName).toBe("INVALID_REPORT_FILE: Invalid report filename: ../escape.md");
+    expect(en.extMismatch).toBe("INVALID_REPORT_FILE: Report format markdown requires a .md file");
+    expect(en.notFound).toBe("REPORT_NOT_FOUND: Report r-nope not found");
+    expect(en.invalidPath).toBe("INVALID_REPORT_FILE: Invalid report path: reports/a..b.md");
+    expect(en.missingFile).toBe("REPORT_FILE_MISSING: Report file is missing: reports/missing.md");
+    expect(en.symlinkEscape).toBe("INVALID_REPORT_FILE: Report path is outside the reports directory: reports/escape.md");
+    expect(en.invalidJson).toBe("INVALID_REPORT_CONTENT: Report r-json01 is not valid JSON");
+    expect(en.invalidSchema).toMatch(/^INVALID_REPORT_CONTENT: Report r-schema1:/);
+    for (const text of Object.values(en)) {
+      expect(text.length).toBeGreaterThan(0);
+      expect(text).not.toMatch(CJK);
+    }
+
+    const zh = await runStoreReportSuite("zh-CN");
+    expect(zh.badName).toBe("INVALID_REPORT_FILE: 报告文件名不合法：../escape.md");
+    expect(zh.extMismatch).toBe("INVALID_REPORT_FILE: format markdown 需要 .md 文件");
+    expect(zh.notFound).toBe("REPORT_NOT_FOUND: 没有报告 r-nope");
+    expect(zh.invalidPath).toBe("INVALID_REPORT_FILE: 报告路径不合法：reports/a..b.md");
+    expect(zh.missingFile).toBe("REPORT_FILE_MISSING: 报告文件缺失：reports/missing.md");
+    expect(zh.symlinkEscape).toBe("INVALID_REPORT_FILE: 报告路径越界：reports/escape.md");
+    expect(zh.invalidJson).toBe("INVALID_REPORT_CONTENT: 报告 r-json01 不是有效 JSON");
+    expect(zh.invalidSchema).toMatch(/^INVALID_REPORT_CONTENT: 报告 r-schema1:/);
   });
 });
