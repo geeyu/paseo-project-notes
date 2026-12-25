@@ -3,29 +3,29 @@ name: project-notes
 description: >-
   Generic operational guide for the Paseo Project Notes plugin (`paseo-project-notes`):
   projects, tasks, ideas, reusable prompts, Design Canvas (diagrams, tech specs, UI demos,
-  motion labs, and spatial storytelling boards), CLI (`bin/notes.mjs`), and Stdio MCP server.
+  motion labs, and spatial storytelling boards), StateReconciler, CLI (`bin/notes.mjs`), and Stdio MCP.
 ---
 
 # Project Notes — Agent & Canvas Guide
 
-> This is the bundled, generic skill shipped with `paseo-project-notes`. It teaches any coding agent how to operate the plugin's built-in tools, CLI, MCP server, and Design Canvas without requiring any private or third-party skills.
+> Bundled generic skill for `paseo-project-notes`. Teaches any coding agent how to operate the 12 core tools, CLI, Stdio MCP server, background state reconciliation, and Design Canvas without private skills.
 
-## 1. Core Entities
+## 1. Core Entities & v0.23 State Engine
 
-- **Project**: Logical project / pool that groups tasks and designs and optionally binds `0..N` Git repositories.
-- **Task**: Trackable work item (`todo | doing | done`, type `requirement | bug | chore`).
-- **Idea**: Lightweight inbox note that can be promoted to a Task or incubated into a Design.
-- **Prompt**: Global reusable `{{variable}}` template with optional one-tap composer pill.
-- **Design**: First-class visual artifact (`diagram | spec | ui`) stored in its own decoupled folder `dsn-<8hex>/<slug>` — never write `design/` inside a business code repository.
-- **Space & Links**: Connects Paseo workspaces, tasks, projects, and designs (`links.json`).
+- **Project**: Logical project/pool grouping tasks & designs, binding `0..N` Git repos.
+- **Task**: Work item (`todo | doing | done`, `requirement | bug | chore`) with `origin` (`user | auto`), field-level human locks (`lockedFields`), and compact pointer-only handover `snapshot` (<=20 lines; never overwrites `body`).
+- **Idea / Prompt**: Lightweight inbox note (promote to Task / incubate to Design) & global reusable `{{variable}}` template.
+- **Design**: First-class visual artifact (`diagram | spec | ui`) stored in `dsn-<8hex>/<slug>` — never write `design/` inside a business repo. Full **6-state lifecycle** (`drafting → in_review → approved → implementing → delivered` + `revising`), 4-state decisions (`open | resolved | converged | dropped`) with `actor` / `evidence` / `stateHistory` / `delivery`, and one-click undo (`userLockedState`).
+- **Space & Links**: Multi-task workspaces unified across `links.json` + `launches/`, with live chat footer updates (`+N` switcher) & Task/Design dual anchors.
+- **StateReconciler**: Event-driven background reconciliation (`agent.turn.after`, `workspace.archive.after`, task completion) with zero-LLM gate for casual chats, deterministic advancement, optional background JSON planning, and stock cleanup (`notes reconcile`).
 
 ## 2. Three Equivalent Access Paths
 
-1. **Inside Paseo** (zero setup): Every interactive Paseo agent automatically receives the 12 core tools below.
-2. **CLI**: `node <pluginDir>/bin/notes.mjs <command> --json` (run `node bin/notes.mjs setup` to verify Node/Paseo versions and inspect paths).
-3. **External Agents via Stdio MCP**: Configure MCP command `node <pluginDir>/bin/notes.mjs mcp`.
+1. **Inside Paseo** (zero setup): Top-level interactive agents receive all 12 tools; subagents/background helpers are strictly read-only (`pm_overview`, `pm_query`, `pm_get`).
+2. **CLI**: `node <pluginDir>/bin/notes.mjs <command> --json` (`setup` checks versions/paths).
+3. **Stdio MCP**: `node <pluginDir>/bin/notes.mjs mcp`.
 
-## 3. Core 12 Tools
+## 3. Core 12 Tools & Reconciliation
 
 | Goal | Agent / MCP Tool | CLI Equivalent |
 | --- | --- | --- |
@@ -33,45 +33,26 @@ description: >-
 | Search / list entities | `pm_query` | `notes <project\|task\|idea\|prompt\|design\|space> ls --json` |
 | Read full entity details & artboards | `pm_get` | `notes <task\|prompt\|design\|space> show <id> --json` |
 | Create / update / delete projects | `pm_project` | `notes project <create\|update\|delete>` |
-| Manage tasks & statuses | `pm_task` | `notes task <create\|update\|status\|done\|delete\|restore>` |
+| Manage tasks, statuses & handover snapshots | `pm_task` | `notes task <create\|update\|status\|done\|delete\|restore>` |
 | Manage ideas & prompts | `pm_idea_prompt` | `notes idea ...` / `notes prompt ...` |
 | Maintain links & sync Space designs | `pm_link` | `notes link <ls\|add\|rm>` / `notes space sync-designs` |
 | Create a design (`diagram \| spec \| ui`) | `design_create` | `notes design create --slug <s> --title <t> [--archetype ...] [--theme ...]` |
-| Decisions, reports, tweaks, comments, references | `design_mutate` | *(Tool / MCP)* |
+| Decisions (add/converge), reports, tweaks, comments, refs | `design_mutate` | *(Tool / MCP)* |
 | Run built-in AST / APCA / WCAG / OKLCH gate | `design_check` | `notes design check <designId> --json` |
-| Submit for review / start revision / archive | `design_transition` | `notes design <submit-review\|start-revision\|archive>` |
+| Review / revise / implementing / delivered / archive | `design_transition` | `notes design <submit-review\|start-revision\|implementing\|delivered\|archive>` |
 | Publish read-only share (`index.html` + `demo.html`) | `design_share` | `notes design share <designId> [--local] --json` |
+| Reconcile workspace or stock task/design states | Gallery "Reconcile" | `notes reconcile --all --dry-run\|--apply --json` |
 
-## 4. Choosing the Right Design Shape
+## 4. Choosing Design Shape & Verified Themes
 
-| Request Type | Archetype & Pattern |
-| --- | --- |
-| Architecture / flowchart / sequence diagram | `archetype: "diagram"`, 1–2 interactive SVG HTML boards |
-| Infinite horizontal storytelling / mind-map / branched walkthrough | `archetype: "diagram"` or `"ui"` with explicit `x, y` artboard coordinates, `connections: [{ id, from, to, label, style, color }]`, and `storyOrder: [...]` for progressive "reveal next" presentation |
-| Single API contract or single DB schema/DDL | `archetype: "spec"`, 1 focused interactive board (avoid empty filler chapters) |
-| Full technical specification | `archetype: "spec"`, up to 4 orthogonal boards (flow, architecture, ER/DDL, API) |
-| Interactive UI / admin console / app demo | `archetype: "ui"` + preset `theme`; prefer cohesive App Shell (`app.html`) with in-memory routes & real mock data, or link boards via `data-dc-link` + `window.__dcState` |
-| Motion & micro-interaction showcase | `archetype: "ui"`, animate only `transform`/`opacity`, scale CSS durations by `var(--dc-motion-scale, 1)`, listen for `dc:replay`, and honor `prefers-reduced-motion` |
+- **Diagrams / Flows**: `archetype: "diagram"`, 1–2 interactive SVG boards; add `x, y`, `connections`, `storyOrder` for infinite storytelling boards.
+- **Specs**: `archetype: "spec"`, 1 board (single API/DDL) or up to 4 orthogonal boards (flow, architecture, ER/DDL, API).
+- **UI & Motion**: `archetype: "ui"` + preset `theme`; prefer cohesive App Shell (`app.html`) or `data-dc-link` + `window.__dcState`; scale durations by `var(--dc-motion-scale, 1)`, listen for `dc:replay`, and honor `prefers-reduced-motion`.
+- **Preset `theme` options** (writes calibrated `tokens.css`): `minimal-tool`, `tactile-playful`, `obsidian-dark`, `editorial-paper`, `glass-ios`, `high-contrast-pro`.
+- **Presentation keys**: `S` progressive story reveal, `L` fading laser pointer, `D` drawing ink; `window.__dcState` (`get/set/patch/remove/reset/subscribe`) bridges cross-board demo state.
 
-## 5. Built-in Verified Preset Themes (APCA + WCAG 2.1 AA + OKLCH)
+## 5. Hard Guardrails
 
-Pass `theme` to `design_create` (or `--theme` in CLI) to scaffold `tokens.css` automatically:
-
-- `minimal-tool`: Crisp light workspace (default for admin tools & dashboards)
-- `tactile-playful`: Warm paper surface with chunky tactile borders & vivid green CTA
-- `obsidian-dark`: Calibrated dark engineering console with elevated surfaces
-- `editorial-paper`: Warm editorial ivory surface with vermilion accent
-- `glass-ios`: Airy mist-blue rounded consumer surface
-- `high-contrast-pro`: High-legibility stark borders & navy accent for dense data
-
-## 6. Presentation & Interactive Runtime Conventions
-
-- **Spatial Storytelling (`connections` + `storyOrder`)**: On the infinite whiteboard (and exported share's `白板` / `demo.html` view), presenters press `S` to step through frames progressively ("reveal next" + animated connector arrows + branch buttons), `L` for the fading laser pointer, and `D` for ephemeral drawing ink.
-- **One-Click Demo Mode & Cross-Board State**: Use `window.__dcState` (`get/set/patch/remove/reset/subscribe`) to share live interactive state across artboards linked with `data-dc-link="board-id"`.
-- **Motion Debug Bar Hooks**: Multiply CSS transition/animation durations by `var(--dc-motion-scale, 1)`, listen for `window.addEventListener("dc:replay", ...)`, and read `window.matchMedia("(prefers-reduced-motion: reduce)").matches`.
-
-## 7. Hard Guardrails
-
-1. **Human owns approval**: Never mark a design `approved` or overwrite a resolved user decision.
-2. **Quality gate before review**: Always run `design_check` and clear all errors before calling `design_transition(action="submit_review")`.
-3. **Offline & accessible**: Never rely on external CDN fonts/scripts/images; label clickable controls with `data-dc-id`, avoid hardcoded color literals outside `:root`, never use `transition: all`, and ensure clean reflow at `390px` mobile width.
+1. **Human owns approval & locks**: Never mark a design `approved`, overwrite a human-resolved decision, or bypass `lockedFields` / `userLockedState` (never pass `force: true` without explicit user instruction). Subagents are strictly read-only.
+2. **Quality gate before review**: Run `design_check` and clear all errors before `design_transition(action="submit_review")`.
+3. **Offline & accessible**: Zero external CDN fonts/scripts/images; label interactive controls with `data-dc-id`; no hardcoded colors outside `:root`; no `transition: all`; clean reflow at `390px` width.
