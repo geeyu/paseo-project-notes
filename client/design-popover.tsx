@@ -3,7 +3,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActivityIndicator, Animated, Modal as RNModal, PanResponder, Platform, Pressable, SafeAreaView, Text, View, useWindowDimensions } from "react-native";
-import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { t } from "../shared/text";
 import { designLibraryListRpc } from "../shared/report-rpc";
 import { readDashboardRpc, writeBoardRpc, type BoardItem } from "../shared/board";
@@ -224,6 +224,10 @@ export function DesignDialog({ theme, host, layout, itemId, mode = "design", wor
 /** Bottom sheet at 90% of the screen; drag the handle (or tap it) to expand to full height. */
 function NativeDesignSheet({ colors, onClose, children, fitContent = false }: { colors: PluginHostProps["theme"]["colors"]; onClose: () => void; children: ReactNode; fitContent?: boolean }) {
   const { height: screenHeight } = useWindowDimensions();
+  const screenHeightRef = useRef(screenHeight);
+  screenHeightRef.current = screenHeight;
+  const fitContentRef = useRef(fitContent);
+  fitContentRef.current = fitContent;
   const [contentHeight, setContentHeight] = useState(0);
   const HANDLE_HEIGHT = 28;
   const collapsed = fitContent && contentHeight > 0 ? Math.min(Math.round(screenHeight * 0.9), Math.max(240, Math.round(contentHeight) + HANDLE_HEIGHT)) : Math.round(screenHeight * 0.9);
@@ -234,11 +238,15 @@ function NativeDesignSheet({ colors, onClose, children, fitContent = false }: { 
   const height = useRef(new Animated.Value(collapsed)).current;
   const currentHeight = useRef(collapsed);
   const dragFrom = useRef(collapsed);
-  useEffect(() => { if (!expandedRef.current) { height.setValue(collapsed); currentHeight.current = collapsed; } }, [screenHeight, collapsed]);
+  useEffect(() => {
+    const next = expandedRef.current ? screenHeight : collapsed;
+    height.setValue(next);
+    currentHeight.current = next;
+  }, [screenHeight, collapsed, height]);
   const snap = (toExpanded: boolean) => {
     expandedRef.current = toExpanded;
     setExpanded(toExpanded);
-    const target = toExpanded ? screenHeight : collapsedRef.current;
+    const target = toExpanded ? screenHeightRef.current : collapsedRef.current;
     currentHeight.current = target;
     Animated.spring(height, { toValue: target, useNativeDriver: false, damping: 22, stiffness: 220, mass: 0.8 }).start();
   };
@@ -248,28 +256,32 @@ function NativeDesignSheet({ colors, onClose, children, fitContent = false }: { 
     onPanResponderTerminationRequest: () => false,
     onPanResponderGrant: () => { height.stopAnimation(); dragFrom.current = currentHeight.current; },
     onPanResponderMove: (_event, gesture) => {
-      const floor = fitContent ? Math.min(collapsedRef.current, screenHeight) : screenHeight * 0.35;
-      const next = Math.max(floor, Math.min(screenHeight, dragFrom.current + gesture.dy));
+      const fullHeight = screenHeightRef.current;
+      const floor = fitContentRef.current ? Math.min(collapsedRef.current, fullHeight) : fullHeight * 0.35;
+      // Dragging upward produces negative gesture.dy, which increases a bottom sheet's height.
+      const next = Math.max(floor, Math.min(fullHeight, dragFrom.current - gesture.dy));
       currentHeight.current = next;
       height.setValue(next);
     },
     onPanResponderRelease: (_event, gesture) => {
       if (Math.abs(gesture.dy) < 6 && Math.abs(gesture.dx) < 6) { snap(!expandedRef.current); return; }
+      const fullHeight = screenHeightRef.current;
       // Keep the size the finger left the sheet at (clamped to its floor and the screen), so intermediate sizes stay put.
-      const floor = fitContent ? Math.min(collapsedRef.current, screenHeight) : screenHeight * 0.35;
-      const next = Math.max(floor, Math.min(screenHeight, currentHeight.current));
+      const floor = fitContentRef.current ? Math.min(collapsedRef.current, fullHeight) : fullHeight * 0.35;
+      const next = Math.max(floor, Math.min(fullHeight, currentHeight.current));
       currentHeight.current = next;
       height.setValue(next);
-      const isFull = next >= screenHeight - 4;
+      const isFull = next >= fullHeight - 4;
       expandedRef.current = isFull;
       setExpanded(isFull);
     },
     onPanResponderTerminate: () => {
-      const floor = fitContent ? Math.min(collapsedRef.current, screenHeight) : screenHeight * 0.35;
-      const next = Math.max(floor, Math.min(screenHeight, currentHeight.current));
+      const fullHeight = screenHeightRef.current;
+      const floor = fitContentRef.current ? Math.min(collapsedRef.current, fullHeight) : fullHeight * 0.35;
+      const next = Math.max(floor, Math.min(fullHeight, currentHeight.current));
       currentHeight.current = next;
       height.setValue(next);
-      const isFull = next >= screenHeight - 4;
+      const isFull = next >= fullHeight - 4;
       expandedRef.current = isFull;
       setExpanded(isFull);
     },
@@ -301,6 +313,8 @@ function NativeDesignSheet({ colors, onClose, children, fitContent = false }: { 
 type TaskDialogProps = PluginHostProps & {
   itemId: string;
   openScreen?(input: PluginOpenScreenInput): void;
+  /** Notifies the hosting footer immediately when status or priority changes succeed. */
+  onTaskUpdated?(item: BoardItem): void;
   /** RPC caller supplied by surfaces outside a contributed plugin surface (e.g. the chat footer). */
   rpc?: CallRpc;
 };
@@ -321,7 +335,7 @@ function TaskDialogWithHostRpc(props: TaskDialogProps) {
   return <TaskDialogBody {...props} callRpc={callRpc} />;
 }
 
-function TaskDialogBody({ theme, host, layout, itemId, openScreen, callRpc }: TaskDialogProps & { callRpc: CallRpc }) {
+function TaskDialogBody({ theme, host, layout, itemId, openScreen, onTaskUpdated, callRpc }: TaskDialogProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
   useEscape(closeDesignDialog, Platform.OS === "web");
   const colors = theme.colors;
@@ -329,13 +343,22 @@ function TaskDialogBody({ theme, host, layout, itemId, openScreen, callRpc }: Ta
   const item = query.data && !query.data.unchanged ? query.data.boards.flatMap(board => board.items).find(entry => entry.id === itemId) ?? null : null;
   const [busy, setBusy] = useState(false);
   const [confirmDone, setConfirmDone] = useState(false);
-  useEffect(() => { setConfirmDone(false); }, [itemId, item?.status]);
+  const [actionError, setActionError] = useState<string | null>(null);
+  useEffect(() => { setConfirmDone(false); setActionError(null); }, [itemId, item?.status]);
   const change = async (patch: { status?: BoardItem["status"]; priority?: BoardItem["priority"] }) => {
     if (!item || busy) return;
     setBusy(true);
-    try { await callRpc(writeBoardRpc, { projectId: item.projectId, requestId: `dialog-${item.id}-${Date.now()}`, operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: patch } }); await query.refetch(); }
-    catch { /* refresh shows the latest state */ }
-    finally { setBusy(false); }
+    setActionError(null);
+    try {
+      const result = await callRpc(writeBoardRpc, { projectId: item.projectId, requestId: `dialog-${item.id}-${Date.now()}`, operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: patch } });
+      await query.refetch();
+      const updated = result?.board?.items?.find(entry => entry.id === item.id);
+      onTaskUpdated?.(updated ?? { ...item, ...patch });
+    } catch (failure) {
+      setActionError(failure instanceof Error && failure.message ? failure.message : t("board.operationFailed"));
+    } finally {
+      setBusy(false);
+    }
   };
   const onPressStatus = (status: BoardItem["status"]) => {
     if (!item || busy || status === item.status) return;
@@ -361,6 +384,7 @@ function TaskDialogBody({ theme, host, layout, itemId, openScreen, callRpc }: Ta
           <Button theme={theme} label={t("ui.priority")} icon="Flag" size="sm" variant={item.priority === "high" ? "primary" : "secondary"} disabled={busy} onPress={() => void change({ priority: item.priority === "high" ? "normal" : "high" })} />
           {openScreen ? <Button theme={theme} label={t("boot.backToNotesLabel")} icon="ArrowUpRight" size="sm" onPress={() => { closeDesignDialog(); openScreen({ screenId: "notes", params: { itemId } }); }} /> : null}
         </View>
+        {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
         {confirmDone ? <View testID="task-dialog-confirm-done" style={{ gap: space.sm, paddingTop: space.xs }}>
           <Banner theme={theme} tone="warning" message={t("board.confirmDoneWarning", { title: item.title })} />
           <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
@@ -375,7 +399,7 @@ function TaskDialogBody({ theme, host, layout, itemId, openScreen, callRpc }: Ta
         {fileReferences(item.body).length ? <NoteFiles theme={theme} body={item.body} hostId={host.id} /> : null}
       </View>
     </View>;
-  const scrollBody = native ? body : <ScrollView style={{ flex: 1, minHeight: 0 }} contentContainerStyle={{ flexGrow: 1 }}>{body}</ScrollView>;
+  const scrollBody = <ScrollView style={{ flex: 1, minHeight: 0 }} nestedScrollEnabled contentContainerStyle={{ flexGrow: 1 }}>{body}</ScrollView>;
   const panel = <View {...({ role: "dialog", "aria-modal": "true", "aria-label": t("board.detail", { kind: t("board.taskNoun") }) } as object)}
     style={{ width: "80vw" as never, maxWidth: 980, height: "88vh" as never, minHeight: 420, overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>{header}{scrollBody}</View>;
   if (Platform.OS === "web") return portal(<View style={{ position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 2147483000, alignItems: "center", justifyContent: "center", padding: 12 }}>
@@ -383,5 +407,5 @@ function TaskDialogBody({ theme, host, layout, itemId, openScreen, callRpc }: Ta
       style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.55)", outlineStyle: "none" as never }} />
     {panel}
   </View>);
-  return <NativeDesignSheet colors={colors} onClose={closeDesignDialog} fitContent>{header}{body}</NativeDesignSheet>;
+  return <NativeDesignSheet colors={colors} onClose={closeDesignDialog}>{header}<ScrollView style={{ flex: 1 }} nestedScrollEnabled>{body}</ScrollView></NativeDesignSheet>;
 }

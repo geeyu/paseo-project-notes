@@ -1,0 +1,1193 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, createElement, forwardRef, useImperativeHandle } from "react";
+import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
+import { QueryClient, QueryClientProvider, environmentManager, notifyManager } from "@tanstack/react-query";
+import { computeStoryOrder, renderEdgesSvg, routeConnection } from "../client/canvas/spatial-flow";
+import { createTweaksController } from "../client/canvas/canvas-tweaks";
+import { createCanvasHistory } from "../client/canvas/canvas-history";
+import { renderDemoRedirectHtml, renderDesignShareHtml } from "../shared/design-share-html";
+import { renderShareHubHtml } from "../shared/share-hub-html";
+import type { ArtboardConnection } from "../shared/canvas/design";
+import type { DesignView } from "../shared/canvas/rpc";
+import type { ExportSnapshot, ReportDesign } from "../shared/report";
+import canvasEn from "../client/canvas/locales/en.json";
+import canvasZh from "../client/canvas/locales/zh-CN.json";
+
+const testState = vi.hoisted(() => ({
+  toasts: [] as Array<{ message: string; variant?: string }>,
+  sentMessages: [] as Array<{ agentId: string; text: string; options?: unknown }>,
+  rpcCalls: [] as Array<{ name: string; input: unknown }>,
+}));
+
+vi.mock("react-native", () => ({
+  View: "View",
+  Text: "Text",
+  Pressable: "Pressable",
+  TextInput: "TextInput",
+  ScrollView: "ScrollView",
+  Image: "Image",
+  ActivityIndicator: "ActivityIndicator",
+  SafeAreaView: "SafeAreaView",
+  KeyboardAvoidingView: "KeyboardAvoidingView",
+  Platform: { OS: "web" },
+  StyleSheet: { hairlineWidth: 1 },
+  PanResponder: { create: () => ({ panHandlers: {} }) },
+  useWindowDimensions: () => ({ width: 1440, height: 900 }),
+}));
+
+vi.mock("@getpaseo/plugin/client/ui", () => {
+  const HtmlFrame = forwardRef((props: Record<string, unknown>, ref) => {
+    useImperativeHandle(ref, () => ({ postMessage() {} }));
+    return createElement("HtmlFrame", props);
+  });
+  return {
+    Icon: "Icon",
+    ScrollView: "ScrollView",
+    HtmlFrame,
+    copyText: async () => undefined,
+    useToast: () => ({
+      show: (message: string, options?: { variant?: string }) => {
+        testState.toasts.push({ message, ...(options?.variant ? { variant: options.variant } : {}) });
+      },
+      error: (message: string) => {
+        testState.toasts.push({ message, variant: "error" });
+      },
+    }),
+  };
+});
+
+vi.mock("@getpaseo/plugin/client", () => ({
+  openExternalUrl: async () => undefined,
+  usePaseo: () => ({
+    agents: {
+      list: async () => ({ entries: [] }),
+      ref: (agentId: string) => ({
+        send: async (text: string, options?: unknown) => {
+          testState.sentMessages.push({ agentId, text, options });
+        },
+      }),
+    },
+  }),
+  useAgent: () => ({ status: "idle" }),
+  useRpc: () => async () => {
+    throw new Error("unexpected host rpc");
+  },
+}));
+
+const { DesktopDemo } = await import("../client/canvas/desktop-demo");
+const { DesktopWorkspace } = await import("../client/canvas/desktop-workspace");
+const { MobileCanvasPanel } = await import("../client/canvas/mobile");
+const { MobileMoreMenu } = await import("../client/canvas/mobile-drawer");
+const { MobileCommentDialog } = await import("../client/canvas/mobile-dialogs");
+const { MobileBottomBar } = await import("../client/canvas/mobile-bottom-bar");
+const { PageCanvas } = await import("../client/canvas/mobile-page-canvas");
+const { MarkdownTable } = await import("../client/canvas/markdown");
+const { sendAgentQueued } = await import("../client/design-canvas-view-impl");
+
+environmentManager.setIsServer(() => false);
+notifyManager.setScheduler(queueMicrotask);
+
+const theme = {
+  colors: {
+    surface0: "#ffffff",
+    surface1: "#f8fafc",
+    surface2: "#e2e8f0",
+    border: "#cbd5e1",
+    foreground: "#0f172a",
+    foregroundMuted: "#64748b",
+    accent: "#2563eb",
+    accentForeground: "#ffffff",
+    statusSuccess: "#16a34a",
+    statusWarning: "#d97706",
+    statusDanger: "#dc2626",
+  },
+} as never;
+
+const t = (key: string, values?: Record<string, string | number>) =>
+  values ? `${key}:${JSON.stringify(values)}` : key;
+
+const isType = (node: ReactTestInstance, type: string) => (node.type as unknown) === type;
+
+function makeFakeSvgNode(tag: string) {
+  const attrs = new Map<string, string>();
+  const children: FakeSvgNode[] = [];
+  const listeners = new Map<string, Array<(ev: { stopPropagation(): void }) => void>>();
+  const classes = new Set<string>();
+  const styleProps = new Map<string, string>();
+  const node: FakeSvgNode = {
+    tag,
+    attrs,
+    children,
+    textContent: "",
+    style: {
+      display: "",
+      cursor: "",
+      setProperty(name: string, value: string) {
+        styleProps.set(name, value);
+      },
+      getPropertyValue(name: string) {
+        return styleProps.get(name) ?? "";
+      },
+    },
+    classList: {
+      add(name: string) {
+        classes.add(name);
+      },
+      contains(name: string) {
+        return classes.has(name);
+      },
+    },
+    setAttribute(name: string, value: string) {
+      attrs.set(name, value);
+    },
+    getAttribute(name: string) {
+      return attrs.get(name) ?? null;
+    },
+    append(...items: FakeSvgNode[]) {
+      children.push(...items);
+    },
+    replaceChildren(...items: FakeSvgNode[]) {
+      children.length = 0;
+      children.push(...items);
+    },
+    addEventListener(type: string, fn: (ev: { stopPropagation(): void }) => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(fn);
+      listeners.set(type, list);
+    },
+    dispatchClick(ev: { stopPropagation(): void }) {
+      for (const fn of listeners.get("click") ?? []) fn(ev);
+    },
+  };
+  return node;
+}
+
+interface FakeSvgNode {
+  tag: string;
+  attrs: Map<string, string>;
+  children: FakeSvgNode[];
+  textContent: string;
+  style: {
+    display: string;
+    cursor: string;
+    setProperty(name: string, value: string): void;
+    getPropertyValue(name: string): string;
+  };
+  classList: {
+    add(name: string): void;
+    contains(name: string): boolean;
+  };
+  setAttribute(name: string, value: string): void;
+  getAttribute(name: string): string | null;
+  append(...items: FakeSvgNode[]): void;
+  replaceChildren(...items: FakeSvgNode[]): void;
+  addEventListener(type: string, fn: (ev: { stopPropagation(): void }) => void): void;
+  dispatchClick(ev: { stopPropagation(): void }): void;
+}
+
+function makeFakeSvgDoc() {
+  return {
+    createElementNS(_ns: string, tag: string) {
+      return makeFakeSvgNode(tag);
+    },
+  } as unknown as Document;
+}
+
+function makeDemoView(): DesignView {
+  return {
+    slug: "flow-app",
+    directory: "/tmp/designs/flow-app",
+    version: "v1",
+    error: null,
+    commentsError: null,
+    tweakValues: {},
+    manifest: {
+      version: 1,
+      title: "交互演示应用",
+      kind: "prototype",
+      stages: [{ id: "main", title: "01 主流程", kind: "flow", order: 0 }],
+      artboards: [
+        { id: "home", title: "首页", file: "home.html", width: 1440, stageId: "main" },
+        { id: "detail", title: "详情页", file: "detail.html", width: 1440, stageId: "main" },
+        { id: "checkout", title: "结算页", file: "checkout.html", width: 1440, stageId: "main" },
+      ],
+    },
+    stages: [{ id: "main", title: "01 主流程", kind: "flow", order: 0 }],
+    workflow: {
+      version: 1,
+      state: "in_review",
+      activeBaseline: null,
+      workingVersion: "v1.0",
+      pendingChanges: [],
+      baselines: [],
+      decisions: [],
+      updatedAt: "2026-12-25T00:00:00.000Z",
+    },
+    reports: [],
+    devAgents: [],
+    revisions: [],
+    comments: [],
+    artboards: [
+      { id: "home", title: "首页", file: "home.html", width: 1440, kind: "html", html: "<main>Home</main>", image: null, error: null, version: "v1", source: "s1" },
+      { id: "detail", title: "详情页", file: "detail.html", width: 1440, kind: "html", html: "<main>Detail</main>", image: null, error: null, version: "v1", source: "s1" },
+      { id: "checkout", title: "结算页", file: "checkout.html", width: 1440, kind: "html", html: "<main>Checkout</main>", image: null, error: null, version: "v1", source: "s1" },
+    ],
+  };
+}
+
+beforeEach(() => {
+  testState.toasts.length = 0;
+  testState.sentMessages.length = 0;
+  testState.rpcCalls.length = 0;
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("spatial-flow geometry, topology, and SVG edge rendering", () => {
+  it("computes implicit topological story order, handles cycles cleanly, and appends isolated nodes", () => {
+    const dag: ArtboardConnection[] = [
+      { id: "e1", from: "b", to: "c" },
+      { id: "e2", from: "a", to: "b" },
+    ];
+    expect(computeStoryOrder(["c", "b", "a", "isolated"], dag)).toEqual(["a", "isolated", "b", "c"]);
+
+    // Cycle with no zero-in-degree root still visits every node once without hanging.
+    const cycle: ArtboardConnection[] = [
+      { id: "c1", from: "n1", to: "n2" },
+      { id: "c2", from: "n2", to: "n3" },
+      { id: "c3", from: "n3", to: "n1" },
+    ];
+    expect(computeStoryOrder(["n1", "n2", "n3"], cycle)).toEqual(["n1", "n2", "n3"]);
+
+    // Explicit storyOrder ignores invalid ids and appends any remaining valid boards.
+    expect(computeStoryOrder(["n1", "n2", "n3"], cycle, ["n3", "ghost", "n3", "n1"])).toEqual(["n3", "n1", "n2"]);
+  });
+
+  it("routes cubic Bézier edges across all auto directions and explicit port overrides", () => {
+    const origin = { x: 0, y: 0, width: 200, height: 100 };
+    const right = { x: 400, y: 0, width: 200, height: 100 };
+    const left = { x: -400, y: 0, width: 200, height: 100 };
+    const below = { x: 0, y: 400, width: 200, height: 100 };
+    const above = { x: 0, y: -400, width: 200, height: 100 };
+
+    const r1 = routeConnection({ id: "r", from: "o", to: "r" }, origin, right);
+    expect(r1.d.startsWith("M 200.0 50.0 C ")).toBe(true);
+    expect(r1.d.endsWith("400.0 50.0")).toBe(true);
+    expect(r1.labelX).toBeCloseTo(300, 1);
+
+    const r2 = routeConnection({ id: "l", from: "o", to: "l" }, origin, left);
+    expect(r2.d.startsWith("M 0.0 50.0 C ")).toBe(true);
+    expect(r2.d.endsWith("-200.0 50.0")).toBe(true);
+
+    const r3 = routeConnection({ id: "b", from: "o", to: "b" }, origin, below);
+    expect(r3.d.startsWith("M 100.0 100.0 C ")).toBe(true);
+    expect(r3.d.endsWith("100.0 400.0")).toBe(true);
+
+    const r4 = routeConnection({ id: "t", from: "o", to: "t" }, origin, above);
+    expect(r4.d.startsWith("M 100.0 0.0 C ")).toBe(true);
+    expect(r4.d.endsWith("100.0 -300.0")).toBe(true);
+
+    const explicit = routeConnection({ id: "x", from: "o", to: "r", fromPort: "bottom", toPort: "top" }, origin, right);
+    expect(explicit.d.startsWith("M 100.0 100.0 C ")).toBe(true);
+    expect(explicit.d.endsWith("500.0 0.0")).toBe(true);
+    expect(explicit.lengthEstimate).toBeGreaterThanOrEqual(120);
+  });
+
+  it("renders light and high-contrast dark edge palettes, story visibility, and clickable targets", () => {
+    const svg = makeFakeSvgNode("svg");
+    const doc = makeFakeSvgDoc();
+    const rects = new Map([
+      ["a", { x: 0, y: 0, width: 200, height: 120 }],
+      ["b", { x: 400, y: 0, width: 200, height: 120 }],
+      ["c", { x: 800, y: 0, width: 200, height: 120 }],
+    ]);
+    const connections: ArtboardConnection[] = [
+      { id: "e1", from: "a", to: "b", label: "下一步", color: "accent", style: "emphasis" },
+      { id: "e2", from: "b", to: "c", label: "分支", color: "success" },
+    ];
+    const selected: Array<{ to: string; edgeId: string }> = [];
+
+    // Empty connections hides SVG.
+    renderEdgesSvg({
+      svg: svg as unknown as SVGSVGElement,
+      doc,
+      rects,
+      connections: [],
+      storyActive: false,
+      revealedIds: new Set(),
+      activeBoardId: null,
+      newestEdgeId: null,
+      onSelectTarget: () => undefined,
+    });
+    expect(svg.style.display).toBe("none");
+
+    // Light palette + story mode: e1 is revealed (newest), e2 is next hint (dashed + opacity 0.52).
+    renderEdgesSvg({
+      svg: svg as unknown as SVGSVGElement,
+      doc,
+      rects,
+      connections,
+      storyActive: true,
+      revealedIds: new Set(["a", "b"]),
+      activeBoardId: "b",
+      newestEdgeId: "e1",
+      dark: false,
+      onSelectTarget: (to, edgeId) => selected.push({ to, edgeId }),
+    });
+    expect(svg.style.display).toBe("block");
+    const lightGroups = svg.children.filter((c) => c.tag === "g");
+    expect(lightGroups).toHaveLength(2);
+    const e1Path = lightGroups[0]!.children[1]!;
+    expect(e1Path.getAttribute("stroke")).toBe("#2563eb");
+    expect(e1Path.classList.contains("dc-edge-draw")).toBe(true);
+    const e2Path = lightGroups[1]!.children[1]!;
+    expect(e2Path.getAttribute("stroke")).toBe("#16a34a");
+    expect(e2Path.getAttribute("stroke-dasharray")).toBe("8 6");
+    expect(e2Path.getAttribute("opacity")).toBe("0.52");
+
+    // Clicking edge forwards target and stops propagation.
+    const stopPropagation = vi.fn();
+    lightGroups[1]!.dispatchClick({ stopPropagation });
+    expect(stopPropagation).toHaveBeenCalledTimes(1);
+    expect(selected).toEqual([{ to: "c", edgeId: "e2" }]);
+
+    // Dark palette lifts stroke contrast and label pill fallback fill.
+    renderEdgesSvg({
+      svg: svg as unknown as SVGSVGElement,
+      doc,
+      rects,
+      connections,
+      storyActive: false,
+      revealedIds: new Set(),
+      activeBoardId: null,
+      newestEdgeId: null,
+      dark: true,
+      onSelectTarget: () => undefined,
+    });
+    const darkGroups = svg.children.filter((c) => c.tag === "g");
+    expect(darkGroups[0]!.children[1]!.getAttribute("stroke")).toBe("#60a5fa");
+    expect(darkGroups[1]!.children[1]!.getAttribute("stroke")).toBe("#4ade80");
+    const darkPill = darkGroups[0]!.children.find((c) => c.tag === "rect")!;
+    expect(darkPill.getAttribute("fill")).toContain("#1e293b");
+  });
+});
+
+describe("desktop-demo atomic history, Escape layering, slow motion, and accessibility", () => {
+  it("tracks atomic history navigation, slow-motion speeds, Esc propagation stop, and localized labels", async () => {
+    const keyListeners: Array<(ev: KeyboardEvent) => void> = [];
+    const posted: unknown[] = [];
+    const previousWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: (type: string, fn: (ev: never) => void) => {
+        if (type === "keydown") keyListeners.push(fn as never);
+      },
+      removeEventListener: (type: string, fn: (ev: never) => void) => {
+        if (type === "keydown") {
+          const idx = keyListeners.indexOf(fn as never);
+          if (idx >= 0) keyListeners.splice(idx, 1);
+        }
+      },
+    };
+
+    const onExit = vi.fn();
+    const onCopyDemoLink = vi.fn();
+    let renderer!: ReactTestRenderer;
+    try {
+      await act(async () => {
+        renderer = create(
+          createElement(DesktopDemo, {
+            theme,
+            view: makeDemoView(),
+            t,
+            onCopyDemoLink,
+            onExit,
+          }),
+          {
+            createNodeMock: (el: { type: unknown }) => {
+              if (el.type === "iframe") {
+                return { contentWindow: { postMessage: (msg: unknown) => posted.push(msg) } };
+              }
+              return {};
+            },
+          },
+        );
+      });
+
+      // Zero empty accessibilityLabel="" on Pressables.
+      const pressables = renderer.root.findAll((node) => isType(node, "Pressable"));
+      for (const btn of pressables) {
+        expect(typeof btn.props.accessibilityLabel).toBe("string");
+        expect((btn.props.accessibilityLabel as string).trim().length).toBeGreaterThan(0);
+      }
+      expect(pressables.some((n) => n.props.accessibilityLabel === "demoHistoryBack")).toBe(true);
+      expect(pressables.some((n) => n.props.accessibilityLabel === "demoHistoryForward")).toBe(true);
+      expect(pressables.some((n) => n.props.accessibilityLabel === "demoCollapseBar")).toBe(true);
+
+      // Navigate home -> detail -> checkout via picker, then Back -> Forward -> branch to home.
+      const openPicker = () =>
+        renderer.root.findAll((n) => isType(n, "Pressable") && ["首页", "详情页", "结算页"].includes(String(n.props.accessibilityLabel)))[0]!;
+      const findByLabel = (label: string) =>
+        renderer.root.find((n) => isType(n, "Pressable") && n.props.accessibilityLabel === label);
+
+      expect(findByLabel("demoHistoryBack").props.disabled).toBe(true);
+      await act(async () => { openPicker().props.onPress(); });
+      // Picker container must not use overflow: "scroll".
+      const scrollViolations = renderer.root.findAll((n) => n.props?.style?.overflow === "scroll");
+      expect(scrollViolations).toHaveLength(0);
+
+      // Esc closes picker first without calling onExit and stops propagation.
+      expect(keyListeners.length).toBeGreaterThan(0);
+      const escPicker = { key: "Escape", preventDefault: vi.fn(), stopPropagation: vi.fn(), stopImmediatePropagation: vi.fn() };
+      await act(async () => { keyListeners[0]!(escPicker as unknown as KeyboardEvent); });
+      expect(escPicker.preventDefault).toHaveBeenCalledTimes(1);
+      expect(escPicker.stopPropagation).toHaveBeenCalledTimes(1);
+      expect(onExit).not.toHaveBeenCalled();
+
+      // Re-open picker and navigate to detail, then checkout.
+      await act(async () => { openPicker().props.onPress(); });
+      await act(async () => { findByLabel("详情页").props.onPress(); });
+      expect(findByLabel("demoHistoryBack").props.disabled).toBe(false);
+      expect(findByLabel("demoHistoryForward").props.disabled).toBe(true);
+
+      await act(async () => { openPicker().props.onPress(); });
+      await act(async () => { findByLabel("结算页").props.onPress(); });
+      expect(renderer.root.find((n) => isType(n, "iframe")).props.title).toBe("结算页");
+
+      // Back -> detail, Back -> home, Forward -> detail.
+      await act(async () => { findByLabel("demoHistoryBack").props.onPress(); });
+      expect(renderer.root.find((n) => isType(n, "iframe")).props.title).toBe("详情页");
+      expect(findByLabel("demoHistoryForward").props.disabled).toBe(false);
+
+      await act(async () => { findByLabel("demoHistoryBack").props.onPress(); });
+      expect(renderer.root.find((n) => isType(n, "iframe")).props.title).toBe("首页");
+      expect(findByLabel("demoHistoryBack").props.disabled).toBe(true);
+
+      await act(async () => { findByLabel("demoHistoryForward").props.onPress(); });
+      expect(renderer.root.find((n) => isType(n, "iframe")).props.title).toBe("详情页");
+
+      // 0.25x and 0.1x slow-motion buttons send live motion commands.
+      posted.length = 0;
+      await act(async () => { findByLabel("0.25×").props.onPress(); });
+      expect(posted.at(-1)).toMatchObject({ type: "motion", speed: 0.25, reduced: false });
+      await act(async () => { findByLabel("0.1×").props.onPress(); });
+      expect(posted.at(-1)).toMatchObject({ type: "motion", speed: 0.1, reduced: false });
+      await act(async () => { findByLabel("1×").props.onPress(); });
+      expect(posted.at(-1)).toMatchObject({ type: "motion", speed: 1, reduced: false });
+
+      // Esc with no overlay calls onExit AND stops propagation so outer modal stays open.
+      const escExit = { key: "Escape", preventDefault: vi.fn(), stopPropagation: vi.fn(), stopImmediatePropagation: vi.fn() };
+      await act(async () => { keyListeners[0]!(escExit as unknown as KeyboardEvent); });
+      expect(escExit.preventDefault).toHaveBeenCalledTimes(1);
+      expect(escExit.stopPropagation).toHaveBeenCalledTimes(1);
+      expect(onExit).toHaveBeenCalledTimes(1);
+
+      await act(async () => renderer.unmount());
+    } finally {
+      if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = previousWindow;
+    }
+  });
+});
+
+describe("mobile canvas hardening: scrollable menu, slug cache reset, quality gate sheet, comment CRUD, pins, and tables", () => {
+  it("wraps MobileMoreMenu in a ScrollView and provides a localized backdrop label", async () => {
+    const actions = Array.from({ length: 12 }, (_, idx) => ({
+      key: `act-${idx}`,
+      label: `Action ${idx}`,
+      onPress: () => undefined,
+    }));
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        createElement(MobileMoreMenu, {
+          open: true,
+          theme,
+          title: "更多操作",
+          closeLabel: "关闭",
+          actions,
+          onClose: () => undefined,
+        }),
+      );
+    });
+    const scroll = renderer.root.find((n) => isType(n, "ScrollView"));
+    expect(scroll.props.style).toMatchObject({ flexShrink: 1 });
+    expect(scroll.props.contentContainerStyle).toMatchObject({ gap: 2, paddingBottom: 8 });
+    // Sheet outer positioning container must anchor top: 0 + bottom: 0 so maxHeight: "84%" resolves properly.
+    const sheetWrap = renderer.root.find((n) => n.props?.testID === "mobile-overlay-sheet");
+    expect(sheetWrap.props.style).toMatchObject({ top: 0, right: 0, bottom: 0, left: 0, justifyContent: "flex-end" });
+    const backdrop = renderer.root.find((n) => n.props?.testID === "mobile-overlay-backdrop");
+    expect(backdrop.props.accessibilityLabel).toBe("关闭 更多操作");
+    await act(async () => renderer.unmount());
+  });
+
+  it("clears cached artboard documents when activeSlug switches and opens quality gate report sheet on mobile", async () => {
+    const designs = new Map<string, DesignView>([
+      [
+        "design-a",
+        {
+          ...makeDemoView(),
+          slug: "design-a",
+          workflow: { ...makeDemoView().workflow, state: "drafting" },
+          artboards: [{ id: "home", title: "设计A首页", file: "home.html", width: 390, kind: "html", html: "<main>DESIGN-A-BODY</main>", image: null, error: null, version: "v1", source: "a" }],
+        },
+      ],
+      [
+        "design-b",
+        {
+          ...makeDemoView(),
+          slug: "design-b",
+          workflow: { ...makeDemoView().workflow, state: "drafting" },
+          artboards: [{ id: "home", title: "设计B首页", file: "home.html", width: 390, kind: "html", html: "<main>DESIGN-B-BODY</main>", image: null, error: null, version: "v1", source: "b" }],
+        },
+      ],
+    ]);
+
+    const rpc = (async (contract: { name: string }, input: { slug?: string }) => {
+      testState.rpcCalls.push({ name: contract.name, input });
+      if (contract.name === "project-notes.canvas.list_designs") {
+        return {
+          initialized: true,
+          designs: [
+            { slug: "design-a", title: "设计 A", kind: "prototype", artboards: 1, openComments: 0, error: null },
+            { slug: "design-b", title: "设计 B", kind: "prototype", artboards: 1, openComments: 0, error: null },
+          ],
+          version: "v1",
+        };
+      }
+      if (contract.name === "project-notes.canvas.get_design_version") return { version: "v1" };
+      if (contract.name === "project-notes.canvas.get_design") return designs.get(input.slug ?? "design-a");
+      if (contract.name === "project-notes.canvas.run_gate") {
+        return {
+          passed: false,
+          errors: 1,
+          warnings: 1,
+          artboardCount: 1,
+          summary: "1 阻断 · 1 告警",
+          checkedAt: "2026-12-25T00:00:00.000Z",
+          externalUiGate: { status: "skipped", message: "未配置外部 ui-gate" },
+          issues: [
+            { severity: "error", source: "design-check", code: "contrast-low", artboardId: "home", message: "主按钮对比度不足" },
+            { severity: "warning", source: "design-check", code: "font-small", artboardId: "home", message: "副标题字号偏小" },
+          ],
+        };
+      }
+      throw new Error(`unexpected ${contract.name}`);
+    }) as never;
+
+    const flush = async () => {
+      await act(async () => {
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      });
+    };
+
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        createElement(MobileCanvasPanel, {
+          theme,
+          workspaceId: "pn:key:note-1",
+          initialSlug: "design-a",
+          agentId: "agent-1",
+          sendDisabledReason: null,
+          t,
+          rpc,
+        }),
+      );
+    });
+    await flush();
+
+    const frameA = renderer.root.find((n) => isType(n, "HtmlFrame"));
+    expect(String(frameA.props.html)).toContain("DESIGN-A-BODY");
+
+    // Trigger mobile quality gate -> keeps result and opens lightweight report overlay.
+    const more = renderer.root.find((n) => isType(n, "Pressable") && n.props.accessibilityLabel === "more");
+    await act(async () => { more.props.onPress(); });
+    const runGate = renderer.root.find((n) => isType(n, "Pressable") && n.props.accessibilityLabel === "desktopGateShort");
+    await act(async () => { runGate.props.onPress(); });
+    await flush();
+    expect(renderer.root.findAll((n) => n.props?.testID === "mobile-gate-report")).toHaveLength(1);
+    expect(JSON.stringify(renderer.toJSON())).toContain("主按钮对比度不足");
+
+    // Switch initialSlug to design-b (same artboard id "home" and version "v1") -> cache cleared, renders Design B HTML.
+    await act(async () => {
+      renderer.update(
+        createElement(MobileCanvasPanel, {
+          theme,
+          workspaceId: "pn:key:note-1",
+          initialSlug: "design-b",
+          agentId: "agent-1",
+          sendDisabledReason: null,
+          t,
+          rpc,
+        }),
+      );
+    });
+    await flush();
+    const frameB = renderer.root.find((n) => isType(n, "HtmlFrame"));
+    expect(String(frameB.props.html)).toContain("DESIGN-B-BODY");
+    expect(String(frameB.props.html)).not.toContain("DESIGN-A-BODY");
+    expect(renderer.root.findAll((n) => n.props?.testID === "mobile-gate-report")).toHaveLength(0);
+
+    await act(async () => renderer.unmount());
+  });
+
+  it("supports edit (16px input), resolve, and delete in MobileCommentDialog, compact pending badge in MobileBottomBar, proportional pin hitSlop, and horizontal MarkdownTable", async () => {
+    const onUpdate = vi.fn();
+    const onDelete = vi.fn();
+    const comment = {
+      id: "c-1",
+      number: 3,
+      body: "按钮文字太长",
+      status: "pending" as const,
+      createdAt: 1,
+      anchor: { artboardId: "home", path: "body > button", tag: "button", text: "提交", html: "<button>", rect: { x: 10, y: 10, width: 60, height: 30 } },
+    };
+
+    let dialogRenderer!: ReactTestRenderer;
+    await act(async () => {
+      dialogRenderer = create(
+        createElement(MobileCommentDialog, {
+          theme,
+          t,
+          comment,
+          onUpdate,
+          onDelete,
+          onClose: () => undefined,
+        }),
+      );
+    });
+    await act(async () => {
+      dialogRenderer.root.find((n) => isType(n, "Pressable") && n.props.accessibilityLabel === "edit").props.onPress();
+    });
+    const editInput = dialogRenderer.root.find((n) => n.props?.testID === "comment-edit-input");
+    expect(editInput.props.style.fontSize).toBe(16);
+    await act(async () => { editInput.props.onChangeText("缩短按钮文案"); });
+    await act(async () => {
+      dialogRenderer.root.find((n) => isType(n, "Pressable") && n.props.accessibilityLabel === "save").props.onPress();
+    });
+    expect(onUpdate).toHaveBeenCalledWith("c-1", { body: "缩短按钮文案" });
+
+    await act(async () => {
+      dialogRenderer.root.find((n) => isType(n, "Pressable") && n.props.accessibilityLabel === "resolve").props.onPress();
+    });
+    expect(onUpdate).toHaveBeenCalledWith("c-1", { status: "resolved" });
+
+    await act(async () => {
+      dialogRenderer.root.find((n) => isType(n, "Pressable") && n.props.accessibilityLabel === "delete").props.onPress();
+    });
+    expect(onDelete).toHaveBeenCalledWith("c-1");
+    await act(async () => dialogRenderer.unmount());
+
+    // MobileBottomBar 4-slot pending mode uses flexShrink: 1 and compact badge on narrow phones.
+    const view = makeDemoView();
+    let barRenderer!: ReactTestRenderer;
+    await act(async () => {
+      barRenderer = create(
+        createElement(MobileBottomBar, {
+          theme,
+          t,
+          current: view,
+          workflow: view.workflow,
+          mode: { kind: "artboard", id: "home" },
+          activeBoard: view.artboards[0]!,
+          orderedArtboards: view.artboards,
+          activeOrder: 0,
+          directoryTitle: "1/3",
+          showCatalogWord: false,
+          pagePosition: "1/3",
+          openTotal: 4,
+          annotate: false,
+          isReadOnly: false,
+          agentId: "agent-1",
+          sendDisabledReason: null,
+          starter: false,
+          devAgents: [],
+          needsSync: false,
+          publishing: false,
+          actionBusy: null,
+          sendingComments: false,
+          onOpenOverview: () => undefined,
+          onOpenDrawer: () => undefined,
+          onToggleAnnotate: () => undefined,
+          onOpenComments: () => undefined,
+          onSendPendingComments: () => undefined,
+          onDeliver: () => undefined,
+          onAskAgentDraft: () => undefined,
+          onConfirm: () => undefined,
+          onStartImplementation: () => undefined,
+          onOpenDevPage: () => undefined,
+          onOpenArtboard: () => undefined,
+        }),
+      );
+    });
+    const pendingSlot = barRenderer.root.find((n) => n.props?.testID === "canvas-annotate");
+    const slotStyle = typeof pendingSlot.props.style === "function" ? pendingSlot.props.style({ pressed: false }) : pendingSlot.props.style;
+    expect(slotStyle.flexShrink).toBe(1);
+    expect(barRenderer.root.findAll((n) => n.props?.testID === "canvas-pending-badge")).toHaveLength(1);
+    await act(async () => barRenderer.unmount());
+
+    // PageCanvas pins scale hitSlop proportionally to guarantee >= 44px touch target.
+    for (const scale of [0.5, 1, 2]) {
+      let pinRenderer!: ReactTestRenderer;
+      await act(async () => {
+        pinRenderer = create(
+          createElement(PageCanvas, {
+            artboard: view.artboards[0]!,
+            html: "<main>ok</main>",
+            viewport: { width: 390, height: 700 },
+            viewMode: "phone",
+            measuredHeight: 700,
+            zoom: scale,
+            pan: { x: 0, y: 0 },
+            annotate: false,
+            pins: [comment],
+            compare: null,
+            onOpenComment: () => undefined,
+            fit: 1,
+            onScale: () => undefined,
+            onRefresh: () => undefined,
+            onMessage: () => undefined,
+            onFrame: () => undefined,
+            colors: (theme as { colors: never }).colors,
+            size: { meta: 12, small: 13, body: 14, title: 16, lg: 18 },
+            labels: { pageMissing: "missing", retry: "retry", annotateHint: "hint", commentPin: (n) => `pin-${n}` },
+          }),
+        );
+      });
+      const pin = pinRenderer.root.find((n) => isType(n, "Pressable") && n.props.accessibilityLabel === "pin-3");
+      const effectiveSize = (pin.props.style.width + 2 * (pin.props.hitSlop as number)) * scale;
+      expect(effectiveSize).toBeGreaterThanOrEqual(44);
+      await act(async () => pinRenderer.unmount());
+    }
+
+    // MarkdownTable uses horizontal ScrollView and minWidth: 110 per column.
+    let tableRenderer!: ReactTestRenderer;
+    await act(async () => {
+      tableRenderer = create(
+        createElement(MarkdownTable, {
+          theme,
+          headers: ["Col1", "Col2", "Col3", "Col4"],
+          rows: [["A", "B", "C", "D"]],
+          fontSize: 13,
+        }),
+      );
+    });
+    const tableScroll = tableRenderer.root.find((n) => isType(n, "ScrollView"));
+    expect(tableScroll.props.horizontal).toBe(true);
+    const cells = tableRenderer.root.findAll((n) => isType(n, "View") && n.props?.style?.minWidth === 110);
+    expect(cells.length).toBe(8);
+    await act(async () => tableRenderer.unmount());
+  });
+});
+
+describe("controller teardown, queued agent send, and read-only desktop workspace hardening", () => {
+  it("cancels pending tweak save timers on TweaksController.destroy()", () => {
+    vi.useFakeTimers();
+    const saveTweaks = vi.fn(async () => ({ values: {}, versions: {} }));
+    const makeEl = () => {
+      const listeners: Record<string, Array<(ev: unknown) => void>> = {};
+      return {
+        dataset: {} as Record<string, string>,
+        style: {} as Record<string, string>,
+        className: "",
+        textContent: "",
+        innerHTML: "",
+        hidden: false,
+        disabled: false,
+        value: "",
+        checked: false,
+        type: "",
+        min: "",
+        max: "",
+        step: "",
+        spellcheck: false,
+        classList: { toggle() {} },
+        append() {},
+        addEventListener(type: string, fn: (ev: unknown) => void) {
+          (listeners[type] ??= []).push(fn);
+        },
+        trigger(type: string) {
+          for (const fn of listeners[type] ?? []) fn({ target: { closest: () => null } });
+        },
+      };
+    };
+    const inputs: Array<ReturnType<typeof makeEl>> = [];
+    const controller = createTweaksController({
+      doc: { elementFromPoint: () => null } as unknown as Document,
+      dom: {
+        el(tag: string) {
+          const node = makeEl();
+          if (tag === "input") inputs.push(node);
+          return node as never;
+        },
+        button: () => makeEl() as never,
+      } as never,
+      t,
+      api: { saveTweaks } as never,
+      boards: new Map(),
+      side: makeEl() as never,
+      tweaksTitle: makeEl() as never,
+      tweakList: makeEl() as never,
+      tweakActions: makeEl() as never,
+      resetButton: makeEl() as never,
+      applyButton: makeEl() as never,
+      suggestButton: makeEl() as never,
+      tweakHint: makeEl() as never,
+      getSlug: () => "demo",
+      getDesign: () => ({
+        ...makeDemoView(),
+        manifest: {
+          ...makeDemoView().manifest!,
+          tweaks: [{ id: "gap", label: "Gap", type: "range", var: "--gap", min: 0, max: 32, step: 2, default: 8 }],
+        },
+      }),
+      getAgentStatus: () => "idle",
+      post: () => undefined,
+      broadcast: () => undefined,
+      toast: () => undefined,
+      fail: () => undefined,
+    });
+    controller.render(true);
+    expect(inputs.length).toBe(1);
+    inputs[0]!.value = "16";
+    inputs[0]!.trigger("input");
+    controller.destroy();
+    vi.advanceTimersByTime(1000);
+    expect(saveTweaks).not.toHaveBeenCalled();
+  });
+
+  it("clears pending move timer in CanvasHistoryController.flushAll() and skips loadDesign when destroyed", async () => {
+    vi.useFakeTimers();
+    let destroyed = false;
+    const moveElement = vi.fn(async () => {
+      throw new Error("write failed");
+    });
+    const loadDesign = vi.fn(async () => undefined);
+    const toast = vi.fn();
+    const post = vi.fn();
+    const history = createCanvasHistory({
+      api: { moveElement } as never,
+      t,
+      boards: new Map(),
+      getSlug: () => "demo",
+      post,
+      toast,
+      loadDesign,
+      setBoardPosition: () => undefined,
+      isDestroyed: () => destroyed,
+    });
+    const fakeBoard = {
+      view: { id: "home", file: "home.html", source: "s1" },
+      writing: Promise.resolve(),
+      selfVersion: null,
+    } as never;
+
+    history.queueMove(fakeBoard, "btn", { left: "0px" }, { left: "10px" });
+    destroyed = true;
+    history.flushAll();
+    await vi.runAllTimersAsync();
+    // Flush fired once and cleared timer (no second fire), and skipped loadDesign/toast/revert because destroyed.
+    expect(moveElement).toHaveBeenCalledTimes(1);
+    expect(loadDesign).not.toHaveBeenCalled();
+    expect(toast).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it("sends agent messages with activeTurnBehavior: queue and falls back safely on legacy hosts", async () => {
+    const modernCalls: Array<[string, unknown]> = [];
+    await sendAgentQueued(
+      {
+        agents: {
+          ref: () => ({
+            send: async (text, options) => {
+              modernCalls.push([text, options]);
+            },
+          }),
+        },
+      },
+      "agent-1",
+      "hello",
+    );
+    expect(modernCalls).toEqual([["hello", { activeTurnBehavior: "queue" }]]);
+
+    const legacyCalls: Array<[string, unknown]> = [];
+    await sendAgentQueued(
+      {
+        agents: {
+          ref: () => ({
+            send: async (text, options) => {
+              legacyCalls.push([text, options]);
+              if (options) {
+                throw new Error("Update the Paseo host to queue a message behind a running turn without an agent sender.");
+              }
+            },
+          }),
+        },
+      },
+      "agent-1",
+      "hello legacy",
+    );
+    expect(legacyCalls).toEqual([
+      ["hello legacy", { activeTurnBehavior: "queue" }],
+      ["hello legacy", undefined],
+    ]);
+
+    const failingCalls: Array<[string, unknown]> = [];
+    await expect(
+      sendAgentQueued(
+        {
+          agents: {
+            ref: () => ({
+              send: async (text, options) => {
+                failingCalls.push([text, options]);
+                throw new Error("agent disconnected");
+              },
+            }),
+          },
+        },
+        "agent-1",
+        "hello fail",
+      ),
+    ).rejects.toThrow("agent disconnected");
+    expect(failingCalls).toHaveLength(1);
+  });
+
+  it("disables version polling for read-only snapshots and renders goResolveDecisions jump button in DesktopWorkspace", async () => {
+    vi.useFakeTimers();
+    let versionPolls = 0;
+    const blockingView = makeDemoView();
+    blockingView.workflow.decisions = [
+      {
+        id: "d-1",
+        title: "确定主导航位置",
+        blocking: true,
+        options: [{ id: "top", label: "顶部", recommended: true }],
+        status: "open",
+        createdAt: "2026-12-25T00:00:00.000Z",
+      },
+    ];
+    const callRpc = (async (contract: { name: string }) => {
+      if (contract.name === "project-notes.canvas.get_design_version") {
+        versionPolls += 1;
+        return { version: "v1" };
+      }
+      if (contract.name === "project-notes.canvas.get_design") return blockingView;
+      throw new Error(`unexpected ${contract.name}`);
+    }) as never;
+
+    const entry = {
+      key: "note-1",
+      slug: "flow-app",
+      title: "交互演示应用",
+      commit: "abc1234",
+      createdAt: "2026-12-25T00:00:00.000Z",
+      archived: false,
+      artboards: ["首页"],
+      artboardRefs: [],
+      live: true,
+      agentId: "agent-1",
+      workspaceId: "wks-1",
+    };
+
+    // 1. Read-only snapshot disables 4s version polling.
+    const roClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let roRenderer!: ReactTestRenderer;
+    await act(async () => {
+      roRenderer = create(
+        createElement(
+          QueryClientProvider,
+          { client: roClient },
+          createElement(DesktopWorkspace, {
+            theme,
+            workspaceId: "pn:snap:note-1",
+            entry: { ...entry, live: false },
+            callRpc,
+            translate: t,
+            hostRef: { current: null },
+            readOnly: true,
+            agentId: null,
+            sendDisabledReason: "snapshot",
+          }),
+        ),
+      );
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
+    expect(versionPolls).toBe(0);
+    await act(async () => roRenderer.unmount());
+
+    // 2. Live workspace renders goResolveDecisions on blocking approve confirm and zero overflow: "scroll".
+    const liveClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let liveRenderer!: ReactTestRenderer;
+    await act(async () => {
+      liveRenderer = create(
+        createElement(
+          QueryClientProvider,
+          { client: liveClient },
+          createElement(DesktopWorkspace, {
+            theme,
+            workspaceId: "pn:key:note-1",
+            entry,
+            callRpc,
+            translate: t,
+            hostRef: { current: null },
+            readOnly: false,
+            agentId: "agent-1",
+            sendDisabledReason: null,
+          }),
+        ),
+      );
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(50); });
+    const scrollNodes = liveRenderer.root.findAll((n) => n.props?.style?.overflow === "scroll");
+    expect(scrollNodes).toHaveLength(0);
+    const confirmBtn = liveRenderer.root.find((n) => isType(n, "Pressable") && n.props.accessibilityLabel === "actionConfirmDesign");
+    await act(async () => { confirmBtn.props.onPress(); });
+    const goResolve = liveRenderer.root.findAll((n) => isType(n, "Pressable") && n.props.accessibilityLabel === "goResolveDecisions");
+    expect(goResolve).toHaveLength(1);
+    await act(async () => liveRenderer.unmount());
+  });
+});
+
+describe("offline share HTML & hub hardening (S key, spatial iframes, image artboards, clipboard errors, i18n)", () => {
+  const sampleDesign: ReportDesign = {
+    key: "dsn-sample",
+    slug: "sample",
+    title: "Checkout Flow",
+    snapshotPath: "designs/sample",
+    exportPath: "designs/sample",
+    stages: [{ id: "s1", title: "01 Flow", order: 0 }],
+    artboards: [
+      { id: "flow", title: "01 Flow Page", file: "flow.html", relPath: "designs/sample/flow.html", kind: "html", width: 1280, stageId: "s1" },
+      { id: "shot", title: "02 Reference Shot", file: "shot.png", relPath: "data:image/png;base64,iVBORw0KGgo=", kind: "image", width: 800, stageId: "s1" },
+    ],
+    connections: [{ id: "e1", from: "flow", to: "shot", label: "Next" }],
+    storyOrder: ["flow", "shot"],
+    comments: [],
+    reports: [],
+  };
+  const snapshot: ExportSnapshot = {
+    version: 1,
+    id: "exp-sample",
+    scope: "design",
+    title: "Checkout Flow",
+    generatedAt: "2026-12-25T00:00:00.000Z",
+    snapshotAt: "2026-12-25T00:00:00.000Z",
+    include: { notes: false, designs: true, comments: true, spacePages: false, launches: false },
+    notes: [],
+    designs: [sampleDesign],
+  };
+
+  it("binds S shortcut, covers .spatial-node iframe in findSourceFrame & dynamic height, and renders image artboards with <img>", () => {
+    const html = renderDesignShareHtml(snapshot, sampleDesign);
+    expect(html).toContain('<html lang="zh-CN">');
+    // S shortcut triggers storytelling mode.
+    expect(html).toContain('event.key === "s" || event.key === "S"');
+    // findSourceFrame includes .spatial-node iframe and layoutSpatialNode handles dynamic sizing.
+    expect(html).toContain('document.querySelectorAll("iframe.deck-frame, .spatial-node iframe")');
+    expect(html).toContain("layoutSpatialNode(boardId)");
+    expect(html).toContain('else if (state.view === "spatial")');
+    // Image artboard renders <img> instead of <iframe> in Deck, Single, Demo, and Spatial views.
+    expect(html).toContain('<img class="deck-image" alt="02 Reference Shot" src="data:image/png;base64,iVBORw0KGgo="');
+    expect(html).not.toContain('<iframe class="deck-frame" title="02 Reference Shot"');
+    expect(html).toContain('id="stage-image"');
+    expect(html).toContain('id="demo-image"');
+    expect(html).toContain("spatial-node-img");
+    // Clipboard errors are not masked by .then(done, done).
+    expect(html).not.toContain(".then(done, done)");
+    expect(html).not.toContain(".then(finishCopy, finishCopy)");
+    // Escape in handleKey exits ink, spatial story, and demo instead of returning early.
+    const escapeBlock = /if \(event\.key === "Escape"\) \{[\s\S]*?\n    \}/.exec(html)?.[0] ?? "";
+    expect(escapeBlock).toContain('setShareInk("off")');
+    expect(escapeBlock).toContain("exitSpatialStory()");
+    expect(escapeBlock).toContain('state.view === "demo"');
+  });
+
+  it("keeps MobileCommentDialog in edit mode when onUpdate fails (returns false)", async () => {
+    const onUpdate = vi.fn().mockResolvedValue(false);
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        createElement(MobileCommentDialog, {
+          theme,
+          t: (key) => key,
+          comment: {
+            id: "c-fail",
+            number: 1,
+            anchor: {
+              artboardId: "home",
+              path: "main > button",
+              tag: "button",
+              text: "提交",
+              html: "<button>提交</button>",
+              rect: { x: 10, y: 10, width: 80, height: 32 },
+            },
+            body: "原批注",
+            status: "pending",
+            createdAt: 1_735_084_800_000,
+          },
+          error: "网络超时",
+          onUpdate,
+          onDelete: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      );
+    });
+    const editBtn = renderer.root.find((n) => isType(n, "Pressable") && n.props.accessibilityLabel === "edit");
+    await act(async () => { editBtn.props.onPress(); });
+    const input = renderer.root.find((n) => isType(n, "TextInput"));
+    await act(async () => { input.props.onChangeText("新草稿内容"); });
+    const saveBtn = renderer.root.find((n) => isType(n, "Pressable") && n.props.accessibilityLabel === "save");
+    await act(async () => { await saveBtn.props.onPress(); });
+    expect(onUpdate).toHaveBeenCalledWith("c-fail", { body: "新草稿内容" });
+    // Must stay in edit mode with user's draft intact on failure.
+    const stillEditingInput = renderer.root.find((n) => isType(n, "TextInput"));
+    expect(stillEditingInput.props.value).toBe("新草稿内容");
+    await act(async () => renderer.unmount());
+  });
+
+  it("supports English localization via lang: 'en' on design share, demo redirect, and share hub HTML", () => {
+    const designEn = renderDesignShareHtml(snapshot, sampleDesign, { lang: "en" });
+    expect(designEn).toContain('<html lang="en">');
+    expect(designEn).toContain("Overview & decisions");
+    expect(designEn).toContain("Copy demo link");
+    expect(designEn).toContain("Copy failed");
+    expect(designEn).toContain("Story (S)");
+
+    const redirectEn = renderDemoRedirectHtml("Checkout Flow", { lang: "en" });
+    expect(redirectEn).toContain('<html lang="en">');
+    expect(redirectEn).toContain("Interactive Demo");
+    expect(redirectEn).toContain("Opening interactive demo");
+
+    const hubEn = renderShareHubHtml([], { baseUrl: "http://127.0.0.1:18788", lang: "en" });
+    expect(hubEn).toContain('<html lang="en">');
+    expect(hubEn).toContain("Share Hub");
+    expect(hubEn).toContain("No active shared designs yet");
+    expect(hubEn).toContain("Copy failed");
+    expect(hubEn).toContain("copyText(url).then(function (ok)");
+
+    const hubDefault = renderShareHubHtml([], { baseUrl: "http://127.0.0.1:18788" });
+    expect(hubDefault).toContain('<html lang="zh-CN">');
+    expect(hubDefault).toContain("复制失败");
+    expect(hubDefault).toContain("copyText(url).then(function (ok)");
+  });
+
+  it("keeps canvas en.json and zh-CN.json 100% aligned with unused keys removed", () => {
+    const enKeys = Object.keys(canvasEn).sort();
+    const zhKeys = Object.keys(canvasZh).sort();
+    expect(enKeys).toEqual(zhKeys);
+    expect(enKeys).not.toContain("actionSendPending");
+    expect(enKeys).not.toContain("shortcutInteractTip");
+
+    const placeholders = (text: string) =>
+      [...text.matchAll(/\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g)].map((m) => m[1]).sort();
+    for (const key of enKeys) {
+      const enVal = (canvasEn as Record<string, string>)[key]!;
+      const zhVal = (canvasZh as Record<string, string>)[key]!;
+      expect(enVal).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(placeholders(enVal)).toEqual(placeholders(zhVal));
+    }
+  });
+});

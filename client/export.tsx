@@ -1,7 +1,7 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
+import { Icon, Modal, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { openExternalLink } from "./open-url";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -79,10 +79,12 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
   const [customDraft, setCustomDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<ReportExportResult | null>(null);
+  const [offlineResult, setOfflineResult] = useState<ReportExportResult | null>(null);
   useEffect(() => {
     if (!open) return;
     setError(null);
     setCreated(null);
+    setOfflineResult(null);
     setMode("lan");
     setBusy(false);
     setStopBusy(null);
@@ -149,22 +151,43 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
     }
   };
 
-  const submit = async () => {
+  const runExport = async (targetMode: ShareMode, options: { refresh?: boolean; keepServing?: boolean } = {}) => {
     if (!single || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const result = await exportReport(toReportExportRpcInput({ scope: { kind: "design", key: single.key, slug: single.slug }, mode, ...(mode === "lan" && shareConfig.mode === "local" ? { local: true } : {}) }));
+      const result = await exportReport(toReportExportRpcInput({
+        scope: { kind: "design", key: single.key, slug: single.slug },
+        mode: targetMode,
+        ...(targetMode === "lan" && shareConfig.mode === "local" ? { local: true } : {}),
+      }));
+      if (targetMode === "static" && options.keepServing) {
+        setOfflineResult(result);
+        refreshRecords();
+        toast.show(t("reportExport.offlineExportedToast"), { variant: "success" });
+        return;
+      }
       setCreated(result);
       refreshRecords();
+      if (options.refresh) {
+        toast.show(t("reportExport.refreshedToast"), { variant: "success" });
+        return;
+      }
       const formatted = formatForPanel(result.url);
-      const copied = mode === "lan" && formatted ? await copyShareUrl(formatted) : false;
+      const copied = targetMode === "lan" && formatted ? await copyShareUrl(formatted) : false;
       toast.show(copied ? t("reportExport.doneAndCopiedToast") : t("reportExport.doneToast"), { variant: "success" });
     } catch (failure) {
       setError(errorMessage(failure, t("reportExport.failed")));
     } finally {
       setBusy(false);
     }
+  };
+
+  const submit = () => runExport(mode);
+
+  const copyUrl = async (url: string) => {
+    const ok = await copyShareUrl(url);
+    toast.show(t(ok ? "reportExport.copied" : "reportExport.copyFailed"), { variant: ok ? "success" : "error" });
   };
 
   const stopOne = async (id: string) => {
@@ -194,7 +217,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
   };
 
   const shareActions = (url: string, id: string, canStop: boolean) => <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
-    <Button theme={theme} label={t("reportExport.copy")} icon="Copy" size="sm" onPress={() => { void copyShareUrl(url); toast.show(t("reportExport.copied"), { variant: "success" }); }} />
+    <Button theme={theme} label={t("reportExport.copy")} icon="Copy" size="sm" onPress={() => void copyUrl(url)} />
     <Button theme={theme} label={t("reportExport.openInBrowser")} icon="ExternalLink" size="sm" onPress={() => void openInBrowser(url)} />
     {canStop ? <Button theme={theme} label={stopBusy === id ? t("reportExport.stopping") : t("reportExport.stop")} icon="Square" size="sm" tone="danger"
       busy={stopBusy === id} disabled={stopBusy !== null} onPress={() => void stopOne(id)} /> : null}
@@ -252,7 +275,15 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
     {currentSingle && currentDisplayUrl ? <View style={{ borderWidth: hairline, borderColor: toneColor(theme, "success", "line"), backgroundColor: toneColor(theme, "success", "soft"), borderRadius: radius.lg, padding: space.md, gap: space.sm }}>
       <Text selectable style={{ color: colors.foreground, fontSize: fontSize.small }}>{currentDisplayUrl}</Text>
       {shareActions(currentDisplayUrl, currentSingle.id, currentSingle.status === "serving")}
+      {currentSingle.status === "serving" ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm }}>
+        <Button theme={theme} label={t("reportExport.refreshSnapshot")} icon="RefreshCw" size="sm" busy={busy} disabled={busy || stopBusy !== null} onPress={() => void runExport("lan", { refresh: true })} />
+        <Button theme={theme} label={t("reportExport.exportOffline")} icon="FolderInput" size="sm" disabled={busy || stopBusy !== null} onPress={() => void runExport("static", { keepServing: true })} />
+      </View> : null}
       {currentUrl?.startsWith("file://") ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("reportExport.resultOfflineHint")}</Text> : null}
+      {offlineResult && offlineResult.url.startsWith("file://") && currentSingle.status === "serving" ? <View style={{ marginTop: space.xs, paddingTop: space.sm, borderTopWidth: hairline, borderTopColor: colors.border, gap: space.xs }}>
+        <Text selectable style={{ color: colors.foreground, fontSize: fontSize.meta }}>{offlineResult.url}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("reportExport.resultOfflineHint")}</Text>
+      </View> : null}
     </View> : <>
       <View style={{ gap: space.xs }}>
         <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("reportExport.modeLabel")}</Text>

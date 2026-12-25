@@ -1,6 +1,6 @@
 import { t } from "../shared/text";
 import { useRpc, useWorkspace, type PluginScreenProps, type PluginSurfaceProps, type PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { FlatList, Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/react-native";
+import { FlatList, Icon, Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useCallback, useEffect, useMemo, useRef, useState, type ElementRef, type ReactNode } from "react";
 import { currentLanguage } from "../shared/i18n";
@@ -40,6 +40,8 @@ const kindNoun = (kind: NoteKind) => kind === "task" ? t("board.taskNoun") : kin
 type Section = { key: string; title: string; items: BoardItem[]; collapsible: boolean; status?: TaskStatus; projectId?: string };
 /** Phones read what is running first; the wide board keeps the 待办 → 已完成 flow. */
 const COMPACT_ORDER: TaskStatus[] = ["doing", "todo", "done"];
+const MobileCardSeparator = () => <View style={{ height: space.sm }} />;
+const ColumnCardSeparator = () => <View style={{ height: 10 }} />;
 
 export function NotesSurface(props: PluginSurfaceProps & { services?: NotesServices; params?: PluginScreenProps["params"] }) {
   return <NotesApp key={props.host.id} {...props} />;
@@ -106,7 +108,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     setBindItem, purgeItem, setPurgeItem, purging, confirmPurge, actionPurge, actionEmptyTrash, operationError, setOperationError, pendingKey,
     selectedIds, setSelectedIds, selectedItems, toggleSelect, moving, setMoving, bulkBusy, bulkChange, requestBulkDone, bulkDelete, moveSelected, cardMenu, setCardMenu,
     launches, openAgent, openWorkspace, quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, quickNote,
-    changeQuick, quickFor, restoreVersion, repairHistory, unbindWorkspaceFrom, openDetail, startNote, actions, filing, unavailable, unavailableText,
+    changeQuick, quickFor, restoreVersion, repairHistory, unbindWorkspaceFrom, openDetail, startNote, actions, updateItem, filing, unavailable, unavailableText,
   } = c;
 
   // Phones: one status page at a time behind three tabs, swiped or tapped.
@@ -122,6 +124,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const [designCreateBrief, setDesignCreateBrief] = useState<string | undefined>(undefined);
   const [exportPreset, setExportPreset] = useState<{ key: string; slug: string; title: string } | null>(null);
   const [sharingDesignKey, setSharingDesignKey] = useState<string | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const toast = useToast();
   const exportReport = useRpc(reportExportRpc);
   const listReports = useRpc(reportListRpc);
@@ -168,7 +171,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     <View style={{ flex: 1, minHeight: 0, borderRadius: radius.lg, borderWidth: hairline, borderColor: status === "todo" ? colors.border : withAlpha(statusColor(theme, status), dark ? 0.28 : 0.22),
       backgroundColor: statusWash(status, dark ? 0.07 : 0.04), overflow: "hidden" }}>
       <FlatList data={byStatus[status]} keyExtractor={itemKey} initialNumToRender={10} maxToRenderPerBatch={10} windowSize={5} nestedScrollEnabled
-        style={{ flex: 1 }} contentContainerStyle={{ padding: space.sm, paddingBottom: space.xl, flexGrow: 1 }} ItemSeparatorComponent={() => <View style={{ height: space.sm }} />}
+        style={{ flex: 1 }} contentContainerStyle={{ padding: space.sm, paddingBottom: space.xl, flexGrow: 1 }} ItemSeparatorComponent={MobileCardSeparator}
         renderItem={({ item }) => card(item)}
         ListEmptyComponent={<View style={{ flexGrow: 1, minHeight: 120, alignItems: "center", justifyContent: "center", gap: space.sm, borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: toneColor(theme, STATUS_TONES[status], "line") }}>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("board.none")}</Text>
@@ -276,10 +279,11 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   }, [activeItems, kind, poolOf]);
   const activeTasks = useMemo(() => activeItems.filter(item => item.kind === "task"), [activeItems]);
   const openDesignCreate = (initialBrief?: string) => { setDesignCreateBrief(initialBrief); setDesignCreateOpen(true); };
-  const promoteIdeaToTask = (item: BoardItem) => {
-    actions.update(item, { kind: "task", status: "todo", workType: "requirement" });
+  const promoteIdeaToTask = async (item: BoardItem) => {
+    const ok = await updateItem(item, { kind: "task", status: "todo", workType: "requirement" });
+    if (!ok) return;
     toast.show(t("detail.promotedToTaskToast"), { variant: "success" });
-    setSheet(null);
+    setSheet(current => current?.mode === "detail" && current.key === itemKey(item) ? null : current);
   };
   const promoteIdeaToDesign = (item: BoardItem) => {
     setSheet(null);
@@ -495,14 +499,20 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: activeItems.filter(item => item.kind === "task" && item.status === "done").length }), onPress: () => { setMenuOpen(false); setArchiveTab("done"); } },
     { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
   ] : [];
+  const desktopTrashMenu: MenuAction[] = !compact ? [
+    { key: "trash", section: t("board.sectionTools"), label: t("board.trash"), icon: "Trash2", tone: "red" as const, hint: trashedItems.length ? t("board.recoverableCount", { count: trashedItems.length }) : t("board.empty"), onPress: () => { setMenuOpen(false); setArchiveTab("trash"); } },
+  ] : [];
   const selectMenus: MenuAction[] = compact && view !== "design" ? [
     { key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => { setMenuOpen(false); setSelectedIds(current => current ? null : new Set()); } },
   ] : [];
   const menuActions: MenuAction[] = [
     ...archiveMenus,
     { key: "manage-pools", section: t("board.sectionTools"), label: t("board.managePools"), icon: "FolderTree", onPress: () => { setMenuOpen(false); setManageOpen(true); } },
+    { key: "space-panel", section: t("board.sectionTools"), label: t("spacePanelUi.title"), icon: "LayoutGrid", onPress: () => { setMenuOpen(false); openSpacePanel(); } },
     ...selectMenus,
     { key: "export", section: t("board.sectionTools"), label: t("board.shareManager"), icon: "Share2", onPress: () => { setMenuOpen(false); openExportPlain(); } },
+    ...desktopTrashMenu,
+    { key: "onboarding", section: t("board.sectionTools"), label: t("onboarding.reopenAction"), icon: "Compass", onPress: () => { setMenuOpen(false); setOnboardingOpen(true); } },
   ];
 
   // ── Content ────────────────────────────────────────────────────────────────────────────────────────────
@@ -569,7 +579,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         <IconButton theme={theme} icon="Plus" size="sm" label={t("board.createStatusTask", { status: STATUS_LABELS[status] })} disabled={!board.data} onPress={() => openCreate(status)} />
       </View>
       <FlatList data={byStatus[status]} keyExtractor={itemKey} initialNumToRender={10} maxToRenderPerBatch={10} windowSize={5}
-        style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: space.xl }} ItemSeparatorComponent={() => <View style={{ height: 10 }} />}
+        style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: space.xl }} ItemSeparatorComponent={ColumnCardSeparator}
         renderItem={({ item }) => card(item)}
         ListEmptyComponent={<View style={{ minHeight: 84, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed", borderColor: toneColor(theme, tone, "line") }}>
           <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("board.none")}</Text>
@@ -674,7 +684,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       {operationError ? <Banner theme={theme} tone="danger" message={operationError} onDismiss={() => setOperationError(null)} /> : null}
       {sheet?.mode === "detail" && sheetItem ? <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact={compact} hideEdit onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={slug => openDesign(sheetItem.id, null, slug ?? null)} onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(sheetItem.id, artboardId, slug ?? null)} onOpenDesignReport={(reportId, slug) => openDesignReport(sheetItem.id, reportId, slug ?? null)} {...filing(sheetItem)}
         onManage={() => setManageOpen(true)}
-        onPromoteToTask={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => promoteIdeaToTask(sheetItem) : undefined}
+        onPromoteToTask={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => void promoteIdeaToTask(sheetItem) : undefined}
         onPromoteToDesign={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => promoteIdeaToDesign(sheetItem) : undefined}
         parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
         onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)}
@@ -698,7 +708,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       onOpenDesign={openDesign} onPurge={item => void actionPurge(item)} onOpenItem={item => openDetail(item)} onEmptyTrash={() => void actionEmptyTrash()} />
     <TaxonomyManager theme={theme} open={manageOpen} onClose={() => { setManageOpen(false); setOperationError(null); }} pools={pools} repos={repos} stats={stats} apply={applyTaxonomy}
       error={operationError} onDismiss={() => setOperationError(null)} />
-    <OnboardingGuide theme={theme} onManage={() => setManageOpen(true)} onNewTask={() => openCreate()} />
+    <OnboardingGuide theme={theme} manualOpen={onboardingOpen} onManualClose={() => setOnboardingOpen(false)} onManage={() => setManageOpen(true)} onNewTask={() => openCreate()} />
     {services ? <QuickManager theme={theme} open={quickOpen} onClose={() => { setQuickOpen(false); setQuickError(null); }} entries={quickList} find={quickNote} busy={quickBusy} error={quickError}
       onMove={(entry, delta) => void changeQuick(quickChanges.move(quickRef(entry), delta))} onRemove={entry => void changeQuick(quickChanges.remove([quickRef(entry)]), t("board.quickRemoved"))}
       onEdit={(_, item) => { setQuickOpen(false); setQuickError(null); setSheet({ mode: "editor", editor: editorFor(item), returnTo: null }); }} /> : null}
@@ -718,7 +728,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         <NoteDetail key={itemKey(sheetItem)} theme={theme} hostId={host.id} item={sheetItem} project={projectOf(sheetItem.projectId)} actions={actions} busy={pendingKey === itemKey(sheetItem) || quickBusy} compact primaryFooter
           onRestoreVersion={revision => restoreVersion(sheetItem, revision)} onRepairHistory={revision => repairHistory(sheetItem, revision)} quick={quickFor(sheetItem)} launches={launches} design={designs[sheetItem.id] ?? null} onOpenDesign={slug => openDesign(sheetItem.id, null, slug ?? null)} onOpenDesignArtboard={(artboardId, slug) => openDesignArtboard(sheetItem.id, artboardId, slug ?? null)} onOpenDesignReport={(reportId, slug) => openDesignReport(sheetItem.id, reportId, slug ?? null)} hideStart hideEdit {...filing(sheetItem)}
           tab={detailTab} onTabChange={setDetailTab} onManage={() => setManageOpen(true)}
-          onPromoteToTask={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => promoteIdeaToTask(sheetItem) : undefined}
+          onPromoteToTask={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => void promoteIdeaToTask(sheetItem) : undefined}
           onPromoteToDesign={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => promoteIdeaToDesign(sheetItem) : undefined}
           parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
           onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)}
@@ -771,7 +781,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
       { key: "open", label: t("library.openTask"), icon: "Maximize2", onPress: () => actions.open(cardMenu) },
       { key: "edit", section: t("board.sectionContent"), label: t("detail.edit"), icon: "Pencil", onPress: () => setSheet({ mode: "editor", editor: editorFor(cardMenu), returnTo: null }) },
       ...(cardMenu.kind === "idea" && cardMenu.deletedAt === null ? [
-        { key: "promote-task", section: t("board.sectionContent"), label: t("detail.promoteToTask"), icon: "CheckSquare", onPress: () => promoteIdeaToTask(cardMenu) },
+        { key: "promote-task", section: t("board.sectionContent"), label: t("detail.promoteToTask"), icon: "CheckSquare", onPress: () => void promoteIdeaToTask(cardMenu) },
         { key: "promote-design", section: t("board.sectionContent"), label: t("detail.promoteToDesign"), icon: "Palette", onPress: () => promoteIdeaToDesign(cardMenu) },
       ] : []),
       { key: "move", section: t("board.sectionView"), label: t("detail.move"), icon: "FolderInput", onPress: () => setMoving([cardMenu]) },

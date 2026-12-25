@@ -21,14 +21,23 @@ export class TaxonomyStore {
   constructor(private readonly root = pluginDataRoot(), private readonly lockOptions: FileLockOptions = {}) {}
 
   async read(legacy: readonly { id: string; name: string }[] | (() => Promise<readonly { id: string; name: string }[]>) = []): Promise<Taxonomy> {
-    const { value: stored, exists } = await this.load();
+    const { value: stored, exists, corrupt } = await this.load(false);
     // The library is its own tree: boards seed it once, when the file is first written. Reading it again never
     // brings back a pool the person deleted, even while that pool's board file still exists.
     if (exists) return stored;
+    if (corrupt) {
+      // Never execute a destructive rename on the lock-free read path: acquire the cross-process lock and
+      // re-verify the file is still broken before moving it aside.
+      let lockFailed = false;
+      const recovered = await withFileLock(this.lock, async owned => this.load(true, owned), this.lockOptions)
+        .catch(() => { lockFailed = true; return { value: EMPTY, exists: false }; });
+      if (recovered.exists) return recovered.value;
+      if (lockFailed) return EMPTY;
+    }
     const seeds = typeof legacy === "function" ? await legacy() : legacy;
     if (!seeds.length) return stored;
     return withFileLock(this.lock, async owned => {
-      const { value: current, exists: nowExists } = await this.load();
+      const { value: current, exists: nowExists } = await this.load(true, owned);
       if (nowExists) return current;
       const now = new Date().toISOString();
       const pools = seeds.map((entry, index): Pool => ({
@@ -40,7 +49,7 @@ export class TaxonomyStore {
 
   write(expectedRevision: number, change: (taxonomy: Taxonomy) => Taxonomy): Promise<Taxonomy> {
     const run = this.queue.catch(() => undefined).then(() => withFileLock(this.lock, async owned => {
-      const { value: stored } = await this.load();
+      const { value: stored } = await this.load(true, owned);
       if (stored.revision !== expectedRevision) throw new Error(t("tree.revision"));
       return this.commit(change(stored), expectedRevision, owned);
     }, this.lockOptions));
@@ -48,12 +57,17 @@ export class TaxonomyStore {
     return run;
   }
 
-  private async load(): Promise<{ value: Taxonomy; exists: boolean }> {
+  private async load(quarantine: boolean, owned?: () => Promise<void>): Promise<{ value: Taxonomy; exists: boolean; corrupt?: boolean }> {
     const raw = await readFile(this.file, "utf8").catch(error => { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; });
     if (raw === null) return { value: EMPTY, exists: false };
-    // A broken file is replaced only after it has been copied aside; a hand edit must not wipe the tree.
     try { return { value: taxonomySchema.parse(JSON.parse(raw)), exists: true }; }
-    catch { await rename(this.file, `${this.file}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined); return { value: EMPTY, exists: false }; }
+    catch {
+      if (!quarantine) return { value: EMPTY, exists: false, corrupt: true };
+      // A broken file is replaced only under the lock after it has been moved aside; a hand edit must not wipe the tree.
+      await owned?.();
+      await rename(this.file, `${this.file}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
+      return { value: EMPTY, exists: false };
+    }
   }
 
   private async commit(next: Taxonomy, expectedRevision: number, owned?: () => Promise<void>): Promise<Taxonomy> {
@@ -100,7 +114,9 @@ export function applyTaxonomyOperation(taxonomy: Taxonomy, operation: Operation)
     const [moved] = filters.splice(index, 1);
     filters.splice(target, 0, moved!);
   } else {
-    filters.splice(filters.findIndex(value => value.id === operation.id), 1);
+    const index = filters.findIndex(value => value.id === operation.id);
+    if (index < 0) throw new Error(t("tree.filterMissing"));
+    filters.splice(index, 1);
   }
   return { ...taxonomy, pools, filters };
 }

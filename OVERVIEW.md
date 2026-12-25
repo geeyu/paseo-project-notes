@@ -6,11 +6,11 @@ Open Project Notes from the sidebar, the workspace panel, or the Command Center.
 
 ## Setup
 
-Requires Paseo **0.22.0** or later on both the daemon and the Mobile/Desktop App. No accounts, tokens or external private tools are needed. Installing from Git runs the manifest build (`npm ci --omit=dev --ignore-scripts && npm run build`) so the host needs Node.js 22+ and npm access to the public registry. Starting work requires a configured provider in Paseo; available models and agent profiles come directly from Paseo.
+Requires Paseo **0.22.0** or later on both the daemon and the Mobile/Desktop App. No accounts, tokens or external private tools are needed. Installing from Git runs the manifest build step to install production dependencies from the public npm registry according to the lockfile and compile the CLI, so the host needs Node.js 22+ and npm access to the public registry. Starting work requires a configured provider in Paseo; available models and agent profiles come directly from Paseo.
 
 ## Languages
 
-English and Simplified Chinese are built in. The device language is used unless **Settings → Plugins → Project Notes → Language** picks one; the CLI follows the same choice and falls back to English for missing keys. Copy a bundled template in `~/.paseo/plugin-data/paseo-project-notes/locales/templates/` to add a custom language. Notes keep the language they were written in.
+English and Simplified Chinese are built in. The UI follows the Paseo app and device language, while the server and CLI resolve language from `$PASEO_HOME/plugin-data/paseo-project-notes/i18n-state.json` or environment variables (`PASEO_LANG`, `LC_ALL`, `LANG`) and fall back to English for missing keys. Place custom language JSON catalogs at `$PASEO_HOME/plugin-data/paseo-project-notes/locales/<code>.json` to add extra languages. Notes keep the language they were written in.
 
 ## Notes, filters and prompts
 
@@ -35,11 +35,11 @@ Turn on "One-tap send" in a prompt's details to show it as a short pill above ev
 ## Starting work and task status
 
 - Tasks display live agents started from them (running, needs you, done unread, error, idle) along with sub-agent counts and last activity, driven by Paseo's agent directory and plugin launch records without waking unloaded agents.
-- Configurable workflows in plugin settings ship three generic built-in presets (`direct`, `design-first`, `tech-design`) with empty default skill lists, letting teams control Space reuse (`per-task`, `per-pool`, `per-repo`), concurrency limits, role-to-profile mappings and optionally attach their own local skills.
+- Workflows ship three generic built-in presets (`direct`, `design-first`, `tech-design`) with empty default skill lists and are managed via `$PASEO_HOME/plugin-data/paseo-project-notes/workflows.json` and CLI/config tooling, letting teams control Space reuse (`per-task`, `per-pool`, `per-repo`), concurrency limits, role-to-profile mappings and optionally attach their own local skills.
 - Ships a bundled generic skill (`skills/project-notes/SKILL.md`), unified CLI (`node bin/notes.mjs setup` / `--help`), and Stdio MCP server (`node bin/notes.mjs mcp`) with zero private dependencies.
 
 ## Data, CLI and privacy
 
 - All data lives under `$PASEO_HOME/plugin-data/paseo-project-notes/` (default `~/.paseo`), separate from the plugin directory, so upgrading or uninstalling preserves your data.
 - `node bin/notes.mjs --help` lists CLI commands for reading/updating notes, checking projects and managing share exports. Pass private text via `--body-file -` instead of `--body` or `--title`.
-- Notes are stored as local JSON without encryption at rest; avoid storing passwords or API keys. Exported share bundles automatically strip agent configs, provider secrets and local filesystem paths, and serve read-only `GET/HEAD` requests under random 128-bit share IDs.
+- Boards and revision history are stored locally in SQLite WAL (`$PASEO_HOME/plugin-data/paseo-project-notes/boards/boards.sqlite`) without encryption at rest; avoid storing passwords or API keys. Exported share bundles automatically strip agent configs, provider secrets and local filesystem paths, and serve read-only `GET/HEAD` requests under random 128-bit share IDs.

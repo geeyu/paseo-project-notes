@@ -39,7 +39,7 @@ vi.mock("@getpaseo/plugin/client", () => {
     },
   };
 });
-vi.mock("@getpaseo/plugin/client/react-native", async () => {
+vi.mock("@getpaseo/plugin/client/ui", async () => {
   const { createElement: h } = await import("react");
   const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: ReactNode }) => open ? h("Modal", { title }, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
   const FlatList = ({ data, renderItem, ListEmptyComponent, ...props }: any) => h("FlatList", props, data.length ? data.slice(0, props.initialNumToRender ?? data.length).map((item: any, index: number) => h("Row", { key: index }, renderItem({ item, index }))) : ListEmptyComponent);
@@ -323,7 +323,10 @@ describe("first-run onboarding", () => {
       const root = await mount();
       await advance(0);
       expect(root.findAll(node => is(node, "Modal") && node.props.title === "首次使用引导").length).toBeGreaterThan(0);
-      expect(texts(root)).toEqual(expect.arrayContaining(["项目管理", "新建第一条任务"]));
+      expect(texts(root)).toEqual(expect.arrayContaining(["项目管理", "新建第一条任务", "去配置项目", "先看看板"]));
+      // Duplicate dashed empty boxes are gone: each step action appears once, not repeated.
+      expect(root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "打开项目管理")).toHaveLength(1);
+      expect(root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "新建任务")).toHaveLength(1);
       const dialogText = texts(root).join("\n");
       expect(dialogText).not.toContain("角色");
       expect(dialogText).not.toContain("技能：");

@@ -1,6 +1,6 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginChatFooterItemProps, PluginClientContext, PluginOpenScreenInput } from "@getpaseo/plugin/client";
-import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/react-native";
+import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import * as ReactNative from "react-native";
@@ -25,10 +25,46 @@ const TYPE_TONE = { requirement: "accent", bug: "warning", chore: "neutral" } as
 const TYPE_ICON = { requirement: "Sparkles", bug: "Bug", chore: "Wrench" } as const;
 const STATUS_LABEL = { todo: "boot.chatFooterTodo", doing: "boot.chatFooterDoing", done: "boot.chatFooterDone" } as const;
 const CANDIDATES = 200;
+const FOOTER_HIT_SLOP = { top: 8, bottom: 8, left: 6, right: 6 };
 const AvoidView = (KeyboardAvoidingView ?? View) as typeof KeyboardAvoidingView;
 
 let sharedDialogQueryClient: QueryClient | null = null;
 let sharedDialogRefs = 0;
+
+// Single-owner coordination for Space-level (agentId-less) dialogs so multiple mounted tabs in the same Space
+// never render overlapping DesignDialog overlays simultaneously.
+const workspaceFooters = new Map<string, symbol[]>();
+let spaceDialogOwner: { seq: number; token: symbol } | null = null;
+let ownerVersion = 0;
+const ownerListeners = new Set<() => void>();
+const emitOwnerChange = () => { ownerVersion += 1; for (const listener of ownerListeners) listener(); };
+const subscribeOwner = (listener: () => void) => { ownerListeners.add(listener); return () => { ownerListeners.delete(listener); }; };
+
+function registerWorkspaceFooter(workspaceId: string, token: symbol): () => void {
+  const list = workspaceFooters.get(workspaceId) ?? [];
+  const next = [...list.filter(item => item !== token), token];
+  workspaceFooters.set(workspaceId, next);
+  return () => {
+    const current = workspaceFooters.get(workspaceId);
+    if (current) {
+      const remaining = current.filter(item => item !== token);
+      if (remaining.length) workspaceFooters.set(workspaceId, remaining);
+      else workspaceFooters.delete(workspaceId);
+    }
+    if (spaceDialogOwner?.token === token) {
+      spaceDialogOwner = null;
+      emitOwnerChange();
+    }
+  };
+}
+
+function ownsSpaceLevelDialog(seq: number, workspaceId: string, token: symbol): boolean {
+  if (spaceDialogOwner && spaceDialogOwner.seq === seq) return spaceDialogOwner.token === token;
+  const list = workspaceFooters.get(workspaceId);
+  if (list && list.length > 0 && list[list.length - 1] !== token) return false;
+  spaceDialogOwner = { seq, token };
+  return true;
+}
 
 function getSharedDialogQueryClient(): QueryClient {
   if (!sharedDialogQueryClient) {
@@ -44,6 +80,8 @@ export function disposeDialogQueryClient(): void {
   sharedDialogRefs = 0;
   sharedDialogQueryClient?.clear();
   sharedDialogQueryClient = null;
+  spaceDialogOwner = null;
+  workspaceFooters.clear();
 }
 
 /** Reuses the ancestor QueryClient when present; otherwise shares one short-lived client cleared on dialog close. */
@@ -85,7 +123,18 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const foregroundRef = useRef(true);
   const hasDesignRef = useRef(false);
   hasDesignRef.current = Boolean(designStatus ?? spaceDesign);
-  const dialog = useSpaceDialog(agentId, workspaceId);
+  const footerToken = useRef<symbol | null>(null);
+  if (!footerToken.current) footerToken.current = Symbol(`chat-footer:${agentId}`);
+  const ownerToken = footerToken.current;
+  useSyncExternalStore(subscribeOwner, () => ownerVersion, () => ownerVersion);
+  useEffect(() => workspaceId ? registerWorkspaceFooter(workspaceId, ownerToken) : undefined, [workspaceId, ownerToken]);
+  const rawDialog = useSpaceDialog(agentId, workspaceId);
+  const dialog = rawDialog && !rawDialog.agentId && workspaceId
+    ? (ownsSpaceLevelDialog(rawDialog.seq, workspaceId, ownerToken) ? rawDialog : null)
+    : rawDialog;
+  useEffect(() => {
+    if (!rawDialog && spaceDialogOwner?.token === ownerToken) spaceDialogOwner = null;
+  }, [rawDialog, ownerToken]);
   const dialogWasOpen = useRef(false);
   useEffect(() => {
     if (dialogWasOpen.current && !dialog) setDesignRefresh(value => value + 1);
@@ -218,7 +267,10 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const dialogView = dialog ? <DialogQueryBoundary>
     {dialog.kind === "design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} currentAgentId={agentId} openScreen={openScreen} rpc={callRpc} /> : null}
     {dialog.kind === "latest-design" ? <DesignDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId ?? note?.itemId} mode="latest" workspaceId={dialog.workspaceId || workspaceId} currentAgentId={agentId} openScreen={openScreen} rpc={callRpc} /> : null}
-    {dialog.kind === "task" ? <TaskDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc} /> : null}
+    {dialog.kind === "task" ? <TaskDialog theme={theme} host={host} layout={layout} itemId={dialog.itemId} openScreen={openScreen} rpc={callRpc}
+      onTaskUpdated={updated => {
+        setNote(current => current && current.itemId === updated.id ? chatNote(updated) : current);
+      }} /> : null}
   </DialogQueryBoundary> : null;
   const formatDesignPill = (status: Pick<DesignStatus, "lifecycleState" | "activeBaseline" | "workingVersion" | "needsDevSync"> | null, count = 1) => {
     if (!status) return null;
@@ -242,12 +294,12 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
         <Icon name="NotebookPen" size={13} color={colors.foregroundMuted} />
         <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: base, color: colors.foregroundMuted }}>{t("boot.chatFooterUnbound")}</Text>
         {spaceDesignPill ? <Pressable testID="space-design-pill" accessibilityRole="button" accessibilityLabel={spaceDesignPill}
-          onPress={() => openLatestDesignDialog(workspaceId, agentId)}
+          onPress={() => openLatestDesignDialog(workspaceId, agentId)} hitSlop={FOOTER_HIT_SLOP}
           style={state => ({ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
           <Icon name="Palette" size={11} color={accentMark} />
           <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>{spaceDesignPill}</Text>
         </Pressable> : null}
-        <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterBind")} onPress={() => setPicker(true)}
+        <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterBind")} onPress={() => setPicker(true)} hitSlop={FOOTER_HIT_SLOP}
           style={state => ({ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, backgroundColor: colors.surface2, opacity: state.pressed ? 0.7 : 1 })}>
           <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>{t("boot.chatFooterBind")}</Text>
         </Pressable>
@@ -264,12 +316,12 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const designPill = formatDesignPill(effectiveDesign, designStatus ? 1 : spaceDesignCount);
   return <View style={shell}>
     <Pressable accessibilityRole="button" accessibilityLabel={t("boot.chatFooterOpen", { title: note.title })}
-      onPress={() => openTaskDialog(note.itemId, agentId)}
+      onPress={() => openTaskDialog(note.itemId, agentId)} hitSlop={{ top: 6, bottom: 6 }}
       style={state => ({ ...row, opacity: state.pressed ? 0.7 : 1 })}>
       <Icon name="NotebookPen" size={13} color={colors.foregroundMuted} />
       <Text style={{ fontSize: small, fontWeight: "600", color: typeColor }}>{t(TYPE_LABEL[type])}</Text>
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: base, color: colors.foreground }}>{note.title}</Text>
-      {designPill ? <Pressable accessibilityRole="button" accessibilityLabel={designPill}
+      {designPill ? <Pressable accessibilityRole="button" accessibilityLabel={designPill} hitSlop={FOOTER_HIT_SLOP}
         onPress={event => {
           event?.stopPropagation?.();
           if (designStatus) openDesignDialog(note.itemId, agentId);

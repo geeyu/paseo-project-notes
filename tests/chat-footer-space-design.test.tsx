@@ -18,7 +18,7 @@ vi.mock("react-native", () => ({
   ActivityIndicator: "ActivityIndicator",
   AppState: undefined,
 }));
-vi.mock("@getpaseo/plugin/client/react-native", () => {
+vi.mock("@getpaseo/plugin/client/ui", () => {
   const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: unknown }) => open ? createElement("Modal", { title }, children as never) : null,
     { Content: ({ children }: { children: unknown }) => children as never });
   return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput" };

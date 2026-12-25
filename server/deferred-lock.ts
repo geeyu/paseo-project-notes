@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { chmod, mkdir, open } from "node:fs/promises";
 import { join } from "node:path";
 import { errorText } from "./deferred-timeline";
@@ -62,14 +63,17 @@ export class AgentLockPool {
   }
 
   async lockAgent(agentId: string): Promise<AgentLock> {
+    const hash = createHash("sha256").update(agentId).digest("hex").slice(0, 8);
+    const name = `${agentId.replace(/[^\w.-]/g, "_").slice(0, 120)}-${hash}`;
+    if (this.stopped || this.lockedNames.has(name)) return { kind: "busy" };
     const sqlite = await loadSqlite();
-    if (this.stopped) return { kind: "busy" };
+    if (this.stopped || this.lockedNames.has(name)) return { kind: "busy" };
     if (!sqlite) {
       if (!this.warnedNoLock) this.log("node:sqlite is unavailable; queues of different plugins are not coordinated");
       this.warnedNoLock = true;
       return { kind: "held", sent: () => [], record: () => undefined, release: () => undefined };
     }
-    const name = agentId.replace(/[^\w.-]/g, "_");
+    this.lockedNames.add(name);
     let db = this.locks.get(name);
     try {
       if (!db) {
@@ -79,7 +83,10 @@ export class AgentLockPool {
         const path = join(this.directory, `${name}.lock.db`);
         await (await open(path, "a", 0o600)).close();
         await chmod(path, 0o600).catch(() => undefined);
-        if (this.stopped) return { kind: "busy" };
+        if (this.stopped) {
+          this.lockedNames.delete(name);
+          return { kind: "busy" };
+        }
         db = new sqlite.DatabaseSync(path, { timeout: 0 });
         this.locks.set(name, db);
         this.trimLocks(name);
@@ -89,6 +96,7 @@ export class AgentLockPool {
       db.exec("CREATE TABLE IF NOT EXISTS sent (message_id TEXT PRIMARY KEY, recorded_at INTEGER NOT NULL)");
       db.prepare("DELETE FROM sent WHERE recorded_at < ?").run(this.now() - this.receiptMs);
     } catch (error) {
+      this.lockedNames.delete(name);
       if (db) {
         try { db.exec("ROLLBACK"); } catch { /* no transaction was open */ }
       }
@@ -98,12 +106,14 @@ export class AgentLockPool {
       return { kind: "error", message: errorText(error) || this.unusableMessage() };
     }
     const held = db;
-    this.lockedNames.add(name);
+    let released = false;
     return {
       kind: "held",
       sent: () => (held.prepare("SELECT message_id FROM sent").all() as { message_id: string }[]).map((row) => row.message_id),
       record: (messageId) => void held.prepare("INSERT OR IGNORE INTO sent (message_id, recorded_at) VALUES (?, ?)").run(messageId, this.now()),
       release: () => {
+        if (released) return;
+        released = true;
         this.lockedNames.delete(name);
         try {
           held.exec("COMMIT");

@@ -53,6 +53,32 @@ export function canvasWorkspaceId(entry: Pick<DesignLibraryEntryView, "key" | "l
   return `${entry.live ? "pn:key" : "pn:snap"}:${entry.key}`;
 }
 
+type QueuedAgentHost = {
+  agents: {
+    ref(id: string): {
+      send(text: string, options?: { activeTurnBehavior?: "queue" | "interrupt" | "steer" }): Promise<void>;
+    };
+  };
+};
+
+const QUEUE_UNSUPPORTED_RE =
+  /activeTurnBehavior|sourceAgentId|nonAgentMessageQueue|queue a message|Update the Paseo host|unrecognized|unknown\s+(?:key|option|field|param)|invalid\s+(?:option|argument|param)|unsupported|too many arguments|expected\s+1\s+argument/i;
+
+/**
+ * Sends a prompt to an agent using `activeTurnBehavior: "queue"` so canvas actions never interrupt a running turn.
+ * Falls back to a plain `send(text)` only when an older Paseo host rejects the queue option.
+ */
+export async function sendAgentQueued(paseo: QueuedAgentHost, agentId: string, text: string): Promise<void> {
+  const ref = paseo.agents.ref(agentId);
+  try {
+    await ref.send(text, { activeTurnBehavior: "queue" });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    if (!QUEUE_UNSUPPORTED_RE.test(message)) throw error;
+    await ref.send(text);
+  }
+}
+
 /** New implementation agents get the setup of the agent the user started last (same rule as design-canvas). */
 async function defaultAgentConfig(paseo: ReturnType<typeof usePaseo>): Promise<{ provider: string; modeId?: string }> {
   const { entries } = await paseo.agents.list({ sort: [{ key: "created_at", direction: "desc" }], page: { limit: 20 } });
@@ -229,18 +255,18 @@ function DesignCanvasViewBody({ theme, entry, currentAgentId, openAgent, onConne
     sendToAgent: async (text) => {
       const { agentId, live, translate: tr } = latest.current;
       if (!agentId) throw new Error(tr(live ? "noAgent" : "snapshotNoAgent"));
-      await latest.current.paseo.agents.ref(agentId).send(text);
+      await sendAgentQueued(latest.current.paseo, agentId, text);
     },
     startDesign: async (brief) => {
       const { agentId, live, paseo: current, translate: tr } = latest.current;
       if (!agentId) throw new Error(tr(live ? "noAgent" : "snapshotNoAgent"));
-      await current.agents.ref(agentId).send(newDesignPrompt(brief, ""));
+      await sendAgentQueued(current, agentId, newDesignPrompt(brief, ""));
     },
     startImplementation: async ({ title, prompt }) => {
       const { workspaceId, agentId, noteId, noteProjectId, noteRepoId, paseo: current, callRpc: rpc } = latest.current;
       // An active conversation already has the design context: send the confirmed handoff to it, never open another Space/agent.
       if (agentId) {
-        await current.agents.ref(agentId).send(prompt);
+        await sendAgentQueued(current, agentId, prompt);
         return "chat";
       }
       // A design that belongs to a note starts through the shared launch path: workflow stage, role preset, Space

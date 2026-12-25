@@ -1,6 +1,7 @@
-import { readdir, readFile, rename, rm } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { atomicWriteFile } from "./atomic-io";
+import { withFileLock } from "./file-lock";
 import { contentKey, messageIdKey, type Consent } from "./send-plan";
 
 export type DeferredState = "queued" | "held" | "sending" | "sent" | "maybe-sent" | "canceled" | "discarded" | "expired";
@@ -338,16 +339,19 @@ export class DeferredLedger {
 
   change<T>(update: (store: DeferredStore) => T): Promise<T> {
     const run = this.chain.then(async () => {
-      const store = await this.read();
-      const result = update(store);
-      const cutoff = this.now() - RECEIPT_MS;
-      store.receipts = store.receipts.filter((entry) => entry.at >= cutoff).slice(-MAX_RECEIPTS);
-      store.sends = store.sends.filter((entry) => entry.recordedAt >= this.now() - DAY).slice(-MAX_RECEIPTS);
-      const text = `${JSON.stringify(store)}\n`;
-      if (Buffer.byteLength(text) > MAX_FILE_BYTES) throw new Error(this.tooManyMessage());
-      await atomicWriteFile(this.file, text, { mode: 0o600, dirMode: 0o700 });
-      this.hasMessages = store.messages.length > 0;
-      return result;
+      await mkdir(dirname(this.file), { recursive: true, mode: 0o700 });
+      return withFileLock(`${this.file}.lock`, async (owned) => {
+        const store = await this.read();
+        const result = update(store);
+        const cutoff = this.now() - RECEIPT_MS;
+        store.receipts = store.receipts.filter((entry) => entry.at >= cutoff).slice(-MAX_RECEIPTS);
+        store.sends = store.sends.filter((entry) => entry.recordedAt >= this.now() - DAY).slice(-MAX_RECEIPTS);
+        const text = `${JSON.stringify(store)}\n`;
+        if (Buffer.byteLength(text) > MAX_FILE_BYTES) throw new Error(this.tooManyMessage());
+        await atomicWriteFile(this.file, text, { mode: 0o600, dirMode: 0o700, beforeRename: owned });
+        this.hasMessages = store.messages.length > 0;
+        return result;
+      });
     });
     this.chain = run.catch(() => undefined);
     return run;

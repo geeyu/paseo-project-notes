@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { lstat, mkdir, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   buildAdminSchemaPayload,
@@ -72,6 +72,38 @@ import { BoardStore, defaultStorageRoot, PLUGIN_ID, pluginDataRoot } from "./sto
 import { applyTaxonomyOperation, TaxonomyStore } from "./taxonomy";
 
 export const PLUGIN_VERSION = "0.22.0";
+
+/**
+ * Full agent-facing descriptions for the 12 core tools, shared identically by Paseo's in-session
+ * `admin-tools.ts` and the external Stdio MCP server `mcp-stdio.ts`.
+ */
+export const ADMIN_TOOL_DESCRIPTIONS = {
+  pm_overview:
+    "Read a real-time compact snapshot of the current Space (linked tasks & designs), projects, kanban counts, and active/pending-review designs. Call this first before creating tasks or designs to avoid duplicates and discover context.",
+  pm_query:
+    "List and filter projects, repos, tasks, ideas, prompts, designs, spaces, links, reports, or active read-only shares.",
+  pm_get:
+    "Read full details, body/manifest, workflow/decisions, open comments, reports, and bidirectional links for one project, task, idea, prompt, design, or Space.",
+  pm_project:
+    "Create, update, bind code repositories to, or delete logical projects (pools). Projects may hold 0 repositories for pure planning/design domains. Refuses deleting a project with active tasks or linked designs (PROJECT_IN_USE).",
+  pm_task:
+    "Create, edit, transition kanban status (todo/doing/done), delete, or restore tasks. Supports immediate linking to designs (`linkDesignIds`) or the current Space (`bindCurrentSpace`), optimistic concurrency (`expectedRevision`), and idempotency (`requestId`).",
+  pm_idea_prompt:
+    "Capture or archive ideas, promote an idea directly into a task (`idea_to_task`) or standalone design (`idea_to_design`), or create/update/render global prompt templates (`{{var}}`). Prompts are global and unaffected by project filters.",
+  pm_link:
+    "Link, unlink, or list M:N relationships in links.json (`design_task`, `design_project`, `design_space`, `space_task`, `idea_origin`), or run `sync_space_to_task` to attach all designs of a Space to a task without moving files.",
+  design_create:
+    "Create a standalone or linked design (`archetype`: `diagram` for single SVG/flowchart/ER, `spec` for architecture/DB/API, `ui` for interactive screens; optional `theme` preset and spatial `connections`/`storyOrder`) in an independent `dsn-<id>` folder inside the plugin library. Does NOT require a task or repository; automatically binds to the current Space (`bindCurrentSpace=true`) so it appears immediately in the chat footer. NEVER create a `design/` folder inside a business repository.",
+  design_mutate:
+    "Perform collaboration updates inside a design: `add_decision` (never overwrites user-resolved decisions), `record_change`, `add_report` (markdown/html/compare), `resolve_comments`, `set_tweaks`, `add_reference` (compresses screenshot to WebP), or `rename`.",
+  design_check:
+    "Run deterministic HTML5/CSS checks over a design's artboards and local stylesheets (offline self-containment, data-dc-id anchors, 390px phone reflow, APCA/WCAG/OKLCH token contrast, accessibility, reduced-motion, font size >= 12px). Fix all errors before submitting for review.",
+  design_transition:
+    "Move a design to `in_review` (`submit_review`), start a revision (`start_revision`), or toggle manual archive (`archive` / `unarchive`). Agents cannot approve or lock baselines; only the user can.",
+  design_share:
+    "Publish a sanitized offline-ready read-only LAN/local share URL for a design, list active shares, or stop a running share.",
+} as const;
+export type AdminToolName = keyof typeof ADMIN_TOOL_DESCRIPTIONS;
 
 export class AdminError extends Error {
   constructor(readonly code: AdminErrorCode, message: string) {
@@ -302,6 +334,13 @@ export class AdminService {
   }
 
   private async findItem(id: string): Promise<BoardItem | null> {
+    const storeWithGetItem = this.boards as {
+      getItem?: (itemId: string) => Promise<{ projectId: string; item: BoardItem } | null>;
+    };
+    if (typeof storeWithGetItem.getItem === "function") {
+      const hit = await storeWithGetItem.getItem(id).catch(() => null);
+      return hit?.item ?? null;
+    }
     const items = await this.allItems();
     return items.find(item => item.id === id) ?? null;
   }
@@ -561,10 +600,22 @@ export class AdminService {
     }
 
     if (input.entity === "links") {
-      const edges = await this.links.list({
-        ...(input.taskId ? { toType: "task", toId: input.taskId } : {}),
-        ...(input.workspaceId ? { toType: "space", toId: input.workspaceId } : {}),
-      });
+      let edges = await this.links.list();
+      if (input.taskId) {
+        const taskId = input.taskId;
+        edges = edges.filter(edge => edge.fromId === taskId || edge.toId === taskId);
+      }
+      if (input.workspaceId) {
+        const workspaceId = input.workspaceId;
+        edges = edges.filter(edge => edge.fromId === workspaceId || edge.toId === workspaceId);
+      }
+      if (input.projectId) {
+        const projectId = input.projectId;
+        edges = edges.filter(edge => edge.fromId === projectId || edge.toId === projectId);
+      }
+      if (needle) {
+        edges = edges.filter(edge => `${edge.relation} ${edge.fromId} ${edge.toId}`.toLowerCase().includes(needle));
+      }
       return { entity: "links", total: edges.length, items: edges.slice(0, input.limit) };
     }
 
@@ -738,10 +789,10 @@ export class AdminService {
     if (input.entity === "design") {
       const resolved = await this.resolveDesign(input.id, ctx);
       const [manifestRead, state, comments, tweaks, linkIndex, meta] = await Promise.all([
-        canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key),
+        canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key, this.env),
         readDesignState(resolved.dir),
         readDesignComments(resolved.dir).catch(() => []),
-        canvasStore.readTweakValues(resolved.dir, resolved.slug, resolved.key).catch(() => ({})),
+        canvasStore.readTweakValues(resolved.dir, resolved.slug, resolved.key, this.env).catch(() => ({})),
         this.links.snapshotIndex().catch(() => null),
         readDesignMeta(this.env).catch((): Record<string, DesignMeta> => ({})),
       ]);
@@ -1278,7 +1329,7 @@ export class AdminService {
         createdAt: nowIso,
       });
       try {
-        return await canvasStore.addDecision(resolved.dir, resolved.slug, decision, nowIso, resolved.key);
+        return await canvasStore.addDecision(resolved.dir, resolved.slug, decision, nowIso, resolved.key, this.env);
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         if (msg.includes("DECISION_RESOLVED")) throw new AdminError("FORBIDDEN_AGENT_ACTION", msg);
@@ -1298,6 +1349,7 @@ export class AdminService {
         },
         nowIso,
         resolved.key,
+        this.env,
       );
     }
 
@@ -1316,7 +1368,7 @@ export class AdminService {
         if (!input.content?.trim()) throw new AdminError("VALIDATION_ERROR", `format ${input.format} requires non-empty content`);
         content = input.content;
       }
-      const workflow = await canvasStore.readWorkflow(resolved.dir, resolved.slug, resolved.key);
+      const workflow = await canvasStore.readWorkflow(resolved.dir, resolved.slug, resolved.key, this.env);
       const report = await canvasStore.addReport(
         resolved.dir,
         resolved.slug,
@@ -1334,12 +1386,13 @@ export class AdminService {
         },
         nowIso,
         resolved.key,
+        this.env,
       );
       return { designId: resolved.designId, report, reportsDir: REPORTS_DIR };
     }
 
     if (input.op === "resolve_comments") {
-      const result = await canvasStore.resolveComments(resolved.dir, resolved.slug, input.resolutions, nowMs, resolved.key);
+      const result = await canvasStore.resolveComments(resolved.dir, resolved.slug, input.resolutions, nowMs, resolved.key, this.env);
       let revisionId: string | undefined;
       if (result.resolved.length > 0) {
         const summary = input.resolutions.map(r => r.note.trim()).filter(Boolean).slice(0, 3).join("; ").slice(0, 480);
@@ -1348,6 +1401,7 @@ export class AdminService {
           resolved.slug,
           { trigger: "resolve", commentNumbers: result.resolved, ...(summary ? { summary } : {}), now: nowMs },
           resolved.key,
+          this.env,
         ).catch(() => null);
         revisionId = snap?.id;
       }
@@ -1355,7 +1409,7 @@ export class AdminService {
     }
 
     if (input.op === "set_tweaks") {
-      const { unused } = await canvasStore.setTweaks(resolved.dir, resolved.slug, input.tweaks, resolved.key);
+      const { unused } = await canvasStore.setTweaks(resolved.dir, resolved.slug, input.tweaks, resolved.key, this.env);
       return { designId: resolved.designId, count: input.tweaks.length, unused };
     }
 
@@ -1379,7 +1433,7 @@ export class AdminService {
     } finally {
       await fh.close().catch(() => undefined);
     }
-    const read = await canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key);
+    const read = await canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key, this.env);
     if (!read.manifest) throw new AdminError("NOT_FOUND", read.error);
     const pair = input.pairWith ? read.manifest.artboards.find(a => a.id === input.pairWith) : undefined;
     if (input.pairWith && !pair) throw new AdminError("NOT_FOUND", `Artboard ${input.pairWith} not found in ${resolved.designId}`);
@@ -1387,7 +1441,15 @@ export class AdminService {
     let id = referenceArtboardId(input.title);
     for (let n = 2; existingIds.has(id); n++) id = `${referenceArtboardId(input.title)}-${n}`;
     const pluginDirs = await this.resolvePluginDirs().catch(() => []);
-    const compressed = await compressToWebp(input.source, path.join(resolved.dir, "references", `${id}.webp`), { pluginDirs });
+    const outFile = path.join(resolved.dir, "references", `${id}.webp`);
+    const compressed = await compressToWebp(input.source, outFile, { pluginDirs, allowOriginalFallback: true });
+    if (compressed.width < 160 || compressed.width > 4096 || compressed.height < 120 || compressed.height > 8192) {
+      await rm(outFile, { force: true }).catch(() => undefined);
+      throw new AdminError(
+        "VALIDATION_ERROR",
+        `Reference image is ${compressed.width}x${compressed.height}, outside the artboard range (160-4096 wide, 120-8192 high)`,
+      );
+    }
     const artboard: Artboard = {
       id,
       title: input.title,
@@ -1399,7 +1461,7 @@ export class AdminService {
       ...(input.pairWith ? { pairWith: input.pairWith } : {}),
       ...(input.note ? { note: input.note } : {}),
     };
-    await canvasStore.addArtboard(resolved.dir, resolved.slug, artboard, input.pairWith, resolved.key);
+    await canvasStore.addArtboard(resolved.dir, resolved.slug, artboard, input.pairWith, resolved.key, this.env);
     return { designId: resolved.designId, artboardId: id, width: compressed.width, height: compressed.height, bytes: compressed.bytes };
   }
 
@@ -1410,14 +1472,16 @@ export class AdminService {
     const target = input.designId ?? input.slug;
     if (!target) throw new AdminError("VALIDATION_ERROR", "designId (or slug) is required");
     const resolved = await this.resolveDesign(target, ctx);
-    const read = await canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key);
+    const read = await canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key, this.env);
     if (!read.manifest) throw new AdminError("NOT_FOUND", read.error);
+    const realDir = await realpath(resolved.dir).catch(() => resolved.dir);
     const pages: { file: string; html: string; reflow: boolean }[] = [];
     const styles: { file: string; css: string }[] = [];
     const seenStyles = new Set<string>();
     for (const artboard of read.manifest.artboards) {
       if (artboardKind(artboard) !== "html") continue;
-      const pagePath = path.join(resolved.dir, artboard.file);
+      const pagePath = await resolveInside(resolved.dir, resolved.dir, artboard.file).catch(() => null);
+      if (!pagePath) continue;
       const html = await readFile(pagePath, "utf8").catch(() => null);
       if (html === null) continue;
       pages.push({ file: artboard.file, html, reflow: artboard.height == null });
@@ -1427,7 +1491,7 @@ export class AdminService {
         if (!clean) continue;
         const abs = await resolveInside(resolved.dir, path.dirname(pagePath), clean).catch(() => null);
         if (!abs || seenStyles.has(abs)) continue;
-        const rel = path.relative(resolved.dir, abs);
+        const rel = path.relative(realDir, abs);
         seenStyles.add(abs);
         const css = await readFile(abs, "utf8").catch(() => null);
         if (css !== null) styles.push({ file: rel.split(path.sep).join("/"), css });
@@ -1449,12 +1513,12 @@ export class AdminService {
     const nowIso = new Date(ts).toISOString();
 
     if (input.action === "submit_review") {
-      const workflow = await canvasStore.submitReview(resolved.dir, resolved.slug, nowIso, resolved.key);
-      const snap = await canvasStore.captureRevisionSnapshot(resolved.dir, resolved.slug, { trigger: "review", now: ts }, resolved.key).catch(() => null);
+      const workflow = await canvasStore.submitReview(resolved.dir, resolved.slug, nowIso, resolved.key, this.env);
+      const snap = await canvasStore.captureRevisionSnapshot(resolved.dir, resolved.slug, { trigger: "review", now: ts }, resolved.key, this.env).catch(() => null);
       return { designId: resolved.designId, state: workflow.state, workflow, ...(snap ? { revisionSnapshotId: snap.id } : {}) };
     }
     if (input.action === "start_revision") {
-      const workflow = await canvasStore.startRevision(resolved.dir, resolved.slug, input.reason, nowIso, resolved.key);
+      const workflow = await canvasStore.startRevision(resolved.dir, resolved.slug, input.reason, nowIso, resolved.key, this.env);
       return { designId: resolved.designId, state: workflow.state, workflow };
     }
     const archived = input.action === "archive";

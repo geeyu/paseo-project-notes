@@ -57,12 +57,3 @@ export async function loadCanvasChunk(callRpc: CallRpc): Promise<CanvasChunkModu
   });
   return pending;
 }
-
-/** For tests that need a clean loader; never called by production code. */
-export function resetCanvasChunkCache(): void {
-  loaded = null;
-  pending = null;
-  if (textHash) deleteCachedChunkText(textHash);
-  deleteCachedChunkText(CANVAS_CHUNK.hash);
-  textHash = null;
-}

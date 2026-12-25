@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/react-native";
+import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, type StyleProp, type TextInput as NativeTextInput, type ViewStyle } from "react-native";
 import { addDefaults, currentLanguage, t } from "../shared/i18n";
@@ -384,6 +384,13 @@ export function useOwnedText(value: string, onChangeText: (value: string) => voi
   return { input, seed, generation, onType };
 }
 
+/** Use 16px on mobile/native inputs to prevent iOS Safari/WebView auto-zoom on focus. */
+function inputFontSize(): number {
+  if (Platform?.OS !== "web") return 16;
+  if (typeof navigator !== "undefined" && typeof navigator.userAgent === "string" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) return 16;
+  return fontSize.body;
+}
+
 /** 内联输入：原生输入框自持文本，宿主 TextInput 让键盘避让弹层。单行用于新建/重命名，多行用于正文。 */
 export function InlineInput({ theme, value, onChangeText, placeholder, onSubmitEditing, autoFocus = false, maxLength, accessibilityLabel, minHeight = 34, maxHeight, multiline = false, style }: {
   theme: PluginTheme; value: string; onChangeText: (value: string) => void; placeholder?: string; onSubmitEditing?: () => void; autoFocus?: boolean;
@@ -393,7 +400,7 @@ export function InlineInput({ theme, value, onChangeText, placeholder, onSubmitE
   return <TextInput key={generation} ref={input} accessibilityLabel={accessibilityLabel ?? placeholder} defaultValue={seed} onChangeText={onType} placeholder={placeholder} placeholderTextColor={colors.foregroundMuted}
     onSubmitEditing={onSubmitEditing} maxLength={maxLength} multiline={multiline}
     returnKeyType={multiline ? "default" : "done"} blurOnSubmit={!multiline} textAlignVertical={multiline ? "top" : undefined}
-    style={[{ minHeight, maxHeight, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground, fontSize: fontSize.body }, style]} />;
+    style={[{ minHeight, maxHeight, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, color: colors.foreground, fontSize: inputFontSize() }, style]} />;
 }
 
 /** `grow` fills a row. It keeps the content-sized basis: `flex: 1` (basis 0) collapses the field's parent on native, so whatever follows overlaps it. */
@@ -404,7 +411,7 @@ export function SearchField({ theme, value, onChangeText, placeholder = t("kitUi
   return <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: control.md, paddingLeft: 10, paddingRight: value ? space.xxs : 10, borderRadius: radius.md, backgroundColor: colors.surface2, ...(grow ? { flexGrow: 1, flexShrink: 1, minWidth: 0 } : {}) }}>
     <Icon name="Search" size={14} color={colors.foregroundMuted} />
     <TextInput key={generation} ref={input} accessibilityLabel={accessibilityLabel ?? placeholder} defaultValue={seed} onChangeText={onType} onSubmitEditing={onSubmit} placeholder={placeholder} placeholderTextColor={colors.foregroundMuted}
-      autoCapitalize="none" autoCorrect={false} returnKeyType="search" style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, paddingVertical: 6 }} />
+      autoCapitalize="none" autoCorrect={false} returnKeyType="search" style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: inputFontSize(), paddingVertical: 6 }} />
     {value ? <IconButton theme={theme} icon="X" label={t("kitUi.clearSearch")} size="sm" onPress={() => onChangeText("")} /> : null}
   </View>;
 }
@@ -416,7 +423,7 @@ export function TextField({ theme, label, value, onChangeText, placeholder, mult
   return <View style={{ gap: space.xs + 2 }}>
     <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{label}</Text>
     <TextInput key={generation} ref={input} accessibilityLabel={label} defaultValue={seed} onChangeText={onType} placeholder={placeholder} placeholderTextColor={colors.foregroundMuted} multiline={multiline} maxLength={maxLength} editable={editable}
-      textAlignVertical={multiline ? "top" : "center"} style={{ color: colors.foreground, backgroundColor: colors.surface2, borderRadius: radius.md, minHeight: minHeight ?? (multiline ? 120 : 36), paddingHorizontal: space.md, paddingVertical: space.sm, fontSize: fontSize.body, lineHeight: 20, opacity: editable ? 1 : 0.6 }} />
+      textAlignVertical={multiline ? "top" : "center"} style={{ color: colors.foreground, backgroundColor: colors.surface2, borderRadius: radius.md, minHeight: minHeight ?? (multiline ? 120 : 36), paddingHorizontal: space.md, paddingVertical: space.sm, fontSize: inputFontSize(), lineHeight: 20, opacity: editable ? 1 : 0.6 }} />
     {hint ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{hint}</Text> : null}
   </View>;
 }
@@ -455,15 +462,51 @@ export function ActionMenu({ theme, title, open, onClose, actions }: { theme: Pl
   </Modal>;
 }
 
-function formatClock(date: Date, lang: string): string {
-  try {
-    return new Intl.DateTimeFormat(lang, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(date);
-  } catch {
-    return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+const INTL_CACHE_LIMIT = 8;
+interface LangFormatters {
+  rtf: Intl.RelativeTimeFormat | null;
+  clock: Intl.DateTimeFormat | null;
+  monthDay: Intl.DateTimeFormat | null;
+  yearMonthDay: Intl.DateTimeFormat | null;
+}
+const intlCache = new Map<string, LangFormatters>();
+
+function getLangFormatters(lang: string): LangFormatters {
+  const cached = intlCache.get(lang);
+  if (cached) return cached;
+  const safe = <T,>(build: () => T): T | null => { try { return build(); } catch { return null; } };
+  const hasIntl = typeof Intl !== "undefined";
+  const entry: LangFormatters = {
+    rtf: hasIntl && typeof Intl.RelativeTimeFormat === "function"
+      ? safe(() => new Intl.RelativeTimeFormat(lang, { numeric: "auto" }))
+      : null,
+    clock: hasIntl && typeof Intl.DateTimeFormat === "function"
+      ? safe(() => new Intl.DateTimeFormat(lang, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }))
+      : null,
+    monthDay: hasIntl && typeof Intl.DateTimeFormat === "function"
+      ? safe(() => new Intl.DateTimeFormat(lang, { month: "short", day: "numeric" }))
+      : null,
+    yearMonthDay: hasIntl && typeof Intl.DateTimeFormat === "function"
+      ? safe(() => new Intl.DateTimeFormat(lang, { year: "numeric", month: "short", day: "numeric" }))
+      : null,
+  };
+  if (intlCache.size >= INTL_CACHE_LIMIT) {
+    const oldest = intlCache.keys().next().value;
+    if (oldest !== undefined) intlCache.delete(oldest);
   }
+  intlCache.set(lang, entry);
+  return entry;
 }
 
-/** Localized relative timestamp backed by standard `Intl.RelativeTimeFormat` and `Intl.DateTimeFormat`. */
+function formatClock(date: Date, lang: string): string {
+  const formatter = getLangFormatters(lang).clock;
+  if (formatter) {
+    try { return formatter.format(date); } catch { /* fall through */ }
+  }
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+}
+
+/** Localized relative timestamp backed by cached `Intl.RelativeTimeFormat` and `Intl.DateTimeFormat`. */
 export function relativeTime(value: string | number | Date | null | undefined, now = Date.now()): string {
   if (value === null || value === undefined || value === "") return "";
   const date = value instanceof Date ? value : new Date(value);
@@ -472,9 +515,8 @@ export function relativeTime(value: string | number | Date | null | undefined, n
   const seconds = Math.round((now - time) / 1000);
   if (seconds < 45) return t("kitTime.justNow");
   const lang = currentLanguage() || "zh-CN";
-  const rtf = typeof Intl !== "undefined" && typeof Intl.RelativeTimeFormat === "function"
-    ? (() => { try { return new Intl.RelativeTimeFormat(lang, { numeric: "auto" }); } catch { return null; } })()
-    : null;
+  const formatters = getLangFormatters(lang);
+  const rtf = formatters.rtf;
   if (seconds < 3600) {
     const count = Math.max(1, Math.round(seconds / 60));
     return rtf ? rtf.format(-count, "minute") : t("kitTime.minutesAgo", { count });
@@ -490,16 +532,13 @@ export function relativeTime(value: string | number | Date | null | undefined, n
   }
   const yesterday = new Date(now - 86_400_000);
   if (sameDay(date, yesterday)) return t("kitTime.yesterdayAt", { time: clock });
-  try {
-    const options: Intl.DateTimeFormatOptions = date.getFullYear() === today.getFullYear()
-      ? { month: "short", day: "numeric" }
-      : { year: "numeric", month: "short", day: "numeric" };
-    return new Intl.DateTimeFormat(lang, options).format(date);
-  } catch {
-    const month = t("kitTime.months").split("|")[date.getMonth()] ?? String(date.getMonth() + 1);
-    return date.getFullYear() === today.getFullYear()
-      ? t("kitTime.monthDay", { month, day: date.getDate() })
-      : t("kitTime.yearMonthDay", { year: date.getFullYear(), month, day: date.getDate() });
+  const dateFormatter = date.getFullYear() === today.getFullYear() ? formatters.monthDay : formatters.yearMonthDay;
+  if (dateFormatter) {
+    try { return dateFormatter.format(date); } catch { /* fall through */ }
   }
+  const month = t("kitTime.months").split("|")[date.getMonth()] ?? String(date.getMonth() + 1);
+  return date.getFullYear() === today.getFullYear()
+    ? t("kitTime.monthDay", { month, day: date.getDate() })
+    : t("kitTime.yearMonthDay", { year: date.getFullYear(), month, day: date.getDate() });
 }
 

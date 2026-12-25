@@ -1,4 +1,4 @@
-import { createElement, useEffect, useState, type ComponentType } from "react";
+import { createElement, useEffect, useMemo, useState, type ComponentType } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
@@ -8,6 +8,7 @@ import { getClientChunk } from "../shared/ui-chunk";
 import { addDefaults, t } from "../shared/i18n";
 import { kitLazy } from "../shared/locales/kit/zh-CN.json";
 import { deleteCachedChunkText, evalChunkFactory, fetchChunkText } from "./chunk-runtime";
+import { currentTextSource } from "./i18n-client";
 import type { CallRpc } from "./canvas/types";
 import { toneColor } from "./kit";
 
@@ -53,7 +54,7 @@ function loadDesignView(callRpc: CallRpc): Promise<DesignViewComponent> {
     .then((fetched) => {
       textHash = fetched.hash;
       const chunk = evalChunkFactory(fetched.code, DESIGN_CHUNK, mismatch, (name) => `Design chunk dependency unavailable: ${name}`);
-      const surfaces = chunk.createSurfaces(undefined, {}) as { DesignCanvasView?: unknown } | null | undefined;
+      const surfaces = chunk.createSurfaces(undefined, { text: currentTextSource() }) as { DesignCanvasView?: unknown } | null | undefined;
       if (!surfaces || typeof surfaces.DesignCanvasView !== "function") throw mismatch();
       loadedView = surfaces.DesignCanvasView as DesignViewComponent;
       return loadedView;
@@ -104,7 +105,10 @@ function LazyDesignCanvasBody(props: DesignCanvasViewProps & { chunkRpc: CallRpc
 
 function LazyDesignCanvasHostRpc(props: DesignCanvasViewProps) {
   const callChunk = useRpc(getClientChunk);
-  const chunkRpc = ((_contract: unknown, input: unknown) => callChunk(input as never)) as CallRpc;
+  const chunkRpc = useMemo<CallRpc>(
+    () => ((_contract: unknown, input: unknown) => callChunk(input as never)) as CallRpc,
+    [callChunk],
+  );
   return <LazyDesignCanvasBody {...props} chunkRpc={chunkRpc} />;
 }
 

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("react-native", () => ({ Pressable: "Pressable", Text: "Text", View: "View", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView" }));
 vi.mock("@getpaseo/plugin/client", () => ({ useRpc: () => async () => ({}) }));
-vi.mock("@getpaseo/plugin/client/react-native", () => ({
+vi.mock("@getpaseo/plugin/client/ui", () => ({
   Icon: "Icon",
   Modal: Object.assign(() => null, { Content: () => null }),
 }));

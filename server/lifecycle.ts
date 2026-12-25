@@ -26,7 +26,7 @@ export function countActiveTasksForSpace(entry: SpaceEntry, boards: readonly Boa
   let count = 0;
   for (const board of boards) {
     for (const item of board.items) {
-      if (item.deletedAt !== null || item.status === "done") continue;
+      if (item.kind !== "task" || item.deletedAt !== null || item.status === "done") continue;
       const belongs = mode === "per-pool"
         ? (item.poolId ?? item.projectId) === (entry.poolId ?? entry.key.slice("pool:".length))
         : mode === "per-repo" ? item.repoId === entry.projectId : false;

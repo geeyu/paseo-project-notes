@@ -1,6 +1,6 @@
 import { t } from "../shared/text";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/react-native";
+import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Image, Pressable, ScrollView, Text, View } from "react-native";

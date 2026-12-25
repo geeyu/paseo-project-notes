@@ -1,7 +1,8 @@
 import type { PluginTheme } from "@getpaseo/plugin";
+import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import type { Anchor, Comment, CommentStatus, DesignBaseline, DesignDecision, DesignWorkflowFile } from "../../shared/canvas/design";
-import type { ArtboardView } from "../../shared/canvas/rpc";
+import type { ArtboardView, RunDesignGateOutput } from "../../shared/canvas/rpc";
 import { MobileOverlay } from "./mobile-drawer";
 import { toneColor } from "../kit";
 
@@ -283,7 +284,7 @@ export function MobileCommentDraftOverlay({ theme, t, draft, saving, error, onCl
             borderColor: colors.border,
             backgroundColor: colors.surface1,
             color: colors.foreground,
-            fontSize: size.body,
+            fontSize: 16,
             textAlignVertical: "top",
           }}
         />
@@ -297,30 +298,294 @@ export interface MobileCommentDialogProps {
   theme: PluginTheme;
   t: Translate;
   comment: Comment | null;
+  readOnly?: boolean;
+  busy?: boolean;
+  error?: string | null;
+  onUpdate?(id: string, patch: { body?: string; status?: CommentStatus }): Promise<boolean | void> | boolean | void;
+  onDelete?(id: string): Promise<void> | void;
   onClose(): void;
 }
 
-export function MobileCommentDialog({ theme, t, comment, onClose }: MobileCommentDialogProps) {
+export function MobileCommentDialog({
+  theme,
+  t,
+  comment,
+  readOnly = false,
+  busy = false,
+  error = null,
+  onUpdate,
+  onDelete,
+  onClose,
+}: MobileCommentDialogProps) {
   const colors = theme.colors;
   const size = MOBILE_FONT;
+  const radius = MOBILE_RADIUS;
   const muted = { color: colors.foregroundMuted, fontSize: size.small };
+  const [editing, setEditing] = useState(false);
+  const [draftBody, setDraftBody] = useState("");
+
+  useEffect(() => {
+    setEditing(false);
+    setDraftBody(comment?.body ?? "");
+  }, [comment?.id, comment?.body]);
+
+  const canMutate = !readOnly && Boolean(comment);
+  const saveDisabled = busy || draftBody.trim() === "";
+
+  const handleSave = async () => {
+    if (!comment || !onUpdate || saveDisabled) return;
+    const trimmed = draftBody.trim();
+    const patch = comment.status === "sent" ? { body: trimmed, status: "pending" as const } : { body: trimmed };
+    const result = await onUpdate(comment.id, patch);
+    if (result !== false) setEditing(false);
+  };
+
   return (
     <MobileOverlay
       open={comment !== null}
       theme={theme}
       title={comment ? `#${comment.number}` : t("comments")}
       closeLabel={t("close")}
+      dismissible={!busy}
       onClose={onClose}
-      placement="center"
+      placement={editing ? "top" : "center"}
       zIndex={50}
     >
-      <View style={{ gap: 8 }}>
+      <View style={{ gap: 10 }}>
         {comment ? (
           <>
             <Text style={muted}>{t(STATUS_LABELS[comment.status])}</Text>
-            <Text style={{ color: colors.foreground, fontSize: size.body }}>{comment.body}</Text>
+            {editing ? (
+              <>
+                <TextInput
+                  testID="comment-edit-input"
+                  value={draftBody}
+                  onChangeText={setDraftBody}
+                  multiline
+                  autoFocus
+                  editable={!busy}
+                  placeholder={t("commentEditPlaceholder")}
+                  placeholderTextColor={colors.foregroundMuted}
+                  accessibilityLabel={t("commentEditPlaceholder")}
+                  style={{
+                    minHeight: 76,
+                    maxHeight: 140,
+                    paddingHorizontal: 12,
+                    paddingTop: 10,
+                    paddingBottom: 10,
+                    borderRadius: 12,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: colors.surface1,
+                    color: colors.foreground,
+                    fontSize: 16,
+                    textAlignVertical: "top",
+                  }}
+                />
+                {error ? <Text style={{ color: colors.statusDanger, fontSize: size.small }}>{error}</Text> : null}
+                <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("cancel")}
+                    disabled={busy}
+                    onPress={() => {
+                      setDraftBody(comment.body);
+                      setEditing(false);
+                    }}
+                    style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border }}
+                  >
+                    <Text style={{ color: colors.foregroundMuted, fontSize: size.small }}>{t("cancel")}</Text>
+                  </Pressable>
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("save")}
+                    disabled={saveDisabled}
+                    onPress={() => void handleSave()}
+                    style={{ minHeight: 44, paddingHorizontal: 16, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: saveDisabled ? colors.surface2 : colors.accent }}
+                  >
+                    <Text style={{ color: saveDisabled ? colors.foregroundMuted : colors.accentForeground, fontSize: size.small, fontWeight: "600" }}>
+                      {busy ? t("savingComment") : t("save")}
+                    </Text>
+                  </Pressable>
+                </View>
+              </>
+            ) : (
+              <>
+                <Text style={{ color: colors.foreground, fontSize: size.body, lineHeight: 20 }}>{comment.body}</Text>
+                {comment.resolution ? (
+                  <View style={{ padding: 8, borderRadius: radius.md, borderWidth: 1, borderColor: toneColor(theme, "success", "line"), backgroundColor: toneColor(theme, "success", "soft") }}>
+                    <Text style={{ color: colors.foreground, fontSize: size.small, lineHeight: 18 }}>{`✓ ${comment.resolution}`}</Text>
+                  </View>
+                ) : null}
+                {error ? <Text style={{ color: colors.statusDanger, fontSize: size.small }}>{error}</Text> : null}
+                {canMutate && (onUpdate || onDelete) ? (
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, paddingTop: 4 }}>
+                    {onDelete ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t("delete")}
+                        disabled={busy}
+                        onPress={() => void onDelete(comment.id)}
+                        style={{ minHeight: 44, paddingHorizontal: 12, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, opacity: busy ? 0.5 : 1 }}
+                      >
+                        <Text style={{ color: colors.statusDanger, fontSize: size.small, fontWeight: "600" }}>{t("delete")}</Text>
+                      </Pressable>
+                    ) : null}
+                    <View style={{ flex: 1 }} />
+                    {onUpdate && comment.status !== "resolved" ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t("edit")}
+                        disabled={busy}
+                        onPress={() => {
+                          setDraftBody(comment.body);
+                          setEditing(true);
+                        }}
+                        style={{ minHeight: 44, paddingHorizontal: 12, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, opacity: busy ? 0.5 : 1 }}
+                      >
+                        <Text style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>{t("edit")}</Text>
+                      </Pressable>
+                    ) : null}
+                    {onUpdate ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={comment.status === "resolved" ? t("reopen") : t("resolve")}
+                        disabled={busy}
+                        onPress={() => void onUpdate(comment.id, { status: comment.status === "resolved" ? "pending" : "resolved" })}
+                        style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: colors.accent, opacity: busy ? 0.5 : 1 }}
+                      >
+                        <Text style={{ color: colors.accentForeground, fontSize: size.small, fontWeight: "600" }}>
+                          {comment.status === "resolved" ? t("reopen") : t("resolve")}
+                        </Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                ) : null}
+              </>
+            )}
           </>
         ) : null}
+      </View>
+    </MobileOverlay>
+  );
+}
+
+export interface MobileGateResultDialogProps {
+  open: boolean;
+  theme: PluginTheme;
+  t: Translate;
+  result: RunDesignGateOutput | null;
+  artboards: readonly ArtboardView[];
+  busy: boolean;
+  onRerun(): void;
+  onLocateArtboard?(artboardId: string): void;
+  onClose(): void;
+}
+
+export function MobileGateResultDialog({
+  open,
+  theme,
+  t,
+  result,
+  artboards,
+  busy,
+  onRerun,
+  onLocateArtboard,
+  onClose,
+}: MobileGateResultDialogProps) {
+  const colors = theme.colors;
+  const size = MOBILE_FONT;
+  const space = MOBILE_SPACE;
+  const radius = MOBILE_RADIUS;
+  if (!result) return null;
+  const statusTone = result.passed ? "success" : "danger";
+  return (
+    <MobileOverlay
+      open={open}
+      theme={theme}
+      title={t("gateReportTitle")}
+      closeLabel={t("close")}
+      dismissible={!busy}
+      onClose={onClose}
+      placement="sheet"
+      zIndex={55}
+      footer={
+        <>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("gateRerun")}
+            disabled={busy}
+            onPress={onRerun}
+            style={{ minHeight: 44, paddingHorizontal: 14, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, opacity: busy ? 0.5 : 1 }}
+          >
+            <Text style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>{busy ? t("gateRunning") : t("gateRerun")}</Text>
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("close")}
+            disabled={busy}
+            onPress={onClose}
+            style={{ minHeight: 44, paddingHorizontal: 16, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: colors.accent }}
+          >
+            <Text style={{ color: colors.accentForeground, fontSize: size.small, fontWeight: "600" }}>{t("close")}</Text>
+          </Pressable>
+        </>
+      }
+    >
+      <View testID="mobile-gate-report" style={{ flexShrink: 1, minHeight: 0, gap: space.sm }}>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm }}>
+          <View style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: radius.full, backgroundColor: toneColor(theme, statusTone, "soft"), borderWidth: 1, borderColor: toneColor(theme, statusTone, "line") }}>
+            <Text style={{ color: toneColor(theme, statusTone, "text"), fontSize: size.meta, fontWeight: "700" }}>
+              {result.passed ? t("gatePassed") : t("gateFailed")}
+            </Text>
+          </View>
+          <Text style={{ color: colors.foreground, fontSize: size.small, fontWeight: "600" }}>
+            {t("gateCounts", { errors: result.errors, warnings: result.warnings })}
+          </Text>
+        </View>
+        {result.summary ? <Text style={{ color: colors.foreground, fontSize: size.small, lineHeight: 19 }}>{result.summary}</Text> : null}
+        {result.externalUiGate.message ? (
+          <Text style={{ color: colors.foregroundMuted, fontSize: size.meta, lineHeight: 17 }}>{result.externalUiGate.message}</Text>
+        ) : null}
+        <ScrollView style={{ maxHeight: 320 }} contentContainerStyle={{ gap: space.sm, paddingBottom: space.xs }}>
+          {result.issues.length === 0 ? (
+            <Text style={{ color: colors.foregroundMuted, fontSize: size.small }}>
+              {t("gateNoIssues", { count: result.artboardCount })}
+            </Text>
+          ) : (
+            result.issues.map((issue, idx) => {
+              const matchedBoard = issue.artboardId ? artboards.find((b) => b.id === issue.artboardId) : null;
+              const location = [matchedBoard?.title ?? issue.artboardId, issue.file, issue.selector, issue.code].filter(Boolean).join(" · ");
+              const issueTone = issue.severity === "error" ? "danger" : "warning";
+              return (
+                <View key={`${issue.code}-${idx}`} style={{ padding: space.sm, gap: 4, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <View style={{ paddingHorizontal: 6, paddingVertical: 2, borderRadius: radius.sm, backgroundColor: toneColor(theme, issueTone, "soft") }}>
+                      <Text style={{ color: toneColor(theme, issueTone, "text"), fontSize: size.meta, fontWeight: "700" }}>
+                        {issue.severity === "error" ? "ERR" : "WARN"}
+                      </Text>
+                    </View>
+                    <Text numberOfLines={1} style={{ flex: 1, color: colors.foregroundMuted, fontSize: size.meta }}>{location}</Text>
+                    {matchedBoard && onLocateArtboard ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`${t("locate")} ${matchedBoard.title}`}
+                        onPress={() => {
+                          onClose();
+                          onLocateArtboard(matchedBoard.id);
+                        }}
+                        style={{ minHeight: 32, paddingHorizontal: 8, justifyContent: "center" }}
+                      >
+                        <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.meta, fontWeight: "600" }}>{t("locate")}</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                  <Text style={{ color: colors.foreground, fontSize: size.small, lineHeight: 19 }}>{issue.message}</Text>
+                </View>
+              );
+            })
+          )}
+        </ScrollView>
       </View>
     </MobileOverlay>
   );

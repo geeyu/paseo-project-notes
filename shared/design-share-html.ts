@@ -10,7 +10,16 @@ import { PRECISION_TOKENS_CSS } from "./precision-tokens";
  * Inline CSS/JS only; zero remote fonts, scripts or images.
  */
 
-const REPORT_KIND_LABEL: Record<string, string> = { research: "调研", review: "评审", verify: "验证", note: "备注" }; // i18n-ignore
+export type ShareHtmlLang = "zh-CN" | "en";
+
+export interface DesignShareRenderOptions {
+  lang?: ShareHtmlLang;
+}
+
+const REPORT_KIND_LABELS: Record<ShareHtmlLang, Record<string, string>> = {
+  "zh-CN": { research: "调研", review: "评审", verify: "验证", note: "备注" }, // i18n-ignore
+  en: { research: "Research", review: "Review", verify: "Verify", note: "Note" },
+};
 
 const DESIGN_SHARE_FRAME_MARKER = "/*design-share-frame/1*/";
 
@@ -175,11 +184,12 @@ export function injectDesignShareFrameScript(html: string): string {
 }
 
 /** Tiny zero-duplication offline entry (`demo.html`) that launches `index.html?mode=demo` immediately. */
-export function renderDemoRedirectHtml(title: string): string {
-  const suffix = " · 交互演示"; // i18n-ignore
-  const entering = "正在进入交互演示…"; // i18n-ignore
+export function renderDemoRedirectHtml(title: string, options?: DesignShareRenderOptions): string {
+  const lang: ShareHtmlLang = options?.lang === "en" ? "en" : "zh-CN";
+  const suffix = lang === "en" ? " · Interactive Demo" : " · 交互演示"; // i18n-ignore
+  const entering = lang === "en" ? "Opening interactive demo…" : "正在进入交互演示…"; // i18n-ignore
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -194,8 +204,8 @@ export function renderDemoRedirectHtml(title: string): string {
 `;
 }
 
-// Labels inside the offline share page are report data, always in Chinese regardless of plugin language.
-const L = {
+// Labels inside the offline share page support both zh-CN (default) and en.
+const LABELS_ZH = {
   stageFallback: "画板", // i18n-ignore
   approved: "已确认", // i18n-ignore
   pending: "待确认", // i18n-ignore
@@ -209,7 +219,7 @@ const L = {
   modeSingle: "单页", // i18n-ignore
   modeDemo: "演示", // i18n-ignore
   modeSpatial: "白板", // i18n-ignore
-  spatialStoryStart: "分步讲解", // i18n-ignore
+  spatialStoryStart: "分步讲解 (S)", // i18n-ignore
   spatialStoryNext: "引出下一个", // i18n-ignore
   spatialStoryPrev: "上一步", // i18n-ignore
   spatialStoryFit: "看全局", // i18n-ignore
@@ -226,6 +236,7 @@ const L = {
   demoReset: "重置状态", // i18n-ignore
   demoCopy: "复制演示链接", // i18n-ignore
   demoCopied: "已复制演示链接", // i18n-ignore
+  copyFailed: "复制失败", // i18n-ignore
   demoExit: "返回评审", // i18n-ignore
   demoExpand: "演示控制", // i18n-ignore
   deckCountSuffix: " 页画板", // i18n-ignore
@@ -284,12 +295,115 @@ const L = {
   checklistTitle: "检查清单", // i18n-ignore
 };
 
+type ShareLabels = typeof LABELS_ZH;
+
+const LABELS_EN: ShareLabels = {
+  stageFallback: "Artboards",
+  approved: "Approved",
+  pending: "In review",
+  revising: "Revising",
+  draft: "Draft",
+  navEmpty: "No artboards in this chapter",
+  attachedReports: "Attached reports",
+  navOverview: "Overview & decisions",
+  modeOverview: "Overview",
+  modeDeck: "Deck",
+  modeSingle: "Single",
+  modeDemo: "Demo",
+  modeSpatial: "Board",
+  spatialStoryStart: "Story (S)",
+  spatialStoryNext: "Reveal next",
+  spatialStoryPrev: "Prev",
+  spatialStoryFit: "Fit all",
+  spatialStoryReset: "Restart",
+  spatialStoryExit: "Exit story",
+  spatialBranchPrefix: "Next",
+  inkLaser: "Laser",
+  inkPen: "Pen",
+  inkClear: "Clear",
+  demoDesktop: "Desktop",
+  demoMobile: "Phone 390",
+  demoReplay: "Replay",
+  demoReduced: "Reduced",
+  demoReset: "Reset state",
+  demoCopy: "Copy demo link",
+  demoCopied: "Demo link copied",
+  copyFailed: "Copy failed",
+  demoExit: "Exit demo",
+  demoExpand: "Demo controls",
+  deckCountSuffix: " pages",
+  deckOpenSingle: "Open single page",
+  deckCopyLink: "Copy section link",
+  deckCopied: "Copied",
+  deckBackTop: "Top",
+  hubBack: "Share Hub",
+  deckViewOverview: "Overview & decisions",
+  overviewGoal: "Design goal",
+  overviewSummary: "Summary",
+  overviewAudience: "Audience",
+  overviewGoalSummary: "Goal & summary",
+  scope: "In scope",
+  outOfScope: "Out of scope",
+  recommended: "Recommended",
+  adopted: "Chosen",
+  decided: "Decided",
+  pendingDecision: "Open",
+  chosenPrefix: "Selected: ",
+  conclusion: "Resolution",
+  decisions: "Decisions",
+  chapters: "Chapters",
+  boardUnit: "artboards",
+  emptyOverview: "No overview content yet",
+  noComments: "No comments yet",
+  commentResolved: "Resolved",
+  commentSent: "Sent",
+  commentPending: "Pending",
+  resolutionResult: "Resolution",
+  navToggleLabel: "Toggle directory ([)",
+  directory: "Directory",
+  zoomFit: "Fit",
+  zoomActual: "1:1",
+  openNewWindow: "Open page in new tab",
+  openFullPage: "Source",
+  comments: "Comments",
+  themeToggle: "Toggle light / dark theme",
+  directoryLabel: "Chapters directory",
+  prevPage: "Prev",
+  nextPage: "Next",
+  stagePreview: "Artboard preview",
+  closeComments: "Close comments",
+  closeDirectory: "Close directory",
+  dirDown: "Index",
+  viewModeLabel: "View mode",
+  zoomModeLabel: "Zoom mode",
+  dirUpSuffix: " Index",
+  reportDirUp: "Report · Index",
+  overviewDirUp: "Overview · Index",
+  verdictPass: "Pass",
+  verdictNotes: "Pass with notes",
+  verdictBlocked: "Blocked",
+  baselinePrefix: "Baseline ",
+  pairsTitle: "Artboard comparison",
+  checklistTitle: "Checklist",
+};
+
 interface StageGroup {
   stage: ReportStage;
   artboards: ReportArtboard[];
 }
 
-function normalizeGroups(design: ReportDesign): StageGroup[] {
+function isImageDataUri(value: string | undefined): boolean {
+  return typeof value === "string" && /^data:image\/(?:png|jpe?g|webp|gif|avif|bmp|svg\+xml);/i.test(value.trim());
+}
+
+function isImageArtboard(artboard: ReportArtboard, src?: string): boolean {
+  if (artboard.kind === "image") return true;
+  if (isImageDataUri(artboard.relPath) || isImageDataUri(artboard.file) || (src && isImageDataUri(src))) return true;
+  const target = (artboard.file || artboard.relPath || "").split(/[?#]/)[0] ?? "";
+  return /\.(?:png|jpe?g|webp|gif|avif|bmp|svg)$/i.test(target);
+}
+
+function normalizeGroups(design: ReportDesign, L: ShareLabels): StageGroup[] {
   const artboards = design.artboards.filter(artboard => isSafeArtboard(artboard, design));
   let stages = [...(design.stages ?? [])].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   if (!stages.length) {
@@ -311,6 +425,7 @@ function normalizeGroups(design: ReportDesign): StageGroup[] {
 }
 
 function isSafeArtboard(artboard: ReportArtboard, design: ReportDesign): boolean {
+  if (isImageDataUri(artboard.relPath) || isImageDataUri(artboard.file)) return true;
   const rel = artboard.relPath ?? (design.exportPath ? `${design.exportPath}/${artboard.file}` : "");
   return rel.length > 0 && !rel.startsWith("/") && !rel.includes("\\") && !rel.includes("..") && !rel.includes("\0");
 }
@@ -320,11 +435,13 @@ function encodeRelPath(relPath: string): string {
 }
 
 function artboardSrc(artboard: ReportArtboard, design: ReportDesign): string {
+  if (isImageDataUri(artboard.relPath)) return artboard.relPath!.trim();
+  if (isImageDataUri(artboard.file)) return artboard.file.trim();
   const rel = artboard.relPath ?? `${design.exportPath ?? ""}/${artboard.file}`;
   return `./${encodeRelPath(rel)}`;
 }
 
-function statusOf(design: ReportDesign): { label: string; tone: "success" | "warning" | "info" | "neutral" } {
+function statusOf(design: ReportDesign, L: ShareLabels): { label: string; tone: "success" | "warning" | "info" | "neutral" } {
   const state = design.workflow?.state;
   if (state === "approved") {
     const version = design.workflow?.activeBaseline ?? design.workflow?.workingVersion ?? "";
@@ -340,7 +457,7 @@ function stripLeadingNumber(text: string): string {
   return stripped || text;
 }
 
-function renderNavGroup(groups: StageGroup[], design: ReportDesign): string {
+function renderNavGroup(groups: StageGroup[], design: ReportDesign, L: ShareLabels, reportKindLabels: Record<string, string>): string {
   let seq = 0;
   const stageMarkup = groups.map((group, index) => {
     const number = String(index + 1).padStart(2, "0");
@@ -362,7 +479,7 @@ function renderNavGroup(groups: StageGroup[], design: ReportDesign): string {
   const reports = design.reports?.length
     ? `<div class="nav-stage">
   <div class="nav-stage-title">${L.attachedReports}</div>
-  ${design.reports.map(report => `<button type="button" class="nav-item nav-report" data-goto="report" data-id="${escapeHtml(report.id)}"><span class="nav-label">${escapeHtml(report.title)}</span><span class="nav-kind">${escapeHtml(REPORT_KIND_LABEL[report.kind] ?? report.kind)}</span></button>`).join("")}
+  ${design.reports.map(report => `<button type="button" class="nav-item nav-report" data-goto="report" data-id="${escapeHtml(report.id)}"><span class="nav-label">${escapeHtml(report.title)}</span><span class="nav-kind">${escapeHtml(reportKindLabels[report.kind] ?? report.kind)}</span></button>`).join("")}
 </div>`
     : "";
   return `<button type="button" class="nav-item nav-overview" data-goto="overview"><span class="nav-seq mono">00</span><span class="nav-label">${L.navOverview}</span></button>
@@ -380,7 +497,7 @@ function isNearDuplicateSubtitle(stageTitle: string, boardTitle: string): boolea
   return prefix >= 4 && a.slice(0, prefix) === b.slice(0, prefix);
 }
 
-function renderDeckHtml(design: ReportDesign, groups: StageGroup[]): string {
+function renderDeckHtml(design: ReportDesign, groups: StageGroup[], L: ShareLabels): string {
   const ordered: Array<{ artboard: ReportArtboard; stageTitle: string | null }> = [];
   for (const group of groups) {
     for (const artboard of group.artboards) {
@@ -407,8 +524,12 @@ function renderDeckHtml(design: ReportDesign, groups: StageGroup[]): string {
   const frameLoading = total <= 12 ? "" : ' loading="lazy"';
   const cards = ordered.map(({ artboard, stageTitle }, index) => {
     const src = artboardSrc(artboard, design);
+    const asImage = isImageArtboard(artboard, src);
     const num = `${String(index + 1).padStart(2, "0")}/${String(total).padStart(2, "0")}`;
     const displayTitle = stripLeadingNumber(artboard.title);
+    const mediaHtml = asImage
+      ? `<img class="deck-image" alt="${escapeHtml(artboard.title)}" src="${escapeHtml(src)}" data-board-id="${escapeHtml(artboard.id)}"${frameLoading}>`
+      : `<iframe class="deck-frame" title="${escapeHtml(artboard.title)}" sandbox="allow-scripts"${frameLoading} src="${escapeHtml(src)}" data-board-id="${escapeHtml(artboard.id)}"></iframe>`;
     return `<article class="deck-card" id="deck-card-${escapeHtml(artboard.id)}" data-deck-board="${escapeHtml(artboard.id)}">
   <div class="deck-card-head">
     <span class="deck-num mono">${num}</span>
@@ -430,7 +551,7 @@ function renderDeckHtml(design: ReportDesign, groups: StageGroup[]): string {
   </div>
   <div class="deck-stage-wrap" data-deck-wrap="${escapeHtml(artboard.id)}">
     <div class="deck-frame-scale" data-deck-scale="${escapeHtml(artboard.id)}">
-      <iframe class="deck-frame" title="${escapeHtml(artboard.title)}" sandbox="allow-scripts"${frameLoading} src="${escapeHtml(src)}" data-board-id="${escapeHtml(artboard.id)}"></iframe>
+      ${mediaHtml}
     </div>
   </div>
 </article>`;
@@ -438,7 +559,7 @@ function renderDeckHtml(design: ReportDesign, groups: StageGroup[]): string {
   return `${hero}\n${cards}`;
 }
 
-function renderOverviewHtml(design: ReportDesign, groups: StageGroup[]): string {
+function renderOverviewHtml(design: ReportDesign, groups: StageGroup[], L: ShareLabels, reportKindLabels: Record<string, string>): string {
   const overview = design.overview;
   const summary = overview?.summary ?? overview?.goal ?? design.description ?? "";
   const goal = overview?.goal ?? "";
@@ -499,7 +620,7 @@ function renderOverviewHtml(design: ReportDesign, groups: StageGroup[]): string 
   }
   if (design.reports?.length) {
     const reports = design.reports.map(report => `<button type="button" class="panel report-card" data-goto="report" data-id="${escapeHtml(report.id)}">
-  <div class="report-card-head"><h3>${escapeHtml(report.title)}</h3><span class="tag">${escapeHtml(REPORT_KIND_LABEL[report.kind] ?? report.kind)}</span></div>
+  <div class="report-card-head"><h3>${escapeHtml(report.title)}</h3><span class="tag">${escapeHtml(reportKindLabels[report.kind] ?? report.kind)}</span></div>
   ${report.summary ? `<p class="muted">${escapeHtml(report.summary)}</p>` : ""}
 </button>`).join("");
     cards.push(`<section class="ov-section"><h2 class="section-title">${L.attachedReports}</h2><div class="report-list">${reports}</div></section>`);
@@ -508,7 +629,7 @@ function renderOverviewHtml(design: ReportDesign, groups: StageGroup[]): string 
   return cards.join("\n");
 }
 
-function renderCommentsHtml(design: ReportDesign): string {
+function renderCommentsHtml(design: ReportDesign, L: ShareLabels): string {
   const comments = design.comments ?? [];
   if (!comments.length) return `<div class="empty-state">${L.noComments}</div>`;
   return comments.map(comment => {
@@ -522,30 +643,38 @@ function renderCommentsHtml(design: ReportDesign): string {
   }).join("\n");
 }
 
-export function renderDesignShareHtml(snapshot: ExportSnapshot, design: ReportDesign): string {
-  const groups = normalizeGroups(design);
+export function renderDesignShareHtml(snapshot: ExportSnapshot, design: ReportDesign, options?: DesignShareRenderOptions): string {
+  const lang: ShareHtmlLang = options?.lang === "en" ? "en" : "zh-CN";
+  const L = lang === "en" ? LABELS_EN : LABELS_ZH;
+  const reportKindLabels = REPORT_KIND_LABELS[lang];
+  const groups = normalizeGroups(design, L);
   const allBoards = groups.flatMap(group => group.artboards);
-  const status = statusOf(design);
+  const status = statusOf(design, L);
   const title = design.title || snapshot.title;
-  const nav = renderNavGroup(groups, design);
+  const nav = renderNavGroup(groups, design, L, reportKindLabels);
   const commentsCount = design.comments?.length ?? 0;
   const firstBoard = allBoards[0];
   const firstSrc = firstBoard ? artboardSrc(firstBoard, design) : "";
+  const firstIsImage = firstBoard ? isImageArtboard(firstBoard, firstSrc) : false;
   const shareData = {
     title,
-    boards: allBoards.map(artboard => ({
-      id: artboard.id,
-      file: artboard.file,
-      title: artboard.title,
-      displayTitle: stripLeadingNumber(artboard.title),
-      src: artboardSrc(artboard, design),
-      width: artboard.width && artboard.width > 0 ? artboard.width : 1440,
-      height: artboard.height && artboard.height > 0 ? artboard.height : undefined,
-      note: artboard.note ?? "",
-      kind: artboard.kind ?? "html",
-      ...(typeof artboard.x === "number" ? { x: artboard.x } : {}),
-      ...(typeof artboard.y === "number" ? { y: artboard.y } : {}),
-    })),
+    boards: allBoards.map(artboard => {
+      const src = artboardSrc(artboard, design);
+      return {
+        id: artboard.id,
+        file: artboard.file,
+        title: artboard.title,
+        displayTitle: stripLeadingNumber(artboard.title),
+        src,
+        isImage: isImageArtboard(artboard, src),
+        width: artboard.width && artboard.width > 0 ? artboard.width : 1440,
+        height: artboard.height && artboard.height > 0 ? artboard.height : undefined,
+        note: artboard.note ?? "",
+        kind: artboard.kind ?? "html",
+        ...(typeof artboard.x === "number" ? { x: artboard.x } : {}),
+        ...(typeof artboard.y === "number" ? { y: artboard.y } : {}),
+      };
+    }),
     connections: design.connections ?? [],
     storyOrder: design.storyOrder ?? [],
     reports: (design.reports ?? []).map(report => ({
@@ -558,7 +687,7 @@ export function renderDesignShareHtml(snapshot: ExportSnapshot, design: ReportDe
   };
 
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -920,6 +1049,7 @@ html.kw-embed .embed-only { display: inline-flex; }
 #frame-scale { position: relative; overflow: hidden; background: #fff; border: 1px solid var(--t-border-subtle); border-radius: var(--t-r-md); flex-shrink: 0; }
 .stage-wrap.phone #frame-scale { border-radius: 24px; border: 5px solid var(--t-bg-surface); box-shadow: 0 0 0 1px var(--t-border-control); }
 #stage-frame { position: absolute; top: 0; left: 0; border: 0; background: #fff; transform-origin: top left; display: block; }
+#stage-image { display: block; max-width: 100%; height: auto; background: #fff; }
 
 /* Continuous presentation deck (zero backdrop-filter, 36px quiet sticky bar) */
 .deck-wrap { width: 100%; max-width: 1640px; margin: 0 auto; padding: var(--t-sp-4) var(--t-sp-5) 56px; display: flex; flex-direction: column; gap: var(--t-sp-4); }
@@ -1010,6 +1140,8 @@ html.kw-embed .embed-only { display: inline-flex; }
 .deck-frame-scale { position: relative; overflow: hidden; flex-shrink: 0; background: #fff; }
 .deck-stage-wrap.phone .deck-frame-scale { border-radius: 24px; border: 5px solid var(--t-bg-surface); box-shadow: 0 0 0 1px var(--t-border-control); }
 .deck-frame { position: absolute; top: 0; left: 0; border: 0; background: #fff; transform-origin: top left; display: block; }
+.deck-image { display: block; width: 100%; height: auto; max-width: 100%; background: #fff; }
+.deck-stage-wrap.phone .deck-image { border-radius: 18px; }
 
 .deck-top-btn {
   position: fixed;
@@ -1109,7 +1241,8 @@ body[data-view="spatial"][data-spatial-immersive="true"] .main { position: fixed
 .spatial-node.is-hidden { opacity: 0.14; filter: grayscale(65%); pointer-events: none; }
 .spatial-node.is-active { outline: 3px solid var(--t-accent); outline-offset: 6px; }
 .spatial-node-label { position: absolute; left: 0; bottom: calc(100% + 10px); transform-origin: left bottom; font: 600 13px/1.2 var(--t-font-sans); color: var(--t-text-primary); white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--t-bg-surface); border: 1px solid var(--t-border-subtle); box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08); cursor: pointer; }
-.spatial-node iframe { width: 100%; height: 100%; border: 0; display: block; border-radius: 11px; background: #fff; }
+.spatial-node iframe, .spatial-node img.spatial-node-img { width: 100%; height: 100%; border: 0; display: block; border-radius: 11px; background: #fff; }
+.spatial-node img.spatial-node-img { object-fit: contain; }
 .spatial-bar-wrap { position: fixed; bottom: 14px; left: 0; right: 0; display: flex; justify-content: center; pointer-events: none; z-index: 62; padding: 0 12px; }
 .ink-overlay { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 55; touch-action: none; }
 .ink-dot { width: 15px; height: 15px; border-radius: 999px; border: 2px solid transparent; padding: 0; cursor: pointer; }
@@ -1123,6 +1256,7 @@ body[data-view="spatial"][data-spatial-immersive="true"] .main { position: fixed
 .demo-frame-wrap { width: 100%; height: 100%; background: #fff; overflow: hidden; }
 .demo-stage.is-phone .demo-frame-wrap { width: 390px; max-width: 100%; height: min(844px, 100%); border-radius: 24px; border: 1px solid var(--t-border-subtle); box-shadow: 0 20px 52px rgba(15, 23, 42, 0.24); }
 #demo-frame { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
+#demo-image { width: 100%; height: 100%; object-fit: contain; display: block; background: #fff; }
 .demo-capsule-wrap { position: fixed; bottom: 14px; left: 0; right: 0; display: flex; justify-content: center; pointer-events: none; z-index: 60; padding: 0 12px; }
 .demo-capsule { pointer-events: auto; display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px; padding: 5px 8px; border-radius: 14px; border: 1px solid var(--t-border-control); background: var(--t-bg-surface); box-shadow: var(--t-shadow-overlay); }
 .demo-capsule[hidden] { display: none; }
@@ -1279,7 +1413,7 @@ body[data-view="spatial"][data-spatial-immersive="true"] .main { position: fixed
 
 <main class="main" id="main">
   <section class="view" id="view-deck" data-view="deck">
-    <div class="deck-wrap" id="deck-wrap">${renderDeckHtml(design, groups)}</div>
+    <div class="deck-wrap" id="deck-wrap">${renderDeckHtml(design, groups, L)}</div>
     <button type="button" class="deck-top-btn" id="deck-top-btn" hidden>
       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6"/></svg>
       <span>${L.deckBackTop}</span>
@@ -1287,7 +1421,7 @@ body[data-view="spatial"][data-spatial-immersive="true"] .main { position: fixed
   </section>
 
   <section class="view" id="view-overview" data-view="overview">
-    <div class="overview-wrap">${renderOverviewHtml(design, groups)}</div>
+    <div class="overview-wrap">${renderOverviewHtml(design, groups, L, reportKindLabels)}</div>
   </section>
 
   <section class="view" id="view-board" data-view="board">
@@ -1303,7 +1437,8 @@ body[data-view="spatial"][data-spatial-immersive="true"] .main { position: fixed
     <div class="canvas-scroll" id="canvas-scroll">
       <div class="stage-wrap" id="stage-wrap">
         <div id="frame-scale">
-          <iframe id="stage-frame" title="${L.stagePreview}" sandbox="allow-scripts" loading="lazy"${firstBoard ? ` src="${escapeHtml(firstSrc)}" data-board-id="${escapeHtml(firstBoard.id)}"` : ""}></iframe>
+          <iframe id="stage-frame" title="${L.stagePreview}" sandbox="allow-scripts" loading="lazy"${firstIsImage ? " hidden" : firstBoard ? ` src="${escapeHtml(firstSrc)}" data-board-id="${escapeHtml(firstBoard.id)}"` : ""}></iframe>
+          <img id="stage-image" alt="${firstBoard ? escapeHtml(firstBoard.title) : ""}"${firstIsImage && firstBoard ? ` src="${escapeHtml(firstSrc)}" data-board-id="${escapeHtml(firstBoard.id)}"` : " hidden"}>
         </div>
       </div>
     </div>
@@ -1317,6 +1452,7 @@ body[data-view="spatial"][data-spatial-immersive="true"] .main { position: fixed
     <div class="demo-stage" id="demo-stage">
       <div class="demo-frame-wrap">
         <iframe id="demo-frame" title="${L.modeDemo}" sandbox="allow-scripts"></iframe>
+        <img id="demo-image" alt="" hidden>
       </div>
     </div>
     <div class="demo-capsule-wrap">
@@ -1362,7 +1498,7 @@ body[data-view="spatial"][data-spatial-immersive="true"] .main { position: fixed
 
 ${commentsCount ? `<aside class="comments-drawer" id="comments-drawer" hidden>
   <div class="drawer-head"><span>${L.comments} <span class="mono muted-inline">${commentsCount}</span></span><button type="button" class="icon-btn" id="comments-close" aria-label="${L.closeComments}">×</button></div>
-  <div class="drawer-body">${renderCommentsHtml(design)}</div>
+  <div class="drawer-body">${renderCommentsHtml(design, L)}</div>
 </aside>` : ""}
 
 <div class="mobile-drawer" id="mobile-drawer" hidden>
@@ -1390,6 +1526,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   var measuredHeights = Object.create(null);
 
   var frame = document.getElementById("stage-frame");
+  var stageImage = document.getElementById("stage-image");
   var frameScale = document.getElementById("frame-scale");
   var stageWrap = document.getElementById("stage-wrap");
   var canvasScroll = document.getElementById("canvas-scroll");
@@ -1412,6 +1549,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   var explicitStoryOrder = data.storyOrder || [];
   var demoStage = document.getElementById("demo-stage");
   var demoFrame = document.getElementById("demo-frame");
+  var demoImage = document.getElementById("demo-image");
   var demoCapsule = document.getElementById("demo-capsule");
   var demoExpand = document.getElementById("demo-expand");
   var demoBackBtn = document.getElementById("demo-back");
@@ -1608,10 +1746,27 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   function layoutDeckCard(board) {
     var wrap = findByAttr("data-deck-wrap", board.id);
     var scaleBox = findByAttr("data-deck-scale", board.id);
-    var iframe = wrap ? wrap.querySelector("iframe.deck-frame") : null;
-    if (!wrap || !scaleBox || !iframe) return;
+    if (!wrap || !scaleBox) return;
     var width = board.width || 1440;
     var isPhone = width <= 520;
+    if (board.isImage) {
+      var img = wrap.querySelector("img.deck-image");
+      if (!img) return;
+      wrap.classList.toggle("actual", state.zoom === "actual");
+      wrap.classList.toggle("phone", state.zoom !== "actual" && isPhone);
+      if (state.zoom === "actual") {
+        scaleBox.style.width = width + "px";
+        scaleBox.style.height = "auto";
+        img.style.width = width + "px";
+      } else {
+        scaleBox.style.width = isPhone ? Math.min(width, 390) + "px" : "100%";
+        scaleBox.style.height = "auto";
+        img.style.width = "100%";
+      }
+      return;
+    }
+    var iframe = wrap.querySelector("iframe.deck-frame");
+    if (!iframe) return;
     var baseHeight = board.height || (isPhone ? 844 : 760);
     var measured = measuredHeights[board.id] || 0;
     var height = Math.min(24000, Math.max(baseHeight, measured));
@@ -1697,6 +1852,22 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (!board || state.view !== "board") return;
     var width = board.width || 1440;
     var isPhone = width <= 520;
+    if (board.isImage && stageImage) {
+      stageWrap.classList.toggle("actual", state.zoom === "actual");
+      stageWrap.classList.toggle("phone", state.zoom !== "actual" && isPhone);
+      if (state.zoom === "actual") {
+        frameScale.style.width = width + "px";
+        frameScale.style.height = "auto";
+        stageImage.style.width = width + "px";
+      } else {
+        var imgRect = canvasScroll.getBoundingClientRect();
+        var maxW = Math.max(200, Math.min(width, imgRect.width - (isPhone ? 24 : 40)));
+        frameScale.style.width = Math.round(maxW) + "px";
+        frameScale.style.height = "auto";
+        stageImage.style.width = "100%";
+      }
+      return;
+    }
     var baseHeight = board.height || (isPhone ? 844 : 900);
     var measured = measuredHeights[board.id] || 0;
     var height = Math.min(24000, Math.max(baseHeight, measured));
@@ -1739,11 +1910,21 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     var board = boards[index];
     state.boardId = id;
     showView("board");
-    if (frame.getAttribute("data-board-id") !== id) {
-      frame.setAttribute("data-board-id", id);
-      frame.src = board.src;
+    if (board.isImage && stageImage) {
+      frame.hidden = true;
+      stageImage.hidden = false;
+      stageImage.setAttribute("data-board-id", id);
+      stageImage.alt = board.title;
+      if (stageImage.getAttribute("src") !== board.src) stageImage.src = board.src;
     } else {
-      requestFrameSize();
+      if (stageImage) stageImage.hidden = true;
+      frame.hidden = false;
+      if (frame.getAttribute("data-board-id") !== id) {
+        frame.setAttribute("data-board-id", id);
+        frame.src = board.src;
+      } else {
+        requestFrameSize();
+      }
     }
     boardTitle.textContent = board.title;
     boardNote.textContent = board.note || "";
@@ -1919,6 +2100,28 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     layoutDeck();
   }
 
+  function fallbackCopyText(text) {
+    try {
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      var ok = document.execCommand("copy");
+      ta.remove();
+      return Boolean(ok);
+    } catch (e) {
+      return false;
+    }
+  }
+  function copyTextToClipboard(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      return navigator.clipboard.writeText(text).then(function () { return true; }, function () { return fallbackCopyText(text); });
+    }
+    return Promise.resolve(fallbackCopyText(text));
+  }
+
   document.addEventListener("click", function (event) {
     var target = event.target && event.target.closest ? event.target.closest("[data-goto], [data-zoom], [data-single-board], [data-copy-board]") : null;
     if (!target) return;
@@ -1931,21 +2134,15 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
         target.classList.add("copied");
         setTimeout(function () { target.innerHTML = oldHtml; target.classList.remove("copied"); }, 1300);
       };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(shareUrl).then(finishCopy, finishCopy);
-      } else {
-        try {
-          var ta = document.createElement("textarea");
-          ta.value = shareUrl;
-          ta.style.position = "fixed";
-          ta.style.opacity = "0";
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand("copy");
-          ta.remove();
-        } catch (e) {}
-        finishCopy();
-      }
+      copyTextToClipboard(shareUrl).then(function (ok) {
+        if (ok) {
+          finishCopy();
+        } else {
+          var prevTitle = target.getAttribute("title") || "";
+          target.setAttribute("title", "${L.copyFailed}");
+          setTimeout(function () { target.setAttribute("title", prevTitle); }, 1800);
+        }
+      });
       return;
     }
     var singleBoard = target.getAttribute("data-single-board");
@@ -1991,8 +2188,13 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     var tag = (event.target && event.target.tagName) || "";
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (event.key === "Escape") {
-      if (commentsDrawer && !commentsDrawer.hidden) { commentsDrawer.hidden = true; if (commentsToggle) commentsToggle.classList.remove("active"); }
-      if (mobileDrawer && !mobileDrawer.hidden) mobileDrawer.hidden = true;
+      var closedOverlay = false;
+      if (commentsDrawer && !commentsDrawer.hidden) { commentsDrawer.hidden = true; if (commentsToggle) commentsToggle.classList.remove("active"); closedOverlay = true; }
+      if (mobileDrawer && !mobileDrawer.hidden) { mobileDrawer.hidden = true; closedOverlay = true; }
+      if (closedOverlay) { event.preventDefault(); return; }
+      if (inkState.tool !== "off") { event.preventDefault(); setShareInk("off"); return; }
+      if (state.view === "spatial" && spatialStory.active) { event.preventDefault(); exitSpatialStory(); return; }
+      if (state.view === "demo") { event.preventDefault(); selectDeck(state.boardId, true); return; }
       return;
     }
     if (event.key === "[") { event.preventDefault(); toggleSidebar(); return; }
@@ -2001,15 +2203,24 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     if (event.key === "3" && boards.length) { event.preventDefault(); selectBoard(state.boardId || boards[0].id, true); return; }
     if (event.key === "4" && boards.length) { event.preventDefault(); selectDemo(state.boardId || null, true); return; }
     if (event.key === "5" && boards.length) { event.preventDefault(); selectSpatial(false, true); return; }
+    if ((event.key === "s" || event.key === "S") && boards.length) {
+      event.preventDefault();
+      if (state.view !== "spatial") {
+        selectSpatial(false, true);
+        if (!spatialStory.active) startSpatialStory();
+      } else if (spatialStory.active) {
+        exitSpatialStory();
+      } else {
+        startSpatialStory();
+      }
+      return;
+    }
     if (event.key === "l" || event.key === "L") { event.preventDefault(); toggleShareInk("laser"); return; }
     if (event.key === "d" || event.key === "D") { event.preventDefault(); toggleShareInk("pen"); return; }
     if ((event.key === "c" || event.key === "C") && (inkState.tool !== "off" || inkState.strokes.length)) { event.preventDefault(); clearShareInk(); return; }
     if (state.view === "spatial" && spatialStory.active && (event.key === " " || event.key === "ArrowRight")) { event.preventDefault(); stepSpatialStory(1); return; }
     if (state.view === "spatial" && spatialStory.active && event.key === "ArrowLeft") { event.preventDefault(); stepSpatialStory(-1); return; }
     if (state.view === "spatial" && event.key === "0") { event.preventDefault(); fitSpatial(true); return; }
-    if (event.key === "Escape" && inkState.tool !== "off") { event.preventDefault(); setShareInk("off"); return; }
-    if (event.key === "Escape" && state.view === "spatial" && spatialStory.active) { event.preventDefault(); exitSpatialStory(); return; }
-    if (event.key === "Escape" && state.view === "demo") { event.preventDefault(); selectDeck(state.boardId, true); return; }
     if (event.key === "f" && (state.view === "deck" || state.view === "board")) { event.preventDefault(); setZoom(state.zoom === "fit" ? "actual" : "fit"); return; }
     if (event.key === "c" && commentsDrawer) { event.preventDefault(); toggleComments(); return; }
     if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
@@ -2021,7 +2232,10 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
 
   function defaultDemoBoardId() {
     for (var i = 0; i < boards.length; i += 1) {
-      if (boards[i].id === "app" || (boards[i].file && boards[i].file.toLowerCase() === "app.html")) return boards[i].id;
+      if (!boards[i].isImage && (boards[i].id === "app" || (boards[i].file && boards[i].file.toLowerCase() === "app.html"))) return boards[i].id;
+    }
+    for (var j = 0; j < boards.length; j += 1) {
+      if (!boards[j].isImage) return boards[j].id;
     }
     return boards[0] ? boards[0].id : null;
   }
@@ -2060,7 +2274,15 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
         demoCursor = demoHistory.length - 1;
       }
     }
-    if (demoFrame) {
+    if (board.isImage && demoImage) {
+      if (demoFrame) demoFrame.hidden = true;
+      demoImage.hidden = false;
+      demoImage.setAttribute("data-board-id", board.id);
+      demoImage.alt = board.title;
+      demoImage.src = board.src;
+    } else if (demoFrame) {
+      if (demoImage) demoImage.hidden = true;
+      demoFrame.hidden = false;
       var payload = JSON.stringify({ mode: "demo", state: demoState, motion: demoMotion });
       var encoded = payload.length <= 24000 ? "#dcShare=" + encodeURIComponent(payload) : "#dcShare=" + encodeURIComponent(JSON.stringify({ mode: "demo", motion: demoMotion }));
       var baseSrc = String(board.src || "").split("#")[0];
@@ -2124,9 +2346,10 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     demoCopyBtn.addEventListener("click", function () {
       var demoHref = location.href.replace(/index\\.html(?:[?#].*)?$/, "demo.html").replace(/[?#].*$/, "");
       if (!/demo\\.html$/.test(demoHref)) demoHref = demoHref.replace(/\\/?$/, "/demo.html");
-      var done = function () { demoCopyBtn.textContent = "${L.demoCopied}"; setTimeout(function () { demoCopyBtn.textContent = "${L.demoCopy}"; }, 1800); };
-      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(demoHref).then(done, done);
-      else done();
+      copyTextToClipboard(demoHref).then(function (ok) {
+        demoCopyBtn.textContent = ok ? "${L.demoCopied}" : "${L.copyFailed}";
+        setTimeout(function () { demoCopyBtn.textContent = "${L.demoCopy}"; }, 1800);
+      });
     });
   }
 
@@ -2137,7 +2360,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
   function findSourceFrame(source) {
     if (demoFrame && source === demoFrame.contentWindow) return demoFrame;
     if (frame && source === frame.contentWindow) return frame;
-    var list = document.querySelectorAll("iframe.deck-frame");
+    var list = document.querySelectorAll("iframe.deck-frame, .spatial-node iframe");
     for (var i = 0; i < list.length; i += 1) {
       if (list[i].contentWindow === source) return list[i];
     }
@@ -2170,6 +2393,15 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
         } else if (state.view === "deck") {
           scrollDeckToBoard(matchedId, true, false);
           setHash("#deck=" + encodeURIComponent(matchedId));
+        } else if (state.view === "spatial") {
+          if (spatialStory.active) {
+            var edge = connections.find(function (c) { return c.to === matchedId && spatialStory.revealed[c.from]; });
+            revealSpatialStoryNode(matchedId, edge ? edge.id : null);
+          } else {
+            state.boardId = matchedId;
+            markActive();
+            focusSpatialNode(matchedId, true);
+          }
         } else {
           selectBoard(matchedId, true);
         }
@@ -2183,6 +2415,7 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
       if (measuredHeights[boardId] !== next) {
         measuredHeights[boardId] = next;
         if (state.view === "board" && state.boardId === boardId) layoutBoard();
+        if (spatialView.mounted) layoutSpatialNode(boardId);
         if (state.view === "deck") {
           var idx = boardIndex(boardId);
           if (idx >= 0) layoutDeckCard(boards[idx]);
@@ -2685,13 +2918,31 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
     }
     if (inkState.strokes.length) spatialBar.appendChild(mkBtn("${L.inkClear}", "", clearShareInk, false));
   }
+  function layoutSpatialNode(boardId) {
+    var node = spatialNodes[boardId];
+    var rect = spatialRects[boardId];
+    if (!node || !rect) return;
+    var idx = boardIndex(boardId);
+    if (idx < 0) return;
+    var b = boards[idx];
+    var baseH = b.height || (rect.width <= 520 ? 844 : 720);
+    var measured = measuredHeights[boardId] || 0;
+    var nextH = Math.min(24000, Math.max(baseH, measured));
+    if (rect.height !== nextH) {
+      rect.height = nextH;
+      node.el.style.height = nextH + "px";
+      renderSpatialEdges();
+    }
+  }
   function mountSpatialOnce() {
     if (spatialView.mounted || !spatialWorld || !spatialStage) return;
     spatialView.mounted = true;
     var cursorX = 0;
     for (var i = 0; i < boards.length; i += 1) {
       var b = boards[i];
-      var bw = b.width || 1100, bh = b.height || 720;
+      var bw = b.width || 1100;
+      var baseH = b.height || (bw <= 520 ? 844 : 720);
+      var bh = Math.min(24000, Math.max(baseH, measuredHeights[b.id] || 0));
       var bx = typeof b.x === "number" ? b.x : cursorX;
       var by = typeof b.y === "number" ? b.y : 64;
       cursorX = Math.max(cursorX, bx + bw + 180);
@@ -2703,13 +2954,42 @@ window.__SHARE__ = ${safeJsonForScript({ ...shareData, statusLabel: status.label
       lbl.className = "spatial-node-label";
       lbl.textContent = b.title;
       (function (bid) { lbl.addEventListener("click", function (ev) { ev.stopPropagation(); focusSpatialNode(bid, true); }); })(b.id);
-      var ifr = document.createElement("iframe");
-      ifr.setAttribute("sandbox", "allow-scripts");
-      ifr.title = b.title;
-      ifr.src = b.src;
-      wrap.appendChild(lbl); wrap.appendChild(ifr);
-      spatialWorld.appendChild(wrap);
-      spatialNodes[b.id] = { el: wrap, label: lbl, iframe: ifr };
+      wrap.appendChild(lbl);
+      if (b.isImage) {
+        var img = document.createElement("img");
+        img.className = "spatial-node-img";
+        img.alt = b.title;
+        img.src = b.src;
+        img.setAttribute("data-board-id", b.id);
+        (function (bid, boardMeta, imgEl, nodeWrap, nodeWidth) {
+          imgEl.addEventListener("load", function () {
+            if (!boardMeta.height && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+              var nextH = Math.min(24000, Math.max(120, Math.round(nodeWidth * (imgEl.naturalHeight / imgEl.naturalWidth))));
+              measuredHeights[bid] = nextH;
+              if (spatialRects[bid] && spatialRects[bid].height !== nextH) {
+                spatialRects[bid].height = nextH;
+                nodeWrap.style.height = nextH + "px";
+                renderSpatialEdges();
+              }
+            }
+          });
+        })(b.id, b, img, wrap, bw);
+        wrap.appendChild(img);
+        spatialWorld.appendChild(wrap);
+        spatialNodes[b.id] = { el: wrap, label: lbl, iframe: null, image: img };
+      } else {
+        var ifr = document.createElement("iframe");
+        ifr.setAttribute("sandbox", "allow-scripts");
+        ifr.setAttribute("data-board-id", b.id);
+        ifr.title = b.title;
+        ifr.src = b.src;
+        (function (sf) {
+          sf.addEventListener("load", function () { bindFrameKeys(sf); requestFrameSize(sf); });
+        })(ifr);
+        wrap.appendChild(ifr);
+        spatialWorld.appendChild(wrap);
+        spatialNodes[b.id] = { el: wrap, label: lbl, iframe: ifr, image: null };
+      }
     }
     spatialStage.addEventListener("wheel", function (ev) {
       ev.preventDefault();

@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { usePaseo } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { copyText, Icon, useToast } from "@getpaseo/plugin/client/react-native";
+import { copyText, Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { Anchor, AttachedReportMeta, Comment, CommentStatus, DesignWorkflowFile } from "../../shared/canvas/design";
 import { addComment, deleteComment, exportDesign, getDesign, getDesignVersion, getReport, markCommentsSent, runDesignGate, saveTweaks, updateComment, type DesignView, type RunDesignGateOutput } from "../../shared/canvas/rpc";
@@ -36,6 +36,24 @@ type TranslateMessages = (key: string, values?: Record<string, string>) => strin
 type Mode = { kind: "overview" } | { kind: "present" } | { kind: "board" } | { kind: "demo" } | { kind: "report"; id: string };
 type DrawerTab = "comments" | "decisions" | "baselines" | "tweaks";
 type ConfirmKind = "approve" | "sync" | "discard";
+
+const QUEUE_UNSUPPORTED_RE =
+  /activeTurnBehavior|sourceAgentId|nonAgentMessageQueue|queue a message|Update the Paseo host|unrecognized|unknown\s+(?:key|option|field|param)|invalid\s+(?:option|argument|param)|unsupported|too many arguments|expected\s+1\s+argument/i;
+
+async function sendAgentQueued(
+  paseo: { agents: { ref(id: string): { send(text: string, options?: { activeTurnBehavior?: "queue" | "interrupt" | "steer" }): Promise<void> } } },
+  agentId: string,
+  text: string,
+): Promise<void> {
+  const ref = paseo.agents.ref(agentId);
+  try {
+    await ref.send(text, { activeTurnBehavior: "queue" });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    if (!QUEUE_UNSUPPORTED_RE.test(message)) throw error;
+    await ref.send(text);
+  }
+}
 
 export interface DesktopWorkspaceProps {
   theme: PluginTheme;
@@ -128,7 +146,7 @@ export function DesktopWorkspace({
   const colors = theme.colors;
   const paseo = usePaseo();
   const queryClient = useQueryClient();
-  const toast = typeof useToast === "function" ? useToast() : null;
+  const toast = useToast();
   const t = useCallback<Translate>((key, values) => translate(key, values ? Object.fromEntries(Object.entries(values).map(([name, value]) => [name, String(value)])) : undefined), [translate]);
   const muted = colors.foregroundMuted;
   const accentText = toneColor(theme, "accent", "text");
@@ -196,9 +214,26 @@ export function DesktopWorkspace({
     return () => target.removeEventListener("keydown", onKeyDown as EventListener, true);
   }, [confirm]);
 
+  // Escape closes open gate bar or review drawer in bubble phase (after inner canvas/present handlers, before modal shell).
+  useEffect(() => {
+    if (!gateOpen && !drawerOpen) return;
+    if (typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation?.();
+      if (gateOpen) setGateOpen(false);
+      else if (drawerOpen) setDrawerOpen(false);
+    };
+    document.addEventListener("keydown", onKeyDown, false);
+    return () => document.removeEventListener("keydown", onKeyDown, false);
+  }, [gateOpen, drawerOpen]);
+
+  const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
   const loadDesign = useCallback((version?: string) => callRpc(getDesign, { workspaceId, slug: entry.slug, ...(version ? { baselineVersion: version } : {}) }) as Promise<DesignView>, [callRpc, workspaceId, entry.slug]);
   const loadVersion = useCallback(() => callRpc(getDesignVersion, { workspaceId, slug: entry.slug }) as Promise<{ version: string }>, [callRpc, workspaceId, entry.slug]);
-  const designKey = ["project-notes", "canvas-design", workspaceId, entry.slug] as const;
+  const designKey = useMemo(() => ["project-notes", "canvas-design", workspaceId, entry.slug] as const, [workspaceId, entry.slug]);
   const query = useQuery({
     queryKey: designKey,
     queryFn: () => loadDesign(),
@@ -207,13 +242,13 @@ export function DesktopWorkspace({
     retry: false,
     refetchOnWindowFocus: false,
   });
-  // Poll only the cheap version hash; the full design (inlined HTML + base64 images) reloads when it actually changes.
+  // Poll only the cheap version hash; disabled for read-only snapshots.
   const versionQuery = useQuery({
     queryKey: [...designKey, "version"],
     queryFn: loadVersion,
-    enabled: Boolean(entry.slug),
+    enabled: Boolean(entry.slug) && !isReadOnly,
     retry: false,
-    refetchInterval: 4000,
+    refetchInterval: isReadOnly ? false : 4000,
     refetchOnWindowFocus: false,
   });
   const appliedVersion = useRef<string | null>(null);
@@ -243,7 +278,6 @@ export function DesktopWorkspace({
   const displayedView = baselineVersion ? baselineQuery.data ?? null : view;
   const workflow = view?.workflow ?? null;
   const manifest = view?.manifest ?? null;
-  const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
   const starter = isStarterPlaceholderDesign(view);
   const { groups, other } = useMemo(() => workflow ? groupArtboardsByStage(view?.stages ?? [], view?.artboards ?? []) : { groups: [], other: [] }, [view?.stages, view?.artboards, workflow]);
   const openDecisionList = workflow ? openDecisionsOf(workflow) : [];
@@ -427,7 +461,7 @@ export function DesktopWorkspace({
         const prompt = await handoffDesignRpc(callRpc, { workspaceId, slug: entry.slug });
         const via = onStartImplementation
           ? await onStartImplementation({ slug: entry.slug, title: manifest?.title ?? entry.slug, prompt })
-          : (await paseo.agents.ref(chatAgentId).send(prompt), "chat" as const);
+          : (await sendAgentQueued(paseo, chatAgentId, prompt), "chat" as const);
         setNotice(t("implementationChatStartedToast"));
         if (via === "chat") {
           if (onClose) onClose();
@@ -693,7 +727,7 @@ export function DesktopWorkspace({
     setNotice(null);
     setPublishedUrl(null);
     try {
-      await paseo.agents.ref(entry.agentId).send(starterDraftPrompt(manifest.title, entry.slug));
+      await sendAgentQueued(paseo, entry.agentId, starterDraftPrompt(manifest.title, entry.slug));
       setNotice(t("starterDraftSent"));
     } catch (failure) {
       setActionError(t("starterDraftFailed", { error: describeError(failure) }));
@@ -838,12 +872,19 @@ export function DesktopWorkspace({
         </> : null}
         {confirm === "discard" ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small, lineHeight: 19 }}>{t("discardBody", { version: activeBaseline ?? "-" })}</Text> : null}
         {actionError ? <Text style={{ color: danger, fontSize: FONT.meta }}>{actionError}</Text> : null}
-        <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+        <View style={{ flexDirection: "row", justifyContent: "flex-end", flexWrap: "wrap", gap: 8 }}>
           <Pressable accessibilityRole="button" accessibilityLabel={t("cancel")} disabled={actionBusy !== null}
             onPress={() => { setConfirm(null); setActionError(null); }}
             style={{ paddingHorizontal: 12, minHeight: 32, justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border }}>
             <Text style={{ color: colors.foregroundMuted, fontSize: FONT.small }}>{t("cancel")}</Text>
           </Pressable>
+          {confirm === "approve" && blockingDecisions.length > 0 ? (
+            <Pressable accessibilityRole="button" accessibilityLabel={t("goResolveDecisions")} disabled={actionBusy !== null}
+              onPress={() => { setConfirm(null); setActionError(null); openOverview(); }}
+              style={{ paddingHorizontal: 12, minHeight: 32, justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border }}>
+              <Text style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "500" }}>{t("goResolveDecisions")}</Text>
+            </Pressable>
+          ) : null}
           <Pressable accessibilityRole="button"
             accessibilityLabel={confirm === "approve" ? blockingDecisions.length > 0 ? t("acceptRecommendedAndConfirm") : t("confirm") : confirm === "sync" ? t("syncConfirm") : t("discardConfirm")}
             disabled={actionBusy !== null}
@@ -901,18 +942,18 @@ export function DesktopWorkspace({
   );
   const countBadge = (count: number, tone: "warning" | "neutral" = "neutral") => count > 0
     ? <View style={{ minWidth: 20, height: 18, paddingHorizontal: 6, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: tone === "warning" ? toneColor(theme, "warning", "soft") : colors.surface2 }}>
-      <Text style={{ color: tone === "warning" ? toneColor(theme, "warning", "text") : muted, fontSize: 11, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{count}</Text>
+      <Text style={{ color: tone === "warning" ? toneColor(theme, "warning", "text") : muted, fontSize: FONT.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{count}</Text>
     </View>
     : null;
   const commentBadge = (count: number) => count > 0
     ? <View style={{ height: 18, paddingHorizontal: 5, borderRadius: 5, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, "warning", "soft") }}>
-      <Text style={{ color: toneColor(theme, "warning", "text"), fontSize: 10.5, fontWeight: "600" }}>{t("desktopCommentBadge", { count })}</Text>
+      <Text style={{ color: toneColor(theme, "warning", "text"), fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopCommentBadge", { count })}</Text>
     </View>
     : null;
   const markBadge = (kind: "added" | "modified" | "deprecated") => {
     const tone = kind === "added" ? "success" : kind === "deprecated" ? "danger" : "info";
     return <View key={kind} style={{ height: 18, paddingHorizontal: 5, borderRadius: 5, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, tone, "soft"), borderWidth: 1, borderColor: toneColor(theme, tone, "line") }}>
-      <Text style={{ color: toneColor(theme, tone, "text"), fontSize: 10.5, fontWeight: "600" }}>{t(changeMarkKey(kind))}</Text>
+      <Text style={{ color: toneColor(theme, tone, "text"), fontSize: FONT.meta, fontWeight: "600" }}>{t(changeMarkKey(kind))}</Text>
     </View>;
   };
 
@@ -983,6 +1024,7 @@ export function DesktopWorkspace({
   const menuOpen = baselineMenuOpen || (moreOpen && moreItems.length > 0);
   const closeMenus = () => { setBaselineMenuOpen(false); setMoreOpen(false); };
   const dropdownShadow = { boxShadow: "0px 12px 32px rgba(15, 23, 42, 0.18)" } as object;
+  const webScrollY = { overflowY: "auto", overflowX: "hidden" } as object;
 
   return (
     <View style={{ flex: 1, minHeight: 0, position: "relative" as never, backgroundColor: colors.surface0 }}>
@@ -1015,7 +1057,7 @@ export function DesktopWorkspace({
             ))}
             {snapshotRounds.length > 0 ? <>
               <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 4, marginHorizontal: 6 }} />
-              <Text style={{ paddingHorizontal: 10, paddingVertical: 2, color: muted, fontSize: 11, fontWeight: "600" }}>{t("desktopBaselineRevisionsHeading")}</Text>
+              <Text style={{ paddingHorizontal: 10, paddingVertical: 2, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopBaselineRevisionsHeading")}</Text>
               {snapshotRounds.slice(0, 6).map(round => {
                 const snapId = round.snapshot!.id;
                 const optionLabel = t("desktopRevisionOption", { round: round.round, time: formatShortTime(round.at) });
@@ -1054,7 +1096,7 @@ export function DesktopWorkspace({
           {gateResult ? (
             <View style={{ minWidth: 18, height: 18, paddingHorizontal: 5, borderRadius: 9, alignItems: "center", justifyContent: "center",
               backgroundColor: gateResult.passed ? toneColor(theme, "success", "soft") : toneColor(theme, "danger", "soft") }}>
-              <Text style={{ color: gateResult.passed ? success : danger, fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
+              <Text style={{ color: gateResult.passed ? success : danger, fontSize: FONT.meta, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
                 {gateResult.passed ? (gateResult.warnings > 0 ? String(gateResult.warnings) : "✓") : String(gateResult.errors)}
               </Text>
             </View>
@@ -1144,7 +1186,7 @@ export function DesktopWorkspace({
             <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999,
               backgroundColor: gateResult.passed ? toneColor(theme, "success", "soft") : toneColor(theme, "danger", "soft"),
               borderWidth: 1, borderColor: gateResult.passed ? toneColor(theme, "success", "line") : toneColor(theme, "danger", "line") }}>
-              <Text style={{ color: gateResult.passed ? success : danger, fontSize: 11.5, fontWeight: "700" }}>
+              <Text style={{ color: gateResult.passed ? success : danger, fontSize: FONT.meta, fontWeight: "700" }}>
                 {gateResult.summary || t("gateCleanSummary")}
               </Text>
             </View>
@@ -1171,16 +1213,16 @@ export function DesktopWorkspace({
             </Pressable>
           </View>
           {gateResult.issues.length > 0 ? (
-            <View style={{ maxHeight: 150, overflow: "scroll" as never, gap: 4 }}>
+            <View style={{ maxHeight: 150, gap: 4, ...webScrollY }}>
               {gateResult.issues.slice(0, 10).map((issue, idx) => (
                 <View key={`${issue.code}-${idx}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, paddingVertical: 3 }}>
-                  <Text style={{ color: issue.severity === "error" ? danger : warning, fontSize: 11, fontWeight: "700", minWidth: 34 }}>
+                  <Text style={{ color: issue.severity === "error" ? danger : warning, fontSize: FONT.meta, fontWeight: "700", minWidth: 36 }}>
                     {issue.severity === "error" ? "ERR" : "WARN"}
                   </Text>
-                  <Text style={{ color: muted, fontSize: 11.5, fontFamily: "monospace" as never }}>
+                  <Text style={{ color: muted, fontSize: FONT.meta, fontFamily: "monospace" as never }}>
                     {[issue.artboardId, issue.code].filter(Boolean).join(" · ")}
                   </Text>
-                  <Text style={{ flex: 1, color: colors.foreground, fontSize: 12 }}>{issue.message}</Text>
+                  <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.meta }}>{issue.message}</Text>
                 </View>
               ))}
             </View>
@@ -1204,14 +1246,14 @@ export function DesktopWorkspace({
           <View style={{ height: 44, flexDirection: "row", alignItems: "center", justifyContent: leftOpen ? "space-between" : "center", paddingHorizontal: leftOpen ? 12 : 0, borderBottomWidth: 1, borderBottomColor: colors.border }}>
             {leftOpen ? <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
               <Text style={{ color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{t("directoryCatalog")}</Text>
-              {totalArtboards > 0 ? <Text style={{ color: muted, fontSize: 11, fontVariant: ["tabular-nums"], opacity: 0.8 }}>{t("overviewStageMeta", { count: totalArtboards })}</Text> : null}
+              {totalArtboards > 0 ? <Text style={{ color: muted, fontSize: FONT.meta, fontVariant: ["tabular-nums"], opacity: 0.8 }}>{t("overviewStageMeta", { count: totalArtboards })}</Text> : null}
             </View> : null}
             <Pressable accessibilityRole="button" accessibilityLabel={leftOpen ? t("desktopCollapseCatalog") : t("desktopExpandCatalog")} onPress={() => setLeftOpen(value => !value)}
               style={({ pressed }) => ({ width: 28, height: 28, borderRadius: 6, alignItems: "center", justifyContent: "center", backgroundColor: pressed ? colors.surface2 : "transparent" })}>
               <Icon name={leftOpen ? "PanelLeftClose" : "PanelLeftOpen"} size={16} color={muted} />
             </Pressable>
           </View>
-          {leftOpen ? <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, paddingHorizontal: 8, paddingVertical: 10, gap: 2 }}>
+          {leftOpen ? <View style={{ flex: 1, minHeight: 0, paddingHorizontal: 8, paddingVertical: 10, gap: 2, ...webScrollY }}>
             {navRow("overview", t("catalogOverview"), mode.kind === "overview" && !baselineVersion, openOverview, {
               leading: <Icon name="FileText" size={14} color={mode.kind === "overview" && !baselineVersion ? accentMark : muted} />,
               trailing: countBadge(openDecisionList.length, "warning"),
@@ -1225,7 +1267,7 @@ export function DesktopWorkspace({
 
             {(groups.length > 0 || other.length > 0) ? <>
               <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 8, marginHorizontal: 6 }} />
-              <Text style={{ paddingHorizontal: 10, marginBottom: 4, color: muted, fontSize: 11, fontWeight: "600" }}>{t("overviewStagesTitle")}</Text>
+              <Text style={{ paddingHorizontal: 10, marginBottom: 4, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewStagesTitle")}</Text>
             </> : null}
 
             {groups.map(({ stage, artboards }) => {
@@ -1266,7 +1308,7 @@ export function DesktopWorkspace({
                   {stageParsed.num ? chapterIndex(stageParsed.num, false) : null}
                   <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{stageParsed.label}</Text>
                   {[...stageOnlyMarks].map(kind => markBadge(kind))}
-                  <Text style={{ color: muted, fontSize: 11, fontVariant: ["tabular-nums"], opacity: 0.75 }}>{artboards.length}</Text>
+                  <Text style={{ color: muted, fontSize: FONT.meta, fontVariant: ["tabular-nums"], opacity: 0.75 }}>{artboards.length}</Text>
                 </Pressable>
                 <View style={{ marginLeft: 16, paddingLeft: 8, borderLeftWidth: 1, borderLeftColor: colors.border, gap: 2 }}>
                   {artboards.map(artboard => {
@@ -1286,7 +1328,7 @@ export function DesktopWorkspace({
             })}
 
             {other.length > 0 ? <View style={{ gap: 2, marginTop: groups.length > 0 ? 8 : 0 }}>
-              {groups.length > 0 ? <Text style={{ paddingHorizontal: 10, marginBottom: 2, color: muted, fontSize: 11, fontWeight: "600" }}>{t("catalogOther")}</Text> : null}
+              {groups.length > 0 ? <Text style={{ paddingHorizontal: 10, marginBottom: 2, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{t("catalogOther")}</Text> : null}
               {other.map(artboard => {
                 const active = (mode.kind === "board" || mode.kind === "present") && !baselineVersion && selectedArtboard === artboard.id;
                 const change = workflow ? pendingChangeOf(artboard.id, workflow.pendingChanges) : undefined;
@@ -1303,19 +1345,19 @@ export function DesktopWorkspace({
 
             {reports.length > 0 ? <>
               <View style={{ height: 1, backgroundColor: colors.border, marginVertical: 8, marginHorizontal: 6 }} />
-              <Text style={{ paddingHorizontal: 10, marginBottom: 4, color: muted, fontSize: 11, fontWeight: "600" }}>{t("catalogReports", { count: reports.length })}</Text>
+              <Text style={{ paddingHorizontal: 10, marginBottom: 4, color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{t("catalogReports", { count: reports.length })}</Text>
               {reports.map(report => {
                 const active = mode.kind === "report" && !baselineVersion && mode.id === report.id;
                 return navRow(`report:${report.id}`, report.title, active, () => openReport(report.id), {
                   leading: <Icon name="FileCheck2" size={14} color={active ? accentMark : muted} />,
                   trailing: <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: colors.surface2 }}>
-                    <Text style={{ color: muted, fontSize: 10.5, fontWeight: "500" }}>{reportKindLabel(report.kind)}</Text>
+                    <Text style={{ color: muted, fontSize: FONT.meta, fontWeight: "500" }}>{reportKindLabel(report.kind)}</Text>
                   </View>,
                 });
               })}
             </> : null}
           </View> : (
-            <View testID="collapsed-catalog-rail" style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, alignItems: "center", paddingVertical: 8, gap: 4 }}>
+            <View testID="collapsed-catalog-rail" style={{ flex: 1, minHeight: 0, alignItems: "center", paddingVertical: 8, gap: 4, ...webScrollY }}>
               {[
                 { key: "rail-overview", label: t("catalogOverview"), icon: "FileText" as const, active: mode.kind === "overview" && !baselineVersion, dot: openDecisionList.length > 0, onPress: openOverview },
                 { key: "rail-present", label: t("desktopPresentMode"), icon: "Presentation" as const, active: mode.kind === "present" && !baselineVersion, dot: false, onPress: () => openPresent() },
@@ -1346,7 +1388,7 @@ export function DesktopWorkspace({
                         backgroundColor: active ? toneColor(theme, "accent", "soft") : pressed ? colors.surface2 : "transparent",
                         borderWidth: 1, borderColor: active ? toneColor(theme, "accent", "line") : "transparent",
                       })}>
-                      <Text style={{ color: active ? accentText : muted, fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{num}</Text>
+                      <Text style={{ color: active ? accentText : muted, fontSize: FONT.meta, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{num}</Text>
                       {hasComments ? <View style={{ position: "absolute" as never, top: 3, right: 3, width: 5, height: 5, borderRadius: 2.5, backgroundColor: warning }} /> : null}
                     </Pressable>
                   );
@@ -1411,7 +1453,7 @@ export function DesktopWorkspace({
                 onDeleteComment={deleteCommentInPlace}
               />
             ) : <View style={{ flex: 1, minHeight: 0, alignItems: "center" }}>
-              <View style={{ width: "100%", maxWidth: 1040, flex: 1, minHeight: 0, overflow: "scroll" as never }}>
+              <View style={{ width: "100%", maxWidth: 1040, flex: 1, minHeight: 0, ...webScrollY }}>
                 {!displayedView ? <View style={{ padding: 24 }}><Text style={{ color: baselineQuery.isError ? danger : muted, fontSize: FONT.small }}>
                   {baselineQuery.isError ? t("desktopBaselineLoadFailed", { error: describeError(baselineQuery.error) }) : query.isError ? t("error", { error: describeError(query.error) }) : query.isPending || baselineQuery.isPending ? t("loading") : t("desktopNoDesign")}
                 </Text></View>
@@ -1448,7 +1490,7 @@ export function DesktopWorkspace({
               <Text style={{ color: muted, fontSize: FONT.title }}>×</Text>
             </Pressable>
           </View>
-          <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, padding: 12, gap: 8 }}>
+          <View style={{ flex: 1, minHeight: 0, padding: 12, gap: 8, ...webScrollY }}>
             {drawerTab === "comments" ? <>
               <View style={{ flexDirection: "row", gap: 4, padding: 3, borderRadius: 8, backgroundColor: colors.surface0 }}>
                 {([
@@ -1463,7 +1505,7 @@ export function DesktopWorkspace({
                     <Text numberOfLines={1} style={{ color: commentFilter === filter.key ? colors.foreground : muted, fontSize: FONT.meta, fontWeight: commentFilter === filter.key ? "600" : "400" }}>
                       {filter.label}
                     </Text>
-                    {filter.count > 0 ? <Text style={{ color: muted, fontSize: 10.5, fontVariant: ["tabular-nums"] }}>{filter.count}</Text> : null}
+                    {filter.count > 0 ? <Text style={{ color: muted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{filter.count}</Text> : null}
                   </Pressable>
                 ))}
               </View>
@@ -1482,20 +1524,20 @@ export function DesktopWorkspace({
                       <Text style={{ color: comment.status === "resolved" ? success : comment.status === "sent" ? accentText : warning, fontSize: FONT.meta }}>{statusText}</Text>
                     </View>
                     <View style={{ alignSelf: "flex-start", maxWidth: "100%", paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5, backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border }}>
-                      <Text numberOfLines={1} style={{ color: muted, fontSize: 11 }}>{anchorLabel}</Text>
+                      <Text numberOfLines={1} style={{ color: muted, fontSize: FONT.meta }}>{anchorLabel}</Text>
                     </View>
                     <Text style={{ color: colors.foreground, fontSize: FONT.small, lineHeight: 18 }}>{comment.body}</Text>
                   </Pressable>
                   {comment.resolution ? (
                     <View style={{ paddingHorizontal: 8, paddingVertical: 6, gap: 2, borderRadius: 6, backgroundColor: toneColor(theme, "success", "soft"), borderWidth: 1, borderColor: toneColor(theme, "success", "line") }}>
                       <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-                        <Text style={{ color: toneColor(theme, "success", "text"), fontSize: 11, fontWeight: "600" }}>{t("desktopCommentResolutionLabel")}</Text>
-                        {resolvedTime ? <Text style={{ color: muted, fontSize: 10.5, fontVariant: ["tabular-nums"] }}>{resolvedTime}</Text> : null}
+                        <Text style={{ color: toneColor(theme, "success", "text"), fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopCommentResolutionLabel")}</Text>
+                        {resolvedTime ? <Text style={{ color: muted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>{resolvedTime}</Text> : null}
                       </View>
                       <Text style={{ color: colors.foreground, fontSize: FONT.meta, lineHeight: 17 }}>{comment.resolution}</Text>
                     </View>
                   ) : comment.status === "resolved" && resolvedTime ? (
-                    <Text style={{ color: muted, fontSize: 11 }}>{t("desktopCommentResolvedAt", { time: resolvedTime })}</Text>
+                    <Text style={{ color: muted, fontSize: FONT.meta }}>{t("desktopCommentResolvedAt", { time: resolvedTime })}</Text>
                   ) : null}
                   <View style={{ flexDirection: "row", gap: 6 }}>
                     {!isReadOnly ? <Pressable accessibilityRole="button" accessibilityLabel={comment.status === "resolved" ? t("reopen") : t("resolve")}
@@ -1585,7 +1627,7 @@ export function DesktopWorkspace({
                 <Text style={{ color: muted, fontSize: FONT.small }}>{t("desktopHistoryEmpty")}</Text>
               ) : <>
                 {workflow.baselines.length > 0 ? <View style={{ gap: 6 }}>
-                  <Text style={{ color: muted, fontSize: 11, fontWeight: "600" }}>{t("desktopHistoryBaselinesSection", { count: workflow.baselines.length })}</Text>
+                  <Text style={{ color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopHistoryBaselinesSection", { count: workflow.baselines.length })}</Text>
                   {[...workflow.baselines].reverse().map(baseline => (
                     <View key={baseline.version} style={{ padding: 9, gap: 4, borderRadius: 8, borderWidth: 1, borderColor: baselineVersion === baseline.version ? colors.accent : colors.border, backgroundColor: colors.surface0 }}>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -1606,10 +1648,10 @@ export function DesktopWorkspace({
                 </View> : null}
 
                 {revisionRounds.length > 0 ? <View style={{ gap: 8, marginTop: workflow.baselines.length > 0 ? 6 : 0 }}>
-                  <Text style={{ color: muted, fontSize: 11, fontWeight: "600" }}>{t("desktopHistoryRoundsSection", { count: revisionRounds.length })}</Text>
+                  <Text style={{ color: muted, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopHistoryRoundsSection", { count: revisionRounds.length })}</Text>
                   {snapshotRounds.length === 0 ? (
                     <View style={{ padding: 8, borderRadius: 7, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border }}>
-                      <Text style={{ color: muted, fontSize: 11.5, lineHeight: 17 }}>{t("desktopHistoryNoSnapshotHint")}</Text>
+                      <Text style={{ color: muted, fontSize: FONT.meta, lineHeight: 17 }}>{t("desktopHistoryNoSnapshotHint")}</Text>
                     </View>
                   ) : null}
                   {revisionRounds.map((round, roundIndex) => {
@@ -1630,7 +1672,7 @@ export function DesktopWorkspace({
                             <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{title}</Text>
                             {round.comments.length > 0 ? (
                               <View style={{ paddingHorizontal: 6, paddingVertical: 1, borderRadius: 9, backgroundColor: toneColor(theme, "success", "soft") }}>
-                                <Text style={{ color: toneColor(theme, "success", "text"), fontSize: 10.5, fontWeight: "600" }}>{t("desktopHistoryRoundCount", { count: round.comments.length })}</Text>
+                                <Text style={{ color: toneColor(theme, "success", "text"), fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopHistoryRoundCount", { count: round.comments.length })}</Text>
                               </View>
                             ) : null}
                           </Pressable>
@@ -1642,7 +1684,7 @@ export function DesktopWorkspace({
                             </Pressable>
                           ) : null}
                         </View>
-                        <Text style={{ color: muted, fontSize: 11, fontVariant: ["tabular-nums"] }}>
+                        <Text style={{ color: muted, fontSize: FONT.meta, fontVariant: ["tabular-nums"] }}>
                           {snap ? `${formatShortTime(round.at)} · ${t("desktopCommit", { commit: snap.commit.slice(0, 7) })}` : formatShortTime(round.at)}
                         </Text>
                         {expanded && round.comments.length > 0 ? (
@@ -1654,10 +1696,10 @@ export function DesktopWorkspace({
                                   onPress={() => { setPendingCommentFocus(comment.id); openBoard(comment.anchor.artboardId); }}
                                   style={{ paddingTop: 6, gap: 2, borderTopWidth: 1, borderTopColor: colors.border }}>
                                   <View style={{ flexDirection: "row", alignItems: "center", gap: 5 }}>
-                                    <Text style={{ color: colors.foreground, fontSize: 11.5, fontWeight: "600" }}>{`#${comment.number}`}</Text>
-                                    <Text numberOfLines={1} style={{ flex: 1, color: accentText, fontSize: 11.5 }}>{board?.title ?? comment.anchor.artboardId}</Text>
+                                    <Text style={{ color: colors.foreground, fontSize: FONT.meta, fontWeight: "600" }}>{`#${comment.number}`}</Text>
+                                    <Text numberOfLines={1} style={{ flex: 1, color: accentText, fontSize: FONT.meta }}>{board?.title ?? comment.anchor.artboardId}</Text>
                                   </View>
-                                  <Text numberOfLines={1} style={{ color: muted, fontSize: 11.5 }}>{comment.body}</Text>
+                                  <Text numberOfLines={1} style={{ color: muted, fontSize: FONT.meta }}>{comment.body}</Text>
                                   {comment.resolution ? (
                                     <Text style={{ color: colors.foreground, fontSize: FONT.meta, lineHeight: 17 }}>{`✓ ${comment.resolution}`}</Text>
                                   ) : null}

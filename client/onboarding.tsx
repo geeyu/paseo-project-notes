@@ -1,7 +1,7 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal } from "@getpaseo/plugin/client/react-native";
+import { Icon, Modal } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -77,20 +77,23 @@ export function ConfigChecklist({ theme, onManage }: { theme: PluginTheme; onMan
  * Two-step first-run guide (project management with repository binding → first task) with the repository checklist.
  * Shows once on a fresh install; "skip" remembers the choice under `project-notes.onboarded`.
  */
-export function OnboardingGuide({ theme, onManage, onNewTask }: {
+export function OnboardingGuide({ theme, onManage, onNewTask, manualOpen = false, onManualClose }: {
   theme: PluginTheme;
   onManage?(): void;
   onNewTask?(): void;
+  manualOpen?: boolean;
+  onManualClose?(): void;
 }) {
   const { colors } = theme;
   const [open, setOpen] = useState(() => !readOnboarded());
-  const dismiss = () => { markOnboarded(); setOpen(false); };
+  const dismiss = () => { markOnboarded(); setOpen(false); onManualClose?.(); };
   const manage = () => { dismiss(); onManage?.(); };
   const readDashboard = useRpc(readDashboardRpc);
   const readTaxonomy = useRpc(readTaxonomyRpc);
+  const active = open || manualOpen;
   const dashboardQuery = useQuery({
     queryKey: ["project-notes", "onboarding", "tasks"],
-    enabled: open,
+    enabled: active,
     retry: false,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -98,7 +101,7 @@ export function OnboardingGuide({ theme, onManage, onNewTask }: {
   });
   const taxonomyQuery = useQuery({
     queryKey: ["project-notes", "onboarding", "taxonomy"],
-    enabled: open,
+    enabled: active,
     retry: false,
     staleTime: 30_000,
     refetchOnWindowFocus: false,
@@ -108,12 +111,12 @@ export function OnboardingGuide({ theme, onManage, onNewTask }: {
   const hasTasks = Boolean(dashboard && "boards" in dashboard && dashboard.boards?.some(board => board.items.some(item => item.kind === "task" && item.deletedAt === null)));
   const hasBoundPool = Boolean(taxonomyQuery.data?.pools.some(pool => pool.repoIds.length > 0));
   const loaded = dashboardQuery.isSuccess && taxonomyQuery.isSuccess;
-  const visible = open && loaded && !hasTasks && !hasBoundPool;
+  const visible = manualOpen || (open && loaded && !hasTasks && !hasBoundPool);
   // A returning user on a new device already has board data: remember the choice silently and never block them.
   useEffect(() => {
-    if (open && loaded && (hasTasks || hasBoundPool)) dismiss();
+    if (open && !manualOpen && loaded && (hasTasks || hasBoundPool)) { markOnboarded(); setOpen(false); }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only a completed lookup decides to retire the guide
-  }, [open, loaded, hasTasks, hasBoundPool]);
+  }, [open, manualOpen, loaded, hasTasks, hasBoundPool]);
   const steps: Array<{ title: string; body: string; actions: Array<{ label: string; onPress(): void }> }> = [
     {
       title: t("onboarding.step1Title"),
@@ -143,23 +146,9 @@ export function OnboardingGuide({ theme, onManage, onNewTask }: {
           </View>
         </View>)}
       </View>
-      <ConfigChecklist theme={theme} {...(onManage ? { onManage: manage } : {})} />
-      {!hasTasks ? <View style={{ borderWidth: hairline, borderStyle: "dashed", borderColor: colors.border, borderRadius: radius.md, padding: space.md, gap: space.xs }}>
-        <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("onboarding.emptyBoardTitle")}</Text>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("onboarding.emptyBoardBody")}</Text>
-        <View style={{ flexDirection: "row", gap: space.xs, marginTop: space.xs }}>
-          <Button theme={theme} size="sm" variant="primary" label={t("onboarding.step3Action")} onPress={() => { dismiss(); onNewTask?.(); }} />
-        </View>
-      </View> : null}
-      {taxonomyQuery.data && !hasBoundPool ? <View style={{ borderWidth: hairline, borderStyle: "dashed", borderColor: colors.border, borderRadius: radius.md, padding: space.md, gap: space.xs }}>
-        <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("onboarding.emptyPoolTitle")}</Text>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("onboarding.emptyPoolBody")}</Text>
-        {onManage ? <View style={{ flexDirection: "row", gap: space.xs, marginTop: space.xs }}>
-          <Button theme={theme} size="sm" label={t("onboarding.checkPoolsAction")} onPress={manage} />
-        </View> : null}
-      </View> : null}
+      <ConfigChecklist theme={theme} />
       <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap" }}>
-        <Button theme={theme} label={t("onboarding.finish")} variant="primary" grow onPress={dismiss} />
+        <Button theme={theme} label={t("onboarding.finish")} variant="primary" grow onPress={onManage ? manage : dismiss} />
         <Button theme={theme} label={t("onboarding.dismiss")} variant="ghost" onPress={dismiss} />
       </View>
     </Modal.Content>

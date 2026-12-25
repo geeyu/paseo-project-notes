@@ -530,7 +530,7 @@ body { display:flex; flex-direction:column; height:100vh; overflow:hidden; }
 <body>
 <div class="bar"><h1 id="design-title">${L.designTitle}</h1><a id="open-direct" target="_blank" rel="noopener" hidden>${L.openInTab}</a><a href="index.html">${L.backToIndex}</a></div>
 <div id="boards"></div>
-<iframe id="stage" title="${L.stageTitle}"></iframe>
+<iframe id="stage" title="${L.stageTitle}" sandbox="allow-scripts"></iframe>
 <div id="empty" class="empty-state" hidden>${L.playerEmpty}</div>
 <script>
 window.__REPORT__ = ${safeJsonForScript({ title: snapshot.title, designs: data })};

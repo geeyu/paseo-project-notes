@@ -1,4 +1,4 @@
-import { deflateSync, unzipSync, zipSync, type Zippable } from "fflate";
+import { deflateSync, Unzip, UnzipInflate, zipSync, type UnzipFile, type Zippable } from "fflate";
 
 /** A file in a zip archive; `name` uses forward slashes. */
 export interface ZipEntry {
@@ -9,6 +9,8 @@ export interface ZipEntry {
 }
 
 const MIN_DOS_TIME = Date.UTC(1980, 0, 2);
+/** Small input slices bound worst-case single-chunk DEFLATE expansion (~4 MiB) before the byte cap aborts. */
+const STREAM_CHUNK_BYTES = 4 * 1024;
 
 /** A zip archive of the entries: deflated when that is smaller, stored otherwise; UTF-8 names. */
 export function writeZip(entries: readonly ZipEntry[]): Buffer {
@@ -50,7 +52,11 @@ function hasEocd(zip: Buffer): boolean {
   return false;
 }
 
-/** Reads the files of a zip archive written by `writeZip` or a common zip tool (stored or deflated). */
+/**
+ * Reads the files of a zip archive written by `writeZip` or a common zip tool (stored or deflated).
+ * Streams through `Unzip` + `UnzipInflate` in bounded slices and enforces per-file and total unpacked
+ * byte limits on every decompressed chunk so zip bombs with forged headers abort before OOM.
+ */
 export function readZip(
   zip: Buffer,
   limits: ReadZipLimits = { maxEntries: 5000, maxBytes: 200 * 1024 * 1024 },
@@ -60,58 +66,96 @@ export function readZip(
   const bytes = new Uint8Array(zip.buffer, zip.byteOffset, zip.byteLength);
   let seenTotal = 0;
   let declaredBytes = 0;
-  const order: Array<{ name: string; originalSize: number; mtime: number }> = [];
-
-  let unpacked: Record<string, Uint8Array>;
-  try {
-    unpacked = unzipSync(bytes, {
-      filter(file) {
-        seenTotal += 1;
-        if (seenTotal > limits.maxEntries) {
-          throw new Error(`The zip has more than ${limits.maxEntries} files`);
-        }
-        if (file.name.endsWith("/")) return false;
-        if (isUnsafeZipPath(file.name)) {
-          throw new Error(`The zip has a file outside its own folder: ${file.name}`);
-        }
-        if (file.compression !== 0 && file.compression !== 8) {
-          throw new Error(`${file.name} uses an unsupported zip compression`);
-        }
-        declaredBytes += file.originalSize;
-        if (declaredBytes > limits.maxBytes) {
-          throw new Error(`The zip unpacks to more than ${limits.maxBytes / 1024 / 1024} MB`);
-        }
-        order.push({
-          name: file.name,
-          originalSize: file.originalSize,
-          mtime: file.mtime instanceof Date && Number.isFinite(file.mtime.getTime()) ? file.mtime.getTime() : 0,
-        });
-        return true;
-      },
-    });
-  } catch (error) {
-    if (error instanceof Error && (
-      error.message.startsWith("The zip ") ||
-      error.message.includes("unsupported zip compression")
-    )) {
-      throw error;
-    }
-    const code = (error as { code?: number } | null)?.code;
-    if (code === 13) throw new Error("Not a zip archive");
-    throw new Error(`Broken zip archive: ${error instanceof Error ? error.message : String(error)}`);
-  }
-
   let actualBytes = 0;
+  let pendingFiles = 0;
+  let abortError: Error | null = null;
   const entries: ZipEntry[] = [];
-  for (const meta of order) {
-    const raw = unpacked[meta.name];
-    if (!raw) throw new Error(`${meta.name} is damaged in the zip`);
-    if (raw.length !== meta.originalSize) throw new Error(`${meta.name} is damaged in the zip`);
-    actualBytes += raw.length;
-    if (actualBytes > limits.maxBytes) {
-      throw new Error(`The zip unpacks to more than ${limits.maxBytes / 1024 / 1024} MB`);
+
+  const fail = (message: string): never => {
+    abortError = new Error(message);
+    throw abortError;
+  };
+
+  const unzipper = new Unzip((file: UnzipFile) => {
+    if (abortError) throw abortError;
+    seenTotal += 1;
+    if (seenTotal > limits.maxEntries) {
+      fail(`The zip has more than ${limits.maxEntries} files`);
     }
-    entries.push({ name: meta.name, data: Buffer.from(raw), mtime: meta.mtime });
+    if (file.name.endsWith("/")) return;
+    if (isUnsafeZipPath(file.name)) {
+      fail(`The zip has a file outside its own folder: ${file.name}`);
+    }
+    if (file.compression !== 0 && file.compression !== 8) {
+      fail(`${file.name} uses an unsupported zip compression`);
+    }
+    if (file.originalSize !== undefined) {
+      declaredBytes += file.originalSize;
+      if (declaredBytes > limits.maxBytes) {
+        fail(`The zip unpacks to more than ${limits.maxBytes / 1024 / 1024} MB`);
+      }
+    }
+
+    const mtime = file.mtime instanceof Date && Number.isFinite(file.mtime.getTime()) ? file.mtime.getTime() : 0;
+    const chunks: Buffer[] = [];
+    let entryBytes = 0;
+    let done = false;
+    pendingFiles += 1;
+
+    file.ondata = (err, data, final) => {
+      if (abortError) throw abortError;
+      if (err) {
+        fail(`Broken zip archive: ${err.message}`);
+      }
+      if (data && data.length > 0) {
+        entryBytes += data.length;
+        actualBytes += data.length;
+        if (actualBytes > limits.maxBytes) {
+          fail(`The zip unpacks to more than ${limits.maxBytes / 1024 / 1024} MB`);
+        }
+        if (file.originalSize !== undefined && entryBytes > file.originalSize) {
+          fail(`${file.name} is damaged in the zip`);
+        }
+        chunks.push(Buffer.from(data));
+      }
+      if (final) {
+        if (file.originalSize !== undefined && entryBytes !== file.originalSize) {
+          fail(`${file.name} is damaged in the zip`);
+        }
+        if (!done) {
+          done = true;
+          pendingFiles -= 1;
+          entries.push({ name: file.name, data: Buffer.concat(chunks, entryBytes), mtime });
+        }
+      }
+    };
+    file.start();
+  });
+  unzipper.register(UnzipInflate);
+
+  try {
+    for (let offset = 0; offset < bytes.length; offset += STREAM_CHUNK_BYTES) {
+      if (abortError) throw abortError;
+      const end = Math.min(offset + STREAM_CHUNK_BYTES, bytes.length);
+      unzipper.push(bytes.subarray(offset, end), end === bytes.length);
+      if (abortError) throw abortError;
+    }
+  } catch (error) {
+    const target = abortError ?? error;
+    if (target instanceof Error && (
+      target.message.startsWith("The zip ") ||
+      target.message.includes("unsupported zip compression") ||
+      target.message.includes("is damaged in the zip") ||
+      target.message.startsWith("Broken zip archive:")
+    )) {
+      throw target;
+    }
+    const code = (target as { code?: number } | null)?.code;
+    if (code === 13) throw new Error("Not a zip archive");
+    throw new Error(`Broken zip archive: ${target instanceof Error ? target.message : String(target)}`);
   }
+
+  if (abortError) throw abortError;
+  if (pendingFiles > 0) throw new Error("Broken zip archive: truncated entry");
   return entries;
 }

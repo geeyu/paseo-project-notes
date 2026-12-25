@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { DesignView } from "../../shared/canvas/rpc";
@@ -48,8 +48,11 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
     return appBoard?.id ?? htmlBoards[0]?.id ?? null;
   }, [htmlBoards, initialArtboardId]);
 
-  const [history, setHistory] = useState<string[]>(() => (firstId ? [firstId] : []));
-  const [cursor, setCursor] = useState(0);
+  const [nav, setNav] = useState<{ history: string[]; cursor: number }>(() => ({
+    history: firstId ? [firstId] : [],
+    cursor: 0,
+  }));
+  const { history, cursor } = nav;
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
   const [speed, setSpeed] = useState<number>(1);
   const [reduced, setReduced] = useState(false);
@@ -93,11 +96,14 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
 
   useEffect(() => {
     if (!firstId) return;
-    if (!history.length || !htmlBoards.some(board => board.id === history[cursor])) {
-      setHistory([firstId]);
-      setCursor(0);
-    }
-  }, [firstId, htmlBoards, history, cursor]);
+    setNav(prev => {
+      const current = prev.history[prev.cursor];
+      if (prev.history.length > 0 && current && htmlBoards.some(board => board.id === current)) {
+        return prev;
+      }
+      return { history: [firstId], cursor: 0 };
+    });
+  }, [firstId, htmlBoards]);
 
   const activeId = history[cursor] ?? firstId;
   const activeBoard: ArtboardItem | null = useMemo(
@@ -127,24 +133,23 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
     );
     if (!next) return;
     setPickerOpen(false);
-    setHistory(prev => {
-      const sliced = prev.slice(0, cursor + 1);
-      if (sliced[sliced.length - 1] === next.id) return sliced;
+    setNav(prev => {
+      const sliced = prev.history.slice(0, prev.cursor + 1);
+      if (sliced[sliced.length - 1] === next.id) return prev;
       const updated = [...sliced, next.id];
-      setCursor(updated.length - 1);
-      return updated;
+      return { history: updated, cursor: updated.length - 1 };
     });
-  }, [htmlBoards, cursor]);
+  }, [htmlBoards]);
 
   const goBack = useCallback(() => {
     setPickerOpen(false);
-    setCursor(prev => (prev > 0 ? prev - 1 : prev));
+    setNav(prev => (prev.cursor > 0 ? { ...prev, cursor: prev.cursor - 1 } : prev));
   }, []);
 
   const goForward = useCallback(() => {
     setPickerOpen(false);
-    setCursor(prev => (prev < history.length - 1 ? prev + 1 : prev));
-  }, [history.length]);
+    setNav(prev => (prev.cursor < prev.history.length - 1 ? { ...prev, cursor: prev.cursor + 1 } : prev));
+  }, []);
 
   const replay = useCallback(() => {
     postToFrame({ type: "motion", speed, reduced, replay: true });
@@ -161,9 +166,27 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
     postToFrame({ type: "motion", speed, reduced });
   }, [postToFrame, speed, reduced]);
 
-  // Listen for iframe runtime protocol messages (hello, ready, navigate, dc-state-update, Escape).
+  const handleDemoEscape = useCallback(() => {
+    if (inkRef.current && inkRef.current.getTool() !== "off") {
+      inkRef.current.setTool("off");
+      return;
+    }
+    if (pickerOpen) {
+      setPickerOpen(false);
+      return;
+    }
+    onExit();
+  }, [onExit, pickerOpen]);
+
+  // Listen for iframe runtime protocol messages (hello, ready, navigate, dc-state-update, Escape)
+  // and top-level demo shortcuts (Esc, L laser, D pen, C clear).
   useEffect(() => {
     if (Platform.OS !== "web" || typeof window === "undefined") return;
+    const isInputTarget = (target: EventTarget | null) => {
+      const el = target as HTMLElement | null;
+      const tag = el?.tagName ?? "";
+      return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el?.isContentEditable);
+    };
     const onMessage = (event: MessageEvent) => {
       const frameWin = iframeRef.current?.contentWindow;
       if (!frameWin || event.source !== frameWin) return;
@@ -189,22 +212,43 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
         sharedStateRef.current = { ...msg.state };
         setStateKeysCount(Object.keys(sharedStateRef.current).length);
       } else if (msg.type === "key" && msg.key === "Escape") {
-        onExit();
+        handleDemoEscape();
       }
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (event.key === "Escape") {
+        // Let higher-priority confirm dialogs, menus, or Paseo #overlay-root modals handle Escape first.
+        if (typeof document !== "undefined" && document.querySelector?.('[data-testid="confirm-backdrop"], #overlay-root [role="dialog"], #overlay-root [aria-modal="true"], #overlay-root [role="menu"], #overlay-root [role="listbox"]')) {
+          return;
+        }
         event.preventDefault();
-        onExit();
+        event.stopPropagation();
+        event.stopImmediatePropagation?.();
+        handleDemoEscape();
+        return;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey || isInputTarget(event.target)) return;
+      const lower = event.key.toLowerCase();
+      if (lower === "l") {
+        event.preventDefault();
+        toggleInk("laser");
+      } else if (lower === "d") {
+        event.preventDefault();
+        toggleInk("pen");
+      } else if (lower === "c" && (inkRef.current?.getTool() !== "off" || inkRef.current?.hasStrokes())) {
+        event.preventDefault();
+        inkRef.current?.clear();
       }
     };
     window.addEventListener("message", onMessage);
-    window.addEventListener("keydown", onKeyDown);
+    const keyTarget = typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : window;
+    keyTarget.addEventListener("keydown", onKeyDown as EventListener, false);
     return () => {
       window.removeEventListener("message", onMessage);
-      window.removeEventListener("keydown", onKeyDown);
+      keyTarget.removeEventListener("keydown", onKeyDown as EventListener, false);
     };
-  }, [linkTitles, navigateTo, onExit, postToFrame, reduced, speed]);
+  }, [handleDemoEscape, linkTitles, navigateTo, postToFrame, reduced, speed, toggleInk]);
 
   const srcDoc = useMemo(() => {
     if (!activeBoard?.html) return "";
@@ -236,12 +280,12 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
     label: string,
     active: boolean,
     onPress: () => void,
-    options?: { icon?: string; disabled?: boolean; danger?: boolean },
+    options?: { icon?: string; disabled?: boolean; danger?: boolean; ariaLabel?: string },
   ) => (
     <Pressable
       key={key}
       accessibilityRole="button"
-      accessibilityLabel={label}
+      accessibilityLabel={options?.ariaLabel ?? label}
       disabled={options?.disabled}
       onPress={onPress}
       style={({ pressed }) => ({
@@ -258,7 +302,7 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
       })}
     >
       {options?.icon ? <Icon name={options.icon} size={13} color={active ? accentText : colors.foregroundMuted} /> : null}
-      <Text style={{ color: active ? accentText : colors.foreground, fontSize: 12, fontWeight: active ? "600" : "500" }}>{label}</Text>
+      {label ? <Text style={{ color: active ? accentText : colors.foreground, fontSize: 12, fontWeight: active ? "600" : "500" }}>{label}</Text> : null}
     </Pressable>
   );
 
@@ -301,7 +345,8 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
           transform: [{ translateX: -140 }],
           width: 280,
           maxHeight: 280,
-          overflow: "scroll" as never,
+          overflowY: "auto" as never,
+          overflowX: "hidden" as never,
           padding: 6,
           gap: 2,
           borderRadius: 12,
@@ -329,7 +374,7 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
                   backgroundColor: selected ? accentSoft : pressed ? colors.surface2 : "transparent",
                 })}
               >
-                <Text style={{ width: 18, fontSize: 11, fontWeight: "700", color: selected ? accentText : muted, fontVariant: ["tabular-nums"] }}>
+                <Text style={{ width: 18, fontSize: 12, fontWeight: "700", color: selected ? accentText : muted, fontVariant: ["tabular-nums"] }}>
                   {String(index + 1).padStart(2, "0")}
                 </Text>
                 <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, fontWeight: selected ? "600" : "400", color: colors.foreground }}>
@@ -391,8 +436,8 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
             } as object}
           >
             {htmlBoards.length > 1 ? <>
-              {pillBtn("back", "", false, goBack, { icon: "ChevronLeft", disabled: cursor <= 0 })}
-              {pillBtn("fwd", "", false, goForward, { icon: "ChevronRight", disabled: cursor >= history.length - 1 })}
+              {pillBtn("back", "", false, goBack, { icon: "ChevronLeft", disabled: cursor <= 0, ariaLabel: t("demoHistoryBack") })}
+              {pillBtn("fwd", "", false, goForward, { icon: "ChevronRight", disabled: cursor >= history.length - 1, ariaLabel: t("demoHistoryForward") })}
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel={activeBoard.title}
@@ -400,7 +445,7 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
                 style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28, maxWidth: 160, paddingHorizontal: 8, borderRadius: 7, backgroundColor: colors.surface0, borderWidth: 1, borderColor: colors.border }}
               >
                 <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: 12, fontWeight: "600" }}>{activeBoard.title}</Text>
-                <Text style={{ color: muted, fontSize: 11 }}>▾</Text>
+                <Text style={{ color: muted, fontSize: 12 }}>▾</Text>
               </Pressable>
               <View style={{ width: 1, height: 16, backgroundColor: colors.border, marginHorizontal: 2 }} />
             </> : null}
@@ -422,7 +467,7 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
               <Pressable
                 key={hex}
                 accessibilityRole="button"
-                accessibilityLabel={hex}
+                accessibilityLabel={t("inkColorLabel", { color: hex })}
                 onPress={() => inkRef.current?.setColor(hex)}
                 style={{
                   width: 16,
@@ -441,7 +486,7 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
 
             {pillBtn("reset", stateKeysCount > 0 ? `${t("demoResetState")} (${stateKeysCount})` : t("demoResetState"), false, resetDemoState, { icon: "RefreshCw" })}
             {pillBtn("copy-demo", busy ? t("loading") : t("demoCopyLink"), false, onCopyDemoLink, { icon: "Link", disabled: busy })}
-            {pillBtn("collapse", "", false, () => { setPickerOpen(false); setCapsuleCollapsed(true); }, { icon: "ChevronDown" })}
+            {pillBtn("collapse", "", false, () => { setPickerOpen(false); setCapsuleCollapsed(true); }, { icon: "ChevronDown", ariaLabel: t("demoCollapseBar") })}
             {pillBtn("exit", t("demoExit"), false, onExit, { icon: "X" })}
           </View>
         )}

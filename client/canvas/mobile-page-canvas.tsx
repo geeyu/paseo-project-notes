@@ -178,12 +178,15 @@ export function PageCanvas({
             ) : null}
             {pins.map((comment) => {
               const dot = 24 / scale;
+              // Compensate for the parent scale transform so every 24×24 pin exposes a >= 44px touch target.
+              const pinHitSlop = Math.ceil(10 / Math.max(scale, 0.1));
               const box = comment.anchor.rect;
               return (
                 <Pressable
                   key={comment.id}
                   accessibilityRole="button"
                   accessibilityLabel={labels.commentPin(comment.number)}
+                  hitSlop={pinHitSlop}
                   onPress={() => onOpenComment(comment)}
                   style={{
                     position: "absolute",

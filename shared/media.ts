@@ -44,10 +44,6 @@ export function parseMediaRef(ref: string): MediaRef | null {
   return match ? { hash: match[1]!, extension: match[2] as MediaExtension } : null;
 }
 
-export function mediaRef(hash: string, extension: MediaExtension): string {
-  return `${MEDIA_DIR}/${hash}.${extension}`;
-}
-
 export type BodySegment = { kind: "text"; text: string } | { kind: "image"; ref: string; alt: string };
 
 /** Splits a body into text and image segments. References that fail the strict shape stay text. */

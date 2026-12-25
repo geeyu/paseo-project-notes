@@ -1,8 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
-/** Increment when the stub / chunk interface changes. Only function default exports survive Hermes interop. */
-export const CLIENT_CHUNK_API = 1;
 export interface ClientChunkManifest { name: string; hash: string; api: number; bytes: number }
 
 export function createClientChunkRpc(name: string, names: readonly [string, ...string[]]) {

@@ -32,14 +32,16 @@ import {
   updateComment,
   watchDesign,
 } from "../../shared/canvas/rpc";
-import { assertSafeSegment, designLibraryRoot, listRevisionSnapshots, resolveRevisionSnapshotDir, restoreDesignSnapshot, snapshotDesign, trashLibraryDesign } from "../design-library";
+import { assertSafeSegment, designLibraryRoot, listRevisionSnapshots, readDesignMeta, resolveRevisionSnapshotDir, restoreDesignSnapshot, snapshotDesign, trashLibraryDesign } from "../design-library";
 import { revisionIdSchema } from "../../shared/canvas/design";
+import { designRef } from "../../shared/links";
 import {
   ITEM_LABEL,
   resolveTaskDevAgents,
   type DevAgentLaunchRecord,
   type TaskAgentEntry,
 } from "../dev-agents";
+import type { LinkStore } from "../links";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { DeferredSend } from "../deferred-send";
 import { pluginDataRoot } from "../store";
@@ -62,6 +64,8 @@ export interface CanvasHandlerOptions {
   deferredSend?: Pick<DeferredSend, "enqueue">;
   /** Reads the active workflow config so design handoff carries configured implement-stage skill pointers. */
   readWorkflowConfig?: () => Promise<WorkflowConfig>;
+  /** First-class links.json store so independent dsn-* designs resolve linked tasks for dev-agent sync. */
+  links?: LinkStore;
 }
 
 /** Agents labelled with a task, read from the daemon directory; an unavailable directory yields none. */
@@ -105,6 +109,54 @@ async function scanLaunchRecords(): Promise<DevAgentLaunchRecord[]> {
 
 function noteIdFromDesignKey(key: string | null): string | null {
   return key?.startsWith("note-") ? key.slice("note-".length) : null;
+}
+
+/** Resolves task ids linked to a design: links.json -> design-meta.json -> legacy note-<itemId> key. */
+async function resolveLinkedTaskIds(key: string | null, slug: string, links?: LinkStore): Promise<string[]> {
+  if (!key) return [];
+  const ref = designRef(key, slug);
+  if (links) {
+    const index = await links.snapshotIndex().catch(() => null);
+    const linked = index?.tasksByDesign.get(ref) ?? [];
+    if (linked.length > 0) {
+      const ordered = [...linked.filter((entry) => entry.role === "primary"), ...linked.filter((entry) => entry.role !== "primary")];
+      return [...new Set(ordered.map((entry) => entry.taskId))];
+    }
+  }
+  const meta = await readDesignMeta().catch(() => ({} as Record<string, { noteId?: string | null }>));
+  const metaNoteId = meta[ref]?.noteId?.trim();
+  if (metaNoteId) return [metaNoteId];
+  const fallback = noteIdFromDesignKey(key);
+  return fallback ? [fallback] : [];
+}
+
+async function resolveDevAgentsForTasks(
+  itemIds: readonly string[],
+  paseo: unknown,
+  readLaunches: () => Promise<DevAgentLaunchRecord[]>,
+  listActive?: (paseo: unknown) => Promise<Set<string> | null>,
+) {
+  if (itemIds.length === 0) return [];
+  const [records, activeAgentIds] = await Promise.all([
+    readLaunches(),
+    listActive ? listActive(paseo).catch(() => null) : Promise.resolve(null),
+  ]);
+  const seen = new Set<string>();
+  const resolved: ReturnType<typeof resolveTaskDevAgents> = [];
+  for (const itemId of itemIds) {
+    const agents = resolveTaskDevAgents({
+      itemId,
+      launchRecords: records,
+      taskAgents: await taskAgents(paseo, itemId),
+      activeAgentIds,
+    });
+    for (const agent of agents) {
+      if (seen.has(agent.agentId)) continue;
+      seen.add(agent.agentId);
+      resolved.push(agent);
+    }
+  }
+  return resolved;
 }
 
 /** The library key for a workspace's design folder. */
@@ -266,21 +318,13 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       };
     }
     const view = await store.viewDesign(root, slug);
-    const itemId = noteIdFromDesignKey(libraryKeyFor(root, workspaceId));
-    const activeAgentIds = itemId && options.listActiveAgentIds ? await options.listActiveAgentIds(paseo).catch(() => null) : null;
-    const devAgents = itemId
-      ? resolveTaskDevAgents({
-          itemId,
-          launchRecords: await launchRecords(),
-          taskAgents: await taskAgents(paseo, itemId),
-          activeAgentIds,
-        }).map((agent) => ({
-          agentId: agent.agentId,
-          title: agent.title ?? agent.agentId,
-          status: agent.status ?? "unknown",
-          syncedVersion: syncedVersionOf(view.workflow, agent.agentId),
-        }))
-      : [];
+    const itemIds = await resolveLinkedTaskIds(libraryKeyFor(root, workspaceId), slug, options.links);
+    const devAgents = (await resolveDevAgentsForTasks(itemIds, paseo, launchRecords, options.listActiveAgentIds)).map((agent) => ({
+      agentId: agent.agentId,
+      title: agent.title ?? agent.agentId,
+      status: agent.status ?? "unknown",
+      syncedVersion: syncedVersionOf(view.workflow, agent.agentId),
+    }));
     return { ...view, devAgents };
   });
 
@@ -442,7 +486,9 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
 
   server.handle(submitReview, async ({ workspaceId, slug }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
-    const workflow = await store.submitReview(root, slug, new Date(now()).toISOString());
+    const ts = now();
+    const workflow = await store.submitReview(root, slug, new Date(ts).toISOString());
+    await store.captureRevisionSnapshot(root, slug, { trigger: "review", now: ts }).catch(() => null);
 
     return { workflow };
   });
@@ -516,7 +562,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(syncRevisionToDev, async ({ workspaceId, slug, baselineVersion, targetAgentId, requestId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const key = libraryKeyFor(root, workspaceId);
-    const itemId = noteIdFromDesignKey(key);
+    const itemIds = await resolveLinkedTaskIds(key, slug, options.links);
     const lockFile = externalLockFile(designDir(root, slug, key ?? undefined), "revision-sync");
     return withPathLock(lockFile, async () => {
       const [workflow, read] = await Promise.all([store.readWorkflow(root, slug), store.readManifest(root, slug)]);
@@ -535,10 +581,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       // An explicit target is authoritative: send only to that conversation, never to a historical dev agent.
       let targetId = targetAgentId;
       if (!targetId) {
-        const activeAgentIds = itemId && options.listActiveAgentIds ? await options.listActiveAgentIds(paseo).catch(() => null) : null;
-        const agents = itemId
-          ? resolveTaskDevAgents({ itemId, launchRecords: await launchRecords(), taskAgents: await taskAgents(paseo, itemId), activeAgentIds })
-          : [];
+        const agents = await resolveDevAgentsForTasks(itemIds, paseo, launchRecords, options.listActiveAgentIds);
         targetId = agents[0]?.agentId;
       }
       if (!targetId) {

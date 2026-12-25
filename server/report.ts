@@ -15,7 +15,11 @@ import { injectDesignShareFrameScript, renderDemoRedirectHtml } from "../shared/
 import type { BoardItem, BoardSnapshot } from "../shared/schema";
 import { atomicWriteJson } from "./atomic-io";
 import { assertSafeSegment, copyDesignTree, DesignLibrary, readDesignState } from "./design-library";
-import { ensureHubServer, listShareHostCandidates, readReportServerState, readShareConfig, selectReportHost, stopHubProcess, verifyReportServer } from "./report-server";
+import { withFileLock } from "./file-lock";
+import {
+  ensureHubServer, listShareHostCandidates, readReportServerState, readShareConfig, selectReportHost, stopHubProcess,
+  verifyReportServer, withHubLock,
+} from "./report-server";
 import { BoardStore, paseoHome, pluginDataRoot } from "./store";
 
 /** A design file over this size is left out of an export bundle; a single copy will never bloat a share. */
@@ -146,8 +150,18 @@ interface LaunchJournalRow {
 async function readLaunchJournals(root: string): Promise<LaunchJournalRow[]> {
   const folder = path.join(root, "launches");
   const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
+  const jsonEntries = entries.filter(item => item.isFile() && item.name.endsWith(".json"));
+  const withMtime = await Promise.all(
+    jsonEntries.map(async entry => {
+      const info = await stat(path.join(folder, entry.name)).catch(() => null);
+      return { name: entry.name, mtimeMs: info?.mtimeMs ?? 0 };
+    }),
+  );
+  // Keep the 200 most recently updated launch files, then iterate in stable name order.
+  withMtime.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+  const selected = withMtime.slice(0, 200).sort((a, b) => a.name.localeCompare(b.name));
   const launches: LaunchJournalRow[] = [];
-  for (const entry of entries.filter(item => item.isFile() && item.name.endsWith(".json")).sort((a, b) => a.name.localeCompare(b.name)).slice(0, 200)) {
+  for (const entry of selected) {
     const raw = await readFile(path.join(folder, entry.name), "utf8").catch(() => null);
     if (!raw) continue;
     let parsed: unknown;
@@ -521,8 +535,12 @@ const recordQueues = new Map<string, Promise<unknown>>();
 function withRecordsLock<T>(root: string, work: () => Promise<T>): Promise<T> {
   const key = path.resolve(root);
   const previous = recordQueues.get(key) ?? Promise.resolve();
-  const run = previous.catch(() => undefined).then(work);
-  recordQueues.set(key, run.then(() => undefined, () => undefined));
+  const run = previous.catch(() => undefined).then(() =>
+    withFileLock(`${exportRecordsFile(key)}.lock`, () => work()),
+  );
+  const tail = run.then(() => undefined, () => undefined);
+  recordQueues.set(key, tail);
+  tail.then(() => { if (recordQueues.get(key) === tail) recordQueues.delete(key); });
   return run;
 }
 
@@ -802,11 +820,13 @@ export async function buildExport(input: ReportExportRequestInput, deps: BuildEx
     if (request.include.launches) launches = await (deps.loadLaunches ?? defaultLoadLaunches)(root);
   }
 
+  const EXPORT_DESIGN_EXCLUDES = ["comments.json", "workflow.json", "reports.json", "reports", "tweaks.json", "design.json"] as const;
   await mkdir(exportDir, { recursive: true });
   for (const design of designsToCopy) {
     await copyDesignTree(design.sourceDir, path.join(exportDir, "designs", design.target), {
       maxFileBytes: EXPORT_DESIGN_MAX_FILE_BYTES,
       maxTotalBytes: EXPORT_DESIGN_MAX_TOTAL_BYTES,
+      exclude: EXPORT_DESIGN_EXCLUDES,
     });
   }
   // Instrument only the exported HTML copies (never source designs or library snapshots) so the sandboxed
@@ -1007,11 +1027,16 @@ export async function stopExport(id: string, options: ExportRecordOptions & { st
   const root = recordRoot(options);
   const stopped = await updateExportRecord(id, { status: "stopped" }, { root });
   if (!stopped) throw new Error(`找不到导出记录：${id}`); // i18n-ignore
-  const remaining = (await listExportRecords({ root })).filter(record => record.status === "serving");
-  let serverStopped = false;
-  if (remaining.length === 0) {
-    try { await (options.stopHub ?? stopHubProcess)(root); serverStopped = true; } catch { serverStopped = false; }
-  }
+  const serverStopped = await withHubLock(root, async () => {
+    const remaining = (await listExportRecords({ root })).filter(record => record.status === "serving");
+    if (remaining.length > 0) return false;
+    try {
+      await (options.stopHub ?? stopHubProcess)(root);
+      return true;
+    } catch {
+      return false;
+    }
+  });
   return { id, status: "stopped", serverStopped };
 }
 

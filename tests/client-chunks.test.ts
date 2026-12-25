@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { build } from "esbuild";
 import * as paseoPlugin from "@getpaseo/plugin";
 import * as reactQuery from "@tanstack/react-query";
 import * as react from "react";
@@ -9,6 +10,8 @@ import { describe, expect, it } from "vitest";
 import * as zod from "zod";
 // @ts-expect-error - plain ESM build script, no type declarations.
 import { renderChunk, root } from "../scripts/build-client-chunks.mjs";
+import { PREVIEW_SOURCE } from "../client/canvas/generated/preview-source";
+import { RUNTIME_SOURCE } from "../client/canvas/generated/runtime-source";
 import { CANVAS_CHUNK } from "../shared/generated/canvas-chunk-manifest";
 import { DESIGN_CHUNK } from "../shared/generated/design-chunk-manifest";
 import { PROMPT_CHUNK } from "../shared/generated/prompt-chunk-manifest";
@@ -40,6 +43,29 @@ function hasAsyncKeyword(source: string): boolean {
 }
 
 describe("client chunks", () => {
+  it("iframe runtimes: committed runtime-source.ts and preview-source.ts match live esbuild output", async () => {
+    const runtimes = [
+      { entry: "client/canvas/iframe-runtime/desktop.ts", committed: RUNTIME_SOURCE, name: "RUNTIME_SOURCE" },
+      { entry: "client/canvas/iframe-runtime/mobile.ts", committed: PREVIEW_SOURCE, name: "PREVIEW_SOURCE" },
+    ] as const;
+    for (const rt of runtimes) {
+      const result = await build({
+        absWorkingDir: root,
+        entryPoints: [rt.entry],
+        bundle: true,
+        write: false,
+        format: "iife",
+        platform: "browser",
+        target: ["es2020"],
+        minify: true,
+        keepNames: false,
+        logLevel: "warning",
+      });
+      const expected = result.outputFiles[0]!.text.trimEnd();
+      expect(rt.committed, `${rt.name} drifted from ${rt.entry}; run npm run build:client`).toBe(expected);
+    }
+  });
+
   for (const chunk of chunks) {
     it(`${chunk.name}: committed bundle matches the source and its manifest`, async () => {
       const committed = await readFile(join(root, "server", "generated", `${chunk.name}-chunk.txt`), "utf8");

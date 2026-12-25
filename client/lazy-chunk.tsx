@@ -89,7 +89,7 @@ export function lazySurfaces(client: PluginClientContext, options: Options): Laz
   const surface = (id: string) => function LazySurface(props: any) {
     const [state, setState] = useState<{ Component?: ComponentType<any>; error?: string }>(() => ({ Component: loader.peek()?.[id] }));
     const [attempt, setAttempt] = useState(0);
-    const version = useTextVersion();
+    useTextVersion();
     useEffect(() => {
       if (state.Component) return;
       let live = true;
@@ -98,7 +98,7 @@ export function lazySurfaces(client: PluginClientContext, options: Options): Laz
       }, (error: unknown) => { if (live) setState({ error: error instanceof Error ? error.message : String(error) }); });
       return () => { live = false; };
     }, [attempt]);
-    if (state.Component) return createElement(state.Component, { ...props, key: version });
+    if (state.Component) return createElement(state.Component, props);
     const colors = props.theme?.colors ?? {};
     return <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 10, padding: 16 }}>
       {state.error ? <><Text selectable style={{ color: colors.foreground }}>{t("kitLazy.failed", { label: loader.label(), error: state.error })}</Text>

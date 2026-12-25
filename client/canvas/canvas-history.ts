@@ -12,6 +12,7 @@ export interface HistoryDeps {
   toast(message: string): void;
   loadDesign(): Promise<void>;
   setBoardPosition(board: Board, position: { x: number; y: number } | null): void;
+  isDestroyed?(): boolean;
 }
 
 export interface CanvasHistoryController {
@@ -48,6 +49,7 @@ export function createCanvasHistory(deps: HistoryDeps): CanvasHistoryController 
         board.selfVersion = result.version;
         return true;
       } catch (error) {
+        if (deps.isDestroyed?.()) return false;
         revert();
         const message = describeError(error);
         deps.toast(/changed on disk/.test(message) ? t(errors.conflict, { file: board.view.file }) : t(errors.failed, { error: message }));
@@ -81,10 +83,13 @@ export function createCanvasHistory(deps: HistoryDeps): CanvasHistoryController 
   async function flush(key: string): Promise<void> {
     const entry = pendingMoves.get(key);
     if (!entry) return;
+    clearTimeout(entry.timer);
     pendingMoves.delete(key);
     if (await writeElement(entry.board, entry.dcId, entry.after, entry.before)) {
-      undoStack.push({ kind: "element", boardId: entry.board.view.id, dcId: entry.dcId, before: entry.before, after: entry.after });
-      redoStack.length = 0;
+      if (!deps.isDestroyed?.()) {
+        undoStack.push({ kind: "element", boardId: entry.board.view.id, dcId: entry.dcId, before: entry.before, after: entry.after });
+        redoStack.length = 0;
+      }
     }
   }
 

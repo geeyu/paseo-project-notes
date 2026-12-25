@@ -1,21 +1,17 @@
 import { t } from "../shared/text";
 import { createHash } from "node:crypto";
-import pTimeout from "p-timeout";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { getInboxDescription, INBOX_PROJECT_ID, type BoardProject, type DashboardUpdate, type UnavailableBoard } from "../shared/board";
 import type { BoardStore } from "./store";
+import { withTimeout } from "./timeout";
+
+export { withTimeout };
 
 type Paseo = PluginHandlerContext["paseo"];
 export type PaseoProject = Awaited<ReturnType<Paseo["projects"]["list"]>>["projects"][number];
 const PROJECTS_KEY = "\u0000projects";
 const UNAVAILABLE_KEY = "\u0000unavailable:";
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-
-/** Rejects after `ms`; the underlying call keeps running but no longer holds the RPC. */
-export function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  if (!Number.isFinite(ms)) return promise;
-  return pTimeout(promise, { milliseconds: Math.max(0, ms), message: new Error(message) });
-}
 
 /**
  * Paseo project list shared by every RPC. `project.update` events invalidate it immediately;

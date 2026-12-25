@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
-import { mkdir } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { withFileLock } from "./file-lock";
+import { pluginDataRoot } from "./store";
 
 /**
  * Serializes work on one path inside this process and, through a lock file beside it, across processes.
@@ -11,21 +11,25 @@ import { withFileLock } from "./file-lock";
 const queues = new Map<string, Promise<void>>();
 
 /**
- * Places a lock file outside the target directory so locking a missing/restored design never creates
- * ghost folders inside the design library and survives atomic directory swaps.
+ * Places a lock file outside the target directory under the user-private plugin data root so locking a
+ * missing/restored design never creates ghost folders inside the design library and survives atomic swaps.
  */
-export function externalLockFile(targetDir: string, purpose: string): string {
+export function externalLockFile(targetDir: string, purpose: string, env: Record<string, string | undefined> = process.env): string {
   const hash = createHash("sha256").update(path.resolve(targetDir)).digest("hex").slice(0, 24);
   const safePurpose = purpose.replace(/[^a-zA-Z0-9._-]/g, "_");
-  return path.join(tmpdir(), "paseo-project-notes-locks", `${hash}.${safePurpose}.lock`);
+  return path.join(pluginDataRoot(env), ".locks", `${hash}.${safePurpose}.lock`);
 }
 
-export async function withPathLock<T>(lockFile: string, task: () => Promise<T>): Promise<T> {
+export async function withPathLock<T>(lockFile: string, task: (owned: () => Promise<void>) => Promise<T>): Promise<T> {
   const key = path.resolve(lockFile);
   const previous = queues.get(key) ?? Promise.resolve();
   const run = previous.then(async () => {
-    await mkdir(path.dirname(key), { recursive: true, mode: 0o700 });
-    return withFileLock(key, async () => task());
+    const dir = path.dirname(key);
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    if (path.basename(dir) === ".locks") {
+      await chmod(dir, 0o700).catch(() => undefined);
+    }
+    return withFileLock(key, owned => task(owned));
   });
   const tail = run.then(() => undefined, () => undefined);
   queues.set(key, tail);

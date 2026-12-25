@@ -122,6 +122,76 @@ const HTML_CSP_BASE = [
 /** Top-level share page cannot be framed by any site; embedded artboard HTML may only be framed same-origin. */
 const HTML_TOP_CSP = [...HTML_CSP_BASE, "frame-ancestors 'none'"].join("; ");
 const HTML_FRAME_CSP = [...HTML_CSP_BASE, "frame-ancestors 'self'"].join("; ");
+/** Design artboard HTML served under /s/<shareId>/designs/** runs in an opaque sandbox with scripts only. */
+const HTML_DESIGN_ARTBOARD_CSP = [...HTML_CSP_BASE, "sandbox allow-scripts", "frame-ancestors 'self'"].join("; ");
+
+const STATIC_ALLOWED_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+const MAX_HEALTH_BODY_BYTES = 4 * 1024;
+
+interface HostAllowlistOptions {
+  host?: string;
+  bindHost?: string;
+  root?: string;
+}
+
+/** Parses and validates an HTTP Host header, rejecting whitespace, path/userinfo characters, or invalid ports. */
+function parseHostHeader(raw: string | undefined): { hostname: string; hostHeader: string } | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 255 || /[\s\\/@\u0000-\u001f\u007f]/.test(trimmed)) return null;
+  const ipv6 = /^\[([0-9a-fA-F:]+)\](?::(\d{1,5}))?$/.exec(trimmed);
+  if (ipv6) {
+    if (ipv6[2] !== undefined) {
+      const port = Number(ipv6[2]);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    }
+    const hostname = `[${ipv6[1]!.toLowerCase()}]`;
+    return { hostname, hostHeader: ipv6[2] ? `${hostname}:${ipv6[2]}` : hostname };
+  }
+  const regular = /^([A-Za-z0-9.-]+)(?::(\d{1,5}))?$/.exec(trimmed);
+  if (!regular) return null;
+  if (regular[2] !== undefined) {
+    const port = Number(regular[2]);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  }
+  const hostname = regular[1]!.toLowerCase();
+  if (hostname.startsWith(".") || hostname.endsWith(".") || hostname.includes("..")) return null;
+  return { hostname, hostHeader: regular[2] ? `${hostname}:${regular[2]}` : hostname };
+}
+
+function extractCustomOriginHostname(origin: string | undefined): string | null {
+  const trimmed = origin?.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(/^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`);
+    return parsed.hostname ? parsed.hostname.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
+function localActiveIPv4s(): Set<string> {
+  const addrs = new Set<string>();
+  for (const entries of Object.values(networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (entry.family === "IPv4" && entry.address) addrs.add(entry.address.toLowerCase());
+    }
+  }
+  return addrs;
+}
+
+async function isAllowedRequestHost(hostname: string, options: HostAllowlistOptions): Promise<boolean> {
+  if (STATIC_ALLOWED_HOSTS.has(hostname)) return true;
+  if (options.host && options.host.trim().toLowerCase() === hostname) return true;
+  if (options.bindHost && options.bindHost !== "0.0.0.0" && options.bindHost.trim().toLowerCase() === hostname) return true;
+  if (options.bindHost === "0.0.0.0" && localActiveIPv4s().has(hostname)) return true;
+  if (options.root) {
+    const config = await readShareConfig(options.root).catch(() => null);
+    const customHost = extractCustomOriginHostname(config?.customOrigin);
+    if (customHost && customHost === hostname) return true;
+  }
+  return false;
+}
 
 function sendText(res: ServerResponse, status: number, text: string, extra?: Record<string, string>): void {
   res.statusCode = status;
@@ -132,7 +202,7 @@ function sendText(res: ServerResponse, status: number, text: string, extra?: Rec
 }
 
 type DirResolver = (shareId: string) => Promise<string | null> | string | null;
-type HubIndexRenderer = (req: IncomingMessage) => Promise<string>;
+type HubIndexRenderer = (req: IncomingMessage, validatedHost: string) => Promise<string>;
 
 const sirvCache = new LRUCache<string, ReturnType<typeof sirv>>({ max: 64 });
 
@@ -150,7 +220,8 @@ function staticHandlerFor(rootReal: string): ReturnType<typeof sirv> {
         res.setHeader("Content-Type", type);
         if (type.startsWith("text/html")) {
           const topLevel = pathname === "/" || pathname === "/index.html";
-          res.setHeader("Content-Security-Policy", topLevel ? HTML_TOP_CSP : HTML_FRAME_CSP);
+          const designArtboard = pathname.startsWith("/designs/") && /\.html?$/i.test(pathname);
+          res.setHeader("Content-Security-Policy", topLevel ? HTML_TOP_CSP : designArtboard ? HTML_DESIGN_ARTBOARD_CSP : HTML_FRAME_CSP);
         }
       },
     });
@@ -229,9 +300,18 @@ async function inlineLocalStylesheets(html: string, htmlFile: string, rootReal: 
   return out;
 }
 
-function createRequestHandler(resolveDir: DirResolver, renderHubIndex?: HubIndexRenderer) {
+function createRequestHandler(
+  resolveDir: DirResolver,
+  renderHubIndex?: HubIndexRenderer,
+  hostOptions: HostAllowlistOptions = {},
+) {
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     applyBaseHeaders(res);
+    const parsedHost = parseHostHeader(req.headers.host);
+    if (!parsedHost || !(await isAllowedRequestHost(parsedHost.hostname, hostOptions))) {
+      sendText(res, 403, "Forbidden\n");
+      return;
+    }
     const method = (req.method ?? "GET").toUpperCase();
     if (method !== "GET" && method !== "HEAD") {
       sendText(res, 405, "Method Not Allowed\n", { Allow: "GET, HEAD" });
@@ -260,7 +340,7 @@ function createRequestHandler(resolveDir: DirResolver, renderHubIndex?: HubIndex
         return;
       }
       if (rawPath === "/" || rawPath === "/index.html" || rawPath === "/s/" || rawPath === "/s/index.html") {
-        const html = await renderHubIndex(req);
+        const html = await renderHubIndex(req, parsedHost.hostHeader);
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/html; charset=utf-8");
         res.setHeader("Content-Security-Policy", HTML_TOP_CSP);
@@ -336,9 +416,11 @@ function createRequestHandler(resolveDir: DirResolver, renderHubIndex?: HubIndex
       const rawHtml = await readFile(file, "utf8").catch(() => null);
       if (rawHtml !== null) {
         const html = await inlineLocalStylesheets(rawHtml, file, rootReal);
+        const normalizedRel = path.relative(rootReal, file).split(path.sep).join("/");
+        const isDesignArtboardHtml = normalizedRel.startsWith("designs/") && /\.html?$/i.test(normalizedRel);
         res.statusCode = 200;
         res.setHeader("Content-Type", "text/html; charset=utf-8");
-        res.setHeader("Content-Security-Policy", HTML_FRAME_CSP);
+        res.setHeader("Content-Security-Policy", isDesignArtboardHtml ? HTML_DESIGN_ARTBOARD_CSP : HTML_FRAME_CSP);
         if (method === "HEAD") { res.end(); return; }
         res.end(html);
         return;
@@ -454,7 +536,9 @@ export async function createReportServer(options: ReportServerOptions): Promise<
   const port = await resolvePort(host, options.port);
   const shareId = options.shareId ?? randomBytes(16).toString("hex");
   if (!SHARE_ID.test(shareId)) throw new Error("shareId 必须是 32 位小写十六进制字符串（128 bit）"); // i18n-ignore
-  const server = http.createServer(createRequestHandler(shareIdValue => shareIdValue === shareId ? dir : null));
+  const server = http.createServer(
+    createRequestHandler(shareIdValue => shareIdValue === shareId ? dir : null, undefined, { host, bindHost: host }),
+  );
   const actualPort = await listenOn(server, host, port);
   return {
     url: `http://${host}:${actualPort}/s/${shareId}/`,
@@ -534,14 +618,16 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
   const bindHost = desiredHubBindHost(host, options.allowAllInterfaces === true);
   const port = await resolvePortForBind(bindHost, options.port);
   let actualPort = 0;
-  const renderHubIndex: HubIndexRenderer = async (req) => {
+  const renderHubIndex: HubIndexRenderer = async (req, validatedHost) => {
     const items = await collectHubItems(root);
-    const reqHost = typeof req.headers.host === "string" && req.headers.host.trim() ? req.headers.host.trim() : `${host}:${actualPort}`;
+    const trustedHost = validatedHost || `${host}:${actualPort}`;
     const rawPath = (req.url ?? "/").split("?")[0] ?? "/";
     const sharePrefix = rawPath === "/s/" || rawPath === "/s/index.html" ? "" : "s/";
-    return renderShareHubHtml(items, { baseUrl: `http://${reqHost}`, sharePrefix });
+    return renderShareHubHtml(items, { baseUrl: `http://${trustedHost}`, sharePrefix });
   };
-  const server = http.createServer(createRequestHandler(shareId => resolveServingDir(root, shareId), renderHubIndex));
+  const server = http.createServer(
+    createRequestHandler(shareId => resolveServingDir(root, shareId), renderHubIndex, { host, bindHost, root }),
+  );
   actualPort = await listenOn(server, bindHost, port);
   return {
     baseUrl: `http://${host}:${actualPort}`,
@@ -667,8 +753,20 @@ export async function verifyReportServer(
     };
     const req = http.get({ host: target, port, path: HEALTH_PATH, timeout: timeoutMs }, res => {
       const chunks: Buffer[] = [];
-      res.on("data", chunk => chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
+      let totalBytes = 0;
+      res.on("data", chunk => {
+        if (settled) return;
+        const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+        totalBytes += buf.length;
+        if (totalBytes > MAX_HEALTH_BODY_BYTES) {
+          req.destroy();
+          finish(false);
+          return;
+        }
+        chunks.push(buf);
+      });
       res.on("end", () => {
+        if (settled) return;
         try {
           const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { service?: unknown; pid?: unknown };
           const pidOk = options.expectedPid === undefined || parsed.pid === undefined || parsed.pid === options.expectedPid;
@@ -755,8 +853,13 @@ export interface HubStatus {
 
 const NODE_BIN = process.platform === "win32" ? "node.exe" : "node";
 const EXTRA_NODE_DIRS = process.platform === "win32" ? [] : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"];
-const HUB_LOCK_FILE = ".report-hub.lock";
+export const HUB_LOCK_FILE = ".report-hub.lock";
 const ensureInFlight = new Map<string, Promise<HubStatus>>();
+
+/** Runs a hub lifecycle mutation under the shared cross-process lock file for `root`. */
+export function withHubLock<T>(root: string, fn: () => Promise<T>, options?: { waitMs?: number }): Promise<T> {
+  return withFileLock(path.join(path.resolve(root), HUB_LOCK_FILE), () => fn(), options);
+}
 
 async function isExecutableFile(candidate: string): Promise<boolean> {
   try {
@@ -799,6 +902,70 @@ export async function resolveHubNodeRuntime(
   return { command: execPath, env: { ...env, ELECTRON_RUN_AS_NODE: "1" } };
 }
 
+/** Assumes the caller already holds `HUB_LOCK_FILE` for `root`. */
+async function ensureHubServerUnlocked(options: EnsureHubOptions): Promise<HubStatus> {
+  const root = path.resolve(options.root);
+  const host = assertBindHost(options.host);
+  const allowAllInterfaces = options.allowAllInterfaces === true;
+  const desiredBind = desiredHubBindHost(host, allowAllInterfaces);
+  const port = options.port === undefined ? undefined : validatePort(options.port);
+  const waitMs = options.waitMs ?? 8000;
+
+  const existing = await readReportServerState(root);
+  const existingBind = existing ? existing.bindHost ?? (existing.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0") : null;
+  if (existing && existing.host === host && existingBind === desiredBind && (port === undefined || port === 0 || existing.port === port) && await verifyReportServer(existing.host, existing.port, 800, { bindHost: existingBind, expectedPid: existing.pid })) {
+    return { host: existing.host, bindHost: existingBind, port: existing.port, reused: true };
+  }
+  const script = options.cliPath ?? process.argv[1];
+  if (!script || !/\.[cm]?[jt]s$/.test(script) || !(await stat(script).then(s => s.isFile(), () => false))) throw new Error("无法定位 notes CLI 入口，不能启动局域网服务"); // i18n-ignore
+  if (existing) await stopHubProcess(root).catch(() => undefined);
+  await mkdir(root, { recursive: true });
+  const readyFile = path.join(tmpdir(), `pn-report-ready-${randomUUID()}.json`);
+  const hostArgs = host === "127.0.0.1" ? ["--host", host, "--local"] : ["--host", host, ...(allowAllInterfaces ? ["--all-interfaces"] : [])];
+  const targetPort = port === undefined ? await pickReportPort(desiredBind) : port;
+  const runtime = await resolveHubNodeRuntime();
+  const child = spawn(runtime.command, [script, "report", "serve", "--root", root, ...hostArgs, "--port", String(targetPort), "--ready-file", readyFile], {
+    detached: true,
+    stdio: "ignore",
+    env: runtime.env,
+  });
+  let exited: number | null = null;
+  const spawnErrors: Error[] = [];
+  child.once("exit", code => { exited = code ?? 1; });
+  child.once("error", error => { spawnErrors.push(error); });
+  child.unref();
+  const deadline = Date.now() + waitMs;
+  while (Date.now() < deadline) {
+    if (spawnErrors.length) throw new Error(`启动局域网服务失败：${spawnErrors[0]!.message}`); // i18n-ignore
+    if (exited !== null) {
+      await unlink(readyFile).catch(() => undefined);
+      throw new Error(`局域网服务启动失败（退出码 ${exited}）`); // i18n-ignore
+    }
+    const raw = await readFile(readyFile, "utf8").catch(() => null);
+    if (raw) {
+      try {
+        const parsed = readyFileSchema.safeParse(JSON.parse(raw));
+        if (parsed.success) {
+          const readyHost = assertBindHost(parsed.data.host);
+          await unlink(readyFile).catch(() => undefined);
+          return { host: readyHost, bindHost: desiredBind, port: parsed.data.port, reused: false };
+        }
+      } catch { /* the child may still be writing; retry next tick */ }
+    }
+    await sleep(50);
+  }
+  if (child.pid) {
+    try { process.kill(child.pid, "SIGTERM"); } catch { /* already gone */ }
+    const killDeadline = Date.now() + 500;
+    while (Date.now() < killDeadline && exited === null && pidAlive(child.pid)) await sleep(50);
+    if (exited === null && pidAlive(child.pid)) {
+      try { process.kill(child.pid, "SIGKILL"); } catch { /* already gone */ }
+    }
+  }
+  await unlink(readyFile).catch(() => undefined);
+  throw new Error("局域网服务启动超时"); // i18n-ignore
+}
+
 /** Reuses a verified live hub bound exactly as configured, otherwise spawns a detached `notes report serve` hub and waits for it. */
 export async function ensureHubServer(options: EnsureHubOptions): Promise<HubStatus> {
   const root = path.resolve(options.root);
@@ -811,56 +978,9 @@ export async function ensureHubServer(options: EnsureHubOptions): Promise<HubSta
   if (inflight) return inflight;
 
   const waitMs = options.waitMs ?? 8000;
-  const run = withFileLock(
-    path.join(root, HUB_LOCK_FILE),
-    async () => {
-      const existing = await readReportServerState(root);
-      const existingBind = existing ? existing.bindHost ?? (existing.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0") : null;
-      if (existing && existing.host === host && existingBind === desiredBind && (port === undefined || port === 0 || existing.port === port) && await verifyReportServer(existing.host, existing.port, 800, { bindHost: existingBind, expectedPid: existing.pid })) {
-        return { host: existing.host, bindHost: existingBind, port: existing.port, reused: true };
-      }
-      const script = options.cliPath ?? process.argv[1];
-      if (!script || !/\.[cm]?[jt]s$/.test(script) || !(await stat(script).then(s => s.isFile(), () => false))) throw new Error("无法定位 notes CLI 入口，不能启动局域网服务"); // i18n-ignore
-      if (existing) await stopHubProcess(root).catch(() => undefined);
-      await mkdir(root, { recursive: true });
-      const readyFile = path.join(tmpdir(), `pn-report-ready-${randomUUID()}.json`);
-      const hostArgs = host === "127.0.0.1" ? ["--host", host, "--local"] : ["--host", host, ...(allowAllInterfaces ? ["--all-interfaces"] : [])];
-      const targetPort = port === undefined ? await pickReportPort(desiredBind) : port;
-      const runtime = await resolveHubNodeRuntime();
-      const child = spawn(runtime.command, [script, "report", "serve", "--root", root, ...hostArgs, "--port", String(targetPort), "--ready-file", readyFile], {
-        detached: true,
-        stdio: "ignore",
-        env: runtime.env,
-      });
-      let exited: number | null = null;
-      const spawnErrors: Error[] = [];
-      child.once("exit", code => { exited = code ?? 1; });
-      child.once("error", error => { spawnErrors.push(error); });
-      child.unref();
-      const deadline = Date.now() + waitMs;
-      while (Date.now() < deadline) {
-        if (spawnErrors.length) throw new Error(`启动局域网服务失败：${spawnErrors[0]!.message}`); // i18n-ignore
-        if (exited !== null) {
-          await unlink(readyFile).catch(() => undefined);
-          throw new Error(`局域网服务启动失败（退出码 ${exited}）`); // i18n-ignore
-        }
-        const raw = await readFile(readyFile, "utf8").catch(() => null);
-        if (raw) {
-          try {
-            const parsed = readyFileSchema.safeParse(JSON.parse(raw));
-            if (parsed.success) {
-              const readyHost = assertBindHost(parsed.data.host);
-              await unlink(readyFile).catch(() => undefined);
-              return { host: readyHost, bindHost: desiredBind, port: parsed.data.port, reused: false };
-            }
-          } catch { /* the child may still be writing; retry next tick */ }
-        }
-        await sleep(50);
-      }
-      if (child.pid) { try { process.kill(child.pid, "SIGTERM"); } catch { /* already gone */ } }
-      await unlink(readyFile).catch(() => undefined);
-      throw new Error("局域网服务启动超时"); // i18n-ignore
-    },
+  const run = withHubLock(
+    root,
+    () => ensureHubServerUnlocked(options),
     { waitMs: Math.max(10_000, waitMs + 2_000) },
   );
 
@@ -881,23 +1001,26 @@ export interface RebindHubOptions {
  * its actual bind address; does nothing when no hub is recorded.
  */
 export async function rebindHubForConfig(root: string, config: ShareHostConfig, options: RebindHubOptions = {}): Promise<{ changed: boolean; bindHost: string | null }> {
-  const state = await readReportServerState(root);
-  if (!state) return { changed: false, bindHost: null };
-  const allowAll = config.allowAllInterfaces === true || config.mode === "custom";
-  let host = state.host;
-  if (config.mode === "local") host = "127.0.0.1";
-  else if (config.mode === "lan") {
-    try { host = selectReportHost({}); } catch { /* keep the recorded host when no LAN address is visible */ }
-  } else if (state.host === "127.0.0.1") {
-    try { host = selectReportHost({}); } catch { /* keep loopback */ }
-  }
-  const desiredBind = desiredHubBindHost(host, allowAll);
-  const currentBind = state.bindHost ?? (state.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0");
-  if (desiredBind === currentBind && host === state.host) return { changed: false, bindHost: currentBind };
-  await (options.stopHub ?? stopHubProcess)(root);
-  const started = await (options.ensureHub ?? ensureHubServer)({
-    root, host, port: state.port, allowAllInterfaces: allowAll,
-    ...(options.cliPath ? { cliPath: options.cliPath } : {}),
+  return withHubLock(root, async () => {
+    const state = await readReportServerState(root);
+    if (!state) return { changed: false, bindHost: null };
+    const allowAll = config.allowAllInterfaces === true || config.mode === "custom";
+    let host = state.host;
+    if (config.mode === "local") host = "127.0.0.1";
+    else if (config.mode === "lan") {
+      try { host = selectReportHost({}); } catch { /* keep the recorded host when no LAN address is visible */ }
+    } else if (state.host === "127.0.0.1") {
+      try { host = selectReportHost({}); } catch { /* keep loopback */ }
+    }
+    const desiredBind = desiredHubBindHost(host, allowAll);
+    const currentBind = state.bindHost ?? (state.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0");
+    if (desiredBind === currentBind && host === state.host) return { changed: false, bindHost: currentBind };
+    await (options.stopHub ?? stopHubProcess)(root);
+    const startHub = !options.ensureHub || options.ensureHub === ensureHubServer ? ensureHubServerUnlocked : options.ensureHub;
+    const started = await startHub({
+      root, host, port: state.port, allowAllInterfaces: allowAll,
+      ...(options.cliPath ? { cliPath: options.cliPath } : {}),
+    });
+    return { changed: true, bindHost: started.bindHost };
   });
-  return { changed: true, bindHost: started.bindHost };
 }

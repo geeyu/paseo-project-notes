@@ -26,7 +26,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
     return handler(input);
   },
 }));
-vi.mock("@getpaseo/plugin/client/react-native", () => {
+vi.mock("@getpaseo/plugin/client/ui", () => {
   const Modal = Object.assign(
     ({ open, title, children }: { open: boolean; title: string; children: ReactNode }) => open ? createElement("Modal", { title }, children) : null,
     { Content: ({ children }: { children: ReactNode }) => children },

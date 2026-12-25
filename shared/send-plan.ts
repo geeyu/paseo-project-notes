@@ -90,11 +90,6 @@ export function slashCommand(text: string | null | undefined): { name: string; a
   return { name, args: end === -1 ? "" : rest.slice(end + 1).trim() };
 }
 
-/** `/name` or `/name args`: what a provider runs as a command rather than reading as text. */
-export function isSlashCommand(text: string | null | undefined): boolean {
-  return slashCommand(text) !== null;
-}
-
 /** The built-in provider an id is built on: itself for built-ins, its `extends` for custom ids the server reported. */
 export function providerBase(provider: string, options: Pick<SendPlanOptions, "bases" | "slashSteerable"> = {}): string | null {
   if (has(STEERING_PROVIDERS, provider)) return provider;
@@ -223,15 +218,6 @@ export function permissionIds(pending: readonly unknown[] | null | undefined): s
 }
 
 /**
- * What a confirmation was given for. A different pending request, turn, status or plan needs a new confirmation,
- * so pass the request ids, not just their number.
- */
-export function confirmFingerprint(agent: { id: string; provider?: string; status?: string; activeTurn?: unknown } | null | undefined, plan: SendPlan, pendingIds: readonly string[] = []): string {
-  const turn = agent?.activeTurn as { id?: unknown; turnId?: unknown; startedAt?: unknown } | null | undefined;
-  return JSON.stringify([agent?.id ?? null, agent?.provider ?? null, agent?.status ?? null, turn ? [turn.id ?? turn.turnId ?? null, turn.startedAt ?? null] : null, [...pendingIds].sort(), plan.kind, plan.confirm]);
-}
-
-/**
  * One id per logical message. Pass it as `messageId` on the first send and on every retry of the same message, with
  * the same text and the same options: the daemon then delivers it at most once. Changing the options (say steer →
  * interrupt because the agent went idle) makes the daemon refuse the retry; ask again with a new id instead.
@@ -274,12 +260,4 @@ export function contentKey(parts: readonly string[]): string {
 export function messageIdKey(messageId: string): string | null {
   const at = messageId.lastIndexOf("~");
   return at > 0 ? messageId.slice(at + 1) : null;
-}
-
-/** The daemon's answers to a retried `messageId`, in words for the user. */
-export function sendFailure(error: unknown): { kind: "maybe-delivered" | "changed" | "failed"; message: string } {
-  const text = error instanceof Error ? error.message : String(error ?? "");
-  if (text.includes("agent_request_outcome_unknown")) return { kind: "maybe-delivered", message: t("kitSend.maybeDelivered") };
-  if (text.includes("agent_request_key_conflict")) return { kind: "changed", message: t("kitSend.changed") };
-  return { kind: "failed", message: text || t("kitSend.failed") };
 }

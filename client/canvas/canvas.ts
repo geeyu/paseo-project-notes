@@ -51,6 +51,17 @@ import { computeStoryOrder, renderEdgesSvg } from "./spatial-flow";
 
 export type { AgentStatus, CanvasApi, CanvasHandle, CanvasOptions, DesignList, Translate };
 
+function isDarkColor(color: string | undefined): boolean {
+  if (!color) return false;
+  const hex = color.trim().replace(/^#/, "");
+  const full = hex.length === 3 ? hex.split("").map((c) => c + c).join("") : hex;
+  if (!/^[0-9a-f]{6}$/i.test(full)) return false;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
+}
+
 export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const { host, t, api } = options;
   const sendDisabledReason = options.sendDisabledReason ?? null;
@@ -58,6 +69,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   const win = doc.defaultView;
   if (!win) throw new Error("The canvas needs a window");
   const dom = createCanvasDom(doc);
+  let darkTheme = isDarkColor(options.theme.surface0);
   const { el, button } = dom;
 
   // ---- Structure ---------------------------------------------------------------------------
@@ -286,6 +298,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
     toast,
     loadDesign,
     setBoardPosition,
+    isDestroyed: () => destroyed,
   });
 
   const tweaks = createTweaksController({
@@ -517,6 +530,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       revealedIds: storyRevealed,
       activeBoardId: activeId,
       newestEdgeId,
+      dark: darkTheme,
       onSelectTarget(targetId, edgeId) {
         if (storyActive) {
           revealAndFocusStoryBoard(targetId, edgeId);
@@ -2237,7 +2251,14 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
         else if (drag?.pointer === null) stopDrag();
         break;
       case "key":
-        if (!handleKey(message.key, message.meta, message.shift) && message.key === "Escape") options.onEscape?.();
+        if (!handleKey(message.key, message.meta, message.shift) && message.key === "Escape") {
+          if (options.embeddedWorkspace && typeof KeyboardEvent === "function") {
+            // Dispatch a cancelable bubbling Escape from root so DesktopWorkspace drawers/confirms run before the modal shell.
+            root.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+          } else {
+            options.onEscape?.();
+          }
+        }
         break;
       case "moved":
         if (mode === "comment" || mode === "move") history.queueMove(board, message.dcId, message.before, message.after);
@@ -2398,11 +2419,19 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       return;
     }
     if (event.key === "Escape") {
-      // Never let Escape bubble to Paseo's global shortcut, which would interrupt the running task.
-      if (handleKey(event.key, event.metaKey || event.ctrlKey, event.shiftKey)) event.preventDefault();
-      else options.onEscape?.();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
+      if (handleKey(event.key, event.metaKey || event.ctrlKey, event.shiftKey)) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+      } else if (!options.embeddedWorkspace) {
+        if (options.onEscape) {
+          event.preventDefault();
+          options.onEscape();
+        }
+        // Never let Escape bubble to Paseo's global shortcut when standalone.
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+      }
       return;
     }
     if (handleKey(event.key, event.metaKey || event.ctrlKey, event.shiftKey)) event.preventDefault();
@@ -2444,7 +2473,17 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       }
     }
   };
+  const onDocKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented || typing(event.target)) return;
+    if (event.target instanceof win!.Node && root.contains(event.target)) return;
+    if (handleKey("Escape", false, false)) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+    }
+  };
   doc.addEventListener("pointerdown", closeMenuOutside, true);
+  doc.addEventListener("keydown", onDocKeyDown);
   win.addEventListener("keydown", onWinKeyDown);
   win.addEventListener("keyup", onWinKeyUp);
   win.addEventListener("blur", onWinBlur);
@@ -2487,6 +2526,11 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
   return {
     setTheme(colors, fontSizes) {
       applyTheme(root, colors, fontSizes);
+      const nextDark = isDarkColor(colors.surface0);
+      if (nextDark !== darkTheme) {
+        darkTheme = nextDark;
+        renderSpatialEdges();
+      }
     },
     setAgentStatus(next) {
       const wasRunning = agentStatus === "running" || agentStatus === "initializing";
@@ -2538,6 +2582,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       destroyed = true;
       cancelViewAnim();
       ink.destroy();
+      tweaks.destroy();
       history.flushAll();
       feeds.destroy();
       if (toastTimer) clearTimeout(toastTimer);
@@ -2549,6 +2594,7 @@ export function mountCanvas(options: CanvasOptions): CanvasHandle {
       resizeObserver.disconnect();
       win.removeEventListener("message", onMessage);
       doc.removeEventListener("pointerdown", closeMenuOutside, true);
+      doc.removeEventListener("keydown", onDocKeyDown);
       win.removeEventListener("keydown", onWinKeyDown);
       win.removeEventListener("keyup", onWinKeyUp);
       win.removeEventListener("blur", onWinBlur);

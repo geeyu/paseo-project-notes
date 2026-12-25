@@ -36,7 +36,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
     return contract.output.parseAsync(await handler(parsed));
   },
 }));
-vi.mock("@getpaseo/plugin/client/react-native", () => {
+vi.mock("@getpaseo/plugin/client/ui", () => {
   const Modal = Object.assign(({ open, title, children, onOpenChange }: { open: boolean; title: string; children: ReactNode; onOpenChange?: (open: boolean) => void }) => open ? createElement("Modal", { title, onOpenChange }, children) : null,
     { Content: ({ children }: { children: ReactNode }) => children });
   return {
@@ -443,7 +443,7 @@ describe("DesignCanvasOverlayHost", () => {
     await act(async () => renderer.unmount());
   });
 
-  it("renders a centered desktop dialog with safe top clearance, backdrop close and capture Esc", async () => {
+  it("renders a centered desktop dialog with safe top clearance, backdrop close and bubble Esc", async () => {
     const onClose = vi.fn();
     const listeners: Array<{ type: string; capture: boolean; handler: (event: KeyboardEvent) => void }> = [];
     const fakeWindow = {
@@ -467,7 +467,7 @@ describe("DesignCanvasOverlayHost", () => {
       const closeBackdrop = renderer.root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "关闭")[0]!;
       await act(async () => { closeBackdrop.props.onPress(); });
       expect(onClose).toHaveBeenCalledTimes(1);
-      const keyListener = listeners.find(item => item.type === "keydown" && item.capture);
+      const keyListener = listeners.find(item => item.type === "keydown" && !item.capture);
       expect(keyListener).toBeTruthy();
       const prevented = { value: false };
       const event = { key: "Escape", preventDefault: () => { prevented.value = true; }, stopPropagation: () => undefined, stopImmediatePropagation: () => undefined } as unknown as KeyboardEvent;

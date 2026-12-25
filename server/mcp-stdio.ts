@@ -1,5 +1,5 @@
 import { createInterface } from "node:readline";
-import { getAdminSchemaManifest, PLUGIN_VERSION, type AdminContext, type AdminService } from "./admin-service";
+import { ADMIN_TOOL_DESCRIPTIONS, getAdminSchemaManifest, PLUGIN_VERSION, type AdminContext, type AdminService, type AdminToolName } from "./admin-service";
 import { PLUGIN_ID } from "./store";
 
 interface JsonRpcRequest {
@@ -72,7 +72,7 @@ export async function handleMcpMessage(
     return reply({
       tools: manifest.agentTools.map(tool => ({
         name: tool.name,
-        description: tool.summary,
+        description: ADMIN_TOOL_DESCRIPTIONS[tool.name as AdminToolName] ?? tool.summary,
         inputSchema: tool.inputJsonSchema,
       })),
     });

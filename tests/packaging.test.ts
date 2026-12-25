@@ -18,7 +18,6 @@ describe("packaging", () => {
     expect(manifest.build).toEqual([["npm", "ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], ["npm", "run", "build"]]);
     expect(Object.keys(pkg.dependencies).sort()).toEqual([
       "chokidar",
-      "croner",
       "css-tree",
       "entities",
       "esbuild",
@@ -34,14 +33,12 @@ describe("packaging", () => {
       "marked",
       "mime",
       "p-limit",
-      "p-timeout",
       "parse5",
       "proper-lockfile",
-      "sharp",
       "sirv",
-      "style-to-object",
       "zod",
     ]);
+    expect(Object.keys(pkg.optionalDependencies ?? {}).sort()).toEqual(["sharp"]);
     expect(pkg.scripts.build).toMatch(/^esbuild server\/cli\.ts --bundle .*--outfile=bin\/notes\.mjs/);
   });
 
@@ -105,7 +102,6 @@ describe("packaging", () => {
       "graceful-fs",
       "i18next",
       "image-size",
-      "inline-style-parser",
       "ipaddr.js",
       "lru-cache",
       "magic-string",
@@ -119,7 +115,6 @@ describe("packaging", () => {
       "signal-exit",
       "sirv",
       "source-map-js",
-      "style-to-object",
       "totalist",
       "yocto-queue",
       "zod",
@@ -131,7 +126,13 @@ describe("packaging", () => {
     const minimum = /^>=(\d+\.\d+\.\d+)$/.exec(manifest.requirements.paseo)?.[1];
     expect(minimum).toBe("0.22.0");
     expect(manifest.requirements.app).toBe(">=0.22.0");
-    expect(manifest.translations?.en).toMatchObject({ name: expect.any(String), description: expect.any(String) });
+    expect(manifest.name).toBe("Project Notes");
+    expect(manifest.description).toEqual(expect.any(String));
+    expect(manifest.description.length).toBeGreaterThan(20);
+    expect(manifest.description).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(manifest.translations?.["zh-CN"]).toMatchObject({ name: "项目", description: expect.any(String) });
+    expect(manifest.translations?.["zh-CN"]?.description).toMatch(/[\u4e00-\u9fff]/);
+    expect(manifest.translations?.["zh-CN"]?.description).not.toMatch(/模块|完成即归档/);
     for (const name of ["@getpaseo/plugin", "@getpaseo/client", "@getpaseo/protocol"]) {
       expect(pkg.devDependencies[name]).toBe(minimum);
       expect(lock.packages[`node_modules/${name}`].version).toBe(minimum);
@@ -153,11 +154,25 @@ describe("packaging", () => {
     }
   });
 
+  it("keeps OVERVIEW.md and OVERVIEW.zh-CN.md compliant with Paseo Registry listing rules", async () => {
+    const overview = await readFile(join(root, "OVERVIEW.md"), "utf8");
+    const overviewZh = await readFile(join(root, "OVERVIEW.zh-CN.md"), "utf8");
+    const forbiddenCommands = [/\bnpm\s+install\b/i, /\bnpm\s+ci\b/i, /\bnpm\s+i\b/i, /\bpaseo\s+plugin\s+add\b/i];
+    for (const pattern of forbiddenCommands) {
+      expect(overview, `OVERVIEW.md must not match ${pattern}`).not.toMatch(pattern);
+      expect(overviewZh, `OVERVIEW.zh-CN.md must not match ${pattern}`).not.toMatch(pattern);
+    }
+    expect(overview).toContain("boards/boards.sqlite");
+    expect(overview).not.toContain("locales/templates/");
+    expect(overview).not.toContain("Settings → Plugins → Project Notes → Language");
+    expect(overviewZh).toContain("boards/boards.sqlite");
+    expect(overviewZh).not.toContain("设置 → 插件 → 项目 → 语言");
+  });
+
   it("keeps index.client.tsx and every client chunk strictly within Paseo host module allowlist", async () => {
     const allowed = new Set([
       "@getpaseo/plugin",
       "@getpaseo/plugin/client",
-      "@getpaseo/plugin/client/react-native",
       "@getpaseo/plugin/client/ui",
       "@tanstack/react-query",
       "react",
@@ -182,6 +197,7 @@ describe("packaging", () => {
     for (const out of Object.values(clientEntry.metafile.outputs)) {
       for (const imp of out.imports) if (imp.external) entryExternals.add(imp.path);
     }
+    expect(entryExternals.has("@getpaseo/plugin/client/react-native")).toBe(false);
     expect([...entryExternals].filter(dep => !allowed.has(dep))).toEqual([]);
 
     // Paseo's client compiler does not externalize react-dom; ensure index.client.tsx never statically bundles react-dom.
@@ -204,6 +220,7 @@ describe("packaging", () => {
     for (const chunk of chunks) {
       const bundle = await readFile(join(root, "server", "generated", `${chunk.name}-chunk.txt`), "utf8");
       const requires = [...new Set([...bundle.matchAll(/require\("([^"]+)"\)/g)].map(match => match[1]!))];
+      expect(requires, `chunk "${chunk.name}" must not import deprecated @getpaseo/plugin/client/react-native`).not.toContain("@getpaseo/plugin/client/react-native");
       expect(requires.filter(dep => !allowed.has(dep))).toEqual([]);
     }
   });

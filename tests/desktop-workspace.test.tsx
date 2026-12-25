@@ -15,7 +15,7 @@ const host = vi.hoisted(() => ({
 }));
 
 vi.mock("react-native", () => ({
-  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
+  View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ScrollView: "ScrollView", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
   Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 1440, height: 900 }),
 }));
 vi.mock("../client/canvas/canvas", () => ({
@@ -26,10 +26,11 @@ vi.mock("../client/canvas/canvas", () => ({
 }));
 vi.mock("../client/canvas/files", () => ({ canPickFiles: true, pickZip: async () => null, downloadZipBase64: () => true }));
 vi.mock("../client/canvas/mobile", () => ({ MobileCanvasPanel: () => null }));
-vi.mock("@getpaseo/plugin/client/react-native", () => ({
+vi.mock("@getpaseo/plugin/client/ui", () => ({
   Icon: "Icon",
+  ScrollView: "ScrollView",
   copyText: async (text: string) => { host.copied.push(text); },
-  useToast: () => ({ show: (message: string, options?: { variant?: string }) => { host.toasts.push({ message, ...(options?.variant ? { variant: options.variant } : {}) }); } }),
+  useToast: () => ({ show: (message: string, options?: { variant?: string }) => { host.toasts.push({ message, ...(options?.variant ? { variant: options.variant } : {}) }); }, error: () => undefined }),
 }));
 vi.mock("@getpaseo/plugin/client", () => ({
   openExternalUrl: async () => undefined,

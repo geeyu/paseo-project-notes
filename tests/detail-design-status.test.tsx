@@ -29,13 +29,13 @@ vi.mock("@getpaseo/plugin/client", () => ({
   usePaseo: () => ({ agents: { ref: () => ({ send: async (text: string) => { host.sent.push(text); } }) } }),
   useAgent: () => null,
 }));
-vi.mock("@getpaseo/plugin/client/react-native", () => {
+vi.mock("@getpaseo/plugin/client/ui", () => {
   const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: ReactNode }) => open ? createElement("Modal", { title }, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
   return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async () => undefined, useToast: () => ({ show: () => {} }) };
 });
 
 const { DesignLine, DesignListCard } = await import("../client/design");
-const { NoteDetail } = await import("../client/detail");
+const { NoteDetail, resolveDetailActions } = await import("../client/detail");
 
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger"].map(key => [key, "#111111"])) } as never;
 const statusBase: DesignStatus = {
@@ -344,5 +344,31 @@ describe("board card design pill and detail design list", () => {
     expect(many.onOpenDesign).toHaveBeenCalledWith("project-ui");
     expect(textOf(many.renderer)).not.toContain("本任务设计 · 2 份");
     await act(async () => many.renderer.unmount());
+  });
+
+  it("recognizes inbox-stored pooled tasks for design actions and lets ideas switch project via the project pill", async () => {
+    const pooledInInbox: BoardItem = { ...item, projectId: "__inbox__", poolId: "pool-1" };
+    const resolved = resolveDetailActions({
+      item: pooledInInbox,
+      phase: null,
+      design: { ...statusBase, lifecycleState: "approved", activeBaseline: "v1.0", needsDevSync: false },
+    });
+    expect(resolved.actions[0]).toMatchObject({ id: "start", label: "按设计进入开发" });
+
+    const onFiling = vi.fn();
+    const idea: BoardItem = { ...item, id: "00000000-0000-4000-8000-000000000088", kind: "idea", projectId: "__inbox__", poolId: "pool-1", title: "新想法" };
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const element = createElement(QueryClientProvider, { client },
+      createElement(NoteDetail, {
+        theme, item: idea, project: { id: "pool-1", name: "Web 应用", path: "" }, poolName: "Web 应用",
+        pools: [{ id: "pool-1", name: "Web 应用" }, { id: "pool-2", name: "管理平台" }],
+        actions: actions as never, busy: false, compact: false, hostId: "host-1", onFiling,
+      } as never));
+    const renderer = await act(async () => create(element as never));
+    expect(textOf(renderer)).toContain("Web 应用");
+    await press(renderer, "归属项目：Web 应用");
+    await press(renderer, "管理平台");
+    expect(onFiling).toHaveBeenCalledWith("pool-2");
+    await act(async () => renderer.unmount());
   });
 });

@@ -1,5 +1,5 @@
-import pTimeout from "p-timeout";
 import type { DeferredMessage, DeferredPaseo } from "./deferred-ledger";
+import { withTimeout } from "./timeout";
 
 export const READ_TIMEOUT_MS = 15_000;
 /** Timeline pages (100 entries each) searched back from the end. */
@@ -19,11 +19,7 @@ export function errorText(error: unknown): string {
 
 /** `work`, or `timeout()` after `ms`. The timer is cleared as soon as `work` settles. */
 export function within<T>(work: Promise<T>, ms: number, timeout: () => Error): Promise<T> {
-  if (!Number.isFinite(ms)) return work;
-  return pTimeout(work, {
-    milliseconds: Math.max(0, ms),
-    fallback: () => { throw timeout(); },
-  });
+  return withTimeout(work, ms, timeout);
 }
 
 /** Wait for `work` at most `ms`; it keeps running afterwards. */

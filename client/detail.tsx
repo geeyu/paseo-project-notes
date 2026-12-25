@@ -4,7 +4,7 @@ import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { cloneElement, useEffect, useState, type ReactElement } from "react";
-import { Modal, Icon, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
+import { Modal, Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { Banner, Button, Chip, EmptyState, aria, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
@@ -97,7 +97,7 @@ export function resolveDetailActions(input: DetailActionInput): DetailActionReso
   const designOpens = designApproved && !design?.needsDevSync && !hasImplementPage;
   const legacyImplement = needImplement && !design?.lifecycleState;
   const blockedStart = busy || blocked;
-  const startLabel = item.kind === "task" && item.projectId !== INBOX_PROJECT_ID
+  const startLabel = item.kind === "task" && (item.poolId ?? item.projectId) !== INBOX_PROJECT_ID
     ? (designOpens ? t("detailUi.developFromDesign") : legacyImplement ? t("detailUi.implementDesign") : startDesign ? t("detail.startDesign") : t("detail.start"))
     : (legacyImplement ? t("detailUi.implementDesign") : t("detail.start"));
   const designMainLabel = design?.lifecycleState === "in_review" ? t("detailUi.reviewDesign")
@@ -237,7 +237,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const showTabs = item.kind === "task" && !trashed;
 
   const projectLabel = poolName ?? project?.name ?? t("board.unnamedProject");
-  const canMove = !trashed && item.kind === "task" && Boolean(onFiling);
+  const canMove = !trashed && (item.kind === "task" || item.kind === "idea") && Boolean(onFiling);
   const pages = spacePages ?? [];
   const launch = detailLaunchInfo(launches, item.id);
   const primary = launch.primary, phase = launch.phase;

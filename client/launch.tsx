@@ -1,7 +1,7 @@
 import { currentLanguage } from "../shared/i18n";
 import { t } from "../shared/text";
 import { useRpc, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/react-native";
+import { Modal, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";

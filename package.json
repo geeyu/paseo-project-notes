@@ -2,7 +2,7 @@
   "name": "paseo-project-notes",
   "private": true,
   "version": "0.22.0",
-  "description": "按项目记录任务、指令和灵感的项目插件：可粘贴图文、一键发送指令、从任务启动智能体，并附带给智能体用的命令行工具。",
+  "description": "Manage tasks, reusable prompts, ideas, and interactive design canvases across Paseo projects, with one-click agent launches, built-in read-only LAN sharing, CLI, and Stdio MCP server.",
   "license": "MIT",
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -15,7 +15,6 @@
   },
   "dependencies": {
     "chokidar": "^6.0.1",
-    "croner": "^11.2.0",
     "css-tree": "^3.2.1",
     "entities": "^9.0.0",
     "esbuild": "^0.28.2",
@@ -31,13 +30,13 @@
     "marked": "^18.4.2",
     "mime": "^4.1.2",
     "p-limit": "^7.3.3",
-    "p-timeout": "^8.1.0",
     "parse5": "^8.1.1",
     "proper-lockfile": "^4.1.2",
-    "sharp": "^0.35.6",
     "sirv": "^3.0.2",
-    "style-to-object": "^2.0.2",
     "zod": "4.6.7"
+  },
+  "optionalDependencies": {
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@getpaseo/client": "0.22.0",

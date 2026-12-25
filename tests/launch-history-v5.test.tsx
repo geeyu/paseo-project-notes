@@ -26,7 +26,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
     return contract.output.parseAsync(await handler(parsed));
   },
 }));
-vi.mock("@getpaseo/plugin/client/react-native", () => {
+vi.mock("@getpaseo/plugin/client/ui", () => {
   const Modal = Object.assign(({ open, children }: { open: boolean; children: ReactNode }) => open ? createElement("Modal", {}, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
   return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async () => undefined,
     useToast: () => ({ show: (message: string) => { host.toasts.push(message); } }) };

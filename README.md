@@ -12,13 +12,13 @@
 
 - **多项目看板与独立筛选栏**：按项目目录组织任务、指令和灵感，支持三列看板 / 列表切换与移动端分页；工具栏下方提供可折叠的独立筛选栏，高频项（项目目录、需要处理、需求/缺陷/杂项、重点）一键切换。
 - **防误触状态管理**：卡片与列表行上的状态图标为只读指示，避免误点改状态；将任务标记为「已完成」前统一弹窗二次确认，防止意外触发 Space 归档。
-- **基础流程编排（开箱即用，支持按需挂载自定义 Skill）**：内置 **3 套通用工作流**（`direct` 通用直接实现、`design-first` 先设计再实现、`tech-design` 先技术方案再实现），自动按自然语言需求判型（单板 API / ER 建模 / 架构图 / 连线讲解画板 / 动效试验场 / 连贯 UI Demo），默认不绑定任何私有流程；你随时可在插件设置中挂载自己的本地 Skill。
+- **基础流程编排（开箱即用，支持按需挂载自定义 Skill）**：内置 **3 套通用工作流**（`direct` 通用直接实现、`design-first` 先设计再实现、`tech-design` 先技术方案再实现），自动按自然语言需求判型（单板 API / ER 建模 / 架构图 / 连线讲解画板 / 动效试验场 / 连贯 UI Demo），默认不绑定任何私有流程；你随时可通过 `$PASEO_HOME/plugin-data/paseo-project-notes/workflows.json` 挂载自己的本地 Skill。
 - **6 套 APCA/WCAG 校验预设皮肤**：内置 `minimal-tool`（极简工具）、`tactile-playful`（温暖触感）、`obsidian-dark`（深邃暗色）、`editorial-paper`（纸感画报）、`glass-ios`（轻透液态）、`high-contrast-pro`（高对比专业），一键生成合规 `tokens.css`。
 - **无限连线讲解画板（Spatial Flow）+ 激光笔/画笔**：支持在 `design.json` 中用 `x/y` 坐标与 `connections` / `storyOrder` 编排分支流程与思维导图式大画板；白板模式与离线分享页均支持 **「分步讲解 (`S`)」边讲边引出下一个画框**、**激光笔 (`L`)** 与 **临时画笔 (`D`)**。
 - **一键演示 + 原生动效调试台 + 一键质检**：零评审壳全屏体验连贯 Demo（支持跨画板 `window.__dcState` 状态桥与 `demo.html` 直达链接），内置 `1× / 0.25× / 0.1×` 慢放、重播、真实 `prefers-reduced-motion` 模拟，以及零外部依赖的 AST / APCA / WCAG / OKLCH 一键质量门禁。
 - **内置通用 Skill + CLI + Stdio MCP**：附带可独立复用的通用 [skills/project-notes/SKILL.md](skills/project-notes/SKILL.md)、命令行工具 `bin/notes.mjs` 与标准 MCP 服务（`node bin/notes.mjs mcp`），运行 `node bin/notes.mjs setup` 即可检查环境并获取配置。
 - **指令库与一键发送胶囊**：支持 `{{变量}}` 模板、原生跨端「填入输入框」（带撤销）、输入框胶囊与常用指令「一键发送」；内置防打断发送队列。
-- **多语言支持**：内置简体中文与英文（默认跟随系统），支持在 `$PASEO_HOME/plugin-data/paseo-project-notes/locales/` 下添加自定义语言包。
+- **多语言支持**：内置简体中文与英文（默认跟随系统），支持在 `$PASEO_HOME/plugin-data/paseo-project-notes/locales/<code>.json` 中添加自定义语言包。
 
 ---
 
@@ -108,10 +108,10 @@ paseo plugin ls paseo-project-notes
 - 在「指令」页新建包含 `{{变量}}` 的常用提示词，会话输入框上方点击「指令」胶囊即可搜索、填参并预览。
 - 在指令详情中打开「一键发送」，即可把高频无参指令固定到输入框上方的快捷胶囊中；当 Agent 正在运行且不支持插话、或存在待审批项时，插件会自动弹出确认菜单，可选「等这一轮结束再发」进入插件服务端防打断队列。
 
-### 5. 工作流与语言设置
+### 5. 工作流与语言配置
 
-- **工作流设置**：在 Paseo「设置 → 插件 → 项目」中可自定义 Space 复用策略（`per-task` / `per-pool` / `per-repo`）、并发上限、角色对应的 Agent Profile、工作流阶段与自定义技能目录，并支持导入/导出工作流配置。
-- **语言设置**：在「设置 → 插件 → 项目 → 语言」选择「跟随系统」、简体中文或英文；也可复制 `$PASEO_HOME/plugin-data/paseo-project-notes/locales/templates/` 下的模板添加自定义语言。
+- **工作流配置**：通过 `$PASEO_HOME/plugin-data/paseo-project-notes/workflows.json` 与 CLI/配置管理可自定义 Space 复用策略（`per-task` / `per-pool` / `per-repo`）、并发上限、角色对应的 Agent Profile、工作流阶段与自定义技能目录。
+- **语言配置**：界面默认跟随 Paseo 与设备语言，服务端与 CLI 按 `i18n-state.json` 或环境变量（`PASEO_LANG` / `LC_ALL` / `LANG`）解析语言并自动回退英文；如需添加自定义语言，在 `$PASEO_HOME/plugin-data/paseo-project-notes/locales/<code>.json` 中放置对应语言包即可。
 
 ### 6. 命令行工具（CLI）、MCP 与内置通用 Skill
 
@@ -136,7 +136,7 @@ node bin/notes.mjs design share <designId> --json
 ```
 
 > 隐私提示：命令行参数对同主机其他用户可见，传递敏感或长文本正文时请使用 `--body-file -` 通过标准输入传入，不要直接写在 `--body` 或 `--title` 中。
-> 自定义风格提示：内置 3 套工作流（`direct` / `design-first` / `tech-design`）默认 `skills: []`，你可以随时在「设置 → 插件 → 项目 → 工作流」中绑定自己的私人设计/研发 Skill。
+> 自定义风格提示：内置 3 套工作流（`direct` / `design-first` / `tech-design`）默认 `skills: []`，你可以随时在 `$PASEO_HOME/plugin-data/paseo-project-notes/workflows.json` 中绑定自己的私人设计/研发 Skill。
 
 ---
 
@@ -192,17 +192,18 @@ paseo plugin remove paseo-project-notes
 所有本地数据均位于 `$PASEO_HOME`（默认 `~/.paseo`）下：
 
 ```text
-$PASEO_HOME/plugin-data/paseo-project-notes/boards/            # 看板数据与历史修改快照
+$PASEO_HOME/plugin-data/paseo-project-notes/boards/boards.sqlite # 看板数据与历史修改快照（SQLite WAL）
 $PASEO_HOME/plugin-data/paseo-project-notes/designs/           # 设计库与基线快照
 $PASEO_HOME/plugin-data/paseo-project-notes/exports/           # 导出与分享快照包
 $PASEO_HOME/plugin-data/paseo-project-notes/launches/          # 任务启动记录（不含正文原文）
 $PASEO_HOME/plugin-data/paseo-project-notes/media/             # 粘贴的图片附件
+$PASEO_HOME/plugin-data/paseo-project-notes/locales/           # 自定义语言包（<code>.json）
 $PASEO_HOME/plugin-data/paseo-project-notes/workflows.json     # 个人工作流与角色配置
 $PASEO_HOME/plugin-data/paseo-project-notes/share-config.json  # 分享访问地址设置
 $PASEO_HOME/plugin-settings/paseo-project-notes/               # 一键发送指令列表
 ```
 
-- 看板与历史快照以本地 JSON 保存，无额外静态加密，请勿在任务正文或评论中存放密码、私钥或 API Key。
+- 看板与历史快照保存在本地 SQLite WAL 数据库（`boards/boards.sqlite`），无额外静态加密，请勿在任务正文或评论中存放密码、私钥或 API Key。
 - 导出与分享会自动剥离 Agent 配置、Provider 密钥与本机绝对路径占位符，并仅提供只读 `GET/HEAD` 静态访问与随机 128-bit 分享 ID（`/s/<shareId>/`）。
 - 插件自身不向外部服务器发起网络请求；仅在用户主动启动任务时通过 Paseo 将确认后的提示词发送给所选 Provider。
 

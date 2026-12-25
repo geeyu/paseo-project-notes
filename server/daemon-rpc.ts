@@ -52,7 +52,9 @@ async function request(build: (requestId: string) => Record<string, unknown>, se
   socket.onerror = () => finish(`Cannot reach the daemon at ${url}`);
   socket.onclose = event => finish(`The daemon closed the connection (${event.code})`);
   socket.onmessage = event => {
-    const frame = FrameSchema.safeParse(JSON.parse(String(event.data)));
+    let parsed: unknown;
+    try { parsed = JSON.parse(String(event.data)); } catch { return; }
+    const frame = FrameSchema.safeParse(parsed);
     if (!frame.success) return;
     const { type, payload } = frame.data.message;
     const reply = ReplySchema.safeParse(payload);

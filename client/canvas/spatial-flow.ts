@@ -124,11 +124,18 @@ export function routeConnection(connection: ArtboardConnection, from: Rect, to: 
   return { connection, d, labelX, labelY, lengthEstimate: Math.max(120, Math.round(dist * 1.25)) };
 }
 
-const EDGE_COLORS: Record<string, string> = {
+const EDGE_COLORS_LIGHT: Record<string, string> = {
   default: "#64748b",
   accent: "#2563eb",
   success: "#16a34a",
   danger: "#dc2626",
+};
+
+const EDGE_COLORS_DARK: Record<string, string> = {
+  default: "#94a3b8",
+  accent: "#60a5fa",
+  success: "#4ade80",
+  danger: "#f87171",
 };
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -142,11 +149,14 @@ export interface RenderEdgesOptions {
   revealedIds: ReadonlySet<string>;
   activeBoardId: string | null;
   newestEdgeId: string | null;
+  /** Use higher-luminance connector strokes for dark canvas backgrounds. */
+  dark?: boolean;
   onSelectTarget(targetBoardId: string, edgeId: string): void;
 }
 
 export function renderEdgesSvg(opts: RenderEdgesOptions): void {
-  const { svg, doc, rects, connections, storyActive, revealedIds, activeBoardId, newestEdgeId, onSelectTarget } = opts;
+  const { svg, doc, rects, connections, storyActive, revealedIds, activeBoardId, newestEdgeId, dark = false, onSelectTarget } = opts;
+  const palette = dark ? EDGE_COLORS_DARK : EDGE_COLORS_LIGHT;
   svg.replaceChildren();
   if (connections.length === 0) {
     svg.style.display = "none";
@@ -155,7 +165,7 @@ export function renderEdgesSvg(opts: RenderEdgesOptions): void {
   svg.style.display = "block";
 
   const defs = doc.createElementNS(SVG_NS, "defs");
-  for (const [key, stroke] of Object.entries(EDGE_COLORS)) {
+  for (const [key, stroke] of Object.entries(palette)) {
     const marker = doc.createElementNS(SVG_NS, "marker");
     marker.setAttribute("id", `dc-arrow-${key}`);
     marker.setAttribute("viewBox", "0 0 12 12");
@@ -179,7 +189,7 @@ export function renderEdgesSvg(opts: RenderEdgesOptions): void {
 
     const routed = routeConnection(conn, fromRect, toRect);
     const colorKey = conn.color ?? "default";
-    const stroke = EDGE_COLORS[colorKey] ?? EDGE_COLORS.default!;
+    const stroke = palette[colorKey] ?? palette.default!;
     const bothRevealed = !storyActive || (revealedIds.has(conn.from) && revealedIds.has(conn.to));
     const isNextHint = storyActive && conn.from === activeBoardId && !revealedIds.has(conn.to);
 
@@ -230,7 +240,7 @@ export function renderEdgesSvg(opts: RenderEdgesOptions): void {
       pill.setAttribute("width", String(textLen));
       pill.setAttribute("height", "28");
       pill.setAttribute("rx", "14");
-      pill.setAttribute("fill", "var(--dc-surface, #ffffff)");
+      pill.setAttribute("fill", dark ? "var(--dc-surface, #1e293b)" : "var(--dc-surface, #ffffff)");
       pill.setAttribute("stroke", stroke);
       pill.setAttribute("stroke-width", "1.5");
       g.append(pill);
@@ -239,7 +249,7 @@ export function renderEdgesSvg(opts: RenderEdgesOptions): void {
       txt.setAttribute("x", String(routed.labelX));
       txt.setAttribute("y", String(routed.labelY + 4));
       txt.setAttribute("text-anchor", "middle");
-      txt.setAttribute("fill", "var(--dc-fg, #111827)");
+      txt.setAttribute("fill", dark ? "var(--dc-fg, #f8fafc)" : "var(--dc-fg, #111827)");
       txt.setAttribute("font-size", "12");
       txt.setAttribute("font-weight", "600");
       txt.setAttribute("font-family", "system-ui, -apple-system, sans-serif");

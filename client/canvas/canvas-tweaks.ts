@@ -53,6 +53,7 @@ export interface TweaksController {
   onDesignSwitched(): void;
   onHoverNames(names: string[]): void;
   onPointerUp(event: PointerEvent): void;
+  destroy(): void;
 }
 
 /** Owns the CSS variable tweaks panel, live artboard outlines, usage badges, and debounced saves. */
@@ -70,6 +71,7 @@ export function createTweaksController(deps: TweaksDeps): TweaksController {
   let tweakShown: string | null = null;
   let tweakDragging = false;
   let tweakHoverNames: string[] = [];
+  let destroyed = false;
 
   function declaredTweaks(): Tweak[] {
     return deps.getDesign()?.manifest?.tweaks ?? [];
@@ -120,22 +122,24 @@ export function createTweaksController(deps: TweaksDeps): TweaksController {
       clearTimeout(tweakSave);
       tweakSave = null;
     }
+    if (destroyed) return Promise.resolve(false);
     const wanted = deps.getSlug();
     if (!wanted) return Promise.resolve(false);
     const values = prune(declaredTweaks(), tweakValues);
     tweaksInFlight++;
     const run = async (): Promise<boolean> => {
       try {
+        if (destroyed) return false;
         const result = await api.saveTweaks(wanted, values);
-        if (deps.getSlug() === wanted) {
+        if (!destroyed && deps.getSlug() === wanted) {
           for (const [id, version] of Object.entries(result.versions)) {
             const board = boards.get(id);
             if (board) board.selfVersion = version;
           }
         }
-        return true;
+        return !destroyed;
       } catch (error) {
-        deps.toast(t("tweaksSaveFailed", { error: describeError(error) }));
+        if (!destroyed) deps.toast(t("tweaksSaveFailed", { error: describeError(error) }));
         return false;
       } finally {
         tweaksInFlight--;
@@ -147,6 +151,7 @@ export function createTweaksController(deps: TweaksDeps): TweaksController {
   }
 
   function setTweak(tweak: Tweak, value: TweakValue): TweakValue | null {
+    if (destroyed) return null;
     const checked = checkValue(tweak, value);
     if (checked === null) return null;
     tweakValues = { ...tweakValues, [tweak.id]: checked };
@@ -156,6 +161,7 @@ export function createTweaksController(deps: TweaksDeps): TweaksController {
     if (tweakSave) clearTimeout(tweakSave);
     tweakSave = setTimeout(() => {
       tweakSave = null;
+      if (destroyed) return;
       void persistTweaks();
     }, 400);
     return checked;
@@ -343,6 +349,10 @@ export function createTweaksController(deps: TweaksDeps): TweaksController {
       if (!tweakSave && tweaksInFlight === 0) tweakValues = nextValues;
     },
     onDesignSwitched() {
+      if (tweakSave) {
+        clearTimeout(tweakSave);
+        tweakSave = null;
+      }
       tweakValues = {};
       sentVars.clear();
       tweaksRendered = "";
@@ -359,6 +369,14 @@ export function createTweaksController(deps: TweaksDeps): TweaksController {
       const row = (doc.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null)?.closest?.(".dc-tweak");
       const over = [...tweakRows.values()].find((entry) => entry.row === row);
       showTweak(over ? over.tweak.var : null);
+    },
+    destroy() {
+      destroyed = true;
+      if (tweakSave) {
+        clearTimeout(tweakSave);
+        tweakSave = null;
+      }
+      tweakRows.clear();
     },
   };
 }

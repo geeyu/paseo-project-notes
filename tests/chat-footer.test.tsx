@@ -9,13 +9,14 @@ import type { AgentDirectory } from "../client/agent-directory";
 
 vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
   Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, ActivityIndicator: "ActivityIndicator", AppState: undefined }));
-vi.mock("@getpaseo/plugin/client/react-native", () => {
+vi.mock("@getpaseo/plugin/client/ui", () => {
   const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: unknown }) => open ? createElement("Modal", { title }, children as never) : null,
     { Content: ({ children }: { children: unknown }) => children as never });
   return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput" };
 });
 
 const { ChatNoteFooter } = await import("../client/chat-footer");
+const { closeDesignDialog, openLatestDesignDialog } = await import("../client/design-popover");
 
 const theme = {
   colors: { surface0: "#000", surface1: "#111", surface2: "#222", border: "#333", foreground: "#fff", foregroundMuted: "#888", accent: "#36f",
@@ -82,7 +83,10 @@ const press = async (tree: ReturnType<typeof create>, label: string) => {
 };
 
 describe("chat footer", () => {
-  beforeEach(() => { bindTranslator(createTranslator("zh-CN", BUILTIN_CATALOGS["zh-CN"])); });
+  beforeEach(() => {
+    closeDesignDialog();
+    bindTranslator(createTranslator("zh-CN", BUILTIN_CATALOGS["zh-CN"]));
+  });
 
   it("shows the note its workspace is linked to and opens it in place, with a way back to the notes screen", async () => {
     const { tree, openScreen, client } = mount();
@@ -307,5 +311,63 @@ describe("chat footer", () => {
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
     expect(text(plain.tree)).not.toContain("设计 · ");
     expect(plain.tree.root.findAll(node => node.props.accessibilityLabel === "设计")).toHaveLength(0);
+    await act(async () => plain.tree.unmount());
+  });
+
+  it("refreshes the footer status pill immediately when TaskDialog updates the task status", async () => {
+    const rpc = vi.fn(async (contract: { name: string }, input?: unknown) => {
+      if (contract.name === "project-notes.workspace-note") return { note };
+      if (contract.name === "project-notes.design-status") return { [task.id]: null };
+      if (contract.name === "project-notes.dashboard") return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: [task] }] };
+      if (contract.name === "project-notes.write") {
+        const fields = (input as { operation: { fields: Partial<BoardItem> } }).operation.fields;
+        const updated = { ...task, ...fields, revision: 4 };
+        return { board: { projectId: "prj_x", revision: 2, items: [updated] }, itemId: task.id, replayed: false };
+      }
+      throw new Error(`unexpected ${contract.name}`);
+    });
+    const tree = create(createElement(ChatNoteFooter, {
+      agentId: "agent-1", openScreen: vi.fn(), theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" },
+      client: { rpc }, directory: directoryFor("wks_1"),
+    } as never));
+    try {
+      await act(async () => { await Promise.resolve(); });
+      expect(text(tree)).toContain("进行中");
+      await press(tree, "打开任务：登录页崩溃");
+      await act(async () => { await vi.waitFor(() => expect(text(tree)).toContain("待办")); });
+      await press(tree, "待办");
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      await press(tree, "关闭");
+      expect(text(tree)).toContain("待办");
+    } finally {
+      await act(async () => tree.unmount());
+    }
+  });
+
+  it("mounts only one Space-level DesignDialog when multiple ChatNoteFooter tabs share the same workspace", async () => {
+    const rpc = vi.fn(async (contract: { name: string }) => {
+      if (contract.name === "project-notes.workspace-note") return { note: null };
+      if (contract.name === "project-notes.design-library.list") return { designs: [] };
+      return {};
+    });
+    const client = { rpc };
+    const treeA = create(createElement(ChatNoteFooter, {
+      agentId: "agent-a", openScreen: vi.fn(), theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" },
+      client, directory: directoryFor("wks_multi"),
+    } as never));
+    const treeB = create(createElement(ChatNoteFooter, {
+      agentId: "agent-b", openScreen: vi.fn(), theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" },
+      client, directory: directoryFor("wks_multi"),
+    } as never));
+    try {
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { openLatestDesignDialog("wks_multi"); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      const dialogsA = treeA.root.findAll(node => node.props.role === "dialog").length;
+      const dialogsB = treeB.root.findAll(node => node.props.role === "dialog").length;
+      expect(dialogsA + dialogsB).toBe(1);
+    } finally {
+      await act(async () => { treeA.unmount(); treeB.unmount(); });
+    }
   });
 });

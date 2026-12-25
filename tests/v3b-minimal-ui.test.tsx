@@ -22,7 +22,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
     return contract.output.parseAsync(await handler(parsed));
   },
 }));
-vi.mock("@getpaseo/plugin/client/react-native", () => {
+vi.mock("@getpaseo/plugin/client/ui", () => {
   const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: ReactNode }) => open ? createElement("Modal", { title }, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
   return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async () => undefined, useToast: () => ({ show: () => {} }) };
 });
@@ -173,7 +173,26 @@ describe("minimal task editor", () => {
     expect(labels(renderer)).toEqual(expect.arrayContaining(["待办", "进行中", "已完成", "重点", "置顶"]));
     expect(textOf(renderer)).toContain("状态");
     expect(textOf(renderer)).toContain("标记");
-    expect(textOf(renderer)).not.toContain("执行 Agent");
+    expect(tree).not.toContain("执行 Agent");
+    expect(labels(renderer)).toEqual(expect.arrayContaining(["需求", "缺陷", "杂项"]));
+    await act(async () => renderer.unmount());
+  });
+
+  it("exposes optional title input and workType selector when creating a task", async () => {
+    const onSave = vi.fn();
+    const renderer = await mount(createElement(EditorForm, {
+      theme, hostId: "host-1", compact: false, busy: false, error: null, changedElsewhere: false,
+      editor: { original: null, projectId: "pool_a", fields: { kind: "task", title: "", body: "", status: "todo", priority: "normal", pinned: false, parentId: null, poolId: "pool_a", workType: "requirement", repoId: "repo_1" } },
+      pools, repos, onCancel: vi.fn(), onSave, onStart: vi.fn(), onCopyDraft: vi.fn(), onLoadLatest: vi.fn(),
+    } as never));
+    const titleInput = renderer.root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "标题");
+    expect(titleInput.props.placeholder).toContain("留空");
+    await act(async () => { titleInput.props.onChangeText("修复弱网重试"); });
+    await act(async () => { renderer.root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("超时后自动退避"); });
+    await press(renderer, "缺陷");
+    await press(renderer, "创建");
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0]![0]).toMatchObject({ title: "修复弱网重试", body: "超时后自动退避", workType: "bug" });
     await act(async () => renderer.unmount());
   });
 });

@@ -14,7 +14,8 @@ import {
   pmTaskInputSchema,
 } from "../shared/admin-contract";
 import type { BoardProject } from "../shared/schema";
-import { AdminService, type AdminContext } from "./admin-service";
+import { ADMIN_TOOL_DESCRIPTIONS, AdminService, type AdminContext } from "./admin-service";
+export { ADMIN_TOOL_DESCRIPTIONS };
 import { agentLabels, designKeyFromLabels } from "./canvas/repo";
 import { resolvePluginDirs } from "./canvas/tools";
 import type { LinkStore } from "./links";
@@ -77,8 +78,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
   const pmOverview = defineAgentTool({
     name: "pm_overview",
     title: "Project & Design overview",
-    description:
-      "Read a real-time compact snapshot of the current Space (linked tasks & designs), projects, kanban counts, and active/pending-review designs. Call this first before creating tasks or designs to avoid duplicates and discover context.",
+    description: ADMIN_TOOL_DESCRIPTIONS.pm_overview,
     input: pmOverviewInputSchema,
     async execute(input, { agent, paseo }) {
       try {
@@ -93,8 +93,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
   const pmQuery = defineAgentTool({
     name: "pm_query",
     title: "Query projects, tasks, designs, spaces, or links",
-    description:
-      "List and filter projects, repos, tasks, ideas, prompts, designs, spaces, links, reports, or active read-only shares.",
+    description: ADMIN_TOOL_DESCRIPTIONS.pm_query,
     input: pmQueryInputSchema,
     async execute(input, { paseo }) {
       try {
@@ -109,8 +108,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
   const pmGet = defineAgentTool({
     name: "pm_get",
     title: "Get entity details",
-    description:
-      "Read full details, body/manifest, workflow/decisions, open comments, reports, and bidirectional links for one project, task, idea, prompt, design, or Space.",
+    description: ADMIN_TOOL_DESCRIPTIONS.pm_get,
     input: pmGetInputSchema,
     async execute(input, { agent, paseo }) {
       try {
@@ -125,8 +123,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
   const pmProject = defineAgentTool({
     name: "pm_project",
     title: "Manage projects",
-    description:
-      "Create, update, bind code repositories to, or delete logical projects (pools). Projects may hold 0 repositories for pure planning/design domains.",
+    description: ADMIN_TOOL_DESCRIPTIONS.pm_project,
     input: pmProjectInputSchema,
     async execute(input, { paseo }) {
       try {
@@ -141,8 +138,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
   const pmTask = defineAgentTool({
     name: "pm_task",
     title: "Manage tasks and board status",
-    description:
-      "Create, edit, transition kanban status (todo/doing/done), delete, or restore tasks. Supports immediate linking to designs (`linkDesignIds`) or the current Space (`bindCurrentSpace`).",
+    description: ADMIN_TOOL_DESCRIPTIONS.pm_task,
     input: pmTaskInputSchema,
     async execute(input, { agent, paseo }) {
       try {
@@ -157,8 +153,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
   const pmIdeaPrompt = defineAgentTool({
     name: "pm_idea_prompt",
     title: "Manage ideas and global prompts",
-    description:
-      "Capture or archive ideas, promote an idea directly into a task (`idea_to_task`) or standalone design (`idea_to_design`), or create/update/render global prompt templates.",
+    description: ADMIN_TOOL_DESCRIPTIONS.pm_idea_prompt,
     input: pmIdeaPromptInputSchema,
     async execute(input, { agent, paseo }) {
       try {
@@ -173,8 +168,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
   const pmLink = defineAgentTool({
     name: "pm_link",
     title: "Manage entity links",
-    description:
-      "Link, unlink, or list M:N relationships in links.json (`design_task`, `design_project`, `design_space`, `space_task`, `idea_origin`), or run `sync_space_to_task` to attach all designs of a Space to a task without moving files.",
+    description: ADMIN_TOOL_DESCRIPTIONS.pm_link,
     input: pmLinkInputSchema,
     async execute(input, { agent, paseo }) {
       try {
@@ -189,8 +183,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
   const designCreate = defineAgentTool({
     name: "design_create",
     title: "Create a design",
-    description:
-      "Create a standalone or linked design (`archetype`: `diagram` for single SVG/flowchart/ER, `spec` for architecture/DB/API, `ui` for interactive screens) in an independent `dsn-<id>` folder inside the plugin library. Does NOT require a task or repository; automatically binds to the current Space (`bindCurrentSpace=true`) so it appears immediately in the chat footer. NEVER create a `design/` folder inside a business repository.",
+    description: ADMIN_TOOL_DESCRIPTIONS.design_create,
     input: adminDesignCreateInputSchema,
     async execute(input, { agent, paseo }) {
       try {
@@ -221,8 +214,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
   const designMutate = defineAgentTool({
     name: "design_mutate",
     title: "Mutate design decisions, comments, reports, tweaks, or references",
-    description:
-      "Perform collaboration updates inside a design: `add_decision` (never overwrites user-resolved decisions), `record_change`, `add_report` (markdown/html/compare), `resolve_comments`, `set_tweaks`, `add_reference` (compresses screenshot to WebP), or `rename`.",
+    description: ADMIN_TOOL_DESCRIPTIONS.design_mutate,
     input: adminDesignMutateInputSchema,
     async execute(input, { agent, paseo }) {
       try {
@@ -237,8 +229,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
   const designCheck = defineAgentTool({
     name: "design_check",
     title: "Check a design's quality floor",
-    description:
-      "Run deterministic HTML5/CSS checks over a design's artboards and local stylesheets (offline self-containment, data-dc-id anchors, 390px phone reflow, accessibility, reduced-motion, font size >= 12px). Fix all errors before submitting for review.",
+    description: ADMIN_TOOL_DESCRIPTIONS.design_check,
     input: adminDesignCheckInputSchema,
     async execute(input, { agent, paseo }) {
       try {
@@ -261,8 +252,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
   const designTransition = defineAgentTool({
     name: "design_transition",
     title: "Transition design lifecycle or archive state",
-    description:
-      "Move a design to `in_review` (`submit_review`), start a revision (`start_revision`), or toggle manual archive (`archive` / `unarchive`). Agents cannot approve or lock baselines; only the user can.",
+    description: ADMIN_TOOL_DESCRIPTIONS.design_transition,
     input: adminDesignTransitionInputSchema,
     async execute(input, { agent, paseo }) {
       try {
@@ -277,8 +267,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
   const designShare = defineAgentTool({
     name: "design_share",
     title: "Publish, list, or stop read-only design shares",
-    description:
-      "Publish a sanitized offline-ready read-only LAN/local share URL for a design, list active shares, or stop a running share.",
+    description: ADMIN_TOOL_DESCRIPTIONS.design_share,
     input: adminDesignShareInputSchema,
     async execute(input, { agent, paseo }) {
       try {

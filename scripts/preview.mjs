@@ -31,7 +31,7 @@ await build({
   }],
 });
 await writeFile(join(output, "index.html"), await readFile(join(root, "preview", "index.html")));
-console.log("拾页 fixture preview built (synthetic data, in-memory RPCs).");
+console.log("项目（Project Notes） fixture preview built (synthetic data, in-memory RPCs).");
 if (process.argv.includes("--serve")) {
   const files = new Map([["/", "index.html"], ["/index.html", "index.html"], ["/app.js", "app.js"]]);
   const send = (response, status, body, type) => {

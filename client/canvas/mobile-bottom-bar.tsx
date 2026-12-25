@@ -165,6 +165,8 @@ export function MobileBottomBar({
 
   const atFirst = activeOrder <= 0;
   const atLast = activeOrder < 0 || activeOrder >= orderedArtboards.length - 1;
+  const compactPending = mode?.kind === "artboard" && hasPending;
+  const compactPendingBadge = compactPending && !showCatalogWord;
   return (
     <View
       style={{
@@ -268,15 +270,15 @@ export function MobileBottomBar({
         disabled={middleDisabled}
         onPress={onMiddle}
         style={({ pressed }) => ({
-          flex: mode?.kind === "artboard" && hasPending ? 0 : 0.9,
-          flexShrink: 0,
-          minWidth: mode?.kind === "artboard" && hasPending ? 78 : 0,
+          flex: compactPending ? 0 : 0.9,
+          flexShrink: compactPending ? 1 : 0,
+          minWidth: compactPending ? 48 : 0,
           minHeight: 44,
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "center",
-          gap: 4,
-          paddingHorizontal: space.sm,
+          gap: compactPending ? 4 : 4,
+          paddingHorizontal: compactPending ? 6 : space.sm,
           borderRadius: radius.md,
           borderWidth: 1,
           borderColor: annotate && !hasPending ? colors.accent : colors.border,
@@ -289,9 +291,28 @@ export function MobileBottomBar({
           size={14}
           color={annotate && !hasPending ? colors.accentForeground : colors.foregroundMuted}
         />
-        <Text numberOfLines={1} style={{ color: annotate && !hasPending ? colors.accentForeground : colors.foreground, fontSize: size.meta, fontWeight: "600" }}>
-          {middleLabel}
-        </Text>
+        {compactPendingBadge ? (
+          <View
+            testID="canvas-pending-badge"
+            style={{
+              minWidth: 20,
+              height: 20,
+              paddingHorizontal: 5,
+              borderRadius: 10,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: colors.accent,
+            }}
+          >
+            <Text numberOfLines={1} style={{ color: colors.accentForeground, fontSize: size.meta, fontWeight: "700", fontVariant: ["tabular-nums"] }}>
+              {openTotal}
+            </Text>
+          </View>
+        ) : (
+          <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: annotate && !hasPending ? colors.accentForeground : colors.foreground, fontSize: size.meta, fontWeight: "600" }}>
+            {middleLabel}
+          </Text>
+        )}
       </Pressable>
 
       <Pressable
@@ -302,6 +323,7 @@ export function MobileBottomBar({
         onPress={primary.onPress}
         style={({ pressed }) => ({
           flex: 1,
+          flexShrink: 0,
           minWidth: 78,
           minHeight: 44,
           alignItems: "center",

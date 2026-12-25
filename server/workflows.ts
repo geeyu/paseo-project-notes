@@ -165,15 +165,3 @@ export function resolveHandoffSkills(
   }
   return resolved;
 }
-
-/** Synchronous best-effort read of the merged config, for pure helpers that cannot await. */
-export function readWorkflowConfigSync(root = pluginDataRoot()): WorkflowConfig {
-  try {
-    const raw = readFileSync(join(root, "workflows" + JSON_EXT), "utf8");
-    const parsed = fileSchema.parse(JSON.parse(raw));
-    const { revision: _revision, ...patch } = parsed;
-    return mergeWorkflowConfig(DEFAULT_WORKFLOW_CONFIG, patch);
-  } catch {
-    return DEFAULT_WORKFLOW_CONFIG;
-  }
-}

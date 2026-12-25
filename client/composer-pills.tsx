@@ -2,8 +2,8 @@ import { t } from "../shared/text";
 import { currentLanguage, onTextChange } from "../shared/i18n";
 import { useI18n } from "./i18n-client";
 import type { PluginButtonContentProps, PluginButtonIconProps, PluginButtonRegistration, PluginClientContext } from "@getpaseo/plugin/client";
-import { Icon, useToast } from "@getpaseo/plugin/client/react-native";
-import { createElement, useEffect, type ComponentType } from "react";
+import { Icon, useToast } from "@getpaseo/plugin/client/ui";
+import { createElement, useEffect, useRef, type ComponentType } from "react";
 import { Dimensions } from "react-native";
 import { writePromptCache } from "./composer-cache";
 import { onComposerNotice, showComposerNotice } from "./composer-notice";
@@ -49,10 +49,30 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   function DesignIcon({ theme, size }: PluginButtonIconProps) {
     return <Icon name="Palette" color={markColor(theme.colors.surface0, GREEN[0], GREEN[1])} size={size} />;
   }
+  const activeToasts = new Set<(message: string) => void>();
+  let stopNotice: (() => void) | null = null;
   function PromptIcon({ theme, size }: PluginButtonIconProps) {
     useI18n();
     const toast = useToast();
-    useEffect(() => onComposerNotice(client.paseo, message => toast.show(message, { variant: "success" })), [toast]);
+    const showRef = useRef(toast.show);
+    showRef.current = toast.show;
+    useEffect(() => {
+      const forward = (message: string) => showRef.current(message, { variant: "success" });
+      activeToasts.add(forward);
+      if (!stopNotice) {
+        stopNotice = onComposerNotice(client.paseo, message => {
+          const latest = [...activeToasts].at(-1);
+          latest?.(message);
+        });
+      }
+      return () => {
+        activeToasts.delete(forward);
+        if (activeToasts.size === 0 && stopNotice) {
+          stopNotice();
+          stopNotice = null;
+        }
+      };
+    }, []);
     return <Icon name="Terminal" color={markColor(theme.colors.surface0, VIOLET[0], VIOLET[1])} size={size} />;
   }
   // One stable fill form per prompt: the prompt picker opened on it.
@@ -200,6 +220,9 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     setPromptCount,
     stop: () => {
       stopped = true;
+      activeToasts.clear();
+      stopNotice?.();
+      stopNotice = null;
       probe.listeners.delete(reconcileLibrary);
       stopText(); stopStore(); stopDirectory(); resized?.remove();
       quick.removeAll();

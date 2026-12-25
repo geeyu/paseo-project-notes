@@ -35,6 +35,11 @@ interface ImageSize {
 export interface CompressToWebpOptions {
   /** Plugin installation directories whose `node_modules/sharp` is resolved via `createRequire`. */
   pluginDirs?: readonly string[];
+  /**
+   * When true and `sharp` cannot be loaded at runtime, gracefully fall back to the original image
+   * bytes if `image-size` validates a PNG/JPEG/WebP within the 2 MiB hard limit.
+   */
+  allowOriginalFallback?: boolean;
 }
 
 type SharpFn = (typeof import("sharp"))["default"];
@@ -143,6 +148,8 @@ async function decodeViaSips(input: string): Promise<Buffer | null> {
   }
 }
 
+const FALLBACK_IMAGE_TYPES = new Set(["png", "jpg", "jpeg", "webp"]);
+
 /**
  * Compresses `input` (PNG, JPEG, WebP, GIF, AVIF, or macOS HEIC) to the WebP at `output` in memory via `sharp`
  * (libvips), at most 2048 px wide and normally under 500 KB: quality steps down first, then width halves.
@@ -152,7 +159,36 @@ export async function compressToWebp(
   output: string,
   options?: CompressToWebpOptions,
 ): Promise<CompressedImage> {
-  const sharp = await loadSharp(options?.pluginDirs);
+  let sharp: SharpFn | null = null;
+  let sharpError: unknown = null;
+  try {
+    sharp = await loadSharp(options?.pluginDirs);
+  } catch (error) {
+    sharpError = error;
+  }
+
+  if (!sharp) {
+    if (!options?.allowOriginalFallback) throw sharpError;
+    const rawBytes = await readFile(input);
+    let probed: ReturnType<typeof probeImageSize>;
+    try {
+      probed = probeImageSize(rawBytes);
+    } catch {
+      throw sharpError;
+    }
+    const kind = probed.type?.toLowerCase() ?? "";
+    if (!FALLBACK_IMAGE_TYPES.has(kind) || !probed.width || !probed.height || probed.width <= 0 || probed.height <= 0) {
+      throw sharpError;
+    }
+    if (rawBytes.length > HARD_MAX_BYTES) {
+      throw new Error(
+        `${input} is ${Math.round(rawBytes.length / 1024)} KB without sharp compression, over the ${HARD_MAX_BYTES / 1024 / 1024} MB limit`,
+      );
+    }
+    await atomicWriteFile(output, rawBytes);
+    return { file: output, bytes: rawBytes.length, quality: 0, width: probed.width, height: probed.height };
+  }
+
   let sourceBytes: Buffer = await readFile(input);
 
   let sourceWidth = 0;

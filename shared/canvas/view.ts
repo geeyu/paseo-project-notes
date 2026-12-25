@@ -92,7 +92,7 @@ export function isStarterPlaceholderDesign(view: { artboards: readonly Pick<Artb
 
 /** The instruction sent to the linked agent so it drafts real artboards for a blank starter design. */
 export function starterDraftPrompt(title: string, slug: string): string {
-  return `请为设计稿「${title}」（slug: ${slug}）出稿：当前只有空白占位画板，请按阶段拆分成较小的画板逐个绘制真实设计稿（每个画板对应一个清晰章节），完成后调用 design_submit_review 提交评审。`; // i18n-ignore
+  return `请为设计稿「${title}」（slug: ${slug}）出稿：当前只有空白占位画板，请按阶段拆分成较小的画板逐个绘制真实设计稿（每个画板对应一个清晰章节），完成后调用 design_transition(action="submit_review")（兼容旧名 design_submit_review）提交评审。`; // i18n-ignore
 }
 
 export function changeMarkKey(kind: ArtboardChangeKind): string {

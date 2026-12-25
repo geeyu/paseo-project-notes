@@ -10,6 +10,7 @@ import {
   normalizeLanguage,
   onTextChange,
   readyText,
+  refreshText,
   setTextSource,
   SOURCE_LANGUAGE,
   t,
@@ -74,6 +75,18 @@ export function createSdkTranslator(
 }
 
 let activeLocaleSync: ((locale: string) => void) | null = null;
+let activeClientTextSource: ClientI18n | null = null;
+
+/** Exposes the active TextSource so nested lazy chunks (e.g. design-chunk) stay synchronized on language switches. */
+export function currentTextSource(): TextSource {
+  return {
+    ready: () => activeClientTextSource?.ready() ?? readyText(),
+    translator,
+    subscribe: onTextChange,
+    refresh: () => activeClientTextSource?.refresh() ?? refreshText(),
+    locale: () => activeClientTextSource?.locale?.() ?? translator().language,
+  };
+}
 
 /** Initializes client i18n directly from Paseo 0.22 `client.i18n` + `bootTranslations`. */
 export function createClientI18n(
@@ -146,10 +159,12 @@ export function createClientI18n(
     dispose() {
       disposed = true;
       if (activeLocaleSync === syncLocale) activeLocaleSync = null;
+      if (activeClientTextSource === store) activeClientTextSource = null;
       listeners.clear();
       clearTextSource(store);
     },
   };
+  activeClientTextSource = store;
   setTextSource(store);
   return store;
 }

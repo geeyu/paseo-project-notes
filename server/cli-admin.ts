@@ -10,7 +10,7 @@ import { runMcpStdio } from "./mcp-stdio";
 import { CliError, type CliDeps, type ParsedArgs } from "./cli";
 import { linkEntityTypeSchema, linkRelationSchema, linkRoleSchema } from "../shared/links";
 import { designArchetypeSchema, designLifecycleStateSchema } from "../shared/canvas/design";
-import { uiTokenThemeSchema } from "../shared/admin-contract";
+import { UI_TOKEN_THEMES, uiTokenThemeSchema } from "../shared/admin-contract";
 import { statusSchema, workTypeSchema } from "../shared/schema";
 import { poolColorSchema } from "../shared/taxonomy-schema";
 
@@ -67,19 +67,87 @@ export const ADMIN_FLAG_OPTIONS = [
   "install-skill",
 ] as const;
 
-const ADMIN_USAGE = `Management API CLI commands (all support --json):
+const THEME_LIST = UI_TOKEN_THEMES.join("|");
+
+export const ADMIN_USAGE = `Management API CLI commands (v0.22+, all support --json):
   notes setup [--install-skill] [--json]
   notes overview [--scope context|all] [--workspace <id>] [--json]
-  notes project <ls|create|update|delete> [--name <n>] [--color <c>] [--repos id1,id2] [--json]
+  notes project <ls|show|create|update|delete> [<projectId>] [--name <n>] [--color <c>] [--repos id1,id2] [--json]
   notes task <ls|show|create|update|status|done|delete|restore> [--project <poolId>] [--work-type requirement|bug|chore] [--repo <id>] [--parent <id>] [--link-design <ref>] [--json]
-  notes idea <ls|add|archive|to-task|to-design> [--archetype diagram|spec|ui] [--slug <s>] [--project <poolId>] [--keep-idea] [--json]
+  notes idea <ls|show|add|archive|to-task|to-design> [--archetype diagram|spec|ui] [--slug <s>] [--project <poolId>] [--keep-idea] [--json]
   notes prompt <ls|show|create|update|render|delete> [--var k=v] [--tags t1,t2] [--json]
-  notes design <ls|show|create|check|submit-review|start-revision|archive|unarchive|rename|share> [--slug <s>] [--title <t>] [--archetype diagram|spec|ui] [--theme minimal-tool|tactile-playful|obsidian-dark|editorial-paper|glass-ios|high-contrast-pro] [--project <poolId>] [--task <id>] [--workspace <id>] [--local] [--json]
+  notes design <ls|show|create|check|submit-review|start-revision|archive|unarchive|rename|share> [--slug <s>] [--title <t>] [--archetype diagram|spec|ui] [--theme ${THEME_LIST}] [--project <poolId>] [--task <id>] [--workspace <id>] [--local] [--json]
   notes space <ls|show|sync-designs> [<workspaceId>] [<taskId>] [--json]
   notes link <ls|add|rm> [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--role primary|reference] [--json]
+  notes report <publish|list|stop|serve> [options]
   notes migrate [--dry-run|--apply] [--json]
   notes meta schema [--json]
-  notes mcp`;
+  notes mcp
+
+Run \`notes <command> --help\` for detailed usage of a specific command.`;
+
+const SUBCOMMAND_HELP: Record<string, string> = {
+  setup: `Usage: notes setup [--install-skill] [--json]
+  Inspect Node.js / Paseo environment, verify bin/notes.mjs, show MCP config and preset themes.
+  --install-skill   Copy the bundled SKILL.md into ~/.agents/skills/project-notes/SKILL.md`,
+  overview: `Usage: notes overview [--scope context|all] [--workspace <id>] [--json]
+  Print a compact real-time snapshot of the current Space, projects, kanban counts, and designs.`,
+  project: `Usage: notes project <ls|show|create|update|delete> [options]
+  ls [--query <text>] [--json]
+  show <projectId> [--json]
+  create --name <name> [--color <c>] [--repos id1,id2] [--json]
+  update <projectId> [--name <name>] [--color <c>] [--repos id1,id2] [--json]
+  delete <projectId> [--json]`,
+  task: `Usage: notes task <ls|show|create|update|status|done|delete|restore> [options]
+  ls [--project <poolId>] [--status todo|doing|done] [--work-type requirement|bug|chore] [--workspace <id>] [--query <text>] [--all|--include-done] [--trash] [--limit N] [--json]
+  show <taskId> [--history] [--json]
+  create --title <title> [--body <text>|--body-file <path|->] [--project <poolId>] [--repo <id>] [--work-type requirement|bug|chore] [--status todo|doing|done] [--high] [--pinned] [--due <date>] [--tags a,b] [--parent <id>] [--link-design ref1,ref2] [--json]
+  update <taskId> [--title ...] [--body ...] [--project ...] [--repo ...] [--status ...] [--work-type ...] [--high|--normal] [--pinned|--no-pinned] [--due ...|--no-due] [--tags ...] [--parent ...] [--json]
+  status <taskId> <todo|doing|done> [--json]
+  done|delete|restore <taskId> [--json]`,
+  idea: `Usage: notes idea <ls|show|add|archive|to-task|to-design> [options]
+  ls [--project <poolId>] [--query <text>] [--trash] [--limit N] [--json]
+  show <ideaId> [--json]
+  add --title <title> [--body <text>|--body-file <path|->] [--project <poolId>] [--high] [--pinned] [--tags a,b] [--json]
+  archive <ideaId> [--json]
+  to-task <ideaId> [--project <poolId>] [--work-type requirement|bug|chore] [--keep-idea] [--json]
+  to-design <ideaId> [--archetype diagram|spec|ui] [--slug <slug>] [--project <poolId>] [--no-bind-space] [--keep-idea] [--json]`,
+  prompt: `Usage: notes prompt <ls|show|create|update|render|delete> [options]
+  ls [--query <text>] [--json]
+  show <promptId> [--json]
+  create --title <title> [--body <text>|--body-file <path|->] [--tags a,b] [--pinned] [--json]
+  update <promptId> [--title ...] [--body ...] [--tags ...] [--pinned|--no-pinned] [--json]
+  render <promptId> [--var k=v ...] [--json]   (repeat --var for multiple variables)
+  delete <promptId> [--json]`,
+  design: `Usage: notes design <ls|show|create|check|submit-review|start-revision|archive|unarchive|rename|share> [options]
+  ls [--project <poolId>] [--lifecycle drafting|in_review|approved|revising] [--archetype diagram|spec|ui] [--task <id>] [--workspace <id>] [--unlinked] [--all|--include-archived] [--query <text>] [--json]
+  show <designId|slug> [--json]
+  create --slug <slug> --title <title> [--archetype diagram|spec|ui] [--theme ${THEME_LIST}] [--project <poolId>] [--task id1,id2] [--no-bind-space] [--json]
+  check <designId|slug> [--json]
+  submit-review|start-revision|archive|unarchive <designId|slug> [--reason <text>] [--json]
+  rename <designId|slug> --title <title> [--json]
+  share <designId|slug> [--title <t>] [--local] [--host <ip>] [--port <p>] [--json]
+  share list [--json]
+  share stop <exportId> [--json]`,
+  space: `Usage: notes space <ls|show|sync-designs> [options]
+  ls [--all|--include-archived] [--json]
+  show <workspaceId> [--json]
+  sync-designs <workspaceId> <taskId> [--role primary|reference] [--json]`,
+  link: `Usage: notes link <ls|add|rm> [options]
+  ls [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--json]
+  add --relation <rel> --from <id> --to <id> [--from-type <t>] [--to-type <t>] [--role primary|reference] [--json]
+  rm [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--json]`,
+  migrate: `Usage: notes migrate [--dry-run|--apply] [--json]
+  Wash historical note-*/ws-* designs, launches, and tasks into links.json cleanly (defaults to --dry-run).`,
+  meta: `Usage: notes meta schema [--json]
+  Print the machine-readable schema manifest and deterministic schemaHash.`,
+  mcp: `Usage: notes mcp
+  Start the newline-delimited JSON-RPC 2.0 Stdio MCP server exposing all 12 management tools.`,
+};
+
+export function adminSubcommandUsage(command: string): string {
+  return SUBCOMMAND_HELP[command] ?? ADMIN_USAGE;
+}
 
 import type { BoardProject } from "../shared/schema";
 import type { LinkEdge } from "../shared/links";
@@ -127,13 +195,17 @@ function splitCsv(raw: string | undefined): string[] {
   return raw ? raw.split(",").map(s => s.trim()).filter(Boolean) : [];
 }
 
-function parseVars(raw: string | undefined): Record<string, string> {
+function parseVars(entries: readonly string[] | undefined): Record<string, string> {
   const out: Record<string, string> = {};
-  if (!raw) return out;
-  for (const part of raw.split(",")) {
-    const eq = part.indexOf("=");
-    if (eq <= 0) continue;
-    out[part.slice(0, eq).trim()] = part.slice(eq + 1);
+  if (!entries?.length) return out;
+  for (const raw of entries) {
+    // Support both repeated `--var a=1 --var b=2` and legacy `--var a=1,b=2` without breaking commas inside values.
+    const parts = raw.split(/,(?=[A-Za-z0-9_.-]+\s*=)/);
+    for (const part of parts) {
+      const eq = part.indexOf("=");
+      if (eq <= 0) continue;
+      out[part.slice(0, eq).trim()] = part.slice(eq + 1);
+    }
   }
   return out;
 }
@@ -148,9 +220,16 @@ export async function runAdminCli(
 ): Promise<number> {
   const { emit, readBody } = helpers;
 
+  if (args.flags.has("help") || args.positionals[0] === "help") {
+    deps.stdout(`${adminSubcommandUsage(args.command)}\n`);
+    return 0;
+  }
+
   if (args.command === "setup") {
     const cliEntry = fileURLToPath(import.meta.url);
-    const pluginRoot = path.basename(path.dirname(cliEntry)) === "bin" ? path.resolve(path.dirname(cliEntry), "..") : path.resolve(path.dirname(cliEntry), "..");
+    const pluginRoot = path.resolve(path.dirname(cliEntry), "..");
+    const cliPath = path.join(pluginRoot, "bin", "notes.mjs");
+    const cliExists = await stat(cliPath).then(s => s.isFile()).catch(() => false);
     const bundledSkill = path.join(pluginRoot, "skills", "project-notes", "SKILL.md");
     const hasBundledSkill = await stat(bundledSkill).then(s => s.isFile()).catch(() => false);
     const nodeMajor = Number(process.versions.node.split(".")[0] ?? 0);
@@ -180,19 +259,20 @@ export async function runAdminCli(
       pluginId: manifest.pluginId,
       pluginVersion: manifest.pluginVersion,
       pluginRoot,
-      cliPath: path.join(pluginRoot, "bin", "notes.mjs"),
+      cliPath,
+      cliExists,
       requirements: { node: ">=22", paseo: reqPaseo, app: reqApp },
       detected: { node: process.versions.node, nodeOk, paseo: paseoVersion },
       bundledSkill: hasBundledSkill ? bundledSkill : null,
       skillInstalledTo: skillInstalled ? installTarget : null,
-      mcpConfig: { command: "node", args: [path.join(pluginRoot, "bin", "notes.mjs"), "mcp"] },
-      builtinThemes: ["minimal-tool", "tactile-playful", "obsidian-dark", "editorial-paper", "glass-ios", "high-contrast-pro"],
+      mcpConfig: { command: "node", args: [cliPath, "mcp"] },
+      builtinThemes: [...UI_TOKEN_THEMES],
     };
     const lines = [
       `Project Notes (${manifest.pluginId} v${manifest.pluginVersion}) — Environment & Setup`,
       `  Node.js:       ${process.versions.node} (${nodeOk ? "OK, requires >=22" : "UPGRADE REQUIRED: >=22"})`,
       `  Paseo CLI:     ${paseoVersion ?? "not found on PATH"} (requires Daemon ${reqPaseo}, App ${reqApp})`,
-      `  CLI Binary:    ${data.cliPath}`,
+      `  CLI Binary:    ${cliPath}${cliExists ? "" : " (missing — run `npm run build`)"}`,
       `  Bundled Skill: ${hasBundledSkill ? bundledSkill : "missing"}`,
       ...(skillInstalled ? [`  Skill Copied:  ${installTarget}`] : hasBundledSkill ? [`  Install Skill: node "${data.cliPath}" setup --install-skill`] : []),
       `  MCP Server:    node "${data.cliPath}" mcp`,
@@ -263,6 +343,13 @@ export async function runAdminCli(
       const lines = (data.items as Array<{ id: string; name: string; color: string; repoIds: string[] }>)
         .map(p => `${p.id}\t${p.name}\t${p.color}\trepos=${p.repoIds.length}`);
       emit(lines.join("\n") || "(no projects)", data);
+      return 0;
+    }
+    if (action === "show") {
+      const id = args.positionals[1] ?? args.values.get("id") ?? args.values.get("project") ?? args.values.get("pool");
+      if (!id) throw new CliError("project show requires <projectId>");
+      const data = await service.get({ entity: "project", id }, ctx);
+      emit(JSON.stringify(data, null, 2), data);
       return 0;
     }
     if (action === "create") {
@@ -402,6 +489,13 @@ export async function runAdminCli(
       emit(lines.join("\n") || "(no ideas)", data);
       return 0;
     }
+    if (action === "show") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError("idea show requires <ideaId>");
+      const data = await service.get({ entity: "idea", id }, ctx);
+      emit(JSON.stringify(data, null, 2), data);
+      return 0;
+    }
     if (action === "add" || action === "create") {
       const title = args.values.get("title") ?? args.positionals[1];
       if (!title) throw new CliError("idea add requires --title <title>");
@@ -505,7 +599,7 @@ export async function runAdminCli(
     if (action === "render") {
       const id = args.positionals[1] ?? args.values.get("id");
       if (!id) throw new CliError("prompt render requires <promptId>");
-      const data = await service.mutateIdeaPrompt({ action: "prompt_render", id, vars: parseVars(args.values.get("var")) }, ctx);
+      const data = await service.mutateIdeaPrompt({ action: "prompt_render", id, vars: parseVars(args.multiValues.get("var")) }, ctx);
       emit(data.rendered ?? "", data);
       return 0;
     }
@@ -591,14 +685,38 @@ export async function runAdminCli(
       return 0;
     }
     if (action === "share") {
-      const id = args.positionals[1] ?? args.values.get("design") ?? args.values.get("slug");
-      if (!id) throw new CliError("design share requires <designId|slug>");
+      const sub = args.positionals[1];
+      if (!args.values.has("design") && (sub === "list" || sub === "ls")) {
+        const data = await service.shareDesign({ action: "list" }, ctx) as {
+          exports: Array<{ id: string; status: string; scope: string; title: string; url?: string }>;
+        };
+        const lines = data.exports.length
+          ? data.exports.map(item => `${item.id}\t${item.status}\t${item.scope}\t${item.title}\t${item.url ?? ""}`)
+          : ["(no shares)"];
+        emit(lines.join("\n"), data);
+        return 0;
+      }
+      if (!args.values.has("design") && sub === "stop") {
+        const exportId = args.positionals[2] ?? args.values.get("id");
+        if (!exportId) throw new CliError("design share stop requires <exportId>");
+        const data = await service.shareDesign({ action: "stop", exportId }, ctx);
+        emit(`Stopped share ${exportId}`, data);
+        return 0;
+      }
+      const id = sub ?? args.values.get("design") ?? args.values.get("slug");
+      if (!id) throw new CliError("design share requires <designId|slug> | list | stop <exportId>");
+      const rawPort = args.values.get("port");
+      const port = rawPort !== undefined ? Number(rawPort) : undefined;
+      if (rawPort !== undefined && (!Number.isInteger(port) || port! < 1 || port! > 65535)) {
+        throw new CliError(`Invalid port: ${rawPort}`);
+      }
       const data = await service.shareDesign({
         action: "publish",
         designId: id,
         ...(args.values.has("title") ? { title: args.values.get("title") } : {}),
         ...(args.flags.has("local") ? { local: true } : {}),
         ...(args.values.has("host") ? { host: args.values.get("host") } : {}),
+        ...(port !== undefined ? { port } : {}),
       }, ctx);
       emit(`${(data as { title?: string }).title ?? id}\n${(data as { url?: string }).url ?? ""}`, data);
       return 0;

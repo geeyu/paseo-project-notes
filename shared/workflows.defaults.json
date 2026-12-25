@@ -13,7 +13,7 @@
   "skills": {
     "roots": [
       "~/.agents/skills",
-      "$PASEO_HOME/plugin-data/project-notes/skills"
+      "$PASEO_HOME/plugin-data/paseo-project-notes/skills"
     ],
     "default": [],
     "mode": "pointer"

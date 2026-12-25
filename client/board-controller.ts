@@ -1,6 +1,6 @@
 import { t } from "../shared/text";
 import { useRpc, type PluginScreenProps, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { copyText, useToast } from "@getpaseo/plugin/client/react-native";
+import { copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "react-native";
@@ -26,6 +26,7 @@ import { readTaxonomyRpc, writeTaxonomyRpc, type Pool, type SavedFilter, type Ta
 import { useNotesFilters } from "./store";
 import type { ScopeSelection } from "./taxonomy";
 import { spaceOfNote, useSpaceConfig, useSpacePanelQuery, type SpacePanelTarget } from "./space-panel";
+import type { SpacePanelSpace } from "../shared/spaces";
 import { writePref } from "./prefs";
 import {
   ancestorTree, boardViewFlags, boundRepoIds, collectLaunchIds, computeStats, countKinds, createProjectLookup,
@@ -69,6 +70,7 @@ const NO_UNAVAILABLE: UnavailableBoard[] = [];
 const NO_POOLS: Pool[] = [];
 const NO_FILTERS: SavedFilter[] = [];
 const NO_DESIGNS: DesignLibraryEntryView[] = [];
+const NO_SPACES: readonly SpacePanelSpace[] = [];
 let localRequestSequence = 0;
 function requestId() { return `notes-${Date.now().toString(36)}-${(++localRequestSequence).toString(36)}-${Math.random().toString(36).slice(2, 10)}`; }
 
@@ -160,15 +162,15 @@ export function useBoardController({ host, navigation, services, params, default
   const spaceConfig = useSpaceConfig(host.id, visible);
   const spacePanel = useSpacePanelQuery(host.id, visible);
   const spaceMode = spaceConfig?.mode ?? "per-pool";
-  // per-task binds no reusable Space, so the expensive panel poll runs only where cards can tag a Space or the panel is open.
-  const spacePolling = visible && (spaceMode !== "per-task" || spaceOpen);
+  // Poll every 10s only while the Space panel is actively open to avoid idle background RPCs.
+  const spacePolling = visible && spaceOpen;
   useEffect(() => {
     if (!spacePolling) return;
     void spacePanel.refetch();
     const timer = setInterval(() => void spacePanel.refetch(), 10_000);
     return () => clearInterval(timer);
   }, [spacePolling, spacePanel.refetch]);
-  const spaceEntries = spacePanel.data?.spaces ?? [];
+  const spaceEntries = spacePanel.data?.spaces ?? NO_SPACES;
   const perform = async (projectId: string, operation: WriteBoardInput["operation"], key: string | null = null) => {
     if (inFlight.current) return null;
     inFlight.current = true;
@@ -424,25 +426,25 @@ export function useBoardController({ host, navigation, services, params, default
     const { fields, fill } = inferDraftFields({ creating, fields: draftInput, pools, knownTags });
     if (!fields.title.trim()) { setOperationError(t(creating ? "schema.bodyRequired" : "schema.titleRequired")); return; }
     if (creating) {
-      // Preserve the user's active filters, search and selection until explicitly cleared; only leave trash / switch kind.
-      setFilters({ kind: fields.kind, includeTrash: false });
-      if (fields.kind === "task") openSection(`status:${fields.status}`);
-      setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
-      // The dialog is done; the write and the agent's refinement continue in the background.
-      const request = mutation.mutateAsync({ projectId: draft.projectId, requestId: requestId(), operation: { type: "create", fields, organize: fill } });
-      void request.then(result => {
-        if (!mounted.current) return;
-        patchBoard(result.board);
+      if (savingEditorRef.current) return;
+      savingEditorRef.current = true;
+      setSavingEditor(true);
+      try {
+        const result = await perform(draft.projectId, { type: "create", fields, organize: fill });
+        if (!result || !mounted.current) return;
+        // Preserve the user's active filters, search and selection until explicitly cleared; only leave trash / switch kind.
+        setFilters({ kind: fields.kind, includeTrash: false });
+        if (fields.kind === "task") openSection(`status:${fields.status}`);
+        setSheet(returnTo ? { mode: "detail", key: returnTo } : null);
         if (start) {
           const created = result.board.items.find(item => item.id === result.itemId);
           if (created && askAgent) chooseAgent(created);
           else if (created) void startNote(created, workflowId, profileId);
         } else toast.show(t("library.saved"), { variant: "success" });
-      }).catch(error => {
-        if (!mounted.current) return;
-        setOperationError(errorText(error));
-        toast.error(t("board.operationFailed"));
-      });
+      } finally {
+        savingEditorRef.current = false;
+        if (mounted.current) setSavingEditor(false);
+      }
       return;
     }
     if (draft.original!.kind === "task" && draft.original!.status !== "done" && fields.status === "done") {
@@ -455,20 +457,29 @@ export function useBoardController({ host, navigation, services, params, default
     setFilters({ poolId: null, workType: "all", priority: "all" });
     setSelection({ kind: "all" });
   }, [setFilters]);
-  // Web shortcuts, ignored while typing: n creates, f toggles the filter bar, Escape clears active filters.
+  const openCreateRef = useRef(openCreate);
+  openCreateRef.current = openCreate;
+  const shortcutsBlocked = !visible || sheet !== null || confirmDone !== null || designFocus !== null || designView || exportOpen || spaceOpen || archiveTab !== null || manageOpen
+    || cardMenu !== null || menuOpen || launchOpen || bindItem !== null || purgeItem !== null || quickOpen || moving !== null;
+  // Web shortcuts, ignored while typing or when any modal/menu/terminal overlay is open.
   useEffect(() => {
-    if (Platform?.OS !== "web" || typeof window === "undefined" || sheet !== null || confirmDone !== null || designFocus !== null || designView || exportOpen || spaceOpen || archiveTab !== null || manageOpen) return;
+    if (Platform?.OS !== "web" || typeof window === "undefined" || shortcutsBlocked) return;
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
-      if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+      if (target) {
+        if (/^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName) || target.isContentEditable) return;
+        if (typeof target.closest === "function" && target.closest('[role="dialog"], [role="menu"], .xterm, #overlay-root')) return;
+      }
+      if (typeof document !== "undefined" && document.querySelector?.('[data-testid="confirm-backdrop"], #overlay-root [role="dialog"], #overlay-root [aria-modal="true"], #overlay-root [role="menu"], #overlay-root [role="listbox"]')) return;
       if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return;
-      if (event.key === "n") { event.preventDefault(); openCreate(); }
+      if (event.key === "n") { event.preventDefault(); openCreateRef.current(); }
       else if (event.key === "f") { event.preventDefault(); setFilterBarOpen(value => !value); }
       else if (event.key === "Escape") resetViewFilters();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [sheet, confirmDone, designFocus, designView, exportOpen, spaceOpen, archiveTab, manageOpen, resetViewFilters]);
+  }, [shortcutsBlocked, resetViewFilters]);
   const selectedItems = useMemo(() => selectedItemsOf(activeItems, selectedIds), [activeItems, selectedIds]);
   const toggleSelect = (id: string) => setSelectedIds(current => { const next = new Set(current ?? []); if (next.has(id)) next.delete(id); else next.add(id); return next; });
   const bulkChange = async (fields: (item: BoardItem) => Partial<NoteFields>, targets: BoardItem[] = selectedItems) => {
@@ -597,6 +608,8 @@ export function useBoardController({ host, navigation, services, params, default
   });
 
   const openSpacePanel = (target?: SpacePanelTarget) => { setSpaceTarget(target); setSpaceOpen(true); };
+  const updateItem = async (item: BoardItem, fields: Partial<NoteFields>): Promise<boolean> =>
+    Boolean(await perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields }, itemKey(item)));
   const detailOnOpenSpace = openWorkspace ? (workspaceId?: string) => { if (workspaceId) openWorkspace(workspaceId); } : undefined;
   const syncState = syncStateOf(board, refreshing);
   const selectionPool = activePoolId ? poolById.get(activePoolId) ?? null : null;
@@ -622,7 +635,7 @@ export function useBoardController({ host, navigation, services, params, default
     operationError, setOperationError, pendingKey, selectedIds, setSelectedIds, selectedItems, toggleSelect,
     moving, setMoving, bulkBusy, bulkChange, requestBulkDone, bulkDelete, moveSelected, cardMenu, setCardMenu,
     launches, openAgent, openWorkspace, quickList, quickOpen, setQuickOpen, quickBusy, quickError, setQuickError, quickNote, changeQuick, quickFor,
-    restoreVersion, repairHistory, unbindWorkspaceFrom, openDetail, startNote, actions, filing,
+    restoreVersion, repairHistory, unbindWorkspaceFrom, openDetail, startNote, actions, updateItem, filing,
     unavailable, unavailableText,
   };
 }

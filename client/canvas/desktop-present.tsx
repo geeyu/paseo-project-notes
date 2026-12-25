@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Icon } from "@getpaseo/plugin/client/ui";
 import { createElement, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { Anchor, Comment, CommentStatus } from "../../shared/canvas/design";
@@ -712,17 +712,23 @@ export function DesktopPresent({
       return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el?.isContentEditable);
     };
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       const key = event.key;
       if (key === "Escape") {
+        if (typeof document !== "undefined" && document.querySelector?.('[data-testid="confirm-backdrop"], #overlay-root [role="dialog"], #overlay-root [aria-modal="true"], #overlay-root [role="menu"], #overlay-root [role="listbox"]')) {
+          return;
+        }
         if (popover) {
           event.preventDefault();
           event.stopPropagation();
+          event.stopImmediatePropagation?.();
           closePopover();
           return;
         }
         if (presentTool === "comment") {
           event.preventDefault();
           event.stopPropagation();
+          event.stopImmediatePropagation?.();
           setPresentTool("preview");
           return;
         }
@@ -756,11 +762,12 @@ export function DesktopPresent({
       setSpaceHeld(false);
       spaceDragRef.current = null;
     };
-    window.addEventListener("keydown", onKeyDown, true);
+    const keyTarget = typeof document !== "undefined" && typeof document.addEventListener === "function" ? document : window;
+    keyTarget.addEventListener("keydown", onKeyDown as EventListener, false);
     window.addEventListener("keyup", onKeyUp, true);
     window.addEventListener("blur", onBlur);
     return () => {
-      window.removeEventListener("keydown", onKeyDown, true);
+      keyTarget.removeEventListener("keydown", onKeyDown as EventListener, false);
       window.removeEventListener("keyup", onKeyUp, true);
       window.removeEventListener("blur", onBlur);
     };
@@ -896,7 +903,7 @@ export function DesktopPresent({
     const tone = kind === "added" ? "success" : kind === "deprecated" ? "danger" : "info";
     return (
       <View style={{ height: 20, paddingHorizontal: 6, borderRadius: 5, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, tone, "soft"), borderWidth: 1, borderColor: toneColor(theme, tone, "line") }}>
-        <Text style={{ color: toneColor(theme, tone, "text"), fontSize: 11, fontWeight: "600" }}>{t(changeMarkKey(kind))}</Text>
+        <Text style={{ color: toneColor(theme, tone, "text"), fontSize: FONT.meta, fontWeight: "600" }}>{t(changeMarkKey(kind))}</Text>
       </View>
     );
   };
@@ -918,7 +925,7 @@ export function DesktopPresent({
             </View>
           </View>
           {goal ? <Text numberOfLines={2} style={{ color: muted, fontSize: FONT.small, lineHeight: 19 }}>{goal}</Text> : null}
-          <Text style={{ color: muted, fontSize: 11 }}>{t("desktopPresentHint")}</Text>
+          <Text style={{ color: muted, fontSize: FONT.meta }}>{t("desktopPresentHint")}</Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           {canAnnotate ? (
@@ -992,16 +999,16 @@ export function DesktopPresent({
               ...(Platform.OS === "web" ? { position: "sticky", top: 0, zIndex: 8 } : {}),
             } as object}>
               <View style={{ paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, backgroundColor: accentSoft, borderWidth: 1, borderColor: accentLine }}>
-                <Text style={{ color: accentText, fontSize: 11, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{pageNum}</Text>
+                <Text style={{ color: accentText, fontSize: FONT.meta, fontWeight: "700", fontVariant: ["tabular-nums"] }}>{pageNum}</Text>
               </View>
               <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
                 <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: FONT.body, fontWeight: "600" }}>{artboard.title}</Text>
-                {stageTitle ? <Text numberOfLines={1} style={{ color: muted, fontSize: 11 }}>{stageTitle}</Text> : null}
+                {stageTitle ? <Text numberOfLines={1} style={{ color: muted, fontSize: FONT.meta }}>{stageTitle}</Text> : null}
               </View>
               {change ? markBadge(change.kind) : null}
               {comments > 0 ? (
                 <View style={{ height: 20, paddingHorizontal: 6, borderRadius: 5, alignItems: "center", justifyContent: "center", backgroundColor: warningSoft }}>
-                  <Text style={{ color: warningText, fontSize: 11, fontWeight: "600" }}>{t("desktopCommentBadge", { count: comments })}</Text>
+                  <Text style={{ color: warningText, fontSize: FONT.meta, fontWeight: "600" }}>{t("desktopCommentBadge", { count: comments })}</Text>
                 </View>
               ) : null}
               {canAnnotate ? (
@@ -1251,6 +1258,7 @@ export function DesktopPresent({
                 void submitNewComment();
               } else if (event.key === "Escape") {
                 event.preventDefault();
+                event.stopPropagation();
                 closePopover();
               }
             },
@@ -1348,6 +1356,7 @@ export function DesktopPresent({
                       void submitEditComment(comment);
                     } else if (event.key === "Escape") {
                       event.preventDefault();
+                      event.stopPropagation();
                       setPopover(previous => (previous && previous.kind === "existing" ? { ...previous, editing: false } : previous));
                     }
                   },
@@ -1574,5 +1583,5 @@ export function DesktopPresent({
       popoverOverlay,
     );
   }
-  return <View style={{ flex: 1, minHeight: 0, overflow: "scroll" as never, alignItems: "center", backgroundColor: colors.surface0 }}><View style={{ width: "100%", maxWidth: 1680 }}>{content}</View></View>;
+  return <View style={{ flex: 1, minHeight: 0, alignItems: "center", backgroundColor: colors.surface0, ...({ overflowY: "auto", overflowX: "hidden" } as object) }}><View style={{ width: "100%", maxWidth: 1680 }}>{content}</View></View>;
 }

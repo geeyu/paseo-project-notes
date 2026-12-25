@@ -15,6 +15,8 @@ const probe = vi.hoisted(() => ({
   designs: [] as ProbeDesign[],
   workspaceDesignKey: null as string | null,
   platform: "web",
+  animatedValues: [] as Array<{ current: number; setValue: (v: number) => void }>,
+  panCallbacks: null as null | Record<string, (...args: any[]) => unknown>,
 }));
 
 vi.mock("react-native", () => ({
@@ -22,10 +24,19 @@ vi.mock("react-native", () => ({
   Platform: { get OS() { return probe.platform; } },
   StyleSheet: { hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 390, height: 844 }),
   Modal: ({ visible, children }: { visible: boolean; children: ReactNode }) => visible ? createElement("RNModal", null, children) : null,
-  Animated: { View: "AnimatedView", Value: class { setValue() {} stopAnimation() {} }, spring: () => ({ start() {} }) },
-  PanResponder: { create: () => ({ panHandlers: {} }) },
+  Animated: {
+    View: "AnimatedView",
+    Value: class {
+      current: number;
+      constructor(initial: number) { this.current = initial; probe.animatedValues.push(this); }
+      setValue(value: number) { this.current = value; }
+      stopAnimation() {}
+    },
+    spring: () => ({ start() {} }),
+  },
+  PanResponder: { create: (config: Record<string, (...args: any[]) => unknown>) => { probe.panCallbacks = config; return { panHandlers: {} }; } },
 }));
-vi.mock("@getpaseo/plugin/client/react-native", () => {
+vi.mock("@getpaseo/plugin/client/ui", () => {
   const Modal = Object.assign(({ open, children }: { open: boolean; children: ReactNode }) => open ? children as never : null,
     { Content: ({ children }: { children: ReactNode }) => children as never });
   return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput", useToast: () => ({ show: () => undefined, error: () => undefined }) };
@@ -66,6 +77,8 @@ beforeEach(() => {
   probe.hostRpcContracts.length = 0;
   probe.designs = [...defaultDesigns];
   probe.platform = "web";
+  probe.animatedValues.length = 0;
+  probe.panCallbacks = null;
   setTextSource({ ready: () => Promise.resolve(), translator: () => translator(), subscribe: () => () => undefined });
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
 });
@@ -164,6 +177,48 @@ describe("DesignPopover RPC routing", () => {
       expect(texts).not.toContain("任务详情");
     });
     expect(tree.root.findAll(node => node.props.accessibilityLabel === "关闭").length).toBeGreaterThan(0);
+    // Native TaskDialog must wrap its body in a nested-scrollable ScrollView so long task content is never truncated.
+    expect(tree.root.findAll(node => (node.type as unknown) === "ScrollView" && node.props.nestedScrollEnabled === true && (node.props.style as { flex?: number } | undefined)?.flex === 1)).toHaveLength(1);
+    // Dragging the native sheet handle upward (negative gesture.dy) increases its height rather than shrinking it.
+    const sheetHeight = probe.animatedValues[0]!;
+    const beforeDrag = sheetHeight.current;
+    await act(async () => {
+      probe.panCallbacks!.onPanResponderGrant!();
+      probe.panCallbacks!.onPanResponderMove!({}, { dy: -60 });
+    });
+    expect(sheetHeight.current).toBeGreaterThan(beforeDrag);
+    await act(async () => tree.unmount());
+  });
+
+  it("shows an error Banner when TaskDialog status write fails and notifies onTaskUpdated when it succeeds", async () => {
+    probe.platform = "web";
+    let shouldFail = true;
+    const onTaskUpdated = vi.fn();
+    const external = vi.fn(async (contract: PluginRpcContract) => {
+      if (contract.name === "project-notes.dashboard") {
+        return { unchanged: false, projects: [], boards: [{ projectId: "prj_x", revision: 1, items: [{ id: "task-1", projectId: "prj_x", kind: "task", title: "登录页崩溃", body: "点不动", status: "doing", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: null, repoId: null, workType: "bug", completedAt: null, revision: 1, createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z", deletedAt: null }] }] };
+      }
+      if (contract.name === "project-notes.write") {
+        if (shouldFail) throw new Error("版本冲突");
+        return { board: { projectId: "prj_x", revision: 2, items: [{ id: "task-1", projectId: "prj_x", kind: "task", title: "登录页崩溃", body: "点不动", status: "todo", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: null, repoId: null, workType: "bug", completedAt: null, revision: 2, createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z", deletedAt: null }] }, itemId: "task-1", replayed: false };
+      }
+      throw new Error(`unexpected ${contract.name}`);
+    });
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const tree = await act(async () => create(createElement(QueryClientProvider, { client },
+      createElement(TaskDialog, { ...props, layout: { compact: false, platform: "web" as const }, rpc: external as unknown as CallRpc, onTaskUpdated }))));
+    await vi.waitFor(() => {
+      expect(tree.root.findAll(node => node.props.accessibilityLabel === "待办").length).toBeGreaterThan(0);
+    });
+    await act(async () => { await tree.root.find(node => node.props.accessibilityLabel === "待办").props.onPress(); });
+    expect(JSON.stringify(tree.toJSON())).toContain("版本冲突");
+    expect(onTaskUpdated).not.toHaveBeenCalled();
+
+    shouldFail = false;
+    await act(async () => { await tree.root.find(node => node.props.accessibilityLabel === "待办").props.onPress(); });
+    expect(onTaskUpdated).toHaveBeenCalledTimes(1);
+    expect(onTaskUpdated).toHaveBeenCalledWith(expect.objectContaining({ id: "task-1", status: "todo" }));
+    await act(async () => tree.unmount());
   });
 
   it("scrolls long task bodies on desktop and renders markdown, file links and inline images", async () => {

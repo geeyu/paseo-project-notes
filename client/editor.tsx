@@ -1,13 +1,13 @@
 import { t } from "../shared/text";
 import { currentLanguage } from "../shared/i18n";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon, ScrollView } from "@getpaseo/plugin/client/react-native";
+import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { newFields, type BoardItem, type NoteFields, type NoteKind } from "../shared/board";
-import { Banner, Button, Chip, IconButton, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { Banner, Button, Chip, IconButton, Segmented, Spacer, fontSize, hairline, radius, space, toneColor } from "./kit";
 import { bodyMediaRefs, removeMediaRef } from "../shared/media";
 import { uploadMediaPathRpc } from "../shared/board";
 import { basename, fileLinkMarkdown, filePathFromLink } from "../shared/files";
@@ -15,7 +15,7 @@ import { canPickFiles, pathOfFile, pickFiles } from "./desktop";
 import { MediaPicture, useMediaImagesDirect, usePasteImages } from "./media";
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
 import { launchOptionsRpc } from "../shared/launch";
-import { FieldLabel, FormField, MARK_HUES, StatusSegmented } from "./ui";
+import { FieldLabel, FormField, MARK_HUES, StatusSegmented, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
 import { AgentPickerList } from "./agent-picker";
 
 export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
@@ -215,11 +215,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
         </View>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{t(designFirst ? "editor.designFirstHint" : "editor.directStartHint")}</Text>
       </View> : null}
-      {creating && fields.kind !== "task"
-        ? <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={t("editor.optionalTitlePlaceholder")} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />
-        : null}
-      {creating ? null
-        : <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />}
+      <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={creating ? t("editor.optionalTitlePlaceholder") : TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />
       {bodyField}
       {fields.kind === "task" ? <View style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
         <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs }}>
@@ -302,6 +298,12 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
 
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: space.xl, rowGap: space.lg }}>
+        {fields.kind === "task" ? <View style={{ gap: space.xs + 2 }}>
+          <FieldLabel theme={theme}>{t("editor.workType")}</FieldLabel>
+          <Segmented theme={theme} size="sm" value={fields.workType ?? "requirement"} accessibilityLabel={t("editor.workType")}
+            options={WORK_TYPES.map(value => ({ value, label: WORK_TYPE_LABELS[value], tone: WORK_TYPE_TONES[value] }))}
+            onChange={workType => { if (!busy) update({ workType }); }} />
+        </View> : null}
         {fields.kind === "task" && !creating ? <View style={{ gap: space.xs + 2 }}>
           <FieldLabel theme={theme}>{t("editor.status")}</FieldLabel>
           <StatusSegmented theme={theme} value={fields.status} onChange={status => { if (!busy) update({ status }); }} />

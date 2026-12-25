@@ -1,12 +1,12 @@
 /**
  * Edits one element's inline style or text node in a design's HTML source without reformatting anything else.
  * Backed by `parse5` (WHATWG HTML5 parser with `sourceCodeLocationInfo`), `magic-string` (lossless byte-exact
- * patching), `entities` (full WHATWG HTML5 named & numeric entities), and `style-to-object` (CSS declaration parser).
+ * patching), `entities` (full WHATWG HTML5 named & numeric entities), and `css-tree` (CSS declaration parser).
  */
 import { decodeHTMLStrict } from "entities";
 import MagicString from "magic-string";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
-import parseStyle from "style-to-object";
+import { generateCss, parseCss } from "./css-ast";
 
 export interface Attribute {
   name: string;
@@ -112,10 +112,18 @@ export function findByDcId(html: string, dcId: string): StartTag[] {
 /** Splits `a: b; c: url(x;y)` into declarations, keeping semicolons inside parentheses and quotes. */
 export function splitDeclarations(style: string): string[] {
   const parts: string[] = [];
-  parseStyle(style, (name, value) => {
-    const trimmedName = name.trim();
-    const trimmedValue = value.trim();
-    if (trimmedName) parts.push(`${trimmedName}: ${trimmedValue}`);
+  const ast = parseCss(style, { context: "declarationList", parseValue: false });
+  if (ast.type !== "DeclarationList") return parts;
+  ast.children.forEach((node) => {
+    if (node.type !== "Declaration") return;
+    const trimmedName = node.property.trim();
+    if (!trimmedName) return;
+    const rawValue = node.value.type === "Raw" ? node.value.value : generateCss(node.value);
+    const trimmedValue = rawValue.trim();
+    const important = node.important
+      ? (typeof node.important === "string" ? ` !${node.important}` : " !important")
+      : "";
+    parts.push(`${trimmedName}: ${trimmedValue}${important}`);
   });
   return parts;
 }

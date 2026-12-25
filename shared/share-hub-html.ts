@@ -15,16 +15,28 @@ export interface ShareHubRenderOptions {
   generatedAt?: string;
   /** Relative prefix from the current hub document to `/s/<shareId>/` (`"s/"` at `/`, `""` at `/s/`). */
   sharePrefix?: string;
+  /** UI shell language for the rendered share hub document (defaults to `"zh-CN"`). */
+  lang?: "zh-CN" | "en";
 }
 
-const SCOPE_LABELS: Record<ExportRecord["scope"], string> = {
-  design: "设计稿", // i18n-ignore
-  board: "看板汇报", // i18n-ignore
-  pool: "任务池", // i18n-ignore
-  tasks: "任务汇报", // i18n-ignore
+type ShareHubLang = "zh-CN" | "en";
+
+const SCOPE_LABELS: Record<ShareHubLang, Record<ExportRecord["scope"], string>> = {
+  "zh-CN": {
+    design: "设计稿", // i18n-ignore
+    board: "看板汇报", // i18n-ignore
+    pool: "任务池", // i18n-ignore
+    tasks: "任务汇报", // i18n-ignore
+  },
+  en: {
+    design: "Design",
+    board: "Board report",
+    pool: "Task pool",
+    tasks: "Tasks report",
+  },
 };
 
-const L = {
+const HUB_LABELS_ZH = {
   pageTitle: "分享中心 · Paseo Design Hub", // i18n-ignore
   heading: "分享中心", // i18n-ignore
   brokenBadge: "目录已失效", // i18n-ignore
@@ -32,6 +44,7 @@ const L = {
   copyLinkTitle: "复制直达分享链接", // i18n-ignore
   copyLink: "复制链接", // i18n-ignore
   copied: "已复制", // i18n-ignore
+  copyFailed: "复制失败", // i18n-ignore
   unavailable: "不可用", // i18n-ignore
   read: "阅读", // i18n-ignore
   copyDirTitle: "复制目录地址", // i18n-ignore
@@ -52,6 +65,39 @@ const L = {
   updatedPrefix: "更新于 ", // i18n-ignore
   filterAria: "按类型筛选", // i18n-ignore
   itemUnit: " 项", // i18n-ignore
+};
+
+type ShareHubLabels = typeof HUB_LABELS_ZH;
+
+const HUB_LABELS_EN: ShareHubLabels = {
+  pageTitle: "Share Hub · Paseo Design Hub",
+  heading: "Share Hub",
+  brokenBadge: "Missing bundle",
+  boardsSuffix: " pages",
+  copyLinkTitle: "Copy direct share link",
+  copyLink: "Copy link",
+  copied: "Copied",
+  copyFailed: "Copy failed",
+  unavailable: "Unavailable",
+  read: "Open",
+  copyDirTitle: "Copy hub URL",
+  refreshTitle: "Refresh list",
+  themeTitle: "Toggle light / dark mode",
+  themeAria: "Toggle theme",
+  searchPlaceholder: "Search designs by title, slug, or date…",
+  clearSearch: "Clear search",
+  clearFilter: "Clear filter",
+  filterAll: "All",
+  filterDesign: "Designs",
+  filterReport: "Reports",
+  emptyTitle: "No active shared designs yet",
+  emptyState: "Click “Share read-only” in Paseo Design Canvas to publish here.",
+  noHitPrefix: "No items matching “",
+  noHitSuffix: "”",
+  noHitFilter: "No items in this category",
+  updatedPrefix: "Updated ",
+  filterAria: "Filter by type",
+  itemUnit: " items",
 };
 
 function formatLocalTime(iso: string | undefined): string {
@@ -75,6 +121,9 @@ function formatNow(input?: string): string {
  * Offline, self-contained HTML+CSS+JS; zero remote assets, zero blur/orb effects.
  */
 export function renderShareHubHtml(items: readonly ShareHubItem[], options: ShareHubRenderOptions): string {
+  const lang: ShareHubLang = options.lang === "en" ? "en" : "zh-CN";
+  const L = lang === "en" ? HUB_LABELS_EN : HUB_LABELS_ZH;
+  const scopeLabels = SCOPE_LABELS[lang];
   const sorted = [...items].sort((a, b) => {
     const ta = Date.parse(a.record.snapshotAt || a.record.createdAt || "") || 0;
     const tb = Date.parse(b.record.snapshotAt || b.record.createdAt || "") || 0;
@@ -89,7 +138,7 @@ export function renderShareHubHtml(items: readonly ShareHubItem[], options: Shar
   const rowsHtml = sorted.map(({ record, broken, artboardCount }) => {
     const shareHref = `${sharePrefix}${encodeURIComponent(record.shareId)}/`;
     const openHref = `${shareHref}?from=hub`;
-    const scopeLabel = SCOPE_LABELS[record.scope] ?? record.scope;
+    const scopeLabel = scopeLabels[record.scope] ?? record.scope;
     const scopeTone = record.scope === "design" ? "accent" : "ok";
     const kind = broken ? "broken" : record.scope === "design" ? "design" : "report";
     const timeStr = formatLocalTime(record.snapshotAt || record.createdAt);
@@ -121,7 +170,7 @@ export function renderShareHubHtml(items: readonly ShareHubItem[], options: Shar
   const baseDisplay = options.baseUrl.replace(/\/+$/, "");
 
   return `<!doctype html>
-<html lang="zh-CN">
+<html lang="${lang}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -744,10 +793,10 @@ footer code {
     if (!btn) return;
     e.preventDefault();
     var url = new URL(btn.getAttribute('data-share-path') || './', location.href).href;
-    copyText(url).then(function () {
+    copyText(url).then(function (ok) {
       var old = btn.textContent;
-      btn.textContent = '${L.copied}';
-      btn.classList.add('copied');
+      btn.textContent = ok ? '${L.copied}' : '${L.copyFailed}';
+      if (ok) btn.classList.add('copied');
       setTimeout(function () { btn.textContent = old; btn.classList.remove('copied'); }, 1300);
     });
   });
@@ -755,7 +804,13 @@ footer code {
   var copyUrlBtn = document.getElementById('copy-url');
   if (copyUrlBtn) copyUrlBtn.addEventListener('click', function () {
     var url = new URL('./', location.href).href;
-    copyText(url).then(function () {
+    copyText(url).then(function (ok) {
+      if (!ok) {
+        var prevTitle = copyUrlBtn.getAttribute('title') || '';
+        copyUrlBtn.setAttribute('title', '${L.copyFailed}');
+        setTimeout(function () { copyUrlBtn.setAttribute('title', prevTitle); }, 1300);
+        return;
+      }
       copyUrlBtn.classList.add('copied');
       setTimeout(function () { copyUrlBtn.classList.remove('copied'); }, 1300);
     });

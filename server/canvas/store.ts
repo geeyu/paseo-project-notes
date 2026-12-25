@@ -111,9 +111,9 @@ function serialize<T>(key: string, task: () => Promise<T>): Promise<T> {
   return next;
 }
 
-export async function isInitialized(root: string, designKey?: string): Promise<boolean> {
+export async function isInitialized(root: string, designKey?: string, env?: Record<string, string | undefined>): Promise<boolean> {
   try {
-    return (await stat(path.join(designRoot(root, designKey), CANVAS_FILE))).isFile();
+    return (await stat(path.join(designRoot(root, designKey, env), CANVAS_FILE))).isFile();
   } catch {
     return false;
   }
@@ -136,8 +136,8 @@ export async function initCanvas(
 const GUIDE_START = "# Designs\n\nThis folder holds designs shown on the Design canvas in Paseo.";
 
 /** Writes design/README.md when it is missing or an older version of the guide; a README of the user's stays. */
-export async function refreshGuide(root: string, designKey?: string): Promise<void> {
-  const readme = path.join(designRoot(root, designKey), README_FILE);
+export async function refreshGuide(root: string, designKey?: string, env?: Record<string, string | undefined>): Promise<void> {
+  const readme = path.join(designRoot(root, designKey, env), README_FILE);
   let current: string | null = null;
   try {
     current = await readFile(readme, "utf8");
@@ -170,13 +170,19 @@ async function readManifestFromDir(dir: string, slug: string): Promise<ManifestR
   return { manifest: parsed.data, error: null };
 }
 
-export function readManifest(root: string, slug: string, designKey?: string): Promise<ManifestRead> {
-  return readManifestFromDir(designDir(root, slug, designKey), slug);
+export function readManifest(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<ManifestRead> {
+  return readManifestFromDir(designDir(root, slug, designKey, env), slug);
 }
 
-export async function writeManifest(root: string, slug: string, manifest: Manifest, designKey?: string): Promise<void> {
+export async function writeManifest(
+  root: string,
+  slug: string,
+  manifest: Manifest,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<void> {
   const checked = manifestSchema.parse(manifest);
-  await writeFileAtomic(path.join(designDir(root, slug, designKey), MANIFEST_FILE), `${JSON.stringify(checked, null, 2)}\n`);
+  await writeFileAtomic(path.join(designDir(root, slug, designKey, env), MANIFEST_FILE), `${JSON.stringify(checked, null, 2)}\n`);
 }
 
 // ---- Workflow and attached reports ------------------------------------------------------
@@ -217,8 +223,8 @@ export async function readWorkflowFromDir(dir: string): Promise<DesignWorkflowFi
   return parsed.data;
 }
 
-export function readWorkflow(root: string, slug: string, designKey?: string): Promise<DesignWorkflowFile> {
-  return readWorkflowFromDir(designDir(root, slug, designKey));
+export function readWorkflow(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<DesignWorkflowFile> {
+  return readWorkflowFromDir(designDir(root, slug, designKey, env));
 }
 
 async function writeWorkflowFile(dir: string, workflow: DesignWorkflowFile): Promise<void> {
@@ -231,9 +237,10 @@ export function updateWorkflow<T>(
   slug: string,
   change: (current: { file: DesignWorkflowFile }) => { file: DesignWorkflowFile; result: T },
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<T> {
-  const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow"), async () => {
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow", env), async () => {
     await ensureDesignExists(dir, slug);
     const current = await readWorkflowFromDir(dir);
     const { file, result } = change({ file: current });
@@ -250,7 +257,7 @@ function appendRequestId(workflow: DesignWorkflowFile, requestId: string | undef
 }
 
 /** approved → revising when an artboard is edited after confirmation. */
-async function enterRevisingIfApproved(root: string, slug: string, designKey?: string): Promise<void> {
+async function enterRevisingIfApproved(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<void> {
   const nowIso = new Date().toISOString();
   await updateWorkflow(root, slug, ({ file }) => {
     if (file.state !== "approved" || !file.activeBaseline) return { file, result: undefined };
@@ -258,11 +265,11 @@ async function enterRevisingIfApproved(root: string, slug: string, designKey?: s
       file: { ...file, state: "revising", workingVersion: nextMinorVersion(file.activeBaseline), updatedAt: nowIso },
       result: undefined,
     };
-  }, designKey).catch(() => undefined);
+  }, designKey, env).catch(() => undefined);
 }
 
 /** Sending comments returns an in-review design to drafting; on an approved design it starts a revision. */
-async function transitionAfterCommentsSent(root: string, slug: string, designKey?: string): Promise<void> {
+async function transitionAfterCommentsSent(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<void> {
   const nowIso = new Date().toISOString();
   await updateWorkflow(root, slug, ({ file }) => {
     if (file.state === "approved" && file.activeBaseline) {
@@ -275,11 +282,17 @@ async function transitionAfterCommentsSent(root: string, slug: string, designKey
       return { file: { ...file, state: "drafting", updatedAt: nowIso }, result: undefined };
     }
     return { file, result: undefined };
-  }, designKey).catch(() => undefined);
+  }, designKey, env).catch(() => undefined);
 }
 
-export async function submitReview(root: string, slug: string, nowIso: string = new Date().toISOString(), designKey?: string): Promise<DesignWorkflowFile> {
-  const read = await readManifest(root, slug, designKey);
+export async function submitReview(
+  root: string,
+  slug: string,
+  nowIso: string = new Date().toISOString(),
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<DesignWorkflowFile> {
+  const read = await readManifest(root, slug, designKey, env);
   if (!read.manifest || read.manifest.artboards.length === 0) {
     throw new DesignWorkflowError("NO_ARTBOARDS", "设计稿至少需要一张画板才能提交待确认"); // i18n-ignore
   }
@@ -290,7 +303,7 @@ export async function submitReview(root: string, slug: string, nowIso: string = 
     }
     const next: DesignWorkflowFile = { ...file, state: "in_review", updatedAt: nowIso };
     return { file: next, result: next };
-  }, designKey);
+  }, designKey, env);
 }
 
 export interface ApproveDesignInput {
@@ -318,11 +331,12 @@ export function approveDesign(
   nowIso: string,
   snapshot: (version: string) => Promise<{ commit: string }>,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<ApproveDesignResult> {
-  const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow"), async () => {
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow", env), async () => {
     await ensureDesignExists(dir, slug);
-    const read = await readManifest(root, slug, designKey);
+    const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest || read.manifest.artboards.length === 0) {
       throw new DesignWorkflowError("NO_ARTBOARDS", "设计稿至少需要一张画板才能确认"); // i18n-ignore
     }
@@ -400,6 +414,7 @@ export function startRevision(
   _reason?: string,
   nowIso: string = new Date().toISOString(),
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<DesignWorkflowFile> {
   return updateWorkflow(root, slug, ({ file }) => {
     if (file.state === "revising") return { file, result: file };
@@ -414,7 +429,7 @@ export function startRevision(
       updatedAt: nowIso,
     };
     return { file: next, result: next };
-  }, designKey);
+  }, designKey, env);
 }
 
 export interface DiscardRevisionInput {
@@ -428,9 +443,10 @@ export function discardRevision(
   nowIso: string,
   restore: (version: string) => Promise<void>,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<DesignWorkflowFile> {
-  const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow"), async () => {
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, WORKFLOW_FILE), () => withPathLock(externalLockFile(dir, "workflow", env), async () => {
     await ensureDesignExists(dir, slug);
     const current = await readWorkflowFromDir(dir);
     if (input.requestId && (current.processedRequestIds ?? []).includes(input.requestId)) return current;
@@ -466,6 +482,7 @@ export function resolveDecision(
   input: ResolveDecisionInput,
   nowIso: string,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<{ decision: DesignDecision; workflow: DesignWorkflowFile }> {
   return updateWorkflow(root, slug, ({ file }) => {
     const index = file.decisions.findIndex((decision) => decision.id === input.decisionId);
@@ -482,7 +499,7 @@ export function resolveDecision(
     decisions[index] = decision;
     const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
     return { file: next, result: { decision, workflow: next } };
-  }, designKey);
+  }, designKey, env);
 }
 
 /** Agents register or update open decisions; a decision the person already resolved is never overwritten. */
@@ -492,6 +509,7 @@ export function addDecision(
   decision: DesignDecision,
   nowIso: string,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<{ decision: DesignDecision; workflow: DesignWorkflowFile }> {
   const incoming = designDecisionSchema.parse(decision);
   return updateWorkflow(root, slug, ({ file }) => {
@@ -520,7 +538,7 @@ export function addDecision(
     const decisions = [...file.decisions, incoming];
     const next: DesignWorkflowFile = { ...file, decisions, updatedAt: nowIso };
     return { file: next, result: { decision: incoming, workflow: next } };
-  }, designKey);
+  }, designKey, env);
 }
 
 /** Records (or replaces) one pending revision change; editing an approved design enters revising first. */
@@ -530,6 +548,7 @@ export function recordRevisionChange(
   item: RevisionChangeItem,
   nowIso: string,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<{ change: RevisionChangeItem; workflow: DesignWorkflowFile }> {
   const parsed = revisionChangeItemSchema.parse(item);
   return updateWorkflow(root, slug, ({ file }) => {
@@ -546,7 +565,7 @@ export function recordRevisionChange(
     else pending.push(parsed);
     const next: DesignWorkflowFile = { ...base, pendingChanges: pending.slice(-60), updatedAt: nowIso };
     return { file: next, result: { change: parsed, workflow: next } };
-  }, designKey);
+  }, designKey, env);
 }
 
 export interface MarkSyncedInput {
@@ -561,6 +580,7 @@ export function markRevisionSynced(
   input: MarkSyncedInput,
   nowIso: string,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<DesignWorkflowFile> {
   return updateWorkflow(root, slug, ({ file }) => {
     if ((file.processedRequestIds ?? []).includes(input.requestId)) return { file, result: file };
@@ -579,7 +599,7 @@ export function markRevisionSynced(
       processedRequestIds: appendRequestId(file, input.requestId),
     };
     return { file: next, result: next };
-  }, designKey);
+  }, designKey, env);
 }
 
 export async function readReportsFromDir(dir: string): Promise<ReportsFile> {
@@ -602,8 +622,8 @@ export async function readReportsFromDir(dir: string): Promise<ReportsFile> {
   return parsed.data;
 }
 
-export function readReports(root: string, slug: string, designKey?: string): Promise<ReportsFile> {
-  return readReportsFromDir(designDir(root, slug, designKey));
+export function readReports(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<ReportsFile> {
+  return readReportsFromDir(designDir(root, slug, designKey, env));
 }
 
 export interface AddReportInput {
@@ -630,9 +650,10 @@ export function addReport(
   input: AddReportInput,
   nowIso: string,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<AttachedReportMeta> {
-  const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, REPORTS_FILE), () => withPathLock(externalLockFile(dir, "reports"), async () => {
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, REPORTS_FILE), () => withPathLock(externalLockFile(dir, "reports", env), async () => {
     await ensureDesignExists(dir, slug);
     const extension = reportExtension(input.format);
     const name = input.fileName ?? `${input.id}.${extension}`;
@@ -686,8 +707,9 @@ export async function readReportContent(
   slug: string,
   reportId: string,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<ReportContent> {
-  const dir = designDir(root, slug, designKey);
+  const dir = designDir(root, slug, designKey, env);
   const file = await readReportsFromDir(dir);
   const meta = file.reports.find((candidate) => candidate.id === reportId);
   if (!meta) throw new DesignWorkflowError("REPORT_NOT_FOUND", `没有报告 ${reportId}`); // i18n-ignore
@@ -731,10 +753,11 @@ export function addArtboard(
   artboard: Artboard,
   paired?: string,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<void> {
-  const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest"), async () => {
-    const read = await readManifest(root, slug, designKey);
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest", env), async () => {
+    const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
     if (read.manifest.artboards.some((candidate) => candidate.id === artboard.id)) {
       throw new Error(`Artboard ${artboard.id} already exists`);
@@ -745,17 +768,17 @@ export function addArtboard(
         : candidate,
     );
     artboards.push(artboard);
-    await writeManifest(root, slug, { ...read.manifest, artboards }, designKey);
+    await writeManifest(root, slug, { ...read.manifest, artboards }, designKey, env);
   })).then(async () => {
-    await enterRevisingIfApproved(root, slug, designKey);
+    await enterRevisingIfApproved(root, slug, designKey, env);
   });
 }
 
 /** The design folders: every direct child of design/ that has a design.json. */
-export async function listSlugs(root: string, designKey?: string): Promise<string[]> {
+export async function listSlugs(root: string, designKey?: string, env?: Record<string, string | undefined>): Promise<string[]> {
   let entries;
   try {
-    entries = await readdir(designRoot(root, designKey), { withFileTypes: true });
+    entries = await readdir(designRoot(root, designKey, env), { withFileTypes: true });
   } catch (error) {
     if (isMissing(error)) return [];
     throw error;
@@ -764,7 +787,7 @@ export async function listSlugs(root: string, designKey?: string): Promise<strin
   for (const entry of entries) {
     if (!entry.isDirectory() || !slugSchema.safeParse(entry.name).success) continue;
     try {
-      await stat(path.join(designRoot(root, designKey), entry.name, MANIFEST_FILE));
+      await stat(path.join(designRoot(root, designKey, env), entry.name, MANIFEST_FILE));
       slugs.push(entry.name);
     } catch {
       // A folder without design.json is not a design.
@@ -787,8 +810,8 @@ async function readCommentsFromDir(dir: string, slug: string): Promise<CommentsF
   return parsed.data;
 }
 
-export async function readComments(root: string, slug: string, designKey?: string): Promise<CommentsFile> {
-  return readCommentsFromDir(designDir(root, slug, designKey), slug);
+export async function readComments(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<CommentsFile> {
+  return readCommentsFromDir(designDir(root, slug, designKey, env), slug);
 }
 
 /** Reads, changes and writes comments.json, one change at a time per design. */
@@ -797,15 +820,16 @@ export function updateComments<T>(
   slug: string,
   change: (file: CommentsFile) => { file: CommentsFile; result: T },
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<T> {
-  const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, COMMENTS_FILE), () => withPathLock(externalLockFile(dir, "comments"), async () => {
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, COMMENTS_FILE), () => withPathLock(externalLockFile(dir, "comments", env), async () => {
     try {
       await stat(path.join(dir, MANIFEST_FILE));
     } catch (error) {
       throw isMissing(error) ? new Error(`No design ${slug}`) : error;
     }
-    const { file, result } = change(await readComments(root, slug, designKey));
+    const { file, result } = change(await readComments(root, slug, designKey, env));
     await writeFileAtomic(path.join(dir, COMMENTS_FILE), `${JSON.stringify(commentsFileSchema.parse(file), null, 2)}\n`);
     return result;
   }));
@@ -815,14 +839,22 @@ function newCommentId(): string {
   return `c-${randomBytes(6).toString("hex")}`;
 }
 
-export function addComment(root: string, slug: string, body: string, anchor: Anchor, now: number, designKey?: string): Promise<Comment> {
+export function addComment(
+  root: string,
+  slug: string,
+  body: string,
+  anchor: Anchor,
+  now: number,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<Comment> {
   return updateComments(root, slug, (file) => {
     const comment: Comment = { id: newCommentId(), number: file.nextNumber, body, anchor, status: "pending", createdAt: now };
     return {
       file: { ...file, nextNumber: file.nextNumber + 1, comments: [...file.comments, comment] },
       result: comment,
     };
-  }, designKey);
+  }, designKey, env);
 }
 
 function replaceComment(
@@ -846,6 +878,7 @@ export function editComment(
   edit: { body?: string; status?: CommentStatus },
   now: number,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<Comment> {
   return updateComments(root, slug, (file) =>
     replaceComment(file, id, (comment) => {
@@ -861,17 +894,24 @@ export function editComment(
         if (edit.status === "pending") delete next.sentAt;
       }
       return next;
-    }), designKey);
+    }), designKey, env);
 }
 
-export function deleteComment(root: string, slug: string, id: string, designKey?: string): Promise<void> {
+export function deleteComment(root: string, slug: string, id: string, designKey?: string, env?: Record<string, string | undefined>): Promise<void> {
   return updateComments(root, slug, (file) => {
     if (!file.comments.some((comment) => comment.id === id)) throw new Error(`No comment ${id}`);
     return { file: { ...file, comments: file.comments.filter((comment) => comment.id !== id) }, result: undefined };
-  }, designKey);
+  }, designKey, env);
 }
 
-export async function markSent(root: string, slug: string, ids: readonly string[], now: number, designKey?: string): Promise<void> {
+export async function markSent(
+  root: string,
+  slug: string,
+  ids: readonly string[],
+  now: number,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<void> {
   const wanted = new Set(ids);
   await updateComments(root, slug, (file) => ({
     file: {
@@ -881,8 +921,8 @@ export async function markSent(root: string, slug: string, ids: readonly string[
       ),
     },
     result: undefined,
-  }), designKey);
-  await transitionAfterCommentsSent(root, slug, designKey);
+  }), designKey, env);
+  await transitionAfterCommentsSent(root, slug, designKey, env);
 }
 
 export interface Resolution {
@@ -904,6 +944,7 @@ export function resolveComments(
   requests: readonly ResolveRequest[],
   now: number,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<Resolution> {
   return updateComments(root, slug, (file) => {
     const resolved: number[] = [];
@@ -922,7 +963,7 @@ export function resolveComments(
       resolved.push(current.number);
     }
     return { file: { ...file, comments }, result: { resolved, unknown } };
-  }, designKey);
+  }, designKey, env);
 }
 
 async function statKey(file: string): Promise<string> {
@@ -955,8 +996,8 @@ async function walk(dir: string, out: string[]): Promise<void> {
 }
 
 /** Changes when any file of the design changes. */
-export async function designVersion(root: string, slug: string, designKey?: string): Promise<string> {
-  return designVersionFromDir(designDir(root, slug, designKey));
+export async function designVersion(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<string> {
+  return designVersionFromDir(designDir(root, slug, designKey, env));
 }
 
 async function designVersionFromDir(dir: string): Promise<string> {
@@ -968,9 +1009,16 @@ async function designVersionFromDir(dir: string): Promise<string> {
 }
 
 /** Remembers which agent created a design in the key folder's canvas.json. */
-export function rememberDesignAgent(root: string, slug: string, agentId: string, designKey?: string): Promise<void> {
-  const file = path.join(designRoot(root, designKey), CANVAS_FILE);
-  return serialize(file, async () => {
+export function rememberDesignAgent(
+  root: string,
+  slug: string,
+  agentId: string,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<void> {
+  const base = designRoot(root, designKey, env);
+  const file = path.join(base, CANVAS_FILE);
+  return serialize(file, () => withPathLock(externalLockFile(base, "canvas", env), async () => {
     let current: Record<string, unknown> = { version: 1 };
     try {
       const parsed = canvasFileSchema.safeParse(JSON.parse(await readFile(file, "utf8")));
@@ -980,7 +1028,7 @@ export function rememberDesignAgent(root: string, slug: string, agentId: string,
     }
     const agents = { ...(canvasFileSchema.safeParse(current).data?.agents ?? {}), [slug]: agentId };
     await writeFileAtomic(file, `${JSON.stringify({ ...current, version: 1, agents }, null, 2)}\n`);
-  });
+  }));
 }
 
 /** An export bigger than this is refused; it travels to the app in one message. */
@@ -991,11 +1039,16 @@ export const MAX_EXPORT_BYTES = 20 * 1024 * 1024;
  * use (such as shared assets in a sibling folder). Unzipped into another workspace's design/ folder
  * it is a working design again, and its pages open in a browser as they are.
  */
-export async function exportDesign(root: string, slug: string, designKey?: string): Promise<{ fileName: string; zip: Buffer }> {
-  const read = await readManifest(root, slug, designKey);
+export async function exportDesign(
+  root: string,
+  slug: string,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ fileName: string; zip: Buffer }> {
+  const read = await readManifest(root, slug, designKey, env);
   if (!read.manifest) throw new Error(read.error);
-  const base = designRoot(root, designKey);
-  const dir = designDir(root, slug, designKey);
+  const base = designRoot(root, designKey, env);
+  const dir = designDir(root, slug, designKey, env);
   const files: string[] = [];
   await walk(dir, files);
   for (const artboard of read.manifest.artboards) {
@@ -1058,7 +1111,12 @@ const RESERVED = new Set([TRASH_DIR, CANVAS_FILE, README_FILE]);
  * design/. A taken name gets a -2, -3… suffix. Shared files the workspace lacks are added; ones it
  * has with other contents are kept and reported.
  */
-export async function importDesign(root: string, zip: Buffer, designKey?: string): Promise<ImportResult> {
+export async function importDesign(
+  root: string,
+  zip: Buffer,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<ImportResult> {
   const entries = readZip(zip, { maxEntries: MAX_VERSIONED_FILES, maxBytes: MAX_IMPORT_BYTES })
     .filter((entry) => !entry.name.startsWith("__MACOSX/") && !entry.name.endsWith("/.DS_Store") && entry.name !== ".DS_Store");
   const parsed = entries.map((entry) => ({ entry, segments: safeSegments(entry.name) }));
@@ -1082,22 +1140,31 @@ export async function importDesign(root: string, zip: Buffer, designKey?: string
     if (rel.length <= prefix.length || prefix.some((segment, i) => rel[i] !== segment)) continue;
     const inner = rel.slice(prefix.length);
     if (inner[0] === from) own.push({ rel: inner.slice(1), data: entry.data });
-    else if (inner.length >= 2 && !RESERVED.has(inner[0]!) && !inner[0]!.startsWith(".")) shared.push({ rel: inner, data: entry.data });
+    else if (inner.length >= 2 && !RESERVED.has(inner[0]!) && !inner[0]!.startsWith(".")) {
+      if (inner.includes(MANIFEST_FILE)) {
+        throw new Error(`Shared zip entry cannot write ${MANIFEST_FILE}: ${inner.join("/")}`);
+      }
+      shared.push({ rel: inner, data: entry.data });
+    }
   }
 
   if (!designKey) await initCanvas(root);
-  const base = designRoot(root, designKey);
+  const base = designRoot(root, designKey, env);
   const realBase = await realpath(base);
-  return serialize(path.join(base, "#import"), async () => {
+  return serialize(path.join(base, "#import"), () => withPathLock(externalLockFile(base, "import", env), async () => {
     const stem = (slugSchema.safeParse(from).success ? from : slugify(manifest.data.title)).slice(0, 56);
     let slug = stem;
-    for (let n = 2; await exists(designDir(root, slug, designKey)); n++) slug = `${stem}-${n}`;
+    for (let n = 2; await exists(designDir(root, slug, designKey, env)); n++) slug = `${stem}-${n}`;
 
-    // Shared files first: one that would land outside design/ stops the import before the design appears.
+    // Shared files first: one that would land outside design/ or inside a sibling design stops the import.
     const kept: string[] = [];
     for (const file of shared) {
-      const target = path.join(base, ...file.rel);
       const name = file.rel.join("/");
+      const siblingRoot = path.join(base, file.rel[0]!);
+      if (await exists(path.join(siblingRoot, MANIFEST_FILE))) {
+        throw new Error(`${name} cannot write into sibling design ${file.rel[0]!}`);
+      }
+      const target = path.join(base, ...file.rel);
       let info;
       try {
         info = await lstat(target);
@@ -1113,7 +1180,9 @@ export async function importDesign(root: string, zip: Buffer, designKey?: string
       let probe = path.dirname(target);
       while (!(await exists(probe))) probe = path.dirname(probe);
       const inside = path.relative(realBase, await realpath(probe));
-      if (inside.startsWith("..") || path.isAbsolute(inside)) throw new Error(`${name} would land outside design/`);
+      if (inside === ".." || inside.startsWith(`..${path.sep}`) || path.isAbsolute(inside)) {
+        throw new Error(`${name} would land outside design/`);
+      }
       await mkdir(path.dirname(target), { recursive: true });
       await writeFile(target, file.data, { flag: "wx" });
     }
@@ -1125,14 +1194,14 @@ export async function importDesign(root: string, zip: Buffer, designKey?: string
         await mkdir(path.dirname(target), { recursive: true });
         await writeFile(target, file.data);
       }
-      await rename(staging, designDir(root, slug, designKey));
+      await rename(staging, designDir(root, slug, designKey, env));
     } catch (error) {
       await rm(staging, { recursive: true, force: true });
       throw error;
     }
 
     return { slug, title: manifest.data.title, kept };
-  });
+  }));
 }
 
 function slugify(title: string): string {
@@ -1140,38 +1209,38 @@ function slugify(title: string): string {
   return slug || "design";
 }
 
-export async function listVersion(root: string, designKey?: string): Promise<string> {
-  const slugs = await listSlugs(root, designKey);
+export async function listVersion(root: string, designKey?: string, env?: Record<string, string | undefined>): Promise<string> {
+  const slugs = await listSlugs(root, designKey, env);
   const limit = pLimit(12);
   const keys = await Promise.all(
-    slugs.map((slug) => limit(() => statKey(path.join(designDir(root, slug, designKey), MANIFEST_FILE)))),
+    slugs.map((slug) => limit(() => statKey(path.join(designDir(root, slug, designKey, env), MANIFEST_FILE)))),
   );
-  keys.push(await statKey(path.join(designRoot(root, designKey), CANVAS_FILE)));
+  keys.push(await statKey(path.join(designRoot(root, designKey, env), CANVAS_FILE)));
   return hash(keys);
 }
 
 /** Changes when any file of any design in these workspaces changes, or one starts using the canvas. */
-export async function workspacesVersion(roots: readonly string[], designKey?: string): Promise<string> {
+export async function workspacesVersion(roots: readonly string[], designKey?: string, env?: Record<string, string | undefined>): Promise<string> {
   const rootLimit = pLimit(8);
   const designLimit = pLimit(12);
   const keys = await Promise.all(
     roots.map((root) => rootLimit(async () => {
-      const slugs = await listSlugs(root, designKey);
+      const slugs = await listSlugs(root, designKey, env);
       const designs = await Promise.all(
-        slugs.map((slug) => designLimit(async () => `${slug}:${await designVersion(root, slug, designKey)}`)),
+        slugs.map((slug) => designLimit(async () => `${slug}:${await designVersion(root, slug, designKey, env)}`)),
       );
       designs.sort();
-      return `${root}\n${await listVersion(root, designKey)}\n${designs.join("\n")}`;
+      return `${root}\n${await listVersion(root, designKey, env)}\n${designs.join("\n")}`;
     })),
   );
   keys.sort();
   return hash(keys);
 }
 
-export async function summarize(root: string, slug: string, designKey?: string): Promise<DesignSummary> {
+export async function summarize(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<DesignSummary> {
   const [read, comments] = await Promise.all([
-    readManifest(root, slug, designKey),
-    readComments(root, slug, designKey).catch(() => EMPTY_COMMENTS),
+    readManifest(root, slug, designKey, env),
+    readComments(root, slug, designKey, env).catch(() => EMPTY_COMMENTS),
   ]);
   const openComments = comments.comments.filter(isOpen).length;
   if (!read.manifest) return { slug, title: slug, kind: null, artboards: 0, openComments, error: read.error };
@@ -1185,8 +1254,8 @@ export async function summarize(root: string, slug: string, designKey?: string):
   };
 }
 
-export function viewDesign(root: string, slug: string, designKey?: string): Promise<DesignView> {
-  return viewDesignFromDir(designDir(root, slug, designKey), slug, designRoot(root, designKey));
+export function viewDesign(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<DesignView> {
+  return viewDesignFromDir(designDir(root, slug, designKey, env), slug, designRoot(root, designKey, env));
 }
 
 export function captureRevisionSnapshot(
@@ -1194,8 +1263,9 @@ export function captureRevisionSnapshot(
   slug: string,
   input: CaptureRevisionInput = {},
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<DesignRevisionSnapshot | null> {
-  return captureDesignRevisionSnapshot(designDir(root, slug, designKey), input);
+  return captureDesignRevisionSnapshot(designDir(root, slug, designKey, env), input);
 }
 
 /** Renders one design directly from a folder (live working dir or `baselines/<version>/`). */
@@ -1239,9 +1309,21 @@ function contentHash(text: string): string {
   return createHash("sha1").update(text).digest("hex").slice(0, 16);
 }
 
+function imageMimeFromBytes(bytes: Buffer): string {
+  if (bytes.length >= 8 && bytes.readUInt32BE(0) === 0x89504e47) return "image/png";
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
+  return "image/webp";
+}
+
 /** One artboard as the canvas shows it: the inlined page, or the image file as a data URI. */
-async function renderArtboard(root: string, slug: string, artboard: Artboard, designKey?: string): Promise<ArtboardView> {
-  return renderArtboardFromDir(designDir(root, slug, designKey), artboard);
+async function renderArtboard(
+  root: string,
+  slug: string,
+  artboard: Artboard,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<ArtboardView> {
+  return renderArtboardFromDir(designDir(root, slug, designKey, env), artboard);
 }
 
 async function renderArtboardFromDir(dir: string, artboard: Artboard): Promise<ArtboardView> {
@@ -1253,7 +1335,7 @@ async function renderArtboardFromDir(dir: string, artboard: Artboard): Promise<A
       return {
         ...artboard,
         html: null,
-        image: `data:image/webp;base64,${bytes.toString("base64")}`,
+        image: `data:${imageMimeFromBytes(bytes)};base64,${bytes.toString("base64")}`,
         error: null,
         // The file's own age and size, so a replaced reference reloads the canvas.
         version: hash([`${file}:${info.size}:${info.mtimeMs}`]),
@@ -1291,21 +1373,26 @@ function patchPage(
   expected: string,
   patch: (text: string, artboard: Artboard) => string,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<{ source: string; version: string }> {
-  const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, `#artboard:${artboardId}`), async () => {
-    const read = await readManifest(root, slug, designKey);
-    if (!read.manifest) throw new Error(read.error);
-    const artboard = read.manifest.artboards.find((candidate) => candidate.id === artboardId);
-    if (!artboard) throw new Error(`No artboard ${artboardId}`);
-    if (artboardKind(artboard) !== "html") throw new Error(`${artboard.file} is an image, not an editable page`);
-    const file = await resolveInside(dir, dir, artboard.file);
-    const text = await readFile(file, "utf8");
-    if (contentHash(text) !== expected) throw new ConflictError(`${artboard.file} changed on disk`);
-    await writeFileAtomic(file, patch(text, artboard));
-    await enterRevisingIfApproved(root, slug, designKey);
-    const view = await renderArtboard(root, slug, artboard, designKey);
-    return { source: view.source, version: view.version };
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, `#artboard:${artboardId}`), () =>
+    withPathLock(externalLockFile(dir, `artboard-${artboardId}`, env), async () => {
+      const read = await readManifest(root, slug, designKey, env);
+      if (!read.manifest) throw new Error(read.error);
+      const artboard = read.manifest.artboards.find((candidate) => candidate.id === artboardId);
+      if (!artboard) throw new Error(`No artboard ${artboardId}`);
+      if (artboardKind(artboard) !== "html") throw new Error(`${artboard.file} is an image, not an editable page`);
+      const file = await resolveInside(dir, dir, artboard.file);
+      const text = await readFile(file, "utf8");
+      if (contentHash(text) !== expected) throw new ConflictError(`${artboard.file} changed on disk`);
+      await writeFileAtomic(file, patch(text, artboard));
+      const view = await renderArtboard(root, slug, artboard, designKey, env);
+      return { source: view.source, version: view.version };
+    }),
+  ).then(async (result) => {
+    await enterRevisingIfApproved(root, slug, designKey, env);
+    return result;
   });
 }
 
@@ -1318,6 +1405,7 @@ export function moveElement(
   style: MoveStyle,
   expected: string,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<{ source: string; version: string }> {
   return patchPage(root, slug, artboardId, expected, (text, artboard) => {
     const tags = findByDcId(text, dcId);
@@ -1325,7 +1413,7 @@ export function moveElement(
     if (tags.length > 1) throw new Error(`${tags.length} elements share data-dc-id="${dcId}" in ${artboard.file}`);
     const properties = Object.fromEntries(Object.entries(style).filter((entry): entry is [string, string] => entry[1] !== undefined));
     return setInlineStyle(text, tags[0]!, properties);
-  }, designKey);
+  }, designKey, env);
 }
 
 /** Replaces one text node's text in the page, if the source still has `before` there. */
@@ -1338,8 +1426,9 @@ export function editText(
   after: string,
   expected: string,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<{ source: string; version: string }> {
-  return patchPage(root, slug, artboardId, expected, (text) => replaceText(text, target, before, after), designKey);
+  return patchPage(root, slug, artboardId, expected, (text) => replaceText(text, target, before, after), designKey, env);
 }
 
 /** Pins an artboard where it was dragged, or with null returns it to the automatic layout. */
@@ -1349,9 +1438,11 @@ export function moveArtboard(
   artboardId: string,
   position: { x: number; y: number } | null,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<void> {
-  return serialize(path.join(designDir(root, slug, designKey), MANIFEST_FILE), async () => {
-    const read = await readManifest(root, slug, designKey);
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest", env), async () => {
+    const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
     if (!read.manifest.artboards.some((artboard) => artboard.id === artboardId)) throw new Error(`No artboard ${artboardId}`);
     const artboards = read.manifest.artboards.map((artboard) => {
@@ -1359,8 +1450,8 @@ export function moveArtboard(
       const { x: _x, y: _y, ...rest } = artboard;
       return position ? { ...rest, x: Math.round(position.x), y: Math.round(position.y) } : rest;
     });
-    await writeManifest(root, slug, { ...read.manifest, artboards }, designKey);
-  });
+    await writeManifest(root, slug, { ...read.manifest, artboards }, designKey, env);
+  }));
 }
 
 // ---- Tweaks ------------------------------------------------------------------------------
@@ -1378,8 +1469,8 @@ async function readTweakValuesFromDir(dir: string, slug: string): Promise<TweakV
   return parsed.data.values;
 }
 
-export async function readTweakValues(root: string, slug: string, designKey?: string): Promise<TweakValues> {
-  return readTweakValuesFromDir(designDir(root, slug, designKey), slug);
+export async function readTweakValues(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<TweakValues> {
+  return readTweakValuesFromDir(designDir(root, slug, designKey, env), slug);
 }
 
 async function writeTweakFiles(
@@ -1388,8 +1479,9 @@ async function writeTweakFiles(
   tweaks: readonly Tweak[],
   values: TweakValues,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<void> {
-  const dir = designDir(root, slug, designKey);
+  const dir = designDir(root, slug, designKey, env);
   const pruned = prune(tweaks, values);
   await writeFileAtomic(path.join(dir, TWEAKS_FILE), `${JSON.stringify(tweaksFileSchema.parse({ version: 1, values: pruned }), null, 2)}\n`);
   await writeFileAtomic(path.join(dir, TWEAKS_CSS), renderTweaksCss(tweaks, pruned));
@@ -1404,19 +1496,23 @@ export function saveTweaks(
   slug: string,
   values: TweakValues,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<{ values: TweakValues; versions: Record<string, string> }> {
-  return serialize(path.join(designDir(root, slug, designKey), MANIFEST_FILE), async () => {
-    const read = await readManifest(root, slug, designKey);
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest", env), async () => {
+    const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
     const manifest = read.manifest;
     const saved = prune(manifest.tweaks ?? [], values);
-    await writeTweakFiles(root, slug, manifest.tweaks ?? [], saved, designKey);
-    await enterRevisingIfApproved(root, slug, designKey);
+    await writeTweakFiles(root, slug, manifest.tweaks ?? [], saved, designKey, env);
     const artboardLimit = pLimit(8);
     const views = await Promise.all(
-      manifest.artboards.map((artboard) => artboardLimit(() => renderArtboard(root, slug, artboard, designKey))),
+      manifest.artboards.map((artboard) => artboardLimit(() => renderArtboard(root, slug, artboard, designKey, env))),
     );
     return { values: saved, versions: Object.fromEntries(views.map((view) => [view.id, view.version])) };
+  })).then(async (result) => {
+    await enterRevisingIfApproved(root, slug, designKey, env);
+    return result;
   });
 }
 
@@ -1426,22 +1522,24 @@ export function setTweaks(
   slug: string,
   tweaks: Tweak[],
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<{ unused: string[] }> {
-  const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest"), async () => {
-    const read = await readManifest(root, slug, designKey);
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest", env), async () => {
+    const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
     const { tweaks: _old, ...rest } = read.manifest;
     const manifest: Manifest = tweaks.length ? { ...rest, tweaks } : rest;
-    await writeManifest(root, slug, manifest, designKey);
+    await writeManifest(root, slug, manifest, designKey, env);
     await writeTweakFiles(
       root,
       slug,
       tweaks,
-      await readTweakValues(root, slug, designKey).catch(() => ({})),
+      await readTweakValues(root, slug, designKey, env).catch(() => ({})),
       designKey,
+      env,
     );
-    return { unused: await unusedVariables(root, slug, manifest, designKey) };
+    return { unused: await unusedVariables(root, slug, manifest, designKey, env) };
   }));
 }
 
@@ -1451,11 +1549,12 @@ export async function unusedVariables(
   slug: string,
   manifest: Manifest,
   designKey?: string,
+  env?: Record<string, string | undefined>,
 ): Promise<string[]> {
   if (!manifest.tweaks?.length) return [];
   const artboardLimit = pLimit(8);
   const views = await Promise.all(
-    manifest.artboards.map((artboard) => artboardLimit(() => renderArtboard(root, slug, artboard, designKey))),
+    manifest.artboards.map((artboard) => artboardLimit(() => renderArtboard(root, slug, artboard, designKey, env))),
   );
   return manifest.tweaks.map((tweak) => tweak.var).filter((name) => !views.some((view) => htmlUsesCssVariable(view.html ?? "", name)));
 }
@@ -1472,12 +1571,18 @@ async function exists(file: string): Promise<boolean> {
 }
 
 /** Changes the title the canvas and the agents see; the folder keeps its name. */
-export function renameDesign(root: string, slug: string, title: string, designKey?: string): Promise<{ title: string }> {
-  const dir = designDir(root, slug, designKey);
-  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest"), async () => {
-    const read = await readManifest(root, slug, designKey);
+export function renameDesign(
+  root: string,
+  slug: string,
+  title: string,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ title: string }> {
+  const dir = designDir(root, slug, designKey, env);
+  return serialize(path.join(dir, MANIFEST_FILE), () => withPathLock(externalLockFile(dir, "manifest", env), async () => {
+    const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
-    await writeManifest(root, slug, { ...read.manifest, title }, designKey);
+    await writeManifest(root, slug, { ...read.manifest, title }, designKey, env);
     return { title };
   }));
 }

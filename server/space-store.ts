@@ -19,23 +19,26 @@ export class SpaceStore {
   private get lock() { return this.file + ".lock"; }
 
   async read(): Promise<SpacesFile> {
-    return this.readFile();
+    return this.readFile(false);
   }
 
   /** Reads land only after an atomic rename, so a lock-free read always sees one complete file. */
-  private async readFile(): Promise<SpacesFile> {
+  private async readFile(quarantine: boolean, owned?: () => Promise<void>): Promise<SpacesFile> {
     const raw = await readFile(this.file, "utf8").catch(error => { if (missingKey(error)) return null; throw error; });
     if (raw === null) return structuredClone(EMPTY);
     try { return spacesFileSchema.parse(JSON.parse(raw)); }
     catch {
-      await rename(this.file, `${this.file}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
+      if (quarantine) {
+        await owned?.();
+        await rename(this.file, `${this.file}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
+      }
       return structuredClone(EMPTY);
     }
   }
 
   update(change: (current: SpacesFile) => SpacesFile | void): Promise<SpacesFile> {
     const run = this.queue.catch(() => undefined).then(() => withFileLock(this.lock, async owned => {
-      const current = await this.readFile();
+      const current = await this.readFile(true, owned);
       const draft = structuredClone(current);
       const next = change(draft) ?? draft;
       const value = spacesFileSchema.parse(next);

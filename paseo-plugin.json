@@ -1,7 +1,7 @@
 {
   "id": "paseo-project-notes",
-  "name": "项目",
-  "description": "按需求池和模块整理任务、提示词与想法：类型与子任务、自动整理标题属性、关联文件预览、启动时交给智能体，完成即归档工作区。",
+  "name": "Project Notes",
+  "description": "Manage tasks, reusable prompts, ideas, and interactive design canvases across projects, with one-click agent launches and built-in read-only LAN sharing.",
   "icon": "assets/icon.png",
   "media": [
     "assets/screenshot-board.png",
@@ -14,9 +14,9 @@
     "app": ">=0.22.0"
   },
   "translations": {
-    "en": {
-      "name": "Project Notes",
-      "description": "Manage tasks, reusable prompts, ideas, and interactive design canvases across projects, with one-click agent launches and built-in read-only LAN sharing."
+    "zh-CN": {
+      "name": "项目",
+      "description": "跨项目管理任务、指令库、灵感与交互式设计画布：支持子任务与自动整理、关联文件预览、一键启动智能体，以及内置只读局域网分享。"
     }
   },
   "build": [

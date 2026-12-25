@@ -38,12 +38,7 @@
     "yesterdayAt": "yesterday {{time}}",
     "months": "Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec",
     "monthDay": "{{month}} {{day}}",
-    "yearMonthDay": "{{month}} {{day}}, {{year}}",
-    "seconds": "{{count}}s",
-    "minutes": "{{count}}m",
-    "minutesSeconds": "{{minutes}}m {{seconds}}s",
-    "hours": "{{count}}h",
-    "hoursMinutes": "{{hours}}h {{minutes}}m"
+    "yearMonthDay": "{{month}} {{day}}, {{year}}"
   },
   "kitSend": {
     "message": "message",

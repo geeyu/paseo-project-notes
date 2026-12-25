@@ -31,7 +31,7 @@ vi.mock("../client/canvas/canvas", () => ({
 }));
 vi.mock("../client/canvas/files", () => ({ pickZip: async () => null }));
 vi.mock("../client/canvas/mobile", () => ({ MobileCanvasPanel: () => null }));
-vi.mock("@getpaseo/plugin/client/react-native", () => ({
+vi.mock("@getpaseo/plugin/client/ui", () => ({
   Icon: "Icon",
   copyText: async () => undefined,
   useToast: () => ({ show: () => undefined, error: () => undefined }),

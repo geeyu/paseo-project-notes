@@ -103,18 +103,19 @@ export function useEscape(close: () => void, enabled = true) {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       // Let inner confirmation overlays and active Paseo #overlay-root dialogs/menus handle Escape first.
       if (typeof document !== "undefined" && document.querySelector?.('[data-testid="confirm-backdrop"], #overlay-root [role="dialog"], #overlay-root [aria-modal="true"], #overlay-root [role="menu"], #overlay-root [role="listbox"]')) return;
-      // Closing the dialog must not reach Paseo's global Esc handler (which interrupts the running task).
+      // Bubble phase lets inner layers (Demo / Present / Workspace / Whiteboard) consume Esc first;
+      // stopping propagation here prevents unhandled Esc from reaching Paseo's global interrupt handler.
       event.preventDefault();
       event.stopPropagation();
-      event.stopImmediatePropagation();
+      event.stopImmediatePropagation?.();
       close();
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keydown", onKey, false);
+    return () => window.removeEventListener("keydown", onKey, false);
   }, [close, enabled]);
 }
 
-/** Centered desktop modal shell with optional edge-to-edge fullscreen expansion and capture-phase Esc. */
+/** Centered desktop modal shell with optional edge-to-edge fullscreen expansion and bubble-phase Esc. */
 export function DesktopDesignModalShell({ theme, title, onClose, disabled = false, fullscreen = false, maxWidth = 1440, children }: {
   theme: PluginTheme;
   title: string;

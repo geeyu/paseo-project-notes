@@ -24,7 +24,7 @@ vi.mock("@getpaseo/plugin/client", () => {
     return cache.get(contract.name);
   } };
 });
-vi.mock("@getpaseo/plugin/client/react-native", async () => {
+vi.mock("@getpaseo/plugin/client/ui", async () => {
   const { createElement: h } = await import("react");
   const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: ReactNode }) => open ? h("Modal", { title }, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
   const ScrollView = ({ children }: { children: ReactNode }) => h("ScrollView", {}, children);

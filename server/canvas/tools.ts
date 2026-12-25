@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { readFile, mkdir, rm, stat, writeFile } from "node:fs/promises";
+import { open, readFile, realpath, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defineAgentTool, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
@@ -26,11 +26,15 @@ import {
   stageSchema,
 } from "../../shared/canvas/design";
 import { formatComment, formatTweaks } from "../../shared/canvas/prompts";
+import { escapeHtml } from "../../shared/html-utils";
+import { designRef, parseDesignRef } from "../../shared/links";
 import { checkPages } from "./check";
 import { TWEAKS_CSS, tweaksListSchema } from "../../shared/canvas/tweaks";
+import { listDesigns, REPORT_LIBRARY_KEY } from "../design-library";
+import { LinkStore } from "../links";
 import { PLUGIN_ID } from "../store";
 import { compressToWebp } from "./compress";
-import { designDir, designKeyFor, designRoot } from "./paths";
+import { designDir, designKeyFor, designRoot, resolveInside } from "./paths";
 import { agentLabels, designKeyFromLabels } from "./repo";
 import * as store from "./store";
 
@@ -71,12 +75,14 @@ export async function resolvePluginDirs(paseo: PluginConfigReader | null | undef
 }
 
 function placeholderPage(title: string, artboardTitle: string): string {
+  const safeTitle = escapeHtml(title);
+  const safeArtboardTitle = escapeHtml(artboardTitle);
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${title} · ${artboardTitle}</title>
+<title>${safeTitle} · ${safeArtboardTitle}</title>
 <style>
   :root { --bg: #f6f5f1; --ink: #1f1e1c; --muted: #6b6963; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--ink); font: 16px/1.5 system-ui, sans-serif; }
@@ -85,7 +91,7 @@ function placeholderPage(title: string, artboardTitle: string): string {
 </head>
 <body>
   <main data-dc-id="placeholder">
-    <h1>${artboardTitle}</h1>
+    <h1>${safeArtboardTitle}</h1>
     <p>Placeholder: write this artboard's design here.</p>
   </main>
 </body>
@@ -102,6 +108,11 @@ function failure(message: string) {
 }
 
 const REFERENCE_SOURCE = /\.(png|jpe?g|webp|heic|heif)$/i;
+const MAX_REFERENCE_SOURCE_BYTES = 25 * 1024 * 1024;
+const slugOrRefSchema = z.string().min(1).max(260).refine(
+  (value) => slugSchema.safeParse(value).success || parseDesignRef(value) !== null,
+  "Must be a valid design slug or <key>/<slug>",
+);
 
 /** Local stylesheet hrefs a page links via <link rel="stylesheet">. */
 function linkedStylesheets(html: string): string[] {
@@ -163,6 +174,47 @@ export function createDesignTools(now: () => number = Date.now): AgentToolDefini
   async function currentKey(paseo: Parameters<typeof agentLabels>[0], agent: { id: string; workspaceId: string | null; cwd: string }) {
     const labels = await agentLabels(paseo, agent.workspaceId, agent.id);
     return designKeyFromLabels(labels) ?? designKeyFor(agent.cwd) ?? undefined;
+  }
+
+  /**
+   * Resolves a design reference (`<key>/<slug>` or `<slug>`) across both the workspace's own key
+   * and independent `dsn-*` folders created by the new `design_create` tool.
+   */
+  async function resolveContext(
+    paseo: Parameters<typeof agentLabels>[0],
+    agent: { id: string; workspaceId: string | null; cwd: string },
+    slugOrRef: string,
+  ): Promise<{ designKey: string | undefined; slug: string }> {
+    const parsed = parseDesignRef(slugOrRef.trim());
+    if (parsed) {
+      if (parsed.key === REPORT_LIBRARY_KEY) throw new Error(`Design not found: ${slugOrRef}`);
+      return { designKey: parsed.key, slug: parsed.slug };
+    }
+    const defaultKey = await currentKey(paseo, agent);
+    const localManifest = path.join(designDir(agent.cwd, slugOrRef, defaultKey), MANIFEST_FILE);
+    if (await stat(localManifest).then((s) => s.isFile(), () => false)) {
+      return { designKey: defaultKey, slug: slugOrRef };
+    }
+    const entries = await listDesigns().catch(() => []);
+    const dsnMatches = entries.filter((entry) => entry.key.startsWith("dsn-") && entry.slug === slugOrRef);
+    if (dsnMatches.length === 1) {
+      return { designKey: dsnMatches[0]!.key, slug: dsnMatches[0]!.slug };
+    }
+    if (dsnMatches.length > 1) {
+      const index = await new LinkStore().snapshotIndex().catch(() => null);
+      const spaceDesigns = agent.workspaceId ? new Set(index?.designsBySpace.get(agent.workspaceId) ?? []) : null;
+      const noteId = defaultKey?.startsWith("note-") ? defaultKey.slice("note-".length) : null;
+      const taskDesigns = noteId ? new Set((index?.designsByTask.get(noteId) ?? []).map((item) => item.designId)) : null;
+      const scoped = dsnMatches.filter((entry) => {
+        const ref = designRef(entry.key, entry.slug);
+        return Boolean(spaceDesigns?.has(ref) || taskDesigns?.has(ref));
+      });
+      if (scoped.length === 1) return { designKey: scoped[0]!.key, slug: scoped[0]!.slug };
+      throw new Error(
+        `Ambiguous design slug "${slugOrRef}". Specify <key>/<slug>: ${dsnMatches.map((entry) => designRef(entry.key, entry.slug)).join(", ")}`,
+      );
+    }
+    return { designKey: defaultKey, slug: slugOrRef };
   }
 
   const designCreate = defineAgentTool({
@@ -235,7 +287,7 @@ After each round run design_check and fix every error to 0, then call design_sub
     description:
       "Add a screenshot or reference picture to a design as an image artboard: compresses it to a WebP under references/, at most 2048 px wide and normally under 500 KB, then puts it on the canvas. Use pairWith to sit it beside the artboard it belongs to. After implementing a design, screenshot the result at the same viewport and add it with pairWith set to that artboard's id.",
     input: z.object({
-      slug: slugSchema.optional().describe("The design; may be left out when the workspace has exactly one"),
+      slug: slugOrRefSchema.optional().describe("The design (<slug> or <key>/<slug>); may be left out when the workspace has exactly one"),
       title: z.string().min(1).max(120).describe("Shown on the canvas, e.g. Built desktop"),
       source: z.string().min(1).describe("Absolute path to a PNG, JPEG, WebP or HEIC image"),
       pairWith: slugSchema.optional().describe("The artboard this reference sits beside"),
@@ -246,15 +298,32 @@ After each round run design_check and fix every error to 0, then call design_sub
       if (!path.isAbsolute(source)) return failure(`source must be an absolute path, not ${source}`);
       const info = await stat(source).catch(() => null);
       if (!info?.isFile()) return failure(`${source} is not a file`);
+      if (info.size > MAX_REFERENCE_SOURCE_BYTES) return failure(`${source} exceeds the 25 MB reference image limit (${info.size} bytes)`);
       if (!REFERENCE_SOURCE.test(source)) return failure(`${source} is not a PNG, JPEG, WebP or HEIC image`);
-      const handle = await readFile(source).catch(() => null);
-      if (!handle || !looksLikeImage(handle.subarray(0, 16))) return failure(`${source} does not look like an image`);
+      const magic = Buffer.alloc(16);
+      const fh = await open(source, "r").catch(() => null);
+      if (!fh) return failure(`${source} is unreadable`);
+      try {
+        const { bytesRead } = await fh.read(magic, 0, 16, 0);
+        if (!looksLikeImage(magic.subarray(0, bytesRead))) return failure(`${source} does not look like an image`);
+      } finally {
+        await fh.close().catch(() => undefined);
+      }
 
-      const labels = await agentLabels(paseo, agent.workspaceId, agent.id);
-      const design = await store.initCanvas(root, { paseo, workspaceId: agent.workspaceId, labels });
-      const designKey = design.designKey;
-      let slug = wanted;
-      if (slug === undefined) {
+      let designKey: string | undefined;
+      let slug: string;
+      if (wanted !== undefined) {
+        try {
+          const resolved = await resolveContext(paseo, agent, wanted);
+          designKey = resolved.designKey;
+          slug = resolved.slug;
+        } catch (error) {
+          return failure(error instanceof Error ? error.message : String(error));
+        }
+      } else {
+        const labels = await agentLabels(paseo, agent.workspaceId, agent.id);
+        const design = await store.initCanvas(root, { paseo, workspaceId: agent.workspaceId, labels });
+        designKey = design.designKey;
         const slugs = await store.listSlugs(root, designKey);
         if (slugs.length !== 1) {
           return failure(slugs.length === 0 ? `No designs in ${designRoot(root, designKey)}/ yet` : `Name the design with slug: ${slugs.join(", ")}`);
@@ -272,17 +341,15 @@ After each round run design_check and fix every error to 0, then call design_sub
       const group = pair?.group ?? pair?.title ?? title;
 
       const pluginDirs = await resolvePluginDirs(paseo);
+      const outFile = path.join(designDir(root, slug, designKey), "references", `${id}.webp`);
       let compressed;
       try {
-        compressed = await compressToWebp(
-          source,
-          path.join(designDir(root, slug, designKey), "references", `${id}.webp`),
-          { pluginDirs },
-        );
+        compressed = await compressToWebp(source, outFile, { pluginDirs, allowOriginalFallback: true });
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));
       }
       if (compressed.width < 160 || compressed.width > 4096 || compressed.height < 120 || compressed.height > 8192) {
+        await rm(outFile, { force: true }).catch(() => undefined);
         return failure(`The compressed image is ${compressed.width}x${compressed.height}, outside the artboard range (160-4096 wide, 120-8192 high)`);
       }
       const artboard: Artboard = {
@@ -339,11 +406,17 @@ After each round run design_check and fix every error to 0, then call design_sub
     title: "Read a design",
     description: "Read a design's manifest, its open comments (each with the element it points at) and the tweak values the user set.",
     input: z.object({
-      slug: slugSchema,
+      slug: slugOrRefSchema,
       includeResolved: z.boolean().optional().describe("Also list resolved comments"),
     }),
-    async execute({ slug, includeResolved }, { agent, paseo }) {
-      const designKey = await currentKey(paseo, agent);
+    async execute({ slug: rawSlug, includeResolved }, { agent, paseo }) {
+      let designKey: string | undefined;
+      let slug: string;
+      try {
+        ({ designKey, slug } = await resolveContext(paseo, agent, rawSlug));
+      } catch (error) {
+        return failure(error instanceof Error ? error.message : String(error));
+      }
       const read = await store.readManifest(agent.cwd, slug, designKey);
       if (!read.manifest) return failure(read.error);
       const all = (await store.readComments(agent.cwd, slug, designKey)).comments;
@@ -364,7 +437,7 @@ After each round run design_check and fix every error to 0, then call design_sub
     description:
       "Mark comments on a design as resolved once you have made the change, each with one line on what you changed for that comment. The canvas shows each note on its own comment.",
     input: z.object({
-      slug: slugSchema,
+      slug: slugOrRefSchema,
       resolutions: z
         .array(
           z.object({
@@ -374,8 +447,14 @@ After each round run design_check and fix every error to 0, then call design_sub
         )
         .min(1),
     }),
-    async execute({ slug, resolutions }, { agent, paseo }) {
-      const designKey = await currentKey(paseo, agent);
+    async execute({ slug: rawSlug, resolutions }, { agent, paseo }) {
+      let designKey: string | undefined;
+      let slug: string;
+      try {
+        ({ designKey, slug } = await resolveContext(paseo, agent, rawSlug));
+      } catch (error) {
+        return failure(error instanceof Error ? error.message : String(error));
+      }
       const ts = now();
       const result = await store.resolveComments(agent.cwd, slug, resolutions, ts, designKey);
 
@@ -418,9 +497,15 @@ After each round run design_check and fix every error to 0, then call design_sub
     name: "design_set_tweaks",
     title: "Set a design's tweaks",
     description: `Declare the controls the canvas shows beside a design: each tweak drives one CSS custom property the pages read (color, range, toggle between two CSS values, or select among several). Replaces the design's whole tweak list; an empty list removes them. Values the user already set are kept when they still fit. Pages should link ${TWEAKS_CSS} last in <head>.`,
-    input: z.object({ slug: slugSchema, tweaks: tweaksListSchema }),
-    async execute({ slug, tweaks }, { agent, paseo }) {
-      const designKey = await currentKey(paseo, agent);
+    input: z.object({ slug: slugOrRefSchema, tweaks: tweaksListSchema }),
+    async execute({ slug: rawSlug, tweaks }, { agent, paseo }) {
+      let designKey: string | undefined;
+      let slug: string;
+      try {
+        ({ designKey, slug } = await resolveContext(paseo, agent, rawSlug));
+      } catch (error) {
+        return failure(error instanceof Error ? error.message : String(error));
+      }
       const read = await store.readManifest(agent.cwd, slug, designKey);
       if (!read.manifest) return failure(read.error);
       const { unused } = await store.setTweaks(agent.cwd, slug, tweaks, designKey);
@@ -436,10 +521,17 @@ After each round run design_check and fix every error to 0, then call design_sub
     title: "Check a design's pages",
     description:
       "Run the canvas's deterministic quality floor over a design's HTML pages, including the local stylesheets they link: remote/network resources, localStorage (blocked in the sandbox), icon buttons without an accessible name, missing alt text or data-dc-id, clickable controls without data-dc-id, non-semantic <div onclick>, zoom-disabled viewport, Tailwind arbitrary magic values, transition: all, missing reduced-motion fallback, outline: none without :focus-visible, text below 12px, APCA/WCAG/OKLCH token contrast, UI hardcoded colors outside :root, and phone readability (an artboard without a fixed height reflows to ~390px on a phone and needs a viewport meta and a narrow-screen media query). Read-only. Run it before saying a design is done, and fix every error.",
-    input: z.object({ slug: slugSchema }),
-    async execute({ slug }, { agent, paseo }) {
-      const designKey = await currentKey(paseo, agent);
+    input: z.object({ slug: slugOrRefSchema }),
+    async execute({ slug: rawSlug }, { agent, paseo }) {
+      let designKey: string | undefined;
+      let slug: string;
+      try {
+        ({ designKey, slug } = await resolveContext(paseo, agent, rawSlug));
+      } catch (error) {
+        return failure(error instanceof Error ? error.message : String(error));
+      }
       const dir = designDir(agent.cwd, slug, designKey);
+      const realDir = await realpath(dir).catch(() => dir);
       const read = await store.readManifest(agent.cwd, slug, designKey);
       if (!read.manifest) return failure(read.error);
       const pages: { file: string; html: string; reflow: boolean }[] = [];
@@ -447,7 +539,8 @@ After each round run design_check and fix every error to 0, then call design_sub
       const seenStyles = new Set<string>();
       for (const artboard of read.manifest.artboards) {
         if (artboardKind(artboard) !== "html") continue;
-        const pagePath = path.join(dir, artboard.file);
+        const pagePath = await resolveInside(dir, dir, artboard.file).catch(() => null);
+        if (!pagePath) continue;
         let html: string;
         try {
           html = await readFile(pagePath, "utf8");
@@ -460,11 +553,10 @@ After each round run design_check and fix every error to 0, then call design_sub
           if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) continue;
           const clean = (href.split(/[?#]/)[0] ?? "").trim();
           if (clean === "") continue;
-          const abs = path.resolve(path.dirname(pagePath), clean);
-          const rel = path.relative(dir, abs);
-          if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) continue;
-          if (seenStyles.has(abs)) continue;
+          const abs = await resolveInside(dir, path.dirname(pagePath), clean).catch(() => null);
+          if (!abs || seenStyles.has(abs)) continue;
           seenStyles.add(abs);
+          const rel = path.relative(realDir, abs);
           try {
             styles.push({ file: rel.split(path.sep).join("/"), css: await readFile(abs, "utf8") });
           } catch {
@@ -491,7 +583,7 @@ After each round run design_check and fix every error to 0, then call design_sub
     description:
       "Register or update an open decision on a design (title, context, 1-4 options with at most one recommended, and whether it blocks confirmation). You may update an open decision, but never overwrite one the person already resolved.",
     input: z.object({
-      slug: slugSchema,
+      slug: slugOrRefSchema,
       id: z.string().regex(/^d-[a-z0-9]{4,32}$/).optional().describe("Existing decision id to update; omitted creates a new one"),
       title: z.string().min(1).max(200),
       context: z.string().max(2000).optional().describe("Why this needs a decision"),
@@ -511,7 +603,6 @@ After each round run design_check and fix every error to 0, then call design_sub
         .max(4),
     }),
     async execute(input, { agent, paseo }) {
-      const designKey = await currentKey(paseo, agent);
       const nowIso = new Date(now()).toISOString();
       const id = input.id ?? `d-${randomBytes(4).toString("hex")}`;
       const decision: DesignDecision = designDecisionSchema.parse({
@@ -531,8 +622,9 @@ After each round run design_check and fix every error to 0, then call design_sub
         createdAt: nowIso,
       });
       try {
-        const result = await store.addDecision(agent.cwd, input.slug, decision, nowIso, designKey);
-  
+        const { designKey, slug } = await resolveContext(paseo, agent, input.slug);
+        const result = await store.addDecision(agent.cwd, slug, decision, nowIso, designKey);
+
         return text(`Registered open decision ${result.decision.id}: ${result.decision.title}.`, {
           decision: result.decision,
           workflow: result.workflow,
@@ -549,19 +641,19 @@ After each round run design_check and fix every error to 0, then call design_sub
     description:
       "During a revision, record (or replace) one pending change to an artboard or stage: kind added/modified/deprecated and a short summary. A confirmed design that is still approved enters revising automatically.",
     input: z.object({
-      slug: slugSchema,
+      slug: slugOrRefSchema,
       artboardId: slugSchema.optional(),
       stageId: slugSchema.optional(),
       kind: artboardChangeKindSchema,
       summary: z.string().min(1).max(400),
     }),
     async execute(input, { agent, paseo }) {
-      const designKey = await currentKey(paseo, agent);
       const nowIso = new Date(now()).toISOString();
       try {
+        const { designKey, slug } = await resolveContext(paseo, agent, input.slug);
         const result = await store.recordRevisionChange(
           agent.cwd,
-          input.slug,
+          slug,
           {
             ...(input.artboardId ? { artboardId: input.artboardId } : {}),
             ...(input.stageId ? { stageId: input.stageId } : {}),
@@ -571,8 +663,8 @@ After each round run design_check and fix every error to 0, then call design_sub
           nowIso,
           designKey,
         );
-  
-        return text(`Recorded ${input.kind} change on "${input.slug}": ${input.summary}`, {
+
+        return text(`Recorded ${input.kind} change on "${slug}": ${input.summary}`, {
           change: result.change,
           workflow: result.workflow,
         });
@@ -587,10 +679,10 @@ After each round run design_check and fix every error to 0, then call design_sub
     title: "Submit a design for review",
     description:
       "Mark a finished round of drafting as ready for the person to review (drafting -> in_review). Call it after design_check reports 0 errors at the end of every round so the user's phone bottom bar shows the pending-review state immediately. You cannot approve a design or lock a baseline; only the person can.",
-    input: z.object({ slug: slugSchema }),
-    async execute({ slug }, { agent, paseo }) {
-      const designKey = await currentKey(paseo, agent);
+    input: z.object({ slug: slugOrRefSchema }),
+    async execute({ slug: rawSlug }, { agent, paseo }) {
       try {
+        const { designKey, slug } = await resolveContext(paseo, agent, rawSlug);
         const ts = now();
         const workflow = await store.submitReview(agent.cwd, slug, new Date(ts).toISOString(), designKey);
         await store.captureRevisionSnapshot(agent.cwd, slug, { trigger: "review", now: ts }, designKey).catch(() => null);
@@ -606,7 +698,7 @@ After each round run design_check and fix every error to 0, then call design_sub
     title: "Attach a read-only report",
     description: `Write a read-only report under ${REPORTS_DIR}/ and register it on a design: research, review, verify or note; format markdown, html or compare (structured verification JSON with pairs and checklist). The report is linked to the current active baseline automatically. Prefer this visual report for business relationships, architecture proposals and verification results so the user can review it block by block on a phone.`,
     input: z.object({
-      slug: slugSchema,
+      slug: slugOrRefSchema,
       id: z.string().regex(/^r-[a-z0-9-]{4,48}$/).optional().describe("Omitted generates one"),
       title: z.string().min(1).max(200),
       kind: attachedReportKindSchema,
@@ -618,7 +710,6 @@ After each round run design_check and fix every error to 0, then call design_sub
       compare: compareReportBodySchema.optional().describe("Structured body for format compare (alternative to content)"),
     }),
     async execute(input, { agent, paseo }) {
-      const designKey = await currentKey(paseo, agent);
       const nowIso = new Date(now()).toISOString();
       let content: string | undefined;
       if (input.format === "compare") {
@@ -637,10 +728,11 @@ After each round run design_check and fix every error to 0, then call design_sub
         content = input.content;
       }
       try {
-        const workflow = await store.readWorkflow(agent.cwd, input.slug, designKey);
+        const { designKey, slug } = await resolveContext(paseo, agent, input.slug);
+        const workflow = await store.readWorkflow(agent.cwd, slug, designKey);
         const report = await store.addReport(
           agent.cwd,
-          input.slug,
+          slug,
           {
             id: input.id ?? `r-${randomBytes(4).toString("hex")}`,
             title: input.title,
@@ -656,7 +748,7 @@ After each round run design_check and fix every error to 0, then call design_sub
           nowIso,
           designKey,
         );
-  
+
         return text(`Attached report "${report.title}" (${report.kind} · ${report.format}) at ${report.file}.`, { report });
       } catch (error) {
         return failure(error instanceof Error ? error.message : String(error));

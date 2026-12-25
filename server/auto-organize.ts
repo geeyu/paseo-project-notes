@@ -20,29 +20,45 @@ const DELAY_MS = 1_500;
  */
 export class AutoOrganizer {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly inflight = new Set<Promise<void>>();
+  private stopped = false;
   constructor(private readonly store: BoardStore) {}
 
   schedule(job: { projectId: string; itemId: string; scope: OrganizeScope; analyze: () => Promise<AnalyzeResult> }): void {
+    if (this.stopped) return;
     const key = `${job.projectId}:${job.itemId}`;
     if (this.timers.has(key)) return;
-    const timer = setTimeout(() => { this.timers.delete(key); void this.run(job); }, DELAY_MS);
+    const timer = setTimeout(() => {
+      this.timers.delete(key);
+      if (this.stopped) return;
+      const task = this.run(job).catch(() => undefined).finally(() => { this.inflight.delete(task); });
+      this.inflight.add(task);
+    }, DELAY_MS);
     (timer as unknown as { unref?: () => void }).unref?.();
     this.timers.set(key, timer);
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
+    this.stopped = true;
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
+    if (this.inflight.size > 0) {
+      await Promise.allSettled([...this.inflight]);
+    }
   }
 
   private async run(job: { projectId: string; itemId: string; scope: OrganizeScope; analyze: () => Promise<AnalyzeResult> }): Promise<void> {
+    if (this.stopped) return;
     const before = await this.store.read(job.projectId).catch(() => null);
+    if (this.stopped) return;
     const item = before?.items.find(entry => entry.id === job.itemId);
     if (!item || item.deletedAt) return;
     const result = await job.analyze().catch(() => null);
+    if (this.stopped) return;
     if (result?.source !== "ai" || !result.suggestion) return;
     // Anything the person changed while the agent ran wins over the suggestion.
     const after = await this.store.read(job.projectId).catch(() => null);
+    if (this.stopped) return;
     const current = after?.items.find(entry => entry.id === job.itemId);
     if (!current || current.deletedAt || current.revision !== item.revision) return;
     const suggestion = result.suggestion, task = current.kind === "task";
@@ -52,6 +68,7 @@ export class AutoOrganizer {
     if (job.scope.priority && suggestion.priority !== current.priority) changes.priority = suggestion.priority;
     if (task && job.scope.pool && suggestion.poolId && suggestion.poolId !== current.poolId) changes.poolId = suggestion.poolId;
     if (!Object.keys(changes).length) return;
+    if (this.stopped) return;
     await this.store.write({
       projectId: job.projectId,
       requestId: `auto-organize-${randomUUID()}`,

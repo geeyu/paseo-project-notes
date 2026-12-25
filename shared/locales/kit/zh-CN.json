@@ -36,12 +36,7 @@
     "yesterdayAt": "昨天 {{time}}",
     "months": "1|2|3|4|5|6|7|8|9|10|11|12",
     "monthDay": "{{month}}月{{day}}日",
-    "yearMonthDay": "{{year}}年{{month}}月{{day}}日",
-    "seconds": "{{count}} 秒",
-    "minutes": "{{count}} 分",
-    "minutesSeconds": "{{minutes}} 分 {{seconds}} 秒",
-    "hours": "{{count}} 小时",
-    "hoursMinutes": "{{hours}} 小时 {{minutes}} 分"
+    "yearMonthDay": "{{year}}年{{month}}月{{day}}日"
   },
   "kitSend": {
     "message": "消息",

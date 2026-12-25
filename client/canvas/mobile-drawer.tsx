@@ -22,6 +22,8 @@ export interface MobileOverlayProps {
   theme: PluginTheme;
   title: string;
   closeLabel: string;
+  /** Accessible label for the dimmed backdrop; defaults to a localized label combining closeLabel and title. */
+  backdropLabel?: string;
   onClose(): void;
   /** A busy action keeps the sheet open against backdrop taps and the close button. */
   dismissible?: boolean;
@@ -44,6 +46,7 @@ export function MobileOverlay({
   theme,
   title,
   closeLabel,
+  backdropLabel,
   onClose,
   dismissible = true,
   placement = "sheet",
@@ -62,11 +65,13 @@ export function MobileOverlay({
       : placement === "top"
         ? { width: "100%" as const, maxWidth: 460, maxHeight: 340, borderRadius: 16 }
         : { width: "100%" as const, maxHeight: "84%" as const, borderTopLeftRadius: 16, borderTopRightRadius: 16 };
+  const resolvedBackdropLabel = backdropLabel ?? (title ? `${closeLabel} ${title}` : closeLabel);
   return (
     <View style={{ pointerEvents: "box-none", position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex }}>
       <Pressable
         testID="mobile-overlay-backdrop"
         accessibilityRole="button"
+        accessibilityLabel={resolvedBackdropLabel}
         onPress={dismiss}
         style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.45)" }}
       />
@@ -77,7 +82,7 @@ export function MobileOverlay({
             ? { pointerEvents: "box-none", position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", padding: space.md }
             : placement === "top"
               ? { pointerEvents: "box-none", position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "flex-start", paddingTop: 52, paddingHorizontal: 14 }
-              : { pointerEvents: "box-none", position: "absolute", left: 0, right: 0, bottom: 0 }
+              : { pointerEvents: "box-none", position: "absolute", top: 0, right: 0, bottom: 0, left: 0, justifyContent: "flex-end" }
         }
       >
         <View
@@ -314,38 +319,40 @@ export function MobileMoreMenu({ open, theme, title, closeLabel, actions, onClos
   const { colors } = theme;
   return (
     <MobileOverlay open={open} theme={theme} title={title} closeLabel={closeLabel} onClose={onClose} placement="sheet" zIndex={40}>
-      {actions.map((action) => {
-        const color = action.tone === "danger" ? colors.statusDanger : colors.foreground;
-        return (
-          <Pressable
-            key={action.key}
-            accessibilityRole="button"
-            accessibilityLabel={action.label}
-            accessibilityState={{ disabled: !!action.disabled }}
-            disabled={action.disabled}
-            onPress={() => {
-              onClose();
-              action.onPress();
-            }}
-            style={({ pressed }) => ({
-              minHeight: 48,
-              flexDirection: "row",
-              alignItems: "center",
-              gap: space.md,
-              paddingHorizontal: space.md,
-              borderRadius: radius.md,
-              backgroundColor: pressed ? colors.surface2 : "transparent",
-              opacity: action.disabled ? 0.45 : 1,
-            })}
-          >
-            {action.icon ? <Icon name={action.icon} size={16} color={action.tone === "danger" ? colors.statusDanger : colors.foregroundMuted} /> : null}
-            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ color, fontSize: font.body }}>{action.label}</Text>
-              {action.hint ? <Text style={{ color: colors.foregroundMuted, fontSize: font.meta, lineHeight: 16 }}>{action.hint}</Text> : null}
-            </View>
-          </Pressable>
-        );
-      })}
+      <ScrollView style={{ flexShrink: 1 }} contentContainerStyle={{ gap: 2, paddingBottom: 8 }}>
+        {actions.map((action) => {
+          const color = action.tone === "danger" ? colors.statusDanger : colors.foreground;
+          return (
+            <Pressable
+              key={action.key}
+              accessibilityRole="button"
+              accessibilityLabel={action.label}
+              accessibilityState={{ disabled: !!action.disabled }}
+              disabled={action.disabled}
+              onPress={() => {
+                onClose();
+                action.onPress();
+              }}
+              style={({ pressed }) => ({
+                minHeight: 48,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: space.md,
+                paddingHorizontal: space.md,
+                borderRadius: radius.md,
+                backgroundColor: pressed ? colors.surface2 : "transparent",
+                opacity: action.disabled ? 0.45 : 1,
+              })}
+            >
+              {action.icon ? <Icon name={action.icon} size={16} color={action.tone === "danger" ? colors.statusDanger : colors.foregroundMuted} /> : null}
+              <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+                <Text style={{ color, fontSize: font.body }}>{action.label}</Text>
+                {action.hint ? <Text style={{ color: colors.foregroundMuted, fontSize: font.meta, lineHeight: 16 }}>{action.hint}</Text> : null}
+              </View>
+            </Pressable>
+          );
+        })}
+      </ScrollView>
     </MobileOverlay>
   );
 }

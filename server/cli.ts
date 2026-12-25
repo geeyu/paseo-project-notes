@@ -31,7 +31,7 @@ import {
 import { t } from "../shared/text";
 import { joinList } from "../shared/i18n";
 import { loadLocaleFromDisk } from "./i18n-server";
-import { ADMIN_COMMANDS, ADMIN_FLAG_OPTIONS, ADMIN_VALUE_OPTIONS, runAdminCli } from "./cli-admin";
+import { ADMIN_COMMANDS, ADMIN_FLAG_OPTIONS, ADMIN_USAGE, ADMIN_VALUE_OPTIONS, adminSubcommandUsage, runAdminCli } from "./cli-admin";
 
 export class CliError extends Error { constructor(message: string, readonly exitCode = 2) { super(message); } }
 
@@ -71,12 +71,22 @@ const REPORT_FLAG_OPTIONS = new Set(["local", "all-interfaces"]);
 const VALUE_OPTIONS = BASE_VALUE_OPTIONS;
 const FLAG_OPTIONS = new Set(["json", "pinned", "no-pinned", "all", "trash", "help", "high", "normal", "history", "no-due", ...ADMIN_FLAG_OPTIONS]);
 
+const MULTI_VALUE_OPTIONS = new Set(["var"]);
 const PARSE_ARGS_OPTIONS = Object.fromEntries([
-  ...[...VALUE_OPTIONS, ...REPORT_VALUE_OPTIONS].map(name => [name, { type: "string" as const }]),
+  ...[...VALUE_OPTIONS, ...REPORT_VALUE_OPTIONS].map(name => [
+    name,
+    MULTI_VALUE_OPTIONS.has(name) ? { type: "string" as const, multiple: true as const } : { type: "string" as const },
+  ]),
   ...[...FLAG_OPTIONS, ...REPORT_FLAG_OPTIONS].map(name => [name, { type: "boolean" as const }]),
 ]);
 
-export interface ParsedArgs { command: string; positionals: string[]; values: Map<string, string>; flags: Set<string> }
+export interface ParsedArgs {
+  command: string;
+  positionals: string[];
+  values: Map<string, string>;
+  multiValues: Map<string, string[]>;
+  flags: Set<string>;
+}
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
   let parsed: ReturnType<typeof nodeParseArgs>;
@@ -103,6 +113,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     throw new CliError(msg);
   }
   const values = new Map<string, string>();
+  const multiValues = new Map<string, string[]>();
   const flags = new Set<string>();
   const positionals: string[] = [];
   for (const token of parsed.tokens ?? []) {
@@ -110,18 +121,25 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
       positionals.push(token.value);
     } else if (token.kind === "option") {
       if (typeof token.value === "string") {
-        // Reject `--title --json` as a missing value instead of silently swallowing the next flag as a value.
-        if (!token.inlineValue && token.value.startsWith("--") && token.value !== "-") {
-          throw new CliError(t("cli.optionNeedsValue", { key: token.name }));
+        // Reject `--title --json` as a missing value when the token matches a known CLI option,
+        // without rejecting legitimate `--`-prefixed values like Markdown `---` or `--watch`.
+        if (!token.inlineValue && token.value.startsWith("--")) {
+          const candidateOption = token.value.slice(2).split("=")[0] ?? "";
+          if (candidateOption && Object.prototype.hasOwnProperty.call(PARSE_ARGS_OPTIONS, candidateOption)) {
+            throw new CliError(t("cli.optionNeedsValue", { key: token.name }));
+          }
         }
         values.set(token.name, token.value);
+        const list = multiValues.get(token.name);
+        if (list) list.push(token.value);
+        else multiValues.set(token.name, [token.value]);
       } else {
         flags.add(token.name);
       }
     }
   }
   const [command = "help", ...rest] = positionals;
-  return { command, positionals: rest, values, flags };
+  return { command, positionals: rest, values, multiValues, flags };
 }
 
 /** 项目引用：inbox / prj_… / 绝对路径 / 名称（精确或唯一子串）。省略时按当前目录归属。 */
@@ -185,7 +203,7 @@ async function resolveCliProject(ref: string | undefined, projects: readonly Boa
   return projects.find(candidate => candidate.id === project.id)!;
 }
 
-export const usage = () => t("cli.usage");
+export const usage = () => `${t("cli.usage").trimEnd()}\n\n${ADMIN_USAGE}\n`;
 
 /**
  * Human-readable output escapes control characters that come from notes, project names or paths: ESC sequences could
@@ -318,7 +336,19 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
   const args = parseArgs(argv);
   const json = args.flags.has("json");
   const emit = (human: string, data: unknown) => deps.stdout(json ? JSON.stringify(data, null, 2) + "\n" : terminalSafe(human.endsWith("\n") ? human : human + "\n"));
-  if (args.command === "help" || args.flags.has("help")) { deps.stdout(usage()); return 0; }
+  if (args.command === "help") {
+    const topic = args.positionals[0];
+    if (topic === "report") { deps.stdout(REPORT_USAGE + "\n"); return 0; }
+    if (topic && ADMIN_COMMANDS.has(topic)) { deps.stdout(adminSubcommandUsage(topic) + "\n"); return 0; }
+    deps.stdout(usage());
+    return 0;
+  }
+  if (args.flags.has("help")) {
+    if (args.command === "report") { deps.stdout(REPORT_USAGE + "\n"); return 0; }
+    if (ADMIN_COMMANDS.has(args.command)) { deps.stdout(adminSubcommandUsage(args.command) + "\n"); return 0; }
+    deps.stdout(usage());
+    return 0;
+  }
   if (args.command === "report") return runReportCli(args, deps, emit);
   if (ADMIN_COMMANDS.has(args.command)) return runAdminCli(args, deps, { emit, readBody });
 

@@ -10,7 +10,7 @@
 
 ## 语言
 
-内置简体中文与英文。默认跟随设备语言，也可在「设置 → 插件 → 项目 → 语言」手动指定；CLI 跟随同一选择，缺项自动回退英文。在 `~/.paseo/plugin-data/paseo-project-notes/locales/` 中复制内置模板即可扩展自定义语言。
+内置简体中文与英文。界面默认跟随 Paseo 与设备语言，服务端与 CLI 按 `$PASEO_HOME/plugin-data/paseo-project-notes/i18n-state.json` 或环境变量（`PASEO_LANG` / `LC_ALL` / `LANG`）解析语言，缺失文案自动回退英文。在 `$PASEO_HOME/plugin-data/paseo-project-notes/locales/<code>.json` 中放置自定义语言包即可扩展其他语言；任务与手记正文保留原始书写语言。
 
 ## 手记、筛选与指令库
 
@@ -35,11 +35,11 @@
 ## 启动任务与状态跟踪
 
 - 任务卡片实时展示关联 Agent 的状态（运行中、等你处理、完成未读、出错、空闲）、子 Agent 数量与最近活动时间，数据完全来自 Paseo Agent 目录与插件启动记录，不唤醒未载入会话。
-- 插件内置 3 套通用基础工作流（`direct`、`design-first`、`tech-design`），默认技能列表为空，不含任何私人定制流程；可在插件设置中灵活配置 Space 复用策略、并发上限、角色映射并按需挂载自己的本地技能。
+- 插件内置 3 套通用基础工作流（`direct`、`design-first`、`tech-design`），默认技能列表为空，不含任何私人定制流程；可通过 `$PASEO_HOME/plugin-data/paseo-project-notes/workflows.json` 与 CLI/配置管理灵活调整 Space 复用策略（`per-task` / `per-pool` / `per-repo`）、并发上限、角色映射并按需挂载自己的本地技能。
 - 插件自包含通用 Agent Skill（`skills/project-notes/SKILL.md`）、统一 CLI（`node bin/notes.mjs setup` / `--help`）与标准 Stdio MCP 服务（`node bin/notes.mjs mcp`），安装即可独立复用。
 
 ## 数据、命令行与隐私
 
 - 全部数据保存在 `$PASEO_HOME/plugin-data/paseo-project-notes/`（默认 `~/.paseo`），与插件目录独立，升级或卸载均不丢失数据。
 - `node bin/notes.mjs --help` 查看全部 CLI 命令，支持读写看板、查询项目与管理分享；私密或长正文请用 `--body-file -` 从标准输入传入，避免暴露在命令行参数中。
-- 本地看板以 JSON 保存，未做额外静态加密，请勿存放密码或 API Key。导出与分享会自动裁剪 Agent 配置、Provider 密钥与本机路径占位符，只读服务仅允许 `GET/HEAD` 与随机 128-bit 分享路径。
+- 看板与历史修改快照保存在本地 SQLite WAL 数据库（`$PASEO_HOME/plugin-data/paseo-project-notes/boards/boards.sqlite`），未做额外静态加密，请勿存放密码或 API Key。导出与分享会自动裁剪 Agent 配置、Provider 密钥与本机路径占位符，只读服务仅允许 `GET/HEAD` 与随机 128-bit 分享路径。

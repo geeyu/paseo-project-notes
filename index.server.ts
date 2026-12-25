@@ -142,6 +142,7 @@ export default function contribute(server: PluginServerContext) {
     listActiveAgentIds: paseo => listActiveAgentIds(paseo as PluginHandlerContext["paseo"]),
     deferredSend: deferred,
     readWorkflowConfig: () => workflows.read().then(read => read.config),
+    links,
   });
   // 一键发送: the list is a host setting (every app follows a change at once); the server only reads the note to send it.
   if (typeof server.registerSettings === "function") server.registerSettings(quickSettings);
@@ -453,7 +454,7 @@ export default function contribute(server: PluginServerContext) {
     wake.stop();
     await closeAllWatchers();
     await locales.ready.catch(() => undefined);
-    locales.dispose(); activeAgents.stop(); await lifecycle.stop(); deferred.stop(); organizer.stop(); await launches.stop(); projects.stop(); store.close();
+    locales.dispose(); activeAgents.stop(); await lifecycle.stop(); deferred.stop(); await organizer.stop(); await launches.stop(); projects.stop(); store.close();
     await stopReportHubIfIdle();
   };
 }

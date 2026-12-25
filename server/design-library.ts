@@ -165,7 +165,11 @@ export interface CopyDesignOptions {
   maxTotalBytes?: number;
   /** Top-level entry names left out (baselines are never part of working content). */
   exclude?: readonly string[];
+  /** Include dotfiles (e.g. `.revision.json`); `.git`, `.DS_Store`, and symlinks are still skipped. */
+  includeDotfiles?: boolean;
 }
+
+const ALWAYS_SKIP_DOT_ENTRIES = new Set([".git", ".DS_Store"]);
 
 export interface CopyDesignResult {
   files: string[];
@@ -175,7 +179,7 @@ export interface CopyDesignResult {
 
 /**
  * Copies a design folder's regular files (design.json, HTML pages, references, CSS) to `target`.
- * Hidden files/folders, `baselines/` and symlinks are never copied: a design snapshot is data, not a tree escape.
+ * Hidden files/folders (unless `includeDotfiles: true`), `.git`, `.DS_Store`, `baselines/` and symlinks are never copied.
  */
 export async function copyDesignTree(sourceDir: string, targetDir: string, options: CopyDesignOptions = {}): Promise<CopyDesignResult> {
   const source = path.resolve(sourceDir);
@@ -184,12 +188,14 @@ export async function copyDesignTree(sourceDir: string, targetDir: string, optio
   const maxFileBytes = options.maxFileBytes ?? Number.POSITIVE_INFINITY;
   const maxTotalBytes = options.maxTotalBytes ?? Number.POSITIVE_INFINITY;
   const exclude = new Set(options.exclude ?? []);
+  const includeDotfiles = options.includeDotfiles === true;
   await mkdir(target, { recursive: true });
   const walk = async (currentSource: string, currentTarget: string, prefix: string): Promise<void> => {
     const entries = await readdir(currentSource, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (entry.name.startsWith(".")) continue;
+      if (ALWAYS_SKIP_DOT_ENTRIES.has(entry.name)) continue;
+      if (!includeDotfiles && entry.name.startsWith(".")) continue;
       if (prefix === "" && (entry.name === BASELINES_DIR || entry.name === REVISIONS_DIR || exclude.has(entry.name))) continue;
       const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
       const from = path.join(currentSource, entry.name);
@@ -305,11 +311,11 @@ export interface CaptureRevisionInput {
  * Deduplicates consecutive review snapshots with identical page content, merges multi-call resolves within
  * the same 3-minute round window, and prunes oldest snapshots beyond `maxKeep`.
  */
-export async function captureRevisionSnapshot(dir: string, input: CaptureRevisionInput = {}): Promise<DesignRevisionSnapshot | null> {
+export async function captureRevisionSnapshot(dir: string, input: CaptureRevisionInput = {}, env?: NodeJS.ProcessEnv): Promise<DesignRevisionSnapshot | null> {
   const resolved = path.resolve(dir);
   const info = await stat(resolved).catch(() => null);
   if (!info?.isDirectory()) return null;
-  return withPathLock(externalLockFile(resolved, "revisions"), async () => {
+  return withPathLock(externalLockFile(resolved, "revisions", env), async () => {
     const fingerprint = await fingerprintDesignDir(resolved, { excludeTopLevel: REVISION_CONTENT_IGNORE });
     if (fingerprint.files.length === 0) return null;
 
@@ -418,6 +424,10 @@ interface LibraryOptions {
   now?: () => Date;
 }
 
+function withLibraryLock<T>(root: string, work: (owned: () => Promise<void>) => Promise<T>): Promise<T> {
+  return withPathLock(path.join(path.resolve(root), ".library.lock"), work);
+}
+
 export class DesignLibrary {
   readonly root: string;
   private now: () => Date;
@@ -433,7 +443,7 @@ export class DesignLibrary {
 
   /** Serializes library mutations in-process and across processes on the resolved library root. */
   private serialize<T>(work: () => Promise<T>): Promise<T> {
-    return withPathLock(path.join(this.root, ".library.lock"), work);
+    return withLibraryLock(this.root, work);
   }
 
   private targetDir(key: string, slug: string): { key: string; slug: string; dir: string; absolute: string } {
@@ -675,7 +685,7 @@ async function trashLibraryDesignAt(root: string, key: string, slug: string, now
 /** Moves a library design into the shared `.trash/` folder under its key. */
 export function trashLibraryDesign(key: string, slug: string, now: number = Date.now(), options: DesignLibraryFunctionsOptions = {}): Promise<{ trashedTo: string }> {
   const root = path.resolve(options.root ?? designLibraryRoot(options.env));
-  return withPathLock(path.join(root, ".library.lock"), () => trashLibraryDesignAt(root, key, slug, now));
+  return withLibraryLock(root, () => trashLibraryDesignAt(root, key, slug, now));
 }
 
 export interface TrashedDesignEntry {
@@ -708,7 +718,7 @@ export async function cleanDesignTrash(key: string, slug?: string, options: Desi
   const root = path.resolve(options.root ?? designLibraryRoot(options.env));
   const safeKey = assertSafeSegment(key, "设计库 key"); // i18n-ignore
   const safeSlug = slug !== undefined ? assertSafeSegment(slug, "设计 slug") : undefined; // i18n-ignore
-  return withPathLock(path.join(root, ".library.lock"), async () => {
+  return withLibraryLock(root, async () => {
     const removed: string[] = [];
     await removeTrashMatching(root, safeKey, safeSlug, removed);
     return { removed };
@@ -828,7 +838,7 @@ const PRESERVED_ON_RESTORE = new Set([BASELINES_DIR, REVISIONS_DIR, "workflow.js
 
 /**
  * Replaces a live design folder's working files with `<baselines/<version>/`, keeping the live
- * `baselines/`, `workflow.json`, `comments.json`, `reports.json` and `reports/` untouched.
+ * `baselines/`, `revisions/` (including `.revision.json`), `workflow.json`, `comments.json`, `reports.json` and `reports/` untouched.
  */
 export async function restoreDesignSnapshot(input: RestoreDesignSnapshotInput, options: { root?: string } = {}): Promise<{ files: string[] }> {
   const key = assertSafeSegment(input.key, "设计库 key"); // i18n-ignore
@@ -838,51 +848,56 @@ export async function restoreDesignSnapshot(input: RestoreDesignSnapshotInput, o
   if (!/^v\d+\.\d+$/.test(version)) throw new Error(`非法的基线版本：${input.version}`); // i18n-ignore
   const source = path.join(root, key, slug, BASELINES_DIR, version);
   if (!isInside(root, source)) throw new Error(`路径越界：${key}/${slug}/${version}`); // i18n-ignore
-  const info = await stat(source).catch(() => null);
-  if (!info?.isDirectory()) throw new Error(`设计库中没有基线 ${version}：${key}/${slug}`); // i18n-ignore
-  const entries = await workingFiles(source);
-  if (!entries.length) throw new Error(`基线 ${version} 为空：${key}/${slug}`); // i18n-ignore
-  for (const entry of entries) {
-    if (!isSafeRelative(entry)) throw new Error(`快照文件路径不安全：${entry}`); // i18n-ignore
-  }
-  const targetDir = path.resolve(input.targetDir);
-  const staging = `${targetDir}.restore-${randomUUID().slice(0, 8)}`;
-  try {
-    await mkdir(staging, { recursive: true });
+  return withLibraryLock(root, async (owned) => {
+    const info = await stat(source).catch(() => null);
+    if (!info?.isDirectory()) throw new Error(`设计库中没有基线 ${version}：${key}/${slug}`); // i18n-ignore
+    const entries = await workingFiles(source);
+    if (!entries.length) throw new Error(`基线 ${version} 为空：${key}/${slug}`); // i18n-ignore
     for (const entry of entries) {
-      if (PRESERVED_ON_RESTORE.has(entry.split("/")[0]!)) continue;
-      const target = path.join(staging, ...entry.split("/"));
-      await mkdir(path.dirname(target), { recursive: true });
-      await copyFile(path.join(source, ...entry.split("/")), target);
+      if (!isSafeRelative(entry)) throw new Error(`快照文件路径不安全：${entry}`); // i18n-ignore
     }
-    for (const preserved of PRESERVED_ON_RESTORE) {
-      const current = path.join(targetDir, preserved);
-      if (!(await exists(current))) continue;
-      const into = path.join(staging, preserved);
-      await mkdir(path.dirname(into), { recursive: true });
-      await copyFileOrTree(current, into);
-    }
-    const backup = `${targetDir}.old-${randomUUID().slice(0, 8)}`;
-    const hasTarget = await exists(targetDir);
-    if (hasTarget) await rename(targetDir, backup);
+    const targetDir = path.resolve(input.targetDir);
+    const staging = `${targetDir}.restore-${randomUUID().slice(0, 8)}`;
     try {
-      await rename(staging, targetDir);
+      await mkdir(staging, { recursive: true });
+      for (const entry of entries) {
+        if (PRESERVED_ON_RESTORE.has(entry.split("/")[0]!)) continue;
+        const target = path.join(staging, ...entry.split("/"));
+        await mkdir(path.dirname(target), { recursive: true });
+        await copyFile(path.join(source, ...entry.split("/")), target);
+      }
+      for (const preserved of PRESERVED_ON_RESTORE) {
+        const current = path.join(targetDir, preserved);
+        if (!(await exists(current))) continue;
+        const into = path.join(staging, preserved);
+        await mkdir(path.dirname(into), { recursive: true });
+        await copyFileOrTree(current, into, { includeDotfiles: true });
+      }
+      await owned();
+      const backup = `${targetDir}.old-${randomUUID().slice(0, 8)}`;
+      const hasTarget = await exists(targetDir);
+      if (hasTarget) await rename(targetDir, backup);
+      try {
+        await rename(staging, targetDir);
+      } catch (error) {
+        if (hasTarget) await rename(backup, targetDir).catch(() => undefined);
+        throw error;
+      }
+      if (hasTarget) await rm(backup, { recursive: true, force: true }).catch(() => undefined);
+      fingerprintCache.delete(targetDir);
+      return { files: entries };
     } catch (error) {
-      if (hasTarget) await rename(backup, targetDir).catch(() => undefined);
+      await rm(staging, { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
-    if (hasTarget) await rm(backup, { recursive: true, force: true }).catch(() => undefined);
-    return { files: entries };
-  } catch (error) {
-    await rm(staging, { recursive: true, force: true }).catch(() => undefined);
-    throw error;
-  }
+  });
 }
 
-async function copyFileOrTree(source: string, target: string): Promise<void> {
-  const info = await stat(source);
+async function copyFileOrTree(source: string, target: string, options: CopyDesignOptions = {}): Promise<void> {
+  const info = await lstat(source);
+  if (info.isSymbolicLink()) return;
   if (info.isDirectory()) {
-    await copyDesignTree(source, target);
+    await copyDesignTree(source, target, options);
     return;
   }
   await mkdir(path.dirname(target), { recursive: true });
@@ -922,7 +937,7 @@ export async function readDesignFolders(env: Record<string, string | undefined> 
 export async function updateDesignFolder(folderKey: string, patch: { title?: string; note?: string }, env: Record<string, string | undefined> = process.env): Promise<DesignFolderMeta> {
   assertSafeSegment(folderKey, "文件夹 key"); // i18n-ignore
   const file = designFoldersFile(env);
-  return withPathLock(`${file}.lock`, async () => {
+  return withPathLock(`${file}.lock`, async (owned) => {
     const all = await readDesignFolders(env);
     const previous = all[folderKey] ?? {};
     const next: DesignFolderMeta = {
@@ -931,7 +946,7 @@ export async function updateDesignFolder(folderKey: string, patch: { title?: str
       updatedAt: new Date().toISOString(),
     };
     all[folderKey] = next;
-    await atomicWriteJson(file, all);
+    await atomicWriteJson(file, all, { beforeRename: owned });
     clearJsonCache(file);
     return next;
   });
@@ -978,9 +993,9 @@ function normalizeMetaValue(value: string | null | undefined, max: number): stri
   return value === undefined ? undefined : (value?.trim() ? value.trim().slice(0, max) : null);
 }
 
-async function writeDesignMetaAll(all: Record<string, DesignMeta>, env: Record<string, string | undefined>): Promise<void> {
+async function writeDesignMetaAll(all: Record<string, DesignMeta>, env: Record<string, string | undefined>, beforeRename?: () => Promise<void>): Promise<void> {
   const file = designMetaFile(env);
-  await atomicWriteJson(file, all);
+  await atomicWriteJson(file, all, { beforeRename });
   clearJsonCache(file);
 }
 
@@ -994,7 +1009,7 @@ export async function updateDesignMeta(
   assertSafeSegment(key, "设计库 key"); // i18n-ignore
   assertSafeSegment(slug, "设计 slug"); // i18n-ignore
   const file = designMetaFile(env);
-  return withPathLock(`${file}.lock`, async () => {
+  return withPathLock(`${file}.lock`, async (owned) => {
     const all = await readDesignMeta(env);
     const id = `${key}/${slug}`;
     const previous = all[id] ?? {};
@@ -1009,7 +1024,7 @@ export async function updateDesignMeta(
     if (patch.archived === null) delete next.archived;
     else if (typeof patch.archived === "boolean") next.archived = patch.archived;
     all[id] = next;
-    await writeDesignMetaAll(all, env);
+    await writeDesignMetaAll(all, env, owned);
     return next;
   });
 }
@@ -1030,7 +1045,7 @@ export async function setLibraryDesignState(
   const info = await stat(dir).catch(() => null);
   if (!info?.isDirectory()) throw new Error(`设计不存在：${key}/${slug}`); // i18n-ignore
   const workflowFile = path.join(dir, "workflow.json");
-  return withPathLock(externalLockFile(dir, "workflow"), async () => {
+  return withPathLock(externalLockFile(dir, "workflow", env), async (owned) => {
     let current = defaultWorkflow();
     const raw = await readFile(workflowFile, "utf8").catch(() => null);
     if (raw !== null) {
@@ -1045,7 +1060,7 @@ export async function setLibraryDesignState(
       state,
       updatedAt: nowIso,
     });
-    await atomicWriteJson(workflowFile, next);
+    await atomicWriteJson(workflowFile, next, { beforeRename: owned });
     clearJsonCache(workflowFile);
     return { state: next.state, updatedAt: next.updatedAt };
   });
@@ -1059,7 +1074,7 @@ export async function updateDesignKeyMeta(
 ): Promise<DesignMeta> {
   assertSafeSegment(key, "设计库 key"); // i18n-ignore
   const file = designMetaFile(env);
-  return withPathLock(`${file}.lock`, async () => {
+  return withPathLock(`${file}.lock`, async (owned) => {
     const all = await readDesignMeta(env);
     const previous = all[key] ?? {};
     const poolId = normalizeMetaValue(patch.poolId, 512);
@@ -1069,7 +1084,7 @@ export async function updateDesignKeyMeta(
       updatedAt: new Date().toISOString(),
     };
     all[key] = next;
-    await writeDesignMetaAll(all, env);
+    await writeDesignMetaAll(all, env, owned);
     return next;
   });
 }
@@ -1082,7 +1097,7 @@ export async function renameLibraryDesign(key: string, slug: string, title: stri
   if (!clean) throw new Error("设计稿名称不能为空"); // i18n-ignore
   const dir = path.join(designLibraryRoot(env), key, slug);
   const manifestFile = path.join(dir, "design.json");
-  return withPathLock(externalLockFile(dir, "manifest"), async () => {
+  return withPathLock(externalLockFile(dir, "manifest", env), async (owned) => {
     const raw = await readFile(manifestFile, "utf8").catch(() => null);
     if (raw === null) throw new Error(`设计不存在：${key}/${slug}`); // i18n-ignore
     let parsedRaw: unknown;
@@ -1090,7 +1105,7 @@ export async function renameLibraryDesign(key: string, slug: string, title: stri
     if (!parsedRaw || typeof parsedRaw !== "object") throw new Error(`design.json 无法解析：${key}/${slug}`); // i18n-ignore
     const checked = manifestSchema.safeParse({ ...(parsedRaw as Record<string, unknown>), title: clean });
     if (!checked.success) throw new Error(`design.json 校验失败：${key}/${slug}`); // i18n-ignore
-    await atomicWriteJson(manifestFile, checked.data);
+    await atomicWriteJson(manifestFile, checked.data, { beforeRename: owned });
     clearJsonCache(manifestFile);
     return { title: checked.data.title };
   });
@@ -1099,7 +1114,7 @@ export async function renameLibraryDesign(key: string, slug: string, title: stri
 /** Creates a new empty design directly inside the flat library under its folder key. */
 export async function createLibraryDesign(folderKey: string, title: string, env: Record<string, string | undefined> = process.env): Promise<{ key: string; slug: string; title: string }> {
   assertSafeSegment(folderKey, "文件夹 key"); // i18n-ignore
-  return withPathLock(path.join(designLibraryRoot(env), ".library.lock"), () => createLibraryDesignUnlocked(folderKey, title, env));
+  return withLibraryLock(designLibraryRoot(env), () => createLibraryDesignUnlocked(folderKey, title, env));
 }
 
 async function createLibraryDesignUnlocked(folderKey: string, title: string, env: Record<string, string | undefined>): Promise<{ key: string; slug: string; title: string }> {

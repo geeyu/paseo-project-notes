@@ -1,12 +1,57 @@
 import { createHash } from "node:crypto";
 import { t } from "../shared/text";
-import { mkdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readFile, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { imageSize as probeImageSize } from "image-size";
 import { atomicWriteFile } from "./atomic-io";
+import { paseoHome } from "./store";
 import {
   MEDIA_CONTENT_TYPE, MEDIA_DIR, MEDIA_MAX_BYTES, MEDIA_MIME_EXTENSION, parseMediaRef, type MediaExtension,
 } from "../shared/media";
+
+const SENSITIVE_SYSTEM_ROOTS = ["/etc", "/private/etc", "/proc", "/sys", "/dev"];
+const SENSITIVE_DIR_SEGMENTS = new Set([".ssh", ".aws", ".gnupg"]);
+const SENSITIVE_PASEO_FILES = new Set(["config.json", "daemon-keypair.json", "cli-password"]);
+
+function isSameOrInside(parent: string, target: string): boolean {
+  const rel = path.relative(parent, target);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/** Blocks reads of sensitive system/credential paths even when disguised via symlinks or image extensions. */
+function isSensitiveMediaPath(candidate: string): boolean {
+  const expanded = candidate === "~"
+    ? homedir()
+    : candidate.startsWith("~/")
+      ? path.join(homedir(), candidate.slice(2))
+      : candidate;
+  const resolved = path.resolve(expanded);
+  const normalized = resolved.replace(/\\/g, "/");
+  const lowerNormalized = normalized.toLowerCase();
+  const base = path.basename(resolved).toLowerCase();
+
+  if (base === ".env" || base.startsWith(".env.") || base === "daemon-keypair.json") return true;
+
+  for (const root of SENSITIVE_SYSTEM_ROOTS) {
+    if (isSameOrInside(root, resolved)) return true;
+  }
+
+  const home = path.resolve(homedir());
+  for (const dir of SENSITIVE_DIR_SEGMENTS) {
+    if (isSameOrInside(path.join(home, dir), resolved)) return true;
+  }
+  const segments = lowerNormalized.split("/").filter(Boolean);
+  if (segments.some(segment => SENSITIVE_DIR_SEGMENTS.has(segment))) return true;
+
+  for (const dir of [paseoHome(), path.join(home, ".paseo")]) {
+    if (isSameOrInside(dir, resolved) && SENSITIVE_PASEO_FILES.has(base)) return true;
+  }
+  const paseoIdx = segments.lastIndexOf(".paseo");
+  if (paseoIdx >= 0 && paseoIdx === segments.length - 2 && SENSITIVE_PASEO_FILES.has(base)) return true;
+
+  return false;
+}
 
 function probeMedia(bytes: Uint8Array): { width: number; height: number; type: MediaExtension } | null {
   try {
@@ -73,13 +118,18 @@ export async function saveMedia(storageRoot: string, mime: string, base64: strin
 
 /** Same store as a pasted image, read from the path the native picker returned. */
 export async function saveMediaFromPath(storageRoot: string, file: string): Promise<string> {
+  if (!file || file.includes("\0")) throw new Error(t("media.notFile", { ref: file }));
+  if (isSensitiveMediaPath(file)) throw new Error(`不允许读取敏感路径：${file}`); // i18n-ignore
   const extension = path.extname(file).slice(1).toLowerCase();
   const mime = (Object.entries(MEDIA_MIME_EXTENSION).find(([, value]) => value === extension) ?? [])[0];
   if (!mime) throw new Error(t("media.unsupportedType", { mime: extension }));
-  const info = await stat(file).catch(() => null);
+  const real = await realpath(file).catch(() => null);
+  if (!real) throw new Error(t("media.notFile", { ref: file }));
+  if (isSensitiveMediaPath(real)) throw new Error(`不允许读取敏感路径：${file}`); // i18n-ignore
+  const info = await stat(real).catch(() => null);
   if (!info?.isFile()) throw new Error(t("media.notFile", { ref: file }));
   if (info.size > MEDIA_MAX_BYTES) throw new Error(t("media.tooLarge"));
-  const bytes = await readFile(file);
+  const bytes = await readFile(real);
   return saveMedia(storageRoot, mime, bytes.toString("base64"));
 }
 

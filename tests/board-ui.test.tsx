@@ -42,9 +42,9 @@ vi.mock("@getpaseo/plugin/client", () => {
     },
   };
 });
-vi.mock("@getpaseo/plugin/client/react-native", async () => {
+vi.mock("@getpaseo/plugin/client/ui", async () => {
   const { createElement: h } = await import("react");
-  const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: ReactNode }) => open ? h("Modal", { title }, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
+  const Modal = Object.assign(({ open, title, onOpenChange, children }: { open: boolean; title: string; onOpenChange?: (open: boolean) => void; children: ReactNode }) => open ? h("Modal", { title, onOpenChange }, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
   const FlatList = ({ data, renderItem, ListEmptyComponent, ...props }: any) => h("FlatList", props, data.length ? data.slice(0, props.initialNumToRender ?? data.length).map((item: any, index: number) => h("Row", { key: index }, renderItem({ item, index }))) : ListEmptyComponent);
   return { Icon: "Icon", Modal, FlatList, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async (text: string) => { host.copies.push(text); }, useToast: () => host.toast };
 });
@@ -328,8 +328,14 @@ describe("NotesSurface actions", () => {
     expect(writes()[0]!.input.operation).toMatchObject({ type: "update", id: itemId, fields: { status: "done" } });
   });
 
-  it("creates a note from the same form as edit: title and body, closes before the write returns", async () => {
+  it("creates a note from the same form as edit: waits for the write before closing, and keeps the draft open if saving fails", async () => {
+    let release!: () => void;
+    let shouldFail = true;
     applyWrites();
+    const apply = host.handlers.get("project-notes.write")!;
+    host.handlers.set("project-notes.write", input => new Promise((resolve, reject) => {
+      release = () => shouldFail ? reject(new Error("磁盘已满")) : resolve(apply(input));
+    }));
     const root = await mount();
     await press(root, "新建任务");
     const save = () => pressables(root, "创建")[0]!;
@@ -337,10 +343,23 @@ describe("NotesSurface actions", () => {
     await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("写周报"); });
     expect(save().props.accessibilityState).toMatchObject({ disabled: false });
     await act(async () => { save().props.onPress(); });
-    expect(pressables(root, "创建")).toHaveLength(0); // closed before the write settled
+    // Stays open while the write is in flight so a failure never drops the user's draft.
+    expect(pressables(root, "创建")).toHaveLength(1);
+    await act(async () => { release(); });
     await advance(0);
-    expect(writes().map(call => call.input)).toEqual([expect.objectContaining({ projectId: "__inbox__", operation: expect.objectContaining({ type: "create", fields: expect.objectContaining({ kind: "task", status: "todo", title: "写周报", body: "写周报", workType: "requirement" }) }) })]);
-    expect(writes()[0]!.input.operation.organize).toMatchObject({ workType: true });
+    // Write failed: editor remains open with error banner and user draft intact (save stays enabled, retry saves without retyping).
+    expect(pressables(root, "创建")).toHaveLength(1);
+    expect(texts(root).some(text => text.includes("磁盘已满"))).toBe(true);
+    expect(save().props.accessibilityState).toMatchObject({ disabled: false });
+
+    // Retry succeeds: closes after write settles.
+    shouldFail = false;
+    await act(async () => { save().props.onPress(); });
+    await act(async () => { release(); });
+    await advance(0);
+    expect(pressables(root, "创建")).toHaveLength(0);
+    expect(writes().at(-1)!.input).toEqual(expect.objectContaining({ projectId: "__inbox__", operation: expect.objectContaining({ type: "create", fields: expect.objectContaining({ kind: "task", status: "todo", title: "写周报", body: "写周报", workType: "requirement" }) }) }));
+    expect(writes().at(-1)!.input.operation.organize).toMatchObject({ workType: true });
     expect(host.toasts).toEqual(["已保存"]);
     expect(texts(root)).toContain("写周报");
   });
@@ -728,9 +747,52 @@ describe("desktop primary actions", () => {
     await press(root, "更多操作");
     const menuNode = root.findAll(node => is(node, "Modal") && node.props.title === "更多操作").at(-1)!;
     const menuLabels = menuNode.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
-    expect(menuLabels).toEqual(["项目管理", "分享管理"]);
+    expect(menuLabels).toEqual(["项目管理", "Space 面板", "分享管理", "回收站", "使用引导"]);
     expect(texts(menuNode).join("\n")).not.toContain("视图类型");
     expect(texts(menuNode).join("\n")).not.toContain("归档");
+  });
+
+  it("guards the n shortcut against dialogs/editable/terminal targets and uses the latest active kind", async () => {
+    const listeners: Array<{ type: string; handler: (event: Record<string, unknown>) => void }> = [];
+    const savedWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: (type: string, handler: (event: Record<string, unknown>) => void) => { listeners.push({ type, handler }); },
+      removeEventListener: (type: string, handler: (event: Record<string, unknown>) => void) => {
+        const idx = listeners.findIndex(item => item.type === type && item.handler === handler);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+    };
+    try {
+      const root = await mount();
+      const keydown = () => listeners.find(item => item.type === "keydown")!.handler;
+
+      // ContentEditable and terminal/dialog targets must not trigger create.
+      const editableEvent = { key: "n", target: { tagName: "DIV", isContentEditable: true, closest: () => null }, preventDefault: vi.fn() };
+      await act(async () => keydown()(editableEvent));
+      expect(editableEvent.preventDefault).not.toHaveBeenCalled();
+
+      const terminalEvent = { key: "n", target: { tagName: "DIV", isContentEditable: false, closest: (sel: string) => sel.includes(".xterm") ? {} : null }, preventDefault: vi.fn() };
+      await act(async () => keydown()(terminalEvent));
+      expect(terminalEvent.preventDefault).not.toHaveBeenCalled();
+
+      // When a menu is open, the keydown listener is blocked/unregistered so n cannot fire behind it.
+      await press(root, "更多操作");
+      expect(listeners.some(item => item.type === "keydown")).toBe(false);
+      const moreModal = root.findAll(node => is(node, "Modal") && node.props.title === "更多操作").at(-1)!;
+      await act(async () => { moreModal.props.onOpenChange(false); });
+      expect(listeners.some(item => item.type === "keydown")).toBe(true);
+
+      // Switching kind to 灵感 and pressing n opens 新建灵感 (no stale closure).
+      await press(root, "灵感");
+      const openIdea = { key: "n", target: { tagName: "DIV", isContentEditable: false, closest: () => null }, preventDefault: vi.fn() };
+      await act(async () => keydown()(openIdea));
+      expect(openIdea.preventDefault).toHaveBeenCalledTimes(1);
+      expect(texts(root)).toContain("新建灵感");
+    } finally {
+      await act(async () => renderer?.unmount());
+      if (savedWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = savedWindow;
+    }
   });
 });
 
@@ -809,7 +871,8 @@ describe("minimal settings and filter entry points", () => {
     ], filters: [] }));
     const root = await mount();
     await press(root, "更多操作");
-    await press(root, "项目管理");
+    const moreModal = root.findAll(node => is(node, "Modal") && node.props.title === "更多操作").at(-1)!;
+    await press(moreModal, "项目管理");
     expect(texts(root)).toContain("项目管理");
     expect(texts(root)).toContain("为任务分类归属，并配置默认关联的代码仓库。");
     expect(texts(root).join("\n")).not.toMatch(/Space|模块/);

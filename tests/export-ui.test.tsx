@@ -10,6 +10,7 @@ const host = vi.hoisted(() => ({
   os: "web",
   openURL: (async (_url: string) => undefined) as (url: string) => Promise<void>,
   copied: [] as string[],
+  copyImpl: null as null | ((text: string) => Promise<void>),
   toasts: [] as { message: string; variant?: string }[],
 }));
 
@@ -29,9 +30,9 @@ vi.mock("@getpaseo/plugin/client", () => ({
     return contract.output.parseAsync(await handler(parsed));
   },
 }));
-vi.mock("@getpaseo/plugin/client/react-native", () => {
+vi.mock("@getpaseo/plugin/client/ui", () => {
   const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: ReactNode }) => open ? createElement("Modal", { title }, children) : null, { Content: ({ children }: { children: ReactNode }) => children });
-  return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async (text: string) => { host.copied.push(text); },
+  return { Icon: "Icon", Modal, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async (text: string) => { if (host.copyImpl) return host.copyImpl(text); host.copied.push(text); },
     useToast: () => ({ show: (message: string, options?: { variant?: string }) => { host.toasts.push({ message, ...(options?.variant ? { variant: options.variant } : {}) }); } }) };
 });
 
@@ -63,7 +64,7 @@ const defaultCandidates = [
 const listResult = (exports: unknown, extra: Record<string, unknown> = {}) => ({ exports, shareConfig: { mode: "lan" }, hostCandidates: defaultCandidates, ...extra });
 
 beforeEach(() => {
-  host.handlers.clear(); host.calls.length = 0; host.os = "web"; host.openURL = async () => undefined; host.copied.length = 0; host.toasts.length = 0;
+  host.handlers.clear(); host.calls.length = 0; host.os = "web"; host.openURL = async () => undefined; host.copied.length = 0; host.copyImpl = null; host.toasts.length = 0;
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   host.handlers.set("project-notes.report.list", async () => listResult([]));
   host.handlers.set("project-notes.report.share-config", async input => input);
@@ -299,6 +300,42 @@ describe("share manager", () => {
     await press(renderer, "打开", "button");
     await flush();
     expect(host.toasts.at(-1)).toEqual({ message: "打开结果失败：denied", variant: "error" });
+    await act(async () => renderer.unmount());
+  });
+
+  it("shows an error toast when copying a share link fails", async () => {
+    host.handlers.set("project-notes.report.list", async () => listResult([servingRecord()]));
+    host.copyImpl = async () => { throw new Error("clipboard denied"); };
+    const renderer = await mount();
+    await press(renderer, "复制链接", "button");
+    await flush();
+    expect(host.toasts.at(-1)).toEqual({ message: "复制失败，请手动复制上方链接", variant: "error" });
+    await act(async () => renderer.unmount());
+  });
+
+  it("refreshes the snapshot and exports a local offline package from the single-design serving card", async () => {
+    host.handlers.set("project-notes.report.list", async () => listResult([servingRecord()]));
+    const renderer = await mount({ singleDesign: { key: "note-1", slug: "home", title: "首页改版" } });
+    expect(textOf(renderer)).toContain("刷新快照");
+    expect(textOf(renderer)).toContain("导出本地离线包");
+
+    await press(renderer, "刷新快照", "button");
+    await flush();
+    expect(host.calls.filter(call => call.name === "project-notes.report.export").at(-1)!.input).toMatchObject({
+      scope: { kind: "design", key: "note-1", slug: "home" },
+      mode: "lan",
+    });
+    expect(host.toasts.at(-1)).toEqual({ message: "分享快照已刷新", variant: "success" });
+
+    await press(renderer, "导出本地离线包", "button");
+    await flush();
+    expect(host.calls.filter(call => call.name === "project-notes.report.export").at(-1)!.input).toMatchObject({
+      scope: { kind: "design", key: "note-1", slug: "home" },
+      mode: "static",
+    });
+    expect(textOf(renderer)).toContain(`http://192.168.1.2:18788/s/${"a".repeat(32)}`);
+    expect(textOf(renderer)).toContain("file:///tmp/export/index.html");
+    expect(host.toasts.at(-1)).toEqual({ message: "已导出本地离线包", variant: "success" });
     await act(async () => renderer.unmount());
   });
 

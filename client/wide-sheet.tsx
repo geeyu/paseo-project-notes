@@ -1,7 +1,7 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { IconButton, Spacer, fontSize, hairline, radius, space } from "./kit";
-import { ScrollView } from "@getpaseo/plugin/client/react-native";
+import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, type ReactNode } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 

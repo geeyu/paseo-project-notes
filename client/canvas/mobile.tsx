@@ -7,16 +7,19 @@ import { Pressable, SafeAreaView, Text, View } from "react-native";
 import {
   type Anchor,
   type Comment,
+  type CommentStatus,
   effectiveArtboardLayout,
 } from "../../shared/canvas/design";
 import {
   type ArtboardView,
   addComment,
+  deleteComment,
   type DesignView,
   getReport,
   markCommentsSent,
   runDesignGate,
   type RunDesignGateOutput,
+  updateComment,
 } from "../../shared/canvas/rpc";
 import { commentsPrompt, newDesignPrompt } from "../../shared/canvas/prompts";
 import { COMPARE_OPACITIES, starterDraftPrompt } from "../../shared/canvas/view";
@@ -36,6 +39,7 @@ import {
   MobileCommentDialog,
   MobileCommentDraftOverlay,
   MobileConfirmDialog,
+  MobileGateResultDialog,
   MobileHistoryDialog,
   MobilePendingCommentsSheet,
   type ConfirmKind,
@@ -92,6 +96,24 @@ export interface MobileCanvasPanelProps {
   /** Renames the open design from the overflow menu. */
   onRenameDesign?(): void;
   t(key: string, values?: Record<string, string | number>): string;
+}
+
+const QUEUE_UNSUPPORTED_RE =
+  /activeTurnBehavior|sourceAgentId|nonAgentMessageQueue|queue a message|Update the Paseo host|unrecognized|unknown\s+(?:key|option|field|param)|invalid\s+(?:option|argument|param)|unsupported|too many arguments|expected\s+1\s+argument/i;
+
+async function sendAgentQueued(
+  paseo: { agents: { ref(id: string): { send(text: string, options?: { activeTurnBehavior?: "queue" | "interrupt" | "steer" }): Promise<void> } } },
+  agentId: string,
+  text: string,
+): Promise<void> {
+  const ref = paseo.agents.ref(agentId);
+  try {
+    await ref.send(text, { activeTurnBehavior: "queue" });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error ?? "");
+    if (!QUEUE_UNSUPPORTED_RE.test(message)) throw error;
+    await ref.send(text);
+  }
 }
 
 export function MobileCanvasPanel(props: MobileCanvasPanelProps) {
@@ -158,6 +180,8 @@ function MobileCanvasPanelBody({
   const [draftError, setDraftError] = useState<string | null>(null);
   // The comment a pin was tapped for.
   const [openComment, setOpenComment] = useState<Comment | null>(null);
+  const [commentBusy, setCommentBusy] = useState(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
   // The pending-comment sheet the bottom bar opens, and its send.
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [sendingComments, setSendingComments] = useState(false);
@@ -177,6 +201,8 @@ function MobileCanvasPanelBody({
   const [motionSlow, setMotionSlow] = useState(false);
   const [motionReduced, setMotionReduced] = useState(false);
   const [gateBusy, setGateBusy] = useState(false);
+  const [gateResult, setGateResult] = useState<RunDesignGateOutput | null>(null);
+  const [gateOpen, setGateOpen] = useState(false);
   // One frame per artboard on screen, to answer its handshake without rebuilding its page.
   const frames = useRef(new Map<string, HtmlFrameHandle>());
   // A reflowing page's measured height per view mode, readable in the same tick its `ready` reports it.
@@ -204,8 +230,10 @@ function MobileCanvasPanelBody({
     }
   }
 
-  // A different design starts fresh: page state and transient modals reset.
+  // A different design starts fresh: page state, cached documents, demo state and transient modals reset.
   useEffect(() => {
+    documents.current.clear();
+    sharedDemoState.current = {};
     setHeights({});
     measuredHeights.current = {};
     setViewMode("desktop");
@@ -218,6 +246,7 @@ function MobileCanvasPanelBody({
     setAnnotateOffHint(false);
     setDraft(null);
     setOpenComment(null);
+    setCommentError(null);
     setCommentsOpen(false);
     setCommentsError(null);
     setCompareStep(0);
@@ -226,6 +255,8 @@ function MobileCanvasPanelBody({
     setHistoryOpen(false);
     setConfirm(null);
     setConfirmError(null);
+    setGateResult(null);
+    setGateOpen(false);
   }, [activeSlug]);
 
   const isReadOnly = readOnly ?? workspaceId.startsWith("pn:snap:");
@@ -454,17 +485,23 @@ function MobileCanvasPanelBody({
 
   async function runMobileGate() {
     if (!activeSlug || gateBusy || !current?.manifest) return;
+    const slug = activeSlug;
     setGateBusy(true);
     try {
       const result = await callRpc(runDesignGate, {
         workspaceId,
-        slug: activeSlug,
+        slug,
         includeExternalUiGate: true,
         attachReport: false,
       }) as RunDesignGateOutput;
+      if (activeSlugRef.current !== slug) return;
+      setGateResult(result);
       toast.show(result.summary || t("gateCleanSummary"), { variant: result.passed ? "success" : "warning" });
+      if (!result.passed || result.issues.length > 0) {
+        setGateOpen(true);
+      }
     } catch (failure) {
-      toast.error(describeError(failure));
+      if (activeSlugRef.current === slug) toast.error(describeError(failure));
     } finally {
       setGateBusy(false);
     }
@@ -572,13 +609,69 @@ function MobileCanvasPanelBody({
     setSendError(null);
     try {
       // The design agent already has the canvas tools; the folder is resolved from the task labels on the server.
-      await paseo.agents.ref(agentId).send(newDesignPrompt(text, current?.directory ?? ""));
+      await sendAgentQueued(paseo, agentId, newDesignPrompt(text, current?.directory ?? ""));
       setBrief("");
       setSent(true);
     } catch (failure) {
       setSendError(describeError(failure));
     } finally {
       setSending(false);
+    }
+  }
+
+  async function updateOpenComment(id: string, patch: { body?: string; status?: CommentStatus }): Promise<boolean> {
+    if (!activeSlug || commentBusy) return false;
+    const slug = activeSlug;
+    setCommentBusy(true);
+    setCommentError(null);
+    try {
+      const { comment } = await callRpc(updateComment, { workspaceId, slug, id, ...patch });
+      if (activeSlugRef.current !== slug) return false;
+      setView((previous) =>
+        previous && previous.slug === slug
+          ? {
+              ...previous,
+              view: {
+                ...previous.view,
+                comments: previous.view.comments.map((item) => (item.id === comment.id ? comment : item)),
+              },
+            }
+          : previous,
+      );
+      setOpenComment(comment);
+      return true;
+    } catch (failure) {
+      if (activeSlugRef.current === slug) setCommentError(t("actionFailed", { error: describeError(failure) }));
+      return false;
+    } finally {
+      setCommentBusy(false);
+    }
+  }
+
+  async function deleteOpenComment(id: string) {
+    if (!activeSlug || commentBusy) return;
+    const slug = activeSlug;
+    setCommentBusy(true);
+    setCommentError(null);
+    try {
+      await callRpc(deleteComment, { workspaceId, slug, id });
+      if (activeSlugRef.current !== slug) return;
+      setView((previous) =>
+        previous && previous.slug === slug
+          ? {
+              ...previous,
+              view: {
+                ...previous.view,
+                comments: previous.view.comments.filter((item) => item.id !== id),
+              },
+            }
+          : previous,
+      );
+      setOpenComment(null);
+    } catch (failure) {
+      if (activeSlugRef.current === slug) setCommentError(t("actionFailed", { error: describeError(failure) }));
+    } finally {
+      setCommentBusy(false);
     }
   }
 
@@ -611,7 +704,7 @@ function MobileCanvasPanelBody({
     setSendingComments(true);
     setCommentsError(null);
     try {
-      await paseo.agents.ref(agentId).send(commentsPrompt(slug, current.manifest, batch, current.directory));
+      await sendAgentQueued(paseo, agentId, commentsPrompt(slug, current.manifest, batch, current.directory));
       const sentIds = batch.map((comment) => comment.id);
       await callRpc(markCommentsSent, { workspaceId, slug, ids: sentIds });
       if (activeSlugRef.current !== slug) return;
@@ -678,7 +771,7 @@ function MobileCanvasPanelBody({
         const prompt = await handoffDesignRpc(callRpc, { workspaceId, slug: activeSlug });
         const via = onStartImplementation
           ? await onStartImplementation({ slug: activeSlug, title: current?.manifest?.title ?? activeSlug, prompt })
-          : (await paseo.agents.ref(chatAgentId).send(prompt), "chat" as const);
+          : (await sendAgentQueued(paseo, chatAgentId, prompt), "chat" as const);
         const sent = t("implementationChatStartedToast");
         toast.show(sent, { variant: "success" });
         notify("success", sent);
@@ -789,7 +882,7 @@ function MobileCanvasPanelBody({
     }
     setActionBusy("draft");
     try {
-      await paseo.agents.ref(agentId).send(starterDraftPrompt(current.manifest.title, activeSlug));
+      await sendAgentQueued(paseo, agentId, starterDraftPrompt(current.manifest.title, activeSlug));
       toast.show(t("starterDraftSent"), { variant: "success" });
       notify("success", t("starterDraftSent"));
     } catch (failure) {
@@ -837,7 +930,7 @@ function MobileCanvasPanelBody({
   }
 
   function documentFor(artboard: ArtboardView): string {
-    const key = `${artboard.id}:${artboard.version}:${grayscale ? "gray" : "color"}`;
+    const key = `${activeSlug ?? ""}:${artboard.id}:${artboard.version}:${grayscale ? "gray" : "color"}`;
     const cached = documents.current.get(key);
     if (cached !== undefined) return cached;
     let html = artboard.html === null ? "" : previewHtml(artboard.html);
@@ -1010,6 +1103,15 @@ function MobileCanvasPanelBody({
       });
     }
     actions.push({ key: "run-gate", label: gateBusy ? t("gateRunning") : t("desktopGateShort"), icon: "ShieldCheck", disabled: gateBusy || !current?.manifest, onPress: () => void runMobileGate() });
+    if (gateResult) {
+      actions.push({
+        key: "view-gate-result",
+        label: t("gateViewResult"),
+        hint: gateResult.summary || t("gateCleanSummary"),
+        icon: "FileCheck2",
+        onPress: () => setGateOpen(true),
+      });
+    }
     actions.push({ key: "publish-demo", label: t("demoCopyLink"), icon: "Play", disabled: publishing || !current?.manifest, onPress: () => void deliverDemo() });
     if (onSwitchDesign) actions.push({ key: "switch-design", label: t("menuSwitchDesign"), icon: "Layers", onPress: onSwitchDesign });
     if (onRenameDesign) actions.push({ key: "rename-design", label: t("renameDesign"), icon: "Pencil", onPress: onRenameDesign });
@@ -1219,7 +1321,33 @@ function MobileCanvasPanelBody({
         onChangeText={(text) => setDraft((pending) => (pending ? { ...pending, text } : pending))}
         onSubmit={() => void submitDraft()}
       />
-      <MobileCommentDialog theme={theme} t={t} comment={openComment} onClose={() => setOpenComment(null)} />
+      <MobileCommentDialog
+        theme={theme}
+        t={t}
+        comment={openComment}
+        readOnly={isReadOnly}
+        busy={commentBusy}
+        error={commentError}
+        onUpdate={updateOpenComment}
+        onDelete={deleteOpenComment}
+        onClose={() => {
+          if (!commentBusy) {
+            setOpenComment(null);
+            setCommentError(null);
+          }
+        }}
+      />
+      <MobileGateResultDialog
+        open={gateOpen}
+        theme={theme}
+        t={t}
+        result={gateResult}
+        artboards={artboards}
+        busy={gateBusy}
+        onRerun={() => void runMobileGate()}
+        onLocateArtboard={(id) => openArtboard(id)}
+        onClose={() => setGateOpen(false)}
+      />
       <MobilePendingCommentsSheet
         open={commentsOpen}
         theme={theme}
@@ -1245,7 +1373,7 @@ function MobileCanvasPanelBody({
       />
       {inlineNotice ? (
         <View style={{ pointerEvents: "box-none", position: "absolute", left: 12, right: 12, bottom: 96, zIndex: 90, elevation: 12 }}>
-          <Pressable accessibilityRole="button" accessibilityLabel="inlineNotice" onPress={() => setInlineNotice(null)}
+          <Pressable accessibilityRole="button" accessibilityLabel={t("inlineNotice")} onPress={() => setInlineNotice(null)}
             style={{
               flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 10,
               borderWidth: 1, borderColor: inlineNotice.variant === "error" ? colors.statusDanger : inlineNotice.variant === "warning" ? colors.statusWarning : colors.statusSuccess,

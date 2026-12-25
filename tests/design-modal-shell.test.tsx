@@ -235,14 +235,19 @@ describe("WebOverlayPortal & DesktopDesignModalShell", () => {
     await act(async () => renderer.unmount());
   });
 
-  it("yields Escape to active Paseo #overlay-root dialogs instead of closing the underlying modal", async () => {
+  it("yields Escape to child layers (bubble phase / defaultPrevented) and active Paseo #overlay-root dialogs instead of closing the underlying modal", async () => {
     const onClose = vi.fn();
     let renderer!: ReactTestRenderer;
     await act(async () => {
       renderer = create(<DesktopDesignModalShell theme={theme} title="设计画布" onClose={onClose}>{createElement("View", null)}</DesktopDesignModalShell>);
     });
-    const keyListener = windowListeners.find(item => item.type === "keydown" && item.capture);
+    const keyListener = windowListeners.find(item => item.type === "keydown" && !item.capture);
     expect(keyListener).toBeTruthy();
+
+    const childConsumedEvent = { key: "Escape", defaultPrevented: true, preventDefault: vi.fn(), stopPropagation: vi.fn(), stopImmediatePropagation: vi.fn() };
+    keyListener!.handler(childConsumedEvent);
+    expect(onClose).not.toHaveBeenCalled();
+    expect(childConsumedEvent.preventDefault).not.toHaveBeenCalled();
 
     queryMatch = "#overlay-root [role=\"dialog\"]";
     const blockedEvent = { key: "Escape", defaultPrevented: false, preventDefault: vi.fn(), stopPropagation: vi.fn(), stopImmediatePropagation: vi.fn() };
@@ -255,6 +260,7 @@ describe("WebOverlayPortal & DesktopDesignModalShell", () => {
     keyListener!.handler(closeEvent);
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(closeEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(closeEvent.stopPropagation).toHaveBeenCalledTimes(1);
     expect(closeEvent.stopImmediatePropagation).toHaveBeenCalledTimes(1);
 
     await act(async () => renderer.unmount());

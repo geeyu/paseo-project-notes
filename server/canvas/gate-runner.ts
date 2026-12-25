@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
-import { access, readFile } from "node:fs/promises";
+import { access, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { artboardKind, effectiveDesignArchetype } from "../../shared/canvas/design";
 import { escapeHtml } from "../../shared/html-utils";
 import type { GateIssue, RunDesignGateOutput } from "../../shared/canvas/rpc";
 import { checkPages, type CheckSource, type Finding } from "./check";
-import { designDir } from "./paths";
+import { designDir, resolveInside } from "./paths";
 import type * as storeModule from "./store";
 
 const execFileAsync = promisify(execFile);
@@ -226,10 +226,12 @@ export async function runDesignQualityGate(options: RunDesignGateOptions): Promi
     const sources: CheckSource[] = [];
     const seenCss = new Set<string>();
     const fileToBoardId = new Map<string, string>();
+    const realDir = await realpath(dir).catch(() => dir);
     for (const artboard of htmlBoards) {
       fileToBoardId.set(artboard.file, artboard.id);
-      const html = await readFile(path.join(dir, artboard.file), "utf8").catch(() => null);
-      if (html === null) {
+      const pagePath = await resolveInside(dir, dir, artboard.file).catch(() => null);
+      const html = pagePath ? await readFile(pagePath, "utf8").catch(() => null) : null;
+      if (!pagePath || html === null) {
         issues.push({
           severity: "error",
           source: "design-check",
@@ -245,11 +247,14 @@ export async function runDesignQualityGate(options: RunDesignGateOptions): Promi
       sources.push({ file: artboard.file, html, reflow: artboard.height === undefined });
       for (const href of linkedStylesheets(html)) {
         if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) continue;
-        const clean = href.split(/[?#]/, 1)[0] ?? "";
-        if (!clean || clean.includes("..") || seenCss.has(clean)) continue;
-        seenCss.add(clean);
-        const css = await readFile(path.join(dir, clean), "utf8").catch(() => null);
-        if (css !== null) sources.push({ file: clean, css });
+        const clean = (href.split(/[?#]/, 1)[0] ?? "").trim();
+        if (!clean) continue;
+        const abs = await resolveInside(dir, path.dirname(pagePath), clean).catch(() => null);
+        if (!abs || seenCss.has(abs)) continue;
+        seenCss.add(abs);
+        const rel = path.relative(realDir, abs).split(path.sep).join("/");
+        const css = await readFile(abs, "utf8").catch(() => null);
+        if (css !== null) sources.push({ file: rel, css });
       }
     }
     const findings = checkPages(sources, { archetype: effectiveDesignArchetype(read.manifest) });

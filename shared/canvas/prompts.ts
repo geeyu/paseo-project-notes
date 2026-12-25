@@ -33,7 +33,7 @@ export function commentsPrompt(slug: string, manifest: Manifest | null, comments
     "",
     comments.map((comment) => formatComment(comment, manifest)).join("\n\n"),
     "",
-    `Keep existing data-dc-id attributes, keep every clickable element's data-dc-id, and keep every interaction path working in Run mode; the sandbox blocks localStorage and network calls, so keep state in memory. Artboards without a fixed height reflow to ~390px on a phone — keep them responsive with no horizontal overflow (run design_check: it flags a reflowing page without a narrow-screen media query). When done, call design_resolve_comments for "${slug}" with each comment you handled and one line on what you changed for it. Without that tool, mark them resolved in ${directory}/${slug}/comments.json as ${directory}/README.md describes. Run design_check before replying and fix any error it reports.`,
+    `Keep existing data-dc-id attributes, keep every clickable element's data-dc-id, and keep every interaction path working in Run mode; the sandbox blocks localStorage and network calls, so keep state in memory. Artboards without a fixed height reflow to ~390px on a phone — keep them responsive with no horizontal overflow (run design_check: it flags a reflowing page without a narrow-screen media query). When done, call design_mutate (op="resolve_comments") for "${slug}" with each comment you handled and one line on what you changed for it. Without that tool, mark them resolved in ${directory}/${slug}/comments.json as ${directory}/README.md describes. Run design_check before replying and fix any error it reports.`,
   ].join("\n");
 }
 
@@ -60,9 +60,9 @@ export function newDesignPrompt(brief: string, directory: string, kind?: DesignK
     "",
     `Make it an interactive prototype, not a picture: link the pages to each other with <a href="<file>.html"> (or data-dc-link="<artboard id>" to jump to an artboard by id), write what happens inside a page as inline scripts, and give every clickable element a data-dc-id. It must hold up in the canvas's Run mode (P), where pages are clicked through: the sandbox has an opaque origin, so no localStorage, sessionStorage or network calls — keep state in memory.`,
     "",
-    `Choose design mode and depth by task scope (never force heavy boilerplate onto a small request, and never mix UI prototype rules with backend tech-spec rules): for UI/UX screens use kind "prototype"/"wireframe" (1–2 artboards for light tweaks, or staged flow/screens with full visual states for full features); for technical architecture / DB / API specs use kind "one-pager"/"report" without a "screens" stage, read the target repo's AGENTS.md and existing sibling implementations first (no invented parallel concepts), and split orthogonally across flowchart/sequence, system architecture/isolation, ER+interactive DDL, and interactive API Explorer. Record blocking open questions via design_add_decision and attach structured reviews or reports via design_add_report so the user can decide on "00 总览与决策".`,
+    `Choose design mode and depth by task scope (never force heavy boilerplate onto a small request, and never mix UI prototype rules with backend tech-spec rules): for UI/UX screens use kind "prototype"/"wireframe" (1–2 artboards for light tweaks, or staged flow/screens with full visual states for full features); for technical architecture / DB / API specs use kind "one-pager"/"report" without a "screens" stage, read the target repo's AGENTS.md and existing sibling implementations first (no invented parallel concepts), and split orthogonally across flowchart/sequence, system architecture/isolation, ER+interactive DDL, and interactive API Explorer. Record blocking open questions via design_mutate (op="add_decision") and attach structured reviews or reports via design_mutate (op="add_report") so the user can decide on "00 总览与决策".`,
     "",
-    `Follow the canvas quality floor: real fields and values (use — instead of a fake 0), text ≥12px and body ≥14px, contrast, focus-visible rings, reduced-motion fallback, no transition: all, 44px touch targets on phone artboards, data-dc-id on every clickable element, phone readability at 390px (no horizontal overflow), and all required states designed. Run design_check before calling design_submit_review, fix every error, and list the interaction paths you built.`,
+    `Follow the canvas quality floor: real fields and values (use — instead of a fake 0), text ≥12px and body ≥14px, contrast, focus-visible rings, reduced-motion fallback, no transition: all, 44px touch targets on phone artboards, data-dc-id on every clickable element, phone readability at 390px (no horizontal overflow), and all required states designed. Run design_check before calling design_transition (action="submit_review"), fix every error, and list the interaction paths you built.`,
   ].join("\n");
 }
 
@@ -79,7 +79,7 @@ export function taskDesignPrompt(brief: string): string {
     "",
     `设计要求：\n${brief.trim()}`,
     "",
-    "调用 design_list / design_create 等设计画布工具创建并编写画板，给可批注元素加 data-dc-id；关键未决项用 design_add_decision 登记，完成后跑通 design_check 再调用 design_submit_review 提交评审。",
+    "调用 pm_query(entity=\"designs\") / design_create 等设计画布工具创建并编写画板，给可批注元素加 data-dc-id；关键未决项用 design_mutate(op=\"add_decision\") 登记，完成后跑通 design_check 再调用 design_transition(action=\"submit_review\") 提交评审。",
   ].join("\n");
 }
 
@@ -166,7 +166,7 @@ export function handoffPrompt(input: HandoffDesign): string {
       "- 以上确认基线、已拍板决策与画板即为已签字的设计事实源（不再重复追问已拍板项）；按变更规模补齐必要技术契约后进入实施。",
       "- 用代码库自己的组件、样式和数据流实现，按设计的布局、间距、字体和颜色还原。",
       "- 保留每个 data-dc-id 作为元素稳定标识，并接通交互路径；覆盖默认、悬停、聚焦、禁用、空、加载、错误、部分失败、无权限和极端内容等状态。",
-      `- 每个画板实现后在对应视口截图，并调用 design_add_reference（slug "${slug}"，source 为截图绝对路径，pairWith 为画板 id）；完成后回复改动文件、各画板实现说明和待处理评论处理说明。`,
+      `- 每个画板实现后在对应视口截图，并调用 design_mutate（op="add_reference"，兼容旧名 design_add_reference；designId "${slug}"，source 为截图绝对路径，pairWith 为画板 id）；完成后回复改动文件、各画板实现说明和待处理评论处理说明。`,
     );
   }
   const guidance = input.skillGuidance?.trim();
@@ -199,7 +199,7 @@ export function applyTweaksPrompt(slug: string, manifest: Manifest, values: Twea
     "",
     lines.join("\n"),
     "",
-    `Set each variable to its new value in the pages' CSS and make it that tweak's default with design_set_tweaks (or in design.json), so the design looks the same without ${TWEAKS_CSS}. Change nothing else.`,
+    `Set each variable to its new value in the pages' CSS and make it that tweak's default with design_mutate (op="set_tweaks", or in design.json), so the design looks the same without ${TWEAKS_CSS}. Change nothing else.`,
   ].join("\n");
 }
 
@@ -210,6 +210,6 @@ export function tweaksPrompt(slug: string, manifest: Manifest | null, directory:
   return [
     `Please add tweaks to the design ${title}in ${directory}/${slug}/: the 3 to 6 values most worth tuning by hand, such as the accent color, spacing, corner radius, type scale or a layout switch.${existing}`,
     "",
-    `Make the pages read each one from a CSS custom property on :root, declare them with design_set_tweaks (or in the "tweaks" list of design.json, as ${directory}/README.md describes), keep each default equal to the value in the CSS, and link ${TWEAKS_CSS} last in each page's <head>. Don't change how the design looks at the defaults.`,
+    `Make the pages read each one from a CSS custom property on :root, declare them with design_mutate (op="set_tweaks", or in the "tweaks" list of design.json, as ${directory}/README.md describes), keep each default equal to the value in the CSS, and link ${TWEAKS_CSS} last in each page's <head>. Don't change how the design looks at the defaults.`,
   ].join("\n");
 }

@@ -9,7 +9,7 @@ import { pluginDataRoot } from "./store";
 import { DEFAULT_WORKFLOW_CONFIG } from "./workflows";
 import { loadLaunchOptions } from "./launch";
 
-import pTimeout from "p-timeout";
+import { withTimeout } from "./timeout";
 import { t } from "../shared/text";
 
 type Paseo = PluginHandlerContext["paseo"];
@@ -92,11 +92,6 @@ function parseMessage(text: string): unknown {
   }
 }
 
-/** A helper agent that never starts must not hold the dialog open; the caller falls back to local inference. */
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  return pTimeout(promise, { milliseconds: ms, message: new Error(t("analyze.timeout")) });
-}
-
 function uniqueName<T extends { id: string; name: string }>(entries: readonly T[], name: string | null | undefined): T | null {
   const wanted = name?.trim();
   if (!wanted) return null;
@@ -114,6 +109,7 @@ export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): P
 
   try {
     await deps.prepare?.();
+    // A helper agent that never starts must not hold the dialog open; the caller falls back to local inference.
     const handle = await withTimeout(deps.createAgent({
       cwd: deps.cwd,
       background: true,
@@ -125,7 +121,7 @@ export async function analyzeWithDeps(input: AnalyzeInput, deps: AnalyzeDeps): P
       },
       outputSchema: OUTPUT_SCHEMA,
       prompt: promptFor(input, deps.template ?? DEFAULT_WORKFLOW_CONFIG.templates.analyze),
-    }), timeoutMs);
+    }), timeoutMs, t("analyze.timeout"));
     // No usable agent: the local answer is already complete.
     if (!handle) return { suggestion: local, source: "local" };
 

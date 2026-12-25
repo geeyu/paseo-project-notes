@@ -265,11 +265,11 @@ export class SpacesService {
       for (const page of pages) if (page.itemId) grouped.set(page.itemId, [...(grouped.get(page.itemId) ?? []), page.launchId]);
       const boardItems = boards.flatMap(board => board.items);
       const byId = new Map(boardItems.map(item => [item.id, item]));
-      const matchedActive = boardItems.filter(item => item.deletedAt === null && item.status !== "done" && taskBelongsToSpace(entry, item, config.space.mode));
+      const matchedActive = boardItems.filter(item => item.kind === "task" && item.deletedAt === null && item.status !== "done" && taskBelongsToSpace(entry, item, config.space.mode));
       const taskIds = new Set([...grouped.keys(), ...matchedActive.map(item => item.id)]);
       const tasks: SpaceTaskGroup[] = [...taskIds].map(itemId => {
         const item = byId.get(itemId);
-        return { itemId, title: item?.title ?? null, status: item?.status ?? null, deleted: item ? item.deletedAt !== null : false, active: Boolean(item && item.deletedAt === null && item.status !== "done"), launchIds: grouped.get(itemId) ?? [] };
+        return { itemId, title: item?.title ?? null, status: item?.status ?? null, deleted: item ? item.deletedAt !== null : false, active: Boolean(item && item.kind === "task" && item.deletedAt === null && item.status !== "done"), launchIds: grouped.get(itemId) ?? [] };
       });
       const running = live !== null ? live.filter(agent => agent.status === "running" || agent.status === "initializing" || agent.status === "waiting").length
         : pages.filter(page => page.stage === "started" && !page.archivedAt).length;
@@ -279,7 +279,8 @@ export class SpacesService {
   }
 }
 
-function taskBelongsToSpace(entry: SpaceEntry, item: { poolId?: string | null; projectId?: string | null; repoId?: string | null }, mode: SpaceConfig["mode"]): boolean {
+function taskBelongsToSpace(entry: SpaceEntry, item: { kind?: string; poolId?: string | null; projectId?: string | null; repoId?: string | null }, mode: SpaceConfig["mode"]): boolean {
+  if (item.kind !== "task") return false;
   if (mode === "per-pool") return (item.poolId ?? item.projectId) === (entry.poolId ?? entry.key.slice("pool:".length));
   if (mode === "per-repo") return (item.repoId ?? null) === entry.projectId;
   return false;

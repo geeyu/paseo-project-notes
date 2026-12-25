@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defineTranslations } from "@getpaseo/plugin/client";
 import { auditCatalogs, findMessageIds, findUntranslated, sourceFiles } from "./i18n-audit";
-import { bindTranslator, catalogIds, checkCatalog, createTranslator, mergeCatalogs } from "../shared/i18n";
+import { bindTranslator, catalogIds, checkCatalog, createTranslator, lookup, mergeCatalogs, placeholdersOf } from "../shared/i18n";
+import { BOOT_RESOURCES } from "../client/boot-translations";
 import { loadLocaleFromDisk } from "../server/i18n-server";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import { BoardStore } from "../server/store";
@@ -28,6 +29,23 @@ const temporary = async () => { const home = await mkdtemp(join(tmpdir(), "notes
 describe("message catalogs", () => {
   it("has matching ids and placeholders with no untranslated source literals", () => {
     expect(auditCatalogs({ zh, en })).toEqual([]);
+    expect(auditCatalogs({ zh: kitZh, en: kitEn })).toEqual([]);
+    // client/canvas/locales uses flat i18next tables where both en and zh-CN carry explicit _one/_other keys.
+    const canvasEnKeys = Object.keys(canvasEn).sort();
+    const canvasZhKeys = Object.keys(canvasZh).sort();
+    expect(canvasEnKeys).toEqual(canvasZhKeys);
+    const canvasProblems: string[] = [];
+    for (const key of canvasEnKeys) {
+      const enVal = (canvasEn as Record<string, string>)[key]!;
+      const zhVal = (canvasZh as Record<string, string>)[key]!;
+      if (!enVal.trim()) canvasProblems.push(`canvas en ${key} is empty`);
+      if (!zhVal.trim()) canvasProblems.push(`canvas zh-CN ${key} is empty`);
+      if (/[一-鿿]/.test(enVal)) canvasProblems.push(`canvas en ${key} contains CJK`);
+      if (placeholdersOf(enVal).join() !== placeholdersOf(zhVal).join()) {
+        canvasProblems.push(`canvas ${key}: placeholders differ`);
+      }
+    }
+    expect(canvasProblems).toEqual([]);
     // Agent-facing prompt templates and design diagnostics live under server/canvas; they are data, not UI copy.
     const files = sourceFiles(root).filter(file => !/(server|shared)\/canvas\/(guide|repo|tools|check|prompts|gate-runner|intent)\.ts$/.test(file));
     expect(findUntranslated(root, files)).toEqual([]);
@@ -38,6 +56,42 @@ describe("message catalogs", () => {
     const dynamicPrefixes: string[] = [];
     expect(ids.filter(id => !named.has(id) && !dynamicPrefixes.some(prefix => id.startsWith(prefix)))).toEqual([]);
     expect([...named].filter(id => !ids.includes(id))).toEqual([]);
+    // Client-side kit sections (including kitTime) must stay free of unused keys; server/send error tables use dynamic keys.
+    const kitNamed = findMessageIds(root, kitZh), kitIds = catalogIds(kitZh);
+    const dynamicKitPrefixes = ["kitDeferredServer.", "kitSend."];
+    expect(kitIds.filter(id => !kitNamed.has(id) && !dynamicKitPrefixes.some(prefix => id.startsWith(prefix)))).toEqual([]);
+    expect([...kitNamed].filter(id => !kitIds.includes(id))).toEqual([]);
+  });
+
+  it("covers every message id used by the resident client stub inside BOOT_RESOURCES", () => {
+    const residentFiles = [
+      "index.client.tsx",
+      "client/chat-footer.tsx",
+      "client/design-popover.tsx",
+      "client/files.tsx",
+      "client/kit.tsx",
+      "client/design-modal-shell.tsx",
+      "client/design-canvas-view.tsx",
+      "client/lazy-chunk.tsx",
+      "client/composer-pills.tsx",
+      "client/quick-pills.ts",
+      "client/media.tsx",
+      "client/readable-body.ts",
+      "shared/board.ts",
+      "shared/composer.ts",
+      "shared/files.ts",
+      "shared/launch.ts",
+      "shared/media.ts",
+      "shared/schema.ts",
+      "shared/taxonomy.ts",
+    ].map(rel => join(root, rel));
+    const fullZh = mergeCatalogs([zh, kitZh]);
+    const usedIds = findMessageIds(root, fullZh, residentFiles);
+    expect(usedIds.size).toBeGreaterThan(50);
+    const missingZh = [...usedIds].filter(id => lookup(BOOT_RESOURCES["zh-CN"], id) === undefined);
+    const missingEn = [...usedIds].filter(id => lookup(BOOT_RESOURCES.en, id) === undefined);
+    expect(missingZh).toEqual([]);
+    expect(missingEn).toEqual([]);
   });
 
   it("validates boot, full, and canvas resources natively with Paseo 0.22 defineTranslations", () => {
@@ -45,10 +99,11 @@ describe("message catalogs", () => {
     const { $meta: _z, ...zhMain } = zh;
     const { $meta: _ke, ...enKit } = kitEn;
     const { $meta: _kz, ...zhKit } = kitZh;
-    const boot = defineTranslations({ resources: { en: { boot: enMain.boot, kitLazy: enKit.kitLazy, kitText: enKit.kitText }, "zh-CN": { boot: zhMain.boot, kitLazy: zhKit.kitLazy, kitText: zhKit.kitText } } });
+    const boot = defineTranslations({ resources: BOOT_RESOURCES });
     const full = defineTranslations({ resources: { en: { ...enMain, ...enKit }, "zh-CN": { ...zhMain, ...zhKit } } });
     const canvas = defineTranslations({ resources: { en: canvasEn, "zh-CN": canvasZh } });
     expect(boot.message("boot.screenTitle")).toBeDefined();
+    expect(boot.message("kitUi.dismiss")).toBeDefined();
     expect(full.message("detail.historySummary", { count: 2 })).toBeDefined();
     expect(canvas.message("panelTitle")).toBeDefined();
   });

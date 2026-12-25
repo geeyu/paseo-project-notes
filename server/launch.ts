@@ -726,30 +726,46 @@ export class LaunchService {
 
   private async createPage(record: Journal, input: LaunchInput, prepared: Prepared, agentWorkspace: PaseoWorkspaceHandle): Promise<void> {
     this.checkAlive(); record.stage = "creating_agent"; await this.save(record); this.checkAlive();
+    // Serialize intermediate `onEvent` saves so they never race with each other or overwrite the terminal save,
+    // and swallow intermediate persistence failures (the final save below is authoritative).
+    let eventSave: Promise<void> = Promise.resolve();
+    let settled = false;
     // The creation lifecycle names the agent before the provider is ready. Persist that id at once so the board can
     // open an initializing agent instead of waiting out the provider startup.
-    const agent = await agentWorkspace.agents.create({
-      idempotencyKey: `project-notes:${input.launchId}:agent`,
-      onEvent: snapshot => {
-        if (!snapshot.agentId || snapshot.agentId === record.agentId) return;
-        record.agentId = snapshot.agentId;
-        if (record.stage !== "started") { record.stage = "agent_ready"; void this.save(record); }
-      },
-      config: {
-        provider: `${input.provider}/${input.model}`,
-        ...(input.modeId ? { modeId: input.modeId } : {}),
-        ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
-        ...(prepared.options ? { options: prepared.options } : {}),
-      },
-      title: input.title, autoArchive: false,
-      labels: { ...(input.labels ?? {}), [LAUNCH_LABEL]: input.launchId, [ITEM_LABEL]: input.itemId },
-      // One request creates the agent and starts its first turn: one wait instead of create-then-send, and the
-      // daemon's idempotency key keeps a retried launch from starting the same task twice. The source note and the
-      // files go into the prompt text: a creation request reaches every provider with its text, while structured
-      // attachments are dropped by the daemon's creation lifecycle.
-      prompt: [input.prompt, ...prepared.attachments.map(attachmentText)].join("\n\n"),
-      clientMessageId: `project-notes-${input.launchId}`,
-    });
+    let agent: Awaited<ReturnType<PaseoWorkspaceHandle["agents"]["create"]>>;
+    try {
+      agent = await agentWorkspace.agents.create({
+        idempotencyKey: `project-notes:${input.launchId}:agent`,
+        onEvent: snapshot => {
+          if (settled || !snapshot.agentId || snapshot.agentId === record.agentId) return;
+          record.agentId = snapshot.agentId;
+          if (record.stage !== "started") {
+            record.stage = "agent_ready";
+            const copy: Journal = { ...record };
+            eventSave = eventSave
+              .then(() => (settled ? undefined : this.save(copy)))
+              .catch(() => undefined);
+          }
+        },
+        config: {
+          provider: `${input.provider}/${input.model}`,
+          ...(input.modeId ? { modeId: input.modeId } : {}),
+          ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
+          ...(prepared.options ? { options: prepared.options } : {}),
+        },
+        title: input.title, autoArchive: false,
+        labels: { ...(input.labels ?? {}), [LAUNCH_LABEL]: input.launchId, [ITEM_LABEL]: input.itemId },
+        // One request creates the agent and starts its first turn: one wait instead of create-then-send, and the
+        // daemon's idempotency key keeps a retried launch from starting the same task twice. The source note and the
+        // files go into the prompt text: a creation request reaches every provider with its text, while structured
+        // attachments are dropped by the daemon's creation lifecycle.
+        prompt: [input.prompt, ...prepared.attachments.map(attachmentText)].join("\n\n"),
+        clientMessageId: `project-notes-${input.launchId}`,
+      });
+    } finally {
+      settled = true;
+      await eventSave;
+    }
     record.agentId = agent.id; record.pageId = agent.id; record.stage = "started"; record.error = null; await this.save(record);
     await this.clearQueuedInput(input.launchId);
   }
@@ -887,7 +903,9 @@ export class LaunchService {
         } finally { await lock.release().catch(() => undefined); }
       })().finally(() => this.resuming.delete(record.launchId));
       this.active.set(record.launchId, { record: current, done: op });
-      void op.finally(() => { if (this.active.get(record.launchId)?.done === op) this.active.delete(record.launchId); });
+      void op
+        .finally(() => { if (this.active.get(record.launchId)?.done === op) this.active.delete(record.launchId); })
+        .catch(() => undefined);
     }
   }
   private async rejectQueued(launchId: string, error: string) {
@@ -1068,10 +1086,23 @@ export class LaunchService {
   }
 
   async unbind(launchId: string): Promise<void> {
-    const record = await this.read(launchId);
-    if (!record) throw new Error(t("serverLaunch.notBound"));
-    await unlink(this.file(launchId)).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
-    this.invalidateRecord(`${launchId}.json`);
+    this.file(launchId);
+    const removed = await withFileLock(this.journalLock(launchId), async () => {
+      const record = await this.read(launchId);
+      if (!record || record.bound !== true) throw new Error(t("serverLaunch.notBound"));
+      await unlink(this.file(launchId)).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
+      this.invalidateRecord(`${launchId}.json`);
+      return record;
+    });
+    if (this.links && removed.workspaceId && removed.itemId) {
+      await this.links.unlink({
+        relation: "space_task",
+        fromType: "space",
+        fromId: removed.workspaceId,
+        toType: "task",
+        toId: removed.itemId,
+      }).catch(() => undefined);
+    }
   }
 
   /** Tries to unarchive the session/workspace; false means the caller should restart a new session for the note. */

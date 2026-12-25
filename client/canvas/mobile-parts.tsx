@@ -13,7 +13,7 @@ export function MobileNotice({ theme, t, text, retry, onRetry }: { theme: Plugin
     <View style={{ padding: 24, gap: 12 }}>
       <Text style={muted}>{text}</Text>
       {retry ? (
-        <Pressable accessibilityRole="button" accessibilityLabel={t("retry")} onPress={onRetry}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t("retry")} hitSlop={8} onPress={onRetry} style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}>
           <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{t("retry")}</Text>
         </Pressable>
       ) : null}
@@ -101,7 +101,7 @@ export function MobileEmptyState({
               borderColor: colors.border,
               backgroundColor: colors.surface1,
               color: colors.foreground,
-              fontSize: size.body,
+              fontSize: 16,
               textAlignVertical: "top",
             }}
           />
@@ -130,7 +130,7 @@ export function MobileEmptyState({
       ) : (
         <Text style={muted}>{t("mobileNoAgent")}</Text>
       )}
-      <Pressable accessibilityRole="button" onPress={onRefresh}>
+      <Pressable accessibilityRole="button" accessibilityLabel={t("refresh")} hitSlop={8} onPress={onRefresh} style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}>
         <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{t("refresh")}</Text>
       </Pressable>
     </ScrollView>
@@ -221,7 +221,7 @@ export function MobilePublishedBanner({ theme, t, published, activeSlug, onOpenU
         <Text numberOfLines={1} style={{ flex: 1, color: colors.foregroundMuted, fontSize: size.small }}>
           {t("published", { url: published.url })}
         </Text>
-        <Pressable accessibilityRole="button" accessibilityLabel={t("copyReportLink")} onPress={() => onCopyLink(published.url)} style={{ minHeight: 44, justifyContent: "center" }}>
+        <Pressable accessibilityRole="button" accessibilityLabel={t("copyReportLink")} hitSlop={6} onPress={() => onCopyLink(published.url)} style={{ minHeight: 44, justifyContent: "center" }}>
           <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{t("copyReportLink")}</Text>
         </Pressable>
       </View>
@@ -232,7 +232,7 @@ export function MobilePublishedBanner({ theme, t, published, activeSlug, onOpenU
           ...(published.compareUrl ? [{ label: t("implementationCompare"), url: published.compareUrl }] : []),
           ...(published.pdfUrl ? [{ label: t("pdf"), url: published.pdfUrl }] : []),
         ].map((item) => (
-          <Pressable key={item.url} accessibilityRole="link" accessibilityLabel={item.label} onPress={() => onOpenUrl(item.url)} style={{ minHeight: 36, justifyContent: "center" }}>
+          <Pressable key={item.url} accessibilityRole="link" accessibilityLabel={item.label} hitSlop={6} onPress={() => onOpenUrl(item.url)} style={{ minHeight: 44, justifyContent: "center" }}>
             <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: size.small }}>{item.label}</Text>
           </Pressable>
         ))}

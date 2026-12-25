@@ -29,7 +29,7 @@ vi.mock("react-native", () => ({
   Platform: { OS: "web" },
   StyleSheet: { hairlineWidth: 1 },
 }));
-vi.mock("@getpaseo/plugin/client/react-native", () => ({ Icon: "Icon" }));
+vi.mock("@getpaseo/plugin/client/ui", () => ({ Icon: "Icon", ScrollView: "ScrollView" }));
 
 const { DesktopPresent } = await import("../client/canvas/desktop-present");
 

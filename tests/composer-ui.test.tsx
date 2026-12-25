@@ -9,7 +9,7 @@ import type { PluginRpcContract } from "@getpaseo/plugin";
 const host = vi.hoisted(() => ({ copies: [] as string[], toasts: [] as string[], send: vi.fn(async (..._args: unknown[]) => {}), refresh: vi.fn(), rpc: new Map<string, (input: any) => Promise<any>>(), draft: null as null | { read(): string | null; fill(text: string, previous: string, mode: string): unknown } }));
 vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressable", ActivityIndicator: "ActivityIndicator", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: { OS: "web" }, StyleSheet: { create: <T,>(value: T) => value, hairlineWidth: 1 }, useWindowDimensions: () => ({ width: 390, height: 844 }), AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) } }));
 vi.mock("@getpaseo/plugin/client", () => ({ usePaseo: () => ({ agents: { ref: () => ({ refresh: host.refresh, send: host.send }) } }), useRpc: (rpc: PluginRpcContract) => host.rpc.get(rpc.name) }));
-vi.mock("@getpaseo/plugin/client/react-native", () => ({ Icon: "Icon", ScrollView: "ScrollView", Modal: "Modal", TextInput: "TextInput", copyText: async (text: string) => { host.copies.push(text); }, useToast: () => ({ show: (message: string) => host.toasts.push(message) }) }));
+vi.mock("@getpaseo/plugin/client/ui", () => ({ Icon: "Icon", ScrollView: "ScrollView", Modal: "Modal", TextInput: "TextInput", copyText: async (text: string) => { host.copies.push(text); }, useToast: () => ({ show: (message: string) => host.toasts.push(message) }) }));
 vi.mock("../client/web", () => ({ useComposerDraft: () => host.draft }));
 // The queue rows' breathing and flash (kit motion) are drawn by Animated; here only what they wrap matters.
 vi.mock("../client/motion", () => ({ Breathe: ({ children }: { children: unknown }) => children, Flash: () => null, useChangeCount: () => 0 }));
@@ -89,7 +89,7 @@ describe("prompt picker", () => {
     await press("选择指令：评审方案");
     const actions = renderer.root.find(node => is(node, "View") && node.props.testID === "prompt-picker-actions");
     expect(actions.props.style.flexShrink).toBe(0);
-    expect(actions.props.style.flexWrap).toBe("nowrap");
+    expect(actions.props.style.flexWrap).toBe("wrap");
     // Desktop floating popovers size to content: ScrollView must never use flexBasis:0 and gets a bounded width + maxHeight.
     await act(async () => renderer.unmount());
     await act(async () => {
@@ -118,7 +118,7 @@ describe("prompt picker", () => {
     await mount();
     expect(labels()).not.toContain("变量：项目");
     await press("复制到剪贴板");
-    expect(host.copies).toEqual([plainText]);
+    expect(host.copies).toEqual([plainNote.body]);
     await press("发送给当前 Agent"); await settle();
     expect(sends()).toHaveLength(1);
     expect(sends()[0]).toMatchObject({ agentId: "agent-1", text: plainText, key: promptKey(plainText), source: "指令「每日站会」", consent: null });

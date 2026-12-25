@@ -3,8 +3,10 @@ import chokidar, { type FSWatcher } from "chokidar";
 
 /** How long a burst of file events settles before the version is read. */
 const DEBOUNCE_MS = 200;
-/** File events can be missed (editors that replace files, network folders); this catches up. */
-const RECHECK_MS = 2000;
+/** Healthy fallback poll interval when chokidar is watching normally. */
+const HEALTHY_RECHECK_MS = 30_000;
+/** Fast fallback poll interval when chokidar reports an error or no dirs are watched. */
+const FAULT_RECHECK_MS = 2_000;
 /** Snapshot/revision/trash subtrees never affect live design versions and must not consume watcher FDs. */
 const IGNORED_SEGMENTS = new Set(["baselines", "revisions", ".trash"]);
 
@@ -50,6 +52,8 @@ interface Entry {
   ready: Promise<void>;
   /** One version read at a time, so a burst cannot push out of order. */
   reading: boolean;
+  /** Set when a new event arrives while `reading` is true so another scan runs right after. */
+  dirty: boolean;
   /** Why file events reported an error, so a late subscriber learns it too. */
   problem: string | null;
   closed: boolean;
@@ -70,17 +74,41 @@ function notify(entry: Entry, message: string): void {
   for (const subscriber of entry.subscribers) subscriber.onError(message);
 }
 
+function recheckDelay(entry: Entry): number {
+  return entry.problem !== null || entry.dirs.length === 0 ? FAULT_RECHECK_MS : HEALTHY_RECHECK_MS;
+}
+
+function scheduleRecheck(entry: Entry): void {
+  if (entry.closed) return;
+  if (entry.recheck) {
+    clearTimeout(entry.recheck);
+    entry.recheck = null;
+  }
+  entry.recheck = setTimeout(() => {
+    entry.recheck = null;
+    if (entry.closed) return;
+    void refresh(entry).finally(() => scheduleRecheck(entry));
+  }, recheckDelay(entry)) as unknown as NodeJS.Timeout;
+  entry.recheck.unref?.();
+}
+
 function reportWatchError(entry: Entry, error: unknown): void {
   if (entry.closed) return;
   const where = entry.dirs.length === 1 ? entry.dirs[0] : entry.dirs.join(", ");
   entry.problem = `Cannot watch ${where}: ${describe(error)}`;
-  console.warn(`[design-canvas] ${entry.problem}; comparing versions every ${RECHECK_MS / 1000}s instead`);
+  console.warn(`[design-canvas] ${entry.problem}; comparing versions every ${FAULT_RECHECK_MS / 1000}s instead`);
   notify(entry, entry.problem);
+  scheduleRecheck(entry);
 }
 
 async function refresh(entry: Entry): Promise<void> {
-  if (entry.closed || entry.reading) return;
+  if (entry.closed) return;
+  if (entry.reading) {
+    entry.dirty = true;
+    return;
+  }
   entry.reading = true;
+  entry.dirty = false;
   try {
     await entry.ready;
     if (entry.closed) return;
@@ -92,11 +120,20 @@ async function refresh(entry: Entry): Promise<void> {
     if (!entry.closed) notify(entry, `Cannot read the design version: ${describe(error)}`);
   } finally {
     entry.reading = false;
+    if (!entry.closed && entry.dirty) {
+      entry.dirty = false;
+      void refresh(entry);
+    }
   }
 }
 
 function schedule(entry: Entry): void {
-  if (entry.closed || entry.debounce) return;
+  if (entry.closed) return;
+  if (entry.reading) {
+    entry.dirty = true;
+    return;
+  }
+  if (entry.debounce) return;
   entry.debounce = setTimeout(() => {
     entry.debounce = null;
     void refresh(entry);
@@ -114,6 +151,7 @@ function start(spec: WatchSpec, dirs: readonly string[]): Entry {
     current: "",
     ready: Promise.resolve(),
     reading: false,
+    dirty: false,
     problem: null,
     closed: false,
   };
@@ -133,7 +171,10 @@ function start(spec: WatchSpec, dirs: readonly string[]): Entry {
         awaitWriteFinish: { stabilityThreshold: 120, pollInterval: 40 },
       });
       watcher.on("all", () => {
-        entry.problem = null;
+        if (entry.problem !== null) {
+          entry.problem = null;
+          scheduleRecheck(entry);
+        }
         schedule(entry);
       });
       watcher.on("error", (error) => reportWatchError(entry, error));
@@ -142,8 +183,7 @@ function start(spec: WatchSpec, dirs: readonly string[]): Entry {
       reportWatchError(entry, error);
     }
   }
-  entry.recheck = setInterval(() => void refresh(entry), RECHECK_MS) as unknown as NodeJS.Timeout;
-  entry.recheck.unref?.();
+  scheduleRecheck(entry);
   return entry;
 }
 
@@ -154,7 +194,7 @@ function close(entry: Entry, key: string): void {
     entry.watcher = null;
   }
   clearTimeout(entry.debounce ?? undefined);
-  clearInterval(entry.recheck ?? undefined);
+  clearTimeout(entry.recheck ?? undefined);
   entry.debounce = null;
   entry.recheck = null;
   if (registry.get(key) === entry) registry.delete(key);

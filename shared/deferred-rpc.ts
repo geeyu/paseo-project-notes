@@ -96,11 +96,6 @@ export function deferredSendContracts(prefix: string) {
   };
 }
 
-/** Queued for a time still ahead (`notBefore`): it waits for that time before anything else. */
-export function isScheduled(view: Pick<DeferredView, "state" | "notBefore">, now = Date.now()): boolean {
-  return view.state === "queued" && typeof view.notBefore === "number" && view.notBefore > now;
-}
-
 /** Still on its way: queued, held for the user's OK, or sending. At most one per agent and key. */
 export function isOnItsWay(view: Pick<DeferredView, "state">): boolean {
   return view.state === "queued" || view.state === "held" || view.state === "sending";

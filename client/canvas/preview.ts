@@ -1,5 +1,4 @@
 import {
-  PAGE_ZOOM_MAX,
   PAGE_ZOOM_MIN,
   PROTOCOL_MARK,
   type FromRuntime,
@@ -38,5 +37,3 @@ export function parseRuntimeMessage(value: unknown): FromRuntime | null {
   const parsed = fromRuntimeSchema.safeParse(value);
   return parsed.success ? parsed.data : null;
 }
-
-export const PREVIEW_ZOOM_BOUNDS = { min: PAGE_ZOOM_MIN, max: PAGE_ZOOM_MAX } as const;

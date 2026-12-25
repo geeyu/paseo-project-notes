@@ -51,9 +51,6 @@ export const linkTitleSchema = z
   });
 export type LinkTitle = z.infer<typeof linkTitleSchema>;
 
-/** Every target a design's pages can jump to; sent once to each page after it is ready. */
-export const linkTitlesSchema = z.array(linkTitleSchema).max(200);
-
 /** A phone page zooms between 10% and 400%. */
 export const pageZoomSchema = z.number().min(PAGE_ZOOM_MIN).max(PAGE_ZOOM_MAX);
 

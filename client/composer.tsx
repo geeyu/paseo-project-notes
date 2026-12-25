@@ -1,7 +1,7 @@
 import { currentLanguage } from "../shared/i18n";
 import { t } from "../shared/text";
 import { usePaseo, useRpc, type PluginButtonContentProps, type PluginScreenProps, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { ScrollView, copyText, useToast } from "@getpaseo/plugin/client/react-native";
+import { ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View, useWindowDimensions } from "react-native";
@@ -31,7 +31,7 @@ function useDesktopPopoverBounds(enabled: boolean) {
 }
 
 /** One delivery of a prompt at a time: the server's ledger keeps it, and every picker reads its list. */
-type DeliveryTarget = { note: ComposerNote; text: string; key: string | null; ready: boolean; delivered: boolean; waitingView: DeferredView | null; preview: boolean };
+type DeliveryTarget = { note: ComposerNote; text: string; plainText: string; key: string | null; ready: boolean; delivered: boolean; waitingView: DeferredView | null; preview: boolean };
 
 export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", initialNote = null, onClose, presentation = "screen" }: PluginSurfaceProps & { agentId?: string; initialQuery?: string; initialNote?: ComposerNote | null; onClose?: () => void; presentation?: "screen" | "popover" }) {
   const paseo = usePaseo(), search = useRpc(composerSearchRpc), capabilities = useRpc(composerCapabilitiesRpc), toast = useToast();
@@ -111,7 +111,7 @@ export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", 
     settleRequest(agentId, key);
   }, [deferred.all, agentId, key]);
   const previewTarget: DeliveryTarget | null = selected ? {
-    note: selected, text, key, ready, delivered, waitingView: waiting ? waitingView : null, preview: true,
+    note: selected, text, plainText: rendered.text, key, ready, delivered, waitingView: waiting ? waitingView : null, preview: true,
   } : null;
   const rowTarget = (item: ComposerNote): DeliveryTarget => {
     const plain = interpolateTemplate(item.body || item.title, {});
@@ -119,7 +119,7 @@ export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", 
     const readyValue = !plain.missing.length && !plain.tooLong;
     const targetKey = readyValue && agentId ? identityValue : null;
     return {
-      note: item, text: noteContext(item, plain.text), key: targetKey, ready: readyValue,
+      note: item, text: noteContext(item, plain.text), plainText: plain.text, key: targetKey, ready: readyValue,
       delivered: targetKey ? deliveredKeys.has(`${agentId}:${targetKey}`) : false,
       waitingView: targetKey ? onItsWay(deferred.all, agentId!, targetKey) : null, preview: false,
     };
@@ -254,7 +254,7 @@ export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", 
               <Text style={{ color: hue(theme, "violet", "text"), fontSize: fontSize.meta }}>{variableCount ? t("composer.projectVariables", { project: item.projectName, count: variableCount }) : item.projectName}</Text>
             </Pressable>
             {quick ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.sm }}>
-              <Button theme={theme} label={t("composer.copyShort")} accessibilityLabel={t("composer.copy")} icon="Copy" size="sm" disabled={busy} onPress={() => void copyValue(quick.text)} />
+              <Button theme={theme} label={t("composer.copyShort")} accessibilityLabel={t("composer.copy")} icon="Copy" size="sm" disabled={busy} onPress={() => void copyValue(quick.plainText)} />
               {agentId ? quickWaiting
                 ? <Button theme={theme} label={waitingLabel(quickWaiting.state)} accessibilityLabel={waitingLabel(quickWaiting.state)} icon={quickWaiting.state === "sending" ? "Send" : "Hourglass"} tone="warning" size="sm" disabled onPress={() => undefined} />
                 : <Button theme={theme} label={t("composer.sendAgentShort")} accessibilityLabel={t("composer.sendAgent")} icon="Send" tone="info" size="sm" disabled={!quick.ready || quick.delivered || busy} busy={busy && busyKey === quick.key} onPress={() => void send(rowTarget(item))} /> : null}
@@ -274,7 +274,7 @@ export function PromptPicker({ theme, host, layout, agentId, initialQuery = "", 
         {rendered.tooLong ? <Banner theme={theme} tone="danger" message={t("composer.tooLong")} /> : null}
       </>}
     </ScrollView>
-    {selected ? <View testID="prompt-picker-actions" style={{ flexDirection: "row", flexShrink: 0, flexWrap: "nowrap", alignItems: "center", gap: space.sm, paddingTop: space.xs, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
+    {selected ? <View testID="prompt-picker-actions" style={{ flexDirection: "row", flexShrink: 0, flexWrap: "wrap", alignItems: "center", gap: space.sm, paddingTop: space.xs, borderTopWidth: 1, borderTopColor: theme.colors.border }}>
       {insertChoice !== null ? <>
           <Button theme={theme} grow label={t("composer.cancelInsert")} onPress={() => setInsertChoice(null)} />
           <Button theme={theme} grow label={t("composer.replaceDraft")} tone="warning" onPress={() => void fillDraft("replace")} />
