@@ -37,6 +37,7 @@ import {
   updateComment,
 } from "../shared/canvas/rpc";
 import type { DesignLibraryEntryView } from "../shared/report";
+import { reopenDecisionRpc, undoReconcileDesignRpc } from "../shared/reconcile";
 import { getClientChunk } from "../shared/ui-chunk";
 import { readDashboardRpc } from "../shared/board";
 import { orchestrateRpc, type LaunchReceipt } from "../shared/launch";
@@ -160,6 +161,7 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
   const callPublish = useRpc(publishDesign), callHandoff = useRpc(handoffDesign);
   const callSubmitReview = useRpc(submitReview), callApprove = useRpc(approveDesign), callStartRevision = useRpc(startRevision);
   const callDiscardRevision = useRpc(discardRevision), callResolveDecision = useRpc(resolveDecision);
+  const callReopenDecision = useRpc(reopenDecisionRpc), callUndoReconcile = useRpc(undoReconcileDesignRpc);
   const callRunDesignGate = useRpc(runDesignGate);
   const callSyncRevisionToDev = useRpc(syncRevisionToDev), callGetReport = useRpc(getReport), callGetClientChunk = useRpc(getClientChunk);
   const callRpc = useMemo<CallRpc>(() => {
@@ -172,6 +174,7 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
       [publishDesign, callPublish], [handoffDesign, callHandoff],
       [submitReview, callSubmitReview], [approveDesign, callApprove], [startRevision, callStartRevision],
       [discardRevision, callDiscardRevision], [resolveDecision, callResolveDecision],
+      [reopenDecisionRpc, callReopenDecision], [undoReconcileDesignRpc, callUndoReconcile],
       [runDesignGate, callRunDesignGate],
       [syncRevisionToDev, callSyncRevisionToDev], [getReport, callGetReport],
       [readDashboardRpc, callDashboard], [workflowsReadRpc, callWorkflows], [orchestrateRpc, callOrchestrate],
@@ -182,7 +185,7 @@ function DesignCanvasViewWithHostRpc(props: DesignCanvasViewProps) {
       if (!handler) return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
       return handler(input as never);
     }) as CallRpc;
-  }, [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callRunDesignGate, callSyncRevisionToDev, callGetReport, callDashboard, callWorkflows, callOrchestrate, callGetClientChunk]);
+  }, [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callMoveElement, callEditText, callSaveTweaks, callMoveArtboard, callRename, callDelete, callExport, callImport, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callReopenDecision, callUndoReconcile, callRunDesignGate, callSyncRevisionToDev, callGetReport, callDashboard, callWorkflows, callOrchestrate, callGetClientChunk]);
   return <DesignCanvasViewBody {...props} callRpc={callRpc} />;
 }
 

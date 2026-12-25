@@ -140,7 +140,7 @@ describe("chat footer", () => {
       workspaceId: "wks_1", title: "Safari 下登录页一直转圈", body: "登录页点不动了，一直转圈", workType: "bug", poolId: "__inbox__",
     });
     expect(text(tree)).toContain("Safari 下登录页一直转圈");
-    expect(text(tree)).toContain("待办");
+    expect(text(tree)).toContain("进行中");
   });
 
   it("populates the fast draft immediately, refines untouched fields in background, and reloads tasks on reopen", async () => {

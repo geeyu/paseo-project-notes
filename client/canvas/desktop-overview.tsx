@@ -3,14 +3,15 @@ import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { DesignDecision } from "../../shared/canvas/design";
 import type { DesignView } from "../../shared/canvas/rpc";
-import { changeKindKey, changeMarkKey, groupArtboardsByStage, needsDevSyncOf, openDecisionsOf, overviewContentOf, pendingChangeOf } from "../../shared/canvas/view";
+import { changeKindKey, changeMarkKey, groupArtboardsByStage, latestReconcilerTransition, needsDevSyncOf, openDecisionsOf, overviewContentOf, pendingChangeOf } from "../../shared/canvas/view";
 import { FONT, reportKindKey, type Translate } from "./desktop-report";
 import { describeError } from "./types";
 import { toneColor } from "../kit";
 
-export function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onResolve }: {
+export function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onResolve, onReopen }: {
   theme: PluginTheme; t: Translate; decision: DesignDecision; readOnly: boolean; busy: boolean;
   onResolve(decisionId: string, chosenOptionId: string | null): Promise<void>;
+  onReopen?(decisionId: string): Promise<void>;
 }) {
   const colors = theme.colors;
   const accentText = toneColor(theme, "accent", "text");
@@ -18,20 +19,34 @@ export function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onReso
   const recommended = decision.options.find(option => option.recommended) ?? decision.options[0];
   const [selected, setSelected] = useState<string | null>(decision.chosenOptionId ?? recommended?.id ?? null);
   const [error, setError] = useState<string | null>(null);
-  const resolved = decision.status === "resolved";
+  const settled = decision.status !== "open";
+  const statusText = decision.status === "converged"
+    ? t("overviewDecisionConverged")
+    : decision.status === "dropped"
+      ? t("overviewDecisionDropped")
+      : decision.status === "resolved"
+        ? t("overviewDecisionResolved")
+        : t("overviewDecisionOpen");
+  const evidenceText = decision.evidence?.quote || decision.evidence?.note || (decision.actor === "reconciler" ? decision.resolutionNote : undefined);
   useEffect(() => { setSelected(decision.chosenOptionId ?? recommended?.id ?? null); }, [decision.id, decision.chosenOptionId, decision.status, recommended?.id]);
   const submit = async () => {
     if (busy || readOnly) return;
     setError(null);
     try { await onResolve(decision.id, selected); } catch (failure) { setError(describeError(failure)); }
   };
+  const reopen = async () => {
+    if (busy || readOnly || !onReopen) return;
+    setError(null);
+    try { await onReopen(decision.id); } catch (failure) { setError(describeError(failure)); }
+  };
   return <View style={{ padding: 12, gap: 8, borderRadius: 10, backgroundColor: colors.surface1 }}>
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
       <Text style={{ flex: 1, color: colors.foreground, fontSize: FONT.small, fontWeight: "600" }}>{decision.title}</Text>
-      <Text style={{ color: resolved ? (colors.statusSuccess ?? accentText) : colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{resolved ? t("overviewDecisionResolved") : t("overviewDecisionOpen")}</Text>
+      <Text style={{ color: settled ? (colors.statusSuccess ?? accentText) : colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{statusText}</Text>
     </View>
-    {decision.blocking && !resolved ? <Text style={{ color: colors.statusWarning ?? accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewDecisionBlocking")}</Text> : null}
+    {decision.blocking && !settled ? <Text style={{ color: colors.statusWarning ?? accentText, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewDecisionBlocking")}</Text> : null}
     {decision.context ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, lineHeight: 17 }}>{decision.context}</Text> : null}
+    {settled && evidenceText ? <Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, lineHeight: 17 }}>{t("overviewDecisionAutoEvidence", { note: evidenceText })}</Text> : null}
     {decision.options.map(option => {
       const on = selected === option.id;
       return <Pressable key={option.id} accessibilityRole="button" accessibilityLabel={option.label} accessibilityState={{ selected: on, disabled: readOnly }} disabled={readOnly}
@@ -44,19 +59,27 @@ export function DesktopDecisionCard({ theme, t, decision, readOnly, busy, onReso
       </Pressable>;
     })}
     {error ? <Text style={{ color: colors.statusDanger ?? accentText, fontSize: FONT.meta }}>{t("overviewDecisionFailed", { error })}</Text> : null}
-    <Pressable accessibilityRole="button" accessibilityLabel={resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")} disabled={readOnly || busy} onPress={() => void submit()}
-      style={{ minHeight: 32, alignItems: "center", justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: readOnly ? colors.border : colors.accent, backgroundColor: readOnly ? colors.surface2 : "transparent", opacity: readOnly || busy ? 0.5 : 1 }}>
-      <Text style={{ color: readOnly ? colors.foregroundMuted : accentText, fontSize: FONT.small, fontWeight: "600" }}>{resolved ? t("overviewUpdateDecision") : t("overviewResolveDecision")}</Text>
-    </Pressable>
+    <View style={{ flexDirection: "row", gap: 6 }}>
+      <Pressable accessibilityRole="button" accessibilityLabel={settled ? t("overviewUpdateDecision") : t("overviewResolveDecision")} disabled={readOnly || busy} onPress={() => void submit()}
+        style={{ flex: 1, minHeight: 32, alignItems: "center", justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: readOnly ? colors.border : colors.accent, backgroundColor: readOnly ? colors.surface2 : "transparent", opacity: readOnly || busy ? 0.5 : 1 }}>
+        <Text style={{ color: readOnly ? colors.foregroundMuted : accentText, fontSize: FONT.small, fontWeight: "600" }}>{settled ? t("overviewUpdateDecision") : t("overviewResolveDecision")}</Text>
+      </Pressable>
+      {settled && !readOnly && onReopen ? <Pressable accessibilityRole="button" accessibilityLabel={t("overviewReopenDecision")} disabled={busy} onPress={() => void reopen()}
+        style={{ minHeight: 32, paddingHorizontal: 10, alignItems: "center", justifyContent: "center", borderRadius: 8, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, opacity: busy ? 0.5 : 1 }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewReopenDecision")}</Text>
+      </Pressable> : null}
+    </View>
   </View>;
 }
 
 /** Native "00 Overview & decisions" page for the desktop stage. */
-export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOpenArtboard, onOpenStage, onOpenReport, onOpenPresent, onResolveDecision }: {
-  theme: PluginTheme; view: DesignView; readOnly: boolean; readOnlyReason?: string | null; t: Translate;
+export function DesktopOverview({ theme, view, readOnly, readOnlyReason, actionBusy = null, t, onOpenArtboard, onOpenStage, onOpenReport, onOpenPresent, onResolveDecision, onReopenDecision, onUndoReconcile }: {
+  theme: PluginTheme; view: DesignView; readOnly: boolean; readOnlyReason?: string | null; actionBusy?: string | null; t: Translate;
   onOpenArtboard(id: string): void; onOpenStage(stageId: string): void; onOpenReport(id: string): void;
   onOpenPresent?(): void;
   onResolveDecision(decisionId: string, chosenOptionId: string | null): Promise<void>;
+  onReopenDecision?(decisionId: string): Promise<void>;
+  onUndoReconcile?(): Promise<void>;
 }) {
   const colors = theme.colors;
   const accentText = toneColor(theme, "accent", "text");
@@ -80,11 +103,17 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOp
   const mutedStyle = { color: colors.foregroundMuted, fontSize: FONT.meta, lineHeight: 17 };
   const bodyStyle = { color: colors.foreground, fontSize: FONT.body, lineHeight: 20 };
 
+  const autoAudit = latestReconcilerTransition(workflow);
   const banner = (() => {
     if (readOnly && readOnlyReason) return { title: t("overviewArchived"), text: readOnlyReason, color: colors.foregroundMuted };
     if (workflow.state === "revising") return { title: t("overviewRevising", { version }), text: t("overviewRevisingBody", { baseline: baseline ?? "-", version }), color: colors.statusWarning ?? accentText };
     if (needsSync) return { title: t("overviewApprovedUnsynced", { version: baseline ?? version }), text: t("overviewApprovedUnsyncedBody"), color: accentText };
     if (workflow.state === "in_review") return { title: t("overviewAwaitingReview"), text: t("overviewAwaitingReviewBody", { version }), color: colors.statusWarning ?? accentText };
+    if (workflow.state === "delivered") {
+      const summary = [workflow.delivery?.commit ? `commit ${workflow.delivery.commit.slice(0, 7)}` : null, workflow.delivery?.summary ?? null].filter(Boolean).join(" · ");
+      return { title: t("overviewDelivered", { version: baseline ?? version }), text: summary ? t("overviewDeliveredBody", { summary }) : "", color: colors.statusSuccess ?? accentText };
+    }
+    if (workflow.state === "implementing") return { title: t("overviewImplementing", { version: baseline ?? version }), text: t("overviewImplementingBody"), color: accentText };
     if (workflow.state === "approved") return { title: t("overviewApproved", { version: baseline ?? version }), text: "", color: colors.statusSuccess ?? accentText };
     return null;
   })();
@@ -96,9 +125,19 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOp
   };
 
   return <View style={{ padding: 18, gap: 12 }}>
-    {banner ? <View style={{ borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, padding: 12, gap: 4 }}>
-      <Text style={{ color: banner.color, fontSize: FONT.body, fontWeight: "600" }}>{banner.title}</Text>
+    {banner ? <View style={{ borderRadius: 12, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface2, padding: 12, gap: 6 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Text style={{ flex: 1, color: banner.color, fontSize: FONT.body, fontWeight: "600" }}>{banner.title}</Text>
+        {!readOnly && autoAudit && onUndoReconcile ? (
+          <Pressable testID="overview-undo-reconcile" accessibilityRole="button" accessibilityLabel={t("overviewUndoReconcile")} disabled={actionBusy !== null}
+            onPress={() => void onUndoReconcile()}
+            style={({ pressed }) => ({ paddingHorizontal: 9, minHeight: 26, borderRadius: 7, borderWidth: 1, borderColor: colors.border, backgroundColor: pressed ? colors.surface1 : colors.surface0, opacity: actionBusy !== null ? 0.5 : 1, justifyContent: "center" })}>
+            <Text style={{ color: colors.foregroundMuted, fontSize: FONT.meta, fontWeight: "600" }}>{t("overviewUndoReconcile")}</Text>
+          </Pressable>
+        ) : null}
+      </View>
       {banner.text ? <Text style={mutedStyle}>{banner.text}</Text> : null}
+      {autoAudit ? <Text style={mutedStyle}>{t("overviewAutoReconciled", { reason: autoAudit.evidence?.quote || autoAudit.reason })}</Text> : null}
       {workflow.state === "revising" && pending.length > 0 ? <View style={{ gap: 4, marginTop: 4 }}>
         {pending.map((change, index) => (
           <Pressable key={index} accessibilityRole="button" accessibilityLabel={pendingTargetLabel(change)}
@@ -134,8 +173,8 @@ export function DesktopOverview({ theme, view, readOnly, readOnlyReason, t, onOp
       ? <Text style={compactEmpty}>{`${t("overviewDecisionsTitle", { count: 0 })} · ${t("overviewNoDecisions")}`}</Text>
       : <View style={section}>
         <Text style={heading}>{t("overviewDecisionsTitle", { count: openDecisions.length })}</Text>
-        {[...workflow.decisions].sort((a, b) => Number(a.status === "resolved") - Number(b.status === "resolved")).map(decision =>
-          <DesktopDecisionCard key={decision.id} theme={theme} t={t} decision={decision} readOnly={readOnly} busy={false} onResolve={onResolveDecision} />)}
+        {[...workflow.decisions].sort((a, b) => Number(a.status !== "open") - Number(b.status !== "open")).map(decision =>
+          <DesktopDecisionCard key={decision.id} theme={theme} t={t} decision={decision} readOnly={readOnly} busy={actionBusy === `decision:${decision.id}` || actionBusy === `reopen:${decision.id}`} onResolve={onResolveDecision} onReopen={onReopenDecision} />)}
       </View>}
 
     {groups.length === 0 && other.length === 0

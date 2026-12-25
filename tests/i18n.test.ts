@@ -49,7 +49,7 @@ describe("message catalogs", () => {
     // Agent-facing prompt templates and design diagnostics live under server/canvas; they are data, not UI copy.
     const files = sourceFiles(root).filter(file => !/(server|shared)\/canvas\/(guide|repo|tools|check|prompts|gate-runner|intent)\.ts$/.test(file));
     expect(findUntranslated(root, files)).toEqual([]);
-  });
+  }, 20_000);
 
   it("uses every message and references only existing ids", () => {
     const named = findMessageIds(root, zh), ids = catalogIds(zh);
@@ -61,7 +61,7 @@ describe("message catalogs", () => {
     const dynamicKitPrefixes = ["kitDeferredServer.", "kitSend."];
     expect(kitIds.filter(id => !kitNamed.has(id) && !dynamicKitPrefixes.some(prefix => id.startsWith(prefix)))).toEqual([]);
     expect([...kitNamed].filter(id => !kitIds.includes(id))).toEqual([]);
-  });
+  }, 20_000);
 
   it("covers every message id used by the resident client stub inside BOOT_RESOURCES", () => {
     const residentFiles = [

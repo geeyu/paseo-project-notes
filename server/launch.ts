@@ -767,6 +767,15 @@ export class LaunchService {
       await eventSave;
     }
     record.agentId = agent.id; record.pageId = agent.id; record.stage = "started"; record.error = null; await this.save(record);
+    if (record.workspaceId && record.itemId) {
+      await this.links.link({
+        relation: "space_task",
+        fromType: "space",
+        fromId: record.workspaceId,
+        toType: "task",
+        toId: record.itemId,
+      }).catch(() => undefined);
+    }
     await this.clearQueuedInput(input.launchId);
   }
 
@@ -949,8 +958,7 @@ export class LaunchService {
       const stamp = (value: typeof agent) => value.lastUserMessageAt ?? value.updatedAt ?? value.createdAt ?? "";
       if (!previous || stamp(agent) > stamp(previous)) latest.set(agent.workspaceId, agent);
     }
-    const linked = new Set((await this.scanRecords()).flatMap(record => record.workspaceId ? [record.workspaceId] : []));
-    return workspaces.entries.filter(workspace => !workspace.internal && !linked.has(workspace.id)).map(workspace => {
+    return workspaces.entries.filter(workspace => !workspace.internal).map(workspace => {
       const agent = latest.get(workspace.id) ?? null;
       return {
         id: workspace.id, name: workspace.name, title: workspace.title ?? null,
@@ -971,12 +979,10 @@ export class LaunchService {
     const board = await this.boards.read(input.sourceProjectId);
     const note = board.items.find(item => item.id === input.itemId && !item.deletedAt);
     if (!note) throw new Error(t("serverLaunch.noteMissing"));
-    // A workspace the plugin already recorded is not offered again; a repeat bind of the same note is idempotent.
-    const existing = (await this.scanRecords()).find(record => record.workspaceId === input.workspaceId);
-    if (existing) {
-      if (existing.itemId === input.itemId) return existing;
-      throw new Error(t("serverLaunch.workspaceBound"));
-    }
+    // Idempotent per (workspaceId, itemId) pair; a Space may link multiple tasks cleanly.
+    const existingRecords = (await this.scanRecords()).filter(record => record.workspaceId === input.workspaceId);
+    const samePair = existingRecords.find(record => record.itemId === input.itemId);
+    if (samePair) return samePair;
     const workspace = (await this.bindableWorkspaces(paseo)).find(entry => entry.id === input.workspaceId);
     if (!workspace) throw new Error(t("serverLaunch.workspaceMissing"));
     const launchId = `bind-${createHash("sha256").update(`${input.sourceProjectId}:${input.itemId}:${input.workspaceId}`).digest("hex").slice(0, 16)}`;
@@ -988,7 +994,19 @@ export class LaunchService {
     };
     await this.save(record);
     this.scanned.delete(`${launchId}.json`);
-    if (input.syncDesigns !== false) {
+    const linkIndexBefore = await this.links.snapshotIndex().catch(() => null);
+    const existingLinkTaskIds = (linkIndexBefore?.tasksBySpace.get(input.workspaceId) ?? []).filter(id => id !== input.itemId);
+    // Always mirror the Space↔Task binding into links.json (single source of truth).
+    await this.links.link({
+      relation: "space_task",
+      fromType: "space",
+      fromId: input.workspaceId,
+      toType: "task",
+      toId: input.itemId,
+    }).catch(() => undefined);
+    const hasOtherBoundTasks = existingRecords.some(r => r.itemId && r.itemId !== input.itemId) || existingLinkTaskIds.length > 0;
+    const shouldSyncDesigns = input.syncDesigns !== undefined ? input.syncDesigns : !hasOtherBoundTasks;
+    if (shouldSyncDesigns) {
       const legacyRefs: string[] = [];
       if (workspace.directory) {
         const wsKey = keyFromDirectory(workspace.directory);
@@ -1073,7 +1091,7 @@ export class LaunchService {
     const created = await this.boards.write({
       projectId: INBOX_PROJECT_ID, requestId: `bindnew-${randomUUID()}`,
       operation: { type: "create", fields: {
-        kind: "task", title: input.title, body: input.body, status: "todo", priority: "normal", pinned: false,
+        kind: "task", title: input.title, body: input.body, status: "doing", priority: "normal", pinned: false,
         ...(input.workType ? { workType: input.workType } : {}), poolId: input.poolId ?? null, ...(workspace.projectId ? { repoId: workspace.projectId } : {}),
       } },
     });
@@ -1085,7 +1103,7 @@ export class LaunchService {
     }, paseo);
   }
 
-  async unbind(launchId: string): Promise<void> {
+  async unbind(launchId: string): Promise<{ workspaceId: string | null }> {
     this.file(launchId);
     const removed = await withFileLock(this.journalLock(launchId), async () => {
       const record = await this.read(launchId);
@@ -1103,6 +1121,7 @@ export class LaunchService {
         toId: removed.itemId,
       }).catch(() => undefined);
     }
+    return { workspaceId: removed.workspaceId ?? null };
   }
 
   /** Tries to unarchive the session/workspace; false means the caller should restart a new session for the note. */
@@ -1201,15 +1220,61 @@ export class LaunchService {
       provider: agent.provider, status: agent.status, archivedAt: agent.archivedAt ?? null, createdAt: agent.createdAt, updatedAt: agent.updatedAt,
     }));
   }
-  /** The note a workspace is linked to (launched or bound); null when no record names this workspace. */
+  /** All task ids linked to a workspace via launch journals (used by reconciler to merge with links.json). */
+  async taskIdsForWorkspace(workspaceId: string): Promise<string[]> {
+    const records = (await this.scanRecords()).filter(entry => entry.workspaceId === workspaceId && entry.itemId);
+    return [...new Set(records.map(r => r.itemId!))];
+  }
+  /** All active (non-deleted) notes linked to a workspace, unifying `links.json` (`space_task`) and launch journals. */
+  async notesForWorkspace(workspaceId: string): Promise<ChatNote[]> {
+    const [records, linkIndex, allBoards] = await Promise.all([
+      this.scanRecords().catch(() => []),
+      this.links.snapshotIndex().catch(() => null),
+      this.boards.readAll().catch(() => []),
+    ]);
+    const itemById = new Map<string, { projectId: string; item: (typeof allBoards)[number]["items"][number] }>();
+    for (const board of allBoards) {
+      for (const item of board.items) {
+        if (item.deletedAt === null) itemById.set(item.id, { projectId: board.projectId, item });
+      }
+    }
+    const order = new Map<string, string>();
+    for (const record of records) {
+      if (record.workspaceId !== workspaceId || !record.itemId) continue;
+      const prev = order.get(record.itemId);
+      if (!prev || record.at > prev) order.set(record.itemId, record.at);
+    }
+    for (const taskId of linkIndex?.tasksBySpace.get(workspaceId) ?? []) {
+      if (!order.has(taskId)) {
+        const entry = itemById.get(taskId);
+        order.set(taskId, entry?.item.updatedAt ?? "");
+      }
+    }
+    const results: Array<{ sortKey: string; note: ChatNote }> = [];
+    for (const [taskId, fallbackAt] of order.entries()) {
+      const found = itemById.get(taskId);
+      if (!found) continue;
+      const { projectId, item } = found;
+      const sortKey = `${item.status === "done" ? "0" : "1"}:${item.updatedAt || fallbackAt}`;
+      results.push({
+        sortKey,
+        note: {
+          projectId,
+          itemId: item.id,
+          title: item.title,
+          status: item.status,
+          workType: item.workType ?? null,
+          ...(item.origin ? { origin: item.origin } : {}),
+          ...(item.snapshot ? { hasSnapshot: true } : {}),
+        },
+      });
+    }
+    return results.sort((a, b) => b.sortKey.localeCompare(a.sortKey)).map(r => r.note);
+  }
+  /** The primary note a workspace is linked to (launched, bound, or linked via `links.json`); null when none. */
   async noteForWorkspace(workspaceId: string): Promise<ChatNote | null> {
-    const record = (await this.scanRecords()).filter(entry => entry.workspaceId === workspaceId && entry.itemId).sort((a, b) => b.at.localeCompare(a.at))[0];
-    const projectId = record ? this.scanned.get(`${record.launchId}.json`)?.sourceProjectId ?? null : null;
-    if (!record?.itemId || !projectId) return null;
-    const board = await this.boards.read(projectId).catch(() => null);
-    const item = board?.items.find(entry => entry.id === record.itemId && entry.deletedAt === null);
-    if (!item) return null;
-    return { projectId, itemId: item.id, title: item.title, status: item.status, workType: item.workType ?? null };
+    const notes = await this.notesForWorkspace(workspaceId);
+    return notes[0] ?? null;
   }
   /** Point a Space's launch records at its rebuilt workspace after an archived Space could not be restored. */
   async migrateWorkspace(fromWorkspaceId: string, toWorkspaceId: string): Promise<number> {

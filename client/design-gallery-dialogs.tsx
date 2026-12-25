@@ -77,10 +77,10 @@ export function DesignCardMenu({ theme, design, initialStep = "menu", pools, tas
   const sortTasks = [...tasks].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const invalidate = () => Promise.all([
     queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] }),
-    queryClient.invalidateQueries({ queryKey: ["project-notes", "design-status"] }),
+    queryClient.invalidateQueries({ queryKey: ["project-notes", "design"] }),
   ]);
   const runMeta = async (
-    patch: { title?: string; poolId?: string | null; noteId?: string | null; lifecycleState?: "drafting" | "in_review" | "approved" | "revising"; archived?: boolean | null },
+    patch: { title?: string; poolId?: string | null; noteId?: string | null; lifecycleState?: "drafting" | "in_review" | "approved" | "implementing" | "delivered" | "revising"; archived?: boolean | null },
     toastKey: "designLibrary.renamed" | "designGallery.metaUpdated" | "designGallery.statusUpdated",
   ) => {
     if (busy) return;
@@ -160,25 +160,33 @@ export function DesignCardMenu({ theme, design, initialStep = "menu", pools, tas
       <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.backToMenu")}</Text>
     </Pressable>
   </View> : null;
-  const currentLifecycle = design.lifecycleState === "in_review" || design.lifecycleState === "approved" || design.lifecycleState === "revising"
+  const currentLifecycle = design.lifecycleState === "in_review"
+    || design.lifecycleState === "approved"
+    || design.lifecycleState === "implementing"
+    || design.lifecycleState === "delivered"
+    || design.lifecycleState === "revising"
     ? design.lifecycleState : "drafting";
   const currentStatusLabel = design.archived ? t("designGallery.statusArchived")
     : currentLifecycle === "in_review" ? t("designLibrary.badgePending")
-      : currentLifecycle === "approved" ? t("designGallery.statusApproved")
-        : currentLifecycle === "revising" ? t("designGallery.statusRevising")
-          : t("designLibrary.badgeDrafting");
+      : currentLifecycle === "delivered" ? t("designGallery.statusDelivered")
+        : currentLifecycle === "implementing" ? t("designGallery.statusImplementing")
+          : currentLifecycle === "approved" ? t("designGallery.statusApproved")
+            : currentLifecycle === "revising" ? t("designGallery.statusRevising")
+              : t("designLibrary.badgeDrafting");
   const statusOptions: Array<{
     key: string;
     label: string;
     desc: string;
-    tone: "neutral" | "warning" | "info" | "success";
+    tone: "neutral" | "warning" | "info" | "accent" | "success";
     selected: boolean;
-    patch: { lifecycleState?: "drafting" | "in_review" | "approved" | "revising"; archived?: boolean };
+    patch: { lifecycleState?: "drafting" | "in_review" | "approved" | "implementing" | "delivered" | "revising"; archived?: boolean };
   }> = [
     { key: "drafting", label: t("designLibrary.badgeDrafting"), desc: t("designGallery.statusDraftingDesc"), tone: "neutral", selected: !design.archived && currentLifecycle === "drafting", patch: { lifecycleState: "drafting", archived: false } },
     { key: "in_review", label: t("designLibrary.badgePending"), desc: t("designGallery.statusInReviewDesc"), tone: "warning", selected: !design.archived && currentLifecycle === "in_review", patch: { lifecycleState: "in_review", archived: false } },
     { key: "revising", label: t("designGallery.statusRevising"), desc: t("designGallery.statusRevisingDesc"), tone: "info", selected: !design.archived && currentLifecycle === "revising", patch: { lifecycleState: "revising", archived: false } },
     { key: "approved", label: t("designGallery.statusApproved"), desc: t("designGallery.statusApprovedDesc"), tone: "success", selected: !design.archived && currentLifecycle === "approved", patch: { lifecycleState: "approved", archived: false } },
+    { key: "implementing", label: t("designGallery.statusImplementing"), desc: t("designGallery.statusImplementingDesc"), tone: "accent", selected: !design.archived && currentLifecycle === "implementing", patch: { lifecycleState: "implementing", archived: false } },
+    { key: "delivered", label: t("designGallery.statusDelivered"), desc: t("designGallery.statusDeliveredDesc"), tone: "success", selected: !design.archived && currentLifecycle === "delivered", patch: { lifecycleState: "delivered", archived: false } },
     { key: "archived", label: t("designGallery.statusArchived"), desc: t("designGallery.statusArchivedDesc"), tone: "neutral", selected: Boolean(design.archived), patch: { archived: true } },
   ];
   const titleText = step === "status" ? t("designGallery.changeStatus") : step === "rename" ? t("designGallery.renameTitle")

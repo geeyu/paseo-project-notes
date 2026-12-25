@@ -12,11 +12,12 @@ import {
   designOverviewSchema,
   slugSchema,
   stageSchema,
+  stateEvidenceSchema,
 } from "./canvas/design";
 import { UI_TOKEN_THEMES, uiTokenThemeSchema, type UiTokenTheme } from "./canvas/themes";
 import { tweaksListSchema } from "./canvas/tweaks";
 import { linkEntityTypeSchema, linkRelationSchema, linkRoleSchema } from "./links";
-import { dueSchema, kindSchema, statusSchema, tagsSchema, workTypeSchema } from "./schema";
+import { dueSchema, kindSchema, statusSchema, tagsSchema, taskOriginSchema, taskSnapshotSchema, workTypeSchema } from "./schema";
 import { poolColorSchema } from "./taxonomy-schema";
 
 /**
@@ -81,7 +82,7 @@ export const pmQueryInputSchema = z.object({
   projectId: z.string().max(512).optional().describe("Filter by project/pool id (or 'unassigned')"),
   status: statusSchema.optional().describe("Filter tasks by todo | doing | done"),
   workType: workTypeSchema.optional().describe("Filter tasks by requirement | bug | chore"),
-  lifecycleState: designLifecycleStateSchema.optional().describe("Filter designs by drafting | in_review | approved | revising"),
+  lifecycleState: designLifecycleStateSchema.optional().describe("Filter designs by drafting | in_review | approved | implementing | delivered | revising"),
   archetype: designArchetypeSchema.optional().describe("Filter designs by diagram | spec | ui"),
   taskId: z.string().max(160).optional().describe("Filter designs/spaces/links connected to this task"),
   workspaceId: z.string().max(160).optional().describe("Filter designs/tasks/links connected to this Space"),
@@ -144,7 +145,10 @@ export const pmTaskInputSchema = z.discriminatedUnion("action", [
     tags: tagsSchema.optional(),
     parentId: z.string().uuid().nullable().optional(),
     linkDesignIds: z.array(z.string().min(1).max(260)).max(20).optional().describe("Designs ('<key>/<slug>' or slug) to link right away"),
-    bindCurrentSpace: z.boolean().optional().describe("Also link current Space to this task and sync its designs"),
+    bindCurrentSpace: z.boolean().optional().describe("Also link current Space to this task (syncs Space designs unless another active task is already bound or syncDesigns=false)"),
+    syncDesigns: z.boolean().optional().describe("Explicitly control whether Space-attached designs are synced to this new task"),
+    origin: taskOriginSchema.optional().describe("Task origin (user | auto)"),
+    snapshot: taskSnapshotSchema.nullable().optional().describe("Compact pointer-only engineering handover snapshot"),
     requestId: z.string().min(8).max(160).optional(),
   }),
   z.object({
@@ -161,6 +165,8 @@ export const pmTaskInputSchema = z.discriminatedUnion("action", [
     due: dueSchema.nullable().optional(),
     tags: tagsSchema.optional(),
     parentId: z.string().uuid().nullable().optional(),
+    snapshot: taskSnapshotSchema.nullable().optional().describe("Update compact pointer-only handover snapshot without overwriting body"),
+    force: z.boolean().optional().describe("Explicitly override user-locked fields when instructed by the user"),
     expectedRevision: z.number().int().positive().optional(),
     requestId: z.string().min(8).max(160).optional(),
   }),
@@ -168,6 +174,7 @@ export const pmTaskInputSchema = z.discriminatedUnion("action", [
     action: z.literal("transition"),
     id: z.string().uuid(),
     status: statusSchema,
+    force: z.boolean().optional().describe("Explicitly override a user-locked status when instructed by the user"),
     expectedRevision: z.number().int().positive().optional(),
     requestId: z.string().min(8).max(160).optional(),
   }),
@@ -388,6 +395,15 @@ export const adminDesignMutateInputSchema = z.discriminatedUnion("op", [
     designId: z.string().min(1).max(260),
     title: z.string().trim().min(1).max(200),
   }),
+  z.object({
+    op: z.literal("converge_decision"),
+    designId: z.string().min(1).max(260),
+    decisionId: z.string().min(1).max(64),
+    status: z.enum(["resolved", "converged", "dropped"]).default("converged"),
+    chosenOptionId: slugSchema.nullable().optional(),
+    resolutionNote: z.string().min(1).max(2000),
+    evidence: stateEvidenceSchema.optional(),
+  }),
 ]);
 export type AdminDesignMutateInput = z.input<typeof adminDesignMutateInputSchema>;
 
@@ -403,8 +419,15 @@ export type AdminDesignCheckInput = z.input<typeof adminDesignCheckInputSchema>;
 
 export const adminDesignTransitionInputSchema = z.object({
   designId: z.string().min(1).max(260).describe("Design ref '<key>/<slug>' or unique slug"),
-  action: z.enum(["submit_review", "start_revision", "archive", "unarchive"]).describe("Allowed agent lifecycle transitions; approving/locking baselines is human-only"),
+  action: z.enum(["submit_review", "start_revision", "start_implementing", "mark_delivered", "archive", "unarchive"])
+    .describe("Allowed agent lifecycle transitions; approving/locking baselines remains human-confirmed or evidence-backed reconciliation"),
   reason: z.string().max(400).optional(),
+  commit: z.string().max(64).optional().describe("Implementation commit hash when marking delivered/implementing"),
+  branch: z.string().max(200).optional().describe("Implementation branch name"),
+  taskId: z.string().max(160).optional().describe("Linked task id associated with delivery"),
+  summary: z.string().max(800).optional().describe("Concise delivery proof summary"),
+  convergeOpenDecisions: z.boolean().optional().describe("When marking delivered, also settle remaining open decisions as converged with delivery evidence"),
+  force: z.boolean().optional().describe("Explicitly override a user-locked design state when instructed by the user"),
 });
 export type AdminDesignTransitionInput = z.input<typeof adminDesignTransitionInputSchema>;
 
@@ -562,9 +585,9 @@ export const CORE_TOOL_SPECS: ReadonlyArray<{
     name: "design_transition",
     domain: "design",
     kind: "write",
-    summary: "Transition a design's lifecycle (submit_review -> in_review, start_revision -> revising) or manual archive flag.",
-    cliEquivalent: "notes design <submit-review|start-revision|archive|unarchive> <designId>",
-    guards: ["Agents are strictly forbidden from approving/locking baselines (human-only)"],
+    summary: "Transition a design's lifecycle (submit_review -> in_review, start_revision -> revising, start_implementing -> implementing, mark_delivered -> delivered) or archive flag.",
+    cliEquivalent: "notes design <submit-review|start-revision|implementing|delivered|archive|unarchive> <designId>",
+    guards: ["Human-confirmed baselines and user-locked decisions are never overwritten; delivery transitions record auditable evidence"],
     schema: adminDesignTransitionInputSchema,
   },
   {
@@ -588,6 +611,7 @@ export const CORE_CLI_SPECS: readonly AdminCliDescriptor[] = [
   { command: "notes space <ls|show|sync-designs> [options]", summary: "Inspect Spaces and sync Space-attached designs to a task", examples: ["notes space ls --json", "notes space sync-designs <workspaceId> <taskId> --json"] },
   { command: "notes link <ls|add|rm> [options]", summary: "Inspect and modify the first-class links.json relation graph", examples: ["notes link ls --from dsn-xxxx/arch-v1 --json", "notes link add --relation design_task --from dsn-xxxx/arch-v1 --to <taskId> --json"] },
   { command: "notes migrate [--dry-run|--apply] [--json]", summary: "Wash historical note-*/ws-* designs, links, and workspaces into links.json cleanly", examples: ["notes migrate --dry-run --json", "notes migrate --apply --json"] },
+  { command: "notes reconcile [--all|--workspace <id>] [--dry-run|--apply] [--json]", summary: "Reconcile stale design/decision/task states against real code delivery and link graph", examples: ["notes reconcile --all --dry-run --json", "notes reconcile --all --apply --json"] },
   { command: "notes meta schema [--json]", summary: "Output deterministic machine-readable contract manifest with schemaHash for automated Skill sync", examples: ["notes meta schema --json"] },
   { command: "notes mcp", summary: "Run a Stdio JSON-RPC 2.0 MCP server exposing all 12 management tools", examples: ["node bin/notes.mjs mcp"] },
 ];

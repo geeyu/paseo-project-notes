@@ -6,6 +6,7 @@ import type { SpaceEntry } from "../shared/spaces";
 import type { WorkflowConfig } from "../shared/workflows";
 import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
 import type { LaunchService } from "./launch";
+import type { LinkStore } from "./links";
 import { assertWorkspaceArchived, launchSuffix, spaceKeyForNote, type SpacesService } from "./spaces";
 import type { BoardStore } from "./store";
 import { t } from "../shared/text";
@@ -16,7 +17,9 @@ const defaults: LifecycleSettings = { archiveOnDone: true, restoreOnReopen: true
 export interface TaskLifecycleDeps {
   spaces?: SpacesService;
   boards?: Pick<BoardStore, "readAll">;
+  links?: Pick<LinkStore, "snapshotIndex">;
   workflows?: () => Promise<WorkflowConfig>;
+  onTaskDone?: (itemId: string) => Promise<void>;
   restoreWorkspace?: (workspaceId: string) => Promise<void>;
   unarchiveAgent?: (agentId: string) => Promise<void>;
 }
@@ -90,6 +93,10 @@ export class TaskLifecycle {
     const settings = await this.settings().catch(() => defaults);
     const archiving = action === "done" || action === "delete";
     const restoring = action === "reopen" || action === "restore";
+    if (action === "done") {
+      // Always notify downstream state reconciler on task completion even when auto-archive is disabled.
+      await this.deps.onTaskDone?.(itemId).catch(() => undefined);
+    }
     if (action === "done" && !settings.archiveOnDone) return;
     if (action === "reopen" && !settings.restoreOnReopen) return;
     if (!archiving && !restoring) return;
@@ -97,17 +104,37 @@ export class TaskLifecycle {
     const note = boards.flatMap(board => board.items).find(item => item.id === itemId) ?? null;
     const config = await this.deps.workflows?.().catch(() => undefined);
     const allRecords = (await this.launches.records()).records;
+    const linkIndex = this.deps.links ? await this.deps.links.snapshotIndex().catch(() => null) : null;
     const taskRecords = allRecords.filter(record => record.itemId === itemId);
     const entries = this.deps.spaces ? Object.values((await this.deps.spaces.read()).entries) : [];
     const taskEntries = this.taskSpaces(entries, note, config, taskRecords);
+    const activeById = new Set(
+      boards.flatMap(board => board.items)
+        .filter(item => item.deletedAt === null && item.status !== "done" && item.id !== itemId)
+        .map(item => item.id),
+    );
+    const hasOtherActiveTaskInWorkspace = (workspaceId: string | null | undefined): boolean => {
+      if (!workspaceId) return false;
+      for (const r of allRecords) {
+        if (r.workspaceId === workspaceId && r.itemId && activeById.has(r.itemId)) return true;
+      }
+      for (const linkedId of linkIndex?.tasksBySpace.get(workspaceId) ?? []) {
+        if (activeById.has(linkedId)) return true;
+      }
+      return false;
+    };
     if (restoring) await this.restoreSpaces(paseo, taskEntries, config);
     const { records } = await this.launches.records({ itemId, paseo });
     for (const record of records) {
       if (record.stage !== "started" || record.bound) continue;
       if (archiving) {
         if (record.archivedAt) continue;
-        if (record.spaceId || this.isShared(record, taskEntries)) await this.archivePage(record, paseo);
-        else await this.archive(record, paseo);
+        // Never archive a workspace while another active task is still running inside it.
+        if (record.spaceId || this.isShared(record, taskEntries) || hasOtherActiveTaskInWorkspace(record.workspaceId)) {
+          await this.archivePage(record, paseo);
+        } else {
+          await this.archive(record, paseo);
+        }
         await this.launches.markArchived(record.launchId, true);
       } else {
         if (!record.archivedAt) continue;
@@ -145,9 +172,13 @@ export class TaskLifecycle {
     const taskRecords = allRecords.filter(record => record.itemId === itemId);
     const entries = entriesIn ?? Object.values((await this.deps.spaces.read()).entries);
     const taskEntries = this.taskSpaces(entries, note, config, taskRecords);
+    const linkIndex = this.deps.links ? await this.deps.links.snapshotIndex().catch(() => null) : null;
     for (const entry of taskEntries) {
       if (!archived || entry.state !== "active") continue;
-      const linked = new Set(allRecords.filter(record => record.workspaceId === entry.workspaceId && record.itemId).map(record => record.itemId!));
+      const linked = new Set([
+        ...allRecords.filter(record => record.workspaceId === entry.workspaceId && record.itemId).map(record => record.itemId!),
+        ...(linkIndex?.tasksBySpace.get(entry.workspaceId) ?? []),
+      ]);
       const active = countActiveTasksForSpace(entry, boards, config.space.mode, linked);
       if (active > 0) continue;
       const pages = allRecords.filter(record => record.workspaceId === entry.workspaceId && record.agentId && !record.bound).length;

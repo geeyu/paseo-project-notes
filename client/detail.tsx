@@ -92,7 +92,7 @@ export function resolveDetailActions(input: DetailActionInput): DetailActionReso
   const needImplement = designDone && !hasImplementPage && pages.some(page => pageRole(page) === "design");
   const waiting = phase === "needs" || phase === "unread";
   const failed = phase !== null && FAILED_PHASES.has(phase);
-  const designApproved = design?.lifecycleState === "approved";
+  const designApproved = design?.lifecycleState === "approved" || design?.lifecycleState === "implementing";
   const designNeedsAttention = design?.lifecycleState === "in_review" || design?.lifecycleState === "revising" || (designApproved && Boolean(design?.needsDevSync));
   const designOpens = designApproved && !design?.needsDevSync && !hasImplementPage;
   const legacyImplement = needImplement && !design?.lifecycleState;
@@ -466,6 +466,33 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
             </Text>
           </Pressable>)}
         </View>}
+    </View> : null}
+    {item.snapshot ? <View testID="detail-snapshot" style={{ padding: space.md, gap: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), backgroundColor: colors.surface1 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+        <Icon name="Activity" size={14} color={toneColor(theme, "accent", "mark")} />
+        <Text style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("detail.snapshotTitle")}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{relativeTime(item.snapshot.updatedAt)}</Text>
+      </View>
+      {item.snapshot.goal ? <Text style={{ color: colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>{item.snapshot.goal}</Text> : null}
+      {item.snapshot.branch || item.snapshot.headCommit ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+        {[item.snapshot.repo, item.snapshot.branch ? `@${item.snapshot.branch}` : null, item.snapshot.headCommit ? `HEAD ${item.snapshot.headCommit}` : null].filter(Boolean).join(" · ")}
+      </Text> : null}
+      {item.snapshot.authorityRefs?.length ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+        {`${t("detail.snapshotRefs")}: ${item.snapshot.authorityRefs.join(" · ")}`}
+      </Text> : null}
+      {item.snapshot.completed?.length ? <View style={{ gap: 2 }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.snapshotCompleted")}</Text>
+        {item.snapshot.completed.map((line, i) => <Text key={i} style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{`✓ ${line}`}</Text>)}
+      </View> : null}
+      {item.snapshot.nextSteps?.length ? <View style={{ gap: 2 }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.snapshotNext")}</Text>
+        {item.snapshot.nextSteps.map((line, i) => <Text key={i} style={{ color: colors.foreground, fontSize: fontSize.meta, lineHeight: 17 }}>{`→ ${line}`}</Text>)}
+      </View> : null}
+      {item.snapshot.pitfalls?.length ? <View style={{ gap: 2 }}>
+        <Text style={{ color: toneColor(theme, "warning", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.snapshotPitfalls")}</Text>
+        {item.snapshot.pitfalls.map((line, i) => <Text key={i} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{`! ${line}`}</Text>)}
+      </View> : null}
+      {item.snapshot.verified ? <Text style={{ color: toneColor(theme, "success", "text"), fontSize: fontSize.meta }}>{`${t("detail.snapshotVerified")}: ${item.snapshot.verified}`}</Text> : null}
     </View> : null}
     <View style={{ gap: space.sm }}>
       {item.body ? <NoteBody theme={theme} body={readableBody(item.body)} hostId={hostId} onOpenImage={setImagePreview} />

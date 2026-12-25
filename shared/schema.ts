@@ -40,6 +40,28 @@ export const kindSchema = z.enum(["task", "prompt", "idea"]);
 export const statusSchema = z.enum(["todo", "doing", "done"]);
 /** What kind of work a task is: the axis people sort by inside a pool. */
 export const workTypeSchema = z.enum(["requirement", "bug", "chore"]);
+/** Task metadata fields a user can explicitly lock by editing in the UI, preventing background reconciler overrides. */
+export const lockableTaskFieldSchema = z.enum(["title", "poolId", "repoId", "workType", "priority", "status"]);
+export type LockableTaskField = z.infer<typeof lockableTaskFieldSchema>;
+/** Distinguishes cards created by the human vs automatically registered by the background state reconciler. */
+export const taskOriginSchema = z.enum(["user", "auto"]);
+export type TaskOrigin = z.infer<typeof taskOriginSchema>;
+/** Compact, pointer-only engineering handover snapshot (≤20 lines) kept fresh by the reconciler without bloating `body`. */
+export const taskSnapshotSchema = z.object({
+  updatedAt: z.string(),
+  goal: z.string().max(300).optional(),
+  /** Pointer-only authoritative references (designId, OpenViking URI, repo doc path). Never duplicates full specs. */
+  authorityRefs: z.array(z.string().max(240)).max(8).optional(),
+  repo: z.string().max(160).optional(),
+  branch: z.string().max(200).optional(),
+  headCommit: z.string().max(64).optional(),
+  completed: z.array(z.string().max(240)).max(6).optional(),
+  nextSteps: z.array(z.string().max(240)).max(6).optional(),
+  pitfalls: z.array(z.string().max(240)).max(4).optional(),
+  verified: z.string().max(300).optional(),
+  source: z.enum(["reconciler", "agent", "user"]).default("reconciler"),
+});
+export type TaskSnapshot = z.infer<typeof taskSnapshotSchema>;
 export const fieldsSchema = z.object({
   kind: kindSchema,
   title: z.string().trim().min(1, { error: () => t("schema.titleRequired") }).max(160),
@@ -60,6 +82,12 @@ export const fieldsSchema = z.object({
   workType: workTypeSchema.optional(),
   /** When the card last entered `done`: set on the transition, cleared on leaving it. Read-only for clients. */
   completedAt: z.string().nullable().optional(),
+  /** Whether the task was created explicitly by the human or registered automatically by the reconciler. */
+  origin: taskOriginSchema.optional(),
+  /** Metadata fields explicitly edited by the user in the UI; automatic reconcilers must never overwrite them. */
+  lockedFields: z.array(lockableTaskFieldSchema).max(10).optional(),
+  /** Live pointer-only engineering handover snapshot kept in sync with reality. */
+  snapshot: taskSnapshotSchema.nullable().optional(),
 });
 export const noteVersionSchema = fieldsSchema.extend({
   revision: z.number().int().positive(),

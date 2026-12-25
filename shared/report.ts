@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { artboardConnectionSchema, attachedReportKindSchema, attachedReportMetaSchema, designArchetypeSchema, designLifecycleStateSchema } from "./canvas/design";
+import { artboardConnectionSchema, attachedReportKindSchema, attachedReportMetaSchema, decisionStatusSchema, designArchetypeSchema, designDeliverySchema, designLifecycleStateSchema, stateActorSchema, stateEvidenceSchema } from "./canvas/design";
 import { designIntentFocusSchema } from "./canvas/intent";
 import { uiTokenThemeSchema } from "./canvas/themes";
 import { escapeHtml, safeJsonForScript } from "./html-utils";
@@ -161,9 +161,11 @@ export const reportDecisionSchema = z.object({
   artboardId: z.string().max(128).optional(),
   blocking: z.boolean().optional(),
   options: z.array(reportDecisionOptionSchema).max(6).default([]),
-  status: z.enum(["open", "resolved"]),
+  status: decisionStatusSchema,
   chosenOptionId: z.string().max(128).nullable().optional(),
   resolutionNote: z.string().max(2000).optional(),
+  actor: stateActorSchema.optional(),
+  evidence: stateEvidenceSchema.optional(),
 });
 export type ReportDecision = z.infer<typeof reportDecisionSchema>;
 
@@ -665,6 +667,8 @@ export const designLibraryEntrySchema = z.object({
   reportCount: z.number().int().nonnegative().optional(),
   /** A confirmed baseline an active implementation page of the task has not synced yet. */
   needsDevSync: z.boolean().optional(),
+  lastActor: stateActorSchema.optional(),
+  delivery: designDeliverySchema.nullable().optional(),
 });
 export type DesignLibraryEntryView = z.infer<typeof designLibraryEntrySchema>;
 
@@ -946,7 +950,7 @@ export const designLibraryUpdateMetaInputSchema = z.object({
   noteId: z.string().max(160).nullable().optional(),
   taskIds: z.array(z.string().max(160)).max(50).optional(),
   title: z.string().trim().min(1).max(200).optional(),
-  lifecycleState: z.enum(["drafting", "in_review", "approved", "revising"]).optional(),
+  lifecycleState: designLifecycleStateSchema.optional(),
   archived: z.boolean().nullable().optional(),
 });
 export const designLibraryUpdateMetaOutputSchema = z.object({
@@ -956,7 +960,7 @@ export const designLibraryUpdateMetaOutputSchema = z.object({
   poolId: z.string().max(512).nullable().optional(),
   noteId: z.string().max(160).nullable().optional(),
   taskIds: z.array(z.string().max(160)).optional(),
-  lifecycleState: z.enum(["drafting", "in_review", "approved", "revising"]).optional(),
+  lifecycleState: designLifecycleStateSchema.optional(),
   archived: z.boolean().optional(),
   updatedAt: z.string().optional(),
 });

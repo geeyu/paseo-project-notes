@@ -63,7 +63,11 @@ export function designKeyFor(workspaceRoot: string, designKey?: string): string 
 }
 
 export function designDir(workspaceRoot: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): string {
-  return path.join(designRoot(workspaceRoot, designKey, env), assertValidDesignSlug(slug));
+  const safeSlug = assertValidDesignSlug(slug);
+  const root = designRoot(workspaceRoot, designKey, env);
+  const target = path.join(root, safeSlug);
+  if (!within(root, target)) throw new PathError(`Design slug escapes root: ${slug}`);
+  return target;
 }
 
 /** Whether this workspace's key folder has been initialized (canvas.json present). */

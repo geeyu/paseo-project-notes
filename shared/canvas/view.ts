@@ -8,6 +8,7 @@ import type {
   Manifest,
   RevisionChangeItem,
   Stage,
+  WorkflowTransitionAudit,
 } from "./design";
 import { revisionIdSchema } from "./design";
 import type { ArtboardView, DevAgent } from "./rpc";
@@ -77,8 +78,20 @@ export function blockingOpenDecisions(workflow: DesignWorkflowFile): DesignDecis
 
 /** A confirmed baseline that at least one active implementation page has not received yet. */
 export function needsDevSyncOf(workflow: DesignWorkflowFile, devAgents: readonly DevAgent[]): boolean {
-  if (workflow.state !== "approved" || !workflow.activeBaseline) return false;
+  if ((workflow.state !== "approved" && workflow.state !== "implementing") || !workflow.activeBaseline) return false;
   return devAgents.some((agent) => agent.syncedVersion !== workflow.activeBaseline);
+}
+
+/** Latest automatic transition that led to the current state, when undoable by the user. */
+export function latestReconcilerTransition(workflow: DesignWorkflowFile): WorkflowTransitionAudit | null {
+  if (workflow.lastActor !== "reconciler") return null;
+  const history = workflow.stateHistory;
+  if (!history?.length) return null;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const entry = history[i]!;
+    if (entry.actor === "reconciler" && entry.to === workflow.state) return entry;
+  }
+  return null;
 }
 
 /** A freshly created design whose only page is the empty starter placeholder, not a real screen yet. */

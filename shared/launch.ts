@@ -1,7 +1,7 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { designLifecycleStateSchema } from "./canvas/design";
-import { statusSchema, workTypeSchema } from "./schema";
+import { designDeliverySchema, designLifecycleStateSchema, stateActorSchema } from "./canvas/design";
+import { statusSchema, taskOriginSchema, workTypeSchema } from "./schema";
 
 const optionSchema = z.object({ id: z.string(), label: z.string() });
 const modelSchema = optionSchema.extend({
@@ -135,17 +135,27 @@ export const launchAgentSchema = z.object({
   title: z.string().nullable(), provider: z.string(), status: z.string(),
   archivedAt: z.string().nullable(), createdAt: z.string(), updatedAt: z.string(),
 });
+export const chatNoteSchema = z.object({
+  projectId: z.string(),
+  itemId: z.string(),
+  title: z.string(),
+  status: statusSchema,
+  workType: workTypeSchema.nullable(),
+  origin: taskOriginSchema.optional(),
+  hasSnapshot: z.boolean().optional(),
+});
 /**
- * The note a workspace is linked to, for the chat footer Paseo 0.21 renders under every conversation. A workspace the
- * plugin launched or bound has a record; any other Space answers null and the footer offers to bind one.
+ * The note(s) a workspace is linked to, for the chat footer Paseo 0.21+ renders under every conversation.
+ * Merges `links.json` (`space_task`) and legacy launch journals so Agent-created and reconciler-registered
+ * tasks appear immediately alongside multi-task switching.
  */
 export const workspaceNoteRpc = defineRpc({
   name: "project-notes.workspace-note",
   input: z.object({ workspaceId: z.string().min(1).max(512) }),
   output: z.object({
-    note: z.object({
-      projectId: z.string(), itemId: z.string(), title: z.string(), status: statusSchema, workType: workTypeSchema.nullable(),
-    }).nullable(),
+    note: chatNoteSchema.nullable(),
+    /** All active (non-deleted) tasks linked to this Space, newest updated first; `note` equals `notes[0] ?? null`. */
+    notes: z.array(chatNoteSchema).optional(),
     /** Newest design attached to this Space (via links.json or legacy ws-hash), even when no task is bound. */
     spaceDesign: z.object({
       key: z.string(),
@@ -157,12 +167,13 @@ export const workspaceNoteRpc = defineRpc({
       openDecisions: z.number().int().nonnegative().optional(),
       openComments: z.number().int().nonnegative().optional(),
       needsDevSync: z.boolean().optional(),
+      lastActor: stateActorSchema.optional(),
     }).nullable().optional(),
     /** Total designs currently attached to this Space. */
     spaceDesignCount: z.number().int().nonnegative().optional(),
   }),
 });
-export type ChatNote = NonNullable<z.infer<typeof workspaceNoteRpc.output>["note"]>;
+export type ChatNote = z.infer<typeof chatNoteSchema>;
 export type SpaceDesignSummary = NonNullable<z.infer<typeof workspaceNoteRpc.output>["spaceDesign"]>;
 /** A Paseo workspace that can be linked to a note: what the picker shows. */
 export const bindableWorkspaceSchema = z.object({
@@ -252,6 +263,8 @@ const designDetailSchema = z.object({
   reportCount: z.number().int().nonnegative().optional(),
   /** A new baseline is confirmed but an active implementation page of the task has not received it yet. */
   needsDevSync: z.boolean().optional(),
+  lastActor: stateActorSchema.optional(),
+  delivery: designDeliverySchema.nullable().optional(),
   /** Artboards grouped by their stage for direct deep links from the task detail (capped at 24 artboards). */
   stageArtboards: z.array(designStageArtboardSchema).optional(),
   /** Attached reports for direct deep links from the task detail (capped at 10 reports). */

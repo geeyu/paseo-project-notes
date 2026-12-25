@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { AdminService, getAdminSchemaManifest } from "./admin-service";
 import { runMcpStdio } from "./mcp-stdio";
+import { StateReconciler } from "./reconciler";
 import { CliError, type CliDeps, type ParsedArgs } from "./cli";
 import { linkEntityTypeSchema, linkRelationSchema, linkRoleSchema } from "../shared/links";
 import { designArchetypeSchema, designLifecycleStateSchema } from "../shared/canvas/design";
@@ -24,6 +25,7 @@ export const ADMIN_COMMANDS = new Set([
   "space",
   "link",
   "migrate",
+  "reconcile",
   "meta",
   "setup",
   "mcp",
@@ -54,6 +56,9 @@ export const ADMIN_VALUE_OPTIONS = [
   "query",
   "design",
   "theme",
+  "commit",
+  "branch",
+  "summary",
 ] as const;
 
 export const ADMIN_FLAG_OPTIONS = [
@@ -81,6 +86,7 @@ export const ADMIN_USAGE = `Management API CLI commands (v0.22+, all support --j
   notes link <ls|add|rm> [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--role primary|reference] [--json]
   notes report <publish|list|stop|serve> [options]
   notes migrate [--dry-run|--apply] [--json]
+  notes reconcile [--all|--workspace <id>] [--dry-run|--apply] [--json]
   notes meta schema [--json]
   notes mcp
 
@@ -668,11 +674,23 @@ export async function runAdminCli(
       emit(`${data.designId}: ${data.errors} error(s), ${data.warnings} warning(s)`, data);
       return data.errors > 0 ? 1 : 0;
     }
-    if (["submit-review", "start-revision", "archive", "unarchive"].includes(action)) {
+    if (["submit-review", "start-revision", "implementing", "delivered", "archive", "unarchive"].includes(action)) {
       const id = args.positionals[1] ?? args.values.get("design") ?? args.values.get("slug");
       if (!id) throw new CliError(`design ${action} requires <designId|slug>`);
-      const mapped = action.replace("-", "_") as "submit_review" | "start_revision" | "archive" | "unarchive";
-      const data = await service.transitionDesign({ designId: id, action: mapped, reason: args.values.get("reason") }, ctx);
+      const mapped = action === "implementing"
+        ? "start_implementing"
+        : action === "delivered"
+          ? "mark_delivered"
+          : action.replace("-", "_") as "submit_review" | "start_revision" | "archive" | "unarchive";
+      const data = await service.transitionDesign({
+        designId: id,
+        action: mapped,
+        reason: args.values.get("reason"),
+        commit: args.values.get("commit"),
+        branch: args.values.get("branch"),
+        taskId: args.values.get("task"),
+        summary: args.values.get("summary"),
+      }, ctx);
       emit(`Design ${id} -> ${action}`, data);
       return 0;
     }
@@ -798,6 +816,27 @@ export async function runAdminCli(
       return 0;
     }
     throw new CliError(`Unknown link action: ${action}`);
+  }
+
+  if (args.command === "reconcile") {
+    const dryRun = args.flags.has("dry-run") || !args.flags.has("apply");
+    const workspaceId = args.values.get("workspace");
+    const reconciler = new StateReconciler({
+      boards: service.boards,
+      taxonomy: service.taxonomy,
+      links: service.links,
+      env: deps.env,
+    });
+    const report = workspaceId
+      ? await reconciler.reconcileWorkspace({ workspaceId, trigger: "manual", dryRun })
+      : await reconciler.reconcileAll({ dryRun });
+    const header = `${dryRun ? "[DRY-RUN] " : ""}Reconcile (${report.scope}): checked ${report.checkedTasks} task(s), ${report.checkedDesigns} design(s) -> ${report.changedCount} change(s)`;
+    const lines = [
+      header,
+      ...report.actions.map(a => `  [${a.entity}:${a.action}] ${a.id} (${a.title})${a.from || a.to ? ` ${a.from ?? ""} -> ${a.to ?? ""}` : ""} — ${a.reason}`),
+    ];
+    emit(lines.join("\n"), report);
+    return 0;
   }
 
   throw new CliError(`Unknown admin command: ${args.command}`);

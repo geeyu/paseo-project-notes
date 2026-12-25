@@ -23,6 +23,7 @@ import {
 } from "../../shared/canvas/rpc";
 import { commentsPrompt, newDesignPrompt } from "../../shared/canvas/prompts";
 import { COMPARE_OPACITIES, starterDraftPrompt } from "../../shared/canvas/view";
+import { reopenDecisionRpc, undoReconcileDesignRpc } from "../../shared/reconcile";
 import { HOST_CAPS, PROTOCOL_MARK, RUNTIME_REV, type RuntimeCommand } from "../../shared/canvas/runtime-protocol";
 
 import { MobileMoreMenu, MobileNavDrawer, type MobileMoreAction } from "./mobile-drawer";
@@ -1013,6 +1014,36 @@ function MobileCanvasPanelBody({
         }}
         onOpenReport={openReport}
         onResolveDecision={resolveDecisionRpc}
+        actionBusy={actionBusy}
+        onReopenDecision={async (decisionId) => {
+          if (!activeSlug || actionBusy) return;
+          setActionBusy(`reopen:${decisionId}`);
+          try {
+            await callRpc(reopenDecisionRpc, { workspaceId, slug: activeSlug, decisionId });
+            await refresh();
+          } catch (failure) {
+            const message = t("actionFailed", { error: describeError(failure) });
+            toast.error(message);
+            notify("error", message);
+          } finally {
+            setActionBusy(null);
+          }
+        }}
+        onUndoReconcile={async () => {
+          if (!activeSlug || actionBusy) return;
+          setActionBusy("undo-reconcile");
+          try {
+            const res = await callRpc(undoReconcileDesignRpc, { workspaceId, slug: activeSlug, reopenDecisions: true }) as { restoredState: string };
+            await refresh();
+            toast.show(t("overviewUndoSuccess", { state: res.restoredState }), { variant: "success" });
+          } catch (failure) {
+            const message = t("actionFailed", { error: describeError(failure) });
+            toast.error(message);
+            notify("error", message);
+          } finally {
+            setActionBusy(null);
+          }
+        }}
       />
     );
   }
@@ -1037,6 +1068,8 @@ function MobileCanvasPanelBody({
     if (workflow.state === "drafting") return t("statusDraft");
     if (workflow.state === "in_review") return t("statusInReview");
     if (workflow.state === "revising") return t("statusRevising", { version: workflow.workingVersion });
+    if (workflow.state === "delivered") return t("statusDelivered", { version: workflow.activeBaseline ?? workflow.workingVersion });
+    if (workflow.state === "implementing") return t("statusImplementing", { version: workflow.activeBaseline ?? workflow.workingVersion });
     return t("statusApproved", { version: workflow.activeBaseline ?? workflow.workingVersion });
   })();
 
@@ -1128,7 +1161,7 @@ function MobileCanvasPanelBody({
         },
       });
     }
-    if (!isReadOnly && workflow?.state === "approved") {
+    if (!isReadOnly && (workflow?.state === "approved" || workflow?.state === "implementing" || workflow?.state === "delivered")) {
       actions.push({ key: "start-revision", label: t("menuStartRevision"), icon: "PenLine", disabled: actionBusy !== null, onPress: () => void runStartRevision() });
     }
     if (!isReadOnly && workflow?.state === "revising") {

@@ -38,7 +38,7 @@ export interface DesignBadge {
  */
 export function designStatusBadge(status?: DesignStatus | null): DesignBadge | null {
   if (!status?.lifecycleState) return null;
-  if (status.lifecycleState === "approved" && status.needsDevSync) {
+  if ((status.lifecycleState === "approved" || status.lifecycleState === "implementing") && status.needsDevSync) {
     return { label: t("designs.pillNeedsSync", { version: status.activeBaseline ?? status.workingVersion ?? "" }), tone: "info" };
   }
   if (status.lifecycleState === "in_review") {
@@ -47,6 +47,12 @@ export function designStatusBadge(status?: DesignStatus | null): DesignBadge | n
   }
   if (status.lifecycleState === "revising") {
     return { label: t("designs.pillRevising", { version: status.workingVersion ?? "" }), tone: "info" };
+  }
+  if (status.lifecycleState === "delivered") {
+    return { label: t("designs.pillDelivered"), tone: "success" };
+  }
+  if (status.lifecycleState === "implementing") {
+    return { label: t("designs.pillImplementing"), tone: "accent" };
   }
   if (status.lifecycleState === "approved") {
     return { label: t("designs.pillApproved", { version: status.activeBaseline ?? status.workingVersion ?? "" }), tone: "success" };
