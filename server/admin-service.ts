@@ -54,19 +54,19 @@ export const ADMIN_TOOL_DESCRIPTIONS = {
   pm_query:
     "List and filter projects, repos, tasks (WorkNodes with parentId/autoSummary/snapshot), ideas (inbox WorkNodes), global prompts, designs, spaces, links, reports, or active read-only shares.",
   pm_get:
-    "Read full details, body/manifest, task hierarchy (ancestors, children, progress rollup), Space task tree & linked designs, workflow/decisions, open comments, reports, baseline/revision diff (`include: [\"diff\"]`, `diffFrom`, `diffTo`), and bidirectional links for one project, task, idea, prompt, design, or Space.",
+    "Read full details, body/manifest, task hierarchy (ancestors, children, progress rollup), Space task tree & linked designs, workflow/decisions, open comments, reports, baseline/revision diff (`include: [\"diff\"]`, `diffFrom`, `diffTo`), and bidirectional links for one project, task, idea, prompt, design, or Space. Accepts full UUIDs or unique 8+ hex char prefixes for tasks, ideas, and prompts.",
   pm_project:
     "Create, update, bind code repositories to, or delete logical projects (pools), or call `action: \"ensure_space\"` to bind/auto-create/switch the logical project of a Space (`confidence: \"high\"` auto-applies with a 1-click undo card; `\"low\"` emits a 1-click confirmation card when already bound elsewhere). Projects may hold 0 repositories for pure planning/design domains. Refuses deleting a project with active tasks or linked designs (PROJECT_IN_USE).",
   pm_task:
-    "Manage unified infinite-depth WorkNode tasks: `create` (supports `parentId`, `status: inbox|todo|doing|done`, `autoSummary`, `snapshot`, `linkDesignIds`; defaults `bindCurrentSpace=true` in active Paseo Spaces and auto-inherits project `poolId` from parent task or Space), `update` (supports `parentId` cycle-checked & `autoSummary`), `transition` (atomically updates `status` + `autoSummary` + `snapshot`), `reparent` (`mode: set_parent | promote | demote` with cycle guards), `delete`, and `restore`. Supports optimistic concurrency (`expectedRevision`) and idempotency (`requestId`).",
+    "Manage unified infinite-depth WorkNode tasks (accepts full UUIDs or unique 8+ hex char prefixes for `id`, `parentId`, `targetSiblingId`): `create` (supports `parentId`, nested `children[]` batch creation up to 30 total nodes & depth 5, `status: inbox|todo|doing|done`, `autoSummary`, `snapshot` with auto-filled optional `updatedAt`/`source`, `linkDesignIds`; defaults `bindCurrentSpace=true` in active Paseo Spaces and auto-inherits project `poolId`), `update` (incrementally merges `snapshot` fields, cycle-checked `parentId`, `autoSummary`, `force`), `transition` (atomically updates `status` + `autoSummary` + incrementally merged `snapshot`), `reparent` (`mode: set_parent | promote | demote` with cycle guards), `delete`, and `restore`. Supports optimistic concurrency (`expectedRevision`) and idempotency (`requestId`).",
   pm_idea_prompt:
-    "Capture or archive inbox WorkNode ideas (`idea_create` / `idea_archive`), promote an idea in-place to a `todo` task keeping the same UUID (`idea_to_task`, set `keepIdea=true` only to duplicate) or into a standalone design (`idea_to_design`), or manage and render decoupled global prompt templates (`{{var}}`) backed by PromptStore.",
+    "Capture or archive inbox WorkNode ideas (`idea_create` / `idea_archive`), promote an idea in-place to a `todo` task keeping the same UUID (`idea_to_task`, set `keepIdea=true` only to duplicate) or into a standalone design (`idea_to_design`), or manage and render decoupled global prompt templates (`{{var}}`) backed by PromptStore. Accepts full UUIDs or unique 8+ hex char prefixes.",
   pm_link:
-    "Link, unlink, or list M:N relationships in links.json (`space_project`, `design_task`, `design_project`, `design_space`, `space_task`, `idea_origin`), or run `sync_space_to_task` to attach all designs of a Space to a task without moving files.",
+    "Link, unlink, or list M:N relationships in links.json (`space_project`, `design_task`, `design_project`, `design_space`, `space_task`, `idea_origin`), or run `sync_space_to_task` (accepts full UUID or 8+ hex char taskId prefix) to attach all designs of a Space to a task without moving files.",
   design_create:
-    "Create a standalone or linked design (`archetype`: `diagram` for single SVG/flowchart/ER, `spec` for architecture/DB/API, `ui` for interactive screens; optional `theme` preset and spatial `connections`/`storyOrder`) in an independent `dsn-<id>` folder inside the plugin library. Does NOT require a task or repository; automatically binds to the current Space (`bindCurrentSpace=true`) so it appears immediately in the chat footer. NEVER create a `design/` folder inside a business repository.",
+    "Create a standalone or linked design (`archetype`: `diagram` for single SVG/flowchart/ER, `spec` for architecture/DB/API, `ui` for interactive screens; optional `theme` preset, spatial `connections`/`storyOrder`, and `taskIds` accepting full UUIDs or 8+ hex char prefixes) in an independent `dsn-<id>` folder inside the plugin library. Does NOT require a task or repository; automatically binds to the current Space (`bindCurrentSpace=true`) so it appears immediately in the chat footer. NEVER create a `design/` folder inside a business repository.",
   design_mutate:
-    "Perform collaboration updates inside a design: `add_decision` (never overwrites user-resolved decisions), `record_change`, `add_report` (markdown/html/compare), `resolve_comments`, `set_tweaks`, `add_reference` (compresses screenshot to WebP), or `rename`.",
+    "Perform collaboration updates inside a design: `add_decision` (never overwrites user-resolved decisions), `converge_decision` (settles open decisions with evidence without overwriting human resolutions), `record_change`, `add_report` (markdown/html/compare), `resolve_comments`, `set_tweaks`, `add_reference` (compresses screenshot to WebP), or `rename`.",
   design_check:
     "Run deterministic HTML5/CSS/SVG/a11y checks over a design's artboards and local stylesheets (offline self-containment, duplicate page chrome in diagram/spec, SVG geometry/overflow/crossing/overlap, unlabeled button controls, data-dc-id anchors, 390px phone reflow, APCA/WCAG/OKLCH token contrast, reduced-motion, font size >= 12px). Supports optional `categories` and `artboardId` filters. Fix all errors before submitting for review.",
   design_transition:
@@ -78,10 +78,13 @@ export type AdminToolName = keyof typeof ADMIN_TOOL_DESCRIPTIONS;
 
 export {
   AdminError,
+  resolvePromptId,
+  resolveTaskId,
   type AdminContext,
   type EnrichedDesignRecord,
   type TaskTransitionEvent,
 } from "./admin/read-queries";
+export { syncSingleTaskDesignsToPool } from "./admin/board-ops";
 export type { MigrateHistoricalOptions, MigrateHistoricalResult } from "./admin/migration";
 
 export interface AdminServiceDeps {

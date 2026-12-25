@@ -510,7 +510,7 @@ describe("Notion × Paseo Autoflow & Space Inbox Invariants", () => {
       expect(quietSnap.needsYou).toEqual([]);
       expect(quietSnap.totals.needsYouCount).toBe(0);
       expect(quietSnap.spaces).toHaveLength(1);
-      expect(quietSnap.spaces[0]!.items).toEqual([]);
+      expect(quietSnap.spaces[0]!.linkedTasks).toEqual([]);
 
       // 2. Populate hierarchical tasks, bidirectional designs, and blocking signals.
       await links.setSpaceProject("wks_web", poolWeb);
@@ -704,10 +704,6 @@ describe("Notion × Paseo Autoflow & Space Inbox Invariants", () => {
         title: "Core Space",
         poolId: poolCore,
         poolName: "Core API",
-        checklistOpen: 0,
-        checklistDone: 0,
-        checklistSuggested: 0,
-        items: [],
         attention: "permission",
         summaryDigest: { text: "Optimized query latency by 40%", headCommit: "abc9999" },
       });
@@ -743,8 +739,6 @@ describe("Notion × Paseo Autoflow & Space Inbox Invariants", () => {
         needsYouCount: 4,
         activeSpaces: 2,
         activeTasks: 3,
-        activeSpacesWithChecklist: 0,
-        openChecklistItems: 0,
         todoTasks: 2,
         doingTasks: 1,
         doneTasks: 0,

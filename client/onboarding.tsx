@@ -32,7 +32,7 @@ interface CheckLine {
   action?: { label: string; onPress(): void };
 }
 
-/** Repository binding checklist in the first-run guide: every missing item names its reason and entry. */
+/** Repository binding checklist in the first-run guide: shows readiness and direct entry to project management. */
 export function ConfigChecklist({ theme, onManage }: { theme: PluginTheme; onManage?(): void }) {
   const { colors } = theme;
   const readTaxonomy = useRpc(readTaxonomyRpc);
@@ -57,8 +57,8 @@ export function ConfigChecklist({ theme, onManage }: { theme: PluginTheme; onMan
 
   return <View style={{ gap: space.xs }}>
     <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("onboarding.checklistTitle")}</Text>
-    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("onboarding.checklistSubtitle")}</Text>
-    {pending ? <Skeleton theme={theme} rows={3} /> : failed ? <Banner theme={theme} tone="danger"
+    <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("onboarding.v2ChecklistSubtitle")}</Text>
+    {pending ? <Skeleton theme={theme} rows={2} /> : failed ? <Banner theme={theme} tone="danger"
       message={t("onboarding.loadFailed", { message: errorMessage(taxonomyQuery.error, "") })}
       action={{ label: t("onboarding.retry"), onPress: () => { void taxonomyQuery.refetch(); } }} />
       : lines.map(line => <View key={line.text} style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingVertical: space.xs, paddingHorizontal: space.sm,
@@ -74,8 +74,8 @@ export function ConfigChecklist({ theme, onManage }: { theme: PluginTheme; onMan
 }
 
 /**
- * Two-step first-run guide (project management with repository binding → first task) with the repository checklist.
- * Shows once on a fresh install; "skip" remembers the choice under `project-notes.onboarded`.
+ * First-run guide aligned with the Notion × Paseo unified WorkNode + Space Cockpit workflow.
+ * Shows once on a fresh install; dismissing remembers the choice under `project-notes.onboarded`.
  */
 export function OnboardingGuide({ theme, onManage, onNewTask, manualOpen = false, onManualClose }: {
   theme: PluginTheme;
@@ -108,7 +108,11 @@ export function OnboardingGuide({ theme, onManage, onNewTask, manualOpen = false
     queryFn: () => readTaxonomy({}),
   });
   const dashboard = dashboardQuery.data;
-  const hasTasks = Boolean(dashboard && "boards" in dashboard && dashboard.boards?.some(board => board.items.some(item => item.kind === "task" && item.deletedAt === null)));
+  const hasTasks = Boolean(
+    dashboard && "boards" in dashboard && dashboard.boards?.some(
+      board => board.items.some(item => (item.kind === "task" || item.kind === "idea") && item.deletedAt === null),
+    ),
+  );
   const hasBoundPool = Boolean(taxonomyQuery.data?.pools.some(pool => pool.repoIds.length > 0));
   const loaded = dashboardQuery.isSuccess && taxonomyQuery.isSuccess;
   const visible = manualOpen || (open && loaded && !hasTasks && !hasBoundPool);
@@ -117,36 +121,45 @@ export function OnboardingGuide({ theme, onManage, onNewTask, manualOpen = false
     if (open && !manualOpen && loaded && (hasTasks || hasBoundPool)) { markOnboarded(); setOpen(false); }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- only a completed lookup decides to retire the guide
   }, [open, manualOpen, loaded, hasTasks, hasBoundPool]);
-  const steps: Array<{ title: string; body: string; actions: Array<{ label: string; onPress(): void }> }> = [
+
+  const steps: Array<{ icon: string; title: string; body: string; actions?: Array<{ label: string; onPress(): void }> }> = [
     {
-      title: t("onboarding.step1Title"),
-      body: t("onboarding.step1Body"),
+      icon: "FolderTree",
+      title: t("onboarding.v2Step1Title"),
+      body: t("onboarding.v2Step1Body"),
       actions: [{ label: t("onboarding.step1Action"), onPress: manage }],
     },
     {
-      title: t("onboarding.step3Title"),
-      body: t("onboarding.step3Body"),
+      icon: "ListTree",
+      title: t("onboarding.v2Step2Title"),
+      body: t("onboarding.v2Step2Body"),
       actions: [{ label: t("onboarding.step3Action"), onPress: () => { dismiss(); onNewTask?.(); } }],
     },
+    {
+      icon: "LayoutDashboard",
+      title: t("onboarding.v2Step3Title"),
+      body: t("onboarding.v2Step3Body"),
+    },
   ];
+
   return <Modal title={t("onboarding.title")} open={visible} onOpenChange={value => { if (!value) dismiss(); }}>
     <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{t("onboarding.subtitle")}</Text>
+      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{t("onboarding.v2Subtitle")}</Text>
       <View style={{ gap: space.xs }}>
-        {steps.map((step, index) => <View key={step.title} style={{ flexDirection: "row", gap: space.sm, paddingVertical: space.xs, borderTopWidth: index === 0 ? 0 : hairline, borderTopColor: colors.border }}>
-          <View style={{ width: 22, height: 22, borderRadius: radius.full, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, "accent", "soft") }}>
-            <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "700" }}>{index + 1}</Text>
+        {steps.map((step, index) => <View key={step.title} style={{ flexDirection: "row", gap: space.sm, paddingVertical: space.xs + 2, borderTopWidth: index === 0 ? 0 : hairline, borderTopColor: colors.border }}>
+          <View style={{ width: 24, height: 24, borderRadius: radius.full, alignItems: "center", justifyContent: "center", backgroundColor: toneColor(theme, "accent", "soft") }}>
+            <Icon name={step.icon} size={13} color={toneColor(theme, "accent", "mark")} />
           </View>
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
             <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{step.title}</Text>
             <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{step.body}</Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2, marginTop: space.xs }}>
+            {step.actions?.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs + 2, marginTop: space.xs }}>
               {step.actions.map(action => <Button key={action.label} theme={theme} size="sm" variant="secondary" label={action.label} onPress={action.onPress} />)}
-            </View>
+            </View> : null}
           </View>
         </View>)}
       </View>
-      <ConfigChecklist theme={theme} />
+      <ConfigChecklist theme={theme} onManage={onManage ? manage : undefined} />
       <View style={{ flexDirection: "row", gap: space.sm, flexWrap: "wrap" }}>
         <Button theme={theme} label={t("onboarding.finish")} variant="primary" grow onPress={onManage ? manage : dismiss} />
         <Button theme={theme} label={t("onboarding.dismiss")} variant="ghost" onPress={dismiss} />

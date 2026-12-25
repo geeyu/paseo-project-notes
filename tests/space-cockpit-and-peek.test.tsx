@@ -291,11 +291,7 @@ function makeSampleInbox(tasks = makeSampleTasks()): SpaceInboxSnapshot {
     agentStatus: "idle",
     attention: null,
     archived: false,
-    checklistOpen: 0,
-    checklistDone: 0,
-    checklistSuggested: 0,
     summaryDigest: { text: "已完成树形模型与设计稿映射", at: "2026-12-25T10:00:00.000Z" },
-    items: [],
     linkedTasks: tasks,
     linkedDesigns: [
       {
@@ -322,11 +318,7 @@ function makeSampleInbox(tasks = makeSampleTasks()): SpaceInboxSnapshot {
     agentStatus: "running",
     attention: null,
     archived: false,
-    checklistOpen: 0,
-    checklistDone: 0,
-    checklistSuggested: 0,
     summaryDigest: { text: "实验分流已上线灰度", at: "2026-12-25T09:30:00.000Z" },
-    items: [],
     linkedTasks: [
       {
         projectId: "__inbox__",
@@ -376,8 +368,6 @@ function makeSampleInbox(tasks = makeSampleTasks()): SpaceInboxSnapshot {
       needsYouCount: 1,
       activeSpaces: 2,
       activeTasks: 5,
-      activeSpacesWithChecklist: 0,
-      openChecklistItems: 0,
       inboxTasks: 0,
       todoTasks: 2,
       doingTasks: 3,

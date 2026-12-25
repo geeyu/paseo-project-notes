@@ -19,7 +19,7 @@ import { parseArgs as nodeParseArgs, promisify } from "node:util";
 import { z } from "zod";
 import {
   BOARD_FILE_LIMIT_BYTES, BODY_MAX_LENGTH, dueSchema, getInboxDescription, INBOX_PROJECT_ID, OVERVIEW_LIMIT_BYTES, fieldsSchema, kindSchema, statusSchema,
-  type BoardItem, type BoardProject, type NoteFields, type WriteBoardInput,
+  type BoardItem, type BoardProject, type LockableTaskField, type NoteFields, type WriteBoardInput,
 } from "../shared/schema";
 import { addDays, localDay, normalizeTags } from "../shared/organize";
 import { BoardStore, defaultStorageRoot, paseoHome } from "./store";
@@ -311,14 +311,29 @@ function describeUnavailable(unavailable: Unavailable, nameOf: (projectId: strin
 
 async function projectsWithInbox(deps: CliDeps): Promise<BoardProject[]> { return [inbox(), ...(await deps.loadProjects())]; }
 
+const PREFIX_ID_RE = /^[0-9a-f]{8}[0-9a-f-]{0,28}$/i;
+
 async function locateItem(id: string, args: ParsedArgs, deps: CliDeps, projects: BoardProject[]): Promise<{ item: BoardItem; project: BoardProject }> {
-  if (!z.string().uuid().safeParse(id).success) throw new CliError(t("cli.invalidNoteId", { id }));
+  const isUuid = z.string().uuid().safeParse(id).success;
+  if (!isUuid && !PREFIX_ID_RE.test(id)) throw new CliError(t("cli.invalidNoteId", { id }));
   const nameOf = (projectId: string) => projects.find(p => p.id === projectId) ?? { id: projectId, name: t("serverStore.historicalProject", { id: projectId.slice(-8) }), path: "" };
   if (args.values.has("project")) {
     const project = await resolveCliProject(args.values.get("project"), projects.filter(p => p.id !== INBOX_PROJECT_ID), deps);
-    const item = (await deps.store.read(project.id)).items.find(x => x.id === id);
-    if (!item) throw new CliError(t("cli.noteMissingInProject", { project: project.name, id }));
-    return { item, project };
+    const matches = (await deps.store.read(project.id)).items.filter(x => (isUuid ? x.id === id : x.id.toLowerCase().startsWith(id.toLowerCase())));
+    if (matches.length === 0) throw new CliError(t("cli.noteMissingInProject", { project: project.name, id }));
+    if (matches.length > 1) throw new CliError(`Ambiguous task id prefix "${id}": ${matches.map(m => m.id).join(", ")}`);
+    return { item: matches[0]!, project };
+  }
+  if (!isUuid) {
+    const matches = await deps.store.findItemsByPrefix(id, { includeDeleted: true, limit: 5 }).catch(() => []);
+    if (matches.length === 1) {
+      const hit = matches[0]!;
+      return { item: hit.item, project: nameOf(hit.projectId) };
+    }
+    if (matches.length > 1) {
+      throw new CliError(`Ambiguous task id prefix "${id}": ${matches.map(m => m.item.id).join(", ")}`);
+    }
+    throw new CliError(t("cli.noteNotFound", { id, hint: "" }));
   }
   const { boards, unavailable } = await readEveryBoard(deps, projects);
   for (const board of boards) {
@@ -396,6 +411,7 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
       pinned: args.flags.has("pinned"),
       due: parseDue(args.values.get("due")) ?? null,
       tags: normalizeTags((args.values.get("tags") ?? "").split(",")),
+      lastActor: deps.env.PASEO_AGENT_ID ? "agent" : "user",
     });
     const requestId = args.values.get("request-id") ?? `cli-${randomUUID()}`;
     const result = await deps.store.write({ projectId: project.id, requestId, operation: { type: "create", fields } });
@@ -416,9 +432,10 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
       return 0;
     }
     const requestId = args.values.get("request-id") ?? `cli-${randomUUID()}`;
+    const targetId = item.id;
     let operation: WriteBoardInput["operation"];
-    if (args.command === "delete") operation = { type: "delete", id, expectedRevision: item.revision };
-    else if (args.command === "restore") operation = { type: "restore", id, expectedRevision: item.revision };
+    if (args.command === "delete") operation = { type: "delete", id: targetId, expectedRevision: item.revision };
+    else if (args.command === "restore") operation = { type: "restore", id: targetId, expectedRevision: item.revision };
     else {
       const partial: Partial<NoteFields> = {};
       if (args.command === "done") partial.status = "done";
@@ -433,10 +450,23 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<nu
       const due = parseDue(args.values.get("due")); if (due !== undefined) partial.due = due;
       if (args.values.has("tags")) partial.tags = normalizeTags(args.values.get("tags")!.split(","));
       if (Object.keys(partial).length === 0) throw new CliError(t("cli.updateFieldRequired"));
-      operation = { type: "update", id, expectedRevision: item.revision, fields: fieldsSchema.partial().parse(partial) };
+      if (deps.env.PASEO_AGENT_ID && !args.flags.has("force") && item.kind === "task" && item.lockedFields?.length) {
+        const locked = new Set<LockableTaskField>(item.lockedFields);
+        if (partial.title !== undefined && partial.title !== item.title && locked.has("title")) {
+          throw new CliError("FORBIDDEN_AGENT_ACTION: Task field 'title' was explicitly locked by the user; pass --force only on explicit user instruction");
+        }
+        if (partial.status !== undefined && partial.status !== item.status && locked.has("status")) {
+          throw new CliError("FORBIDDEN_AGENT_ACTION: Task field 'status' was explicitly locked by the user; pass --force only on explicit user instruction");
+        }
+        if (partial.priority !== undefined && partial.priority !== item.priority && locked.has("priority")) {
+          throw new CliError("FORBIDDEN_AGENT_ACTION: Task field 'priority' was explicitly locked by the user; pass --force only on explicit user instruction");
+        }
+      }
+      partial.lastActor = deps.env.PASEO_AGENT_ID ? "agent" : "user";
+      operation = { type: "update", id: targetId, expectedRevision: item.revision, fields: fieldsSchema.partial().parse(partial) };
     }
     const result = await deps.store.write({ projectId: item.projectId, requestId, operation });
-    const updated = result.board.items.find(x => x.id === id)!;
+    const updated = result.board.items.find(x => x.id === targetId)!;
     emit(t(result.replayed ? "cli.updatedReplay" : "cli.updated", { item: formatItem(updated, project.name) }), { ...updated, projectName: project.name, replayed: result.replayed, requestId });
     return 0;
   }

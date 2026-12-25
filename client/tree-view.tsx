@@ -12,18 +12,25 @@ import { buildWorkTree, flattenWorkTree, type WorkTreeNode } from "../shared/tre
 import { DesignLine } from "./design";
 import { Button, Chip, EmptyState, IconButton, Spacer, fontSize, hairline, hue, isDarkTheme, radius, space, toneColor, withAlpha } from "./kit";
 import { LaunchChip, type LaunchLinks } from "./launch-ui";
-import { notePagePill } from "./space-panel";
-import { GroupHeader, MARK_HUES, PagePill, RollupPill, ScopeMark, StatusGlyph, WorkTypeBadge, itemKey, touch, type NoteActions } from "./ui";
+import { ReparentPicker } from "./primitives/reparent-picker";
+import { StatusGlyph, nextTaskStatus } from "./primitives/task-status";
+import { notePagePill } from "./space-page-helpers";
+import { AutoFlowUndoPill, GroupHeader, MARK_HUES, PagePill, RollupPill, ScopeMark, WorkTypeBadge, itemKey, touch, type NoteActions } from "./ui";
+import { useWorkbenchState } from "./workbench-state";
 
 export interface WorkTreeViewProps {
   theme: PluginTheme;
+  /** Host identifier used to persist collapse/grouping state in `WorkbenchStateStore`. */
+  hostId?: string;
   items: readonly BoardItem[];
+  /** Full item list for ReparentPicker so users can reparent across filtered subsets; defaults to `items`. */
+  allItems?: readonly BoardItem[];
   pools: readonly Pool[];
   poolOf: (item: BoardItem) => string;
   poolLabel: (item: BoardItem) => string;
   allowGroupByPool: boolean;
-  includeInbox: boolean;
-  onToggleIncludeInbox: () => void;
+  includeInbox?: boolean;
+  onToggleIncludeInbox?: () => void;
   selectedKey?: string | null;
   busyKey?: string | null;
   compact: boolean;
@@ -36,24 +43,20 @@ export interface WorkTreeViewProps {
   onCreateSubtask: (parent: BoardItem) => void;
   onPromote: (item: BoardItem) => void;
   onDemote: (item: BoardItem, orderedSiblingIds: readonly string[]) => void;
+  onReparent?: (item: BoardItem, nextParentId: string | null) => Promise<boolean> | void;
   onMore?: (item: BoardItem) => void;
   selectable?: boolean;
   selectedIds?: ReadonlySet<string> | null;
   onToggleSelect?: (id: string) => void;
 }
 
+type PagePillInfo = { stage: string; status: string; queuedPosition?: number };
+
 type TreeRowEntry =
   | { kind: "group"; key: string; poolId: string; title: string; count: number; doneCount: number; open: boolean }
   | { kind: "node"; key: string; node: WorkTreeNode<BoardItem>; siblingIds: readonly string[]; canDemote: boolean; showPoolTag: boolean }
   | { kind: "group-add"; key: string; poolId: string; title: string }
   | { kind: "footer-add"; key: string };
-
-const NEXT_STATUS: Record<TaskStatus, TaskStatus> = {
-  inbox: "todo",
-  todo: "doing",
-  doing: "done",
-  done: "todo",
-};
 
 const TreeRowItem = memo(function TreeRowItem({
   theme,
@@ -78,6 +81,7 @@ const TreeRowItem = memo(function TreeRowItem({
   onCreateSubtask,
   onPromote,
   onDemote,
+  onOpenReparent,
   onMore,
 }: {
   theme: PluginTheme;
@@ -97,11 +101,12 @@ const TreeRowItem = memo(function TreeRowItem({
   actions: NoteActions;
   launches?: LaunchLinks;
   design?: DesignStatus | null;
-  pagePill?: { stage: string; status: string; queuedPosition?: number } | null;
+  pagePill?: PagePillInfo | null;
   onOpenDesign?: (itemId: string) => void;
   onCreateSubtask: (parent: BoardItem) => void;
   onPromote: (item: BoardItem) => void;
   onDemote: (item: BoardItem, orderedSiblingIds: readonly string[]) => void;
+  onOpenReparent?: (item: BoardItem) => void;
   onMore?: (item: BoardItem) => void;
 }) {
   const { colors } = theme;
@@ -115,6 +120,7 @@ const TreeRowItem = memo(function TreeRowItem({
   const autoSummary = item.autoSummary?.trim() ?? "";
   const canPromote = node.depth > 0 || Boolean(item.parentId);
   const showDesktopQuick = !compact && !selectable && (hovered || selected);
+  const showAutoUndo = item.deletedAt === null && item.kind === "task" && Boolean(item.lastAutoTransition) && item.lastActor === "reconciler";
 
   const rowBg = selected
     ? toneColor(theme, "accent", "soft")
@@ -127,10 +133,14 @@ const TreeRowItem = memo(function TreeRowItem({
       ? withAlpha(colors.foreground, 0.06)
       : withAlpha(colors.border, 0.75);
 
-  const cycleStatus = () => {
+  const cycleStatus = useCallback(() => {
     if (busy) return;
-    actions.status(item, NEXT_STATUS[item.status]);
-  };
+    actions.status(item, nextTaskStatus(item.status));
+  }, [busy, actions, item]);
+
+  const handleOpenDesign = useCallback(() => {
+    onOpenDesign?.(item.id);
+  }, [onOpenDesign, item.id]);
 
   return (
     <View
@@ -218,7 +228,7 @@ const TreeRowItem = memo(function TreeRowItem({
           )}
         </View>
 
-        {/* Selection checkbox or clickable status glyph */}
+        {/* Selection checkbox or clickable shared StatusGlyph (zero nested Pressables) */}
         {selectable ? (
           <Pressable
             accessibilityRole="checkbox"
@@ -244,24 +254,18 @@ const TreeRowItem = memo(function TreeRowItem({
             </View>
           </Pressable>
         ) : (
-          <Pressable
-            testID={`tree-status-${item.id}`}
-            accessibilityRole="button"
-            accessibilityLabel={t("treeView.cycleStatus", { title: item.title })}
-            disabled={busy}
-            hitSlop={compact ? { top: 8, bottom: 8, left: 4, right: 4 } : { top: 4, bottom: 4, left: 2, right: 2 }}
-            onPress={cycleStatus}
-            style={({ pressed }) => ({
-              width: compact ? 30 : 24,
-              minHeight: compact ? 34 : 26,
-              alignItems: "center",
-              justifyContent: "center",
-              borderRadius: radius.sm,
-              opacity: pressed ? 0.65 : 1,
-            })}
-          >
-            <StatusGlyph theme={theme} status={item.status} size={16} />
-          </Pressable>
+          <View style={{ width: compact ? 30 : 24, minHeight: compact ? 34 : 26, alignItems: "center", justifyContent: "center" }}>
+            <StatusGlyph
+              testID={`tree-status-${item.id}`}
+              status={item.status}
+              theme={theme}
+              size={16}
+              disabled={busy}
+              minTouchSize={compact ? 30 : 24}
+              accessibilityLabel={t("treeView.cycleStatus", { title: item.title })}
+              onPress={cycleStatus}
+            />
+          </View>
         )}
 
         {/* Title, Rollup, AI summary & metadata */}
@@ -300,7 +304,7 @@ const TreeRowItem = memo(function TreeRowItem({
             </View>
           ) : null}
 
-          {showPoolTag || design || pagePill || launches ? (
+          {showPoolTag || design || pagePill || launches || showAutoUndo ? (
             <View style={[touch.through, { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }]}>
               {showPoolTag ? (
                 <View style={[touch.ignore, { flexDirection: "row", alignItems: "center", gap: 4 }]}>
@@ -315,7 +319,10 @@ const TreeRowItem = memo(function TreeRowItem({
               ) : launches ? (
                 <LaunchChip theme={theme} links={launches} itemId={item.id} />
               ) : null}
-              {design ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
+              {design ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? handleOpenDesign : undefined} /> : null}
+              {showAutoUndo ? (
+                <AutoFlowUndoPill theme={theme} item={item} busy={busy} compact={compact} onUndo={actions.undoAutoTransition} />
+              ) : null}
             </View>
           ) : null}
         </View>
@@ -332,6 +339,17 @@ const TreeRowItem = memo(function TreeRowItem({
               disabled={busy}
               onPress={() => onCreateSubtask(item)}
             />
+            {onOpenReparent ? (
+              <IconButton
+                theme={theme}
+                testID={`tree-reparent-${item.id}`}
+                icon="GitBranch"
+                size="sm"
+                label={t("reparent.action")}
+                disabled={busy}
+                onPress={() => onOpenReparent(item)}
+              />
+            ) : null}
             {canPromote ? (
               <IconButton
                 theme={theme}
@@ -391,16 +409,18 @@ const TreeRowItem = memo(function TreeRowItem({
   );
 });
 
-/** Notion-style infinite-depth WorkNode outline tree view with per-project grouping, rollups, and inline actions. */
+/** Notion-style infinite-depth WorkNode outline tree view with persisted collapse/grouping state, rollups, and ReparentPicker. */
 export function WorkTreeView({
   theme,
+  hostId = "default",
   items,
+  allItems,
   pools,
   poolOf,
   poolLabel,
   allowGroupByPool,
-  includeInbox,
-  onToggleIncludeInbox,
+  includeInbox: includeInboxProp,
+  onToggleIncludeInbox: onToggleIncludeInboxProp,
   selectedKey,
   busyKey,
   compact,
@@ -413,35 +433,58 @@ export function WorkTreeView({
   onCreateSubtask,
   onPromote,
   onDemote,
+  onReparent,
   onMore,
   selectable = false,
   selectedIds = null,
   onToggleSelect,
 }: WorkTreeViewProps) {
   const { colors } = theme;
-  const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
-  const [groupByPool, setGroupByPool] = useState(true);
+  const wb = useWorkbenchState(hostId);
+  const [reparentTarget, setReparentTarget] = useState<BoardItem | null>(null);
+
+  const includeInbox = includeInboxProp ?? wb.state.treeIncludeInbox;
+  const groupByPool = wb.state.treeGroupByPool;
+  const collapsedIds = useMemo(() => new Set(wb.state.treeCollapsedIds), [wb.state.treeCollapsedIds]);
+  const collapsedGroups = useMemo(() => new Set(wb.state.treeCollapsedGroupIds), [wb.state.treeCollapsedGroupIds]);
 
   const effectiveGrouped = allowGroupByPool && groupByPool;
 
+  const toggleIncludeInbox = useCallback(() => {
+    if (onToggleIncludeInboxProp) {
+      onToggleIncludeInboxProp();
+      return;
+    }
+    wb.patch({ treeIncludeInbox: !wb.store.getState().treeIncludeInbox });
+  }, [onToggleIncludeInboxProp, wb]);
+
+  const toggleGroupByPool = useCallback(() => {
+    wb.patch({ treeGroupByPool: !wb.store.getState().treeGroupByPool });
+  }, [wb]);
+
   const toggleNode = useCallback((id: string) => {
-    setCollapsedIds(current => {
-      const next = new Set(current);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  }, []);
+    wb.toggleCollapsedNode(id);
+  }, [wb]);
 
   const toggleGroup = useCallback((poolId: string) => {
-    setCollapsedGroups(current => {
-      const next = new Set(current);
-      if (next.has(poolId)) next.delete(poolId);
-      else next.add(poolId);
-      return next;
-    });
+    wb.toggleCollapsedGroup(poolId);
+  }, [wb]);
+
+  const handleOpenReparent = useCallback((item: BoardItem) => {
+    setReparentTarget(item);
   }, []);
+
+  const canReparent = Boolean(onReparent ?? actions.reparent);
+
+  // Precompute pagePill references per item so memoized rows keep stable prop references.
+  const pagePillById = useMemo(() => {
+    const map = new Map<string, PagePillInfo | null>();
+    if (!spaceOf) return map;
+    for (const item of items) {
+      map.set(item.id, notePagePill(spaceOf(item), item.id));
+    }
+    return map;
+  }, [items, spaceOf]);
 
   const { rows, allParentIds, groupPoolIds } = useMemo(() => {
     const out: TreeRowEntry[] = [];
@@ -449,6 +492,7 @@ export function WorkTreeView({
     const groupIds: string[] = [];
 
     const appendTree = (subset: readonly BoardItem[], showPoolTag: boolean) => {
+      const subsetIds = new Set(subset.map(entry => entry.id));
       const roots = buildWorkTree(subset);
       const collectParents = (nodes: readonly WorkTreeNode<BoardItem>[]) => {
         for (const n of nodes) {
@@ -462,17 +506,22 @@ export function WorkTreeView({
 
       const flat = flattenWorkTree(roots, collapsedIds);
       const siblingsByParent = new Map<string, string[]>();
+      const siblingIndexById = new Map<string, number>();
       for (const n of flat) {
-        const pid = n.item.parentId && subset.some(entry => entry.id === n.item.parentId) ? n.item.parentId : "__root__";
-        const list = siblingsByParent.get(pid);
-        if (list) list.push(n.item.id);
-        else siblingsByParent.set(pid, [n.item.id]);
+        const pid = n.item.parentId && subsetIds.has(n.item.parentId) ? n.item.parentId : "__root__";
+        let list = siblingsByParent.get(pid);
+        if (!list) {
+          list = [];
+          siblingsByParent.set(pid, list);
+        }
+        siblingIndexById.set(n.item.id, list.length);
+        list.push(n.item.id);
       }
 
       for (const n of flat) {
-        const pid = n.item.parentId && subset.some(entry => entry.id === n.item.parentId) ? n.item.parentId : "__root__";
+        const pid = n.item.parentId && subsetIds.has(n.item.parentId) ? n.item.parentId : "__root__";
         const sibs = siblingsByParent.get(pid) ?? [];
-        const idx = sibs.indexOf(n.item.id);
+        const idx = siblingIndexById.get(n.item.id) ?? 0;
         out.push({
           kind: "node",
           key: itemKey(n.item),
@@ -520,20 +569,102 @@ export function WorkTreeView({
     return { rows: out, allParentIds: parentIds, groupPoolIds: groupIds };
   }, [items, pools, poolOf, poolLabel, effectiveGrouped, allowGroupByPool, collapsedIds, collapsedGroups]);
 
-  const expandAll = () => {
-    setCollapsedIds(new Set());
-    setCollapsedGroups(new Set());
-  };
+  const expandAll = useCallback(() => {
+    wb.setCollapsedNodes([]);
+    wb.setCollapsedGroups([]);
+  }, [wb]);
 
-  const collapseAll = () => {
-    setCollapsedIds(new Set(allParentIds));
+  const collapseAll = useCallback(() => {
+    wb.setCollapsedNodes(allParentIds);
     if (effectiveGrouped && groupPoolIds.length > 1) {
-      setCollapsedGroups(new Set(groupPoolIds));
+      wb.setCollapsedGroups(groupPoolIds);
     }
-  };
+  }, [wb, allParentIds, effectiveGrouped, groupPoolIds]);
 
   const hasExpandable = allParentIds.length > 0 || (effectiveGrouped && groupPoolIds.length > 0);
   const anyCollapsed = collapsedIds.size > 0 || collapsedGroups.size > 0;
+  const reparentPoolItems = allItems ?? items;
+
+  const renderEntry = useCallback(({ item: entry }: { item: TreeRowEntry }) => {
+    if (entry.kind === "group") {
+      return (
+        <View style={{ marginTop: space.xs }}>
+          <GroupHeader
+            theme={theme}
+            title={entry.title}
+            count={entry.count}
+            open={entry.open}
+            onToggle={() => toggleGroup(entry.poolId)}
+            leading={<ScopeMark theme={theme} project={{ id: entry.poolId, name: entry.title, path: "" }} size={15} />}
+            color={colors.foreground}
+          />
+        </View>
+      );
+    }
+    if (entry.kind === "group-add" || entry.kind === "footer-add") {
+      const targetPoolId = entry.kind === "group-add" ? entry.poolId : undefined;
+      return (
+        <Pressable
+          testID={entry.kind === "group-add" ? `tree-add-in-${entry.poolId}` : "tree-add-root"}
+          accessibilityRole="button"
+          accessibilityLabel={t("treeView.newTaskInGroup")}
+          onPress={() => onOpenCreate("todo", targetPoolId ? { poolId: targetPoolId } : undefined)}
+          style={({ pressed }) => ({
+            flexDirection: "row",
+            alignItems: "center",
+            gap: space.xs + 2,
+            minHeight: compact ? 44 : 32,
+            paddingHorizontal: space.md,
+            marginBottom: space.xs,
+            borderRadius: radius.md,
+            borderWidth: hairline,
+            borderStyle: "dashed",
+            borderColor: colors.border,
+            backgroundColor: pressed ? colors.surface2 : "transparent",
+          })}
+        >
+          <Icon name="Plus" size={14} color={colors.foregroundMuted} />
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "500" }}>
+            {t("treeView.newTaskInGroup")}
+          </Text>
+        </Pressable>
+      );
+    }
+    const item = entry.node.item;
+    const rowKey = itemKey(item);
+    return (
+      <TreeRowItem
+        theme={theme}
+        node={entry.node}
+        siblingIds={entry.siblingIds}
+        canDemote={entry.canDemote}
+        showPoolTag={entry.showPoolTag}
+        poolName={poolLabel(item)}
+        collapsed={collapsedIds.has(item.id)}
+        selected={selectedKey === rowKey}
+        busy={busyKey === rowKey}
+        compact={compact}
+        selectable={selectable}
+        checked={Boolean(selectedIds?.has(item.id))}
+        onToggleCollapse={toggleNode}
+        onToggleSelect={onToggleSelect}
+        actions={actions}
+        launches={launches}
+        design={designs?.[item.id] ?? null}
+        pagePill={pagePillById.get(item.id) ?? null}
+        onOpenDesign={onOpenDesign}
+        onCreateSubtask={onCreateSubtask}
+        onPromote={onPromote}
+        onDemote={onDemote}
+        onOpenReparent={canReparent ? handleOpenReparent : undefined}
+        onMore={onMore}
+      />
+    );
+  }, [
+    theme, colors, compact, poolLabel, collapsedIds, selectedKey, busyKey, selectable, selectedIds,
+    toggleGroup, toggleNode, onToggleSelect, actions, launches, designs, pagePillById,
+    onOpenDesign, onOpenCreate, onCreateSubtask, onPromote, onDemote, canReparent, handleOpenReparent, onMore,
+  ]);
 
   return (
     <View testID="work-tree-view" style={{ flex: 1, minHeight: 0 }}>
@@ -562,7 +693,7 @@ export function WorkTreeView({
           label={t("treeView.includeInbox")}
           selected={includeInbox}
           tone={includeInbox ? "accent" : undefined}
-          onPress={onToggleIncludeInbox}
+          onPress={toggleIncludeInbox}
         />
         {allowGroupByPool ? (
           <Chip
@@ -571,7 +702,7 @@ export function WorkTreeView({
             icon={groupByPool ? "FolderTree" : "ListTree"}
             label={groupByPool ? t("treeView.groupByProject") : t("treeView.flatOutline")}
             selected={groupByPool}
-            onPress={() => setGroupByPool(value => !value)}
+            onPress={toggleGroupByPool}
           />
         ) : null}
         {hasExpandable ? (
@@ -613,84 +744,28 @@ export function WorkTreeView({
             paddingBottom: compact ? 84 : space.xxl,
             gap: 5,
           }}
-          renderItem={({ item: entry }) => {
-            if (entry.kind === "group") {
-              return (
-                <View style={{ marginTop: space.xs }}>
-                  <GroupHeader
-                    theme={theme}
-                    title={entry.title}
-                    count={entry.count}
-                    open={entry.open}
-                    onToggle={() => toggleGroup(entry.poolId)}
-                    leading={<ScopeMark theme={theme} project={{ id: entry.poolId, name: entry.title, path: "" }} size={15} />}
-                    color={colors.foreground}
-                  />
-                </View>
-              );
-            }
-            if (entry.kind === "group-add" || entry.kind === "footer-add") {
-              const targetPoolId = entry.kind === "group-add" ? entry.poolId : undefined;
-              return (
-                <Pressable
-                  testID={entry.kind === "group-add" ? `tree-add-in-${entry.poolId}` : "tree-add-root"}
-                  accessibilityRole="button"
-                  accessibilityLabel={t("treeView.newTaskInGroup")}
-                  onPress={() => onOpenCreate("todo", targetPoolId ? { poolId: targetPoolId } : undefined)}
-                  style={({ pressed }) => ({
-                    flexDirection: "row",
-                    alignItems: "center",
-                    gap: space.xs + 2,
-                    minHeight: compact ? 44 : 32,
-                    paddingHorizontal: space.md,
-                    marginBottom: space.xs,
-                    borderRadius: radius.md,
-                    borderWidth: hairline,
-                    borderStyle: "dashed",
-                    borderColor: colors.border,
-                    backgroundColor: pressed ? colors.surface2 : "transparent",
-                  })}
-                >
-                  <Icon name="Plus" size={14} color={colors.foregroundMuted} />
-                  <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "500" }}>
-                    {t("treeView.newTaskInGroup")}
-                  </Text>
-                </Pressable>
-              );
-            }
-            const item = entry.node.item;
-            const itemSpace = spaceOf?.(item);
-            const rowKey = itemKey(item);
-            return (
-              <TreeRowItem
-                theme={theme}
-                node={entry.node}
-                siblingIds={entry.siblingIds}
-                canDemote={entry.canDemote}
-                showPoolTag={entry.showPoolTag}
-                poolName={poolLabel(item)}
-                collapsed={collapsedIds.has(item.id)}
-                selected={selectedKey === rowKey}
-                busy={busyKey === rowKey}
-                compact={compact}
-                selectable={selectable}
-                checked={Boolean(selectedIds?.has(item.id))}
-                onToggleCollapse={toggleNode}
-                onToggleSelect={onToggleSelect}
-                actions={actions}
-                launches={launches}
-                design={designs?.[item.id] ?? null}
-                pagePill={notePagePill(itemSpace, item.id)}
-                onOpenDesign={onOpenDesign}
-                onCreateSubtask={onCreateSubtask}
-                onPromote={onPromote}
-                onDemote={onDemote}
-                onMore={onMore}
-              />
-            );
-          }}
+          renderItem={renderEntry}
         />
       )}
+
+      {reparentTarget ? (
+        <ReparentPicker
+          itemId={reparentTarget.id}
+          currentParentId={reparentTarget.parentId ?? null}
+          items={reparentPoolItems}
+          pools={pools}
+          theme={theme}
+          open={true}
+          busy={busyKey === itemKey(reparentTarget)}
+          onClose={() => setReparentTarget(null)}
+          onSelectParent={nextParentId => {
+            const target = reparentTarget;
+            setReparentTarget(null);
+            if (onReparent) void onReparent(target, nextParentId);
+            else actions.reparent?.(target, nextParentId);
+          }}
+        />
+      ) : null}
     </View>
   );
 }

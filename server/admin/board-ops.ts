@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   pmIdeaPromptInputSchema,
   pmLinkInputSchema,
@@ -10,7 +10,14 @@ import {
   type PmTaskInput,
 } from "../../shared/admin-contract";
 import { designRef, isValidLinkEndpoints, parseDesignRef } from "../../shared/links";
-import { INBOX_PROJECT_ID, fieldsSchema, type BoardItem, type LockableTaskField } from "../../shared/schema";
+import {
+  INBOX_PROJECT_ID,
+  fieldsSchema,
+  taskSnapshotSchema,
+  type BoardItem,
+  type LockableTaskField,
+  type TaskSnapshot,
+} from "../../shared/schema";
 import { WORKSPACE_META_KEYS } from "../../shared/space-checklist-schema";
 import {
   computeDemoteParent,
@@ -18,27 +25,113 @@ import {
   defaultWorkNodeCompare,
   wouldCreateCycle,
 } from "../../shared/tree";
-import {
-  ensureSpaceProject,
-  syncWorkspaceMetadataSafe,
-  syncWorkspaceTaskStatsMetadata,
-} from "../auto-project";
+import { ensureSpaceProject } from "../auto-project";
 import { keyFromDirectory } from "../canvas/paths";
 import { listDesigns, updateDesignMeta } from "../design-library";
+import type { LinkStore } from "../links";
 import { applyTaxonomyOperation } from "../taxonomy";
+import { syncWorkspaceMetadataSafe } from "../workspace-sync";
 import { createDesign } from "./design-ops";
 import {
   AdminError,
   allItems,
   assertWritableActor,
   designsRoot,
-  findItem,
+  isFullUuid,
   isInboxIdeaNode,
+  isShortUuidPrefix,
   resolveDesign,
+  resolvePromptId,
+  resolveTaskId,
+  triggerTaskStatsSync,
   type AdminContext,
   type AdminRuntime,
   type TaskTransitionEvent,
 } from "./read-queries";
+
+export { resolvePromptId, resolveTaskId } from "./read-queries";
+
+const MAX_BATCH_TASK_NODES = 30;
+const MAX_BATCH_TASK_DEPTH = 5;
+const MAX_BOARD_ITEMS = 4000;
+
+function deriveChildRequestId(rootRequestId: string, childPath: string): string {
+  const raw = `${rootRequestId}:c:${childPath}`;
+  if (raw.length <= 160) return raw;
+  return `c-${createHash("sha256").update(raw).digest("hex").slice(0, 32)}`;
+}
+
+function buildMergedSnapshot(
+  existing: TaskSnapshot | null | undefined,
+  incoming: TaskSnapshot | null | undefined,
+  nowIso: string,
+  defaultSource: "agent" | "user",
+): TaskSnapshot | null | undefined {
+  if (incoming === undefined) return undefined;
+  if (incoming === null) return null;
+  const merged: Record<string, unknown> = existing ? { ...existing } : {};
+  for (const [key, value] of Object.entries(incoming)) {
+    if (value !== undefined) merged[key] = value;
+  }
+  merged.updatedAt = incoming.updatedAt?.trim() ? incoming.updatedAt : nowIso;
+  merged.source = incoming.source ?? defaultSource;
+  return taskSnapshotSchema.parse(merged);
+}
+
+/** Measures raw nested children[] tree before Zod strips deeper levels, enforcing max 30 nodes and max depth 5. */
+function assertRawChildrenBounds(rawChildren: unknown): void {
+  if (!Array.isArray(rawChildren) || rawChildren.length === 0) return;
+  let totalNodes = 1; // count root
+  let maxDepth = 1;
+  const walk = (nodes: unknown[], parentDepth: number) => {
+    for (const node of nodes) {
+      const depth = parentDepth + 1;
+      totalNodes += 1;
+      if (depth > maxDepth) maxDepth = depth;
+      if (maxDepth > MAX_BATCH_TASK_DEPTH) {
+        throw new AdminError(
+          "VALIDATION_ERROR",
+          `Task children[] tree exceeds maximum depth of ${MAX_BATCH_TASK_DEPTH}`,
+        );
+      }
+      if (totalNodes > MAX_BATCH_TASK_NODES) {
+        throw new AdminError(
+          "VALIDATION_ERROR",
+          `Task children[] tree exceeds maximum of ${MAX_BATCH_TASK_NODES} total nodes`,
+        );
+      }
+      if (node && typeof node === "object" && Array.isArray((node as { children?: unknown }).children)) {
+        walk((node as { children: unknown[] }).children, depth);
+      }
+    }
+  };
+  walk(rawChildren, 1);
+}
+
+/**
+ * Keeps single-task designs' project ownership aligned when a task moves pools.
+ * Multi-task designs shared across several tasks are left untouched.
+ */
+export async function syncSingleTaskDesignsToPool(
+  links: LinkStore,
+  taskId: string,
+  nextPoolId: string | null,
+  env: Record<string, string | undefined> = process.env,
+): Promise<string[]> {
+  const linkIndex = await links.snapshotIndex().catch(() => null);
+  if (!linkIndex) return [];
+  const updated: string[] = [];
+  for (const link of linkIndex.designsByTask.get(taskId) ?? []) {
+    const peerTasks = linkIndex.tasksByDesign.get(link.designId) ?? [];
+    if (peerTasks.some(peer => peer.taskId !== taskId)) continue;
+    const parsed = parseDesignRef(link.designId);
+    if (!parsed) continue;
+    await updateDesignMeta(parsed.key, parsed.slug, { poolId: nextPoolId }, env).catch(() => undefined);
+    await links.setDesignProject(link.designId, nextPoolId).catch(() => undefined);
+    updated.push(link.designId);
+  }
+  return updated;
+}
 
 function renderTemplateVars(template: string, vars: Record<string, string>): { rendered: string; missing: string[] } {
   const missing = new Set<string>();
@@ -57,31 +150,6 @@ function notifyTaskTransition(runtime: AdminRuntime, event: TaskTransitionEvent)
     runtime.onTaskTransition(event);
   } catch {
     // Lifecycle hooks must never fail an already-committed board write.
-  }
-}
-
-function triggerTaskStatsSync(
-  runtime: AdminRuntime,
-  ctx: AdminContext,
-  workspaceIds: Iterable<string | null | undefined>,
-): void {
-  if (!ctx.paseo) return;
-  const seen = new Set<string>();
-  for (const wsId of workspaceIds) {
-    if (!wsId || wsId === "*" || seen.has(wsId)) continue;
-    seen.add(wsId);
-    const cwd = ctx.workspaceId === wsId ? (ctx.cwd ?? null) : null;
-    void syncWorkspaceTaskStatsMetadata(
-      {
-        boards: runtime.boards,
-        links: runtime.links,
-        ...(runtime.launches ? { launches: runtime.launches } : {}),
-        ...(runtime.designs ? { designs: runtime.designs } : {}),
-      },
-      ctx.paseo,
-      wsId,
-      cwd,
-    ).catch(() => undefined);
   }
 }
 
@@ -115,6 +183,7 @@ export async function mutateProject(runtime: AdminRuntime, raw: PmProjectInput, 
         boards: runtime.boards,
         ...(runtime.launches ? { launches: runtime.launches } : {}),
         stateBus: runtime.stateBus,
+        env: runtime.env,
       },
       {
         workspaceId,
@@ -151,6 +220,7 @@ export async function mutateProject(runtime: AdminRuntime, raw: PmProjectInput, 
         : afterCreate;
     });
     const finalPool = next.pools.find(p => p.id === createdId) ?? next.pools.at(-1)!;
+    runtime.stateBus?.emit("*", "board");
     return { project: finalPool, revision: next.revision };
   }
   if (input.action === "update") {
@@ -164,6 +234,7 @@ export async function mutateProject(runtime: AdminRuntime, raw: PmProjectInput, 
         ...(input.repoIds !== undefined ? { repoIds: input.repoIds } : {}),
       }),
     );
+    runtime.stateBus?.emit("*", "board");
     return { project: next.pools.find(p => p.id === input.id), revision: next.revision };
   }
   // delete
@@ -177,24 +248,47 @@ export async function mutateProject(runtime: AdminRuntime, raw: PmProjectInput, 
   const next = await runtime.taxonomy.write(current.revision, value =>
     applyTaxonomyOperation(value, { type: "pool.delete", id: input.id }),
   );
+  const affectedSpaces = [...(linkIndex.spacesByProject.get(input.id) ?? [])];
+  await runtime.links.unlink({ relation: "space_project", toType: "project", toId: input.id }).catch(() => undefined);
+  if (ctx.paseo && affectedSpaces.length > 0) {
+    for (const wsId of affectedSpaces) {
+      void syncWorkspaceMetadataSafe(ctx.paseo, wsId, { [WORKSPACE_META_KEYS.POOL_ID]: null }).catch(() => undefined);
+    }
+  }
+  runtime.stateBus?.emit(affectedSpaces.length > 0 ? [...affectedSpaces, "*"] : "*", "link");
   return { deleted: input.id, revision: next.revision };
 }
 
 // ---- 5. pm_task --------------------------------------------------------------------
 
-export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: AdminContext = {}) {
+export interface MutateTaskResult {
+  task: BoardItem | undefined;
+  replayed: boolean;
+  linkedDesigns?: string[];
+  createdChildren?: BoardItem[];
+  previousParentId?: string | null;
+  parentId?: string | null;
+  changed?: boolean;
+}
+
+export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: AdminContext = {}): Promise<MutateTaskResult> {
+  if (raw && typeof raw === "object" && (raw as { action?: unknown }).action === "create") {
+    assertRawChildrenBounds((raw as { children?: unknown }).children);
+  }
   const input = pmTaskInputSchema.parse(raw);
   const requestId = input.requestId ?? `admin-${randomUUID()}`;
   const actor = ctx.agentId ? ("agent" as const) : ("user" as const);
+  const nowIso = new Date(runtime.now()).toISOString();
   assertWritableActor(ctx, "project tasks");
 
   if (input.action === "create") {
     let parentTask: BoardItem | null = null;
     if (input.parentId) {
-      parentTask = await findItem(runtime, input.parentId);
-      if (!parentTask || parentTask.kind !== "task" || parentTask.deletedAt !== null) {
+      const resolvedParent = await resolveTaskId(runtime.boards, input.parentId, { includeDeleted: false });
+      if (resolvedParent.item.kind !== "task") {
         throw new AdminError("NOT_FOUND", `Parent task not found: ${input.parentId}`);
       }
+      parentTask = resolvedParent.item;
     }
 
     let tax = await runtime.taxonomy.read().catch(() => null);
@@ -218,6 +312,7 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
             boards: runtime.boards,
             ...(runtime.launches ? { launches: runtime.launches } : {}),
             stateBus: runtime.stateBus,
+            env: runtime.env,
           },
           {
             workspaceId: ctx.workspaceId,
@@ -244,6 +339,8 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
       repoId = pool?.repoIds[0] ?? null;
     }
 
+    const rootSnapshot = buildMergedSnapshot(null, input.snapshot, nowIso, actor);
+    const boardProjectId = parentTask ? parentTask.projectId : INBOX_PROJECT_ID;
     const fields = fieldsSchema.parse({
       kind: "task",
       title: input.title,
@@ -253,25 +350,62 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
       pinned: input.pinned,
       due: input.due ?? null,
       tags: input.tags ?? [],
-      parentId: input.parentId ?? null,
+      parentId: parentTask ? parentTask.id : null,
       poolId,
       repoId,
       workType: input.workType,
       lastActor: actor,
       ...(input.autoSummary !== undefined ? { autoSummary: input.autoSummary } : {}),
       ...(input.origin ? { origin: input.origin } : {}),
-      ...(input.snapshot !== undefined ? { snapshot: input.snapshot } : {}),
+      ...(rootSnapshot !== undefined ? { snapshot: rootSnapshot } : {}),
     });
 
-    // Validate all design links up front so an invalid designId never leaves an orphan task.
-    const resolvedDesigns = await Promise.all((input.linkDesignIds ?? []).map(arg => resolveDesign(runtime, arg, ctx)));
+    type ParsedChildNode = NonNullable<typeof input.children>[number] & { children?: ParsedChildNode[] };
+    const countParsedNodes = (nodes: readonly ParsedChildNode[] | undefined): number => {
+      if (!nodes?.length) return 0;
+      let count = 0;
+      for (const node of nodes) count += 1 + countParsedNodes(node.children);
+      return count;
+    };
+    const totalNodes = 1 + countParsedNodes(input.children as readonly ParsedChildNode[] | undefined);
+    const isReplayedRoot = typeof runtime.boards.hasReceipt === "function"
+      ? await runtime.boards.hasReceipt(boardProjectId, requestId).catch(() => false)
+      : false;
+    if (!isReplayedRoot) {
+      const currentBoard = await runtime.boards.read(boardProjectId);
+      if (currentBoard.items.length + totalNodes > MAX_BOARD_ITEMS) {
+        throw new AdminError(
+          "VALIDATION_ERROR",
+          `Board "${boardProjectId}" has ${currentBoard.items.length} items; creating ${totalNodes} task(s) would exceed the ${MAX_BOARD_ITEMS}-item board limit`,
+        );
+      }
+    }
+
+    // Pre-resolve every design ref across root + entire children[] tree so an invalid ref never leaves orphan tasks.
+    const uniqueDesignRefs = new Set<string>(input.linkDesignIds ?? []);
+    const collectChildDesignRefs = (nodes: readonly ParsedChildNode[] | undefined) => {
+      if (!nodes?.length) return;
+      for (const node of nodes) {
+        for (const ref of node.linkDesignIds ?? []) uniqueDesignRefs.add(ref);
+        collectChildDesignRefs(node.children);
+      }
+    };
+    collectChildDesignRefs(input.children as readonly ParsedChildNode[] | undefined);
+    const resolvedDesignMap = new Map<string, Awaited<ReturnType<typeof resolveDesign>>>();
+    await Promise.all(
+      [...uniqueDesignRefs].map(async arg => {
+        resolvedDesignMap.set(arg, await resolveDesign(runtime, arg, ctx));
+      }),
+    );
+
     const written = await runtime.boards.write({
-      projectId: parentTask ? parentTask.projectId : INBOX_PROJECT_ID,
+      projectId: boardProjectId,
       requestId,
       operation: { type: "create", fields },
     });
     const linkedDesigns: string[] = [];
-    for (const resolved of resolvedDesigns) {
+    for (const arg of input.linkDesignIds ?? []) {
+      const resolved = resolvedDesignMap.get(arg)!;
       await runtime.links.link({ relation: "design_task", fromType: "design", fromId: resolved.designId, toType: "task", toId: written.itemId, role: "primary" });
       await updateDesignMeta(resolved.key, resolved.slug, { noteId: written.itemId, ...(poolId ? { poolId } : {}) }, runtime.env).catch(() => undefined);
       linkedDesigns.push(resolved.designId);
@@ -298,18 +432,77 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
     }
 
     const item = written.board.items.find(i => i.id === written.itemId)!;
+    const createdChildren: BoardItem[] = [];
+    const createSubtree = async (nodes: readonly ParsedChildNode[] | undefined, parentId: string, pathPrefix: string) => {
+      if (!nodes?.length) return;
+      for (let idx = 0; idx < nodes.length; idx += 1) {
+        const child = nodes[idx]!;
+        const childPath = pathPrefix ? `${pathPrefix}.${idx}` : `${idx}`;
+        const childSnapshot = buildMergedSnapshot(null, child.snapshot, nowIso, actor);
+        const childFields = fieldsSchema.parse({
+          kind: "task",
+          title: child.title,
+          body: child.body,
+          status: child.status,
+          priority: child.priority,
+          pinned: child.pinned,
+          due: child.due ?? null,
+          tags: child.tags ?? [],
+          parentId,
+          poolId,
+          repoId,
+          workType: child.workType,
+          lastActor: actor,
+          ...(child.autoSummary !== undefined ? { autoSummary: child.autoSummary } : {}),
+          ...(input.origin ? { origin: input.origin } : {}),
+          ...(childSnapshot !== undefined ? { snapshot: childSnapshot } : {}),
+        });
+        const childWritten = await runtime.boards.write({
+          projectId: boardProjectId,
+          requestId: deriveChildRequestId(requestId, childPath),
+          operation: { type: "create", fields: childFields },
+        });
+        for (const arg of child.linkDesignIds ?? []) {
+          const resolved = resolvedDesignMap.get(arg)!;
+          await runtime.links.link({ relation: "design_task", fromType: "design", fromId: resolved.designId, toType: "task", toId: childWritten.itemId, role: "primary" });
+          await updateDesignMeta(resolved.key, resolved.slug, { noteId: childWritten.itemId, ...(poolId ? { poolId } : {}) }, runtime.env).catch(() => undefined);
+        }
+        if (shouldBindSpace && ctx.workspaceId) {
+          await runtime.links.link({
+            relation: "space_task",
+            fromType: "space",
+            fromId: ctx.workspaceId,
+            toType: "task",
+            toId: childWritten.itemId,
+          });
+        }
+        const createdChild = childWritten.board.items.find(i => i.id === childWritten.itemId)!;
+        createdChildren.push(createdChild);
+        await createSubtree(child.children, createdChild.id, childPath);
+      }
+    };
+    if (input.children?.length) {
+      await createSubtree(input.children as readonly ParsedChildNode[], item.id, "");
+    }
+
     runtime.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "board");
     if (shouldBindSpace && ctx.workspaceId) {
       triggerTaskStatsSync(runtime, ctx, [ctx.workspaceId]);
     }
-    return { task: item, replayed: written.replayed, linkedDesigns };
+    return {
+      task: item,
+      replayed: written.replayed,
+      linkedDesigns,
+      ...(input.children !== undefined ? { createdChildren } : {}),
+    };
   }
 
-  const existing = await findItem(runtime, input.id);
-  if (!existing || existing.kind !== "task") throw new AdminError("NOT_FOUND", `Task not found: ${input.id}`);
+  const resolvedExisting = await resolveTaskId(runtime.boards, input.id, { includeDeleted: input.action === "restore" });
+  const existing = resolvedExisting.item;
+  if (existing.kind !== "task") throw new AdminError("NOT_FOUND", `Task not found: ${input.id}`);
   const expectedRevision = input.expectedRevision ?? existing.revision;
   if (input.expectedRevision !== undefined && input.expectedRevision !== existing.revision) {
-    throw new AdminError("CONFLICT_REVISION", `Task ${input.id} revision is ${existing.revision}, expected ${input.expectedRevision}`);
+    throw new AdminError("CONFLICT_REVISION", `Task ${existing.id} revision is ${existing.revision}, expected ${input.expectedRevision}`);
   }
 
   if (input.action === "delete" || input.action === "restore") {
@@ -357,10 +550,13 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
     let nextParentId: string | null = previousParentId;
 
     if (input.mode === "set_parent") {
-      const target = input.parentId ?? null;
-      if (target !== null) {
-        const parentExists = activeTasks.some(item => item.id === target);
-        if (!parentExists) throw new AdminError("NOT_FOUND", `Parent task not found: ${target}`);
+      let target: string | null = null;
+      if (input.parentId) {
+        const resolvedParent = await resolveTaskId(runtime.boards, input.parentId, { includeDeleted: false });
+        if (resolvedParent.item.kind !== "task") {
+          throw new AdminError("NOT_FOUND", `Parent task not found: ${input.parentId}`);
+        }
+        target = resolvedParent.item.id;
         if (wouldCreateCycle(activeTasks, existing.id, target)) {
           throw new AdminError("VALIDATION_ERROR", `Cannot reparent task ${existing.id} under ${target}: cycle detected`);
         }
@@ -375,10 +571,11 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
     } else {
       // mode === "demote"
       if (input.targetSiblingId) {
-        const target = activeTasks.find(item => item.id === input.targetSiblingId);
-        if (!target) throw new AdminError("NOT_FOUND", `Target sibling task not found: ${input.targetSiblingId}`);
+        const resolvedTarget = await resolveTaskId(runtime.boards, input.targetSiblingId, { includeDeleted: false });
+        const target = resolvedTarget.item;
+        if (target.kind !== "task") throw new AdminError("NOT_FOUND", `Target sibling task not found: ${input.targetSiblingId}`);
         if (target.id === existing.id || wouldCreateCycle(activeTasks, existing.id, target.id)) {
-          throw new AdminError("VALIDATION_ERROR", `Cannot demote task ${existing.id} under ${input.targetSiblingId}: cycle or self-reference`);
+          throw new AdminError("VALIDATION_ERROR", `Cannot demote task ${existing.id} under ${target.id}: cycle or self-reference`);
         }
         nextParentId = target.id;
       } else {
@@ -433,8 +630,11 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
       throw new AdminError("FORBIDDEN_AGENT_ACTION", "Task field 'status' was explicitly locked by the user; pass force=true only on explicit user instruction");
     }
     patch.status = input.status;
+    patch.lastAutoTransition = null;
     if (input.autoSummary !== undefined) patch.autoSummary = input.autoSummary;
-    if (input.snapshot !== undefined) patch.snapshot = input.snapshot;
+    if (input.snapshot !== undefined) {
+      patch.snapshot = buildMergedSnapshot(existing.snapshot, input.snapshot, nowIso, actor);
+    }
     patch.lastActor = actor;
   } else {
     const checkLock = (field: LockableTaskField, changed: boolean) => {
@@ -445,12 +645,14 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
     if (input.title !== undefined) { checkLock("title", input.title !== existing.title); patch.title = input.title; }
     if (input.body !== undefined) patch.body = input.body;
     if (input.parentId !== undefined) {
-      const nextParent = input.parentId ?? null;
-      if (nextParent !== null) {
-        const activeTasks = (await allItems(runtime)).filter(item => item.deletedAt === null && item.kind === "task");
-        if (!activeTasks.some(item => item.id === nextParent)) {
-          throw new AdminError("NOT_FOUND", `Parent task not found: ${nextParent}`);
+      let nextParent: string | null = null;
+      if (input.parentId !== null) {
+        const resolvedParent = await resolveTaskId(runtime.boards, input.parentId, { includeDeleted: false });
+        if (resolvedParent.item.kind !== "task") {
+          throw new AdminError("NOT_FOUND", `Parent task not found: ${input.parentId}`);
         }
+        nextParent = resolvedParent.item.id;
+        const activeTasks = (await allItems(runtime)).filter(item => item.deletedAt === null && item.kind === "task");
         if (wouldCreateCycle(activeTasks, existing.id, nextParent)) {
           throw new AdminError("VALIDATION_ERROR", `Cannot set parentId=${nextParent} on task ${existing.id}: cycle detected`);
         }
@@ -473,38 +675,35 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
       }
     }
     if (input.repoId !== undefined) { checkLock("repoId", input.repoId !== (existing.repoId ?? null)); patch.repoId = input.repoId; }
-    if (input.status !== undefined) { checkLock("status", input.status !== existing.status); patch.status = input.status; }
+    if (input.status !== undefined) {
+      checkLock("status", input.status !== existing.status);
+      patch.status = input.status;
+      patch.lastAutoTransition = null;
+    }
     if (input.workType !== undefined) { checkLock("workType", input.workType !== existing.workType); patch.workType = input.workType; }
     if (input.priority !== undefined) { checkLock("priority", input.priority !== existing.priority); patch.priority = input.priority; }
     if (input.pinned !== undefined) patch.pinned = input.pinned;
     if (input.due !== undefined) patch.due = input.due;
     if (input.tags !== undefined) patch.tags = input.tags;
     if (input.autoSummary !== undefined) patch.autoSummary = input.autoSummary;
-    if (input.snapshot !== undefined) patch.snapshot = input.snapshot;
+    if (input.snapshot !== undefined) {
+      patch.snapshot = buildMergedSnapshot(existing.snapshot, input.snapshot, nowIso, actor);
+    }
     if (Object.keys(patch).length > 0) patch.lastActor = actor;
   }
 
-  const written = await runtime.boards.write({
-    projectId: existing.projectId,
-    requestId,
-    operation: { type: "update", id: existing.id, expectedRevision, fields: fieldsSchema.partial().parse(patch) },
-  });
+  const written = await runtime.boards.write(
+    {
+      projectId: existing.projectId,
+      requestId,
+      operation: { type: "update", id: existing.id, expectedRevision, fields: fieldsSchema.partial().parse(patch) },
+    },
+    { clearAutoTransitionOnStatus: true },
+  );
   const updatedTask = written.board.items.find(i => i.id === existing.id);
   // Keep single-task designs' project ownership aligned when a task moves pools.
   if (patch.poolId !== undefined && patch.poolId !== existing.poolId) {
-    const nextPoolId = patch.poolId as string | null;
-    const linkIndex = await runtime.links.snapshotIndex().catch(() => null);
-    for (const link of linkIndex?.designsByTask.get(existing.id) ?? []) {
-      const peerTasks = linkIndex?.tasksByDesign.get(link.designId) ?? [];
-      if (peerTasks.length > 1) continue;
-      const parsed = parseDesignRef(link.designId);
-      if (!parsed) continue;
-      await updateDesignMeta(parsed.key, parsed.slug, { poolId: nextPoolId }, runtime.env).catch(() => undefined);
-      await runtime.links.unlink({ relation: "design_project", fromType: "design", fromId: link.designId }).catch(() => undefined);
-      if (nextPoolId) {
-        await runtime.links.link({ relation: "design_project", fromType: "design", fromId: link.designId, toType: "project", toId: nextPoolId }).catch(() => undefined);
-      }
-    }
+    await syncSingleTaskDesignsToPool(runtime.links, existing.id, patch.poolId as string | null, runtime.env);
   }
   const linkIndexAfter = await runtime.links.snapshotIndex().catch(() => null);
   const affectedSpaces = [...(linkIndexAfter?.spacesByTask.get(existing.id) ?? [])];
@@ -552,8 +751,8 @@ export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptI
   }
 
   if (input.action === "idea_archive") {
-    const idea = await findItem(runtime, input.id);
-    if (!idea || !isInboxIdeaNode(idea)) throw new AdminError("NOT_FOUND", `Idea not found: ${input.id}`);
+    const { item: idea } = await resolveTaskId(runtime.boards, input.id, { includeDeleted: false });
+    if (!isInboxIdeaNode(idea)) throw new AdminError("NOT_FOUND", `Idea not found: ${input.id}`);
     const written = await runtime.boards.write({
       projectId: idea.projectId,
       requestId: input.requestId ?? `admin-${randomUUID()}`,
@@ -564,8 +763,8 @@ export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptI
   }
 
   if (input.action === "idea_to_task") {
-    const idea = await findItem(runtime, input.id);
-    if (!idea || !isInboxIdeaNode(idea) || idea.deletedAt !== null) {
+    const { item: idea } = await resolveTaskId(runtime.boards, input.id, { includeDeleted: false });
+    if (!isInboxIdeaNode(idea)) {
       throw new AdminError("NOT_FOUND", `Active idea not found: ${input.id}`);
     }
     const targetProjectId = input.projectId !== undefined
@@ -626,8 +825,8 @@ export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptI
   }
 
   if (input.action === "idea_to_design") {
-    const idea = await findItem(runtime, input.id);
-    if (!idea || !isInboxIdeaNode(idea) || idea.deletedAt !== null) {
+    const { item: idea } = await resolveTaskId(runtime.boards, input.id, { includeDeleted: false });
+    if (!isInboxIdeaNode(idea)) {
       throw new AdminError("NOT_FOUND", `Active idea not found: ${input.id}`);
     }
     const slug = input.slug ?? `idea-${idea.id.slice(0, 8)}`;
@@ -671,8 +870,7 @@ export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptI
     return { prompt, replayed: written.replayed };
   }
 
-  const prompt = await runtime.prompts.get(input.id);
-  if (!prompt || prompt.deletedAt !== null) throw new AdminError("NOT_FOUND", `Prompt not found: ${input.id}`);
+  const prompt = await resolvePromptId(runtime.prompts, input.id, { includeDeleted: false });
 
   if (input.action === "prompt_render") {
     const template = prompt.body || prompt.title;
@@ -719,8 +917,8 @@ export async function mutateLink(runtime: AdminRuntime, raw: PmLinkInput, ctx: A
   }
 
   if (input.action === "sync_space_to_task") {
-    const task = await findItem(runtime, input.taskId);
-    if (!task || task.kind !== "task" || task.deletedAt !== null) {
+    const { item: task } = await resolveTaskId(runtime.boards, input.taskId, { includeDeleted: false });
+    if (task.kind !== "task") {
       throw new AdminError("NOT_FOUND", `Task not found: ${input.taskId}`);
     }
     const extraDesignRefs: string[] = [];
@@ -732,16 +930,16 @@ export async function mutateLink(runtime: AdminRuntime, raw: PmLinkInput, ctx: A
       const legacy = await listDesigns({ root: designsRoot(runtime) }).catch(() => []);
       for (const entry of legacy) if (entry.key === wsKey) extraDesignRefs.push(designRef(entry.key, entry.slug));
     }
-    const synced = await runtime.links.syncSpaceToTask(input.workspaceId, input.taskId, { extraDesignRefs, role: input.role });
+    const synced = await runtime.links.syncSpaceToTask(input.workspaceId, task.id, { extraDesignRefs, role: input.role });
     for (const ref of synced.syncedDesignIds) {
       const parsed = parseDesignRef(ref);
       if (parsed) {
-        await updateDesignMeta(parsed.key, parsed.slug, { noteId: input.taskId, ...(task.poolId ? { poolId: task.poolId } : {}) }, runtime.env).catch(() => undefined);
+        await updateDesignMeta(parsed.key, parsed.slug, { noteId: task.id, ...(task.poolId ? { poolId: task.poolId } : {}) }, runtime.env).catch(() => undefined);
       }
     }
     runtime.stateBus?.emit([input.workspaceId, "*"], "link");
     triggerTaskStatsSync(runtime, ctx, [input.workspaceId]);
-    return { workspaceId: input.workspaceId, taskId: input.taskId, ...synced };
+    return { workspaceId: input.workspaceId, taskId: task.id, ...synced };
   }
 
   if (input.action === "link") {
@@ -749,6 +947,20 @@ export async function mutateLink(runtime: AdminRuntime, raw: PmLinkInput, ctx: A
     let toId = input.toId;
     if (!isValidLinkEndpoints(input.relation, input.fromType, input.toType)) {
       throw new AdminError("VALIDATION_ERROR", `Invalid link endpoints for ${input.relation}: ${input.fromType} -> ${input.toType}`);
+    }
+    if (input.fromType === "task" || input.fromType === "idea") {
+      if (isShortUuidPrefix(fromId)) {
+        fromId = (await resolveTaskId(runtime.boards, fromId, { includeDeleted: false })).item.id;
+      } else if (isFullUuid(fromId)) {
+        fromId = fromId.trim().toLowerCase();
+      }
+    }
+    if (input.toType === "task" || input.toType === "idea") {
+      if (isShortUuidPrefix(toId)) {
+        toId = (await resolveTaskId(runtime.boards, toId, { includeDeleted: false })).item.id;
+      } else if (isFullUuid(toId)) {
+        toId = toId.trim().toLowerCase();
+      }
     }
     if (input.relation === "space_project") {
       const existingEdges = await runtime.links.list({ relation: "space_project", fromType: "space", fromId });
@@ -799,6 +1011,28 @@ export async function mutateLink(runtime: AdminRuntime, raw: PmLinkInput, ctx: A
   // unlink
   let fromId = input.fromId;
   let toId = input.toId;
+  const fromIsTaskOrIdea = input.fromType === "task" || input.fromType === "idea" || (!input.fromType && input.relation === "idea_origin");
+  const toIsTaskOrIdea = input.toType === "task" || input.toType === "idea" || (!input.toType && (input.relation === "design_task" || input.relation === "space_task"));
+  if (fromIsTaskOrIdea && fromId) {
+    if (isFullUuid(fromId)) {
+      fromId = fromId.trim().toLowerCase();
+    } else if (isShortUuidPrefix(fromId)) {
+      fromId = (await resolveTaskId(runtime.boards, fromId, { includeDeleted: true }).catch(err => {
+        if (err instanceof AdminError && err.code === "VALIDATION_ERROR") throw err;
+        return { item: { id: fromId! } };
+      })).item.id;
+    }
+  }
+  if (toIsTaskOrIdea && toId) {
+    if (isFullUuid(toId)) {
+      toId = toId.trim().toLowerCase();
+    } else if (isShortUuidPrefix(toId)) {
+      toId = (await resolveTaskId(runtime.boards, toId, { includeDeleted: true }).catch(err => {
+        if (err instanceof AdminError && err.code === "VALIDATION_ERROR") throw err;
+        return { item: { id: toId! } };
+      })).item.id;
+    }
+  }
   if (input.fromType === "design" && fromId) fromId = (await resolveDesign(runtime, fromId, ctx).catch(() => ({ designId: fromId! }))).designId;
   if (input.toType === "design" && toId) toId = (await resolveDesign(runtime, toId, ctx).catch(() => ({ designId: toId! }))).designId;
   const removed = await runtime.links.unlink({

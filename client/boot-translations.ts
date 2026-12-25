@@ -44,6 +44,9 @@ export const BOOT_RESOURCES = {
       taskNoun: "task",
     },
     boot: bootEn,
+    cockpit: {
+      snapshotGoal: "Goal",
+    },
     composer: {
       noteContext: "Source: note #{{id}}\n{{title}}{{body}}",
     },
@@ -58,7 +61,13 @@ export const BOOT_RESOURCES = {
       switchDesign: "Switch design",
     },
     detail: {
+      breadcrumbsLabel: "Task hierarchy breadcrumbs",
       noBody: "No body",
+      snapshotCompleted: "Done",
+      snapshotNext: "Next",
+      snapshotPitfalls: "Pitfalls",
+      snapshotRefs: "Authoritative refs",
+      snapshotVerified: "Verified",
     },
     editor: {
       body: "Body",
@@ -68,7 +77,18 @@ export const BOOT_RESOURCES = {
     launchUi: {
       requestFailed: "The request did not complete. Try again.",
     },
+    peek: {
+      commitOpenDiff: "View commit {{sha}} diff",
+      openFileRef: "Open file {{path}}",
+      telemetryTitle: "AI Live Telemetry",
+    },
     schema: schemaEn,
+    status: {
+      doing: "Doing",
+      done: "Done",
+      inbox: "Inbox",
+      todo: "To do",
+    },
     spacePanelUi: {
       close: "Close",
       exitFullscreen: "Exit fullscreen",
@@ -95,6 +115,9 @@ export const BOOT_RESOURCES = {
       taskNoun: "任务", // i18n-ignore
     },
     boot: bootZh,
+    cockpit: {
+      snapshotGoal: "目标", // i18n-ignore
+    },
     composer: {
       noteContext: "来源：记录 #{{id}}\n{{title}}{{body}}", // i18n-ignore
     },
@@ -109,7 +132,13 @@ export const BOOT_RESOURCES = {
       switchDesign: "切换设计", // i18n-ignore
     },
     detail: {
+      breadcrumbsLabel: "任务层级路径", // i18n-ignore
       noBody: "没有正文", // i18n-ignore
+      snapshotCompleted: "已完成", // i18n-ignore
+      snapshotNext: "下一步", // i18n-ignore
+      snapshotPitfalls: "临时避坑", // i18n-ignore
+      snapshotRefs: "权威源指针", // i18n-ignore
+      snapshotVerified: "验证结论", // i18n-ignore
     },
     editor: {
       body: "正文", // i18n-ignore
@@ -119,7 +148,18 @@ export const BOOT_RESOURCES = {
     launchUi: {
       requestFailed: "请求未完成，请重试。", // i18n-ignore
     },
+    peek: {
+      commitOpenDiff: "查看提交 {{sha}} 变更", // i18n-ignore
+      openFileRef: "打开文件 {{path}}", // i18n-ignore
+      telemetryTitle: "AI 实时遥测", // i18n-ignore
+    },
     schema: schemaZh,
+    status: {
+      doing: "进行中", // i18n-ignore
+      done: "已完成", // i18n-ignore
+      inbox: "收集箱", // i18n-ignore
+      todo: "待办", // i18n-ignore
+    },
     spacePanelUi: {
       close: "关闭", // i18n-ignore
       exitFullscreen: "退出全屏", // i18n-ignore

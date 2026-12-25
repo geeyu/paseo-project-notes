@@ -6,8 +6,9 @@ import { ActivityIndicator, Animated, Modal as RNModal, PanResponder, Platform, 
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { t } from "../shared/text";
 import { designLibraryListRpc } from "../shared/report-rpc";
-import { readDashboardRpc, writeBoardRpc, type BoardItem } from "../shared/board";
+import { readDashboardRpc, readTaskContextRpc, writeBoardRpc, type BoardItem } from "../shared/board";
 import { fileReferences } from "../shared/files";
+import { ancestorChain } from "../shared/tree";
 import { NoteFiles } from "./files";
 import { NoteBody } from "./media";
 import { DesignCanvasView } from "./design-canvas-view";
@@ -15,6 +16,11 @@ import { DesktopDesignModalShell, portal, useEscape } from "./design-modal-shell
 import type { CallRpc } from "./canvas/types";
 import { useI18n } from "./i18n-client";
 import { Banner, Button, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { TaskBreadcrumbs } from "./primitives/task-breadcrumbs";
+import { TaskSnapshotCard } from "./primitives/task-snapshot-card";
+import { StatusSegmented, type Status } from "./primitives/task-status";
+import { queryKeys } from "./queries/keys";
+import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
 import { readableBody } from "./readable-body";
 
 /** One big dialog for the current Space: composer pill and chat footer ask this dialog to open a design or a task. */
@@ -46,7 +52,6 @@ export function useSpaceDialog(agentId: string, workspaceId?: string | null): Di
     return !request.agentId || request.agentId === agentId ? request : null;
   }, () => null);
 }
-
 
 type DesignPopoverProps = PluginHostProps & {
   itemId?: string;
@@ -82,10 +87,10 @@ function DesignPopoverWithHostRpc(props: DesignPopoverProps) {
   return <DesignPopoverBody {...props} callRpc={callRpc} />;
 }
 
-function DesignPopoverBody({ theme, layout, itemId, mode = "design", workspaceId, currentAgentId, close, openScreen, openAgent, fill = false, fullscreen = false, onToggleFullscreen, onClose, callRpc, rpc }: DesignPopoverProps & { callRpc: CallRpc }) {
+function DesignPopoverBody({ theme, host, layout, itemId, mode = "design", workspaceId, currentAgentId, close, openScreen, openAgent, fill = false, fullscreen = false, onToggleFullscreen, onClose, callRpc, rpc }: DesignPopoverProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
   const query = useQuery({
-    queryKey: ["project-notes", "design-library", "list", mode, mode === "latest" ? (workspaceId ?? "") : ""],
+    queryKey: ["project-notes", "design-library", "list", host?.id ?? "", mode, mode === "latest" ? (workspaceId ?? "") : ""],
     queryFn: () => callRpc(designLibraryListRpc, mode === "latest" ? { filter: "designs", ...(workspaceId ? { workspaceId } : {}) } : {}),
     staleTime: 10_000,
     refetchOnWindowFocus: false,
@@ -259,7 +264,6 @@ function NativeDesignSheet({ colors, onClose, children, fitContent = false }: { 
     onPanResponderMove: (_event, gesture) => {
       const fullHeight = screenHeightRef.current;
       const floor = fitContentRef.current ? Math.min(collapsedRef.current, fullHeight) : fullHeight * 0.35;
-      // Dragging upward produces negative gesture.dy, which increases a bottom sheet's height.
       const next = Math.max(floor, Math.min(fullHeight, dragFrom.current - gesture.dy));
       currentHeight.current = next;
       height.setValue(next);
@@ -267,7 +271,6 @@ function NativeDesignSheet({ colors, onClose, children, fitContent = false }: { 
     onPanResponderRelease: (_event, gesture) => {
       if (Math.abs(gesture.dy) < 6 && Math.abs(gesture.dx) < 6) { snap(!expandedRef.current); return; }
       const fullHeight = screenHeightRef.current;
-      // Keep the size the finger left the sheet at (clamped to its floor and the screen), so intermediate sizes stay put.
       const floor = fitContentRef.current ? Math.min(collapsedRef.current, fullHeight) : fullHeight * 0.35;
       const next = Math.max(floor, Math.min(fullHeight, currentHeight.current));
       currentHeight.current = next;
@@ -301,7 +304,6 @@ function NativeDesignSheet({ colors, onClose, children, fitContent = false }: { 
             </View>
             <View style={fitContent && !expanded ? undefined : { flex: 1, minHeight: 0 }} onLayout={fitContent && !expanded ? event => setContentHeight(event.nativeEvent.layout.height) : undefined}>{children}</View>
           </>;
-          // A collapsed sheet starts below the status bar; only the full-height sheet needs the top safe area.
           return expanded
             ? <SafeAreaView style={{ flex: 1, backgroundColor: colors.surface0 }}>{content}</SafeAreaView>
             : <View style={{ flex: 1, backgroundColor: colors.surface0 }}>{content}</View>;
@@ -313,6 +315,8 @@ function NativeDesignSheet({ colors, onClose, children, fitContent = false }: { 
 
 type TaskDialogProps = PluginHostProps & {
   itemId: string;
+  /** The conversation currently hosting the task dialog; preserves multi-Space dialog ownership on retarget. */
+  currentAgentId?: string | null;
   openScreen?(input: PluginOpenScreenInput): void;
   /** Notifies the hosting footer immediately when status or priority changes succeed. */
   onTaskUpdated?(item: BoardItem): void;
@@ -320,93 +324,254 @@ type TaskDialogProps = PluginHostProps & {
   rpc?: CallRpc;
 };
 
-/** In-place task detail for the current Space: clicking the task row or its status never leaves the conversation. */
+type TaskDialogContextData = {
+  item: BoardItem | null;
+  ancestors: BoardItem[];
+  linkedSpaces: Array<{ archived?: boolean; agentStatus?: string | null }>;
+  fromFallback: boolean;
+};
+
+/** In-place task detail for the current Space: reads focused `readTaskContextRpc` without fetching full boards. */
 export function TaskDialog(props: TaskDialogProps) {
   if (props.rpc) return <TaskDialogBody {...props} callRpc={props.rpc} />;
   return <TaskDialogWithHostRpc {...props} />;
 }
 
 function TaskDialogWithHostRpc(props: TaskDialogProps) {
-  const read = useRpc(readDashboardRpc), write = useRpc(writeBoardRpc);
+  const readContext = useRpc(readTaskContextRpc);
+  const readDash = useRpc(readDashboardRpc);
+  const write = useRpc(writeBoardRpc);
   const callRpc = useMemo<CallRpc>(() => ((contract, input) => {
-    if (contract.name === readDashboardRpc.name) return read(input as never) as Promise<never>;
+    if (contract.name === readTaskContextRpc.name) return readContext(input as never) as Promise<never>;
+    if (contract.name === readDashboardRpc.name) return readDash(input as never) as Promise<never>;
     if (contract.name === writeBoardRpc.name) return write(input as never) as Promise<never>;
     return Promise.reject(new Error(`Unsupported RPC: ${contract.name}`));
-  }) as CallRpc, [read, write]);
+  }) as CallRpc, [readContext, readDash, write]);
   return <TaskDialogBody {...props} callRpc={callRpc} />;
 }
 
-function TaskDialogBody({ theme, host, layout, itemId, openScreen, onTaskUpdated, callRpc }: TaskDialogProps & { callRpc: CallRpc }) {
+function TaskDialogBody({ theme, host, layout, itemId, currentAgentId, openScreen, onTaskUpdated, callRpc }: TaskDialogProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
   useEscape(closeDesignDialog, Platform.OS === "web");
   const colors = theme.colors;
-  const query = useQuery({ queryKey: ["project-notes", "task-dialog", host.id, itemId], queryFn: () => callRpc(readDashboardRpc, {}), staleTime: 5_000, refetchOnWindowFocus: false, retry: false });
-  const item = query.data && !query.data.unchanged ? query.data.boards.flatMap(board => board.items).find(entry => entry.id === itemId) ?? null : null;
+
+  const query = useQuery<TaskDialogContextData>({
+    queryKey: queryKeys.taskContext(host.id, itemId),
+    queryFn: async () => {
+      try {
+        const ctx = await callRpc(readTaskContextRpc, { itemId });
+        return {
+          item: ctx.task && ctx.task.deletedAt === null ? ctx.task : null,
+          ancestors: ctx.ancestors ?? [],
+          linkedSpaces: ctx.linkedSpaces ?? [],
+          fromFallback: false,
+        };
+      } catch {
+        // Fallback ONLY for legacy hosts / mock tests that do not implement `project-notes.task-context`.
+        const dash = await callRpc(readDashboardRpc, {});
+        const allItems = dash.unchanged ? [] : dash.boards.flatMap(board => board.items);
+        const found = allItems.find(entry => entry.id === itemId && entry.deletedAt === null) ?? null;
+        return {
+          item: found,
+          ancestors: found ? ancestorChain(allItems, found.id) : [],
+          linkedSpaces: [],
+          fromFallback: true,
+        };
+      }
+    },
+    staleTime: 5_000,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
+  const item = query.data?.item ?? null;
+  const ancestors = query.data?.ancestors ?? [];
+  const linkedSpaces = query.data?.linkedSpaces ?? [];
+  const activeSpaceCount = query.data?.fromFallback
+    ? 1
+    : linkedSpaces.filter(sp => !sp.archived).length;
+  const hasRunningAgent = linkedSpaces.some(
+    sp => sp.agentStatus === "running" || sp.agentStatus === "initializing" || sp.agentStatus === "waiting",
+  );
+
   const [busy, setBusy] = useState(false);
   const [confirmDone, setConfirmDone] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   useEffect(() => { setConfirmDone(false); setActionError(null); }, [itemId, item?.status]);
-  const change = async (patch: { status?: BoardItem["status"]; priority?: BoardItem["priority"] }) => {
+
+  const change = async (patch: { status?: Status; priority?: BoardItem["priority"] }) => {
     if (!item || busy) return;
     setBusy(true);
     setActionError(null);
     try {
-      const result = await callRpc(writeBoardRpc, { projectId: item.projectId, requestId: `dialog-${item.id}-${Date.now()}`, operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: patch } });
+      const result = await callRpc(writeBoardRpc, {
+        projectId: item.projectId,
+        requestId: `dialog-${item.id}-${Date.now()}`,
+        operation: { type: "update", id: item.id, expectedRevision: item.revision, fields: patch },
+      });
       await query.refetch();
+      if (!mountedRef.current) return;
       const updated = result?.board?.items?.find(entry => entry.id === item.id);
       onTaskUpdated?.(updated ?? { ...item, ...patch });
     } catch (failure) {
-      setActionError(failure instanceof Error && failure.message ? failure.message : t("board.operationFailed"));
+      if (mountedRef.current) {
+        setActionError(failure instanceof Error && failure.message ? failure.message : t("board.operationFailed"));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
-  const onPressStatus = (status: BoardItem["status"]) => {
+
+  const onPressStatus = (status: Status) => {
     if (!item || busy || status === item.status) return;
-    if (status === "done") { setConfirmDone(true); return; }
+    if (status === "done" && shouldConfirmMarkDone({ activeSpaceCount, hasRunningAgent })) {
+      setConfirmDone(true);
+      return;
+    }
     setConfirmDone(false);
     void change({ status });
   };
-  // The native bottom sheet already draws the handle and close button; a second 48px header only pushes the task down.
+
   const native = Platform.OS !== "web";
-  const header = native ? null : <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, minHeight: 48, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-    <Icon name="NotebookPen" size={16} color={toneColor(theme, "accent", "mark")} />
-    <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("board.detail", { kind: t("board.taskNoun") })}</Text>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={closeDesignDialog} hitSlop={8} style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}><Icon name="X" size={16} color={colors.foregroundMuted} /></Pressable>
-  </View>;
-  const body = query.isPending ? <View style={{ height: 160, alignItems: "center", justifyContent: "center" }}><ActivityIndicator color={colors.foregroundMuted} /></View>
-    : !item ? <View style={{ padding: space.lg }}><Text style={{ color: colors.foregroundMuted }}>{t("board.readFailed")}</Text></View>
-    : <View style={{ paddingBottom: space.lg }}>
+  const header = native ? null : (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.lg, minHeight: 48, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
+      <Icon name="NotebookPen" size={16} color={toneColor(theme, "accent", "mark")} />
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>
+        {t("board.detail", { kind: t("board.taskNoun") })}
+      </Text>
+      <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={closeDesignDialog} hitSlop={8} style={{ width: 32, height: 32, alignItems: "center", justifyContent: "center", borderRadius: radius.md }}>
+        <Icon name="X" size={16} color={colors.foregroundMuted} />
+      </Pressable>
+    </View>
+  );
+
+  const visibleStatuses: readonly Status[] = item?.status === "inbox"
+    ? ["inbox", "todo", "doing", "done"]
+    : ["todo", "doing", "done"];
+
+  const body = query.isPending ? (
+    <View style={{ height: 160, alignItems: "center", justifyContent: "center" }}>
+      <ActivityIndicator color={colors.foregroundMuted} />
+    </View>
+  ) : !item ? (
+    <View style={{ padding: space.lg }}>
+      <Text style={{ color: colors.foregroundMuted }}>{t("board.readFailed")}</Text>
+    </View>
+  ) : (
+    <View style={{ paddingBottom: space.lg }}>
       <View style={{ paddingHorizontal: space.lg, paddingTop: native ? space.sm : space.md, paddingBottom: space.md, gap: space.sm, borderBottomWidth: hairline, borderBottomColor: colors.border }}>
-        <Text selectable style={{ color: colors.foreground, fontSize: 18, lineHeight: 25, fontWeight: "600" }}>{item.title}</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
-          {(["todo", "doing", "done"] as const).map(status => <Button key={status} theme={theme} label={t(status === "todo" ? "boot.chatFooterTodo" : status === "doing" ? "boot.chatFooterDoing" : "boot.chatFooterDone")}
-            size="sm" variant={item.status === status ? "primary" : "secondary"} disabled={busy} onPress={() => onPressStatus(status)} />)}
-          <Button theme={theme} label={t("ui.priority")} icon="Flag" size="sm" variant={item.priority === "high" ? "primary" : "secondary"} disabled={busy} onPress={() => void change({ priority: item.priority === "high" ? "normal" : "high" })} />
-          {openScreen ? <Button theme={theme} label={t("boot.backToNotesLabel")} icon="ArrowUpRight" size="sm" onPress={() => { closeDesignDialog(); openScreen({ screenId: "notes", params: { itemId } }); }} /> : null}
-        </View>
-        {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
-        {confirmDone ? <View testID="task-dialog-confirm-done" style={{ gap: space.sm, paddingTop: space.xs }}>
-          <Banner theme={theme} tone="warning" message={t("board.confirmDoneWarning", { title: item.title })} />
-          <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
-            <Button theme={theme} label={t("board.cancel")} size="sm" disabled={busy} onPress={() => setConfirmDone(false)} testID="confirm-done-cancel" />
-            <Button theme={theme} label={t("board.confirmDoneAction")} icon="Check" size="sm" tone="warning" variant="secondary" busy={busy}
-              onPress={() => { setConfirmDone(false); void change({ status: "done" }); }} testID="confirm-done-submit" />
+        {ancestors.length > 0 ? (
+          <View style={{ flexDirection: "row", alignItems: "center" }}>
+            <TaskBreadcrumbs
+              ancestors={ancestors.map(a => ({ id: a.id, title: a.title, status: a.status }))}
+              currentTitle={item.title}
+              theme={theme}
+              compact={layout.compact}
+              onSelect={id => openTaskDialog(id, currentAgentId ?? undefined)}
+            />
           </View>
-        </View> : null}
+        ) : null}
+
+        <Text selectable style={{ color: colors.foreground, fontSize: 18, lineHeight: 25, fontWeight: "600" }}>
+          {item.title}
+        </Text>
+
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
+          <StatusSegmented
+            value={item.status}
+            theme={theme}
+            disabled={busy}
+            compact={layout.compact}
+            statuses={visibleStatuses}
+            onChange={onPressStatus}
+          />
+          <Button
+            theme={theme}
+            label={t("ui.priority")}
+            icon="Flag"
+            size="sm"
+            variant={item.priority === "high" ? "primary" : "secondary"}
+            disabled={busy}
+            onPress={() => void change({ priority: item.priority === "high" ? "normal" : "high" })}
+          />
+          {openScreen ? (
+            <Button
+              theme={theme}
+              label={t("boot.backToNotesLabel")}
+              icon="ArrowUpRight"
+              size="sm"
+              onPress={() => { closeDesignDialog(); openScreen({ screenId: "notes", params: { itemId } }); }}
+            />
+          ) : null}
+        </View>
+
+        {actionError ? <Banner theme={theme} tone="danger" message={actionError} onDismiss={() => setActionError(null)} /> : null}
+
+        {confirmDone ? (
+          <View testID="task-dialog-confirm-done" style={{ gap: space.sm, paddingTop: space.xs }}>
+            <Banner theme={theme} tone="warning" message={t("board.confirmDoneWarning", { title: item.title })} />
+            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>
+              <Button theme={theme} label={t("board.cancel")} size="sm" disabled={busy} onPress={() => setConfirmDone(false)} testID="confirm-done-cancel" />
+              <Button
+                theme={theme}
+                label={t("board.confirmDoneAction")}
+                icon="Check"
+                size="sm"
+                tone="warning"
+                variant="secondary"
+                busy={busy}
+                onPress={() => { setConfirmDone(false); void change({ status: "done" }); }}
+                testID="confirm-done-submit"
+              />
+            </View>
+          </View>
+        ) : null}
       </View>
+
       <View style={{ padding: space.lg, gap: space.md }}>
-        {item.body ? <NoteBody theme={theme} body={readableBody(item.body)} hostId={host.id} /> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body, lineHeight: 22 }}>{t("detail.noBody")}</Text>}
+        <TaskSnapshotCard
+          snapshot={item.snapshot}
+          autoSummary={item.autoSummary}
+          theme={theme}
+          compact={layout.compact}
+        />
+        {item.body ? (
+          <NoteBody theme={theme} body={readableBody(item.body)} hostId={host.id} />
+        ) : (
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.body, lineHeight: 22 }}>
+            {t("detail.noBody")}
+          </Text>
+        )}
         {fileReferences(item.body).length ? <NoteFiles theme={theme} body={item.body} hostId={host.id} /> : null}
       </View>
-    </View>;
+    </View>
+  );
+
   const scrollBody = <ScrollView style={{ flex: 1, minHeight: 0 }} nestedScrollEnabled contentContainerStyle={{ flexGrow: 1 }}>{body}</ScrollView>;
-  const panel = <View {...({ role: "dialog", "aria-modal": "true", "aria-label": t("board.detail", { kind: t("board.taskNoun") }) } as object)}
-    style={{ width: "80vw" as never, maxWidth: 980, height: "88vh" as never, minHeight: 420, overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}>{header}{scrollBody}</View>;
-  if (Platform.OS === "web") return portal(<View style={{ position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 2147483000, alignItems: "center", justifyContent: "center", padding: 12 }}>
-    <Pressable accessibilityRole="button" accessibilityLabel={t("spacePanelUi.close")} onPress={closeDesignDialog}
-      style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.55)", outlineStyle: "none" as never }} />
-    {panel}
-  </View>);
+  const panel = (
+    <View
+      {...({ role: "dialog", "aria-modal": "true", "aria-label": t("board.detail", { kind: t("board.taskNoun") }) } as object)}
+      style={{ width: "80vw" as never, maxWidth: 980, height: "88vh" as never, minHeight: 420, overflow: "hidden", borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0 }}
+    >
+      {header}
+      {scrollBody}
+    </View>
+  );
+
+  if (Platform.OS === "web") {
+    return portal(
+      <View style={{ position: "fixed" as never, top: 0, right: 0, bottom: 0, left: 0, zIndex: 2147483000, alignItems: "center", justifyContent: "center", padding: 12 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t("spacePanelUi.close")}
+          onPress={closeDesignDialog}
+          style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: "rgba(0,0,0,0.55)", outlineStyle: "none" as never }}
+        />
+        {panel}
+      </View>,
+    );
+  }
   return <NativeDesignSheet colors={colors} onClose={closeDesignDialog}>{header}<ScrollView style={{ flex: 1 }} nestedScrollEnabled>{body}</ScrollView></NativeDesignSheet>;
 }

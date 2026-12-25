@@ -1,25 +1,26 @@
 import { t } from "../shared/text";
 import { currentLanguage } from "../shared/i18n";
-import { Icon, Modal } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useEffect, useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { BoardItem } from "../shared/board";
-import type { SpacePanelSpace } from "../shared/spaces";
-import { Banner, Button, Chip, Divider, Spacer, fontSize, hairline, radius, relativeTime, space } from "./kit";
+import type { Pool } from "../shared/taxonomy";
+import { Banner, Button, Chip, IconButton, Spacer, fontSize, hairline, radius, relativeTime, space } from "./kit";
 import { ArchiveTabs, StatusGlyph, itemKey, type ArchiveTab, type NoteActions } from "./ui";
 import type { LaunchLinks } from "./launch-ui";
 import { primaryLaunch, launchEntries } from "./launch-status";
 import { DesignLine, useDesignStatus } from "./design";
-import { pageRole, spaceLogReason, spaceOfNote, useSpaceConfig, useSpacePanelQuery } from "./space-panel";
+import { searchIndexed, searchText } from "./search";
 
 /**
- * 归档与回收站: completed tasks with their Space linkage, the recycle bin (restore / purge), and the shared Space
- * archive log from `spaces.json.log`. Read-only derivation: status is never written here except by task actions.
+ * 归档与回收站: completed tasks and the recycle bin (restore / purge) with instant search & project filtering.
+ * Read-only derivation: status is never written here except by explicit task actions.
  */
-export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done", items, poolLabel, actions, busyKey, launches, onOpenDesign, onPurge, onOpenItem, onEmptyTrash }: {
+export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done", items, pools, poolLabel, actions, busyKey, launches, onOpenDesign, onPurge, onOpenItem, onEmptyTrash }: {
   theme: PluginTheme; hostId?: string; open: boolean; onClose(): void; initialTab?: ArchiveTab;
   items: readonly BoardItem[];
+  pools?: readonly Pool[];
   poolLabel(item: BoardItem): string;
   actions: NoteActions; busyKey?: string | null;
   launches?: LaunchLinks;
@@ -29,46 +30,85 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
   onEmptyTrash?: () => void;
 }) {
   const { colors } = theme;
-  const [tab, setTab] = useState<ArchiveTab>(initialTab);
+  const [tab, setTab] = useState<ArchiveTab>(initialTab === "trash" ? "trash" : "done");
+  const [search, setSearch] = useState("");
+  const [poolFilterId, setPoolFilterId] = useState<string | null>(null);
   const [purgeTarget, setPurgeTarget] = useState<BoardItem | null>(null);
   const [confirmEmpty, setConfirmEmpty] = useState(false);
-  useEffect(() => { if (open) { setTab(initialTab); setConfirmEmpty(false); setPurgeTarget(null); } }, [open, initialTab]);
-  const spacePanel = useSpacePanelQuery(hostId ?? "", open);
-  const spaceConfig = useSpaceConfig(hostId ?? "", open);
-  const spaces = spacePanel.data?.spaces ?? [];
-  const log = spacePanel.data?.log ?? [];
-  useEffect(() => { if (tab === "log" && log.length === 0) setTab("done"); }, [tab, log.length]);
-  const doneItems = useMemo(() => items.filter(item => item.kind === "task" && item.status === "done" && item.deletedAt === null)
-    .sort((a, b) => (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt)), [items]);
-  const trashItems = useMemo(() => items.filter(item => item.deletedAt !== null).sort((a, b) => (b.deletedAt ?? "").localeCompare(a.deletedAt ?? "")), [items]);
-  const designs = useDesignStatus(hostId ?? "", doneItems.slice(0, 50).map(item => item.id));
-  const mode = spaceConfig?.mode ?? "per-pool";
+
+  useEffect(() => {
+    if (open) {
+      setTab(initialTab === "trash" ? "trash" : "done");
+      setSearch("");
+      setPoolFilterId(null);
+      setConfirmEmpty(false);
+      setPurgeTarget(null);
+    }
+  }, [open, initialTab]);
+
+  const allDoneItems = useMemo(
+    () => items
+      .filter(item => (item.kind === "task" || item.kind === "idea") && item.status === "done" && item.deletedAt === null)
+      .sort((a, b) => (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt)),
+    [items],
+  );
+  const allTrashItems = useMemo(
+    () => items
+      .filter(item => item.deletedAt !== null)
+      .sort((a, b) => (b.deletedAt ?? "").localeCompare(a.deletedAt ?? "")),
+    [items],
+  );
+
+  // Project filter options: use provided pools or derive distinct projects from archived items.
+  const projectPills = useMemo(() => {
+    const counts = new Map<string, number>();
+    const source = tab === "done" ? allDoneItems : allTrashItems;
+    for (const item of source) {
+      const pid = item.poolId ?? item.projectId;
+      counts.set(pid, (counts.get(pid) ?? 0) + 1);
+    }
+    if (pools && pools.length > 0) {
+      return pools
+        .filter(pool => (counts.get(pool.id) ?? 0) > 0 || pool.id === poolFilterId)
+        .map(pool => ({ id: pool.id, name: pool.name, count: counts.get(pool.id) ?? 0 }));
+    }
+    const derived = new Map<string, string>();
+    for (const item of source) {
+      const pid = item.poolId ?? item.projectId;
+      if (!derived.has(pid)) derived.set(pid, poolLabel(item));
+    }
+    return [...derived.entries()].map(([id, name]) => ({ id, name, count: counts.get(id) ?? 0 }));
+  }, [tab, allDoneItems, allTrashItems, pools, poolFilterId, poolLabel]);
+
+  const filterList = (list: readonly BoardItem[]) => {
+    const byPool = poolFilterId === null ? list : list.filter(item => (item.poolId ?? item.projectId) === poolFilterId);
+    const trimmed = search.trim();
+    if (!trimmed) return byPool;
+    const indexed = byPool.map(item => ({ item, text: searchText(item, { poolName: poolLabel(item) }) }));
+    return searchIndexed(indexed, trimmed);
+  };
+
+  const doneItems = useMemo(() => filterList(allDoneItems), [allDoneItems, poolFilterId, search, poolLabel]);
+  const trashItems = useMemo(() => filterList(allTrashItems), [allTrashItems, poolFilterId, search, poolLabel]);
+  const designItemIds = useMemo(() => (open ? doneItems.slice(0, 50).map(item => item.id) : []), [open, doneItems]);
+  const designs = useDesignStatus(hostId ?? "", designItemIds);
 
   const openSession = (item: BoardItem) => {
     if (!launches?.directory) return;
     const entry = primaryLaunch(launchEntries(launches.directory, item.id, launches.records(item.id)));
     if (entry?.agentId) launches.open?.(entry.agentId);
   };
-  const linkage = (item: BoardItem, space: SpacePanelSpace | undefined) => {
-    const pages = space?.pages.filter(page => page.itemId === item.id) ?? [];
-    const design = pages.filter(page => pageRole(page) === "design").length;
-    const implement = pages.length - design;
-    const parts = [t("archivePage.pagesSummary", { implement, design })];
-    if (space) {
-      const others = space.tasks.filter(task => task.itemId !== item.id && task.active).length;
-      parts.push(space.entry.state === "active"
-        ? t("archivePage.spaceStillActive", { title: space.entry.title || space.entry.key, count: others })
-        : t("archivePage.spaceArchived", { title: space.entry.title || space.entry.key }));
-    } else {
-      parts.push(t("archivePage.noSpace"));
-    }
-    return parts.join(t("ui.metaSeparator"));
+
+  const hasSession = (item: BoardItem) => {
+    if (!launches?.directory || !launches.open) return false;
+    const entry = primaryLaunch(launchEntries(launches.directory, item.id, launches.records(item.id)));
+    return Boolean(entry?.agentId);
   };
 
   const doneRow = (item: BoardItem) => {
-    const bound = spaceOfNote(spaces, mode, item);
     const busy = busyKey === itemKey(item);
     const design = designs[item.id] ?? null;
+    const canOpenSession = hasSession(item);
     return <View key={itemKey(item)} style={{ gap: space.xs + 2, padding: space.sm + 2, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         <Pressable accessibilityRole="button" accessibilityLabel={item.title} style={{ flex: 1, minWidth: 0 }} onPress={() => onOpenItem?.(item)}>
@@ -79,18 +119,14 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{poolLabel(item)}</Text>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("ui.metaSeparator")}</Text>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{item.completedAt ? new Date(item.completedAt).toLocaleString(currentLanguage()) : relativeTime(item.updatedAt)}</Text>
-        {bound ? <>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("ui.metaSeparator")}</Text>
-          <Chip theme={theme} label={bound.entry.title || bound.entry.key} tone={bound.entry.state === "active" ? "success" : "neutral"} />
-        </> : null}
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("ui.metaSeparator")}</Text>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{linkage(item, bound)}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
+          {item.completedAt ? new Date(item.completedAt).toLocaleString(currentLanguage()) : relativeTime(item.updatedAt)}
+        </Text>
       </View>
       {design ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
         <Button theme={theme} label={t("archivePage.reopen")} icon="RotateCcw" size="sm" disabled={busy} onPress={() => actions.status(item, "todo")} />
-        <Button theme={theme} label={t("archivePage.openSession")} icon="ArrowUpRight" size="sm" disabled={!launches?.open} onPress={() => openSession(item)} />
+        {canOpenSession ? <Button theme={theme} label={t("archivePage.openSession")} icon="ArrowUpRight" size="sm" onPress={() => openSession(item)} /> : null}
         {design ? <Button theme={theme} label={t("archivePage.openDesign")} icon="Frame" size="sm" onPress={() => onOpenDesign?.(item.id)} /> : null}
         <Button theme={theme} label={t("archivePage.toTrash")} icon="Trash2" size="sm" variant="ghost" disabled={busy} onPress={() => actions.remove(item)} />
       </View>
@@ -106,9 +142,13 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
           <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.body, fontWeight: "500" }}>{item.title}</Text>
         </Pressable>
       </View>
-      <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
-        {t("archivePage.trashedAt", { time: item.deletedAt ? new Date(item.deletedAt).toLocaleString(currentLanguage()) : "" })}
-      </Text>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2 }}>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{poolLabel(item)}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("ui.metaSeparator")}</Text>
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+          {t("archivePage.trashedAt", { time: item.deletedAt ? new Date(item.deletedAt).toLocaleString(currentLanguage()) : "" })}
+        </Text>
+      </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.sm }}>
         <Button theme={theme} label={t("archivePage.restore")} icon="RotateCcw" size="sm" tone="success" disabled={busy}
           accessibilityLabel={t("ui.restoreTitle", { title: item.title })} onPress={() => actions.restore(item)} />
@@ -117,7 +157,6 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
     </View>;
   };
 
-  const logRows = useMemo(() => [...log].map((entry, index) => ({ entry, index })).reverse(), [log]);
   const inlineConfirm = (message: string, hint: string | null, onConfirm: () => void, onCancel: () => void) =>
     <View style={{ gap: space.xs, padding: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
       <Banner theme={theme} tone="danger" message={message} />
@@ -128,50 +167,85 @@ export function ArchivePanel({ theme, hostId, open, onClose, initialTab = "done"
       </View>
     </View>;
 
+  const hasFilter = search.trim().length > 0 || poolFilterId !== null;
+
   return <Modal title={t("archivePage.title")} open={open} onOpenChange={value => { if (!value) onClose(); }}>
     <Modal.Content contentContainerStyle={{ padding: space.lg, gap: space.md }}>
-      <ArchiveTabs theme={theme} value={tab} onChange={value => { setTab(value); setConfirmEmpty(false); setPurgeTarget(null); }} counts={{ done: doneItems.length, trash: trashItems.length, log: log.length }} />
+      <ArchiveTabs
+        theme={theme}
+        value={tab}
+        onChange={value => { setTab(value === "trash" ? "trash" : "done"); setConfirmEmpty(false); setPurgeTarget(null); }}
+        counts={{ done: allDoneItems.length, trash: allTrashItems.length }}
+      />
+
+      {/* Search & Project filter strip */}
+      <View style={{ gap: space.xs + 2 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 36, paddingLeft: 10, paddingRight: search ? space.xxs : 10, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
+          <Icon name="Search" size={14} color={colors.foregroundMuted} />
+          <TextInput
+            testID="archive-search-input"
+            accessibilityLabel={t("archivePage.searchPlaceholder")}
+            value={search}
+            onChangeText={setSearch}
+            placeholder={t("archivePage.searchPlaceholder")}
+            placeholderTextColor={colors.foregroundMuted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: 16, paddingVertical: 6 }}
+          />
+          {search ? <IconButton theme={theme} icon="X" label={t("archivePage.clearSearch")} size="sm" onPress={() => setSearch("")} /> : null}
+        </View>
+        {projectPills.length > 1 || poolFilterId !== null ? <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled"
+          style={{ flexGrow: 0, flexShrink: 0 }}
+          contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
+          <Chip
+            theme={theme}
+            testID="archive-filter-pool-all"
+            label={t("library.allProjects")}
+            count={tab === "done" ? allDoneItems.length : allTrashItems.length}
+            selected={poolFilterId === null}
+            tone={poolFilterId === null ? "accent" : undefined}
+            onPress={() => setPoolFilterId(null)}
+          />
+          {projectPills.map(pill => {
+            const selected = poolFilterId === pill.id;
+            return <Chip
+              key={pill.id}
+              theme={theme}
+              testID={`archive-filter-pool-${pill.id}`}
+              label={pill.name}
+              count={pill.count}
+              selected={selected}
+              tone={selected ? "accent" : undefined}
+              onPress={() => setPoolFilterId(selected ? null : pill.id)}
+            />;
+          })}
+        </ScrollView> : null}
+      </View>
+
       {tab === "done" ? <>
-        {doneItems.length ? doneItems.slice(0, 100).map(doneRow) : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, paddingVertical: space.md }}>{t("archivePage.doneEmpty")}</Text>}
+        {doneItems.length ? doneItems.slice(0, 100).map(doneRow)
+          : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, paddingVertical: space.md }}>
+              {hasFilter ? t("boardShell.emptyFiltered") : t("archivePage.doneEmpty")}
+            </Text>}
       </> : null}
+
       {tab === "trash" ? <>
-        {trashItems.length ? <>
+        {allTrashItems.length ? <>
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
             <Text style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("archivePage.trashHint")}</Text>
-            {onEmptyTrash ? <Button theme={theme} label={t("board.emptyTrash")} icon="Trash2" tone="danger" size="sm" disabled={!trashItems.length} onPress={() => setConfirmEmpty(true)} /> : null}
+            {onEmptyTrash ? <Button theme={theme} label={t("board.emptyTrash")} icon="Trash2" tone="danger" size="sm" disabled={!allTrashItems.length} onPress={() => setConfirmEmpty(true)} /> : null}
           </View>
-          {confirmEmpty ? inlineConfirm(t("board.emptyTrashWarning", { count: trashItems.length }), null,
+          {confirmEmpty ? inlineConfirm(t("board.emptyTrashWarning", { count: allTrashItems.length }), null,
             () => { setConfirmEmpty(false); onEmptyTrash?.(); }, () => setConfirmEmpty(false)) : null}
           {purgeTarget ? inlineConfirm(t("board.purgeWarning", { title: purgeTarget.title }), t("archivePage.purgeHint"),
             () => { const target = purgeTarget; setPurgeTarget(null); if (target) onPurge?.(target); }, () => setPurgeTarget(null)) : null}
-          {trashItems.slice(0, 100).map(trashRow)}
+          {trashItems.length ? trashItems.slice(0, 100).map(trashRow)
+            : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, paddingVertical: space.md }}>{t("boardShell.emptyFiltered")}</Text>}
         </> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, paddingVertical: space.md }}>{t("board.trashEmpty")}</Text>}
       </> : null}
-      {tab === "log" ? <>
-        {logRows.length ? logRows.map(({ entry, index }) => <View key={`${entry.at}-${index}`} style={{ gap: 2, padding: space.sm + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-            <Icon name="Archive" size={14} color={colors.foregroundMuted} />
-            <Text style={{ flex: 1, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{entry.key}</Text>
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>{new Date(entry.at).toLocaleString(currentLanguage())}</Text>
-          </View>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>
-            {t("archivePage.logLine", { reason: spaceLogReason(entry.reason), count: entry.archivedPages })}
-          </Text>
-        </View>) : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, paddingVertical: space.md }}>{t("archivePage.logEmpty")}</Text>}
-      </> : null}
-      <Divider theme={theme} />
-      <View style={{ gap: space.xs }}>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("archivePage.policyTitle")}</Text>
-        {([
-          [t("archivePage.policyDoneTitle"), t("archivePage.policyDoneBody")],
-          [t("archivePage.policyTrashTitle"), t("archivePage.policyTrashBody")],
-          [t("archivePage.policySpaceTitle"), t("archivePage.policySpaceBody")],
-          [t("archivePage.policyDesignTitle"), t("archivePage.policyDesignBody")],
-        ] as const).map(([title, body]) => <View key={title} style={{ gap: 2, padding: space.sm, borderRadius: radius.sm, backgroundColor: colors.surface1 }}>
-          <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{title}</Text>
-          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{body}</Text>
-        </View>)}
-      </View>
+
       <Spacer />
       <Button theme={theme} label={t("spacePanelUi.close")} onPress={onClose} />
     </Modal.Content>

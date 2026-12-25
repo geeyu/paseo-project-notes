@@ -23,7 +23,8 @@ describe("prompt templates", () => {
     const fields = quickNoteFields(`  ${"长".repeat(180)}\n正文  `);
     expect(fields.title).toHaveLength(160);
     expect(fields.body).toContain("\n正文");
-    expect(fields.kind).toBe("idea");
+    expect(fields.kind).toBe("task");
+    expect(fields.status).toBe("inbox");
     expect(() => quickNoteFields("  ")).toThrow("填写");
     expect(() => quickNoteFields("字".repeat(32001))).toThrow("32000");
   });

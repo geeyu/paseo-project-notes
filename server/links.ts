@@ -18,7 +18,7 @@ import { atomicWriteJson, statKey } from "./atomic-io";
 import { withFileLock } from "./file-lock";
 import { pluginDataRoot } from "./store";
 
-const cachedLinks = new LRUCache<string, { key: string; file: LinksFile }>({ max: 32 });
+const cachedLinks = new LRUCache<string, { key: string; file: LinksFile; index: LinkIndex }>({ max: 32 });
 
 /** Generates a stable decoupled design folder key (`dsn-<8hex>`), independent of tasks or workspaces. */
 export function generateDesignKey(): string {
@@ -63,30 +63,43 @@ export class LinkStore {
     return `${this.file}.lock`;
   }
 
-  async read(): Promise<LinksFile> {
+  private async loadCached(): Promise<{ file: LinksFile; index: LinkIndex }> {
     let info: BigIntStats;
     try {
       info = await stat(this.file, { bigint: true });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        cachedLinks.delete(this.file);
-        return structuredClone(EMPTY_LINKS);
+        const cached = cachedLinks.get(this.file);
+        if (cached?.key === "missing") return cached;
+        const entry = { key: "missing", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
+        cachedLinks.set(this.file, entry);
+        return entry;
       }
       throw error;
     }
-    if (!info.isFile()) return structuredClone(EMPTY_LINKS);
+    if (!info.isFile()) {
+      const entry = { key: "missing", file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
+      cachedLinks.set(this.file, entry);
+      return entry;
+    }
     const key = statKey(info);
     const cached = cachedLinks.get(this.file);
-    if (cached?.key === key) return structuredClone(cached.file);
+    if (cached?.key === key) return cached;
     const raw = await readFile(this.file, "utf8");
     try {
       const parsed = linksFileSchema.parse(JSON.parse(raw));
-      cachedLinks.set(this.file, { key, file: parsed });
-      return structuredClone(parsed);
+      const entry = { key, file: parsed, index: buildLinkIndex(parsed) };
+      cachedLinks.set(this.file, entry);
+      return entry;
     } catch {
       cachedLinks.delete(this.file);
-      return structuredClone(EMPTY_LINKS);
+      return { file: EMPTY_LINKS, index: buildLinkIndex(EMPTY_LINKS) };
     }
+  }
+
+  async read(): Promise<LinksFile> {
+    const loaded = await this.loadCached();
+    return structuredClone(loaded.file);
   }
 
   private async readLocked(): Promise<LinksFile> {
@@ -117,7 +130,12 @@ export class LinkStore {
           current.updatedAt = nowIso;
           const validated = linksFileSchema.parse(current);
           await atomicWriteJson(this.file, validated, { beforeRename: owned });
-          cachedLinks.delete(this.file);
+          const info = await stat(this.file, { bigint: true }).catch(() => null);
+          if (info?.isFile()) {
+            cachedLinks.set(this.file, { key: statKey(info), file: validated, index: buildLinkIndex(validated) });
+          } else {
+            cachedLinks.delete(this.file);
+          }
         }
         return result;
       }),
@@ -344,9 +362,77 @@ export class LinkStore {
     });
   }
 
-  /** Convenience query helpers built over one atomic read. */
+  /**
+   * Atomically migrates `space_task`, `space_project`, and `design_space` edges from an archived/rebuilt
+   * workspace to its replacement workspace, deduplicating against any already-existing edges on `toWorkspaceId`.
+   */
+  async migrateWorkspaceLinks(fromWorkspaceId: string, toWorkspaceId: string): Promise<number> {
+    const fromId = fromWorkspaceId.trim();
+    const toId = toWorkspaceId.trim();
+    if (!fromId || !toId || fromId === toId) return 0;
+    return this.mutate<number>((file, nowIso) => {
+      const isMigratedEdge = (edge: LinkEdge): boolean =>
+        (edge.relation === "space_task" && edge.fromType === "space" && edge.fromId === fromId)
+        || (edge.relation === "space_project" && edge.fromType === "space" && edge.fromId === fromId)
+        || (edge.relation === "design_space" && edge.toType === "space" && edge.toId === fromId);
+
+      const seenIds = new Set<string>();
+      let targetHasSpaceProject = false;
+      for (const edge of file.edges) {
+        if (isMigratedEdge(edge)) continue;
+        seenIds.add(edge.id);
+        if (edge.relation === "space_project" && edge.fromType === "space" && edge.fromId === toId) {
+          targetHasSpaceProject = true;
+        }
+      }
+
+      const nextEdges: LinkEdge[] = [];
+      let migrated = 0;
+      let changed = false;
+
+      for (const edge of file.edges) {
+        if (!isMigratedEdge(edge)) {
+          nextEdges.push(edge);
+          continue;
+        }
+        changed = true;
+        if (edge.relation === "space_task") {
+          const nextId = linkEdgeId("space_task", toId, edge.toId);
+          if (!seenIds.has(nextId)) {
+            seenIds.add(nextId);
+            nextEdges.push({ ...edge, id: nextId, fromId: toId, updatedAt: nowIso });
+            migrated += 1;
+          }
+        } else if (edge.relation === "space_project") {
+          const nextId = linkEdgeId("space_project", toId, edge.toId);
+          if (!seenIds.has(nextId) && !targetHasSpaceProject) {
+            seenIds.add(nextId);
+            targetHasSpaceProject = true;
+            nextEdges.push({ ...edge, id: nextId, fromId: toId, updatedAt: nowIso });
+            migrated += 1;
+          }
+        } else {
+          // design_space
+          const nextId = linkEdgeId("design_space", edge.fromId, toId);
+          if (!seenIds.has(nextId)) {
+            seenIds.add(nextId);
+            nextEdges.push({ ...edge, id: nextId, toId, updatedAt: nowIso });
+            migrated += 1;
+          }
+        }
+      }
+
+      if (changed) file.edges = nextEdges;
+      return { changed, result: migrated };
+    });
+  }
+
+  /**
+   * Convenience query helpers cached by `statKey` so repeated reads on unchanged `links.json` are O(1).
+   * Treat the returned `LinkIndex` as a readonly view (do not mutate its maps).
+   */
   async snapshotIndex(): Promise<LinkIndex> {
-    return buildLinkIndex(await this.read());
+    return (await this.loadCached()).index;
   }
 }
 

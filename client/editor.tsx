@@ -15,7 +15,9 @@ import { canPickFiles, pathOfFile, pickFiles } from "./desktop";
 import { MediaPicture, useMediaImagesDirect, usePasteImages } from "./media";
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
 import { launchOptionsRpc } from "../shared/launch";
-import { FieldLabel, FormField, MARK_HUES, StatusSegmented, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
+import { ReparentPicker } from "./primitives/reparent-picker";
+import { StatusSegmented } from "./primitives/task-status";
+import { FieldLabel, FormField, MARK_HUES, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./ui";
 import { AgentPickerList } from "./agent-picker";
 
 export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
@@ -49,10 +51,12 @@ const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.tas
  * New / edit form for a bounded sheet body (Modal.Content scrollable={false}): the fields scroll on their own and
  * 保存 stays pinned — above the keyboard on phones, in the footer on desktop. The project is fixed after creation.
  */
-export function EditorForm({ theme, hostId, editor, poolName, parentLabel, submitLabel, startLabel: customStartLabel, busy, compact, error, changedElsewhere, pools = [], repos = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCopyDraft, onLoadLatest }: {
+export function EditorForm({ theme, hostId, editor, poolName, parentLabel, allItems, submitLabel, startLabel: customStartLabel, busy, compact, error, changedElsewhere, pools = [], repos = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCopyDraft, onLoadLatest }: {
   theme: PluginTheme; hostId: string; editor: Editor; poolName?: string;
   /** Optional parent WorkNode title shown as a context bar when creating/editing a subtask. */
   parentLabel?: string;
+  /** Full item list for picking/changing `parentId` via ReparentPicker when creating or editing a task. */
+  allItems?: readonly BoardItem[];
   /** Optional custom submit button text (e.g. from TaskCreateSheet); defaults to editor.create / editor.save. */
   submitLabel?: string;
   /** Optional custom start button text; defaults to editor.createAndStart / editor.createAndStartDesign. */
@@ -68,6 +72,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, submi
   onCancel: () => void; onSave: (fields: NoteFields) => void; onStart?: (fields: NoteFields, workflowId?: string, profileId?: string) => void; onCopyDraft: (fields: NoteFields) => void; onLoadLatest: () => void;
 }) {
   const [filingOpen, setFilingOpen] = useState(false);
+  const [parentPickerOpen, setParentPickerOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
   const [profileId, setProfileId] = useState<string | undefined>(undefined);
   const loadLaunchOptions = useRpc(launchOptionsRpc);
@@ -187,6 +192,14 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, submi
   const resolvedPoolId = fields.poolId ?? pools.find(value => fields.repoId && value.repoIds?.includes(fields.repoId))?.id ?? editor.projectId;
   const pool = pools.find(value => value.id === resolvedPoolId) ?? null;
   const poolLabel = pool?.name ?? poolName ?? t("board.unnamedProject");
+  const resolvedParentLabel = useMemo(() => {
+    const pid = fields.parentId;
+    if (!pid) return undefined;
+    const fromAll = allItems?.find(entry => entry.id === pid)?.title;
+    if (fromAll) return fromAll;
+    return pid === editor.fields.parentId ? parentLabel : undefined;
+  }, [fields.parentId, allItems, editor.fields.parentId, parentLabel]);
+  const showParentRow = fields.kind === "task" && (allItems !== undefined || Boolean(fields.parentId));
   const selectedAgent = agents.find(agent => agent.id === profileId);
   const bodyRefs = useMemo(() => bodyMediaRefs(fields.body), [fields.body]);
   const pastedImages = useMediaImagesDirect(bodyRefs, hostId);
@@ -222,10 +235,11 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, submi
   return <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
     {compact && banners ? <View style={[bar, { borderBottomWidth: hairline }]}>{banners}</View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: compact ? space.sm + 2 : space.lg, padding: compact ? space.md : space.xl }}>
-      {parentLabel ? <View testID="editor-parent-banner" style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), backgroundColor: toneColor(theme, "accent", "soft") }}>
+      {resolvedParentLabel ? <View testID="editor-parent-banner" style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), backgroundColor: toneColor(theme, "accent", "soft") }}>
         <Icon name="CornerDownRight" size={14} color={toneColor(theme, "accent", "mark")} />
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("editor.parentTaskLabel")}</Text>
-        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{parentLabel}</Text>
+        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{resolvedParentLabel}</Text>
+        <IconButton theme={theme} icon="X" size="sm" label={t("reparent.moveToTop")} disabled={busy} onPress={() => update({ parentId: null })} />
       </View> : null}
       {creating && fields.kind === "task" ? <View style={{ gap: space.xs }}>
         <View style={{ flexDirection: "row", padding: 3, gap: space.xxs, alignSelf: "stretch", borderRadius: radius.md, backgroundColor: colors.surface2 }}>
@@ -297,6 +311,21 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, submi
             })()}
           {compact ? null : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{repos.length ? t("editor.repoDefaultHint") : t("editor.repoUnbound")}</Text>}
         </View>
+        {showParentRow ? <>
+          <View style={{ height: hairline, backgroundColor: colors.border }} />
+          <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+              <Icon name="GitBranch" size={15} color={colors.foregroundMuted} />
+              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("editor.parentTaskLabel")}</Text>
+              <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: resolvedParentLabel ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: resolvedParentLabel ? "500" : "400" }}>
+                {resolvedParentLabel ?? t("reparent.topLevel")}
+              </Text>
+              {allItems !== undefined ? (
+                <Button theme={theme} testID="editor-parent-picker-trigger" label={t("editor.changeFiling")} icon="GitBranch" size="sm" variant="ghost" disabled={busy} onPress={() => setParentPickerOpen(true)} />
+              ) : null}
+            </View>
+          </View>
+        </> : null}
         {creating && fields.kind === "task" ? <>
           <View style={{ height: hairline, backgroundColor: colors.border }} />
           <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs }}>
@@ -333,7 +362,7 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, submi
         </View> : null}
         {fields.kind === "task" && !creating ? <View style={{ gap: space.xs + 2 }}>
           <FieldLabel theme={theme}>{t("editor.status")}</FieldLabel>
-          <StatusSegmented theme={theme} value={fields.status} includeInbox compact={compact} onChange={status => { if (!busy) update({ status }); }} />
+          <StatusSegmented theme={theme} value={fields.status} disabled={busy} compact={compact} onChange={status => { if (!busy) update({ status }); }} />
         </View> : null}
         <View style={{ gap: space.xs + 2 }}>
           <FieldLabel theme={theme}>{t("editor.marks")}</FieldLabel>
@@ -356,5 +385,21 @@ export function EditorForm({ theme, hostId, editor, poolName, parentLabel, submi
       {banners}
       <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm, rowGap: space.sm }}>{copyDraft}<Spacer />{cancel}{save}{start}</View>
     </View>}
+    {parentPickerOpen && allItems !== undefined ? (
+      <ReparentPicker
+        itemId={editor.original?.id ?? "__draft__"}
+        currentParentId={fields.parentId ?? null}
+        items={allItems}
+        pools={pools}
+        theme={theme}
+        open={parentPickerOpen}
+        busy={busy}
+        onClose={() => setParentPickerOpen(false)}
+        onSelectParent={nextParentId => {
+          update({ parentId: nextParentId });
+          setParentPickerOpen(false);
+        }}
+      />
+    ) : null}
   </AvoidView>;
 }

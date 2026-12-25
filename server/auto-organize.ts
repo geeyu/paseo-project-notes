@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { AnalyzeResult } from "../shared/analyze";
 import type { NoteFields } from "../shared/schema";
+import { syncSingleTaskDesignsToPool } from "./admin/board-ops";
+import type { LinkStore } from "./links";
+import type { WorkspaceStateBus } from "./state-bus";
 import type { BoardStore } from "./store";
+import { syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "./workspace-sync";
 
 /** Which fields the client filled locally on a new card; only those may be replaced by the background agent. */
 export type OrganizeScope = {
@@ -10,6 +14,24 @@ export type OrganizeScope = {
   priority: boolean;
   pool: boolean;
 };
+
+export interface AutoOrganizerDeps {
+  stateBus?: WorkspaceStateBus;
+  links?: LinkStore;
+  launches?: {
+    taskIdsForWorkspace(wsId: string): Promise<string[]>;
+    records?: (opts?: { itemId?: string }) => Promise<{ records: Array<{ workspaceId: string | null }> }>;
+  };
+  designs?: { statusForWorkspace(wsId: string, cwdKey?: string | null): Promise<{ count: number }> };
+}
+
+export interface AutoOrganizeJob {
+  projectId: string;
+  itemId: string;
+  scope: OrganizeScope;
+  analyze: () => Promise<AnalyzeResult>;
+  paseo?: PaseoWorkspaceSyncHost;
+}
 
 /** Wait for the create's write and the editor's close before paying for an agent. */
 const DELAY_MS = 1_500;
@@ -22,9 +44,12 @@ export class AutoOrganizer {
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly inflight = new Set<Promise<void>>();
   private stopped = false;
-  constructor(private readonly store: BoardStore) {}
+  constructor(
+    private readonly store: BoardStore,
+    private readonly deps: AutoOrganizerDeps = {},
+  ) {}
 
-  schedule(job: { projectId: string; itemId: string; scope: OrganizeScope; analyze: () => Promise<AnalyzeResult> }): void {
+  schedule(job: AutoOrganizeJob): void {
     if (this.stopped) return;
     const key = `${job.projectId}:${job.itemId}`;
     if (this.timers.has(key)) return;
@@ -47,7 +72,7 @@ export class AutoOrganizer {
     }
   }
 
-  private async run(job: { projectId: string; itemId: string; scope: OrganizeScope; analyze: () => Promise<AnalyzeResult> }): Promise<void> {
+  private async run(job: AutoOrganizeJob): Promise<void> {
     if (this.stopped) return;
     const before = await this.store.read(job.projectId).catch(() => null);
     if (this.stopped) return;
@@ -69,10 +94,36 @@ export class AutoOrganizer {
     if (task && job.scope.pool && suggestion.poolId && suggestion.poolId !== current.poolId) changes.poolId = suggestion.poolId;
     if (!Object.keys(changes).length) return;
     if (this.stopped) return;
-    await this.store.write({
+    const written = await this.store.write({
       projectId: job.projectId,
       requestId: `auto-organize-${randomUUID()}`,
       operation: { type: "update", id: current.id, expectedRevision: current.revision, fields: changes },
-    }).catch(() => undefined);
+    }).catch(() => null);
+    if (!written) return;
+    if (changes.poolId !== undefined && this.deps.links) {
+      await syncSingleTaskDesignsToPool(this.deps.links, current.id, changes.poolId ?? null).catch(() => undefined);
+    }
+    const [linkIdx, launchRes] = await Promise.all([
+      this.deps.links ? this.deps.links.snapshotIndex().catch(() => null) : Promise.resolve(null),
+      this.deps.launches?.records ? this.deps.launches.records({ itemId: current.id }).catch(() => ({ records: [] })) : Promise.resolve({ records: [] }),
+    ]);
+    const affectedSpaces = new Set<string>();
+    for (const wsId of linkIdx?.spacesByTask.get(current.id) ?? []) affectedSpaces.add(wsId);
+    for (const rec of launchRes.records) if (rec.workspaceId) affectedSpaces.add(rec.workspaceId);
+    this.deps.stateBus?.emit([...affectedSpaces, "*"], "board");
+    if (job.paseo && this.deps.links && affectedSpaces.size > 0) {
+      await Promise.all(
+        [...affectedSpaces].map(wsId =>
+          syncWorkspaceTaskStatsMetadata({
+            paseo: job.paseo,
+            workspaceId: wsId,
+            boards: this.store,
+            links: this.deps.links!,
+            ...(this.deps.designs ? { designs: this.deps.designs } : {}),
+            ...(this.deps.launches ? { launches: this.deps.launches } : {}),
+          }).catch(() => undefined),
+        ),
+      );
+    }
   }
 }

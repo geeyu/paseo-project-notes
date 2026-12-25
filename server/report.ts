@@ -95,11 +95,15 @@ async function loadProjectNames(root: string): Promise<Map<string, string>> {
 
 async function defaultLoadBoard(root: string): Promise<ExportBoardData> {
   const store = new BoardStore(path.join(root, "boards"));
-  const [{ entries }, names] = await Promise.all([store.readEntries(), loadProjectNames(root)]);
-  return {
-    boards: entries.map(entry => entry.snapshot),
-    projects: [...names].map(([id, name]) => ({ id, name })),
-  };
+  try {
+    const [{ entries }, names] = await Promise.all([store.readEntries(), loadProjectNames(root)]);
+    return {
+      boards: entries.map(entry => entry.snapshot),
+      projects: [...names].map(([id, name]) => ({ id, name })),
+    };
+  } finally {
+    store.close();
+  }
 }
 
 const spacesFileSchema = z.looseObject({

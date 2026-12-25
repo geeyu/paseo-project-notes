@@ -3,13 +3,12 @@ import * as paseoClient from "@getpaseo/plugin/client";
 import type {
   PluginButtonRegistration,
   PluginClientContext,
-  PluginComposerPillItemProps,
   PluginNewWorkspace,
   PluginTimelineItemProps,
   PluginWorkspaceRowBadgeItemProps,
 } from "@getpaseo/plugin/client";
 import * as paseoUi from "@getpaseo/plugin/client/ui";
-import { createElement, Fragment, useEffect, useMemo, useState, type ComponentType } from "react";
+import { createElement, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import { onTextChange } from "../shared/i18n";
 import {
@@ -36,6 +35,8 @@ import type { NotesServices } from "./board-controller";
 import { showComposerNotice } from "./composer-notice";
 import { useI18n } from "./i18n-client";
 import { fontSize, toneColor } from "./kit";
+import { openSpaceCockpit as openCockpitBridge } from "./primitives/host-bridge";
+import { statusLabel } from "./primitives/task-status";
 
 type ExtendedHookServices = NotesServices & {
   openPagePeek?: (workspaceId: string, params: PagePeekParams) => boolean;
@@ -61,6 +62,17 @@ function safeUiExport<K extends keyof typeof paseoUi>(name: K): (typeof paseoUi)
 const rawUseWorkspace = safeClientExport("useWorkspace");
 const rawUseNewWorkspace = safeClientExport("useNewWorkspace");
 
+const useWorkspaceMetadata: (workspaceId: string) => Readonly<Record<string, unknown>> | null =
+  typeof rawUseWorkspace === "function"
+    ? workspaceId => {
+        const meta = rawUseWorkspace(workspaceId, w => w.metadata);
+        return meta && typeof meta === "object" ? (meta as Readonly<Record<string, unknown>>) : null;
+      }
+    : () => null;
+
+const useSafeNewWorkspace: () => PluginNewWorkspace | null =
+  typeof rawUseNewWorkspace === "function" ? () => rawUseNewWorkspace() : () => null;
+
 function readTaskStats(raw: unknown): { active: number; doing: number; done: number; inbox: number; designs: number } | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
@@ -78,15 +90,6 @@ function readTaskStats(raw: unknown): { active: number; doing: number; done: num
   };
 }
 
-function readChecklistStats(raw: unknown): { open: number; done: number; suggested: number } | null {
-  if (!raw || typeof raw !== "object") return null;
-  const obj = raw as Record<string, unknown>;
-  const open = typeof obj.open === "number" && Number.isFinite(obj.open) ? Math.max(0, Math.floor(obj.open)) : 0;
-  const done = typeof obj.done === "number" && Number.isFinite(obj.done) ? Math.max(0, Math.floor(obj.done)) : 0;
-  const suggested = typeof obj.suggested === "number" && Number.isFinite(obj.suggested) ? Math.max(0, Math.floor(obj.suggested)) : 0;
-  return { open, done, suggested };
-}
-
 function readNeedsYouMeta(raw: unknown): { count: number; reason: string } | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
@@ -96,55 +99,44 @@ function readNeedsYouMeta(raw: unknown): { count: number; reason: string } | nul
   return { count, reason };
 }
 
-function useWorkspaceMetadata(workspaceId: string): Readonly<Record<string, unknown>> | null {
-  if (typeof rawUseWorkspace === "function") {
-    try {
-      const meta = rawUseWorkspace(workspaceId, w => w.metadata);
-      return meta && typeof meta === "object" ? (meta as Readonly<Record<string, unknown>>) : null;
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
-function useSafeNewWorkspace(): PluginNewWorkspace | null {
-  if (typeof rawUseNewWorkspace === "function") {
-    try {
-      return rawUseNewWorkspace();
-    } catch {
-      return null;
-    }
-  }
-  return null;
-}
-
 function openSpaceCockpit(
   client: PluginClientContext,
   services: ExtendedHookServices,
   workspaceId?: string | null,
   tab?: "space" | "global",
 ): void {
-  if (workspaceId && services.openCockpit) {
-    services.openCockpit(workspaceId, tab);
+  openCockpitBridge(
+    { services, workspaceLayout: client.workspaceLayout, openScreen: client.openScreen },
+    { workspaceId, tab },
+  );
+}
+
+function toggleSpaceCockpit(
+  client: PluginClientContext,
+  services: ExtendedHookServices,
+  workspaceId: string,
+  hasBlockers: boolean,
+): void {
+  if (hasBlockers) {
+    openSpaceCockpit(client, services, workspaceId, "global");
     return;
   }
   if (workspaceId && typeof client.workspaceLayout === "function") {
     try {
-      client.workspaceLayout(workspaceId).open({ panelId: "project-notes" }, { placement: { type: "beside" } });
-      return;
+      const layout = client.workspaceLayout(workspaceId);
+      const state = typeof layout.get === "function" ? layout.get() : null;
+      const existing = state?.tabs.find(
+        tab => tab.panelId === "project-notes" || tab.panelId.endsWith("/project-notes"),
+      );
+      if (existing && typeof layout.close === "function") {
+        layout.close(existing.id);
+        return;
+      }
     } catch {
-      // Fallback to fullscreen screen when workspace layout is unavailable.
+      // Fall through to open when layout inspection is unavailable.
     }
   }
-  client.openScreen({ screenId: "notes" });
-}
-
-function statusBootLabel(status: "inbox" | "todo" | "doing" | "done"): string {
-  if (status === "inbox") return t("boot.chatFooterInboxStatus");
-  if (status === "doing") return t("boot.chatFooterDoing");
-  if (status === "done") return t("boot.chatFooterDone");
-  return t("boot.chatFooterTodo");
+  openSpaceCockpit(client, services, workspaceId, "space");
 }
 
 function hairlineWidth(): number {
@@ -158,15 +150,12 @@ export interface NativeHooksDeps {
 }
 
 /**
- * Registers all Paseo-native hooks in the resident boot bundle:
- * 1. Single top-right workspace header button (`project-notes-hub`)
- * 2. Lean composer status pill (`space-status`) opening the right-split Space Cockpit directly
- * 3. Sidebar workspace row badges (`space-status`) reading `TASK_STATS` + `NEEDS_YOU`
- * 4. New workspace project pool selector (`space-project-pool`)
- * 5. Timeline renderers: `turn-digest` (1-click undo) & `project-action` (interactive auto-project card)
- * 6. Streamlined slash commands (`/summary`, `/design`) + `toggle-space-cockpit` & `toggle-project-sidebar` actions
- *
- * Uses strictly `boot.*` keys from `BOOT_RESOURCES` and never imports full locale catalogs.
+ * Registers Paseo-native hooks in the resident boot bundle with minimalist chat chrome:
+ * 1. Single top-right workspace header toggle (`project-notes-hub`): opens Global on blockers, toggles Space otherwise
+ * 2. Sidebar workspace row badge (`space-status`): strictly <= 1 badge with priority `needs > doing > activeTasks`
+ * 3. New workspace project pool selector (`space-project-pool`)
+ * 4. Timeline renderers: `turn-digest` (1-line summary when 0 transitions, 1-click undo card otherwise) & `project-action`
+ * 5. Streamlined slash commands (`/summary`, `/design`) + `toggle-space-cockpit` & `toggle-project-sidebar` actions
  */
 export function contributeNativeHooks(client: PluginClientContext, deps: NativeHooksDeps): () => void {
   const { services } = deps;
@@ -204,23 +193,28 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
     });
   };
 
-  // ---- 1. Single Top-Right Header Button (`project-notes-hub`) ----------------------------
+  // ---- 1. Single Top-Right Header Toggle (`project-notes-hub`) ----------------------------
   if (typeof client.addHeaderButton === "function") {
     const headerHandles = new Map<string, PluginButtonRegistration>();
     let remoteNeedsCount = 0;
     let remoteActiveCount = 0;
     let stoppedHeaders = false;
 
-    const computeHubLabel = (): string => {
+    const currentNeedsCount = (): number => {
       const agents = directory.ready() ? directory.list() : [];
       const dirNeeds = new Set(
         agents
           .filter(agent => agent.pending.length > 0 || agent.attention === "permission" || agent.attention === "error")
           .map(agent => agent.workspaceId ?? agent.id),
       ).size;
-      const needs = Math.max(dirNeeds, remoteNeedsCount);
+      return Math.max(dirNeeds, remoteNeedsCount);
+    };
+
+    const computeHubLabel = (): string => {
+      const needs = currentNeedsCount();
       if (needs > 0) return t("boot.headerHubNeeds", { count: needs });
 
+      const agents = directory.ready() ? directory.list() : [];
       const runningTasks = new Set(
         agents
           .filter(agent => agent.itemId && (agent.status === "running" || agent.status === "initializing" || agent.status === "waiting"))
@@ -260,7 +254,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
                 icon: "Layers",
                 behavior: {
                   kind: "action",
-                  onPress: () => openSpaceCockpit(client, services, workspaceId, "space"),
+                  onPress: () => toggleSpaceCockpit(client, services, workspaceId, currentNeedsCount() > 0),
                 },
               },
             });
@@ -330,52 +324,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
     });
   }
 
-  // ---- 2. Lean Composer Status Pill (`space-status` -> direct right-split Cockpit) --------
-  if (typeof client.addComposerPillItem === "function") {
-    function SpaceStatusPill({ workspaceId }: PluginComposerPillItemProps) {
-      useI18n();
-      const ComposerPillComp = safeUiExport("ComposerPill") as ComponentType<paseoUi.ComposerPillProps> | undefined;
-      const meta = useWorkspaceMetadata(workspaceId);
-      if (typeof ComposerPillComp !== "function") return null;
-
-      const taskStats = readTaskStats(meta?.[WORKSPACE_META_KEYS.TASK_STATS]);
-      const checklistStats = !taskStats ? readChecklistStats(meta?.[WORKSPACE_META_KEYS.CHECKLIST_STATS]) : null;
-
-      let label = t("boot.spacePillEmpty");
-      let hasItems = false;
-      if (taskStats && (taskStats.active > 0 || taskStats.designs > 0)) {
-        hasItems = true;
-        label = taskStats.designs > 0
-          ? t("boot.spacePillLabel", { tasks: taskStats.active, designs: taskStats.designs })
-          : t("boot.spacePillTasksOnly", { tasks: taskStats.active });
-      } else if (checklistStats && checklistStats.open + checklistStats.done > 0) {
-        hasItems = true;
-        label = t("boot.checklistPillLabel", {
-          open: checklistStats.open,
-          total: checklistStats.open + checklistStats.done,
-        });
-      }
-
-      return createElement(ComposerPillComp, {
-        icon: hasItems ? "Layers" : "Sparkles",
-        title: t("boot.spacePillTitle"),
-        label,
-        onPress: () => openSpaceCockpit(client, services, workspaceId, "space"),
-      });
-    }
-
-    safeRun("composer-pill-item", () =>
-      registerLocalized(() =>
-        client.addComposerPillItem({
-          id: "space-status",
-          title: t("boot.spacePillTitle"),
-          Component: SpaceStatusPill,
-        }),
-      ),
-    );
-  }
-
-  // ---- 3. Sidebar Workspace Row Badges (`addWorkspaceRowBadgeItem`) -----------------------
+  // ---- 2. Sidebar Workspace Row Badge (`<= 1` badge: needs > doing > activeTasks) ---------
   if (typeof client.addWorkspaceRowBadgeItem === "function") {
     function SpaceStatusBadges({ workspaceId }: PluginWorkspaceRowBadgeItemProps) {
       useI18n();
@@ -384,62 +333,39 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       if (typeof BadgeComp !== "function" || !meta) return null;
 
       const needs = readNeedsYouMeta(meta[WORKSPACE_META_KEYS.NEEDS_YOU]);
-      const taskStats = readTaskStats(meta[WORKSPACE_META_KEYS.TASK_STATS]);
-      const checklistStats = !taskStats ? readChecklistStats(meta[WORKSPACE_META_KEYS.CHECKLIST_STATS]) : null;
-
-      const badges = [];
       if (needs) {
-        badges.push(
-          createElement(BadgeComp, {
-            key: "needs",
-            icon: "AlertCircle",
-            label: t("boot.rowBadgeNeeds", { count: needs.count }),
-            tone: "warning",
-          }),
-        );
-      }
-      if (taskStats) {
-        if (taskStats.doing > 0) {
-          badges.push(
-            createElement(BadgeComp, {
-              key: "tasks",
-              icon: "Layers",
-              label: t("boot.rowBadgeDoing", { count: taskStats.doing }),
-              tone: "info",
-            }),
-          );
-        } else if (taskStats.active > 0) {
-          badges.push(
-            createElement(BadgeComp, {
-              key: "tasks",
-              icon: "Layers",
-              label: t("boot.rowBadgeTasks", { count: taskStats.active }),
-              tone: "muted",
-            }),
-          );
-        }
-      } else if (checklistStats && checklistStats.open + checklistStats.done > 0) {
-        const total = checklistStats.open + checklistStats.done;
-        badges.push(
-          createElement(BadgeComp, {
-            key: "checklist",
-            icon: "ListChecks",
-            label: t("boot.rowBadgeChecklist", { open: checklistStats.open, total }),
-            tone: checklistStats.open === 0 ? "success" : "muted",
-          }),
-        );
+        return createElement(BadgeComp, {
+          icon: "AlertCircle",
+          label: t("boot.rowBadgeNeeds", { count: needs.count }),
+          tone: "warning",
+        });
       }
 
-      if (!badges.length) return null;
-      if (badges.length === 1) return badges[0]!;
-      return createElement(Fragment, null, ...badges);
+      const taskStats = readTaskStats(meta[WORKSPACE_META_KEYS.TASK_STATS]);
+      if (!taskStats) return null;
+
+      if (taskStats.doing > 0) {
+        return createElement(BadgeComp, {
+          icon: "Layers",
+          label: t("boot.rowBadgeDoing", { count: taskStats.doing }),
+          tone: "info",
+        });
+      }
+      if (taskStats.active > 0) {
+        return createElement(BadgeComp, {
+          icon: "Layers",
+          label: t("boot.rowBadgeTasks", { count: taskStats.active }),
+          tone: "muted",
+        });
+      }
+      return null;
     }
 
     safeRun("workspace-row-badge", () =>
       registerLocalized(() =>
         client.addWorkspaceRowBadgeItem({
           id: "space-status",
-          title: t("boot.spacePillTitle"),
+          title: t("boot.headerHubTitle"),
           icon: "Layers",
           Component: SpaceStatusBadges,
         }),
@@ -447,7 +373,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
     );
   }
 
-  // ---- 4. New Workspace Project Pool Selector (`addNewWorkspaceItem`) ---------------------
+  // ---- 3. New Workspace Project Pool Selector (`addNewWorkspaceItem`) ---------------------
   if (typeof client.addNewWorkspaceItem === "function") {
     function NewWorkspaceProjectField() {
       useI18n();
@@ -501,7 +427,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
     );
   }
 
-  // ---- 5. Timeline Renderers (`turn-digest` + interactive `project-action`) ---------------
+  // ---- 4. Timeline Renderers (`turn-digest` + interactive `project-action`) ---------------
   if (typeof client.addTimelineRenderer === "function") {
     function TurnDigestCard({ theme, layout, agentId, item }: PluginTimelineItemProps<TurnDigestTimelineData>) {
       useI18n();
@@ -510,6 +436,14 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       const data = item.data;
       const [undoneMap, setUndoneMap] = useState<Record<string, boolean>>({});
       const [busyKey, setBusyKey] = useState<string | null>(null);
+      const mountedRef = useRef(true);
+      useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+          mountedRef.current = false;
+        };
+      }, []);
+
       const baseFont = theme.fontSize?.base ?? 14;
       const metaFont = fontSize?.meta ?? 12;
       const minTouch = layout.compact ? 44 : 28;
@@ -520,12 +454,13 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
         setBusyKey(key);
         try {
           await client.rpc(undoTaskTransitionRpc, { projectId, itemId });
+          if (!mountedRef.current) return;
           setUndoneMap(prev => ({ ...prev, [key]: true }));
           showComposerNotice(client.paseo, t("boot.digestUndone"));
         } catch {
           // Ignore transient undo failure; button remains retryable.
         } finally {
-          setBusyKey(null);
+          if (mountedRef.current) setBusyKey(null);
         }
       };
 
@@ -535,12 +470,13 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
         setBusyKey(key);
         try {
           await client.rpc(undoReconcileDesignRpc, { workspaceId: wsId, slug, reopenDecisions: true });
+          if (!mountedRef.current) return;
           setUndoneMap(prev => ({ ...prev, [key]: true }));
           showComposerNotice(client.paseo, t("boot.digestUndone"));
         } catch {
           // Ignore transient undo failure.
         } finally {
-          setBusyKey(null);
+          if (mountedRef.current) setBusyKey(null);
         }
       };
 
@@ -548,6 +484,56 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
         const wsId = directory.get(agentId)?.workspaceId ?? null;
         openSpaceCockpit(client, services, wsId, "global");
       };
+
+      // Collapse transition-less turn digests into a sleek 1-line summary bar.
+      const hasTransitions = data.taskTransitions.length > 0 || data.designTransitions.length > 0;
+      if (!hasTransitions) {
+        return (
+          <View
+            testID="turn-digest-compact"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 6,
+              paddingHorizontal: 10,
+              paddingVertical: 6,
+              borderRadius: 8,
+              borderWidth: hairlineWidth(),
+              borderColor: colors.border,
+              backgroundColor: colors.surface1,
+            }}
+          >
+            {typeof HostIcon === "function"
+              ? createElement(HostIcon, { name: "Sparkles", size: 13, color: toneColor(theme as PluginTheme, "accent", "mark") })
+              : null}
+            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: metaFont + 1 }}>
+              {data.summary}
+            </Text>
+            {data.headCommit ? (
+              <Text style={{ color: colors.foregroundMuted, fontSize: metaFont, fontVariant: ["tabular-nums"] }}>
+                {data.headCommit.slice(0, 7)}
+              </Text>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t("boot.digestOpenHub")}
+              onPress={handleOpenHub}
+              hitSlop={6}
+              style={({ pressed }) => ({
+                minHeight: layout.compact ? 44 : 24,
+                paddingHorizontal: 8,
+                justifyContent: "center",
+                borderRadius: 6,
+                backgroundColor: pressed ? colors.surface2 : "transparent",
+              })}
+            >
+              <Text style={{ color: toneColor(theme as PluginTheme, "accent", "text"), fontSize: metaFont, fontWeight: "500" }}>
+                {t("boot.digestOpenHub")}
+              </Text>
+            </Pressable>
+          </View>
+        );
+      }
 
       return (
         <View
@@ -616,7 +602,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
                 }}
               >
                 <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: metaFont + 1 }}>
-                  {`${tr.title} · ${statusBootLabel(tr.from)} → ${statusBootLabel(tr.to)}`}
+                  {`${tr.title} · ${statusLabel(tr.from)} → ${statusLabel(tr.to)}`}
                 </Text>
                 {undone ? (
                   <Text style={{ color: colors.foregroundMuted, fontSize: metaFont }}>{t("boot.digestUndone")}</Text>
@@ -713,17 +699,25 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       const [pools, setPools] = useState<Pool[]>([]);
       const [resolvedLabel, setResolvedLabel] = useState<string | null>(null);
       const [actionError, setActionError] = useState<string | null>(null);
+      const mountedRef = useRef(true);
+
+      useEffect(() => {
+        mountedRef.current = true;
+        return () => {
+          mountedRef.current = false;
+        };
+      }, []);
 
       const loadPools = async () => {
         if (pools.length > 0 || loadingPools) return;
         setLoadingPools(true);
         try {
           const tax = await client.rpc(readTaxonomyRpc, {});
-          setPools(tax.pools ?? []);
+          if (mountedRef.current) setPools(tax.pools ?? []);
         } catch {
           // Ignore transient failure; unassigned remains available.
         } finally {
-          setLoadingPools(false);
+          if (mountedRef.current) setLoadingPools(false);
         }
       };
 
@@ -764,6 +758,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
                     }
                   : {}),
           });
+          if (!mountedRef.current) return;
           setPickerOpen(false);
           if (operation === "undo") {
             setResolvedLabel(t("boot.projectActionDoneUndone"));
@@ -776,9 +771,11 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
             setResolvedLabel(t("boot.projectActionDoneSwitched", { name: labelName }));
           }
         } catch (err) {
-          setActionError(err instanceof Error ? err.message : t("board.operationFailed"));
+          if (mountedRef.current) {
+            setActionError(err instanceof Error ? err.message : t("board.operationFailed"));
+          }
         } finally {
-          setBusy(false);
+          if (mountedRef.current) setBusy(false);
         }
       };
 
@@ -821,7 +818,6 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
             backgroundColor: colors.surface1,
           }}
         >
-          {/* Header badge + title */}
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             {typeof HostIcon === "function"
               ? createElement(HostIcon, { name: "FolderKanban", size: 14, color: toneColor(theme as PluginTheme, badgeTone, "mark") })
@@ -861,7 +857,6 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
             </Text>
           ) : null}
 
-          {/* Action buttons */}
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
             {isApplied ? (
               <>
@@ -976,7 +971,6 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
             )}
           </View>
 
-          {/* Inline project picker list */}
           {pickerOpen ? (
             <View
               style={{
@@ -1064,7 +1058,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
     );
   }
 
-  // ---- 6. Streamlined Slash Commands (`/summary`, `/design`) ------------------------------
+  // ---- 5. Streamlined Slash Commands (`/summary`, `/design`) ------------------------------
   if (typeof client.addSlashCommand === "function") {
     safeRun("slash-commands", () =>
       registerLocalized(() => [
@@ -1107,7 +1101,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
     );
   }
 
-  // ---- 7. Actions, Keybinding & Command Center (`toggle-space-cockpit`, `toggle-project-sidebar`)
+  // ---- 6. Actions, Keybinding & Command Center (`toggle-space-cockpit`, `toggle-project-sidebar`)
   if (typeof client.addAction === "function") {
     safeRun("toggle-cockpit-action", () => {
       registerLocalized(() => {

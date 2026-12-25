@@ -255,7 +255,7 @@ export function ExportPanel({ theme, open, onClose, singleDesign = null }: { the
     {showCustom ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
       <TextInput value={customDraft} onChangeText={setCustomDraft} placeholder={t("reportExport.customOriginPlaceholder")}
         accessibilityLabel={t("reportExport.customOriginLabel")} autoCapitalize="none" autoCorrect={false}
-        style={{ flex: 1, minWidth: 0, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: fontSize.small }} />
+        style={{ flex: 1, minWidth: 0, minHeight: 32, paddingHorizontal: space.sm, borderRadius: radius.sm, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface0, color: colors.foreground, fontSize: 16 }} />
       <Button theme={theme} label={savingConfig ? t("reportExport.saving") : t("reportExport.saveShareAddress")} size="sm" variant="primary"
         busy={savingConfig} disabled={savingConfig || !customDraft.trim()} onPress={() => void persistShareConfig({ ...shareConfig, mode: "custom", customOrigin: customDraft.trim() })} />
     </View> : null}

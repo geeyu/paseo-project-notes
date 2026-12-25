@@ -28,8 +28,6 @@ vi.mock("@getpaseo/plugin/client/ui", () => {
 });
 
 const { EditorForm } = await import("../client/editor");
-const { FilterPanel } = await import("../client/ui");
-const { NotesUiProvider, createNotesUiStore } = await import("../client/store");
 
 const theme = { colors: Object.fromEntries(["surface0", "surface1", "surface2", "border", "foreground", "foregroundMuted", "accent", "accentForeground", "statusSuccess", "statusWarning", "statusDanger"].map(key => [key, "#111111"])) } as never;
 const is = (node: ReactTestInstance, type: string) => (node.type as unknown) === type;
@@ -193,37 +191,6 @@ describe("minimal task editor", () => {
     await press(renderer, "创建");
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSave.mock.calls[0]![0]).toMatchObject({ title: "修复弱网重试", body: "超时后自动退避", workType: "bug" });
-    await act(async () => renderer.unmount());
-  });
-});
-
-describe("minimal filter panel", () => {
-  it("only offers pool, work type and priority — no content, status, Space or tag wall", async () => {
-    const store = createNotesUiStore();
-    const onManagePools = vi.fn();
-    const renderer = await mount(createElement(NotesUiProvider, { store, children: createElement(FilterPanel, { theme, pools: [{ id: "pool_a", name: "Web 应用" }, { id: "pool_b", name: "web-app" }], onManagePools }) }));
-    const tree = textOf(renderer);
-    expect(tree).toContain("归属项目");
-    expect(tree).toContain("类型");
-    expect(tree).toContain("优先级");
-    expect(tree).toContain("Web 应用");
-    expect(tree).toContain("web-app");
-    expect(tree).not.toContain("内容");
-    expect(tree).not.toContain("任务状态");
-    expect(tree).not.toContain("Space");
-    expect(tree).not.toContain("标签");
-    expect(tree).not.toContain("截止");
-    const ids = renderer.root.findAll(node => typeof node.props.testID === "string").map(node => node.props.testID as string);
-    expect(ids).toEqual(expect.arrayContaining(["filter-pool-all", "filter-worktype-all", "filter-priority-all"]));
-    expect(ids.some(id => id.startsWith("filter-tag") || id.startsWith("filter-status") || id.startsWith("filter-kind"))).toBe(false);
-    await press(renderer, "Web 应用");
-    expect(store.getState().filters.poolId).toBe("pool_a");
-    await press(renderer, "缺陷");
-    expect(store.getState().filters.workType).toBe("bug");
-    await press(renderer, "重点");
-    expect(store.getState().filters.priority).toBe("high");
-    await press(renderer, "管理");
-    expect(onManagePools).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());
   });
 });

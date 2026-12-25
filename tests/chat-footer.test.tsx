@@ -132,11 +132,9 @@ describe("chat footer", () => {
     const { tree, rpc, bind } = mount({ note: null, services: { openCockpit } });
     await act(async () => { await Promise.resolve(); });
     expect(text(tree)).toContain("绑定任务");
-    expect(text(tree)).toContain("项目舱");
+    expect(text(tree)).not.toContain("项目舱");
     expect(text(tree)).not.toContain("这个 Space 还没有绑定任务");
     expect(text(tree)).not.toContain("绑定：");
-    await press(tree, "项目舱");
-    expect(openCockpit).toHaveBeenCalledWith("wks_1", "space");
     await press(tree, "绑定任务");
     await act(async () => { await Promise.resolve(); });
     expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.dashboard" }), {});

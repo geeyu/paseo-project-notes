@@ -48,7 +48,7 @@ export const taskOriginSchema = z.enum(["user", "auto"]);
 export type TaskOrigin = z.infer<typeof taskOriginSchema>;
 /** Compact, pointer-only engineering handover snapshot (≤20 lines) kept fresh by the reconciler without bloating `body`. */
 export const taskSnapshotSchema = z.object({
-  updatedAt: z.string(),
+  updatedAt: z.string().optional(),
   goal: z.string().max(300).optional(),
   /** Pointer-only authoritative references (designId, OpenViking URI, repo doc path). Never duplicates full specs. */
   authorityRefs: z.array(z.string().max(240)).max(8).optional(),
@@ -59,7 +59,7 @@ export const taskSnapshotSchema = z.object({
   nextSteps: z.array(z.string().max(240)).max(6).optional(),
   pitfalls: z.array(z.string().max(240)).max(4).optional(),
   verified: z.string().max(300).optional(),
-  source: z.enum(["reconciler", "agent", "user"]).default("reconciler"),
+  source: z.enum(["reconciler", "agent", "user"]).optional(),
 });
 export type TaskSnapshot = z.infer<typeof taskSnapshotSchema>;
 export const fieldsSchema = z.object({

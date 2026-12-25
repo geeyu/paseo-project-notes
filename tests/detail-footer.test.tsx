@@ -323,7 +323,7 @@ describe("first-run onboarding", () => {
       const root = await mount();
       await advance(0);
       expect(root.findAll(node => is(node, "Modal") && node.props.title === "首次使用引导").length).toBeGreaterThan(0);
-      expect(texts(root)).toEqual(expect.arrayContaining(["项目管理", "新建第一条任务", "去配置项目", "先看看板"]));
+      expect(texts(root)).toEqual(expect.arrayContaining(["项目与仓库", "收集箱与无限层级任务树", "项目舱与 AI 现场交接", "去配置项目", "先看看板"]));
       const guide = root.find(node => is(node, "Modal") && node.props.title === "首次使用引导");
       // Duplicate dashed empty boxes are gone: each step action appears once inside the guide, not repeated.
       expect(guide.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "打开项目管理")).toHaveLength(1);

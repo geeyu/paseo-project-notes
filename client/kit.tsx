@@ -263,29 +263,6 @@ export function MetaLine({ theme, parts, numberOfLines = 1, selectable = false }
   return text ? <Text selectable={selectable} numberOfLines={numberOfLines} style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{text}</Text> : null;
 }
 
-/** The list primitive: whole row pressable, title first, one muted meta line, optional trailing time/badge. */
-export function Row({ theme, title, subtitle, leading, trailing, onPress, selected = false, titleLines = 2, children, accessibilityLabel, testID }: {
-  theme: PluginTheme; title: string; subtitle?: ReactNode; leading?: ReactNode; trailing?: ReactNode; onPress?: () => void; selected?: boolean; titleLines?: number;
-  children?: ReactNode; accessibilityLabel?: string; testID?: string;
-}) {
-  const { colors } = theme;
-  const content = <>
-    {leading ? <View style={{ minHeight: 20, justifyContent: "center" }}>{leading}</View> : null}
-    <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
-        <Text numberOfLines={titleLines} style={{ flex: 1, color: colors.foreground, fontSize: fontSize.body, lineHeight: 20, fontWeight: "500" }}>{title}</Text>
-        {trailing ? <View style={{ minHeight: 20, justifyContent: "center", alignItems: "flex-end" }}>{trailing}</View> : null}
-      </View>
-      {typeof subtitle === "string" ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{subtitle}</Text> : subtitle}
-      {children}
-    </View>
-  </>;
-  const frame: ViewStyle = { flexDirection: "row", alignItems: "flex-start", gap: 10, paddingVertical: 10, paddingHorizontal: space.md, borderRadius: radius.md };
-  if (!onPress) return <View testID={testID} style={frame}>{content}</View>;
-  return <Pressable testID={testID} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? title} accessibilityState={{ selected }} {...aria({ current: selected ? "true" : undefined })} onPress={onPress}
-    style={state => { const { pressed, hovered } = hoverable(state); return [frame, { backgroundColor: selected ? colors.surface2 : pressed || hovered ? colors.surface1 : "transparent" }]; }}>{content}</Pressable>;
-}
-
 /** Group header inside a list. Collapsible when `open`/`onToggle` are given. */
 export function SectionHeader({ theme, title, count, action, open, onToggle, icon, tone }: { theme: PluginTheme; title: string; count?: number; action?: ReactNode; open?: boolean; onToggle?: () => void; icon?: string; tone?: Tone }) {
   const { colors } = theme;
@@ -384,11 +361,9 @@ export function useOwnedText(value: string, onChangeText: (value: string) => voi
   return { input, seed, generation, onType };
 }
 
-/** Use 16px on mobile/native inputs to prevent iOS Safari/WebView auto-zoom on focus. */
+/** Always >= 16px on inputs to prevent iOS Safari/WebView auto-zoom on focus across desktop and 390px mobile. */
 function inputFontSize(): number {
-  if (Platform?.OS !== "web") return 16;
-  if (typeof navigator !== "undefined" && typeof navigator.userAgent === "string" && /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)) return 16;
-  return fontSize.body;
+  return 16;
 }
 
 /** 内联输入：原生输入框自持文本，宿主 TextInput 让键盘避让弹层。单行用于新建/重命名，多行用于正文。 */

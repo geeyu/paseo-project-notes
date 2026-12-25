@@ -4,7 +4,7 @@ import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
-import { INBOX_PROJECT_ID, readDashboardRpc, type BoardItem, type TaskStatus } from "../shared/board";
+import { INBOX_PROJECT_ID, readDashboardRpc, readTaskContextRpc, type BoardItem } from "../shared/board";
 import { bindNewNoteRpc, bindWorkspaceRpc, designStatusRpc, spaceDraftRpc, workspaceNoteRpc, type ChatNote, type DesignStatus, type SpaceDesignSummary } from "../shared/launch";
 import { watchWorkspaceStateSub } from "../shared/reconcile";
 import type { PagePeekParams } from "../shared/space-checklist";
@@ -17,6 +17,7 @@ import { useI18n } from "./i18n-client";
 import { Badge, Banner, Button, InlineInput, SearchField, hairline, radius, relativeTime, space, toneColor } from "./kit";
 import type { CallRpc } from "./canvas/types";
 import { DesignDialog, TaskDialog, closeOwnerDialog, openDesignDialog, openLatestDesignDialog, openTaskDialog, useSpaceDialog } from "./design-popover";
+import { statusColorToken, statusLabel } from "./primitives/task-status";
 import { useForeground } from "./use-foreground";
 
 /** Paseo 0.22 chat footer props (`PluginChatFooterItemProps`). */
@@ -34,13 +35,6 @@ const TYPE_ICON = { requirement: "Sparkles", bug: "Bug", chore: "Wrench" } as co
 const CANDIDATES = 200;
 const FOOTER_HIT_SLOP = { top: 8, bottom: 8, left: 6, right: 6 };
 const AvoidView = (KeyboardAvoidingView ?? View) as typeof KeyboardAvoidingView;
-
-function statusFooterLabel(status: TaskStatus): string {
-  if (status === "inbox") return t("boot.chatFooterInboxStatus");
-  if (status === "doing") return t("boot.chatFooterDoing");
-  if (status === "done") return t("boot.chatFooterDone");
-  return t("boot.chatFooterTodo");
-}
 
 let sharedDialogQueryClient: QueryClient | null = null;
 let sharedDialogRefs = 0;
@@ -129,6 +123,7 @@ function chatNote(item: BoardItem): FooterNote {
 /**
  * Clean 1-line Backlinks bar under every Paseo conversation, plus the resident DesignDialog / TaskDialog host.
  * Zero timer polling: refreshed solely by `watchWorkspaceStateSub` push events and foreground/dialog transitions.
+ * Space Cockpit is opened solely from the top-right `project-notes-hub` header toggle (no duplicate footer button).
  */
 export function ChatNoteFooter({
   agentId,
@@ -180,8 +175,6 @@ export function ChatNoteFooter({
     prevDialogKind.current = dialog ? dialog.kind : null;
     if (previous && !dialog) {
       setDesignRefreshTick(value => value + 1);
-      // Only reload Space-level bindings when closing a Space-scoped design dialog on an unbound Space;
-      // TaskDialog already pushes exact updated items via `onTaskUpdated`.
       if (previous === "latest-design" && !activeNoteRef.current) {
         setNoteRefreshTick(value => value + 1);
       }
@@ -241,7 +234,7 @@ export function ChatNoteFooter({
     };
   }, [client, workspaceId]);
 
-  // Load workspace backlinks (bound tasks + Space design) on mount, push revision, or foreground resume.
+  // Load workspace backlinks using focused `readTaskContextRpc` (~5 KB) when agent owns an itemId.
   useEffect(() => {
     if (!workspaceId) {
       setNote(null);
@@ -268,21 +261,43 @@ export function ChatNoteFooter({
     });
 
     if (itemId) {
-      client.rpc(readDashboardRpc, {}).then(result => {
-        if (!live) return;
-        const item = result.unchanged ? undefined : result.boards.flatMap(board => board.items).find(candidate => candidate.id === itemId && candidate.deletedAt === null);
-        if (item) {
-          // Agent explicitly owns a task via `project-notes.item-id`: anchor solely to its own task
-          // without issuing a redundant `workspaceNoteRpc` or mixing in sibling tasks in a shared Space.
-          const primary = chatNote(item);
-          setNote(primary);
-          setNotes([primary]);
-          setSpaceDesign(null);
-          setSpaceDesignCount(0);
-        } else {
-          void readWorkspaceNote();
+      const loadOwnedItem = async () => {
+        try {
+          const ctx = await client.rpc(readTaskContextRpc, { itemId });
+          if (!live) return;
+          const found = ctx.task && ctx.task.deletedAt === null ? ctx.task : null;
+          if (found) {
+            const primary = chatNote(found);
+            setNote(primary);
+            setNotes([primary]);
+            setSpaceDesign(null);
+            setSpaceDesignCount(0);
+            return;
+          }
+          await readWorkspaceNote();
+        } catch {
+          // Graceful fallback ONLY if a legacy host or mock does not implement `project-notes.task-context`.
+          try {
+            const result = await client.rpc(readDashboardRpc, {});
+            if (!live) return;
+            const found = result.unchanged
+              ? undefined
+              : result.boards.flatMap(board => board.items).find(candidate => candidate.id === itemId && candidate.deletedAt === null);
+            if (found) {
+              const primary = chatNote(found);
+              setNote(primary);
+              setNotes([primary]);
+              setSpaceDesign(null);
+              setSpaceDesignCount(0);
+            } else {
+              await readWorkspaceNote();
+            }
+          } catch {
+            if (live) setNote(null);
+          }
         }
-      }, () => { if (live) setNote(null); });
+      };
+      void loadOwnedItem();
     } else {
       void readWorkspaceNote();
     }
@@ -325,7 +340,6 @@ export function ChatNoteFooter({
   const base = Math.max(13, sized?.base ?? 13);
   if (!workspaceId) return null;
 
-  // Resident dialog host stays mounted for both bound and unbound Spaces so cross-chunk design dialogs always work.
   const dialogView = dialog ? (
     <DialogQueryBoundary>
       {dialog.kind === "design" ? (
@@ -340,6 +354,7 @@ export function ChatNoteFooter({
           host={host}
           layout={layout}
           itemId={dialog.itemId}
+          currentAgentId={agentId}
           openScreen={openScreen}
           rpc={callRpc}
           onTaskUpdated={updated => {
@@ -375,22 +390,6 @@ export function ChatNoteFooter({
     return count > 1 ? `${label} · ${count}` : label;
   };
 
-  const openCockpitSplit = () => {
-    if (services?.openCockpit) {
-      services.openCockpit(workspaceId, "space");
-      return;
-    }
-    try {
-      if (typeof client.workspaceLayout === "function") {
-        client.workspaceLayout(workspaceId).open({ panelId: "project-notes" }, { placement: { type: "beside" } });
-        return;
-      }
-    } catch {
-      // Fall back to full screen.
-    }
-    openScreen({ screenId: "notes" });
-  };
-
   const openTaskPrimary = (target: FooterNote) => {
     if (services?.openPagePeek?.(workspaceId, { entityType: "task", entityId: target.itemId, projectId: target.projectId })) {
       return;
@@ -401,7 +400,7 @@ export function ChatNoteFooter({
   const shell = { paddingHorizontal: 12, paddingBottom: 4 };
   const spaceDesignPill = formatDesignPill(spaceDesign, spaceDesignCount);
 
-  // Unbound state: ultra-light 1-line whisper (never a loud banner).
+  // Unbound state: ultra-light 1-line whisper (no duplicate Cockpit button).
   if (!activeNote) {
     return (
       <>
@@ -449,27 +448,6 @@ export function ChatNoteFooter({
               <Icon name="Link2" size={11} color={colors.foregroundMuted} />
               <Text style={{ fontSize: small, color: colors.foregroundMuted }}>{t("boot.chatFooterBind")}</Text>
             </Pressable>
-
-            <View style={{ flex: 1 }} />
-
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={t("boot.chatFooterOpenCockpit")}
-              onPress={openCockpitSplit}
-              hitSlop={FOOTER_HIT_SLOP}
-              style={({ pressed }) => ({
-                flexDirection: "row",
-                alignItems: "center",
-                gap: 4,
-                paddingHorizontal: 6,
-                paddingVertical: 3,
-                borderRadius: radius.sm,
-                backgroundColor: pressed ? colors.surface1 : "transparent",
-              })}
-            >
-              <Icon name="PanelRightOpen" size={12} color={colors.foregroundMuted} />
-              <Text style={{ fontSize: small, color: colors.foregroundMuted }}>{t("boot.chatFooterOpenCockpit")}</Text>
-            </Pressable>
           </View>
         </View>
         <BindPicker
@@ -495,13 +473,7 @@ export function ChatNoteFooter({
 
   const type = activeNote.workType ?? "requirement";
   const typeColor = type === "bug" ? colors.statusWarning : type === "chore" ? colors.foregroundMuted : accentText;
-  const statusDotColor = activeNote.status === "done"
-    ? colors.statusSuccess
-    : activeNote.status === "doing"
-      ? accentMark
-      : activeNote.status === "inbox"
-        ? colors.statusWarning
-        : colors.foregroundMuted;
+  const statusDotColor = statusColorToken(activeNote.status, theme);
   const effectiveDesign = designStatus ?? spaceDesign;
   const designPill = formatDesignPill(effectiveDesign, designStatus ? 1 : spaceDesignCount);
   const extraNotesCount = Math.max(0, notes.length - 1);
@@ -513,7 +485,7 @@ export function ChatNoteFooter({
     if (next) setSelectedNoteId(next.itemId);
   };
 
-  // Bound state: clean 1-line Backlinks bar (task pill -> PagePeek + design pill -> DesignDialog + Cockpit icon).
+  // Bound state: clean 1-line Backlinks bar (task pill -> PagePeek/TaskDialog + optional design pill).
   return (
     <View style={shell}>
       <View
@@ -554,7 +526,7 @@ export function ChatNoteFooter({
           <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: base, color: colors.foreground }}>
             {activeNote.title}
           </Text>
-          <Text style={{ fontSize: small, color: colors.foregroundMuted }}>{statusFooterLabel(activeNote.status)}</Text>
+          <Text style={{ fontSize: small, color: colors.foregroundMuted }}>{statusLabel(activeNote.status)}</Text>
         </Pressable>
 
         {extraNotesCount > 0 ? (
@@ -606,21 +578,6 @@ export function ChatNoteFooter({
             <Text style={{ fontSize: small, fontWeight: "600", color: accentText }}>{designPill}</Text>
           </Pressable>
         ) : null}
-
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={t("boot.chatFooterOpenCockpit")}
-          onPress={openCockpitSplit}
-          hitSlop={FOOTER_HIT_SLOP}
-          style={({ pressed }) => ({
-            paddingHorizontal: 4,
-            paddingVertical: 3,
-            borderRadius: radius.sm,
-            opacity: pressed ? 0.65 : 1,
-          })}
-        >
-          <Icon name="PanelRightOpen" size={13} color={colors.foregroundMuted} />
-        </Pressable>
       </View>
       {dialogView}
     </View>
@@ -780,7 +737,7 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
     borderColor: colors.border,
     backgroundColor: colors.surface2,
     color: colors.foreground,
-    fontSize: compact || Platform?.OS !== "web" ? Math.max(16, base) : base,
+    fontSize: Math.max(16, base),
     lineHeight: 20,
   };
 
@@ -969,7 +926,7 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
                 ) : null}
                 {rows.map(item => {
                   const itemType = item.workType ?? "requirement";
-                  const statusDot = item.status === "done" ? colors.statusSuccess : item.status === "doing" ? accentMark : colors.foregroundMuted;
+                  const statusDot = statusColorToken(item.status, theme);
                   const poolLabel = item.poolId ? poolNames.get(item.poolId) : null;
                   const updated = relativeTime(item.updatedAt);
                   return (
@@ -999,7 +956,7 @@ function BindPicker({ theme, client, agentId, workspaceId, compact = false, spac
                           {poolLabel ? <Text numberOfLines={1} style={{ fontSize: meta, color: colors.foregroundMuted, flexShrink: 1 }}>{poolLabel}</Text> : null}
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                             <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: statusDot }} />
-                            <Text style={{ fontSize: meta, color: colors.foregroundMuted }}>{statusFooterLabel(item.status)}</Text>
+                            <Text style={{ fontSize: meta, color: colors.foregroundMuted }}>{statusLabel(item.status)}</Text>
                           </View>
                           {updated ? <Text style={{ fontSize: meta, color: colors.foregroundMuted }}>{`· ${updated}`}</Text> : null}
                         </View>

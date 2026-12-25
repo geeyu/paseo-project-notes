@@ -142,7 +142,7 @@ describe("composer contributions", () => {
     expect(chunkLoads.count).toBe(0);
     await h.slashes.find(command => command.name === "notes").onSubmit({ ...context, args: "重做搜索体验\n保留筛选条件" });
     expect(chunkLoads.count).toBe(1);
-    expect(h.client.rpc.mock.calls[0]![1]).toMatchObject({ projectId: "__inbox__", operation: { type: "create", fields: { kind: "idea", title: "重做搜索体验", body: "重做搜索体验\n保留筛选条件" } } });
+    expect(h.client.rpc.mock.calls[0]![1]).toMatchObject({ projectId: "__inbox__", operation: { type: "create", fields: { kind: "task", status: "inbox", title: "重做搜索体验", body: "重做搜索体验\n保留筛选条件" } } });
     expect(context.workspaceLayout.open).not.toHaveBeenCalled();
     expect(toast).toHaveBeenCalledWith("已记到项目");
     await h.slashes.find(command => command.name === "notes").onSubmit({ ...context, args: "  " });
@@ -371,7 +371,7 @@ describe("composer contributions", () => {
       { kind: "project-action", version: 1 },
     ]);
     for (const renderer of timelineRenderers) expect(renderer.kind).toMatch(KEBAB_RE);
-    expect(pillItems).toEqual(["space-status"]);
+    expect(pillItems).toEqual([]);
     expect(rowBadges).toEqual(["space-status"]);
     expect(newWorkspaceItems).toEqual(["space-project-pool"]);
     expect(keybindings).toEqual([{ action: "toggle-space-cockpit", combo: "Mod+Shift+L" }]);

@@ -47,8 +47,9 @@ import type { LinkStore } from "../links";
 import type { WorkspaceStateBus } from "../state-bus";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { DeferredSend } from "../deferred-send";
-import { pluginDataRoot } from "../store";
+import { pluginDataRoot, type BoardStore } from "../store";
 import { readSendCapabilitiesFromPaseo } from "../steerable-providers";
+import { syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "../workspace-sync";
 import type { WorkflowConfig } from "../../shared/workflows";
 import { DEFAULT_WORKFLOW_CONFIG, formatSkillGuidance, resolveHandoffSkills } from "../workflows";
 import { designDir, designKeyFor, designRoot } from "./paths";
@@ -65,8 +66,14 @@ export interface CanvasHandlerOptions {
   listActiveAgentIds?: (paseo: unknown) => Promise<Set<string> | null>;
   /** Real-time workspace state bus to notify chat footers & galleries on workflow changes. */
   stateBus?: WorkspaceStateBus;
-  /** First-class links.json store so independent dsn-* designs resolve linked tasks for dev-agent sync and notify bound Spaces. */
-  links?: Pick<LinkStore, "snapshotIndex">;
+  /** First-class links.json store so independent dsn-* designs resolve linked tasks for dev-agent sync, clean up on delete, and notify bound Spaces. */
+  links?: Pick<LinkStore, "snapshotIndex"> & Partial<Pick<LinkStore, "removeDesignLinks" | "unlink">> & {
+    unlinkAllForEntity?: (entityType: string, entityId: string) => Promise<unknown>;
+  };
+  /** Optional stores for zero-polling TASK_STATS metadata sync when designs are mutated or deleted. */
+  boards?: BoardStore;
+  launches?: { taskIdsForWorkspace(wsId: string): Promise<string[]> };
+  designs?: { statusForWorkspace(wsId: string, cwdKey?: string | null): Promise<{ count: number }> };
   /** Shared anti-interrupt send ledger; revision syncs go through it. */
   deferredSend?: Pick<DeferredSend, "enqueue">;
   /** Reads the active workflow config so design handoff carries configured implement-stage skill pointers. */
@@ -361,9 +368,47 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     version: await store.designVersion(await workspaceRoot(paseo, workspaceId), slug),
   }));
 
+  const collectDesignWorkspaces = async (root: string, workspaceId: string, slug: string): Promise<Set<string>> => {
+    const targets = new Set<string>(["*"]);
+    if (workspaceId && !workspaceId.startsWith("pn:")) targets.add(workspaceId);
+    const key = libraryKeyFor(root, workspaceId);
+    if (key && options.links) {
+      const idx = await options.links.snapshotIndex().catch(() => null);
+      const ref = designRef(key, slug);
+      for (const wsId of idx?.spacesByDesign.get(ref) ?? []) targets.add(wsId);
+      for (const task of idx?.tasksByDesign.get(ref) ?? []) {
+        for (const wsId of idx?.spacesByTask.get(task.taskId) ?? []) targets.add(wsId);
+      }
+    }
+    return targets;
+  };
+
+  const syncDesignWorkspacesTaskStats = (targets: Iterable<string>, paseo: unknown): void => {
+    if (!paseo || !options.boards || !options.links) return;
+    const links = options.links as LinkStore;
+    for (const wsId of targets) {
+      if (!wsId || wsId === "*" || wsId.startsWith("pn:")) continue;
+      void syncWorkspaceTaskStatsMetadata({
+        paseo: paseo as PaseoWorkspaceSyncHost,
+        workspaceId: wsId,
+        boards: options.boards,
+        links,
+        ...(options.designs ? { designs: options.designs } : {}),
+        ...(options.launches ? { launches: options.launches } : {}),
+      }).catch(() => undefined);
+    }
+  };
+
+  const emitDesignChanged = async (root: string, workspaceId: string, slug: string, paseo?: unknown) => {
+    const targets = await collectDesignWorkspaces(root, workspaceId, slug);
+    options.stateBus?.emit([...targets], "design");
+    if (paseo) syncDesignWorkspacesTaskStats(targets, paseo);
+  };
+
   server.handle(addComment, async ({ workspaceId, slug, body, anchor }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const comment = await store.addComment(root, slug, body, anchor, now());
+    await emitDesignChanged(root, workspaceId, slug);
 
     return { comment };
   });
@@ -371,6 +416,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(updateComment, async ({ workspaceId, slug, id, body, status }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const comment = await store.editComment(root, slug, id, { body, status }, now());
+    await emitDesignChanged(root, workspaceId, slug);
 
     return { comment };
   });
@@ -378,6 +424,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(deleteComment, async ({ workspaceId, slug, id }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     await store.deleteComment(root, slug, id);
+    await emitDesignChanged(root, workspaceId, slug);
 
     return {};
   });
@@ -406,6 +453,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(renameDesign, async ({ workspaceId, slug, title }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const result = await store.renameDesign(root, slug, title);
+    await emitDesignChanged(root, workspaceId, slug);
 
     return result;
   });
@@ -414,7 +462,20 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const root = await workspaceRoot(paseo, workspaceId);
     const key = libraryKeyFor(root, workspaceId);
     if (!key) throw new Error(t("serverCanvas.missingLibraryKeyDelete"));
-    return trashLibraryDesign(key, slug, now());
+    const affectedTargets = await collectDesignWorkspaces(root, workspaceId, slug);
+    const result = await trashLibraryDesign(key, slug, now());
+    const ref = designRef(key, slug);
+    if (typeof options.links?.unlinkAllForEntity === "function") {
+      await options.links.unlinkAllForEntity("design", ref).catch(() => undefined);
+    } else if (typeof options.links?.removeDesignLinks === "function") {
+      await options.links.removeDesignLinks(ref).catch(() => undefined);
+    } else if (typeof options.links?.unlink === "function") {
+      await options.links.unlink({ fromType: "design", fromId: ref }).catch(() => undefined);
+      await options.links.unlink({ toType: "design", toId: ref }).catch(() => undefined);
+    }
+    options.stateBus?.emit([...affectedTargets], "design");
+    syncDesignWorkspacesTaskStats(affectedTargets, paseo);
+    return result;
   });
 
   server.handle(exportDesign, async ({ workspaceId, slug }, { paseo }) => {
@@ -491,28 +552,12 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     };
   });
 
-  const emitDesignChanged = async (root: string, workspaceId: string, slug: string) => {
-    if (!options.stateBus) return;
-    const targets = new Set<string>(["*"]);
-    if (!workspaceId.startsWith("pn:")) targets.add(workspaceId);
-    const key = libraryKeyFor(root, workspaceId);
-    if (key && options.links) {
-      const idx = await options.links.snapshotIndex().catch(() => null);
-      const ref = designRef(key, slug);
-      for (const wsId of idx?.spacesByDesign.get(ref) ?? []) targets.add(wsId);
-      for (const t of idx?.tasksByDesign.get(ref) ?? []) {
-        for (const wsId of idx?.spacesByTask.get(t.taskId) ?? []) targets.add(wsId);
-      }
-    }
-    options.stateBus.emit([...targets], "design");
-  };
-
   server.handle(submitReview, async ({ workspaceId, slug }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const ts = now();
     const workflow = await store.submitReview(root, slug, new Date(ts).toISOString());
     await store.captureRevisionSnapshot(root, slug, { trigger: "review", now: ts }).catch(() => null);
-    await emitDesignChanged(root, workspaceId, slug);
+    await emitDesignChanged(root, workspaceId, slug, paseo);
     return { workflow };
   });
 
@@ -538,14 +583,14 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         return { commit: snapshot.commit };
       },
     );
-    await emitDesignChanged(root, workspaceId, slug);
+    await emitDesignChanged(root, workspaceId, slug, paseo);
     return result;
   });
 
   server.handle(startRevision, async ({ workspaceId, slug, reason }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const workflow = await store.startRevision(root, slug, reason, new Date(now()).toISOString());
-    await emitDesignChanged(root, workspaceId, slug);
+    await emitDesignChanged(root, workspaceId, slug, paseo);
     return { workflow };
   });
 
@@ -562,7 +607,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         await restoreDesignSnapshot({ key, slug, version, targetDir: designDir(root, slug) });
       },
     );
-    await emitDesignChanged(root, workspaceId, slug);
+    await emitDesignChanged(root, workspaceId, slug, paseo);
     return { workflow };
   });
 
@@ -578,14 +623,14 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       },
       new Date(now()).toISOString(),
     );
-    await emitDesignChanged(root, workspaceId, slug);
+    await emitDesignChanged(root, workspaceId, slug, paseo);
     return result;
   });
 
   server.handle(reopenDecisionRpc, async ({ workspaceId, slug, decisionId }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     const result = await store.reopenDecision(root, slug, decisionId, new Date(now()).toISOString());
-    await emitDesignChanged(root, workspaceId, slug);
+    await emitDesignChanged(root, workspaceId, slug, paseo);
     return { decisionId: result.decision.id, status: "open" as const };
   });
 
@@ -597,7 +642,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       { reopenDecisions },
       new Date(now()).toISOString(),
     );
-    await emitDesignChanged(root, workspaceId, slug);
+    await emitDesignChanged(root, workspaceId, slug, paseo);
     return { restoredState: result.restoredState, reopenedDecisions: result.reopenedDecisions };
   });
 
@@ -606,7 +651,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
     const key = libraryKeyFor(root, workspaceId);
     const itemIds = await resolveLinkedTaskIds(key, slug, options.links);
     const lockFile = externalLockFile(designDir(root, slug, key ?? undefined), "revision-sync");
-    return withPathLock(lockFile, async () => {
+    const result = await withPathLock(lockFile, async () => {
       const [workflow, read] = await Promise.all([store.readWorkflow(root, slug), store.readManifest(root, slug)]);
       if (!workflow.baselines.some((baseline) => baseline.version === baselineVersion)) {
         throw new store.DesignWorkflowError("BASELINE_NOT_FOUND", t("serverCanvas.baselineNotFound", { version: baselineVersion }));
@@ -618,6 +663,7 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
           syncedAgentId: targetAgentId ?? baseline?.syncedAgentIds[0] ?? "",
           sentMessagePreview: message,
           workflow,
+          changed: false as const,
         };
       }
       // An explicit target is authoritative: send only to that conversation, never to a historical dev agent.
@@ -644,8 +690,16 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
         { baselineVersion, agentId: targetId, requestId },
         new Date(now()).toISOString(),
       );
-      return { syncedAgentId: targetId, sentMessagePreview: message, workflow: next };
+      return { syncedAgentId: targetId, sentMessagePreview: message, workflow: next, changed: true as const };
     });
+    if (result.changed) {
+      await emitDesignChanged(root, workspaceId, slug, paseo);
+    }
+    return {
+      syncedAgentId: result.syncedAgentId,
+      sentMessagePreview: result.sentMessagePreview,
+      workflow: result.workflow,
+    };
   });
 
   server.handle(getReport, async ({ workspaceId, slug, reportId }, { paseo }) => {

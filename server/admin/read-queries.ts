@@ -1,6 +1,5 @@
 import { lstat } from "node:fs/promises";
 import path from "node:path";
-import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import {
   pmGetInputSchema,
   pmOverviewInputSchema,
@@ -17,6 +16,7 @@ import {
   type DesignLifecycleState,
 } from "../../shared/canvas/design";
 import { designRef, parseDesignRef } from "../../shared/links";
+import type { PromptItem } from "../../shared/prompts-schema";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject } from "../../shared/schema";
 import {
   ancestorChain,
@@ -38,13 +38,14 @@ import {
   type DesignLibraryEntry,
   type DesignMeta,
 } from "../design-library";
-import { buildLinkIndex, type LinkStore } from "../links";
+import { buildLinkIndex, type LinkSnapshotIndex, type LinkStore } from "../links";
 import type { PromptStore } from "../prompt-store";
 import { listExportRecords, readDesignComments, readDesignManifest, reportRoot } from "../report";
 import type { SpaceStore } from "../space-store";
 import type { WorkspaceStateBus } from "../state-bus";
-import type { BoardStore } from "../store";
+import type { BoardStore, NoteItem } from "../store";
 import type { TaxonomyStore } from "../taxonomy";
+import { syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "../workspace-sync";
 
 const EMPTY_ROLLUP: WorkTreeRollup = {
   totalDescendants: 0,
@@ -73,7 +74,7 @@ export interface AdminContext {
   cwd?: string | null;
   parentAgentId?: string | null;
   background?: boolean;
-  paseo?: PluginHandlerContext["paseo"];
+  paseo?: PaseoWorkspaceSyncHost;
 }
 
 export interface TaskTransitionEvent {
@@ -82,7 +83,7 @@ export interface TaskTransitionEvent {
   nextStatus: string;
   deleted?: boolean;
   restored?: boolean;
-  paseo?: PluginHandlerContext["paseo"];
+  paseo?: PaseoWorkspaceSyncHost;
 }
 
 export interface AdminRuntime {
@@ -138,16 +139,125 @@ export async function allItems(runtime: AdminRuntime): Promise<BoardItem[]> {
   return snapshots.flatMap(snapshot => snapshot.items);
 }
 
-export async function findItem(runtime: AdminRuntime, id: string): Promise<BoardItem | null> {
-  const storeWithGetItem = runtime.boards as {
-    getItem?: (itemId: string) => Promise<{ projectId: string; item: BoardItem } | null>;
-  };
-  if (typeof storeWithGetItem.getItem === "function") {
-    const hit = await storeWithGetItem.getItem(id).catch(() => null);
-    return hit?.item ?? null;
+const FULL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SHORT_UUID_PREFIX_RE = /^[0-9a-f]{8}[0-9a-f-]{0,28}$/i;
+
+export function isFullUuid(value: string): boolean {
+  return FULL_UUID_RE.test(value.trim());
+}
+
+export function isShortUuidPrefix(value: string): boolean {
+  const trimmed = value.trim();
+  return !FULL_UUID_RE.test(trimmed) && SHORT_UUID_PREFIX_RE.test(trimmed);
+}
+
+/** Resolves a task/idea by full UUID or unique 8+ hex char prefix via BoardStore. */
+export async function resolveTaskId(
+  boards: BoardStore,
+  rawId: string,
+  opts?: { includeDeleted?: boolean },
+): Promise<{ item: NoteItem; projectId: string }> {
+  const id = rawId.trim().toLowerCase();
+  const includeDeleted = opts?.includeDeleted ?? false;
+  if (!id) throw new AdminError("NOT_FOUND", `Task not found: ${rawId}`);
+  if (FULL_UUID_RE.test(id)) {
+    const hit = await boards.getItem(id).catch(() => null);
+    if (hit && hit.item.kind !== "prompt" && (includeDeleted || hit.item.deletedAt === null)) {
+      return { item: hit.item, projectId: hit.projectId };
+    }
+    throw new AdminError("NOT_FOUND", `Task not found: ${rawId}`);
   }
-  const items = await allItems(runtime);
-  return items.find(item => item.id === id) ?? null;
+  if (!SHORT_UUID_PREFIX_RE.test(id)) {
+    throw new AdminError("NOT_FOUND", `Task not found: ${rawId}`);
+  }
+  const matches = (await boards.findItemsByPrefix(id, { includeDeleted, limit: 5 }).catch(() => []))
+    .filter(match => match.item.kind !== "prompt");
+  if (matches.length === 0) {
+    throw new AdminError("NOT_FOUND", `Task not found: ${rawId}`);
+  }
+  if (matches.length > 1) {
+    throw new AdminError(
+      "VALIDATION_ERROR",
+      `Ambiguous task id prefix "${rawId}" matches ${matches.length} items: ${matches.map(m => m.item.id).join(", ")}`,
+    );
+  }
+  return matches[0]!;
+}
+
+/** Resolves a global prompt by full UUID or unique 8+ hex char prefix via PromptStore. */
+export async function resolvePromptId(
+  prompts: PromptStore,
+  rawId: string,
+  opts?: { includeDeleted?: boolean },
+): Promise<PromptItem> {
+  const id = rawId.trim().toLowerCase();
+  const includeDeleted = opts?.includeDeleted ?? false;
+  if (!id) throw new AdminError("NOT_FOUND", `Prompt not found: ${rawId}`);
+  if (FULL_UUID_RE.test(id)) {
+    const hit = await prompts.get(id).catch(() => null);
+    if (hit && (includeDeleted || hit.deletedAt === null)) return hit;
+    throw new AdminError("NOT_FOUND", `Prompt not found: ${rawId}`);
+  }
+  if (!SHORT_UUID_PREFIX_RE.test(id)) {
+    throw new AdminError("NOT_FOUND", `Prompt not found: ${rawId}`);
+  }
+  const file = await prompts.read({ includeDeleted });
+  const prefix = id.toLowerCase();
+  const matches = file.prompts.filter(
+    item => item.id.toLowerCase().startsWith(prefix) && (includeDeleted || item.deletedAt === null),
+  );
+  if (matches.length === 0) {
+    throw new AdminError("NOT_FOUND", `Prompt not found: ${rawId}`);
+  }
+  if (matches.length > 1) {
+    throw new AdminError(
+      "VALIDATION_ERROR",
+      `Ambiguous prompt id prefix "${rawId}" matches ${matches.length} prompts: ${matches.map(m => m.id).join(", ")}`,
+    );
+  }
+  return matches[0]!;
+}
+
+export function triggerTaskStatsSync(
+  runtime: AdminRuntime,
+  ctx: AdminContext,
+  workspaceIds: Iterable<string | null | undefined>,
+): void {
+  if (!ctx.paseo) return;
+  const seen = new Set<string>();
+  for (const wsId of workspaceIds) {
+    if (!wsId || wsId === "*" || seen.has(wsId)) continue;
+    seen.add(wsId);
+    void syncWorkspaceTaskStatsMetadata({
+      paseo: ctx.paseo,
+      workspaceId: wsId,
+      boards: runtime.boards,
+      links: runtime.links,
+      ...(runtime.launches ? { launches: runtime.launches } : {}),
+      ...(runtime.designs ? { designs: runtime.designs } : {}),
+    }).catch(() => undefined);
+  }
+}
+
+async function unifiedSpaceTaskIds(
+  runtime: AdminRuntime,
+  linkIndex: LinkSnapshotIndex | null,
+  workspaceId: string,
+): Promise<string[]> {
+  const fromLinks = linkIndex?.tasksBySpace.get(workspaceId) ?? [];
+  const fromLaunches = runtime.launches
+    ? await runtime.launches.taskIdsForWorkspace(workspaceId).catch(() => [])
+    : [];
+  if (fromLaunches.length === 0) return fromLinks;
+  return [...new Set([...fromLinks, ...fromLaunches])];
+}
+
+export async function findItem(runtime: AdminRuntime, id: string): Promise<BoardItem | null> {
+  const resolved = await resolveTaskId(runtime.boards, id, { includeDeleted: true }).catch(err => {
+    if (err instanceof AdminError && err.code === "VALIDATION_ERROR") throw err;
+    return null;
+  });
+  return resolved?.item ?? null;
 }
 
 export function assertWritableActor(ctx: AdminContext, domain = "project state"): void {
@@ -304,14 +414,15 @@ export async function overview(runtime: AdminRuntime, raw: PmOverviewInput = {},
 
   if (include.has("currentSpace")) {
     const cwdKey = ctx.cwd ? keyFromDirectory(ctx.cwd) : null;
-    const spaceTaskIds = workspaceId ? (index.tasksBySpace.get(workspaceId) ?? []) : [];
+    const spaceTaskIds = workspaceId ? await unifiedSpaceTaskIds(runtime, index, workspaceId) : [];
     const spaceDesignIds = new Set(workspaceId ? (index.designsBySpace.get(workspaceId) ?? []) : []);
     const spaceDesigns = activeDesigns.filter(d =>
       spaceDesignIds.has(d.designId)
       || (cwdKey && d.key === cwdKey)
       || spaceTaskIds.some(tid => d.taskIds.includes(tid)),
     );
-    const spaceTasks = tasks.filter(t => spaceTaskIds.includes(t.id));
+    const spaceTaskSet = new Set(spaceTaskIds);
+    const spaceTasks = tasks.filter(t => spaceTaskSet.has(t.id));
     const spacePoolId = workspaceId ? (index.projectBySpace.get(workspaceId) ?? null) : null;
     const spacePoolName = spacePoolId ? (tax.pools.find(p => p.id === spacePoolId)?.name ?? spacePoolId) : null;
     out.currentSpace = {
@@ -403,7 +514,12 @@ export async function overview(runtime: AdminRuntime, raw: PmOverviewInput = {},
   }
 
   if (include.has("ideas")) {
-    out.ideas = ideas.slice(0, 20).map(i => ({ id: i.id, title: i.title, projectId: i.poolId ?? null, updatedAt: i.updatedAt }));
+    out.ideas = ideas.slice(0, 20).map(i => ({
+      id: i.id,
+      title: i.title,
+      projectId: i.poolId && i.poolId !== INBOX_PROJECT_ID ? i.poolId : null,
+      updatedAt: i.updatedAt,
+    }));
   }
 
   if (include.has("prompts")) {
@@ -422,6 +538,18 @@ export async function overview(runtime: AdminRuntime, raw: PmOverviewInput = {},
 export async function query(runtime: AdminRuntime, raw: PmQueryInput) {
   const input = pmQueryInputSchema.parse(raw);
   const needle = input.query?.trim().toLowerCase() ?? "";
+  let resolvedTaskIdFilter = input.taskId;
+  if (resolvedTaskIdFilter) {
+    if (isFullUuid(resolvedTaskIdFilter)) {
+      resolvedTaskIdFilter = resolvedTaskIdFilter.trim().toLowerCase();
+    } else if (isShortUuidPrefix(resolvedTaskIdFilter)) {
+      const hit = await resolveTaskId(runtime.boards, resolvedTaskIdFilter, { includeDeleted: true }).catch(err => {
+        if (err instanceof AdminError && err.code === "VALIDATION_ERROR") throw err;
+        return null;
+      });
+      if (hit) resolvedTaskIdFilter = hit.item.id;
+    }
+  }
 
   if (input.entity === "projects") {
     const tax = await runtime.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] }));
@@ -438,8 +566,8 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput) {
 
   if (input.entity === "links") {
     let edges = await runtime.links.list();
-    if (input.taskId) {
-      const taskId = input.taskId;
+    if (resolvedTaskIdFilter) {
+      const taskId = resolvedTaskIdFilter;
       edges = edges.filter(edge => edge.fromId === taskId || edge.toId === taskId);
     }
     if (input.workspaceId) {
@@ -479,13 +607,16 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput) {
         title: entry.title,
         projectId: linkIndex?.projectBySpace.get(entry.workspaceId) ?? entry.poolId ?? entry.projectId,
         state: entry.state,
-        taskIds: linkIndex?.tasksBySpace.get(entry.workspaceId) ?? [],
+        taskIds: await unifiedSpaceTaskIds(runtime, linkIndex, entry.workspaceId),
         designIds: linkIndex?.designsBySpace.get(entry.workspaceId) ?? [],
         updatedAt: entry.updatedAt,
       });
     }
     for (const ws of live) {
       const existing = byId.get(ws.workspaceId);
+      const taskIds = Array.isArray(existing?.taskIds)
+        ? existing.taskIds
+        : await unifiedSpaceTaskIds(runtime, linkIndex, ws.workspaceId);
       byId.set(ws.workspaceId, {
         ...(existing ?? {}),
         workspaceId: ws.workspaceId,
@@ -494,13 +625,13 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput) {
         cwd: ws.cwd,
         cwdDesignKey: keyFromDirectory(ws.cwd),
         status: ws.status ?? "active",
-        taskIds: linkIndex?.tasksBySpace.get(ws.workspaceId) ?? [],
+        taskIds,
         designIds: linkIndex?.designsBySpace.get(ws.workspaceId) ?? [],
       });
     }
     let rows = [...byId.values()];
     if (input.workspaceId) rows = rows.filter(r => r.workspaceId === input.workspaceId);
-    if (input.taskId) rows = rows.filter(r => Array.isArray(r.taskIds) && r.taskIds.includes(input.taskId));
+    if (resolvedTaskIdFilter) rows = rows.filter(r => Array.isArray(r.taskIds) && r.taskIds.includes(resolvedTaskIdFilter));
     if (needle) rows = rows.filter(r => JSON.stringify(r).toLowerCase().includes(needle));
     return { entity: "spaces", total: rows.length, items: rows.slice(0, input.limit) };
   }
@@ -515,7 +646,7 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput) {
     }
     if (input.lifecycleState) designs = designs.filter(d => d.lifecycleState === input.lifecycleState);
     if (input.archetype) designs = designs.filter(d => d.archetype === input.archetype);
-    if (input.taskId) designs = designs.filter(d => d.taskIds.includes(input.taskId!));
+    if (resolvedTaskIdFilter) designs = designs.filter(d => d.taskIds.includes(resolvedTaskIdFilter!));
     if (input.workspaceId) designs = designs.filter(d => d.workspaceIds.includes(input.workspaceId!));
     if (input.unlinkedOnly) designs = designs.filter(d => d.taskIds.length === 0);
     if (needle) {
@@ -574,11 +705,11 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput) {
   }
   if (input.projectId) {
     rows = input.projectId === "unassigned"
-      ? rows.filter(item => !item.poolId && item.projectId === INBOX_PROJECT_ID)
+      ? rows.filter(item => (!item.poolId || item.poolId === INBOX_PROJECT_ID) && item.projectId === INBOX_PROJECT_ID)
       : rows.filter(item => (item.poolId ?? item.projectId) === input.projectId);
   }
   if (input.workspaceId && !isIdeasQuery) {
-    const wsTasks = new Set(linkIndex?.tasksBySpace.get(input.workspaceId) ?? []);
+    const wsTasks = new Set(await unifiedSpaceTaskIds(runtime, linkIndex, input.workspaceId));
     rows = rows.filter(item => wsTasks.has(item.id));
   }
   if (needle) {
@@ -594,7 +725,8 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput) {
     workType: item.kind === "task" ? (item.workType ?? "requirement") : undefined,
     priority: item.priority,
     pinned: item.pinned,
-    projectId: item.poolId ?? (item.projectId === INBOX_PROJECT_ID ? null : item.projectId),
+    projectId: (item.poolId && item.poolId !== INBOX_PROJECT_ID ? item.poolId : null)
+      ?? (item.projectId === INBOX_PROJECT_ID ? null : item.projectId),
     repoId: item.repoId ?? null,
     due: item.due ?? null,
     tags: item.tags ?? [],
@@ -637,12 +769,13 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
     const stored = Object.values(file.entries).find(e => e.workspaceId === input.id || e.key === input.id);
     const ws = live.find(w => w.workspaceId === input.id);
     const workspaceId = ws?.workspaceId ?? stored?.workspaceId ?? input.id;
+    const unifiedTaskIds = await unifiedSpaceTaskIds(runtime, linkIndex, workspaceId);
     const hasSpaceLinks = Boolean(
-      linkIndex && (
-        (linkIndex.tasksBySpace.get(workspaceId)?.length ?? 0) > 0
-        || (linkIndex.designsBySpace.get(workspaceId)?.length ?? 0) > 0
+      unifiedTaskIds.length > 0
+      || (linkIndex && (
+        (linkIndex.designsBySpace.get(workspaceId)?.length ?? 0) > 0
         || linkIndex.projectBySpace.has(workspaceId)
-      ),
+      )),
     );
     if (!stored && !ws && !hasSpaceLinks) {
       throw new AdminError("NOT_FOUND", `Space not found: ${input.id}`);
@@ -653,7 +786,7 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
       const legacy = await listDesigns({ root: designsRoot(runtime) }).catch(() => []);
       for (const d of legacy) if (d.key === cwdDesignKey) designIds.add(designRef(d.key, d.slug));
     }
-    const taskIdSet = new Set(linkIndex?.tasksBySpace.get(workspaceId) ?? []);
+    const taskIdSet = new Set(unifiedTaskIds);
     const spaceTasks = items.filter(item => item.deletedAt === null && item.kind === "task" && taskIdSet.has(item.id));
     for (const task of spaceTasks) {
       for (const d of linkIndex?.designsByTask.get(task.id) ?? []) designIds.add(d.designId);
@@ -667,7 +800,8 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
       status: node.item.status,
       workType: node.item.workType ?? "requirement",
       priority: node.item.priority,
-      projectId: node.item.poolId ?? (node.item.projectId === INBOX_PROJECT_ID ? null : node.item.projectId),
+      projectId: (node.item.poolId && node.item.poolId !== INBOX_PROJECT_ID ? node.item.poolId : null)
+        ?? (node.item.projectId === INBOX_PROJECT_ID ? null : node.item.projectId),
       revision: node.item.revision,
       ...(node.item.autoSummary ? { autoSummary: node.item.autoSummary } : {}),
       ...(node.item.snapshot ? { snapshot: node.item.snapshot } : {}),
@@ -764,8 +898,7 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
   }
 
   if (input.entity === "prompt") {
-    const prompt = await runtime.prompts.get(input.id);
-    if (!prompt || prompt.deletedAt !== null) throw new AdminError("NOT_FOUND", `prompt not found: ${input.id}`);
+    const prompt = await resolvePromptId(runtime.prompts, input.id, { includeDeleted: false });
     return {
       ...prompt,
       kind: "prompt" as const,
@@ -775,11 +908,9 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
   }
 
   // task | idea
-  const item = await findItem(runtime, input.id);
-  const matchesEntity = item
-    ? (input.entity === "task" ? item.kind === "task" : isInboxIdeaNode(item))
-    : false;
-  if (!item || !matchesEntity) throw new AdminError("NOT_FOUND", `${input.entity} not found: ${input.id}`);
+  const { item } = await resolveTaskId(runtime.boards, input.id, { includeDeleted: true });
+  const matchesEntity = input.entity === "task" ? item.kind === "task" : isInboxIdeaNode(item);
+  if (!matchesEntity) throw new AdminError("NOT_FOUND", `${input.entity} not found: ${input.id}`);
 
   const [linkIndex, history, activeTasks] = await Promise.all([
     runtime.links.snapshotIndex().catch(() => null),

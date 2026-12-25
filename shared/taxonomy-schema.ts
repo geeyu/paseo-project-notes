@@ -36,6 +36,7 @@ export type SavedFilter = z.infer<typeof savedFilterSchema>;
 export const taxonomyOperationSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("pool.create"), name: z.string().trim().min(1).max(60), color: poolColorSchema.optional() }),
   z.object({ type: z.literal("pool.update"), id: z.string().min(1).max(512), name: z.string().trim().min(1).max(60).optional(), color: poolColorSchema.optional(), repoIds: z.array(z.string().max(512)).max(20).optional() }),
+  z.object({ type: z.literal("pool.move"), id: z.string().min(1).max(512), delta: z.union([z.literal(-1), z.literal(1)]) }),
   z.object({ type: z.literal("pool.delete"), id: z.string().min(1).max(512) }),
   z.object({ type: z.literal("filter.create"), filter: savedFilterSchema.omit({ id: true }) }),
   z.object({ type: z.literal("filter.update"), id: z.string().min(1).max(128), filter: savedFilterSchema.omit({ id: true }) }),

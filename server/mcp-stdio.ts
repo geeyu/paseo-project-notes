@@ -24,7 +24,7 @@ export async function dispatchAdminTool(
       case "pm_overview": result = await service.overview(args as never, ctx); break;
       case "pm_query": result = await service.query(args as never); break;
       case "pm_get": result = await service.get(args as never, ctx); break;
-      case "pm_project": result = await service.mutateProject(args as never); break;
+      case "pm_project": result = await service.mutateProject(args as never, ctx); break;
       case "pm_task": result = await service.mutateTask(args as never, ctx); break;
       case "pm_idea_prompt": result = await service.mutateIdeaPrompt(args as never, ctx); break;
       case "pm_link": result = await service.mutateLink(args as never, ctx); break;

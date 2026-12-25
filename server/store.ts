@@ -19,6 +19,7 @@ import {
   writeBoardInputSchema,
   type BoardItem,
   type BoardSnapshot,
+  type LockableTaskField,
   type NoteVersion,
   type UnavailableBoard,
   type WriteBoardInput,
@@ -234,6 +235,12 @@ export interface SkippedBoard extends UnavailableBoard { file: string }
 /** The overview: every board within the size limits, plus the ones left out. */
 export interface BoardEntries { entries: BoardEntry[]; unavailable: SkippedBoard[] }
 export interface StoreOptions { waitMs?: number; staleMs?: number; maxFileBytes?: number; maxTotalBytes?: number }
+export interface BoardWriteOptions {
+  /** Default `lastActor: "user"` and derive `lockedFields` for changed user-lockable task fields inside the atomic write transaction (after receipt replay checks). */
+  deriveUserLocks?: boolean;
+  /** Clear `lastAutoTransition: null` whenever an update changes a task's `status` (after receipt replay checks). */
+  clearAutoTransitionOnStatus?: boolean;
+}
 
 function missing(e: unknown): boolean { return (e as NodeJS.ErrnoException)?.code === "ENOENT"; }
 function isBusyError(e: unknown): boolean {
@@ -313,6 +320,10 @@ CREATE TABLE IF NOT EXISTS migrated_files (
   content_sha256 TEXT NOT NULL,
   migrated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
   project_id UNINDEXED,
   item_id UNINDEXED,
@@ -372,6 +383,7 @@ export class BoardStore {
   private names = new Map<string, string>();
   private db: DatabaseSync | null = null;
   private dbIno: bigint | null = null;
+  private legacyMigrated = false;
   private readonly options: Required<StoreOptions>;
 
   constructor(private readonly root = defaultStorageRoot(), options: StoreOptions = {}) {
@@ -401,6 +413,7 @@ export class BoardStore {
     const current = this.db;
     this.db = null;
     this.dbIno = null;
+    this.legacyMigrated = false;
     if (current) {
       try { current.close(); } catch { /* already closed */ }
     }
@@ -469,6 +482,8 @@ export class BoardStore {
             throw migrationError;
           }
         }
+        const migratedRow = db!.prepare("SELECT value FROM meta WHERE key = 'legacy_migrated'").get() as { value?: string } | undefined;
+        if (migratedRow?.value === "1") this.legacyMigrated = true;
       });
       const after = await stat(target, { bigint: true });
       this.db = db;
@@ -659,10 +674,57 @@ export class BoardStore {
     }
   }
 
+  private async markLegacyMigrated(db: DatabaseSync | null): Promise<void> {
+    this.legacyMigrated = true;
+    if (!db) return;
+    await this.runBusyRetry(() => {
+      db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('legacy_migrated', '1')").run();
+    }).catch(() => undefined);
+  }
+
   private async ensureLegacyProjectImported(projectId: string, messages: typeof SINGLE): Promise<void> {
+    if (this.legacyMigrated) return;
+    if (!this.db) {
+      await this.openDb(false, messages);
+      if (this.legacyMigrated) return;
+    }
     const fileName = this.boardFile(projectId);
     const exists = await stat(path.join(this.root, fileName)).then(() => true, e => (missing(e) ? false : Promise.reject(e)));
     if (exists) await this.importLegacyFile(fileName, messages);
+  }
+
+  private async syncLegacyBoards(messages: typeof SINGLE): Promise<{ rootMissing: boolean; unavailable: SkippedBoard[] }> {
+    if (this.legacyMigrated) return { rootMissing: false, unavailable: [] };
+    let files;
+    try { files = await readdir(this.root, { withFileTypes: true }); }
+    catch (e) {
+      if (missing(e)) {
+        this.close();
+        this.cache.clear();
+        this.names.clear();
+        return { rootMissing: true, unavailable: [] };
+      }
+      throw e;
+    }
+
+    const unavailable: SkippedBoard[] = [];
+    const legacyNames = files.filter(file => file.isFile() && BOARD_FILE.test(file.name)).map(file => file.name).sort();
+    for (const name of legacyNames) {
+      try {
+        await this.importLegacyFile(name, messages);
+      } catch (error) {
+        if (error instanceof BoardTooLarge) {
+          unavailable.push({ file: name, projectId: this.names.get(name) ?? null, bytes: error.bytes, reason: "file" });
+          continue;
+        }
+        throw error;
+      }
+    }
+    if (unavailable.length === 0) {
+      const db = this.db ?? await this.openDb(false, messages);
+      if (db) await this.markLegacyMigrated(db);
+    }
+    return { rootMissing: false, unavailable };
   }
 
   private loadStoredItems(db: DatabaseSync, projectId: string): StoredItem[] {
@@ -746,19 +808,148 @@ export class BoardStore {
       });
     };
     const hit = await query();
-    if (hit) return hit;
-    const files = await readdir(this.root, { withFileTypes: true }).catch(() => []);
-    const legacyNames = files.filter(file => file.isFile() && BOARD_FILE.test(file.name)).map(file => file.name).sort();
-    if (!legacyNames.length) return null;
-    for (const name of legacyNames) {
-      try {
-        await this.importLegacyFile(name, OVERVIEW);
-      } catch (error) {
-        if (error instanceof BoardTooLarge) continue;
-        throw error;
-      }
-    }
+    if (hit || this.legacyMigrated) return hit;
+    const synced = await this.syncLegacyBoards(OVERVIEW);
+    if (synced.rootMissing) return null;
     return query();
+  }
+
+  /**
+   * Batch-fetches items by ID across all boards in a single parameterized SQLite query (`WHERE item_id IN (...)`)
+   * without scanning every board.
+   */
+  async getItemsByIds(
+    ids: Iterable<string>,
+    opts?: { includeDeleted?: boolean },
+  ): Promise<Map<string, { item: BoardItem; projectId: string }>> {
+    const uniqueIds = [...new Set(Array.from(ids).map(id => (typeof id === "string" ? id.trim() : "")).filter(Boolean))];
+    if (uniqueIds.length === 0) return new Map();
+    if (this.queues.size > 0) {
+      await Promise.all([...this.queues.values()].map(p => p.catch(() => {})));
+    }
+    let db = await this.openDb(false, SINGLE);
+    if (!this.legacyMigrated) {
+      const synced = await this.syncLegacyBoards(OVERVIEW);
+      if (synced.rootMissing) return new Map();
+      db = await this.openDb(false, SINGLE);
+    }
+    if (!db) return new Map();
+    const out = new Map<string, { item: BoardItem; projectId: string }>();
+    const deletedClause = opts?.includeDeleted ? "" : " AND deleted_at IS NULL";
+    const CHUNK_SIZE = 400;
+    await this.runBusyRetry(() => {
+      for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+        const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+        const placeholders = chunk.map(() => "?").join(", ");
+        const rows = db!
+          .prepare(`SELECT project_id, item_json FROM items WHERE item_id IN (${placeholders})${deletedClause}`)
+          .all(...chunk) as Array<{ project_id: string; item_json: string }>;
+        for (const row of rows) {
+          const item = parseItem(row.item_json);
+          out.set(item.id, { item, projectId: row.project_id });
+        }
+      }
+    });
+    return out;
+  }
+
+  /**
+   * Resolves items by UUID prefix (minimum 8 hex characters, strictly `[0-9a-f-]`) using an indexed SQLite LIKE query.
+   */
+  async findItemsByPrefix(
+    prefix: string,
+    opts?: { includeDeleted?: boolean; limit?: number },
+  ): Promise<Array<{ item: BoardItem; projectId: string }>> {
+    const trimmed = typeof prefix === "string" ? prefix.trim() : "";
+    if (!trimmed || !/^[0-9a-f-]+$/i.test(trimmed)) return [];
+    const clean = trimmed.toLowerCase();
+    const hexCount = clean.replace(/-/g, "").length;
+    if (hexCount < 8) return [];
+    const limit = typeof opts?.limit === "number" && Number.isFinite(opts.limit)
+      ? Math.max(1, Math.min(100, Math.floor(opts.limit)))
+      : 10;
+    if (this.queues.size > 0) {
+      await Promise.all([...this.queues.values()].map(p => p.catch(() => {})));
+    }
+    let db = await this.openDb(false, SINGLE);
+    if (!this.legacyMigrated) {
+      const synced = await this.syncLegacyBoards(OVERVIEW);
+      if (synced.rootMissing) return [];
+      db = await this.openDb(false, SINGLE);
+    }
+    if (!db) return [];
+    const deletedClause = opts?.includeDeleted ? "" : " AND deleted_at IS NULL";
+    return this.runBusyRetry(() => {
+      const rows = db!
+        .prepare(`SELECT project_id, item_json FROM items WHERE lower(item_id) LIKE ?${deletedClause} ORDER BY updated_at DESC LIMIT ?`)
+        .all(`${clean}%`, limit) as Array<{ project_id: string; item_json: string }>;
+      return rows.map(row => ({ item: parseItem(row.item_json), projectId: row.project_id }));
+    });
+  }
+
+  /** Lightweight existence check for a previously committed idempotency receipt on a board. */
+  async hasReceipt(projectId: string, requestId: string): Promise<boolean> {
+    if (!projectId || !requestId) return false;
+    await this.queues.get(projectId)?.catch(() => {});
+    await this.ensureLegacyProjectImported(projectId, SINGLE);
+    const db = await this.openDb(false, SINGLE);
+    if (!db) return false;
+    return this.runBusyRetry(() => {
+      const row = db
+        .prepare("SELECT 1 AS hit FROM receipts WHERE project_id = ? AND request_id = ? LIMIT 1")
+        .get(projectId, requestId) as { hit: number } | undefined;
+      return Boolean(row);
+    });
+  }
+
+  /**
+   * Collects active non-prompt descendants of `itemId` across all boards via bounded SQLite BFS.
+   */
+  async getDescendants(itemId: string, maxNodes = 500): Promise<BoardItem[]> {
+    const rootId = typeof itemId === "string" ? itemId.trim() : "";
+    const limit = Number.isFinite(maxNodes) ? Math.max(0, Math.floor(maxNodes)) : 500;
+    if (!rootId || limit === 0) return [];
+    if (this.queues.size > 0) {
+      await Promise.all([...this.queues.values()].map(p => p.catch(() => {})));
+    }
+    let db = await this.openDb(false, SINGLE);
+    if (!this.legacyMigrated) {
+      const synced = await this.syncLegacyBoards(OVERVIEW);
+      if (synced.rootMissing) return [];
+      db = await this.openDb(false, SINGLE);
+    }
+    if (!db) return [];
+    return this.runBusyRetry(() => {
+      const visited = new Set<string>([rootId]);
+      const descendants: BoardItem[] = [];
+      let frontier: string[] = [rootId];
+      const CHUNK_SIZE = 400;
+      let depthGuard = 0;
+
+      while (frontier.length > 0 && descendants.length < limit && depthGuard < 64) {
+        depthGuard += 1;
+        const nextFrontier: string[] = [];
+        for (let i = 0; i < frontier.length && descendants.length < limit; i += CHUNK_SIZE) {
+          const chunk = frontier.slice(i, i + CHUNK_SIZE);
+          const placeholders = chunk.map(() => "?").join(", ");
+          const rows = db!
+            .prepare(
+              `SELECT item_json FROM items WHERE deleted_at IS NULL AND json_extract(item_json, '$.parentId') IN (${placeholders}) ORDER BY position ASC`,
+            )
+            .all(...chunk) as Array<{ item_json: string }>;
+          for (const row of rows) {
+            if (descendants.length >= limit) break;
+            const item = parseItem(row.item_json);
+            if (item.deletedAt !== null || item.kind === "prompt" || visited.has(item.id)) continue;
+            visited.add(item.id);
+            descendants.push(item);
+            nextFrontier.push(item.id);
+          }
+        }
+        frontier = nextFrontier;
+      }
+      return descendants;
+    });
   }
 
   async read(projectId: string): Promise<BoardSnapshot> {
@@ -788,23 +979,9 @@ export class BoardStore {
    * are reported in `unavailable` instead of failing the overview.
    */
   async readEntries(): Promise<BoardEntries> {
-    let files;
-    try { files = await readdir(this.root, { withFileTypes: true }); }
-    catch (e) { if (missing(e)) { this.close(); this.cache.clear(); this.names.clear(); return { entries: [], unavailable: [] }; } throw e; }
-
-    const unavailable: SkippedBoard[] = [];
-    const legacyNames = files.filter(file => file.isFile() && BOARD_FILE.test(file.name)).map(file => file.name).sort();
-    for (const name of legacyNames) {
-      try {
-        await this.importLegacyFile(name, OVERVIEW);
-      } catch (error) {
-        if (error instanceof BoardTooLarge) {
-          unavailable.push({ file: name, projectId: this.names.get(name) ?? null, bytes: error.bytes, reason: "file" });
-          continue;
-        }
-        throw error;
-      }
-    }
+    const synced = await this.syncLegacyBoards(OVERVIEW);
+    if (synced.rootMissing) return { entries: [], unavailable: [] };
+    const unavailable: SkippedBoard[] = [...synced.unavailable];
 
     const db = await this.openDb(false, OVERVIEW);
     if (!db) {
@@ -849,10 +1026,10 @@ export class BoardStore {
     };
   }
 
-  async write(raw: WriteBoardInput): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean }> {
+  async write(raw: WriteBoardInput, options?: BoardWriteOptions): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean }> {
     const input = writeBoardInputSchema.parse(raw);
     const previous = this.queues.get(input.projectId) ?? Promise.resolve();
-    const next = previous.catch(() => {}).then(() => this.apply(input));
+    const next = previous.catch(() => {}).then(() => this.apply(input, options));
     this.queues.set(input.projectId, next);
     try { return await next; }
     finally { if (this.queues.get(input.projectId) === next) this.queues.delete(input.projectId); }
@@ -963,7 +1140,7 @@ export class BoardStore {
     }
   }
 
-  private async apply(input: WriteBoardInput): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean }> {
+  private async apply(input: WriteBoardInput, options?: BoardWriteOptions): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean }> {
     await this.ensureLegacyProjectImported(input.projectId, SINGLE);
     const db = (await this.openDb(true, SINGLE))!;
     const hash = createHash("sha256").update(JSON.stringify(input.operation)).digest("hex");
@@ -1013,6 +1190,9 @@ export class BoardStore {
         if (items.length >= 4000) throw new Error(t("serverStore.noteLimit"));
         const rawParentId = op.fields.parentId ?? null;
         const normalized = normalizeFields({ ...op.fields });
+        if (options?.deriveUserLocks && normalized.kind === "task" && normalized.lastActor === undefined) {
+          normalized.lastActor = "user";
+        }
         if (rawParentId !== null) {
           validateParent(db, input.projectId, items, null, rawParentId, normalized.kind);
         }
@@ -1073,6 +1253,31 @@ export class BoardStore {
             if (patch.kind === "idea") {
               patch.kind = "task";
               patch.status = "inbox";
+            }
+            if (existing.kind === "task") {
+              if (options?.deriveUserLocks) {
+                const nextLocked = new Set<LockableTaskField>(existing.lockedFields ?? []);
+                if (patch.title !== undefined && patch.title !== existing.title) nextLocked.add("title");
+                if (patch.poolId !== undefined && patch.poolId !== (existing.poolId ?? null)) nextLocked.add("poolId");
+                if (patch.repoId !== undefined && patch.repoId !== (existing.repoId ?? null)) nextLocked.add("repoId");
+                if (patch.workType !== undefined && patch.workType !== existing.workType) nextLocked.add("workType");
+                if (patch.priority !== undefined && patch.priority !== existing.priority) nextLocked.add("priority");
+                if (patch.status !== undefined && patch.status !== existing.status) nextLocked.add("status");
+                if (patch.lockedFields === undefined && nextLocked.size > new Set(existing.lockedFields ?? []).size) {
+                  patch.lockedFields = [...nextLocked];
+                }
+                if (patch.lastActor === undefined) {
+                  patch.lastActor = "user";
+                }
+              }
+              if (
+                options?.clearAutoTransitionOnStatus
+                && patch.status !== undefined
+                && patch.status !== existing.status
+                && patch.lastAutoTransition === undefined
+              ) {
+                patch.lastAutoTransition = null;
+              }
             }
             const nextKind = patch.kind ?? existing.kind;
             const nextStatus = patch.status ?? existing.status;
@@ -1241,20 +1446,9 @@ export class BoardStore {
     unavailableCount: number;
     hasNonInboxCandidates: boolean;
   }> {
-    let files;
-    try { files = await readdir(this.root, { withFileTypes: true }); }
-    catch (e) { if (missing(e)) { this.close(); this.cache.clear(); this.names.clear(); return { eligibleProjectIds: [], unavailableCount: 0, hasNonInboxCandidates: false }; } throw e; }
-
-    let unavailableCount = 0;
-    const legacyNames = files.filter(file => file.isFile() && BOARD_FILE.test(file.name)).map(file => file.name).sort();
-    for (const name of legacyNames) {
-      try {
-        await this.importLegacyFile(name, OVERVIEW);
-      } catch (error) {
-        if (error instanceof BoardTooLarge) { unavailableCount++; continue; }
-        throw error;
-      }
-    }
+    const synced = await this.syncLegacyBoards(OVERVIEW);
+    if (synced.rootMissing) return { eligibleProjectIds: [], unavailableCount: 0, hasNonInboxCandidates: false };
+    const unavailableCount = synced.unavailable.length;
 
     if (this.queues.size > 0) {
       await Promise.all([...this.queues.values()].map(p => p.catch(() => {})));

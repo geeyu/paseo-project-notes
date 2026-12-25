@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, rename } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { readFile, rename, stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import {
@@ -11,7 +12,7 @@ import {
   type PromptsWriteInput,
 } from "../shared/prompts-schema";
 import { t } from "../shared/text";
-import { atomicWriteFile } from "./atomic-io";
+import { atomicWriteFile, statKey } from "./atomic-io";
 import { withFileLock, type FileLockOptions } from "./file-lock";
 import { BoardStore, pluginDataRoot } from "./store";
 
@@ -41,13 +42,14 @@ function emptyStoredFile(): StoredPromptsFile {
 }
 
 function toPublicFile(stored: StoredPromptsFile, includeDeleted: boolean): PromptsFile {
-  const prompts = includeDeleted ? stored.prompts : stored.prompts.filter(item => item.deletedAt === null);
-  return promptsFileSchema.parse({
+  const prompts = (includeDeleted ? stored.prompts : stored.prompts.filter(item => item.deletedAt === null))
+    .map(item => ({ ...item, tags: [...item.tags] }));
+  return {
     version: stored.version,
     revision: stored.revision,
     migratedLegacyAt: stored.migratedLegacyAt ?? null,
     prompts,
-  });
+  };
 }
 
 function comparePrompts(a: PromptItem, b: PromptItem): number {
@@ -64,6 +66,7 @@ function comparePrompts(a: PromptItem, b: PromptItem): number {
  */
 export class PromptStore {
   private queue: Promise<unknown> = Promise.resolve();
+  private cache: { key: string; value: StoredPromptsFile } | null = null;
   private readonly root: string;
 
   constructor(
@@ -92,15 +95,39 @@ export class PromptStore {
     quarantine: boolean,
     owned?: () => Promise<void>,
   ): Promise<{ value: StoredPromptsFile; exists: boolean; corrupt?: boolean }> {
+    let info: BigIntStats | null = null;
+    try {
+      info = await stat(this.filePath, { bigint: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        this.cache = null;
+        return { value: emptyStoredFile(), exists: false };
+      }
+      throw error;
+    }
+    if (!info.isFile()) {
+      this.cache = null;
+      return { value: emptyStoredFile(), exists: false };
+    }
+    const key = statKey(info);
+    if (!quarantine && this.cache?.key === key) {
+      return { value: this.cache.value, exists: true };
+    }
+
     const raw = await readFile(this.filePath, "utf8").catch(error => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;
     });
-    if (raw === null) return { value: emptyStoredFile(), exists: false };
+    if (raw === null) {
+      this.cache = null;
+      return { value: emptyStoredFile(), exists: false };
+    }
     try {
       const parsed = storedPromptsFileSchema.parse(JSON.parse(raw));
+      this.cache = { key, value: parsed };
       return { value: parsed, exists: true };
     } catch {
+      this.cache = null;
       if (!quarantine) return { value: emptyStoredFile(), exists: false, corrupt: true };
       await owned?.();
       await rename(this.filePath, `${this.filePath}.broken-${Date.now()}-${randomUUID().slice(0, 8)}`).catch(() => undefined);
@@ -117,6 +144,8 @@ export class PromptStore {
       dirMode: 0o700,
       beforeRename: owned,
     });
+    const info = await stat(this.filePath, { bigint: true }).catch(() => null);
+    this.cache = info?.isFile() ? { key: statKey(info), value: validated } : null;
     return validated;
   }
 
@@ -202,7 +231,8 @@ export class PromptStore {
   async get(id: string): Promise<PromptItem | null> {
     if (!id || typeof id !== "string") return null;
     const stored = await this.ensureMigrated();
-    return stored.prompts.find(item => item.id === id) ?? null;
+    const found = stored.prompts.find(item => item.id === id);
+    return found ? { ...found, tags: [...found.tags] } : null;
   }
 
   async write(raw: PromptsWriteInput): Promise<{ file: PromptsFile; promptId: string; replayed: boolean }> {

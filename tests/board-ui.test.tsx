@@ -52,6 +52,7 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
 
 const { NotesSurface, compareItems } = await import("../client/board");
 const { NOTES_FILTERS_STORAGE_KEY, NotesUiProvider, createNotesUiStore } = await import("../client/store");
+const { clearWorkbenchStoreCache } = await import("../client/workbench-state");
 const { WideSheet } = await import("../client/wide-sheet");
 const { writePref } = await import("../client/prefs");
 const { KIND_LABELS, KIND_ICONS, KIND_TONES, MARK_HUES, STATUS_TONES, statusColor, excerpt } = await import("../client/ui");
@@ -132,6 +133,7 @@ beforeEach(() => {
   writePref("project-notes.workbench.srv-1", "");
   writePref("project-notes.view.srv-1", "");
   writePref(NOTES_FILTERS_STORAGE_KEY, "");
+  clearWorkbenchStoreCache("srv-1");
   host.appState.currentState = "active"; host.calls.length = 0; host.handlers.clear(); host.toasts.length = 0; host.copies.length = 0; commits = 0;
   serverBoard = board(1); serverRevision = "rev-1";
   host.handlers.set("project-notes.dashboard", async input => dashboardHandler(input));
@@ -176,10 +178,9 @@ describe("NotesSurface polling", () => {
     const root = await mount();
     await advance(0);
     const panels = () => host.calls.filter(call => call.method === "project-notes.space-panel").length;
-    const initial = panels();
-    expect(initial).toBeGreaterThanOrEqual(1);
+    expect(panels()).toBe(0);
     await advance(30_000);
-    expect(panels()).toBe(initial);
+    expect(panels()).toBe(0);
   });
 
   it("stops polling in the background and inactive states and refreshes on return", async () => {
@@ -306,8 +307,46 @@ describe("NotesSurface actions", () => {
     expect(glyph().props.accessibilityLabel).toBe("进行中");
   });
 
-  it("requires explicit confirmation before marking a task done from detail, bulk bar, or editor", async () => {
+  it("requires explicit confirmation before marking a task done when it has an active Space/session", async () => {
     applyWrites();
+    host.handlers.set("project-notes.space.inbox", async () => ({
+      generatedAt: now,
+      needsYou: [],
+      spaces: [{
+        workspaceId: "wks_active_1",
+        title: "活跃开发窗口",
+        projectId: "prj_git",
+        poolId: "prj_git",
+        poolName: "Git 项目",
+        agentId: "agent-active-1",
+        agentStatus: "running",
+        attention: null,
+        archived: false,
+        summaryDigest: null,
+        linkedTasks: [{
+          projectId: "prj_git",
+          itemId,
+          parentId: null,
+          title: "上线检查",
+          body: "",
+          status: "todo",
+          workType: "requirement",
+          priority: "normal",
+          pinned: false,
+          poolId: "prj_git",
+          repoId: "prj_git",
+          revision: 1,
+          snapshot: null,
+          hasUndo: false,
+          designRefs: [],
+          createdAt: now,
+          updatedAt: now,
+        }],
+        linkedDesigns: [],
+        updatedAt: now,
+      }],
+      totals: { needsYouCount: 0, activeSpaces: 1, activeTasks: 1, inboxTasks: 0, todoTasks: 1, doingTasks: 0, doneTasks: 0 },
+    }));
     const root = await mount();
     // 1) Detail StatusSegmented -> 已完成 requires confirmation warning that Space will end.
     await press(root, "上线检查");
@@ -387,7 +426,7 @@ describe("NotesSurface actions", () => {
     await act(async () => { save().props.onPress(); });
     await advance(0);
     expect(writes()[0]!.input.operation).toMatchObject({ type: "create", fields: {
-      title: "修复登录页崩溃", body: "修复登录页崩溃", workType: "bug", priority: "high", poolId: "__inbox__",
+      title: "修复登录页崩溃", body: "修复登录页崩溃", workType: "bug", priority: "high", poolId: null,
     } });
     expect(texts(root)).toContain("修复登录页崩溃");
     expect(pressables(root, "创建")).toHaveLength(0);
@@ -528,7 +567,6 @@ describe("NotesSurface actions", () => {
     await press(root, "进行中"); await advance(0);
     const doneTab = root.find(node => is(node, "Pressable") && node.props.accessibilityRole === "tab" && node.props.accessibilityLabel === "已完成");
     await act(async () => doneTab.props.onPress());
-    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "confirm-done-submit").props.onPress());
     await advance(0);
     await advance(8_000);
     expect(dashboardCalls().at(-1)!.input).toEqual({ revision: "rev-1", refreshProjectIds: ["prj_git"] });
@@ -599,13 +637,13 @@ describe("NotesSurface actions", () => {
     await act(async () => { modal.props.onOpenChange(false); });
     await press(root, "关闭");
 
-    // Standalone Prompt Library opens from the toolbar button and copies prompt body directly.
-    await press(root, "指令库");
+    // Standalone Prompt Library routes via host openScreen({ screenId: "prompts" }) without bloating ui-chunk.
+    const openScreen = vi.fn();
+    await act(async () => renderer.unmount());
+    const routedRoot = await mount(false, { openScreen });
+    await press(routedRoot, "指令库");
     await advance(0);
-    expect(texts(root)).toContain("评审提示词");
-    await press(root, "复制到剪贴板");
-    expect(host.copies).toEqual(["只看正确性"]);
-    expect(host.toasts).toContain("已复制，可粘贴到输入框继续编辑");
+    expect(openScreen).toHaveBeenCalledWith({ screenId: "prompts" });
   });
 });
 
@@ -772,7 +810,7 @@ describe("desktop primary actions", () => {
     await press(root, "更多操作");
     const menuNode = root.findAll(node => is(node, "Modal") && node.props.title === "更多操作").at(-1)!;
     const menuLabels = menuNode.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
-    expect(menuLabels).toEqual(["项目管理", "Space 面板", "分享管理", "回收站", "使用引导"]);
+    expect(menuLabels).toEqual(["项目管理", "项目舱", "分享管理", "回收站", "使用引导"]);
     expect(texts(menuNode).join("\n")).not.toContain("视图类型");
     expect(texts(menuNode).join("\n")).not.toContain("归档");
   });
@@ -812,15 +850,22 @@ describe("desktop primary actions", () => {
       await act(async () => { moreModal.props.onOpenChange(false); });
       expect(listeners.some(item => item.type === "keydown")).toBe(true);
 
-      // Switching view to 收集箱 and pressing n opens create preset to status="inbox" (no stale closure).
+      // Switching view to 收集箱 and pressing n focuses the inline quick-capture input instead of opening a modal.
       await press(root, "收集箱");
       const openInboxTask = { key: "n", target: { tagName: "DIV", isContentEditable: false, closest: () => null }, preventDefault: vi.fn() };
       await act(async () => keydown()(openInboxTask));
       expect(openInboxTask.preventDefault).toHaveBeenCalledTimes(1);
-      await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("快捷键收集箱想法"); });
+      expect(root.find(node => is(node, "TextInput") && node.props.testID === "inbox-quick-input")).toBeDefined();
+
+      // Switching back to 看板 and pressing n opens the create editor cleanly.
+      await press(root, "看板");
+      const openBoardTask = { key: "n", target: { tagName: "DIV", isContentEditable: false, closest: () => null }, preventDefault: vi.fn() };
+      await act(async () => keydown()(openBoardTask));
+      expect(openBoardTask.preventDefault).toHaveBeenCalledTimes(1);
+      await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("快捷键新建任务"); });
       await press(root, "创建");
       await advance(0);
-      expect(writes().at(-1)!.input.operation).toMatchObject({ type: "create", fields: { kind: "task", status: "inbox", title: "快捷键收集箱想法" } });
+      expect(writes().at(-1)!.input.operation).toMatchObject({ type: "create", fields: { kind: "task", status: "todo", title: "快捷键新建任务" } });
     } finally {
       await act(async () => renderer?.unmount());
       if (savedWindow === undefined) delete (globalThis as Record<string, unknown>).window;

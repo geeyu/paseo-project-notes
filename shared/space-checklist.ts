@@ -1,40 +1,12 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import {
-  spaceChecklistFileSchema,
-  spaceChecklistMutationOpSchema,
-  spaceChecklistStatsSchema,
-  spaceInboxSnapshotSchema,
-} from "./space-checklist-schema";
+import { spaceInboxSnapshotSchema } from "./space-checklist-schema";
 
 export * from "./space-checklist-schema";
 
 /**
  * Paseo RPC contracts for Space Context Views, Global Space Inbox, and Project Action Cards.
  */
-
-export const spaceChecklistReadRpc = defineRpc({
-  name: "project-notes.space.checklist-read",
-  input: z.object({
-    workspaceId: z.string().min(1).max(512),
-  }),
-  output: spaceChecklistFileSchema,
-});
-
-export const spaceChecklistMutateRpc = defineRpc({
-  name: "project-notes.space.checklist-mutate",
-  input: z.object({
-    workspaceId: z.string().min(1).max(512),
-    expectedRevision: z.number().int().nonnegative().optional(),
-    op: spaceChecklistMutationOpSchema,
-  }),
-  output: z.object({
-    file: spaceChecklistFileSchema,
-    stats: spaceChecklistStatsSchema,
-    promotedTaskId: z.string().nullable().optional(),
-    promotedProjectId: z.string().nullable().optional(),
-  }),
-});
 
 export const spaceSetProjectRpc = defineRpc({
   name: "project-notes.space.set-project",

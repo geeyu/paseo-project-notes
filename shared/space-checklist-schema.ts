@@ -2,7 +2,7 @@ import { z } from "zod";
 import { statusSchema, taskSnapshotSchema, workTypeSchema } from "./schema";
 
 /**
- * Pure Zod schemas & helpers for Space Context Views, Global Space Inbox, and Interactive Timeline Action Cards.
+ * Pure Zod schemas & helpers for Space Context Views, Global Space Inbox, Side Peek, and Interactive Timeline Cards.
  * Kept free of `@getpaseo/plugin` so the standalone CLI (`bin/notes.mjs`) bundles cleanly with prod deps only.
  */
 
@@ -10,7 +10,11 @@ export const WORKSPACE_META_KEYS = {
   POOL_ID: "project-notes.poolId",
   NEEDS_YOU: "project-notes.needsYou",
   TASK_STATS: "project-notes.taskStats",
-  /** Legacy metadata key retained for backward compatibility on read. */
+  /** Pending project-action card queued when Space creation runs before its first Agent exists. */
+  PENDING_PROJECT_ACTION: "project-notes.pendingProjectAction",
+  /** Last reconciled Git HEAD commit hash for reload-safe `commitChanged` detection. */
+  LAST_HEAD: "project-notes.lastHead",
+  /** Legacy metadata key retained read-only for one release cycle. */
   CHECKLIST_STATS: "project-notes.checklistStats",
   SUMMARY_DIGEST: "project-notes.summaryDigest",
 } as const;
@@ -25,26 +29,6 @@ export const TURN_DIGEST_TIMELINE_KIND = "turn-digest" as const;
 /** Interactive 1-click timeline card for tiered auto-project creation/binding/switching. */
 export const PROJECT_ACTION_TIMELINE_KIND = "project-action" as const;
 
-export const checklistItemKindSchema = z.enum(["item", "suggested", "decision_pin"]);
-export type ChecklistItemKind = z.infer<typeof checklistItemKindSchema>;
-
-export const checklistItemSourceSchema = z.enum(["user", "agent", "reconciler"]);
-export type ChecklistItemSource = z.infer<typeof checklistItemSourceSchema>;
-
-export const checklistItemSchema = z.object({
-  id: z.string().min(1).max(80),
-  text: z.string().trim().min(1).max(300),
-  done: z.boolean(),
-  locked: z.boolean().default(false),
-  source: checklistItemSourceSchema.default("user"),
-  kind: checklistItemKindSchema.default("item"),
-  promotedTaskId: z.string().max(160).nullable().default(null),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  lastTurnId: z.string().max(160).nullable().default(null),
-});
-export type ChecklistItem = z.infer<typeof checklistItemSchema>;
-
 export const spaceSummaryDigestSchema = z.object({
   text: z.string().max(400),
   turnId: z.string().max(160).optional(),
@@ -52,25 +36,6 @@ export const spaceSummaryDigestSchema = z.object({
   at: z.string(),
 });
 export type SpaceSummaryDigest = z.infer<typeof spaceSummaryDigestSchema>;
-
-export const spaceChecklistFileSchema = z.object({
-  version: z.literal(1),
-  revision: z.number().int().nonnegative().default(0),
-  workspaceId: z.string().min(1).max(512),
-  updatedAt: z.string(),
-  archivedAt: z.string().nullable().optional(),
-  summaryDigest: spaceSummaryDigestSchema.nullable().optional(),
-  items: z.array(checklistItemSchema).max(60).default([]),
-});
-export type SpaceChecklistFile = z.infer<typeof spaceChecklistFileSchema>;
-
-export const spaceChecklistStatsSchema = z.object({
-  open: z.number().int().nonnegative(),
-  done: z.number().int().nonnegative(),
-  suggested: z.number().int().nonnegative(),
-  updatedAt: z.string(),
-});
-export type SpaceChecklistStats = z.infer<typeof spaceChecklistStatsSchema>;
 
 /** Zero-polling task & design counts synced into `workspace.metadata[WORKSPACE_META_KEYS.TASK_STATS]`. */
 export const spaceTaskStatsSchema = z.object({
@@ -89,73 +54,6 @@ export const spaceNeedsYouMetaSchema = z.object({
   at: z.string(),
 });
 export type SpaceNeedsYouMeta = z.infer<typeof spaceNeedsYouMetaSchema>;
-
-export function emptySpaceChecklist(workspaceId: string): SpaceChecklistFile {
-  return {
-    version: 1,
-    revision: 0,
-    workspaceId,
-    updatedAt: "1970-01-01T00:00:00.000Z",
-    archivedAt: null,
-    summaryDigest: null,
-    items: [],
-  };
-}
-
-export function computeChecklistStats(file: SpaceChecklistFile): SpaceChecklistStats {
-  let open = 0;
-  let done = 0;
-  let suggested = 0;
-  for (const item of file.items) {
-    if (item.kind === "suggested") {
-      if (!item.done) suggested += 1;
-      continue;
-    }
-    if (item.done) done += 1;
-    else open += 1;
-  }
-  return { open, done, suggested, updatedAt: file.updatedAt };
-}
-
-export const spaceChecklistMutationOpSchema = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("add"),
-    text: z.string().trim().min(1).max(300),
-    kind: checklistItemKindSchema.optional(),
-    source: checklistItemSourceSchema.optional(),
-  }),
-  z.object({
-    type: z.literal("toggle"),
-    id: z.string().min(1).max(80),
-    done: z.boolean().optional(),
-  }),
-  z.object({
-    type: z.literal("edit"),
-    id: z.string().min(1).max(80),
-    text: z.string().trim().min(1).max(300),
-  }),
-  z.object({
-    type: z.literal("remove"),
-    id: z.string().min(1).max(80),
-  }),
-  z.object({
-    type: z.literal("accept"),
-    id: z.string().min(1).max(80),
-  }),
-  z.object({
-    type: z.literal("dismiss"),
-    id: z.string().min(1).max(80),
-  }),
-  z.object({
-    type: z.literal("promote_task"),
-    id: z.string().min(1).max(80),
-    poolId: z.string().max(512).nullable().optional(),
-  }),
-  z.object({
-    type: z.literal("clear_done"),
-  }),
-]);
-export type SpaceChecklistMutationOp = z.infer<typeof spaceChecklistMutationOpSchema>;
 
 export const needsYouItemSchema = z.object({
   id: z.string(),
@@ -189,6 +87,7 @@ export const spaceInboxTaskSchema = z.object({
   autoSummary: z.string().optional(),
   snapshot: taskSnapshotSchema.nullable().optional(),
   lastActor: z.enum(["user", "reconciler", "agent"]).optional(),
+  lastAutoTransitionAt: z.string().optional(),
   hasUndo: z.boolean().optional(),
   /** Bidirectional Task -> Design references (`<key>/<slug>`). */
   designRefs: z.array(z.string()).default([]),
@@ -221,11 +120,7 @@ export const spaceInboxEntrySchema = z.object({
   agentStatus: z.string().nullable().optional(),
   attention: z.string().nullable().optional(),
   archived: z.boolean().default(false),
-  checklistOpen: z.number().int().nonnegative().default(0),
-  checklistDone: z.number().int().nonnegative().default(0),
-  checklistSuggested: z.number().int().nonnegative().default(0),
   summaryDigest: spaceSummaryDigestSchema.nullable().optional(),
-  items: z.array(checklistItemSchema).default([]),
   linkedTasks: z.array(spaceInboxTaskSchema).default([]),
   linkedDesigns: z.array(spaceInboxDesignSchema).default([]),
   updatedAt: z.string(),
@@ -240,8 +135,6 @@ export const spaceInboxSnapshotSchema = z.object({
     needsYouCount: z.number().int().nonnegative(),
     activeSpaces: z.number().int().nonnegative().default(0),
     activeTasks: z.number().int().nonnegative().default(0),
-    activeSpacesWithChecklist: z.number().int().nonnegative().default(0),
-    openChecklistItems: z.number().int().nonnegative().default(0),
     inboxTasks: z.number().int().nonnegative().default(0),
     todoTasks: z.number().int().nonnegative(),
     doingTasks: z.number().int().nonnegative(),
@@ -254,8 +147,9 @@ export const turnDigestTimelineSchema = z.object({
   turnId: z.string().max(160),
   summary: z.string().max(400),
   headCommit: z.string().max(64).optional(),
-  checklistDoneCount: z.number().int().nonnegative().default(0),
-  checklistOpenCount: z.number().int().nonnegative().default(0),
+  /** Legacy fields tolerated on historical timeline rows. */
+  checklistDoneCount: z.number().int().nonnegative().optional().default(0),
+  checklistOpenCount: z.number().int().nonnegative().optional().default(0),
   taskTransitions: z.array(z.object({
     projectId: z.string(),
     itemId: z.string(),

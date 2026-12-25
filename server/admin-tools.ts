@@ -106,7 +106,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
     input: pmOverviewInputSchema,
     async execute(input, { agent, paseo }) {
       try {
-        const data = await serviceFor(paseo).overview(input, ctxOf(agent));
+        const data = await serviceFor(paseo).overview(input, ctxOf(agent, paseo));
         return ok(JSON.stringify(data, null, 2), data);
       } catch (error) {
         return fail(error);
@@ -136,7 +136,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
     input: pmGetInputSchema,
     async execute(input, { agent, paseo }) {
       try {
-        const data = await serviceFor(paseo).get(input, ctxOf(agent));
+        const data = await serviceFor(paseo).get(input, ctxOf(agent, paseo));
         return ok(JSON.stringify(data, null, 2), data);
       } catch (error) {
         return fail(error);
@@ -218,7 +218,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
           const inferredNote = key?.startsWith("note-") ? key.slice("note-".length) : null;
           if (inferredNote) taskIds = [inferredNote];
         }
-        const data = await serviceFor(paseo).createDesign({ ...input, ...(taskIds !== undefined ? { taskIds } : {}) }, ctxOf(agent));
+        const data = await serviceFor(paseo).createDesign({ ...input, ...(taskIds !== undefined ? { taskIds } : {}) }, ctxOf(agent, paseo));
         const files = data.manifest.artboards.map(ab => `- ${data.directory}/${ab.file} (${ab.title}, ${ab.width}px)`);
         return ok(
           [
@@ -242,7 +242,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
     input: adminDesignMutateInputSchema,
     async execute(input, { agent, paseo }) {
       try {
-        const data = await serviceFor(paseo).mutateDesign(input, ctxOf(agent));
+        const data = await serviceFor(paseo).mutateDesign(input, ctxOf(agent, paseo));
         return ok(JSON.stringify(data, null, 2), data);
       } catch (error) {
         return fail(error);
@@ -257,7 +257,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
     input: adminDesignCheckInputSchema,
     async execute(input, { agent, paseo }) {
       try {
-        const data = await serviceFor(paseo).checkDesign(input, ctxOf(agent));
+        const data = await serviceFor(paseo).checkDesign(input, ctxOf(agent, paseo));
         if (data.findings.length === 0) {
           return ok(`Checked ${data.pages} page(s) and ${data.stylesheets} stylesheet(s) of "${data.designId}": 0 findings.`, data);
         }
@@ -282,7 +282,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
     input: adminDesignTransitionInputSchema,
     async execute(input, { agent, paseo }) {
       try {
-        const data = await serviceFor(paseo).transitionDesign(input, ctxOf(agent));
+        const data = await serviceFor(paseo).transitionDesign(input, ctxOf(agent, paseo));
         return ok(JSON.stringify(data, null, 2), data);
       } catch (error) {
         return fail(error);
@@ -297,7 +297,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
     input: adminDesignShareInputSchema,
     async execute(input, { agent, paseo }) {
       try {
-        const data = await serviceFor(paseo).shareDesign(input, ctxOf(agent));
+        const data = await serviceFor(paseo).shareDesign(input, ctxOf(agent, paseo));
         return ok(JSON.stringify(data, null, 2), data);
       } catch (error) {
         return fail(error);

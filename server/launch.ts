@@ -12,6 +12,7 @@ import { atomicWriteFile, statKey } from "./atomic-io";
 import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
 import { launchInputSchema, launchReceiptSchema, type BindableWorkspace, type ChatNote, type LaunchAgent, type LaunchInput, type LaunchOptions, type LaunchReceipt, type LaunchRecord } from "../shared/launch";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
+import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
 import type { AnalyzeInput, AnalyzeResult } from "../shared/analyze";
 import { fileReferences } from "../shared/files";
 import { fileMeta } from "./files";
@@ -344,6 +345,7 @@ export class LaunchService {
     const workspace = await paseo.workspaces.create({
       idempotencyKey: `project-notes:${launchId}:workspace`,
       title,
+      ...(poolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: poolId } } : {}),
       source: project
         ? project.kind === "git"
           ? { kind: "worktree", projectId: project.id, cwd: project.path, action: "branch-off", branchName: `design/${suffix}`, worktreeSlug: `design-${suffix}` }
@@ -353,7 +355,8 @@ export class LaunchService {
     if (poolId) {
       const directory = workspace.directory ?? workspace.current()?.workspaceDirectory ?? scratchDir;
       if (directory) await updateDesignKeyMeta(keyFromDirectory(directory), { poolId });
-      await workspace.setMetadata({ "project-notes.poolId": poolId }).catch(() => undefined);
+      await this.links.setSpaceProject(workspace.id, poolId).catch(() => undefined);
+      await workspace.setMetadata({ [WORKSPACE_META_KEYS.POOL_ID]: poolId }).catch(() => undefined);
     }
     const workflowConfig = await this.workflowConfig().catch(() => null);
     const skillGuidance = workflowConfig ? formatSkillGuidance(resolveDesignStageSkills(workflowConfig), workflowConfig.skills.mode) : "";

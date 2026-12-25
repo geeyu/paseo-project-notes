@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { readFile, rename } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { readFile, rename, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { atomicWriteJson } from "./atomic-io";
+import { atomicWriteJson, statKey } from "./atomic-io";
 import { pluginDataRoot } from "./store";
 import { withFileLock, type FileLockOptions } from "./file-lock";
 import { t } from "../shared/text";
@@ -18,6 +19,7 @@ const EMPTY: Taxonomy = { revision: 0, pools: [], filters: [] };
  */
 export class TaxonomyStore {
   private queue: Promise<unknown> = Promise.resolve();
+  private cache: { key: string; value: Taxonomy } | null = null;
   constructor(private readonly root = pluginDataRoot(), private readonly lockOptions: FileLockOptions = {}) {}
 
   async read(legacy: readonly { id: string; name: string }[] | (() => Promise<readonly { id: string; name: string }[]>) = []): Promise<Taxonomy> {
@@ -58,10 +60,36 @@ export class TaxonomyStore {
   }
 
   private async load(quarantine: boolean, owned?: () => Promise<void>): Promise<{ value: Taxonomy; exists: boolean; corrupt?: boolean }> {
+    let info: BigIntStats | null = null;
+    try {
+      info = await stat(this.file, { bigint: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        this.cache = null;
+        return { value: EMPTY, exists: false };
+      }
+      throw error;
+    }
+    if (!info.isFile()) {
+      this.cache = null;
+      return { value: EMPTY, exists: false };
+    }
+    const key = statKey(info);
+    if (!quarantine && this.cache?.key === key) {
+      return { value: structuredClone(this.cache.value), exists: true };
+    }
+
     const raw = await readFile(this.file, "utf8").catch(error => { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; });
-    if (raw === null) return { value: EMPTY, exists: false };
-    try { return { value: taxonomySchema.parse(JSON.parse(raw)), exists: true }; }
-    catch {
+    if (raw === null) {
+      this.cache = null;
+      return { value: EMPTY, exists: false };
+    }
+    try {
+      const parsed = taxonomySchema.parse(JSON.parse(raw));
+      this.cache = { key, value: parsed };
+      return { value: structuredClone(parsed), exists: true };
+    } catch {
+      this.cache = null;
       if (!quarantine) return { value: EMPTY, exists: false, corrupt: true };
       // A broken file is replaced only under the lock after it has been moved aside; a hand edit must not wipe the tree.
       await owned?.();
@@ -74,6 +102,8 @@ export class TaxonomyStore {
     const revision = expectedRevision + 1;
     const value = taxonomySchema.parse({ ...next, revision });
     await atomicWriteJson(this.file, value, { beforeRename: owned });
+    const info = await stat(this.file, { bigint: true }).catch(() => null);
+    this.cache = info?.isFile() ? { key: statKey(info), value: structuredClone(value) } : null;
     return value;
   }
 
@@ -96,6 +126,15 @@ export function applyTaxonomyOperation(taxonomy: Taxonomy, operation: Operation)
     if (operation.name) pool.name = operation.name;
     if (operation.color) pool.color = operation.color;
     if (operation.repoIds !== undefined) pool.repoIds = [...new Set(operation.repoIds)];
+  } else if (operation.type === "pool.move") {
+    const ordered = [...pools].sort((a, b) => a.order - b.order);
+    const index = ordered.findIndex(value => value.id === operation.id);
+    if (index < 0) throw new Error(t("tree.poolMissing"));
+    const target = Math.min(ordered.length - 1, Math.max(0, index + operation.delta));
+    const [moved] = ordered.splice(index, 1);
+    ordered.splice(target, 0, moved!);
+    pools.length = 0;
+    ordered.forEach((pool, order) => pools.push({ ...pool, order }));
   } else if (operation.type === "pool.delete") {
     const index = pools.findIndex(value => value.id === operation.id);
     if (index < 0) throw new Error(t("tree.poolMissing"));

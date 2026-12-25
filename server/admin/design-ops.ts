@@ -43,10 +43,37 @@ import {
   AdminError,
   assertWritableActor,
   designsRoot,
+  isShortUuidPrefix,
   resolveDesign,
+  resolveTaskId,
+  triggerTaskStatsSync,
   type AdminContext,
   type AdminRuntime,
 } from "./read-queries";
+
+async function notifyDesignChanged(
+  runtime: AdminRuntime,
+  designId: string,
+  ctx: AdminContext,
+  extraWorkspaceIds: readonly (string | null | undefined)[] = [],
+): Promise<void> {
+  const linkIndex = await runtime.links.snapshotIndex().catch(() => null);
+  const affected = new Set<string>();
+  if (ctx.workspaceId && ctx.workspaceId !== "*") affected.add(ctx.workspaceId);
+  for (const wsId of extraWorkspaceIds) {
+    if (wsId && wsId !== "*") affected.add(wsId);
+  }
+  for (const wsId of linkIndex?.spacesByDesign.get(designId) ?? []) {
+    if (wsId && wsId !== "*") affected.add(wsId);
+  }
+  for (const taskLink of linkIndex?.tasksByDesign.get(designId) ?? []) {
+    for (const wsId of linkIndex?.spacesByTask.get(taskLink.taskId) ?? []) {
+      if (wsId && wsId !== "*") affected.add(wsId);
+    }
+  }
+  runtime.stateBus?.emit(affected.size > 0 ? [...affected, "*"] : "*", "design");
+  triggerTaskStatsSync(runtime, ctx, affected);
+}
 
 function defaultKindForArchetype(archetype: DesignArchetype | undefined): DesignKind {
   if (archetype === "diagram" || archetype === "spec") return "one-pager";
@@ -127,6 +154,18 @@ function looksLikeImage(head: Buffer): boolean {
 export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreateInput, ctx: AdminContext = {}) {
   assertWritableActor(ctx, "designs");
   const input = adminDesignCreateInputSchema.parse(raw);
+
+  // Resolve and validate all taskIds (including 8+ hex char prefixes) before creating design files on disk.
+  const resolvedTaskIds: string[] = [];
+  for (const rawTaskId of input.taskIds ?? []) {
+    const resolvedTask = await resolveTaskId(runtime.boards, rawTaskId, { includeDeleted: false });
+    if (resolvedTask.item.kind !== "task") {
+      throw new AdminError("NOT_FOUND", `Task not found: ${rawTaskId}`);
+    }
+    resolvedTaskIds.push(resolvedTask.item.id);
+  }
+  const taskIds = [...new Set(resolvedTaskIds)];
+
   const inferredIntent = inferDesignIntent(`${input.title} ${input.description ?? ""}`);
   const archetype: DesignArchetype = input.archetype ?? (input.kind === "one-pager" ? (inferredIntent.archetype === "diagram" ? "diagram" : "spec") : inferredIntent.archetype);
   const kind: DesignKind = input.kind ?? defaultKindForArchetype(archetype);
@@ -172,7 +211,6 @@ export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreate
   const ref = designRef(key, input.slug);
   const workspaceId = input.workspaceId ?? ctx.workspaceId ?? null;
   const projectId = input.projectId === "unassigned" ? null : (input.projectId ?? null);
-  const taskIds = [...new Set(input.taskIds ?? [])];
 
   if (projectId) {
     await runtime.links.setDesignProject(ref, projectId);
@@ -187,7 +225,7 @@ export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreate
     ...(projectId ? { poolId: projectId } : {}),
     ...(taskIds[0] ? { noteId: taskIds[0] } : {}),
   }, runtime.env).catch(() => undefined);
-  runtime.stateBus?.emit(workspaceId ? [workspaceId, "*"] : "*", "design");
+  await notifyDesignChanged(runtime, ref, ctx, [workspaceId]);
 
   return {
     designId: ref,
@@ -216,7 +254,7 @@ export async function mutateDesign(runtime: AdminRuntime, raw: AdminDesignMutate
 
   if (input.op === "rename") {
     const renamed = await renameLibraryDesign(resolved.key, resolved.slug, input.title, runtime.env);
-    runtime.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
+    await notifyDesignChanged(runtime, resolved.designId, ctx);
     return { designId: resolved.designId, title: renamed.title };
   }
 
@@ -237,7 +275,7 @@ export async function mutateDesign(runtime: AdminRuntime, raw: AdminDesignMutate
         resolved.key,
         runtime.env,
       );
-      runtime.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
+      await notifyDesignChanged(runtime, resolved.designId, ctx);
       return { designId: resolved.designId, ...res };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -265,7 +303,9 @@ export async function mutateDesign(runtime: AdminRuntime, raw: AdminDesignMutate
       createdAt: nowIso,
     });
     try {
-      return await canvasStore.addDecision(resolved.dir, resolved.slug, decision, nowIso, resolved.key, runtime.env);
+      const res = await canvasStore.addDecision(resolved.dir, resolved.slug, decision, nowIso, resolved.key, runtime.env);
+      await notifyDesignChanged(runtime, resolved.designId, ctx);
+      return res;
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (msg.includes("DECISION_RESOLVED")) throw new AdminError("FORBIDDEN_AGENT_ACTION", msg);
@@ -274,7 +314,7 @@ export async function mutateDesign(runtime: AdminRuntime, raw: AdminDesignMutate
   }
 
   if (input.op === "record_change") {
-    return canvasStore.recordRevisionChange(
+    const res = await canvasStore.recordRevisionChange(
       resolved.dir,
       resolved.slug,
       {
@@ -287,6 +327,8 @@ export async function mutateDesign(runtime: AdminRuntime, raw: AdminDesignMutate
       resolved.key,
       runtime.env,
     );
+    await notifyDesignChanged(runtime, resolved.designId, ctx);
+    return res;
   }
 
   if (input.op === "add_report") {
@@ -324,6 +366,7 @@ export async function mutateDesign(runtime: AdminRuntime, raw: AdminDesignMutate
       resolved.key,
       runtime.env,
     );
+    await notifyDesignChanged(runtime, resolved.designId, ctx);
     return { designId: resolved.designId, report, reportsDir: REPORTS_DIR };
   }
 
@@ -341,11 +384,13 @@ export async function mutateDesign(runtime: AdminRuntime, raw: AdminDesignMutate
       ).catch(() => null);
       revisionId = snap?.id;
     }
+    await notifyDesignChanged(runtime, resolved.designId, ctx);
     return { designId: resolved.designId, ...result, ...(revisionId ? { revisionId } : {}) };
   }
 
   if (input.op === "set_tweaks") {
     const { unused } = await canvasStore.setTweaks(resolved.dir, resolved.slug, input.tweaks, resolved.key, runtime.env);
+    await notifyDesignChanged(runtime, resolved.designId, ctx);
     return { designId: resolved.designId, count: input.tweaks.length, unused };
   }
 
@@ -398,6 +443,7 @@ export async function mutateDesign(runtime: AdminRuntime, raw: AdminDesignMutate
     ...(input.note ? { note: input.note } : {}),
   };
   await canvasStore.addArtboard(resolved.dir, resolved.slug, artboard, input.pairWith, resolved.key, runtime.env);
+  await notifyDesignChanged(runtime, resolved.designId, ctx);
   return { designId: resolved.designId, artboardId: id, width: compressed.width, height: compressed.height, bytes: compressed.bytes };
 }
 
@@ -455,15 +501,24 @@ export async function transitionDesign(runtime: AdminRuntime, raw: AdminDesignTr
   const ts = runtime.now();
   const nowIso = new Date(ts).toISOString();
 
+  let resolvedTaskId = input.taskId;
+  if (resolvedTaskId && isShortUuidPrefix(resolvedTaskId)) {
+    const hit = await resolveTaskId(runtime.boards, resolvedTaskId, { includeDeleted: false }).catch(err => {
+      if (err instanceof AdminError && err.code === "VALIDATION_ERROR") throw err;
+      return null;
+    });
+    if (hit) resolvedTaskId = hit.item.id;
+  }
+
   if (input.action === "submit_review") {
     const workflow = await canvasStore.submitReview(resolved.dir, resolved.slug, nowIso, resolved.key, runtime.env);
     const snap = await canvasStore.captureRevisionSnapshot(resolved.dir, resolved.slug, { trigger: "review", now: ts }, resolved.key, runtime.env).catch(() => null);
-    runtime.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
+    await notifyDesignChanged(runtime, resolved.designId, ctx);
     return { designId: resolved.designId, state: workflow.state, workflow, ...(snap ? { revisionSnapshotId: snap.id } : {}) };
   }
   if (input.action === "start_revision") {
     const workflow = await canvasStore.startRevision(resolved.dir, resolved.slug, input.reason, nowIso, resolved.key, runtime.env);
-    runtime.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
+    await notifyDesignChanged(runtime, resolved.designId, ctx);
     return { designId: resolved.designId, state: workflow.state, workflow };
   }
   if (input.action === "start_implementing") {
@@ -476,7 +531,7 @@ export async function transitionDesign(runtime: AdminRuntime, raw: AdminDesignTr
         reason: input.reason || input.summary || "Started implementation",
         evidence: {
           ...(input.commit ? { commit: input.commit } : {}),
-          ...(input.taskId ? { taskId: input.taskId } : {}),
+          ...(resolvedTaskId ? { taskId: resolvedTaskId } : {}),
         },
         ...(input.force ? { force: true } : {}),
       },
@@ -487,7 +542,7 @@ export async function transitionDesign(runtime: AdminRuntime, raw: AdminDesignTr
     if (!res.changed && res.workflow.userLockedState && !input.force && res.workflow.state !== "implementing") {
       throw new AdminError("FORBIDDEN_AGENT_ACTION", `Design ${resolved.designId} state was locked by the user; pass force=true only on explicit user instruction`);
     }
-    runtime.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
+    await notifyDesignChanged(runtime, resolved.designId, ctx);
     return { designId: resolved.designId, state: res.workflow.state, workflow: res.workflow };
   }
   if (input.action === "mark_delivered") {
@@ -500,12 +555,12 @@ export async function transitionDesign(runtime: AdminRuntime, raw: AdminDesignTr
         reason: input.summary || input.reason || "Design implemented and verified",
         evidence: {
           ...(input.commit ? { commit: input.commit } : {}),
-          ...(input.taskId ? { taskId: input.taskId } : {}),
+          ...(resolvedTaskId ? { taskId: resolvedTaskId } : {}),
         },
         delivery: {
           ...(input.commit ? { commit: input.commit } : {}),
           ...(input.branch ? { branch: input.branch } : {}),
-          ...(input.taskId ? { taskId: input.taskId } : {}),
+          ...(resolvedTaskId ? { taskId: resolvedTaskId } : {}),
           summary: input.summary || input.reason || "Design implemented and delivered",
         },
         convergeRemainingOpen: input.convergeOpenDecisions !== false,
@@ -518,12 +573,12 @@ export async function transitionDesign(runtime: AdminRuntime, raw: AdminDesignTr
     if (!res.changed && res.workflow.userLockedState && !input.force && res.workflow.state !== "delivered") {
       throw new AdminError("FORBIDDEN_AGENT_ACTION", `Design ${resolved.designId} state was locked by the user; pass force=true only on explicit user instruction`);
     }
-    runtime.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
+    await notifyDesignChanged(runtime, resolved.designId, ctx);
     return { designId: resolved.designId, state: res.workflow.state, workflow: res.workflow, settledDecisionIds: res.settledDecisionIds };
   }
   const archived = input.action === "archive";
   const meta = await updateDesignMeta(resolved.key, resolved.slug, { archived }, runtime.env);
-  runtime.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
+  await notifyDesignChanged(runtime, resolved.designId, ctx);
   return { designId: resolved.designId, archived: Boolean(meta.archived) };
 }
 

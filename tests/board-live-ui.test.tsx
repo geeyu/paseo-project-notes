@@ -102,9 +102,9 @@ const press = (root: ReactTestInstance, label: string | RegExp) => act(async () 
 });
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
 const calls = (method: string) => host.calls.filter(call => call.method === method).map(call => call.input);
-async function mount(services: { directory: AgentDirectory; quick: QuickStore; openDesign?: (workspaceId: string, agentId: string) => { ok: true } | { ok: false; reason: "unavailable" | "failed"; message?: string } }, params: Record<string, string> = {}) {
+async function mount(services: { directory: AgentDirectory; quick: QuickStore; openDesign?: (workspaceId: string, agentId: string) => { ok: true } | { ok: false; reason: "unavailable" | "failed"; message?: string } }, params: Record<string, string> = {}, extraProps: Record<string, unknown> = {}) {
   await act(async () => {
-    renderer = create(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(NotesSurface, { theme, host: { id: "srv-1", label: "测试主机" }, layout: { compact: false, platform: "web" }, navigation, services, params } as never)), { unstable_isConcurrent: true } as never);
+    renderer = create(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(NotesSurface, { theme, host: { id: "srv-1", label: "测试主机" }, layout: { compact: false, platform: "web" }, navigation, services, params, ...extraProps } as never)), { unstable_isConcurrent: true } as never);
   });
   await advance(0);
   return renderer.root;
@@ -216,22 +216,34 @@ describe("one-tap prompts on the board", () => {
     expect(texts(root)).toContain("还没有一键发送的指令");
     await act(async () => renderer.unmount());
 
-    // Open the standalone Prompt Library from the toolbar and toggle one-tap send on a PromptStore item.
-    const boardRoot = await mount({ directory: fakeDirectory([]).directory, quick });
+    // Clicking 「指令库」 on the board routes via openScreen({ screenId: "prompts" }) (zero static PromptPicker in ui-chunk).
+    const openScreen = vi.fn();
+    const boardRoot = await mount({ directory: fakeDirectory([]).directory, quick }, {}, { openScreen });
     await press(boardRoot, "指令库");
     await advance(0);
-    expect(texts(boardRoot)).toContain("跑测试并修复");
-    await press(boardRoot, "设为一键发送");
+    expect(openScreen).toHaveBeenCalledWith({ screenId: "prompts" });
+
+    // Standalone PromptPicker (loaded in prompt-chunk) toggles one-tap send on a PromptStore item.
+    const { PromptPicker } = await import("../client/composer");
+    let pickerRenderer!: ReactTestRenderer;
+    await act(async () => {
+      pickerRenderer = create(createElement(QueryClientProvider, { client: new QueryClient() }, createElement(PromptPicker, {
+        theme, host: { id: "srv-1", label: "测试主机" }, layout: { compact: false, platform: "web" }, quickStore: quick, presentation: "screen", manageable: true, onClose: () => {},
+      } as never)), { unstable_isConcurrent: true } as never);
+    });
+    await advance(0);
+    expect(texts(pickerRenderer.root)).toContain("跑测试并修复");
+    await press(pickerRenderer.root, "设为一键发送");
     await advance(0);
     expect(calls("settings.quick-prompts.write")).toEqual([{
       revision: "rev-q1",
       values: { prompts: [entry({ projectId: "__inbox__" })] },
     }]);
     expect(host.toasts).toContain("已设一键发送");
-    expect(labels(boardRoot)).toContain("已设一键发送");
+    expect(labels(pickerRenderer.root)).toContain("已设一键发送");
+    await act(async () => pickerRenderer.unmount());
 
-    // Closing Prompt Library and opening 一键发送 from 更多操作 shows the saved entry in QuickManager.
-    await press(boardRoot, "关闭");
+    // Opening 一键发送 from 更多操作 on the board shows the saved entry in QuickManager.
     await press(boardRoot, "更多操作");
     await press(boardRoot, "一键发送");
     await advance(0);

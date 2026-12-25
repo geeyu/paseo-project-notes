@@ -2,31 +2,28 @@ import { joinList } from "../shared/i18n";
 import { BOARD_FILE_LIMIT_BYTES, INBOX_PROJECT_ID, newFields, OVERVIEW_LIMIT_BYTES, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard } from "../shared/board";
 import { inferFields } from "../shared/infer";
 import { workTypeOf } from "../shared/organize";
+import type { SpaceInboxEntry } from "../shared/space-checklist";
 import type { SpacePanelSpace } from "../shared/spaces";
 import { t } from "../shared/text";
 import type { Pool, SavedFilter } from "../shared/taxonomy";
 import { searchIndexed, searchText } from "./search";
 import { matchesFilters, type NotesFilters } from "./store";
-import type { ScopeSelection } from "./taxonomy";
+import { normalizeWorkbenchView, type WorkbenchView } from "./workbench-state";
 
-export type BoardView = "tree" | "board" | "inbox" | "design";
+export type BoardView = WorkbenchView;
 
-/** Maps URL/screen params (including legacy "task" / "idea" aliases) to one of the 4 Notion views. */
+/** Legacy scope selection union kept as a type helper for compatibility with unit tests. */
+export type ScopeSelection =
+  | { kind: "all" }
+  | { kind: "needs" }
+  | { kind: "doing" }
+  | { kind: "bugs" }
+  | { kind: "pool"; poolId: string }
+  | { kind: "filter"; filterId: string };
+
+/** Maps URL/screen params (including legacy "task" / "idea" / "design" aliases) to one of the 4 workbench views. */
 export function normalizeBoardView(raw?: string | null): BoardView | null {
-  switch (raw) {
-    case "tree":
-      return "tree";
-    case "board":
-    case "task":
-      return "board";
-    case "inbox":
-    case "idea":
-      return "inbox";
-    case "design":
-      return "design";
-    default:
-      return null;
-  }
+  return normalizeWorkbenchView(raw);
 }
 
 const STATUS_RANK: Record<TaskStatus, number> = { doing: 0, todo: 1, inbox: 2, done: 3 };
@@ -84,18 +81,25 @@ export function splitItems(allItems: readonly BoardItem[]) {
   return { activeItems: active, trashedItems: trashed, counts: tally };
 }
 
-/** Counts for the rail and the mobile pool screens, over live active board tasks (excluding inbox). */
+/**
+ * Counts per pool over live work items:
+ * - `pool`: active board tasks (`todo | doing | done`, excluding inbox)
+ * - `totalPool`: ALL non-deleted work items (`inbox | todo | doing | done` + legacy `idea`), used for project management / deletion counts
+ */
 export function computeStats(activeItems: readonly BoardItem[], poolOf: (item: BoardItem) => string) {
   const pool = new Map<string, number>();
+  const totalPool = new Map<string, number>();
   let doing = 0, bugs = 0;
   for (const item of activeItems) {
-    if (!isBoardTaskItem(item)) continue;
+    if (!isWorkItem(item)) continue;
     const poolId = poolOf(item);
+    totalPool.set(poolId, (totalPool.get(poolId) ?? 0) + 1);
+    if (!isBoardTaskItem(item)) continue;
     pool.set(poolId, (pool.get(poolId) ?? 0) + 1);
     if (item.status === "doing") doing++;
     if (workTypeOf(item) === "bug") bugs++;
   }
-  return { pool, doing, bugs, all: [...pool.values()].reduce((sum, value) => sum + value, 0) };
+  return { pool, totalPool, doing, bugs, all: [...pool.values()].reduce((sum, value) => sum + value, 0) };
 }
 
 /** Tallies live WorkNodes across board/outline tasks and inbox items. */
@@ -174,9 +178,14 @@ export interface WorkScopedInput {
   includeTrash: boolean;
   view: "tree" | "board" | "inbox";
   includeInboxInTree?: boolean;
-  selection: ScopeSelection;
+  /** Unified WorkbenchState scope (preferred): poolId + needsOnly + optional saved filter. */
+  poolId?: string | null;
+  needsOnly?: boolean;
+  savedFilter?: SavedFilter | null;
+  /** Legacy selection kept optional for caller compatibility. */
+  selection?: ScopeSelection;
   needsIds: ReadonlySet<string>;
-  filterById: ReadonlyMap<string, SavedFilter>;
+  filterById?: ReadonlyMap<string, SavedFilter>;
   poolOf: (item: BoardItem) => string;
 }
 
@@ -189,12 +198,23 @@ export function selectWorkScopedItems(input: WorkScopedInput): BoardItem[] {
       const inbox = isInboxItem(item);
       if (input.view === "inbox") {
         if (!inbox) return false;
-        if (input.selection.kind === "pool") return input.poolOf(item) === input.selection.poolId;
+        const targetPool = input.poolId !== undefined ? input.poolId : (input.selection?.kind === "pool" ? input.selection.poolId : null);
+        if (targetPool !== null && input.poolOf(item) !== targetPool) return false;
         return true;
       }
       if (input.view === "board" && inbox) return false;
       if (input.view === "tree" && inbox && !input.includeInboxInTree) return false;
-      return inScopeSelection(item, "task", input.selection, input);
+      if (input.selection) {
+        return inScopeSelection(item, "task", input.selection, {
+          needsIds: input.needsIds,
+          filterById: input.filterById ?? new Map(),
+          poolOf: input.poolOf,
+        });
+      }
+      if (input.poolId !== undefined && input.poolId !== null && input.poolOf(item) !== input.poolId) return false;
+      if (input.needsOnly && !input.needsIds.has(item.id)) return false;
+      if (input.savedFilter && !matchesSavedFilter(item, input.savedFilter, input.poolOf)) return false;
+      return true;
     })
     .sort(compareItems);
 }
@@ -225,17 +245,33 @@ export function parentTitleMap(allItems: readonly BoardItem[]): Map<string, stri
 }
 
 export interface SearchIndexInput {
-  spaceOf: (item: BoardItem) => SpacePanelSpace | undefined;
-  spaceEntries: readonly SpacePanelSpace[];
+  spaceOf?: (item: BoardItem) => SpacePanelSpace | undefined;
+  spaceEntries?: readonly SpacePanelSpace[];
+  inboxSpaces?: readonly SpaceInboxEntry[];
   poolLabel: (item: BoardItem) => string;
 }
 
 export function indexItems(items: readonly BoardItem[], context: SearchIndexInput): Array<{ item: BoardItem; text: string }> {
+  const spaceTitlesByItem = new Map<string, string[]>();
+  if (context.inboxSpaces?.length) {
+    for (const entry of context.inboxSpaces) {
+      for (const task of entry.linkedTasks) {
+        const list = spaceTitlesByItem.get(task.itemId);
+        if (list) list.push(entry.title);
+        else spaceTitlesByItem.set(task.itemId, [entry.title]);
+      }
+    }
+  }
   return items.map(item => {
-    const space = context.spaceOf(item);
-    const pages = context.spaceEntries.flatMap(entry => entry.pages).filter(page => page.itemId === item.id)
+    const space = context.spaceOf?.(item);
+    const inboxSpaceTitles = spaceTitlesByItem.get(item.id) ?? [];
+    const spaces = [
+      ...(space ? [space.entry.title, space.entry.key] : []),
+      ...inboxSpaceTitles,
+    ].filter(Boolean);
+    const pages = (context.spaceEntries ?? []).flatMap(entry => entry.pages).filter(page => page.itemId === item.id)
       .map(page => ({ title: null, stage: page.workflowStage ?? page.defId, status: page.stage, error: page.error }));
-    const text = searchText(item, { poolName: context.poolLabel(item), spaces: space ? [space.entry.title, space.entry.key] : null, pages });
+    const text = searchText(item, { poolName: context.poolLabel(item), spaces: spaces.length ? spaces : null, pages });
     return { item, text };
   });
 }
@@ -352,21 +388,28 @@ export interface BoardViewFlags {
 export function boardViewFlags(input: {
   view?: BoardView;
   kind?: NoteKind;
-  filters: NotesFilters;
+  includeTrash?: boolean;
+  filters?: Partial<NotesFilters>;
   compact: boolean;
   boardLayout: boolean;
   width: number;
-  selection: ScopeSelection;
-  activeFilter: SavedFilter | null;
+  poolId?: string | null;
+  selection?: ScopeSelection;
+  activeFilter?: SavedFilter | null;
 }): BoardViewFlags {
+  const includeTrash = input.includeTrash ?? input.filters?.includeTrash ?? false;
   const isBoard = input.view ? input.view === "board" : input.kind === "task";
   const isWork = input.view ? (input.view === "board" || input.view === "tree" || input.view === "inbox") : input.kind === "task";
-  const boardView = isBoard && !input.filters.includeTrash && !input.compact && input.boardLayout && input.width >= BOARD_MIN_WIDTH;
+  const boardView = isBoard && !includeTrash && !input.compact && input.boardLayout && input.width >= BOARD_MIN_WIDTH;
   // The phone keeps the same three statuses: tabs, swipeable pages, a tinted page per status.
-  const mobileBoard = isBoard && !input.filters.includeTrash && input.compact && input.boardLayout;
-  // Cross-cutting views say which pool a task came from; a pool view already says it.
-  const showPool = isWork && (input.selection.kind === "all" || input.selection.kind === "needs" || input.selection.kind === "doing" || input.selection.kind === "bugs" || (input.selection.kind === "filter" && !input.activeFilter?.poolId));
-  const activePoolId = input.selection.kind === "pool" ? input.selection.poolId : input.activeFilter?.poolId ?? null;
+  const mobileBoard = isBoard && !includeTrash && input.compact && input.boardLayout;
+  const activePoolId = input.poolId !== undefined
+    ? input.poolId
+    : input.selection?.kind === "pool"
+      ? input.selection.poolId
+      : input.activeFilter?.poolId ?? input.filters?.poolId ?? null;
+  // Cross-cutting views say which pool a task came from; a single-pool view already says it.
+  const showPool = isWork && activePoolId === null;
   return { boardView, mobileBoard, showPool, activePoolId };
 }
 
@@ -381,7 +424,9 @@ export function rootDraft(input: {
   defaultRepoFor: (poolId: string | null | undefined) => string | null;
 }): { projectId: string; fields: NoteFields } {
   const suggested = input.defaultProjectId && input.projects.some(project => project.id === input.defaultProjectId) ? input.defaultProjectId : INBOX_PROJECT_ID;
-  const poolId = input.filedPool ?? (input.projects.some(project => project.id === suggested) ? suggested : INBOX_PROJECT_ID);
+  const poolId = input.filedPool && input.filedPool !== INBOX_PROJECT_ID
+    ? input.filedPool
+    : (suggested !== INBOX_PROJECT_ID && input.projects.some(project => project.id === suggested) ? suggested : null);
   return {
     projectId: suggested,
     fields: {

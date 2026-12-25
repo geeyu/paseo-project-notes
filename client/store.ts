@@ -140,7 +140,17 @@ export function createNotesUiStore(): NotesUiStore {
   return {
     getState: () => state,
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    setFilters(patch) { emit({ ...state, filters: { ...state.filters, ...patch } }); },
+    setFilters(patch) {
+      const next = { ...state.filters, ...patch };
+      if (
+        next.kind === state.filters.kind
+        && next.poolId === state.filters.poolId
+        && next.workType === state.filters.workType
+        && next.priority === state.filters.priority
+        && next.includeTrash === state.filters.includeTrash
+      ) return;
+      emit({ ...state, filters: next });
+    },
     clearFilters() { emit({ ...state, filters: defaultNotesFilters() }); },
     setSearch(value) { emit({ ...state, search: value }); },
   };
@@ -171,6 +181,25 @@ export function useNotesUi(): {
 }
 
 export function useNotesFilters() { return useNotesUi(); }
+
+export {
+  DEFAULT_WORKBENCH_STATE,
+  MAX_COLLAPSED_GROUP_IDS,
+  MAX_COLLAPSED_NODE_IDS,
+  WORKBENCH_STORAGE_PREFIX,
+  WorkbenchStateProvider,
+  clearWorkbenchStoreCache,
+  createWorkbenchStore,
+  defaultWorkbenchState,
+  getWorkbenchStore,
+  normalizeWorkbenchView,
+  useWorkbenchState,
+  workbenchStorageKey,
+  type WorkbenchBoardLayout,
+  type WorkbenchState,
+  type WorkbenchStateStore,
+  type WorkbenchView,
+} from "./workbench-state";
 
 export interface AgentRole { profileId: string | null; label: string }
 

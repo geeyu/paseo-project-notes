@@ -91,6 +91,7 @@ describe("packaging", () => {
       "server/store.ts",
       "server/taxonomy.ts",
       "server/timeout.ts",
+      "server/workspace-sync.ts",
       "shared/admin-contract.ts",
       "shared/canvas/boot-script.ts",
       "shared/canvas/design.ts",

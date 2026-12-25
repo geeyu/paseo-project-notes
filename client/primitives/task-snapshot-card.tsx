@@ -1,0 +1,309 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { Icon } from "@getpaseo/plugin/client/ui";
+import type React from "react";
+import { Pressable, Text, View } from "react-native";
+import type { TaskSnapshot } from "../../shared/board";
+import { t } from "../../shared/text";
+import { fontSize, hairline, radius, relativeTime, space, toneColor } from "../kit";
+
+export function isLocalPathRef(ref: string): boolean {
+  const trimmed = ref.trim();
+  if (!trimmed) return false;
+  if (/^(https?:|viking:|design:|paseo:|mailto:)/i.test(trimmed)) return false;
+  return trimmed.includes("/") || /\.[a-z0-9]{1,8}$/i.test(trimmed);
+}
+
+/**
+ * Clean Notion-style engineering handover & AI telemetry card.
+ * Renders `autoSummary`, `goal`, `branch`/`headCommit`, `completed`, `verified`, `nextSteps`, `pitfalls`,
+ * and clickable `authorityRefs` chips using 100% React Native primitives.
+ */
+export function TaskSnapshotCard({
+  snapshot,
+  autoSummary,
+  theme,
+  compact = false,
+  onOpenRef,
+  onOpenCommit,
+  showHeader = true,
+}: {
+  snapshot: TaskSnapshot | null | undefined;
+  autoSummary?: string | null;
+  theme: PluginTheme;
+  compact?: boolean;
+  onOpenRef?: (ref: string) => void;
+  onOpenCommit?: (sha: string) => void;
+  showHeader?: boolean;
+}): React.ReactElement | null {
+  const summaryText = autoSummary?.trim() || "";
+  const hasSnapshotContent = Boolean(
+    snapshot && (
+      snapshot.goal?.trim()
+      || snapshot.branch
+      || snapshot.headCommit
+      || snapshot.completed?.length
+      || snapshot.verified?.trim()
+      || snapshot.nextSteps?.length
+      || snapshot.pitfalls?.length
+      || snapshot.authorityRefs?.length
+    ),
+  );
+  if (!summaryText && !hasSnapshotContent) return null;
+
+  const { colors } = theme;
+  const minTouch = compact ? 44 : 24;
+  const bodySize = compact ? fontSize.meta : fontSize.small;
+  const lineHeight = compact ? 18 : 19;
+
+  return (
+    <View
+      style={{
+        padding: compact ? space.sm + 2 : space.md,
+        gap: space.sm,
+        borderRadius: radius.lg,
+        borderWidth: hairline,
+        borderColor: toneColor(theme, "accent", "line"),
+        backgroundColor: colors.surface1,
+      }}
+    >
+      {showHeader ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Icon name="Sparkles" size={14} color={toneColor(theme, "accent", "mark")} />
+          <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
+            {t("peek.telemetryTitle")}
+          </Text>
+          {snapshot?.updatedAt ? (
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>
+              {relativeTime(snapshot.updatedAt)}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+
+      {summaryText ? (
+        <View
+          style={{
+            paddingHorizontal: space.sm + 2,
+            paddingVertical: space.xs + 2,
+            borderRadius: radius.md,
+            backgroundColor: toneColor(theme, "accent", "soft"),
+          }}
+        >
+          <Text selectable style={{ color: colors.foreground, fontSize: bodySize, lineHeight: lineHeight + 1, fontWeight: "500" }}>
+            {summaryText}
+          </Text>
+        </View>
+      ) : null}
+
+      {snapshot?.goal?.trim() ? (
+        <View style={{ gap: 2 }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+            {t("cockpit.snapshotGoal")}
+          </Text>
+          <Text selectable style={{ color: colors.foreground, fontSize: bodySize, lineHeight }}>
+            {snapshot.goal.trim()}
+          </Text>
+        </View>
+      ) : null}
+
+      {snapshot?.branch || snapshot?.headCommit ? (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+          {snapshot.branch ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 4,
+                paddingHorizontal: 8,
+                paddingVertical: 3,
+                borderRadius: radius.sm,
+                backgroundColor: colors.surface2,
+                maxWidth: "100%",
+              }}
+            >
+              <Icon name="GitBranch" size={12} color={colors.foregroundMuted} />
+              <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.meta }}>
+                {snapshot.branch}
+              </Text>
+            </View>
+          ) : null}
+          {snapshot.headCommit ? (
+            onOpenCommit ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("peek.commitOpenDiff", { sha: snapshot.headCommit.slice(0, 7) })}
+                onPress={() => onOpenCommit(snapshot.headCommit!)}
+                hitSlop={6}
+                style={({ pressed }) => ({
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  minHeight: minTouch,
+                  paddingHorizontal: compact ? 10 : 8,
+                  borderRadius: radius.sm,
+                  borderWidth: hairline,
+                  borderColor: toneColor(theme, "info", "line"),
+                  backgroundColor: pressed ? colors.surface2 : toneColor(theme, "info", "soft"),
+                })}
+              >
+                <Icon name="GitCommitHorizontal" size={12} color={toneColor(theme, "info", "mark")} />
+                <Text
+                  style={{
+                    color: toneColor(theme, "info", "text"),
+                    fontSize: fontSize.meta,
+                    fontWeight: "600",
+                    fontVariant: ["tabular-nums"],
+                  }}
+                >
+                  {snapshot.headCommit.slice(0, 7)}
+                </Text>
+                <Icon name="ArrowUpRight" size={11} color={toneColor(theme, "info", "mark")} />
+              </Pressable>
+            ) : (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 4,
+                  paddingHorizontal: 8,
+                  paddingVertical: 3,
+                  borderRadius: radius.sm,
+                  backgroundColor: toneColor(theme, "info", "soft"),
+                }}
+              >
+                <Icon name="GitCommitHorizontal" size={12} color={toneColor(theme, "info", "mark")} />
+                <Text
+                  style={{
+                    color: toneColor(theme, "info", "text"),
+                    fontSize: fontSize.meta,
+                    fontWeight: "600",
+                    fontVariant: ["tabular-nums"],
+                  }}
+                >
+                  {snapshot.headCommit.slice(0, 7)}
+                </Text>
+              </View>
+            )
+          ) : null}
+        </View>
+      ) : null}
+
+      {snapshot?.completed?.length ? (
+        <View style={{ gap: 4 }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+            {t("detail.snapshotCompleted")}
+          </Text>
+          {snapshot.completed.map((entry, idx) => (
+            <View key={`${idx}-${entry}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+              <Icon name="Check" size={13} color={toneColor(theme, "success", "mark")} />
+              <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: bodySize, lineHeight }}>
+                {entry}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+
+      {snapshot?.verified?.trim() ? (
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "flex-start",
+            gap: 6,
+            paddingHorizontal: space.sm,
+            paddingVertical: space.xs + 2,
+            borderRadius: radius.md,
+            backgroundColor: toneColor(theme, "success", "soft"),
+            borderWidth: hairline,
+            borderColor: toneColor(theme, "success", "line"),
+          }}
+        >
+          <Icon name="ShieldCheck" size={14} color={toneColor(theme, "success", "mark")} />
+          <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: bodySize, lineHeight: lineHeight - 1 }}>
+            {snapshot.verified.trim()}
+          </Text>
+        </View>
+      ) : null}
+
+      {snapshot?.nextSteps?.length ? (
+        <View style={{ gap: 4 }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+            {t("detail.snapshotNext")}
+          </Text>
+          {snapshot.nextSteps.map((step, idx) => (
+            <View key={`${idx}-${step}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 6 }}>
+              <Icon name="ArrowRight" size={12} color={toneColor(theme, "info", "mark")} />
+              <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: bodySize, lineHeight }}>
+                {step}
+              </Text>
+            </View>
+          ))}
+        </View>
+      ) : null}
+
+      {snapshot?.pitfalls?.length ? (
+        <View style={{ gap: 4 }}>
+          <Text style={{ color: toneColor(theme, "warning", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
+            {t("detail.snapshotPitfalls")}
+          </Text>
+          {snapshot.pitfalls.map((pitfall, idx) => (
+            <Text key={`${idx}-${pitfall}`} selectable style={{ color: colors.foreground, fontSize: bodySize, lineHeight: lineHeight - 1 }}>
+              {`• ${pitfall}`}
+            </Text>
+          ))}
+        </View>
+      ) : null}
+
+      {snapshot?.authorityRefs?.length ? (
+        <View style={{ gap: 4 }}>
+          <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+            {t("detail.snapshotRefs")}
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {snapshot.authorityRefs.map(ref => {
+              const local = isLocalPathRef(ref);
+              const chipInner = (
+                <>
+                  <Icon name={local ? "FileCode2" : "Link2"} size={12} color={toneColor(theme, "accent", "mark")} />
+                  <Text numberOfLines={1} style={{ flexShrink: 1, color: colors.foreground, fontSize: fontSize.meta }}>
+                    {ref}
+                  </Text>
+                </>
+              );
+              const baseStyle = {
+                flexDirection: "row" as const,
+                alignItems: "center" as const,
+                gap: 4,
+                minHeight: minTouch,
+                maxWidth: "100%" as const,
+                paddingHorizontal: compact ? 10 : 8,
+                borderRadius: radius.sm,
+                borderWidth: hairline,
+                borderColor: colors.border,
+              };
+              if (!onOpenRef) {
+                return (
+                  <View key={ref} style={[baseStyle, { backgroundColor: colors.surface0 }]}>
+                    {chipInner}
+                  </View>
+                );
+              }
+              return (
+                <Pressable
+                  key={ref}
+                  accessibilityRole="button"
+                  accessibilityLabel={local ? t("peek.openFileRef", { path: ref }) : ref}
+                  onPress={() => onOpenRef(ref)}
+                  hitSlop={6}
+                  style={({ pressed }) => [baseStyle, { backgroundColor: pressed ? colors.surface2 : colors.surface0 }]}
+                >
+                  {chipInner}
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}

@@ -967,11 +967,7 @@ function buildSpaceInbox(input = {}) {
       agentStatus: primaryPage?.liveStatus ?? "idle",
       attention: workspaceId === "wks_agent_51d2a4" ? "permission" : null,
       archived: panelSpace?.entry.state === "archived",
-      checklistOpen: stats.open,
-      checklistDone: stats.done,
-      checklistSuggested: stats.suggested,
       summaryDigest: checklist.summaryDigest ? structuredClone(checklist.summaryDigest) : null,
-      items: structuredClone(checklist.items),
       linkedTasks,
       linkedDesigns,
       updatedAt: checklist.updatedAt !== "1970-01-01T00:00:00.000Z" ? checklist.updatedAt : (panelSpace?.entry.updatedAt ?? new Date(NOW).toISOString()),
@@ -979,14 +975,8 @@ function buildSpaceInbox(input = {}) {
   }
 
   let activeSpaces = 0;
-  let activeSpacesWithChecklist = 0;
-  let openChecklistItems = 0;
   for (const entry of spaces) {
     if (!entry.archived) activeSpaces += 1;
-    if (!entry.archived && entry.checklistOpen > 0) {
-      activeSpacesWithChecklist += 1;
-      openChecklistItems += entry.checklistOpen;
-    }
   }
   let inboxTasks = 0;
   let todoTasks = 0;
@@ -1008,8 +998,6 @@ function buildSpaceInbox(input = {}) {
       needsYouCount: filteredNeedsYou.length,
       activeSpaces,
       activeTasks: todoTasks + doingTasks,
-      activeSpacesWithChecklist,
-      openChecklistItems,
       inboxTasks,
       todoTasks,
       doingTasks,
@@ -2429,6 +2417,41 @@ export async function call(method, input) {
       revisionCounter += 1;
       emitWorkspaceState("*", "board");
       return { ok: true, restoredStatus };
+    }
+
+    case "project-notes.task-context": {
+      const allItems = boards.flatMap(b => b.items.map(it => ({ ...structuredClone(it), projectId: b.projectId })));
+      const byId = new Map(allItems.map(it => [it.id, it]));
+      const found = byId.get(input.itemId) ?? null;
+      if (!found) return { task: null, ancestors: [], descendants: [], linkedSpaces: [], linkedDesigns: [] };
+      const ancestors = [];
+      const seen = new Set([found.id]);
+      let cur = found.parentId ? byId.get(found.parentId) ?? null : null;
+      while (cur && !seen.has(cur.id)) {
+        seen.add(cur.id);
+        ancestors.unshift(cur);
+        cur = cur.parentId ? byId.get(cur.parentId) ?? null : null;
+      }
+      const descendants = [];
+      const queue = [found.id];
+      const visited = new Set([found.id]);
+      while (queue.length > 0) {
+        const pid = queue.shift();
+        for (const it of allItems) {
+          if (it.deletedAt === null && it.parentId === pid && !visited.has(it.id)) {
+            visited.add(it.id);
+            descendants.push(it);
+            queue.push(it.id);
+          }
+        }
+      }
+      const linkedSpaces = previewSpaces
+        .filter(s => s.tasks?.some(t => t.itemId === found.id) || s.pages?.some(p => p.itemId === found.id))
+        .map(s => ({ workspaceId: s.entry.workspaceId, title: s.entry.title, agentId: s.pages?.[0]?.agentId ?? null }));
+      const linkedDesigns = previewDesigns
+        .filter(d => !d.archived && d.noteId === found.id)
+        .map(d => ({ key: d.key, slug: d.slug, title: d.title, lifecycleState: d.lifecycleState, openDecisions: d.openDecisions ?? 0 }));
+      return { task: found, ancestors, descendants, linkedSpaces, linkedDesigns };
     }
 
     case "project-notes.space-panel":

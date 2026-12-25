@@ -172,7 +172,7 @@ describe("configured workflow stages", () => {
     const withReview = { ...options, agents: [...options.agents, { id: "review", name: "审查", provider: "omp", model: "m", modeId: null, thinkingOptionId: null }] };
     const launch = orchestrationInput({ ...input, workflow: "custom" }, task, withReview, "/plugin/bin/notes.mjs", null, config, { pool: "Web 应用", poolId: "pool-ai" });
     expect(launch).toMatchObject({ profileId: "review", defId: "custom", workflowStage: "run", workflowVersion: 1, poolId: "pool-ai", poolName: "Web 应用", labels: { "design-canvas/enabled": "true" } });
-    expect(launch.prompt).toContain(`node "/plugin/bin/notes.mjs" update ${childId} --status doing`);
+    expect(launch.prompt).toContain(`node "/plugin/bin/notes.mjs" task status ${childId} doing`);
     expect(launch.prompt).toContain("【自定义】Web 应用 · 实现登录\n详细正文");
     // Default skillMode is "pointer" (progressive disclosure): injects the verified SKILL.md path instead of dumping the body.
     expect(launch.prompt).toContain(`- demo: ${join(root, "demo", "SKILL.md")}`);

@@ -19,7 +19,8 @@ import type { Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
 import { EditorForm, editorFor, type Editor } from "./editor";
 import { useI18n } from "./i18n-client";
-import { Badge, Banner, Button, fontSize, hairline, radius, space, toneColor } from "./kit";
+import { Badge, Banner, Button, fontSize, hairline, space, toneColor } from "./kit";
+import { invalidateProjectNotesQueries, queryKeys } from "./queries/keys";
 
 type WorkType = NonNullable<NoteFields["workType"]>;
 
@@ -135,19 +136,23 @@ export function buildSpinoffDraft(
   };
 }
 
-let fallbackQueryClient: QueryClient | null = null;
+/**
+ * Reuses the host `QueryClient` when mounted inside Paseo; when rendered standalone (e.g. unit tests),
+ * allocates a strictly component-scoped `QueryClient` and clears it on unmount (zero module singleton leaks).
+ */
 function SheetQueryBoundary({ children }: { children: ReactNode }) {
   const existing = useContext(QueryClientContext);
-  const client = useMemo(() => {
-    if (existing) return null;
-    if (!fallbackQueryClient) {
-      fallbackQueryClient = new QueryClient({
-        defaultOptions: { queries: { gcTime: 60_000, retry: false } },
-      });
-    }
-    return fallbackQueryClient;
-  }, [existing]);
-  return client ? <QueryClientProvider client={client}>{children}</QueryClientProvider> : <>{children}</>;
+  const localRef = useRef<QueryClient | null>(null);
+  if (!existing && !localRef.current) {
+    localRef.current = new QueryClient({
+      defaultOptions: { queries: { gcTime: 60_000, retry: false } },
+    });
+  }
+  useEffect(() => () => {
+    localRef.current?.clear();
+    localRef.current = null;
+  }, []);
+  return existing ? <>{children}</> : <QueryClientProvider client={localRef.current!}>{children}</QueryClientProvider>;
 }
 
 /**
@@ -172,6 +177,7 @@ export function TaskCreateSheet({
 }: TaskCreateSheetProps) {
   useI18n({ full: true });
   const { colors } = theme;
+  const hostQueryClient = useContext(QueryClientContext);
   const writeBoard = useRpc(writeBoardRpc);
   const bindWorkspace = useRpc(bindWorkspaceRpc);
   const orchestrate = useRpc(orchestrateRpc);
@@ -213,6 +219,14 @@ export function TaskCreateSheet({
     const pool = poolById.get(poolId);
     const firstBound = pool?.repoIds?.find(id => repoById.has(id));
     return firstBound ?? validRepos[0]?.id ?? null;
+  };
+
+  const invalidateAfterMutation = (itemId: string) => {
+    if (!hostQueryClient) return;
+    void invalidateProjectNotesQueries(hostQueryClient, hostId, { itemId });
+    if (mode === "subtask" && initialDraft?.parentId) {
+      void hostQueryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, initialDraft.parentId) });
+    }
   };
 
   const editor = useMemo<Editor>(() => {
@@ -287,6 +301,7 @@ export function TaskCreateSheet({
           },
         });
         if (!mountedRef.current) return;
+        invalidateAfterMutation(updated.itemId);
         toast.show(t("peek.savedNotice"), { variant: "success" });
         onCreated?.({ itemId: updated.itemId, projectId: editingItem.projectId });
         onClose();
@@ -324,6 +339,7 @@ export function TaskCreateSheet({
       }
 
       if (!mountedRef.current) return;
+      invalidateAfterMutation(created.itemId);
       if (mode === "spinoff") {
         toast.show(t("cockpit.spinoffCreated"), { variant: "success" });
       } else if (shouldBindCurrentSpace) {
@@ -377,6 +393,7 @@ export function TaskCreateSheet({
       });
       if (!mountedRef.current) return;
 
+      invalidateAfterMutation(created.itemId);
       onCreated?.({
         itemId: created.itemId,
         projectId: targetProjectId,
@@ -430,7 +447,6 @@ export function TaskCreateSheet({
     <Modal title={modalTitle} open={open} onOpenChange={next => { if (!next && !busy) onClose(); }}>
       <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
         <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }}>
-          {/* Subtask parent affiliation bar */}
           {parentTitle ? (
             <View
               style={{
@@ -460,7 +476,6 @@ export function TaskCreateSheet({
             </View>
           ) : null}
 
-          {/* Spinoff context banner + carried design refs */}
           {mode === "spinoff" ? (
             <View
               style={{
@@ -488,7 +503,6 @@ export function TaskCreateSheet({
             </View>
           ) : null}
 
-          {/* Post-launch quick jump banner when no auto-navigation callback was supplied */}
           {launchedTarget ? (
             <View style={{ paddingHorizontal: compact ? space.md : space.xl, paddingVertical: space.sm }}>
               <Banner

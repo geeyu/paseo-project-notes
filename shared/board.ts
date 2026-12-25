@@ -1,6 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { dashboardUpdateSchema, noteVersionSchema, projectSchema, snapshotSchema, writeBoardInputSchema, type NoteFields, type NoteKind } from "./schema";
+import { dashboardUpdateSchema, itemSchema, noteVersionSchema, projectSchema, snapshotSchema, writeBoardInputSchema, type NoteFields, type NoteKind } from "./schema";
 import { MEDIA_REFS_PER_REQUEST, mediaRefSchema, mediaUploadInputSchema } from "./media";
 
 export * from "./schema";
@@ -24,6 +24,39 @@ export const writeBoardRpc = defineRpc({
   name: "project-notes.write",
   input: writeBoardInputSchema,
   output: z.object({ board: snapshotSchema, itemId: z.string(), replayed: z.boolean() }),
+});
+
+/** Focused single-task context read (~5 KB) for Side Peek and ChatFooter without fetching the full multi-board dashboard. */
+export const readTaskContextRpc = defineRpc({
+  name: "project-notes.task-context",
+  input: z.object({
+    itemId: z.string().min(8).max(64),
+    projectId: z.string().min(1).max(512).optional(),
+  }),
+  output: z.object({
+    task: itemSchema.nullable(),
+    ancestors: z.array(itemSchema),
+    descendants: z.array(itemSchema),
+    linkedSpaces: z.array(z.object({
+      workspaceId: z.string(),
+      title: z.string(),
+      poolId: z.string().nullable().optional(),
+      poolName: z.string().nullable().optional(),
+      agentId: z.string().nullable().optional(),
+      agentStatus: z.string().nullable().optional(),
+      archived: z.boolean().default(false),
+    })),
+    linkedDesigns: z.array(z.object({
+      key: z.string(),
+      slug: z.string(),
+      title: z.string(),
+      lifecycleState: z.string(),
+      openDecisions: z.number().int().nonnegative(),
+      needsDevSync: z.boolean().optional(),
+      activeBaseline: z.string().nullable().optional(),
+      workingVersion: z.string().nullable().optional(),
+    })),
+  }),
 });
 
 /** Stores one pasted image and returns the reference a body embeds. Idempotent: the file name is the content hash. */

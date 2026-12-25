@@ -6,18 +6,20 @@ import type { SpaceEntry } from "../shared/spaces";
 import type { WorkflowConfig } from "../shared/workflows";
 import { restoreWorkspace, unarchiveAgent } from "./daemon-rpc";
 import type { LaunchService } from "./launch";
-import type { LinkStore } from "./links";
+import type { LinkIndex, LinkStore } from "./links";
 import { assertWorkspaceArchived, launchSuffix, spaceKeyForNote, type SpacesService } from "./spaces";
 import type { BoardStore } from "./store";
+import type { PaseoWorkspaceSyncHost } from "./workspace-sync";
 import { t } from "../shared/text";
 
 type Paseo = PluginHandlerContext["paseo"];
+type LifecyclePaseo = Paseo | PaseoWorkspaceSyncHost;
 const defaults: LifecycleSettings = { archiveOnDone: true, restoreOnReopen: true };
 
 export interface TaskLifecycleDeps {
   spaces?: SpacesService;
   boards?: Pick<BoardStore, "readAll">;
-  links?: Pick<LinkStore, "snapshotIndex">;
+  links?: Pick<LinkStore, "snapshotIndex"> & Partial<Pick<LinkStore, "migrateWorkspaceLinks">>;
   workflows?: () => Promise<WorkflowConfig>;
   onTaskDone?: (itemId: string) => Promise<void>;
   restoreWorkspace?: (workspaceId: string) => Promise<void>;
@@ -56,18 +58,18 @@ export class TaskLifecycle {
   ) {}
 
   /** Serial per task: a quick done → doing → done must not interleave archive and restore. */
-  schedule(itemId: string, status: "todo" | "doing" | "done", paseo: Paseo): void {
-    this.enqueue(itemId, status === "done" ? "done" : "reopen", paseo);
+  schedule(itemId: string, status: "inbox" | "todo" | "doing" | "done", paseo: LifecyclePaseo): void {
+    this.enqueue(itemId, status === "done" ? "done" : "reopen", paseo as Paseo);
   }
 
   /** Soft-deleting a task archives its pages and recomputes the Space (tasks are excluded from active counts). */
-  scheduleDelete(itemId: string, paseo: Paseo): void {
-    this.enqueue(itemId, "delete", paseo);
+  scheduleDelete(itemId: string, paseo: LifecyclePaseo): void {
+    this.enqueue(itemId, "delete", paseo as Paseo);
   }
 
   /** Restoring from the recycle bin brings its Space and pages back, unless the task itself is still done. */
-  scheduleRestore(itemId: string, paseo: Paseo): void {
-    this.enqueue(itemId, "restore", paseo);
+  scheduleRestore(itemId: string, paseo: LifecyclePaseo): void {
+    this.enqueue(itemId, "restore", paseo as Paseo);
   }
 
   private restoreWorkspace(workspaceId: string): Promise<void> {
@@ -124,8 +126,7 @@ export class TaskLifecycle {
       return false;
     };
     if (restoring) await this.restoreSpaces(paseo, taskEntries, config);
-    const { records } = await this.launches.records({ itemId, paseo });
-    for (const record of records) {
+    for (const record of taskRecords) {
       if (record.stage !== "started" || record.bound) continue;
       if (archiving) {
         if (record.archivedAt) continue;
@@ -143,11 +144,9 @@ export class TaskLifecycle {
         await this.launches.markArchived(record.launchId, false);
       }
     }
-    if (archiving && action === "done" && config?.space.mode !== "per-task") {
+    if (archiving && (action === "done" || action === "delete") && config?.space.mode !== "per-task") {
       // Recompute the Space only after the task's pages are archived; it archives when no active task remains.
-      await this.reconcileSpace(itemId, paseo, true, boards, config, taskEntries);
-    } else if (archiving && action === "delete" && config?.space.mode !== "per-task") {
-      await this.reconcileSpace(itemId, paseo, true, boards, config, taskEntries);
+      await this.reconcileSpace(itemId, paseo, true, boards, config, taskEntries, allRecords, linkIndex);
     }
   }
 
@@ -167,17 +166,28 @@ export class TaskLifecycle {
     return entries.some(entry => entry.workspaceId === record.workspaceId);
   }
 
-  private async reconcileSpace(itemId: string, paseo: Paseo, archived: boolean, boardsIn?: readonly BoardSnapshot[], configIn?: WorkflowConfig, entriesIn?: readonly SpaceEntry[]): Promise<void> {
+  private async reconcileSpace(
+    itemId: string,
+    paseo: Paseo,
+    archived: boolean,
+    boardsIn?: readonly BoardSnapshot[],
+    configIn?: WorkflowConfig,
+    entriesIn?: readonly SpaceEntry[],
+    allRecordsIn?: readonly LaunchRecord[],
+    linkIndexIn?: LinkIndex | null,
+  ): Promise<void> {
     if (!this.deps.spaces) return;
     const config = configIn ?? await this.deps.workflows?.().catch(() => undefined);
     if (!config || config.space.mode === "per-task") return;
     const boards = boardsIn ?? (this.deps.boards ? await this.deps.boards.readAll().catch(() => []) : []);
     const note = boards.flatMap(board => board.items).find(item => item.id === itemId) ?? null;
-    const allRecords = (await this.launches.records()).records;
+    const allRecords = allRecordsIn ?? (await this.launches.records()).records;
     const taskRecords = allRecords.filter(record => record.itemId === itemId);
     const entries = entriesIn ?? Object.values((await this.deps.spaces.read()).entries);
     const taskEntries = this.taskSpaces(entries, note, config, taskRecords);
-    const linkIndex = this.deps.links ? await this.deps.links.snapshotIndex().catch(() => null) : null;
+    const linkIndex = linkIndexIn !== undefined
+      ? linkIndexIn
+      : (this.deps.links ? await this.deps.links.snapshotIndex().catch(() => null) : null);
     for (const entry of taskEntries) {
       if (!archived || entry.state !== "active") continue;
       const linked = new Set([
@@ -210,8 +220,11 @@ export class TaskLifecycle {
         });
         return workspace.id;
       });
-      // A rebuilt Space has a new workspace id; the task's launch records must follow it or pages lose their Space.
-      if (updated && updated.workspaceId !== entry.workspaceId) await this.launches.migrateWorkspace(entry.workspaceId, updated.workspaceId);
+      // A rebuilt Space has a new workspace id; the task's launch records and graph links must follow it or pages lose their Space.
+      if (updated && updated.workspaceId !== entry.workspaceId) {
+        await this.launches.migrateWorkspace(entry.workspaceId, updated.workspaceId);
+        await this.deps.links?.migrateWorkspaceLinks?.(entry.workspaceId, updated.workspaceId).catch(() => undefined);
+      }
     }
     void config;
   }

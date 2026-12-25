@@ -54,8 +54,10 @@ describe("message catalogs", () => {
   it("uses every message and references only existing ids", () => {
     const named = findMessageIds(root, zh), ids = catalogIds(zh);
     const dynamicPrefixes: string[] = [];
+    // Paseo SDK observer event names that happen to share a prefix with a locale namespace (`status.*`).
+    const nonI18nLiterals = new Set(["status.plugin_settings_changed"]);
     expect(ids.filter(id => !named.has(id) && !dynamicPrefixes.some(prefix => id.startsWith(prefix)))).toEqual([]);
-    expect([...named].filter(id => !ids.includes(id))).toEqual([]);
+    expect([...named].filter(id => !ids.includes(id) && !nonI18nLiterals.has(id))).toEqual([]);
     // Client-side kit sections (including kitTime) must stay free of unused keys; server/send error tables use dynamic keys.
     const kitNamed = findMessageIds(root, kitZh), kitIds = catalogIds(kitZh);
     const dynamicKitPrefixes = ["kitDeferredServer.", "kitSend."];

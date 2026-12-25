@@ -5,7 +5,6 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { withTimeout } from "./timeout";
 import { z } from "zod";
-import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { AnalyzeInput } from "../shared/analyze";
 import {
   compareReportBodySchema,
@@ -37,7 +36,7 @@ import {
 } from "../shared/space-checklist-schema";
 import { t } from "../shared/text";
 import type { AnalyzeAgentHandle, AnalyzeAgentRequest } from "./analyze";
-import { syncWorkspaceMetadataSafe, syncWorkspaceTaskStatsMetadata } from "./auto-project";
+import { syncWorkspaceMetadataSafe, syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "./workspace-sync";
 import * as canvasStore from "./canvas/store";
 import { keyFromDirectory } from "./canvas/paths";
 import {
@@ -54,7 +53,47 @@ import type { TaxonomyStore } from "./taxonomy";
 
 const execFileAsync = promisify(execFile);
 
-type Paseo = PluginHandlerContext["paseo"];
+type Paseo = PaseoWorkspaceSyncHost;
+
+interface ReconcilerPaseoRuntime {
+  workspaces?: {
+    list?: (opts?: unknown) => Promise<{
+      entries?: Array<{
+        id: string;
+        workspaceDirectory?: string | null;
+        projectRootPath?: string | null;
+        projectId?: string | null;
+        metadata?: Record<string, unknown> | null;
+      }>;
+    }>;
+    ref?: (id: string) => {
+      current?: () => { metadata?: Record<string, unknown> | null } | null;
+      metadata?: Record<string, unknown> | null;
+    } | null | undefined;
+  };
+  agents?: {
+    list?: (opts?: unknown) => Promise<{
+      entries?: Array<{
+        agent: {
+          id: string;
+          workspaceId?: string | null;
+          cwd?: string | null;
+          background?: boolean;
+          labels?: Record<string, string> | null;
+          updatedAt?: string | null;
+          metadata?: Record<string, unknown> | null;
+        };
+      }>;
+    }>;
+    ref?: (id: string) => {
+      metadata?: Record<string, unknown> | null;
+      current?: () => { metadata?: Record<string, unknown> | null } | null;
+      timeline?: { refetch?: (opts: unknown) => unknown; append?: (item: unknown) => Promise<unknown> };
+      setMetadata?: (patch: Record<string, unknown>) => Promise<unknown>;
+    } | null | undefined;
+    create?: (req: AnalyzeAgentRequest) => Promise<AnalyzeAgentHandle | null>;
+  };
+}
 
 const DEFAULT_DEBOUNCE_MS = 2_500;
 const GIT_TIMEOUT_MS = 2_500;
@@ -265,6 +304,8 @@ export interface ReconcilerDeps {
   planWithLlm?: (probe: WorkspaceProbe, pools: ReadonlyArray<{ id: string; name: string; repoIds: string[] }>, paseo?: Paseo) => Promise<ReconcilePlan | null>;
   /** Optional launch record lookup so legacy launch-only bindings are also visible during reconciliation. */
   launchTaskIdsForWorkspace?: (workspaceId: string) => Promise<string[]>;
+  /** Optional task transition callback (e.g. TaskLifecycle) invoked whenever reconciliation transitions or undoes a task status. */
+  onTaskTransition?: (event: { itemId: string; previousStatus: TaskStatus; nextStatus: TaskStatus; paseo?: Paseo }) => void;
 }
 
 export type StateReconcilerDeps = ReconcilerDeps;
@@ -685,16 +726,18 @@ export class StateReconciler {
     return actions;
   }
 
-  /** Reverts the last automatic status transition on a task, clears it, locks `status`, and notifies subscribers. */
+  /** Reverts the last automatic status transition on a task, clears it, locks `status`, runs lifecycle, and syncs stats. */
   async undoTaskTransition(input: {
     projectId: string;
     itemId: string;
+    paseo?: Paseo;
   }): Promise<{ ok: true; restoredStatus: TaskStatus }> {
     const board = await this.deps.boards.read(input.projectId);
     const task = board.items.find(item => item.id === input.itemId && item.deletedAt === null);
     if (!task) throw new Error(`Task not found: ${input.itemId}`);
     const last = task.lastAutoTransition;
     if (!last) throw new Error(`Task has no automatic status transition to undo: ${input.itemId}`);
+    const previousStatus: TaskStatus = task.status;
     const restoredStatus: TaskStatus = last.from;
     const lockedFields: LockableTaskField[] = [...new Set([...(task.lockedFields ?? []), "status" as const])];
 
@@ -714,9 +757,38 @@ export class StateReconciler {
       },
     });
 
+    if (previousStatus !== restoredStatus && this.deps.onTaskTransition) {
+      try {
+        this.deps.onTaskTransition({
+          itemId: task.id,
+          previousStatus,
+          nextStatus: restoredStatus,
+          ...(input.paseo ? { paseo: input.paseo } : {}),
+        });
+      } catch {
+        // Lifecycle hooks must never fail an already-committed undo.
+      }
+    }
+
     const linkIndex = await this.deps.links.snapshotIndex().catch(() => null);
     const linkedSpaces = linkIndex?.spacesByTask.get(task.id) ?? [];
     this.deps.stateBus?.emit([...linkedSpaces, "*"], "board");
+    if (input.paseo && linkedSpaces.length > 0) {
+      await Promise.all(
+        linkedSpaces.map(wsId =>
+          syncWorkspaceTaskStatsMetadata({
+            paseo: input.paseo,
+            workspaceId: wsId,
+            boards: this.deps.boards,
+            links: this.deps.links,
+            ...(this.deps.launchTaskIdsForWorkspace
+              ? { launches: { taskIdsForWorkspace: this.deps.launchTaskIdsForWorkspace } }
+              : {}),
+            ...(this.deps.designs ? { designs: this.deps.designs } : {}),
+          }).catch(() => undefined),
+        ),
+      );
+    }
     return { ok: true, restoredStatus };
   }
 
@@ -782,7 +854,7 @@ export class StateReconciler {
   }): Promise<ReconcileReport> {
     const nowIso = new Date(this.now()).toISOString();
     const dryRun = Boolean(input.dryRun);
-    const probe = await this.probeWorkspace(input.workspaceId, input.agentId, input.paseo);
+    const probe = await this.probeWorkspace(input.workspaceId, input.agentId, input.paseo, { dryRun });
 
     // Stage 1: zero-cost signal gate. Pure trivial greetings short-circuit at 0 LLM cost;
     // substantive multi-turn chats, code edits, open designs, active tasks, and manual triggers proceed.
@@ -825,7 +897,7 @@ export class StateReconciler {
     };
 
     // Stage 2A: deterministic high-confidence rules (zero hallucination, works even without LLM).
-    await this.applyDeterministicWorkspaceRules(probe, dryRun, nowIso, turnId, actions, runOutcome);
+    await this.applyDeterministicWorkspaceRules(probe, dryRun, nowIso, turnId, actions, runOutcome, input.paseo);
 
     // Stage 2B: background LLM semantic reconciliation (always runs on manual AI organize or substantive turns).
     const needSemantic = isManual || hasCodeChange || hasOpenDesigns || hasActiveTasks || hasExplicitSignal || hasSubstantiveChat;
@@ -835,7 +907,7 @@ export class StateReconciler {
       const semantic = await this.runSemanticPlanner(probe, pools, input.paseo, isManual);
       aiStatus = semantic.status;
       if (semantic.status === "applied") {
-        await this.applyReconcilePlan(probe, semantic.plan, pools, dryRun, nowIso, turnId, actions, runOutcome, isManual);
+        await this.applyReconcilePlan(probe, semantic.plan, pools, dryRun, nowIso, turnId, actions, runOutcome, isManual, input.paseo);
       } else if ("error" in semantic && semantic.error) {
         aiError = semantic.error;
       }
@@ -854,19 +926,16 @@ export class StateReconciler {
           },
         }).catch(() => undefined);
       }
-      await syncWorkspaceTaskStatsMetadata(
-        {
-          boards: this.deps.boards,
-          links: this.deps.links,
-          ...(this.deps.launchTaskIdsForWorkspace
-            ? { launches: { taskIdsForWorkspace: this.deps.launchTaskIdsForWorkspace } }
-            : {}),
-          ...(this.deps.designs ? { designs: this.deps.designs } : {}),
-        },
-        input.paseo,
-        input.workspaceId,
-        probe.cwd,
-      ).catch(() => undefined);
+      await syncWorkspaceTaskStatsMetadata({
+        paseo: input.paseo,
+        workspaceId: input.workspaceId,
+        boards: this.deps.boards,
+        links: this.deps.links,
+        ...(this.deps.launchTaskIdsForWorkspace
+          ? { launches: { taskIdsForWorkspace: this.deps.launchTaskIdsForWorkspace } }
+          : {}),
+        ...(this.deps.designs ? { designs: this.deps.designs } : {}),
+      }).catch(() => undefined);
     }
 
     // Append idempotent turn-digest timeline card when substantive transitions or new summary occurred.
@@ -908,7 +977,7 @@ export class StateReconciler {
    * Stock-wide deterministic reconciliation across every active Design and Task.
    * Safe to run with `dryRun: true` first to preview every stale card/design before applying.
    */
-  async reconcileAll(options: { dryRun?: boolean } = {}): Promise<ReconcileReport> {
+  async reconcileAll(options: { dryRun?: boolean; paseo?: Paseo } = {}): Promise<ReconcileReport> {
     const nowIso = new Date(this.now()).toISOString();
     const dryRun = Boolean(options.dryRun);
     const actions: ReconcileActionItem[] = [];
@@ -1134,6 +1203,18 @@ export class StateReconciler {
             },
           }).catch(() => null);
           if (!written) continue;
+          if (this.deps.onTaskTransition) {
+            try {
+              this.deps.onTaskTransition({
+                itemId: task.id,
+                previousStatus: task.status,
+                nextStatus: "done",
+                ...(options.paseo ? { paseo: options.paseo } : {}),
+              });
+            } catch {
+              /* Lifecycle hooks must never fail an already-committed reconciliation. */
+            }
+          }
           for (const wsId of linkIndex.spacesByTask.get(task.id) ?? []) touchedWorkspaces.add(wsId);
         }
         actions.push({
@@ -1165,60 +1246,77 @@ export class StateReconciler {
     };
   }
 
-  private async probeWorkspace(workspaceId: string, agentId: string | undefined, paseo: Paseo | undefined): Promise<WorkspaceProbe> {
-    const [boards, linkIndex, legacyTaskIds] = await Promise.all([
-      this.deps.boards.readAll().catch(() => []),
+  private async probeWorkspace(
+    workspaceId: string,
+    agentId: string | undefined,
+    paseo: Paseo | undefined,
+    opts: { dryRun?: boolean } = {},
+  ): Promise<WorkspaceProbe> {
+    const [linkIndex, legacyTaskIds] = await Promise.all([
       this.deps.links.snapshotIndex(),
       this.deps.launchTaskIdsForWorkspace ? this.deps.launchTaskIdsForWorkspace(workspaceId).catch(() => []) : Promise.resolve([]),
     ]);
-    const allItems = boards.flatMap(b => b.items).filter(item => item.deletedAt === null && item.kind === "task");
-    const taskById = new Map(allItems.map(item => [item.id, item]));
 
     const taskIdSet = new Set<string>([...(linkIndex.tasksBySpace.get(workspaceId) ?? []), ...legacyTaskIds]);
-    const linkedTasks = [...taskIdSet]
-      .map(id => taskById.get(id))
-      .filter((t): t is BoardItem => Boolean(t))
+    const fetchedItems = taskIdSet.size > 0
+      ? await this.deps.boards.getItemsByIds(taskIdSet, { includeDeleted: false }).catch(() => new Map<string, { item: BoardItem; projectId: string }>())
+      : new Map<string, { item: BoardItem; projectId: string }>();
+    const linkedTasks = [...fetchedItems.values()]
+      .map(entry => entry.item)
+      .filter((t): t is BoardItem => t.deletedAt === null && t.kind === "task")
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 
     let cwd: string | null = null;
     let repoId: string | null = null;
+    let workspaceMetaHead: string | null = null;
     let resolvedAgentId = agentId ?? null;
     let agentMetadata: Record<string, unknown> | null = null;
     const excerpts: TurnExcerpt[] = [];
+    const runtimePaseo = paseo as unknown as ReconcilerPaseoRuntime | undefined;
 
-    if (paseo) {
+    if (runtimePaseo) {
       try {
-        const wsList = await withTimeout(paseo.workspaces.list({ page: { limit: 200 } }), 4_000).catch(() => null);
-        const ws = wsList?.entries.find(e => e.id === workspaceId);
-        if (ws) {
-          cwd = ws.workspaceDirectory ?? ws.projectRootPath ?? null;
-          repoId = ws.projectId ?? null;
+        const wsRef = runtimePaseo.workspaces?.ref?.(workspaceId);
+        const refMeta = wsRef?.current?.()?.metadata ?? wsRef?.metadata ?? null;
+        const rawRefHead = refMeta?.[WORKSPACE_META_KEYS.LAST_HEAD];
+        if (typeof rawRefHead === "string" && rawRefHead.trim()) {
+          workspaceMetaHead = rawRefHead.trim();
         }
       } catch { /* ignore */ }
 
-      if (!resolvedAgentId) {
+      try {
+        const wsList = runtimePaseo.workspaces?.list
+          ? await withTimeout(runtimePaseo.workspaces.list({ page: { limit: 200 } }), 4_000).catch(() => null)
+          : null;
+        const ws = wsList?.entries?.find(e => e.id === workspaceId);
+        if (ws) {
+          cwd = ws.workspaceDirectory ?? ws.projectRootPath ?? null;
+          repoId = ws.projectId ?? null;
+          const rawWsHead = ws.metadata?.[WORKSPACE_META_KEYS.LAST_HEAD];
+          if (!workspaceMetaHead && typeof rawWsHead === "string" && rawWsHead.trim()) {
+            workspaceMetaHead = rawWsHead.trim();
+          }
+        }
+      } catch { /* ignore */ }
+
+      if (!resolvedAgentId && runtimePaseo.agents?.list) {
         try {
-          const agents = await withTimeout(paseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } }), 4_000).catch(() => null);
+          const agents = await withTimeout(runtimePaseo.agents.list({ filter: { includeArchived: false }, page: { limit: 200 } }), 4_000).catch(() => null);
           const candidate = agents?.entries
-            .map(e => e.agent)
+            ?.map(e => e.agent)
             .filter(a => a.workspaceId === workspaceId && !a.background && !a.labels?.["paseo.parent-agent-id"])
             .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0];
           if (candidate) {
             resolvedAgentId = candidate.id;
             if (!cwd && candidate.cwd) cwd = candidate.cwd;
-            const candidateMeta = (candidate as { metadata?: Record<string, unknown> | null }).metadata;
-            if (candidateMeta && typeof candidateMeta === "object") agentMetadata = candidateMeta;
+            if (candidate.metadata && typeof candidate.metadata === "object") agentMetadata = candidate.metadata;
           }
         } catch { /* ignore */ }
       }
 
-      if (resolvedAgentId) {
+      if (resolvedAgentId && runtimePaseo.agents?.ref) {
         try {
-          const handle = paseo.agents.ref(resolvedAgentId) as unknown as {
-            metadata?: Record<string, unknown> | null;
-            current?: () => { metadata?: Record<string, unknown> | null } | null;
-            timeline?: { refetch?: (opts: unknown) => unknown };
-          };
+          const handle = runtimePaseo.agents.ref(resolvedAgentId);
           if (!agentMetadata) {
             const currentMeta = handle?.current?.()?.metadata ?? handle?.metadata ?? null;
             if (currentMeta && typeof currentMeta === "object") agentMetadata = currentMeta;
@@ -1242,14 +1340,23 @@ export class StateReconciler {
     }
 
     const git = cwd ? await (this.deps.probeGit ?? defaultProbeGit)(cwd) : null;
-    const prevHead = this.lastHeadByWorkspace.get(workspaceId);
+    const cursorHead = [...linkedTasks]
+      .filter(task => Boolean(task.reconcileCursor?.headCommit))
+      .sort((a, b) => (b.reconcileCursor?.at ?? "").localeCompare(a.reconcileCursor?.at ?? ""))[0]
+      ?.reconcileCursor?.headCommit ?? null;
+    const prevHead = this.lastHeadByWorkspace.get(workspaceId) ?? workspaceMetaHead ?? cursorHead ?? undefined;
     const commitChanged = Boolean(git?.headCommit && prevHead && git.headCommit !== prevHead);
-    if (git?.headCommit) {
+    if (!opts.dryRun && git?.headCommit) {
       if (this.lastHeadByWorkspace.size >= 256 && !this.lastHeadByWorkspace.has(workspaceId)) {
         const oldest = this.lastHeadByWorkspace.keys().next().value;
         if (oldest) this.lastHeadByWorkspace.delete(oldest);
       }
       this.lastHeadByWorkspace.set(workspaceId, git.headCommit);
+      if (paseo && workspaceMetaHead !== git.headCommit) {
+        await syncWorkspaceMetadataSafe(paseo, workspaceId, {
+          [WORKSPACE_META_KEYS.LAST_HEAD]: git.headCommit,
+        }).catch(() => undefined);
+      }
     }
 
     // Collect designs attached to this Space or its linked tasks. Directory-key matches (`cwdKey`) are only
@@ -1303,6 +1410,7 @@ export class StateReconciler {
     turnId: string | undefined,
     actions: ReconcileActionItem[],
     runOutcome: WorkspaceRunOutcome,
+    paseo?: Paseo,
   ): Promise<void> {
     const hasWork = Boolean(probe.git && (probe.git.changedFiles >= 1 || probe.commitChanged));
 
@@ -1351,6 +1459,18 @@ export class StateReconciler {
             targetTask.revision += 1;
             targetTask.autoSummary = autoSummary;
             targetTask.lastActor = "reconciler";
+            if (this.deps.onTaskTransition) {
+              try {
+                this.deps.onTaskTransition({
+                  itemId: targetTask.id,
+                  previousStatus: "todo",
+                  nextStatus: "doing",
+                  ...(paseo ? { paseo } : {}),
+                });
+              } catch {
+                /* Lifecycle hooks must never fail an already-committed reconciliation. */
+              }
+            }
           }
         }
         if (persisted) {
@@ -1471,7 +1591,10 @@ export class StateReconciler {
       prompt: buildReconcilePrompt(probe, pools),
     };
     try {
-      const create = this.deps.createBackgroundAgent ?? ((p, r) => p.agents.create(r));
+      const create = this.deps.createBackgroundAgent ?? ((p, r) => {
+        const runtime = p as unknown as ReconcilerPaseoRuntime;
+        return runtime.agents?.create ? runtime.agents.create(r) : Promise.resolve(null);
+      });
       const handle = await withTimeout(create(paseo, req), timeoutMs, t("analyze.timeout"));
       if (!handle) {
         return { status: "unavailable", error: t("serverLaunch.ompUnavailable") };
@@ -1503,6 +1626,7 @@ export class StateReconciler {
     actions: ReconcileActionItem[],
     runOutcome: WorkspaceRunOutcome,
     isManual = false,
+    paseo?: Paseo,
   ): Promise<void> {
     const validPoolIds = new Set(pools.map(p => p.id));
     const poolById = new Map(pools.map(p => [p.id, p]));
@@ -1699,6 +1823,18 @@ export class StateReconciler {
             to: appliedTo,
             undoable: true,
           });
+          if (this.deps.onTaskTransition) {
+            try {
+              this.deps.onTaskTransition({
+                itemId: fresh.id,
+                previousStatus: appliedFrom,
+                nextStatus: appliedTo,
+                ...(paseo ? { paseo } : {}),
+              });
+            } catch {
+              /* Lifecycle hooks must never fail an already-committed reconciliation. */
+            }
+          }
         }
       }
       actions.push({
@@ -1870,8 +2006,6 @@ export class StateReconciler {
           turnId: input.turnId,
           summary,
           ...(input.headCommit ? { headCommit: input.headCommit } : {}),
-          checklistDoneCount: 0,
-          checklistOpenCount: 0,
           taskTransitions,
           designTransitions,
           at: input.nowIso,

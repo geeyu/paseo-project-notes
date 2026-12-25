@@ -4,21 +4,31 @@ import { homedir } from "node:os";
 import path from "node:path";
 import type { z } from "zod";
 import { t } from "../shared/i18n";
+import { parseDesignRef } from "../shared/links";
+import type { BoardItem } from "../shared/schema";
 import {
-  PROJECT_ACTION_TIMELINE_KIND,
   WORKSPACE_META_KEYS,
-  projectActionTimelineSchema,
-  spaceTaskStatsSchema,
   type ProjectActionTimelineData,
-  type SpaceTaskStats,
 } from "../shared/space-checklist-schema";
 import { poolColorSchema, type Pool } from "../shared/taxonomy-schema";
-import { keyFromDirectory } from "./canvas/paths";
-import type { LinkStore } from "./links";
+import { updateDesignMeta } from "./design-library";
+import type { LinkSnapshotIndex, LinkStore } from "./links";
 import type { WorkspaceStateBus } from "./state-bus";
 import type { BoardStore } from "./store";
 import { applyTaxonomyOperation, type TaxonomyStore } from "./taxonomy";
 import { withTimeout } from "./timeout";
+import {
+  buildProjectActionCardTitle,
+  emitProjectActionTimelineCard,
+  enqueueWorkspaceOp,
+  syncWorkspaceMetadataSafe,
+  syncWorkspaceTaskStatsMetadata,
+  writePendingProjectAction,
+  type PaseoWorkspaceSyncHost,
+  type PendingProjectActionPayload,
+} from "./workspace-sync";
+
+export { syncWorkspaceMetadataSafe, syncWorkspaceTaskStatsMetadata };
 
 export type PoolColor = z.infer<typeof poolColorSchema>;
 
@@ -28,6 +38,7 @@ export interface AutoProjectDeps {
   boards: BoardStore;
   launches?: { taskIdsForWorkspace(wsId: string): Promise<string[]> };
   stateBus?: WorkspaceStateBus;
+  env?: Record<string, string | undefined>;
 }
 
 export interface EnsureSpaceProjectInput {
@@ -103,19 +114,6 @@ const PLACEHOLDER_WORKSPACE_NAME = /^(?:新对话|new chat|未命名(?:对话|�
 const SCRATCH_SLUG_PATTERN = /^(?:notes|design|tmp|temp|ws|worktree)-[a-f0-9]{6,}$/i;
 const PASEO_WORKTREE_PATH = /[\\/]\.paseo[\\/]worktrees[\\/]/i;
 const TMP_ROOT_PATH = /^(?:\/tmp|\/var\/tmp|\/private\/tmp)(?:[\\/]|$)/i;
-
-/** Per-workspace in-process serialization queue preventing duplicate pools across concurrent hooks. */
-const workspaceQueues = new Map<string, Promise<unknown>>();
-
-function enqueueWorkspace<T>(workspaceId: string, fn: () => Promise<T>): Promise<T> {
-  const key = workspaceId.trim();
-  const prev = workspaceQueues.get(key) ?? Promise.resolve();
-  const next = prev.catch(() => undefined).then(fn);
-  workspaceQueues.set(key, next);
-  return next.finally(() => {
-    if (workspaceQueues.get(key) === next) workspaceQueues.delete(key);
-  });
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -380,8 +378,27 @@ async function createOrFindPool(
   throw new Error(t("tree.revision"));
 }
 
+async function syncSingleTaskDesignsPool(
+  links: LinkStore,
+  linkIndex: LinkSnapshotIndex | null,
+  taskId: string,
+  targetPoolId: string | null,
+  env?: Record<string, string | undefined>,
+): Promise<void> {
+  const idx = linkIndex ?? (await links.snapshotIndex().catch(() => null));
+  if (!idx) return;
+  for (const link of idx.designsByTask.get(taskId) ?? []) {
+    const peerTasks = idx.tasksByDesign.get(link.designId) ?? [];
+    if (peerTasks.some(peer => peer.taskId !== taskId)) continue;
+    const parsed = parseDesignRef(link.designId);
+    if (!parsed) continue;
+    await updateDesignMeta(parsed.key, parsed.slug, { poolId: targetPoolId }, env).catch(() => undefined);
+    await links.setDesignProject(link.designId, targetPoolId).catch(() => undefined);
+  }
+}
+
 async function migrateSpaceTasksToPool(
-  deps: Pick<AutoProjectDeps, "boards" | "links" | "launches" | "stateBus">,
+  deps: Pick<AutoProjectDeps, "boards" | "links" | "launches" | "stateBus" | "env">,
   workspaceId: string,
   targetPoolId: string | null,
   options?: { onlyFromPoolIds?: ReadonlySet<string | null> },
@@ -397,9 +414,20 @@ async function migrateSpaceTasksToPool(
   if (taskIds.length === 0) return 0;
 
   const allowedSources = options?.onlyFromPoolIds;
+  let itemsMap: Map<string, { item: BoardItem; projectId: string }>;
+  if (typeof deps.boards.getItemsByIds === "function") {
+    itemsMap = await deps.boards.getItemsByIds(taskIds).catch(() => new Map());
+  } else {
+    const foundList = await Promise.all(taskIds.map(id => deps.boards.getItem(id).catch(() => null)));
+    itemsMap = new Map();
+    for (const found of foundList) {
+      if (found) itemsMap.set(found.item.id, found);
+    }
+  }
+
   let migrated = 0;
   for (const taskId of taskIds) {
-    const found = await deps.boards.getItem(taskId).catch(() => null);
+    const found = itemsMap.get(taskId);
     if (!found) continue;
     const { projectId, item } = found;
     if (item.deletedAt !== null || item.kind === "prompt") continue;
@@ -419,6 +447,7 @@ async function migrateSpaceTasksToPool(
           fields: { poolId: targetPoolId },
         },
       });
+      await syncSingleTaskDesignsPool(deps.links, linkIndex, item.id, targetPoolId, deps.env);
       migrated += 1;
     } catch {
       /* Individual revision conflict must not fail the Space project switch */
@@ -430,73 +459,13 @@ async function migrateSpaceTasksToPool(
   return migrated;
 }
 
-function buildActionCardTitle(
-  mode: ProjectActionTimelineData["mode"],
-  kind: ProjectActionTimelineData["kind"],
-  targetPoolName: string,
-): string {
-  if (mode === "proposal") {
-    if (kind === "create_and_switch_pool") return t("projectAction.proposalCreateSwitch", { name: targetPoolName }) || targetPoolName;
-    return t("projectAction.proposalSwitch", { name: targetPoolName }) || targetPoolName;
-  }
-  if (kind === "auto_create_pool") return t("projectAction.appliedAutoCreate", { name: targetPoolName }) || targetPoolName;
-  if (kind === "auto_bind_pool") return t("projectAction.appliedAutoBind", { name: targetPoolName }) || targetPoolName;
-  if (kind === "create_and_switch_pool") return t("projectAction.appliedCreateSwitch", { name: targetPoolName }) || targetPoolName;
-  return t("projectAction.appliedSwitch", { name: targetPoolName }) || targetPoolName;
-}
-
-async function appendProjectActionCard(
-  paseo: unknown,
-  agentId: string | null,
-  data: ProjectActionTimelineData,
-): Promise<boolean> {
-  if (!agentId || !isRecord(paseo) || !isRecord(paseo.agents) || typeof paseo.agents.ref !== "function") {
-    return false;
-  }
-  try {
-    const handle = (paseo.agents.ref as (id: string) => unknown)(agentId);
-    if (!isRecord(handle) || !isRecord(handle.timeline) || typeof handle.timeline.append !== "function") {
-      return false;
-    }
-    const validated = projectActionTimelineSchema.parse(data);
-    await (handle.timeline.append as (item: unknown) => Promise<unknown>)({
-      type: "plugin",
-      id: `project-action:${validated.actionId}`,
-      kind: PROJECT_ACTION_TIMELINE_KIND,
-      version: 1,
-      data: validated,
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Safely writes metadata keys to a Paseo workspace handle; swallows unsupported-host or transient errors. */
-export async function syncWorkspaceMetadataSafe(
-  paseo: unknown,
-  workspaceId: string,
-  patch: Record<string, unknown>,
-): Promise<void> {
-  const wsId = workspaceId.trim();
-  if (!wsId || !isRecord(paseo) || !isRecord(paseo.workspaces) || typeof paseo.workspaces.ref !== "function") {
-    return;
-  }
-  try {
-    const handle = (paseo.workspaces.ref as (id: string) => unknown)(wsId);
-    if (!isRecord(handle) || typeof handle.setMetadata !== "function") return;
-    await (handle.setMetadata as (data: Record<string, unknown>) => unknown)(patch);
-  } catch {
-    /* Hosts without entityMetadata or transient errors must never break core persistence */
-  }
-}
-
 /**
  * Tiered automatic Space -> logical project (pool) creation, binding, and mid-session switching.
  * - Unbound Space or `confidence === "high"`: applies immediately, syncs metadata, migrates unlocked Space tasks,
- *   and emits a 1-click undoable `mode: "applied"` timeline card when an agent is available.
+ *   and emits a 1-click undoable `mode: "applied"` timeline card when an agent is available (or persists
+ *   `PENDING_PROJECT_ACTION` in workspace metadata so the first agent open flushes it).
  * - Already bound to a different project with `confidence === "low"`: makes zero mutations and emits a 1-click
- *   `mode: "proposal"` confirmation card instead.
+ *   `mode: "proposal"` confirmation card (or queues `PENDING_PROJECT_ACTION` when no agent exists yet).
  */
 export async function ensureSpaceProject(
   deps: AutoProjectDeps,
@@ -516,7 +485,9 @@ export async function ensureSpaceProject(
     };
   }
 
-  return enqueueWorkspace(workspaceId, async () => {
+  const paseoHost = input.paseo as PaseoWorkspaceSyncHost | undefined;
+
+  return enqueueWorkspaceOp(workspaceId, async () => {
     const [taxonomy, currentLinkedPoolId, wsCtx] = await Promise.all([
       deps.taxonomy.read(),
       deps.links.spaceProjectOf(workspaceId).catch(() => null),
@@ -540,7 +511,7 @@ export async function ensureSpaceProject(
 
     // When no explicit switch target was requested and the Space already has a valid pool binding, stay idempotent.
     if (!hasExplicitTarget && previousPool) {
-      await syncWorkspaceMetadataSafe(input.paseo, workspaceId, {
+      await syncWorkspaceMetadataSafe(paseoHost, workspaceId, {
         [WORKSPACE_META_KEYS.POOL_ID]: previousPool.id,
       });
       return {
@@ -577,7 +548,7 @@ export async function ensureSpaceProject(
 
     // Explicit target resolves to the pool already bound to this Space.
     if (matchedPool && previousPool && matchedPool.id === previousPool.id) {
-      await syncWorkspaceMetadataSafe(input.paseo, workspaceId, {
+      await syncWorkspaceMetadataSafe(paseoHost, workspaceId, {
         [WORKSPACE_META_KEYS.POOL_ID]: previousPool.id,
       });
       return {
@@ -629,23 +600,49 @@ export async function ensureSpaceProject(
     if (isSwitch && confidence === "low") {
       const cardKind: ProjectActionTimelineData["kind"] = matchedPool ? "switch_pool" : "create_and_switch_pool";
       const targetName = matchedPool?.name ?? derivedName!;
+      const nowIso = new Date().toISOString();
+      const actionId = randomUUID();
       const agentId = await resolveAgent();
-      const cardAppended = await appendProjectActionCard(input.paseo, agentId, {
-        actionId: randomUUID(),
-        mode: "proposal",
-        kind: cardKind,
-        workspaceId,
-        title: buildActionCardTitle("proposal", cardKind, targetName),
-        ...(input.reason ? { reason: input.reason.slice(0, 400) } : {}),
-        targetPoolId: matchedPool?.id ?? null,
-        targetPoolName: targetName,
-        previousPoolId,
-        previousPoolName,
-        repoId: resolvedRepoId,
-        migrateSpaceTasks: migrateTasks,
-        migratedTasks: 0,
-        at: new Date().toISOString(),
-      });
+      let cardAppended = false;
+      if (shouldEmitCard) {
+        if (agentId) {
+          cardAppended = await emitProjectActionTimelineCard(paseoHost, agentId, {
+            actionId,
+            mode: "proposal",
+            kind: cardKind,
+            workspaceId,
+            title: buildProjectActionCardTitle("proposal", cardKind, targetName),
+            ...(input.reason ? { reason: input.reason.slice(0, 400) } : {}),
+            targetPoolId: matchedPool?.id ?? null,
+            targetPoolName: targetName,
+            previousPoolId,
+            previousPoolName,
+            repoId: resolvedRepoId,
+            migrateSpaceTasks: migrateTasks,
+            migratedTasks: 0,
+            at: nowIso,
+          });
+        }
+        if (cardAppended) {
+          await writePendingProjectAction(paseoHost, workspaceId, null);
+        } else {
+          await writePendingProjectAction(paseoHost, workspaceId, {
+            kind: "confirm_switch_pool",
+            targetPoolId: matchedPool?.id ?? null,
+            targetPoolName: targetName,
+            previousPoolId,
+            previousPoolName,
+            repoId: resolvedRepoId,
+            reason: input.reason?.slice(0, 400) ?? "",
+            createdAt: nowIso,
+            actionId,
+            mode: "proposal",
+            cardKind,
+            migrateSpaceTasks: migrateTasks,
+            migratedTasks: 0,
+          });
+        }
+      }
       return {
         status: "proposed",
         poolId: previousPoolId,
@@ -688,7 +685,7 @@ export async function ensureSpaceProject(
     }
 
     await deps.links.setSpaceProject(workspaceId, targetPool.id);
-    await syncWorkspaceMetadataSafe(input.paseo, workspaceId, {
+    await syncWorkspaceMetadataSafe(paseoHost, workspaceId, {
       [WORKSPACE_META_KEYS.POOL_ID]: targetPool.id,
     });
 
@@ -703,24 +700,54 @@ export async function ensureSpaceProject(
     const cardKind: ProjectActionTimelineData["kind"] = isSwitch
       ? (createdPool ? "create_and_switch_pool" : "switch_pool")
       : (createdPool ? "auto_create_pool" : "auto_bind_pool");
+    const pendingKind: PendingProjectActionPayload["kind"] = isSwitch
+      ? "auto_switch_pool"
+      : "auto_create_pool";
+    const nowIso = new Date().toISOString();
+    const actionId = randomUUID();
+    const cardMigrateTasks = isSwitch ? migrateTasks : false;
 
     const agentId = await resolveAgent();
-    const cardAppended = await appendProjectActionCard(input.paseo, agentId, {
-      actionId: randomUUID(),
-      mode: "applied",
-      kind: cardKind,
-      workspaceId,
-      title: buildActionCardTitle("applied", cardKind, targetPool.name),
-      ...(input.reason ? { reason: input.reason.slice(0, 400) } : {}),
-      targetPoolId: targetPool.id,
-      targetPoolName: targetPool.name,
-      previousPoolId,
-      previousPoolName,
-      repoId: resolvedRepoId,
-      migrateSpaceTasks: isSwitch ? migrateTasks : false,
-      migratedTasks,
-      at: new Date().toISOString(),
-    });
+    let cardAppended = false;
+    if (shouldEmitCard) {
+      if (agentId) {
+        cardAppended = await emitProjectActionTimelineCard(paseoHost, agentId, {
+          actionId,
+          mode: "applied",
+          kind: cardKind,
+          workspaceId,
+          title: buildProjectActionCardTitle("applied", cardKind, targetPool.name),
+          ...(input.reason ? { reason: input.reason.slice(0, 400) } : {}),
+          targetPoolId: targetPool.id,
+          targetPoolName: targetPool.name,
+          previousPoolId,
+          previousPoolName,
+          repoId: resolvedRepoId,
+          migrateSpaceTasks: cardMigrateTasks,
+          migratedTasks,
+          at: nowIso,
+        });
+      }
+      if (cardAppended) {
+        await writePendingProjectAction(paseoHost, workspaceId, null);
+      } else {
+        await writePendingProjectAction(paseoHost, workspaceId, {
+          kind: pendingKind,
+          targetPoolId: targetPool.id,
+          targetPoolName: targetPool.name,
+          previousPoolId,
+          previousPoolName,
+          repoId: resolvedRepoId,
+          reason: input.reason?.slice(0, 400) ?? "",
+          createdAt: nowIso,
+          actionId,
+          mode: "applied",
+          cardKind,
+          migrateSpaceTasks: cardMigrateTasks,
+          migratedTasks,
+        });
+      }
+    }
 
     const status: EnsureSpaceProjectResult["status"] = isSwitch
       ? (createdPool ? "created_and_switched" : "switched")
@@ -763,13 +790,16 @@ export async function resolveSpaceProjectAction(
   const workspaceId = input.workspaceId.trim();
   if (!workspaceId) throw new Error(t("spaces.keyMissing"));
 
-  return enqueueWorkspace(workspaceId, async () => {
+  const paseoHost = input.paseo as PaseoWorkspaceSyncHost | undefined;
+
+  return enqueueWorkspaceOp(workspaceId, async () => {
     const migrateTasks = input.migrateSpaceTasks !== false;
     const currentTaxonomy = await deps.taxonomy.read();
 
     if (input.operation === "dismiss") {
       const currentPoolId = await deps.links.spaceProjectOf(workspaceId).catch(() => null);
       const currentPool = currentPoolId ? currentTaxonomy.pools.find(p => p.id === currentPoolId) ?? null : null;
+      await writePendingProjectAction(paseoHost, workspaceId, null);
       return {
         ok: true,
         workspaceId,
@@ -787,8 +817,9 @@ export async function resolveSpaceProjectAction(
       const restoredPoolId = prevPool?.id ?? null;
       const restoredPoolName = prevPool?.name ?? null;
       await deps.links.setSpaceProject(workspaceId, restoredPoolId);
-      await syncWorkspaceMetadataSafe(input.paseo, workspaceId, {
+      await syncWorkspaceMetadataSafe(paseoHost, workspaceId, {
         [WORKSPACE_META_KEYS.POOL_ID]: restoredPoolId,
+        [WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION]: null,
       });
       const migratedTasks = input.migrateSpaceTasks === true && currentPoolId !== null && currentPoolId !== restoredPoolId
         ? await migrateSpaceTasksToPool(deps, workspaceId, restoredPoolId, {
@@ -836,8 +867,9 @@ export async function resolveSpaceProjectAction(
     const nextPoolName = targetPool?.name ?? null;
 
     await deps.links.setSpaceProject(workspaceId, nextPoolId);
-    await syncWorkspaceMetadataSafe(input.paseo, workspaceId, {
+    await syncWorkspaceMetadataSafe(paseoHost, workspaceId, {
       [WORKSPACE_META_KEYS.POOL_ID]: nextPoolId,
+      [WORKSPACE_META_KEYS.PENDING_PROJECT_ACTION]: null,
     });
     const migratedTasks = migrateTasks
       ? await migrateSpaceTasksToPool(deps, workspaceId, nextPoolId, {
@@ -855,74 +887,4 @@ export async function resolveSpaceProjectAction(
       migratedTasks,
     };
   });
-}
-
-/**
- * Computes zero-polling Space task & design counts (merging `links.json` and launch journals)
- * and syncs them into `workspace.metadata[WORKSPACE_META_KEYS.TASK_STATS]`.
- */
-export async function syncWorkspaceTaskStatsMetadata(
-  deps: {
-    boards: BoardStore;
-    links: LinkStore;
-    launches?: { taskIdsForWorkspace(wsId: string): Promise<string[]> };
-    designs?: { statusForWorkspace(wsId: string, cwdKey?: string | null): Promise<{ count: number }> };
-  },
-  paseo: unknown,
-  workspaceId: string,
-  cwd?: string | null,
-): Promise<SpaceTaskStats> {
-  const wsId = workspaceId.trim();
-  const cwdKey = cwd && !cwd.startsWith("pn:") ? keyFromDirectory(cwd) : null;
-
-  const [linkIndex, launchTaskIds, designStatus] = await Promise.all([
-    deps.links.snapshotIndex().catch(() => null),
-    deps.launches ? deps.launches.taskIdsForWorkspace(wsId).catch(() => []) : Promise.resolve([]),
-    deps.designs ? deps.designs.statusForWorkspace(wsId, cwdKey).catch(() => ({ count: 0 })) : Promise.resolve(null),
-  ]);
-
-  const taskIds = new Set<string>([
-    ...(linkIndex?.tasksBySpace.get(wsId) ?? []),
-    ...launchTaskIds,
-  ]);
-
-  let active = 0;
-  let doing = 0;
-  let done = 0;
-  let inbox = 0;
-
-  if (taskIds.size > 0) {
-    const items = await Promise.all([...taskIds].map(id => deps.boards.getItem(id).catch(() => null)));
-    for (const found of items) {
-      if (!found) continue;
-      const { item } = found;
-      if (item.deletedAt !== null || item.kind === "prompt") continue;
-      if (item.status === "doing") {
-        doing += 1;
-        active += 1;
-      } else if (item.status === "todo") {
-        active += 1;
-      } else if (item.status === "done") {
-        done += 1;
-      } else if (item.status === "inbox") {
-        inbox += 1;
-      }
-    }
-  }
-
-  const designCount = designStatus ? designStatus.count : (linkIndex?.designsBySpace.get(wsId)?.length ?? 0);
-  const stats = spaceTaskStatsSchema.parse({
-    active,
-    doing,
-    done,
-    inbox,
-    designs: designCount,
-    updatedAt: new Date().toISOString(),
-  });
-
-  await syncWorkspaceMetadataSafe(paseo, wsId, {
-    [WORKSPACE_META_KEYS.TASK_STATS]: stats,
-  });
-
-  return stats;
 }

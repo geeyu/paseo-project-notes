@@ -8,11 +8,14 @@ import type { NeedsYouItem } from "../shared/space-checklist";
 import type { WorkTreeRollup } from "../shared/tree";
 import { workTypeOf } from "../shared/organize";
 import { basename, filePathFromLink } from "../shared/files";
-import { Button, Chip, IconButton, ProjectMark, Spacer, StatusDot, Tabs, control, fontSize, hairline, hue, isDarkTheme, radius, relativeTime, space, toneColor, useOwnedText, withAlpha, type Hue, type Tone } from "./kit";
+import { Button, IconButton, ProjectMark, StatusDot, Tabs, control, fontSize, hairline, hue, isDarkTheme, radius, relativeTime, space, toneColor, useOwnedText, withAlpha, type Hue, type Tone } from "./kit";
 import { LaunchChip, type LaunchLinks } from "./launch-ui";
 import { DesignLine } from "./design";
 import type { DesignStatus } from "../shared/launch";
-import { PAGE_PILL_TONES, hasActiveFilters, pagePillState, useNotesFilters, type NotesFilters, type PagePillState } from "./store";
+import { StatusGlyph, StatusSegmented } from "./primitives/task-status";
+import { PAGE_PILL_TONES, pagePillState, type NotesFilters, type PagePillState } from "./store";
+
+export { StatusGlyph, StatusSegmented };
 export const KIND_LABELS: Record<NoteKind, string> = { get task() { return t("ui.task"); }, get prompt() { return t("ui.prompt"); }, get idea() { return t("ui.idea"); } };
 export const KIND_ICONS: Record<NoteKind, string> = { task: "CheckSquare", prompt: "Terminal", idea: "Lightbulb" };
 /** Fixed category colors: the same in tabs, the editor, list marks and empty states. */
@@ -67,6 +70,7 @@ export interface NoteActions {
   update(item: BoardItem, fields: Partial<NoteFields>): void;
   undoAutoTransition?(item: BoardItem): void;
   createSubtask?(parent: BoardItem): void;
+  reparent?(item: BoardItem, nextParentId: string | null): void;
   promote?(item: BoardItem): void;
   demote?(item: BoardItem, orderedSiblingIds?: readonly string[]): void;
   moveToTodo?(item: BoardItem): void;
@@ -102,24 +106,6 @@ export function PrimaryIconButton({ theme, icon, label, onPress, disabled = fals
     style={state => ({ width: control.md, height: control.md, alignItems: "center", justifyContent: "center", borderRadius: radius.md, backgroundColor: theme.colors.accent, opacity: disabled ? 0.45 : hover(state).pressed ? 0.8 : 1 })}>
     <Icon name={icon} size={16} color={theme.colors.accentForeground} />
   </Pressable>;
-}
-
-/**
- * 收集箱 a dashed grey ring with a center dot, 待办 a grey ring, 进行中 a blue ring filled halfway, 已完成 a filled green disc with a check.
- * Drawn rather than Lucide outlines so the states differ in shape as well as color, and look the same on cards, headers and controls.
- */
-export function StatusGlyph({ theme, status, size = 16 }: { theme: PluginTheme; status: TaskStatus; size?: number }) {
-  const color = statusColor(theme, status), ring = size - 2, stroke = size >= 14 ? 1.5 : 1.25, fill = ring - 2 * stroke - 3;
-  const disc: ViewStyle = { width: ring, height: ring, borderRadius: ring / 2, alignItems: "center", justifyContent: "center" };
-  return <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
-    {status === "done" ? <View style={[disc, { backgroundColor: color }]}><Icon name="Check" size={Math.round(ring * 0.72)} color={theme.colors.surface0} /></View>
-      : status === "inbox" ? <View style={[disc, { borderWidth: stroke, borderStyle: "dashed", borderColor: color }]}>
-        <View style={{ width: Math.max(3, Math.round(size * 0.24)), height: Math.max(3, Math.round(size * 0.24)), borderRadius: 99, backgroundColor: color, opacity: 0.75 }} />
-      </View>
-      : <View style={[disc, { borderWidth: stroke, borderColor: color }]}>
-        {status === "doing" ? <View style={{ width: fill / 2, height: fill, marginLeft: fill / 2, borderTopRightRadius: fill / 2, borderBottomRightRadius: fill / 2, backgroundColor: color }} /> : null}
-      </View>}
-  </View>;
 }
 
 /** Notion-style Rollup progress pill with mini bar for tasks that have nested descendants. */
@@ -242,7 +228,7 @@ function NoteText({ theme, item, project, previewLines, parentTitle }: { theme: 
 }
 
 /** Auto-flow badge with 1-click undo when the background reconciler automatically transitioned a task's status. */
-function AutoFlowUndoPill({ theme, item, busy, compact = false, onUndo }: {
+export function AutoFlowUndoPill({ theme, item, busy, compact = false, onUndo }: {
   theme: PluginTheme; item: BoardItem; busy: boolean; compact?: boolean; onUndo?: (item: BoardItem) => void;
 }) {
   const { colors } = theme;
@@ -370,28 +356,6 @@ export function GroupHeader({ theme, title, count, leading, color, open, onToggl
   </View>;
 }
 
-/** The kit `Segmented` for a task's status, with the drawn glyphs; supports 3-state (todo/doing/done) or 4-state (+inbox). */
-export function StatusSegmented({ theme, value, onChange, includeInbox = false, compact = false }: {
-  theme: PluginTheme; value: TaskStatus; onChange: (status: TaskStatus) => void; includeInbox?: boolean; compact?: boolean;
-}) {
-  const { colors } = theme;
-  const list = includeInbox || value === "inbox" ? ALL_STATUSES : STATUSES;
-  return <View accessibilityRole="tablist" accessibilityLabel={t("ui.status")} style={{ flexDirection: "row", flexWrap: "wrap", alignSelf: "flex-start", maxWidth: "100%", padding: space.xxs, gap: space.xxs, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
-    {list.map(status => {
-      const selected = status === value, tinted = selected && status !== "todo" && status !== "inbox";
-      // aria-selected too: react-native-web 0.21 drops accessibilityState from the DOM.
-      return <Pressable key={status} accessibilityRole="tab" accessibilityLabel={STATUS_LABELS[status]} aria-selected={selected} onPress={() => onChange(status)} hitSlop={{ top: 6, bottom: 6 }}
-        style={state => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: compact ? 36 : control.md - 2 * space.xxs, paddingHorizontal: compact ? 8 : 10, borderRadius: radius.sm, borderWidth: selected ? hairline : 0,
-          borderColor: tinted ? toneColor(theme, STATUS_TONES[status], "line") : colors.border, backgroundColor: tinted ? toneColor(theme, STATUS_TONES[status], "soft") : selected ? colors.surface0 : hover(state).hovered ? colors.surface1 : "transparent",
-          opacity: hover(state).pressed ? 0.7 : 1, transform: hover(state).pressed ? [{ scale: 0.94 }] : undefined })}>
-        <StatusGlyph theme={theme} status={status} size={14} />
-        {/* The label stays text-colored: blue/green on their own tint would miss 4.5:1; ground and glyph carry the color. */}
-        <Text numberOfLines={1} style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "500" : "400" }}>{STATUS_LABELS[status]}</Text>
-      </Pressable>;
-    })}
-  </View>;
-}
-
 /** Like the kit TextField, plus length limits, a bounded or filling (grow) multiline height and submit-on-enter. */
 export function FormField({ theme, label, value, onChangeText, placeholder, multiline = false, grow = false, compact = false, minHeight, maxHeight, maxLength, autoFocus = false, editable = true, onSubmitEditing, accessibilityLabel, onPasteImages, onPasteFiles, corner, below, footer, onSelectionChange }: {
   theme: PluginTheme; label: string; value: string; onChangeText: (value: string) => void; placeholder?: string; multiline?: boolean; grow?: boolean; compact?: boolean; minHeight?: number; maxHeight?: number;
@@ -444,7 +408,7 @@ export function FormField({ theme, label, value, onChangeText, placeholder, mult
       <TextInput key={generation} ref={input} accessibilityLabel={accessibilityLabel ?? label} defaultValue={seed} onChangeText={onType} placeholder={placeholder} placeholderTextColor={colors.foregroundMuted} multiline={multiline} editable={editable}
         maxLength={maxLength} onSubmitEditing={onSubmitEditing} returnKeyType={multiline ? "default" : "done"} blurOnSubmit={!multiline} textAlignVertical={multiline ? "top" : "center"}
         onSelectionChange={onSelectionChange ? event => onSelectionChange(event.nativeEvent.selection.start, event.nativeEvent.selection.end) : undefined}
-        style={{ color: colors.foreground, backgroundColor: colors.surface2, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, minHeight: minHeight ?? (multiline ? 120 : 36), ...(maxHeight ? { maxHeight } : {}), ...(grow ? { flexGrow: 1 } : {}), paddingHorizontal: space.md, paddingVertical: space.sm, fontSize: compact || Platform?.OS !== "web" ? 16 : fontSize.body, lineHeight: 20, opacity: editable ? 1 : 0.6 }} />
+        style={{ color: colors.foreground, backgroundColor: colors.surface2, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, minHeight: minHeight ?? (multiline ? 120 : 36), ...(maxHeight ? { maxHeight } : {}), ...(grow ? { flexGrow: 1 } : {}), paddingHorizontal: space.md, paddingVertical: space.sm, fontSize: 16, lineHeight: 20, opacity: editable ? 1 : 0.6 }} />
       {corner ? <View style={{ position: "absolute", right: space.xs + 2, bottom: 4 }}>{corner}</View> : null}
     </View>
     {below ?? null}
@@ -504,7 +468,7 @@ export function ArchiveTabs({ theme, value, onChange, counts }: { theme: PluginT
 
 interface ActiveFilter { key: string; label: string; clear: Partial<NotesFilters> }
 
-export function activeFilterList(filters: NotesFilters, pools: readonly { id: string; name: string }[]): ActiveFilter[] {
+export function activeFilterList(filters: Pick<NotesFilters, "poolId" | "workType" | "priority">, pools: readonly { id: string; name: string }[]): ActiveFilter[] {
   const list: ActiveFilter[] = [];
   if (filters.poolId !== null) {
     const name = pools.find(pool => pool.id === filters.poolId)?.name ?? filters.poolId;
@@ -513,33 +477,6 @@ export function activeFilterList(filters: NotesFilters, pools: readonly { id: st
   if (filters.workType !== "all") list.push({ key: "workType", label: t("filters.chipLabel", { name: t("filters.groupWorkType"), value: WORK_TYPE_LABELS[filters.workType] }), clear: { workType: "all" } });
   if (filters.priority === "high") list.push({ key: "priority", label: t("filters.chipLabel", { name: t("filters.groupPriority"), value: t("ui.priority") }), clear: { priority: "all" } });
   return list;
-}
-
-/** Filter options shared by the board, list and search results; all state lives in the notes store. */
-export function FilterPanel({ theme, pools = [], onManagePools, poolOnly = false }: { theme: PluginTheme; pools?: readonly { id: string; name: string }[]; onManagePools?: () => void; poolOnly?: boolean }) {
-  const { filters, setFilters } = useNotesFilters();
-  const { colors } = theme;
-  const group = (title: string, children: ReactNode, accessory?: ReactNode) => <View style={{ gap: space.xs }}>
-    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-      <FieldLabel theme={theme}>{title}</FieldLabel>
-      {accessory ? <Spacer /> : null}
-      {accessory}
-    </View>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>{children}</View>
-  </View>;
-  return <View testID="filter-panel" style={{ gap: space.md }}>
-    {group(t("filters.groupPool"),
-      <><Chip theme={theme} label={t("filters.all")} selected={filters.poolId === null} onPress={() => setFilters({ poolId: null })} testID="filter-pool-all" />
-      {pools.map(pool => <Chip key={pool.id} theme={theme} label={pool.name} selected={filters.poolId === pool.id} onPress={() => setFilters({ poolId: pool.id })} testID={`filter-pool-${pool.id}`} />)}</>,
-      onManagePools ? <Button theme={theme} label={t("filters.managePools")} size="sm" variant="ghost" onPress={onManagePools} /> : undefined)}
-    {poolOnly ? null : group(t("filters.groupWorkType"),
-      <><Chip theme={theme} label={t("filters.all")} selected={filters.workType === "all"} onPress={() => setFilters({ workType: "all" })} testID="filter-worktype-all" />
-      {WORK_TYPES.map(type => <Chip key={type} theme={theme} label={WORK_TYPE_LABELS[type]} tone={WORK_TYPE_TONES[type]} selected={filters.workType === type} onPress={() => setFilters({ workType: type })} testID={`filter-worktype-${type}`} />)}</>)}
-    {poolOnly ? null : group(t("filters.groupPriority"),
-      <><Chip theme={theme} label={t("filters.all")} selected={filters.priority === "all"} onPress={() => setFilters({ priority: "all" })} testID="filter-priority-all" />
-      <Chip theme={theme} label={t("ui.priority")} tone="danger" selected={filters.priority === "high"} onPress={() => setFilters({ priority: "high" })} testID="filter-priority-high" /></>)}
-    {(poolOnly ? filters.poolId !== null : hasActiveFilters(filters)) ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("filters.activeCount", { count: poolOnly ? 1 : activeFilterList(filters, pools).length })}</Text> : null}
-  </View>;
 }
 
 /** Zero-noise top blocker strip: strictly single horizontal row, renders ONLY when real blockers exist, with 1-tap dismiss. */
@@ -630,6 +567,3 @@ export function NeedsYouStrip({ theme, items, compact = false, onJump, onDismiss
     </ScrollView>
   </View>;
 }
-
-/** The global Space panel lives in its own file; re-exported here so every slice imports it from ui.tsx. */
-export { SpacePanel } from "./space-panel";

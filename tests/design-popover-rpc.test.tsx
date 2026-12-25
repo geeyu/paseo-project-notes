@@ -342,7 +342,7 @@ describe("DesignPopover RPC routing", () => {
     for (let i = 0; i < 10; i += 1) await act(async () => { await Promise.resolve(); });
     const unboundJson = JSON.stringify(unboundTree.toJSON());
     expect(unboundJson).toContain("绑定任务");
-    expect(unboundJson).toContain("项目舱");
+    expect(unboundJson).not.toContain("项目舱");
     expect(unboundJson).toContain("当前 Space 还没有设计");
     expect(probe.views).toHaveLength(0);
     expect(unboundTree.root.findAllByType("RNModal" as never)).toHaveLength(1);

@@ -29,7 +29,8 @@ import type { NotesServices } from "./client/board-controller";
 type ResidentServices = NotesServices & {
   openPagePeek?: (workspaceId: string, params: PagePeekParams) => boolean;
   openCockpit?: (workspaceId: string, tab?: "space" | "global") => void;
-  getCockpitTabHint?: (workspaceId: string) => { tab: "space" | "global"; seq: number } | null;
+  getCockpitTabHint?: (workspaceId: string) => { tab: "space" | "global"; seq: number; at?: number } | null;
+  consumeCockpitTabHint?: (workspaceId: string) => { tab: "space" | "global"; seq: number; at?: number } | null;
   subscribeCockpitTab?: (listener: () => void) => () => void;
 };
 
@@ -59,8 +60,6 @@ function Dot({ color, ring, spin, count, label }: { color: string; ring?: boolea
 /** Sidebar row with the work that is moving and the work that is done, so the tab reports without opening it. */
 function NotesSidebar({ currentScreen, openScreen, directory, theme }: PluginSidebarItemProps & { directory: AgentDirectory }) {
   useI18n();
-  // Same three states Better Paseo's Tasks row counts, read from the live agent directory: no board polling, and the
-  // spinner exists only while an agent is actually running.
   useSyncExternalStore(listener => directory.subscribe(listener), () => directory.version(), () => directory.version());
   const agents = directory.ready() ? directory.list() : [];
   const count = (match: (agent: (typeof agents)[number]) => boolean) => new Set(agents.filter(agent => agent.itemId && match(agent)).map(agent => agent.itemId)).size;
@@ -78,24 +77,45 @@ function NotesSidebar({ currentScreen, openScreen, directory, theme }: PluginSid
 export default function contribute(client: PluginClientContext) {
   const i18n = createClientI18n(client);
   const lazy = lazySurfaces(client, { rpc: getClientChunk, manifest: UI_CHUNK, label: () => t("boot.name"), text: i18n });
-  // The prompt picker lives in its own small chunk so tapping「指令」never waits for the full board UI bundle.
   const lazyPrompt = lazySurfaces(client, { rpc: getClientChunk, manifest: PROMPT_CHUNK, label: () => t("boot.promptsTitle"), text: i18n });
-  // The one-tap send and the /notes capture: a small chunk fetched with the first use, in the stub's boot text.
   const quickChunk = createChunkLoader(client, { rpc: getClientChunk, manifest: QUICK_CHUNK, label: () => t("boot.name"),
     text: { ready: () => Promise.resolve(), translator: () => i18n.translator(), subscribe: listener => i18n.subscribe(listener) } });
   const actions = () => quickChunk.load() as unknown as Promise<QuickActions>;
 
   // Lightweight cross-chunk tab routing bridge for `services.openCockpit(workspaceId, tab)`.
+  const COCKPIT_HINT_TTL_MS = 15_000;
   let cockpitHintSeq = 0;
-  const cockpitHints = new Map<string, { tab: "space" | "global"; seq: number }>();
+  const cockpitHints = new Map<string, { tab: "space" | "global"; seq: number; at: number }>();
   const cockpitListeners = new Set<() => void>();
+
+  const readFreshCockpitHint = (workspaceId: string, consume: boolean): { tab: "space" | "global"; seq: number; at: number } | null => {
+    const entry = cockpitHints.get(workspaceId);
+    if (!entry) return null;
+    if (Date.now() - entry.at > COCKPIT_HINT_TTL_MS) {
+      cockpitHints.delete(workspaceId);
+      return null;
+    }
+    if (consume) cockpitHints.delete(workspaceId);
+    return entry;
+  };
 
   const openPagePeek = (workspaceId: string, params: PagePeekParams): boolean => {
     if (!workspaceId || typeof client.workspaceLayout !== "function") return false;
     try {
-      client.workspaceLayout(workspaceId).open(
+      const layout = client.workspaceLayout(workspaceId);
+      const state = typeof layout.get === "function" ? layout.get() : null;
+      const hasSidePane = (state?.panes?.length ?? 0) >= 2 || Boolean(
+        state?.tabs?.some(
+          tab =>
+            tab.panelId === "page-peek"
+            || tab.panelId.endsWith("/page-peek")
+            || tab.panelId === "project-notes"
+            || tab.panelId.endsWith("/project-notes"),
+        ),
+      );
+      layout.open(
         { panelId: "page-peek", params },
-        { placement: { type: "beside" }, intent: "reveal" },
+        { placement: { type: hasSidePane ? "focused" : "beside" }, intent: "reveal" },
       );
       return true;
     } catch {
@@ -105,7 +125,7 @@ export default function contribute(client: PluginClientContext) {
 
   const openCockpit = (workspaceId: string, tab?: "space" | "global"): void => {
     if (workspaceId && tab) {
-      cockpitHints.set(workspaceId, { tab, seq: ++cockpitHintSeq });
+      cockpitHints.set(workspaceId, { tab, seq: ++cockpitHintSeq, at: Date.now() });
       for (const listener of [...cockpitListeners]) listener();
     }
     try {
@@ -119,7 +139,6 @@ export default function contribute(client: PluginClientContext) {
     client.openScreen({ screenId: "notes" });
   };
 
-  // One live copy of the agent directory, quick prompt list, and cross-chunk dialog/panel bridges.
   const services: ResidentServices = {
     directory: createAgentDirectory(client.paseo),
     quick: createQuickStore(client),
@@ -135,7 +154,8 @@ export default function contribute(client: PluginClientContext) {
     },
     openPagePeek,
     openCockpit,
-    getCockpitTabHint: (workspaceId: string) => cockpitHints.get(workspaceId) ?? null,
+    getCockpitTabHint: (workspaceId: string) => readFreshCockpitHint(workspaceId, false),
+    consumeCockpitTabHint: (workspaceId: string) => readFreshCockpitHint(workspaceId, true),
     subscribeCockpitTab: (listener: () => void) => {
       cockpitListeners.add(listener);
       return () => { cockpitListeners.delete(listener); };
@@ -153,6 +173,13 @@ export default function contribute(client: PluginClientContext) {
 
   const removers: (() => void)[] = [];
   const own = (remove: () => void) => { removers.push(remove); };
+  const safeOwn = (label: string, register: () => () => void) => {
+    try {
+      own(register());
+    } catch (error) {
+      console.error(`[paseo-project-notes] ${label} registration skipped:`, error);
+    }
+  };
 
   own(client.addScreen({ id: "notes", title: () => t("boot.screenTitle"), Component: NotesSurface }));
   own(client.addScreen({ id: "prompts", title: () => t("boot.promptsTitle"), Component: PromptScreen }));
@@ -160,18 +187,13 @@ export default function contribute(client: PluginClientContext) {
   const Sidebar = (props: PluginSidebarItemProps) => <NotesSidebar {...props} directory={services.directory} />;
   own(client.addSidebarHeaderItem({ id: "notes", title: t("boot.screenTitle"), Component: Sidebar }));
 
-  // Optional Notion-style Project Tree sidebar view (user opts in via Settings > Sidebar or Command Center).
   if (typeof client.addSidebarView === "function") {
-    try {
-      own(i18n.localized(() => client.addSidebarView({
-        id: "project-tree",
-        title: t("boot.sidebarTreeTitle"),
-        description: t("boot.sidebarTreeDescription"),
-        Component: props => <ProjectTreeSidebarView {...props} client={client} directory={services.directory} />,
-      })));
-    } catch (error) {
-      console.error("[paseo-project-notes] sidebar view registration skipped:", error);
-    }
+    safeOwn("sidebar-view", () => i18n.localized(() => client.addSidebarView({
+      id: "project-tree",
+      title: t("boot.sidebarTreeTitle"),
+      description: t("boot.sidebarTreeDescription"),
+      Component: props => <ProjectTreeSidebarView {...props} client={client} directory={services.directory} />,
+    })));
   }
 
   own(client.addChatFooterItem({
@@ -190,19 +212,15 @@ export default function contribute(client: PluginClientContext) {
   }));
 
   // Paseo 0.22 native single-slot Side Peek workspace panel (omits `identity` for in-place tab reuse).
-  try {
-    own(client.addWorkspacePanel({
-      id: "page-peek",
-      title: t("boot.pagePeekTitle"),
-      icon: "FileText",
-      minWidth: 360,
-      locations: Platform.OS === "web" ? ["workspace", "explorer"] : ["workspace"],
-      params: pagePeekParamsSchema,
-      Component: PagePeekWorkspacePanel,
-    }));
-  } catch (error) {
-    console.error("[paseo-project-notes] page-peek panel registration skipped:", error);
-  }
+  safeOwn("page-peek-panel", () => client.addWorkspacePanel({
+    id: "page-peek",
+    title: t("boot.pagePeekTitle"),
+    icon: "FileText",
+    minWidth: 360,
+    locations: Platform.OS === "web" ? ["workspace", "explorer"] : ["workspace"],
+    params: pagePeekParamsSchema,
+    Component: PagePeekWorkspacePanel,
+  }));
 
   // Paseo 0.22 native actions: exposed in Settings → Shortcuts and bound directly to Command Center items.
   own(i18n.localized(() => [
