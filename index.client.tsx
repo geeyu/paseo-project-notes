@@ -1,6 +1,6 @@
 import { createClientI18n, useI18n } from "./client/i18n-client";
 import { t } from "./shared/text";
-import type { PluginClientContext, PluginComposerPillPopoverProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { createChunkLoader, lazySurfaces } from "./client/lazy-chunk";
 import { clearCachedChunkTexts } from "./client/chunk-runtime";
@@ -9,12 +9,14 @@ import { getClientChunk } from "./shared/ui-chunk";
 import { PROMPT_CHUNK } from "./shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "./shared/generated/quick-chunk-manifest";
 import { UI_CHUNK } from "./shared/generated/ui-chunk-manifest";
+import { pagePeekParamsSchema, type PagePeekParams } from "./shared/space-checklist";
 import { contributePromptPills } from "./client/composer-pills";
 import { contributeNativeHooks } from "./client/paseo-native-hooks";
 import { notesAttachmentSource } from "./shared/composer-boot";
 import { showComposerNotice } from "./client/composer-notice";
 import { createAgentDirectory } from "./client/agent-directory";
-import { ChatNoteFooter, disposeDialogQueryClient, type ChatFooterProps } from "./client/chat-footer";
+import { ChatNoteFooter, disposeDialogQueryClient } from "./client/chat-footer";
+import { ProjectTreeSidebarView } from "./client/sidebar-view";
 import { hasSpaceDialogHost, openDesignDialog as openBootDesignDialog, openLatestDesignDialog as openBootLatestDesignDialog } from "./client/design-popover";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
@@ -23,6 +25,13 @@ import { fontSize, toneColor } from "./client/kit";
 import { Animated, Easing, Platform, Text, View } from "react-native";
 import type { AgentDirectory } from "./client/agent-directory";
 import type { NotesServices } from "./client/board-controller";
+
+type ResidentServices = NotesServices & {
+  openPagePeek?: (workspaceId: string, params: PagePeekParams) => boolean;
+  openCockpit?: (workspaceId: string, tab?: "space" | "global") => void;
+  getCockpitTabHint?: (workspaceId: string) => { tab: "space" | "global"; seq: number } | null;
+  subscribeCockpitTab?: (listener: () => void) => () => void;
+};
 
 /** A spinner for work that is moving: an arc turning around the state's dot. */
 function SpinningDot({ color }: { color: string }) {
@@ -65,19 +74,53 @@ function NotesSidebar({ currentScreen, openScreen, directory, theme }: PluginSid
   </View> : undefined;
   return <SidebarRow label={t("boot.screenTitle")} icon="NotebookPen" active={currentScreen?.screenId === "notes"} trailing={trailing} onPress={() => openScreen({ screenId: "notes" })} />;
 }
+
 export default function contribute(client: PluginClientContext) {
   const i18n = createClientI18n(client);
   const lazy = lazySurfaces(client, { rpc: getClientChunk, manifest: UI_CHUNK, label: () => t("boot.name"), text: i18n });
   // The prompt picker lives in its own small chunk so tapping「指令」never waits for the full board UI bundle.
   const lazyPrompt = lazySurfaces(client, { rpc: getClientChunk, manifest: PROMPT_CHUNK, label: () => t("boot.promptsTitle"), text: i18n });
-  // The one-tap send and the /notes capture: a small chunk fetched with the first use, in the stub's boot text (it
-  // does not wait for the full catalog, which only the views need).
+  // The one-tap send and the /notes capture: a small chunk fetched with the first use, in the stub's boot text.
   const quickChunk = createChunkLoader(client, { rpc: getClientChunk, manifest: QUICK_CHUNK, label: () => t("boot.name"),
     text: { ready: () => Promise.resolve(), translator: () => i18n.translator(), subscribe: listener => i18n.subscribe(listener) } });
   const actions = () => quickChunk.load() as unknown as Promise<QuickActions>;
-  // One live copy of the agent directory and of the quick prompt list, shared by the pills and the board (task-card
-  // status, the quick prompt manager), which get them as a prop.
-  const services: NotesServices = {
+
+  // Lightweight cross-chunk tab routing bridge for `services.openCockpit(workspaceId, tab)`.
+  let cockpitHintSeq = 0;
+  const cockpitHints = new Map<string, { tab: "space" | "global"; seq: number }>();
+  const cockpitListeners = new Set<() => void>();
+
+  const openPagePeek = (workspaceId: string, params: PagePeekParams): boolean => {
+    if (!workspaceId || typeof client.workspaceLayout !== "function") return false;
+    try {
+      client.workspaceLayout(workspaceId).open(
+        { panelId: "page-peek", params },
+        { placement: { type: "beside" }, intent: "reveal" },
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const openCockpit = (workspaceId: string, tab?: "space" | "global"): void => {
+    if (workspaceId && tab) {
+      cockpitHints.set(workspaceId, { tab, seq: ++cockpitHintSeq });
+      for (const listener of [...cockpitListeners]) listener();
+    }
+    try {
+      if (workspaceId && typeof client.workspaceLayout === "function") {
+        client.workspaceLayout(workspaceId).open({ panelId: "project-notes" }, { placement: { type: "beside" } });
+        return;
+      }
+    } catch {
+      // Fallback to full screen when workspace layout is unavailable.
+    }
+    client.openScreen({ screenId: "notes" });
+  };
+
+  // One live copy of the agent directory, quick prompt list, and cross-chunk dialog/panel bridges.
+  const services: ResidentServices = {
     directory: createAgentDirectory(client.paseo),
     quick: createQuickStore(client),
     openDesignDialog: (itemId: string, agentId?: string) => {
@@ -90,35 +133,77 @@ export default function contribute(client: PluginClientContext) {
       openBootLatestDesignDialog(workspaceId, agentId, itemId);
       return true;
     },
+    openPagePeek,
+    openCockpit,
+    getCockpitTabHint: (workspaceId: string) => cockpitHints.get(workspaceId) ?? null,
+    subscribeCockpitTab: (listener: () => void) => {
+      cockpitListeners.add(listener);
+      return () => { cockpitListeners.delete(listener); };
+    },
   };
+
   const withServices = (Lazy: ComponentType<any>) => function NotesView(props: object) {
     return createElement(Lazy, { ...props, services });
   };
-  // The notes surface carries the one-time first-run guide inside the UI chunk; the boot stub stays dependency-light.
+
   const NotesSurface = withServices(lazy("notes"));
-  const PromptScreen = lazyPrompt("prompts"), NotesWorkspacePanel = withServices(lazy("project-notes"));
-  const openSplit = (workspaceId: string) => {
-    try {
-      if (typeof client.workspaceLayout === "function") {
-        client.workspaceLayout(workspaceId).open({ panelId: "project-notes" }, { placement: { type: "beside" } });
-        return;
-      }
-    } catch {
-      // Fallback to full screen when workspace layout is unavailable.
-    }
-    client.openScreen({ screenId: "notes" });
-  };
-  const LazySpacePopover = lazy("space-popover");
-  const SpacePopover = (props: PluginComposerPillPopoverProps) => createElement(LazySpacePopover, { ...props, services, openSplit });
+  const PromptScreen = lazyPrompt("prompts");
+  const NotesWorkspacePanel = withServices(lazy("project-notes"));
+  const PagePeekWorkspacePanel = withServices(lazy("page-peek"));
+
   const removers: (() => void)[] = [];
   const own = (remove: () => void) => { removers.push(remove); };
+
   own(client.addScreen({ id: "notes", title: () => t("boot.screenTitle"), Component: NotesSurface }));
   own(client.addScreen({ id: "prompts", title: () => t("boot.promptsTitle"), Component: PromptScreen }));
+
   const Sidebar = (props: PluginSidebarItemProps) => <NotesSidebar {...props} directory={services.directory} />;
   own(client.addSidebarHeaderItem({ id: "notes", title: t("boot.screenTitle"), Component: Sidebar }));
-  own(client.addChatFooterItem({ id: "note", Component: props => <ChatNoteFooter {...props} client={client} directory={services.directory} /> }));
-  // Explorer only on web: phones host Explorer as an overlay, keeping desktop Explorer boards focused with a safe minWidth.
-  own(client.addWorkspacePanel({ id: "project-notes", title: t("boot.name"), icon: "NotebookPen", minWidth: 360, locations: Platform.OS === "web" ? ["workspace", "explorer"] : ["workspace"], Component: NotesWorkspacePanel }));
+
+  // Optional Notion-style Project Tree sidebar view (user opts in via Settings > Sidebar or Command Center).
+  if (typeof client.addSidebarView === "function") {
+    try {
+      own(i18n.localized(() => client.addSidebarView({
+        id: "project-tree",
+        title: t("boot.sidebarTreeTitle"),
+        description: t("boot.sidebarTreeDescription"),
+        Component: props => <ProjectTreeSidebarView {...props} client={client} directory={services.directory} />,
+      })));
+    } catch (error) {
+      console.error("[paseo-project-notes] sidebar view registration skipped:", error);
+    }
+  }
+
+  own(client.addChatFooterItem({
+    id: "note",
+    Component: props => <ChatNoteFooter {...props} client={client} directory={services.directory} services={services} />,
+  }));
+
+  // Right-split Space Cockpit workspace panel.
+  own(client.addWorkspacePanel({
+    id: "project-notes",
+    title: t("boot.name"),
+    icon: "NotebookPen",
+    minWidth: 360,
+    locations: Platform.OS === "web" ? ["workspace", "explorer"] : ["workspace"],
+    Component: NotesWorkspacePanel,
+  }));
+
+  // Paseo 0.22 native single-slot Side Peek workspace panel (omits `identity` for in-place tab reuse).
+  try {
+    own(client.addWorkspacePanel({
+      id: "page-peek",
+      title: t("boot.pagePeekTitle"),
+      icon: "FileText",
+      minWidth: 360,
+      locations: Platform.OS === "web" ? ["workspace", "explorer"] : ["workspace"],
+      params: pagePeekParamsSchema,
+      Component: PagePeekWorkspacePanel,
+    }));
+  } catch (error) {
+    console.error("[paseo-project-notes] page-peek panel registration skipped:", error);
+  }
+
   // Paseo 0.22 native actions: exposed in Settings → Shortcuts and bound directly to Command Center items.
   own(i18n.localized(() => [
     client.addAction({ id: "open-notes", title: t("boot.openNotes"), icon: "NotebookPen", context: "global", run({ openScreen }) { openScreen({ screenId: "notes" }); } }),
@@ -139,11 +224,13 @@ export default function contribute(client: PluginClientContext) {
   own(i18n.localized(() => client.addAttachmentSource(notesAttachmentSource())));
   const pills = contributePromptPills(client, lazyPrompt("prompt-popover"), services, actions);
   services.setPromptCount = pills.setPromptCount;
-  const stopNativeHooks = contributeNativeHooks(client, { services, SpacePopover, localized: i18n.localized });
+  const stopNativeHooks = contributeNativeHooks(client, { services, localized: i18n.localized });
   let stopped = false;
   return () => {
     if (stopped) return;
     stopped = true;
+    cockpitHints.clear();
+    cockpitListeners.clear();
     const failures: unknown[] = [];
     for (const remove of [
       pills.stop,

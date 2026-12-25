@@ -50,6 +50,8 @@ export const reconcileNowRpc = defineRpc({
     checkedDesigns: z.number().int().nonnegative(),
     changedCount: z.number().int().nonnegative(),
     skippedReason: z.string().max(200).optional(),
+    aiStatus: z.enum(["applied", "unavailable", "failed", "skipped"]).optional(),
+    error: z.string().max(400).optional(),
     actions: z.array(reconcileActionItemSchema),
     ranAt: z.string(),
   }),
@@ -93,6 +95,6 @@ export const undoTaskTransitionRpc = defineRpc({
   }),
   output: z.object({
     ok: z.literal(true),
-    restoredStatus: z.enum(["todo", "doing", "done"]),
+    restoredStatus: z.enum(["inbox", "todo", "doing", "done"]),
   }),
 });

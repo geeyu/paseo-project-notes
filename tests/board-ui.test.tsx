@@ -30,6 +30,7 @@ vi.mock("@getpaseo/plugin/client", () => {
   return {
     usePaseo: () => ({ agents: { ref: () => ({ send: async () => undefined }) } }),
     useWorkspace: () => null,
+    useComposers: () => [],
     // Like the SDK: validate input, call the host, validate output. Stable per contract.
     useRpc: (contract: PluginRpcContract) => {
       if (!cache.has(contract.name)) cache.set(contract.name, async (input: unknown) => {
@@ -50,7 +51,9 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
 });
 
 const { NotesSurface, compareItems } = await import("../client/board");
-const { NotesUiProvider, createNotesUiStore } = await import("../client/store");
+const { NOTES_FILTERS_STORAGE_KEY, NotesUiProvider, createNotesUiStore } = await import("../client/store");
+const { WideSheet } = await import("../client/wide-sheet");
+const { writePref } = await import("../client/prefs");
 const { KIND_LABELS, KIND_ICONS, KIND_TONES, MARK_HUES, STATUS_TONES, statusColor, excerpt } = await import("../client/ui");
 const { t } = await import("../shared/text");
 const { hue } = await import("../client/kit");
@@ -99,16 +102,23 @@ function applyWrites() {
 }
 
 let renderer: ReactTestRenderer, navigation: { openAgent: ReturnType<typeof vi.fn>; openWorkspace: ReturnType<typeof vi.fn> }, commits = 0;
-async function mount(compact = false) {
+async function mount(compact = false, extraProps: Record<string, unknown> = {}) {
   const client = new QueryClient();
   navigation = { openAgent: vi.fn(), openWorkspace: vi.fn() };
   await act(async () => {
-    const surface = createElement(NotesSurface, { theme, host: { id: "srv-1", label: "测试主机" }, layout: { compact, platform: "web" }, navigation } as never);
+    const surface = createElement(NotesSurface, { theme, host: { id: "srv-1", label: "测试主机" }, layout: { compact, platform: "web" }, navigation, ...extraProps } as never);
     const profiled = createElement(Profiler, { id: "notes", onRender: () => { commits++; } }, surface);
     renderer = create(createElement(QueryClientProvider, { client }, createElement(NotesUiProvider, { store: createNotesUiStore(), children: profiled })), { unstable_isConcurrent: true } as never);
   });
   await advance(0);
   return renderer.root;
+}
+async function layoutRootTo(root: ReactTestInstance, width: number, height = 768) {
+  const layoutNodes = root.findAll(node => is(node, "View") && typeof node.props.onLayout === "function");
+  await act(async () => {
+    for (const node of layoutNodes) node.props.onLayout({ nativeEvent: { layout: { width, height, x: 0, y: 0 } } });
+  });
+  await advance(0);
 }
 
 // Node has no `window`, so React Query would otherwise behave as on a server (no refetch intervals).
@@ -119,6 +129,9 @@ beforeEach(() => {
   (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
   (globalThis as Record<string, unknown>).IS_REACT_NATIVE_TEST_ENVIRONMENT = true;
   vi.useFakeTimers();
+  writePref("project-notes.workbench.srv-1", "");
+  writePref("project-notes.view.srv-1", "");
+  writePref(NOTES_FILTERS_STORAGE_KEY, "");
   host.appState.currentState = "active"; host.calls.length = 0; host.handlers.clear(); host.toasts.length = 0; host.copies.length = 0; commits = 0;
   serverBoard = board(1); serverRevision = "rev-1";
   host.handlers.set("project-notes.dashboard", async input => dashboardHandler(input));
@@ -409,28 +422,28 @@ describe("NotesSurface actions", () => {
     expect(texts(root)).not.toContain("已选 1");
   });
 
-  it("keeps prompt and idea multi-select to generic actions and exits selection when the kind changes", async () => {
+  it("exits multi-select when switching views and supports task selection across board and outline", async () => {
     applyWrites();
     const taskItem = board(1).items[0]!;
-    serverBoard = { projectId: "prj_git", revision: 1, items: [taskItem, { ...taskItem, id: "7a1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", kind: "prompt", title: "常用提示词", body: "内容" }] };
+    const secondId = "7a1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+    serverBoard = { projectId: "prj_git", revision: 1, items: [taskItem, { ...taskItem, id: secondId, title: "子任务检查" }] };
     serverRevision = "rev-1";
     const root = await mount();
     await press(root, "多选");
     await press(root, "选择：上线检查");
     expect(texts(root)).toContain("已选 1");
-    // Switching 任务 → 提示词 leaves multi-select instead of carrying task selection across kinds.
-    await press(root, "指令");
+    // Switching 看板 → 大纲树 exits multi-select instead of carrying stale selection across views.
+    await press(root, "大纲树");
     expect(texts(root)).not.toContain("已选 1");
     await press(root, "多选");
-    await press(root, "选择：常用提示词");
+    await press(root, "选择：子任务检查");
     const bar = () => root.findAll(node => is(node, "ScrollView") && node.props.horizontal === true)
       .map(node => node.findAll(child => is(child, "Text")).flatMap(child => child.children).filter((child): child is string => typeof child === "string"))
       .find(list => list.some(text => text.startsWith("已选"))) ?? [];
-    expect(bar()).toEqual(expect.arrayContaining(["已选 1", "全选", "删除", "取消选择"]));
-    for (const taskOnly of ["移动到…", "待办", "进行中", "标记完成"]) expect(bar()).not.toContain(taskOnly);
+    expect(bar()).toEqual(expect.arrayContaining(["已选 1", "全选", "移动到…", "待办", "进行中", "标记完成", "删除", "取消选择"]));
     await press(root, "删除");
     await advance(0);
-    expect(writes().at(-1)!.input.operation).toEqual({ type: "delete", id: "7a1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", expectedRevision: 1 });
+    expect(writes().at(-1)!.input.operation).toEqual({ type: "delete", id: secondId, expectedRevision: 1 });
     expect(texts(root)).not.toContain("已选 1");
   });
 
@@ -557,16 +570,19 @@ describe("NotesSurface actions", () => {
     expect(texts(root)).toContain("改过的标题");
   });
 
-  it("copies a prompt from its row and opens sheets and menus without any RPC", async () => {
-    serverBoard = { ...board(1), items: [...board(1).items, { ...board(1).items[0]!, id: "5b2c3d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f", kind: "prompt", title: "评审提示词", body: "只看正确性" }] };
+  it("opens task detail metadata cleanly without extra board RPC and copies prompts from standalone Prompt Library", async () => {
+    const promptId = "5b2c3d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+    host.handlers.set("project-notes.prompts.read", async () => ({
+      version: 1,
+      revision: 1,
+      prompts: [{ id: promptId, title: "评审提示词", body: "只看正确性", tags: [], pinned: false, revision: 1, createdAt: now, updatedAt: now, deletedAt: null }],
+    }));
+    host.handlers.set("project-notes.deferred.list", async () => []);
+    host.handlers.set("settings.quick-prompts.read", async () => ({ status: "ready", revision: "q-1", values: { prompts: [] } }));
     const root = await mount();
-    await press(root, "指令");
-    const before = host.calls.length + host.calls.filter(call => call.method === "project-notes.design-status" || call.method === "project-notes.space-panel" || call.method === "project-notes.workflows.read").length;
-    await press(root, "复制：评审提示词");
-    expect(host.copies).toEqual(["只看正确性"]);
-    expect(host.toasts).toEqual(["已复制"]);
-    await press(root, "评审提示词");
-    // The detail has no mixed action box; ownership, metadata and the quick toggle sit in the meta line.
+    const before = host.calls.length;
+    await press(root, "上线检查");
+    // The detail has no mixed action box; ownership and metadata sit in the meta line.
     expect(root.findAll(node => node.props.testID === "detail-properties")).toHaveLength(0);
     const meta = root.find(node => node.props.testID === "detail-meta");
     const metaText = meta.findAll(node => is(node, "Text")).map(node => node.props.children).flat().join(" ");
@@ -579,8 +595,17 @@ describe("NotesSurface actions", () => {
     expect(menuLabels).toEqual(expect.arrayContaining(["复制内容", "移动到项目", "移入回收站"]));
     expect(menuLabels).not.toContain("置顶");
     expect(menuLabels).not.toContain("标为重点");
-    // The design line reads on its own while the board shows; the presses here must add no read or write.
-    expect(host.calls.slice(before).map(call => call.method).filter(method => method !== "project-notes.design-status")).toEqual([]);
+    expect(host.calls.slice(before).map(call => call.method).filter(method => !["project-notes.design-status", "project-notes.launch-options", "project-notes.workflows.read"].includes(method))).toEqual([]);
+    await act(async () => { modal.props.onOpenChange(false); });
+    await press(root, "关闭");
+
+    // Standalone Prompt Library opens from the toolbar button and copies prompt body directly.
+    await press(root, "指令库");
+    await advance(0);
+    expect(texts(root)).toContain("评审提示词");
+    await press(root, "复制到剪贴板");
+    expect(host.copies).toEqual(["只看正确性"]);
+    expect(host.toasts).toContain("已复制，可粘贴到输入框继续编辑");
   });
 });
 
@@ -667,7 +692,7 @@ describe("manual Agent pick", () => {
 describe("colour semantics", () => {
   it("keeps kinds, statuses and marks on their fixed colours", () => {
     expect(KIND_TONES).toEqual({ task: "blue", prompt: "violet", idea: "amber" });
-    expect(STATUS_TONES).toEqual({ todo: "neutral", doing: "info", done: "success" });
+    expect(STATUS_TONES).toEqual({ inbox: "neutral", todo: "neutral", doing: "info", done: "success" });
     // 重点 and 置顶 use the attention colours the kit keeps out of project marks; red is not 删除's here.
     expect(MARK_HUES).toEqual({ high: "red", pinned: "amber" });
     expect(statusColor(theme, "doing")).toBe(hue(theme, "blue"));
@@ -752,7 +777,8 @@ describe("desktop primary actions", () => {
     expect(texts(menuNode).join("\n")).not.toContain("归档");
   });
 
-  it("guards the n shortcut against dialogs/editable/terminal targets and uses the latest active kind", async () => {
+  it("guards the n shortcut against dialogs/editable/terminal targets and uses the latest active view", async () => {
+    applyWrites();
     const listeners: Array<{ type: string; handler: (event: Record<string, unknown>) => void }> = [];
     const savedWindow = (globalThis as Record<string, unknown>).window;
     (globalThis as Record<string, unknown>).window = {
@@ -766,7 +792,11 @@ describe("desktop primary actions", () => {
       const root = await mount();
       const keydown = () => listeners.find(item => item.type === "keydown")!.handler;
 
-      // ContentEditable and terminal/dialog targets must not trigger create.
+      // Editable inputs, contentEditable, and terminal/dialog targets must not trigger create.
+      const inputEvent = { key: "n", target: { tagName: "INPUT", isContentEditable: false, closest: () => null }, preventDefault: vi.fn() };
+      await act(async () => keydown()(inputEvent));
+      expect(inputEvent.preventDefault).not.toHaveBeenCalled();
+
       const editableEvent = { key: "n", target: { tagName: "DIV", isContentEditable: true, closest: () => null }, preventDefault: vi.fn() };
       await act(async () => keydown()(editableEvent));
       expect(editableEvent.preventDefault).not.toHaveBeenCalled();
@@ -782,12 +812,15 @@ describe("desktop primary actions", () => {
       await act(async () => { moreModal.props.onOpenChange(false); });
       expect(listeners.some(item => item.type === "keydown")).toBe(true);
 
-      // Switching kind to 灵感 and pressing n opens 新建灵感 (no stale closure).
-      await press(root, "灵感");
-      const openIdea = { key: "n", target: { tagName: "DIV", isContentEditable: false, closest: () => null }, preventDefault: vi.fn() };
-      await act(async () => keydown()(openIdea));
-      expect(openIdea.preventDefault).toHaveBeenCalledTimes(1);
-      expect(texts(root)).toContain("新建灵感");
+      // Switching view to 收集箱 and pressing n opens create preset to status="inbox" (no stale closure).
+      await press(root, "收集箱");
+      const openInboxTask = { key: "n", target: { tagName: "DIV", isContentEditable: false, closest: () => null }, preventDefault: vi.fn() };
+      await act(async () => keydown()(openInboxTask));
+      expect(openInboxTask.preventDefault).toHaveBeenCalledTimes(1);
+      await act(async () => { root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文").props.onChangeText("快捷键收集箱想法"); });
+      await press(root, "创建");
+      await advance(0);
+      expect(writes().at(-1)!.input.operation).toMatchObject({ type: "create", fields: { kind: "task", status: "inbox", title: "快捷键收集箱想法" } });
     } finally {
       await act(async () => renderer?.unmount());
       if (savedWindow === undefined) delete (globalThis as Record<string, unknown>).window;
@@ -831,28 +864,39 @@ describe("minimal settings and filter entry points", () => {
     expect(texts(root)).toContain("为任务分类归属，并配置默认关联的代码仓库。");
   });
 
-  it("uses the unified four view names and matching line icons", async () => {
+  it("uses the unified four Notion view names, standalone Prompt Library entry, and matching line icons", async () => {
     expect(KIND_LABELS).toEqual({ task: "任务", prompt: "指令", idea: "灵感" });
     expect(KIND_ICONS).toEqual({ task: "CheckSquare", prompt: "Terminal", idea: "Lightbulb" });
     expect(t("designLibrary.title")).toBe("设计");
+    const desktop = await mount(false);
+    expect(pressables(desktop, "大纲树")).toHaveLength(1);
+    expect(pressables(desktop, "看板")).toHaveLength(2); // top 4-view switcher + board layout toggle
+    expect(pressables(desktop, "收集箱")).toHaveLength(1);
+    expect(pressables(desktop, "设计")).toHaveLength(1);
+    expect(desktop.find(node => is(node, "Pressable") && node.props.testID === "prompt-library-button")).toBeDefined();
+    await act(async () => renderer.unmount());
+
     const root = await mount(true);
-    await press(root, "内容类型");
+    await press(root, "视图切换");
     const icons = root.findAll(node => is(node, "Icon")).map(node => node.props.name);
-    expect(icons).toEqual(expect.arrayContaining(["CheckSquare", "LayoutGrid", "Lightbulb", "Terminal"]));
+    expect(icons).toEqual(expect.arrayContaining(["ListTree", "Columns3", "Inbox", "LayoutGrid", "Terminal"]));
   });
 
   it("shows the view switch on phones, fills the search row and keeps the more menu to two tidy groups", async () => {
     const root = await mount(true);
-    await press(root, "内容类型");
-    await press(root, "灵感 (0)");
-    expect(root.find(node => is(node, "TextInput") && node.props.placeholder === "搜索灵感")).toBeDefined();
+    await press(root, "视图切换");
+    await press(root, "收集箱 (0)");
+    expect(root.find(node => is(node, "TextInput") && node.props.placeholder === "搜索收集箱")).toBeDefined();
 
+    await press(root, "视图切换");
+    await press(root, "看板 (1)");
     await press(root, "更多操作");
     const menu = texts(root).join("\n");
     expect(menu).toContain("归档");
     expect(menu).toContain("已完成");
     expect(menu).toContain("回收站");
     expect(menu).toContain("工具");
+    expect(menu).toContain("指令库 (0)");
     expect(menu).toContain("项目管理");
     expect(menu).toContain("多选");
     expect(menu).toContain("分享管理");
@@ -860,7 +904,6 @@ describe("minimal settings and filter entry points", () => {
     expect(menu).not.toContain("工具与设置");
     expect(menu).not.toContain("视图类型");
     expect(menu).not.toContain("灵感 (");
-    expect(menu).not.toContain("指令 (");
     expect(menu).not.toContain("存储与保留");
   });
 
@@ -915,7 +958,10 @@ describe("project scope and quick filters", () => {
     expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-all").props.accessibilityState).toMatchObject({ selected: true });
     await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git").props.onPress());
     expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git").props.accessibilityState).toMatchObject({ selected: true });
-    await press(root, "任务");
+    await press(root, "看板");
+    await advance(0);
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git").props.accessibilityState).toMatchObject({ selected: true });
+    await press(root, "大纲树");
     await advance(0);
     expect(root.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git").props.accessibilityState).toMatchObject({ selected: true });
     await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "quick-clear").props.onPress());
@@ -1006,5 +1052,143 @@ describe("project scope and quick filters", () => {
     expect(host.toasts.at(-1)).toBe("分享链接已生成并复制到剪贴板");
     // Does not open the single-design modal when clipboard copy succeeds.
     expect(root.findAll(node => is(node, "Modal") && node.props.title === "分享设计")).toHaveLength(0);
+  });
+});
+
+describe("Notion multi-view workbench", () => {
+  it("switches across Outline, Board, Inbox, and Designs and routes standalone Prompt Library via openScreen", async () => {
+    const openScreen = vi.fn();
+    host.handlers.set("project-notes.design-library.list", async () => ({ designs: [], attachedReports: [] }));
+    const root = await mount(false, { openScreen });
+
+    expect(root.findAll(node => node.props.testID === "board-mode-bar")).toHaveLength(1);
+    await press(root, "大纲树");
+    await advance(0);
+    expect(root.findAll(node => node.props.testID === "work-tree-view")).toHaveLength(1);
+    await press(root, "收集箱");
+    await advance(0);
+    expect(root.findAll(node => node.props.testID === "inbox-view")).toHaveLength(1);
+    await press(root, "设计");
+    await advance(0);
+    expect(root.findAll(node => node.props.testID === "inbox-view")).toHaveLength(0);
+    await press(root, "看板");
+    await advance(0);
+    expect(root.findAll(node => node.props.testID === "board-mode-bar")).toHaveLength(1);
+
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "prompt-library-button").props.onPress());
+    expect(openScreen).toHaveBeenCalledWith({ screenId: "prompts" });
+  });
+
+  it("toggles board dual-mode between 仅顶层 (with Rollup) and 打平全部 (with parent breadcrumb)", async () => {
+    const parentId = "11111111-1111-4111-8111-111111111111";
+    const childDoneId = "22222222-2222-4222-8222-222222222222";
+    const childTodoId = "33333333-3333-4333-8333-333333333333";
+    const base = board(1).items[0]!;
+    serverBoard = {
+      projectId: "prj_git",
+      revision: 1,
+      items: [
+        { ...base, id: parentId, parentId: null, title: "支付改造", status: "doing" },
+        { ...base, id: childDoneId, parentId, title: "弱网重试条", status: "done" },
+        { ...base, id: childTodoId, parentId, title: "幂等键校验", status: "todo" },
+      ],
+    };
+    const root = await mount();
+    await layoutRootTo(root, 1200);
+
+    // Default 仅顶层: only parent card shows on board, carrying Rollup subtask progress pill.
+    expect(texts(root)).toContain("支付改造");
+    expect(texts(root)).not.toContain("弱网重试条");
+    expect(texts(root)).not.toContain("幂等键校验");
+    const rollup = root.find(node => node.props.testID === "rollup-pill");
+    expect(texts(rollup)).toContain("1/2 子任务");
+
+    // Switch to 打平全部: child tasks surface on board with "上级：支付改造" breadcrumb.
+    await press(root, "打平全部");
+    await advance(0);
+    expect(texts(root)).toContain("弱网重试条");
+    expect(texts(root)).toContain("幂等键校验");
+    const crumb = root.find(node => node.props.testID === `note-parent-crumb-${childTodoId}`);
+    expect(texts(crumb)).toContain("上级：支付改造");
+
+    // Switching back to 仅顶层 hides children again.
+    await press(root, "仅顶层");
+    await advance(0);
+    expect(texts(root)).not.toContain("幂等键校验");
+  });
+
+  it("captures an inbox node on Enter and promotes it to To do in place via 排进待办", async () => {
+    applyWrites();
+    const root = await mount();
+    await press(root, "收集箱");
+    await advance(0);
+    const input = () => root.find(node => is(node, "TextInput") && node.props.testID === "inbox-quick-input");
+    await act(async () => { input().props.onChangeText("随手记一条新灵感"); });
+    await act(async () => { await input().props.onSubmitEditing(); });
+    await advance(0);
+
+    expect(writes()).toHaveLength(1);
+    expect(writes()[0]!.input.operation).toMatchObject({
+      type: "create",
+      fields: { kind: "task", status: "inbox", title: "随手记一条新灵感" },
+    });
+    expect(host.toasts).toContain("已收进收集箱");
+    expect(input().props.value).toBe("");
+
+    const createdId = "7a1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+    expect(root.find(node => node.props.testID === `inbox-card-${createdId}`)).toBeDefined();
+    await act(async () => {
+      root.find(node => is(node, "Pressable") && node.props.testID === `inbox-to-todo-${createdId}`).props.onPress();
+    });
+    await advance(0);
+
+    expect(writes()).toHaveLength(2);
+    expect(writes()[1]!.input.operation).toMatchObject({
+      type: "update",
+      id: createdId,
+      expectedRevision: 1,
+      fields: { status: "todo" },
+    });
+    expect(host.toasts).toContain("已排进待办");
+    expect(root.findAll(node => node.props.testID === `inbox-card-${createdId}`)).toHaveLength(0);
+    await press(root, "看板");
+    await advance(0);
+    expect(texts(root)).toContain("随手记一条新灵感");
+  });
+
+  it("opens docked Side Peek on wide desktop (>= 960px) without covering the board, and keeps compact fullscreen + chips on phones", async () => {
+    const root = await mount(false);
+    await layoutRootTo(root, 1200);
+
+    await press(root, "上线检查");
+    await advance(0);
+    // Wide desktop renders right-docked Side Peek while the board stays live beside it and WideSheet stays closed.
+    expect(root.findAll(node => node.props.testID === "side-peek-panel")).toHaveLength(1);
+    expect(root.findAllByType(WideSheet).some(node => node.props.open)).toBe(false);
+    expect(root.find(node => is(node, "View") && node.props.testID === `note-status-${itemId}`)).toBeDefined();
+
+    // Expand to WideSheet and dock back to Side Peek.
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "side-peek-expand").props.onPress());
+    expect(root.findAll(node => node.props.testID === "side-peek-panel")).toHaveLength(0);
+    expect(root.findAllByType(WideSheet).some(node => node.props.open)).toBe(true);
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "side-peek-dock").props.onPress());
+    expect(root.findAll(node => node.props.testID === "side-peek-panel")).toHaveLength(1);
+    await act(async () => root.find(node => is(node, "Pressable") && node.props.testID === "side-peek-close").props.onPress());
+    expect(root.findAll(node => node.props.testID === "side-peek-panel")).toHaveLength(0);
+    await act(async () => renderer.unmount());
+
+    // Compact phone layout keeps project + quick filter chips intact and opens fullscreen compact-detail instead of Side Peek.
+    const phone = await mount(true);
+    await layoutRootTo(phone, 390, 844);
+    expect(phone.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-all")).toBeDefined();
+    expect(phone.find(node => is(node, "Pressable") && node.props.testID === "filter-pool-prj_git")).toBeDefined();
+    expect(phone.find(node => node.props.testID === "quick-needs")).toBeDefined();
+    expect(phone.find(node => node.props.testID === "filter-worktype-bug")).toBeDefined();
+    expect(phone.find(node => node.props.testID === "filter-priority-high")).toBeDefined();
+    await press(phone, "待办");
+    await press(phone, "上线检查");
+    await advance(0);
+    expect(phone.findAll(node => node.props.testID === "side-peek-panel")).toHaveLength(0);
+    expect(phone.findAll(node => node.props.testID === "compact-detail")).toHaveLength(1);
   });
 });

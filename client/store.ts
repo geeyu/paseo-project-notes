@@ -2,6 +2,7 @@ import { createContext, createElement, useCallback, useContext, useMemo, useSync
 import { workTypeOf } from "../shared/organize";
 import type { BoardItem, NoteKind } from "../shared/schema";
 import type { WorkflowConfig } from "../shared/workflows";
+import { readPref, writePref } from "./prefs";
 
 /** The one shared filter state of the board, list and search results. */
 export interface NotesFilters {
@@ -115,7 +116,7 @@ export interface NotesUiStore {
 function readPersisted(): NotesUiState {
   const fallback: NotesUiState = { filters: defaultNotesFilters(), search: "" };
   try {
-    const raw = globalThis.localStorage?.getItem(NOTES_FILTERS_STORAGE_KEY);
+    const raw = readPref(NOTES_FILTERS_STORAGE_KEY).value;
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as { filters?: unknown; search?: unknown };
     return {
@@ -128,7 +129,7 @@ function readPersisted(): NotesUiState {
 }
 
 function persist(state: NotesUiState) {
-  try { globalThis.localStorage?.setItem(NOTES_FILTERS_STORAGE_KEY, JSON.stringify(state)); } catch { /* storage unavailable: keep in memory */ }
+  try { writePref(NOTES_FILTERS_STORAGE_KEY, JSON.stringify(state)); } catch { /* storage unavailable: keep in memory */ }
 }
 
 /** One in-memory filter/search state per provider (or per module when none wraps the board). */

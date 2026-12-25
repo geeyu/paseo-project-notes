@@ -3,13 +3,14 @@ import { currentLanguage } from "../shared/i18n";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { cloneElement, useEffect, useState, type ReactElement } from "react";
-import { Modal, Icon, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { cloneElement, useEffect, useMemo, useState, type ReactElement } from "react";
+import { Modal, Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
 import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
-import { Banner, Button, Chip, EmptyState, aria, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
+import { ancestorChain, buildWorkTree, collectDescendantIds, flattenWorkTree, type WorkTreeRollup } from "../shared/tree";
+import { Banner, Button, Chip, EmptyState, IconButton, aria, fontSize, hairline, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha } from "./kit";
 import { AgentPickerList } from "./agent-picker";
-import { StatusSegmented, readableBody, type NoteActions } from "./ui";
+import { RollupPill, STATUS_LABELS, StatusGlyph, StatusSegmented, readableBody, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignListCard, designStatusList } from "./design";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
@@ -161,7 +162,7 @@ export function DetailMarkButtons({ theme, item, busy, size = "md", onUpdate }: 
  * Full text and core actions of one note: title and ownership meta → state-driven actions → task designs → body →
  * revision snapshots → sessions. Secondary and destructive actions live in the detail's top-right menu.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, tab: controlledTab, onTabChange }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, tab: controlledTab, onTabChange, allItems, onOpenItem, onCreateSubtask, onPromote, onDemote }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
@@ -192,6 +193,16 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   primaryFooter?: boolean;
   /** The board may own the tab so the phone footer can hide task controls while 设计稿 is showing. */
   tab?: "overview" | "designs"; onTabChange?: (tab: "overview" | "designs") => void;
+  /** Full item list for Notion-style breadcrumbs and nested sub-item tree rendering. */
+  allItems?: readonly BoardItem[];
+  /** Opens another item (e.g. an ancestor breadcrumb or a nested subtask) in place. */
+  onOpenItem?: (target: BoardItem) => void;
+  /** Creates a child subtask directly under the given parent task. */
+  onCreateSubtask?: (parent: BoardItem) => void;
+  /** Promotes an item one level up in the hierarchy. */
+  onPromote?: (target: BoardItem) => void;
+  /** Demotes an item under its preceding sibling. */
+  onDemote?: (target: BoardItem, orderedSiblingIds?: readonly string[]) => void;
 }) {
   const { colors } = theme, trashed = item.deletedAt !== null, grow = compact;
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -231,6 +242,58 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   const designs = designStatusList(design);
   const canCreateDesign = item.kind === "task" && !trashed;
   const showTabs = item.kind === "task" && !trashed;
+  const isWorkNode = item.kind === "task" || item.kind === "idea";
+  const isInboxNode = !trashed && isWorkNode && (item.status === "inbox" || item.kind === "idea");
+
+  const activeAll = useMemo(() => (allItems ?? []).filter(entry => entry.deletedAt === null), [allItems]);
+  const ancestors = useMemo(() => (allItems ? ancestorChain(allItems, item.id) : []), [allItems, item.id]);
+  const { subNodes, subRollup, siblingIdsByParent } = useMemo(() => {
+    if (!allItems || !isWorkNode) {
+      return { subNodes: [], subRollup: null as WorkTreeRollup | null, siblingIdsByParent: new Map<string, string[]>() };
+    }
+    const descIds = collectDescendantIds(activeAll, item.id);
+    if (descIds.size === 0) {
+      return { subNodes: [], subRollup: null as WorkTreeRollup | null, siblingIdsByParent: new Map<string, string[]>() };
+    }
+    const descendants = activeAll.filter(entry => descIds.has(entry.id));
+    const roots = buildWorkTree(descendants);
+    const flat = flattenWorkTree(roots);
+    const sibs = new Map<string, string[]>();
+    for (const node of flat) {
+      const pid = node.item.parentId ?? item.id;
+      const list = sibs.get(pid);
+      if (list) list.push(node.item.id);
+      else sibs.set(pid, [node.item.id]);
+    }
+    let done = 0, doing = 0, todo = 0, inbox = 0;
+    for (const entry of descendants) {
+      if (entry.status === "done") done++;
+      else if (entry.status === "doing") doing++;
+      else if (entry.status === "inbox") inbox++;
+      else todo++;
+    }
+    const total = descendants.length;
+    const rollup: WorkTreeRollup = {
+      totalDescendants: total,
+      doneDescendants: done,
+      doingDescendants: doing,
+      todoDescendants: todo,
+      inboxDescendants: inbox,
+      progressPct: total > 0 ? Math.round((done / total) * 100) : 0,
+      hasActiveDescendant: doing > 0 || todo > 0 || inbox > 0,
+    };
+    return { subNodes: flat, subRollup: rollup, siblingIdsByParent: sibs };
+  }, [allItems, activeAll, item.id, isWorkNode]);
+  const openSiblingOrChild = onOpenItem ?? actions.open;
+  const triggerCreateSubtask = onCreateSubtask ?? actions.createSubtask;
+  const triggerPromote = onPromote ?? actions.promote;
+  const triggerDemote = onDemote ?? actions.demote;
+  const moveFromInboxToTodo = () => {
+    if (busy) return;
+    if (actions.moveToTodo) { actions.moveToTodo(item); return; }
+    if (item.kind === "idea") actions.update(item, { kind: "task", status: "todo", workType: item.workType ?? "requirement" });
+    else actions.status(item, "todo");
+  };
 
   const projectLabel = poolName ?? project?.name ?? t("board.unnamedProject");
   const canMove = !trashed && (item.kind === "task" || item.kind === "idea") && Boolean(onFiling);
@@ -351,6 +414,28 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
 
   return <View style={{ gap: space.lg }}>
     <View style={{ gap: space.sm }}>
+      {ancestors.length > 0 ? <View testID="detail-breadcrumbs" accessibilityLabel={t("detail.breadcrumbsLabel")} style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}
+          contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+          {ancestors.map((ancestor, idx) => <View key={ancestor.id} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+            {idx > 0 ? <Icon name="ChevronRight" size={12} color={colors.foregroundMuted} /> : null}
+            <Pressable testID={`detail-breadcrumb-${ancestor.id}`} accessibilityRole="button" accessibilityLabel={ancestor.title}
+              onPress={() => openSiblingOrChild(ancestor)}
+              style={({ pressed }) => ({
+                flexDirection: "row", alignItems: "center", gap: 4,
+                minHeight: compact ? 36 : 24, maxWidth: 180, paddingHorizontal: 6, borderRadius: radius.sm,
+                backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                borderWidth: hairline, borderColor: colors.border,
+              })}>
+              <StatusGlyph theme={theme} status={ancestor.status} size={11} />
+              <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{ancestor.title}</Text>
+            </Pressable>
+          </View>)}
+          <Icon name="ChevronRight" size={12} color={colors.foregroundMuted} />
+          <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.meta, fontWeight: "600", maxWidth: 160 }}>{item.title}</Text>
+        </ScrollView>
+        {!trashed && triggerPromote && item.parentId ? <IconButton theme={theme} icon="ArrowUpLeft" size="sm" label={t("treeView.promote")} disabled={busy} onPress={() => triggerPromote(item)} /> : null}
+      </View> : null}
       <View style={{ gap: space.xs }}>
         <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
           <Text selectable style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.heading, lineHeight: 25, fontWeight: "600" }}>{item.title}</Text>
@@ -374,7 +459,20 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
           {!trashed && quick && item.kind === "prompt" ? <Chip theme={theme} icon="Zap" label={quick.on ? t("detail.quickOn") : t("detail.quickOff")} selected={quick.on} tone={quick.on ? "violet" : undefined} onPress={() => { if (!busy) quick.toggle(); }} /> : null}
         </View>
       </View>
-      {item.kind === "task" && !trashed ? <StatusSegmented theme={theme} value={item.status} onChange={status => { if (status !== item.status && !busy) actions.status(item, status); }} /> : null}
+      {isWorkNode && !trashed ? <StatusSegmented theme={theme} value={item.kind === "idea" && item.status === "todo" ? "inbox" : item.status} includeInbox compact={compact}
+        onChange={status => {
+          if (busy) return;
+          if (item.kind === "idea" && status !== "inbox") {
+            actions.update(item, { kind: "task", status, workType: item.workType ?? "requirement" });
+            return;
+          }
+          if (status !== item.status) actions.status(item, status);
+        }} /> : null}
+      {isInboxNode ? <View testID="detail-inbox-shortcut" style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+        <Icon name="Inbox" size={14} color={colors.foregroundMuted} />
+        <Text style={{ flex: 1, minWidth: 140, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{t("detail.inboxBannerHint")}</Text>
+        <Button theme={theme} label={t("detail.moveInboxToTodo")} icon="CheckSquare" size="sm" variant="primary" disabled={busy} onPress={moveFromInboxToTodo} />
+      </View> : null}
       {showTabs ? <View accessibilityRole="tablist" accessibilityLabel={t("detail.tabsLabel")} testID="detail-tabs" style={{ flexDirection: "row", padding: 3, gap: space.xxs, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
         {([
           { key: "overview" as const, label: t("detail.tabOverview") },
@@ -455,6 +553,61 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.noBody")}</Text>}
       <NoteFiles theme={theme} body={item.body} hostId={hostId} />
     </View>
+    {!trashed && isWorkNode && (allItems !== undefined || triggerCreateSubtask) ? <View testID="detail-subtasks" style={{ padding: space.md, gap: space.sm, borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
+        <Icon name="ListTree" size={15} color={toneColor(theme, "accent", "mark")} />
+        <Text style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{t("detail.subtasksTitle")}</Text>
+        {subRollup ? <RollupPill theme={theme} rollup={subRollup} showPercent compact={compact} /> : null}
+        <View style={{ flex: 1 }} />
+        {triggerCreateSubtask ? <Button theme={theme} label={t("detail.addSubtask")} icon="Plus" size="sm" variant="ghost" disabled={busy} onPress={() => triggerCreateSubtask(item)} /> : null}
+      </View>
+      {subRollup && subRollup.totalDescendants > 0 ? <View style={{ height: 5, borderRadius: 3, backgroundColor: withAlpha(colors.foreground, isDarkTheme(theme) ? 0.14 : 0.1), overflow: "hidden" }}>
+        <View style={{ width: `${Math.max(0, Math.min(100, subRollup.progressPct))}%`, height: "100%", borderRadius: 3, backgroundColor: subRollup.progressPct >= 100 ? toneColor(theme, "success", "mark") : toneColor(theme, "info", "mark") }} />
+      </View> : null}
+      {subNodes.length > 0 ? <View style={{ gap: 4 }}>
+        {subNodes.map(node => {
+          const child = node.item;
+          const childDone = child.status === "done";
+          const indent = Math.min(node.depth, compact ? 3 : 6) * (compact ? 10 : 14);
+          const pid = child.parentId ?? item.id;
+          const siblings = siblingIdsByParent.get(pid) ?? [];
+          const canDemote = Boolean(triggerDemote && siblings.indexOf(child.id) > 0);
+          return <View key={child.id} testID={`detail-subtask-${child.id}`} style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingLeft: indent, paddingRight: space.xs, minHeight: compact ? 44 : 34, borderRadius: radius.md, backgroundColor: colors.surface0, borderWidth: hairline, borderColor: colors.border }}>
+            <Pressable accessibilityRole="button" accessibilityLabel={t("treeView.cycleStatus", { title: child.title })} disabled={busy}
+              onPress={() => actions.status(child, childDone ? "todo" : "done")}
+              style={{ width: compact ? 40 : 28, minHeight: compact ? 40 : 28, alignItems: "center", justifyContent: "center" }}>
+              <StatusGlyph theme={theme} status={child.status} size={15} />
+            </Pressable>
+            <Pressable accessibilityRole="button" accessibilityLabel={child.title} onPress={() => openSiblingOrChild(child)}
+              style={({ pressed }) => ({ flex: 1, minWidth: 0, paddingVertical: 6, opacity: pressed ? 0.7 : 1 })}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+                <Text numberOfLines={compact ? 2 : 1} style={{ flexShrink: 1, minWidth: 0, color: childDone ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.small, fontWeight: "500", textDecorationLine: childDone ? "line-through" : "none" }}>
+                  {child.title}
+                </Text>
+                {node.rollup.totalDescendants > 0 ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
+                  {`${node.rollup.doneDescendants}/${node.rollup.totalDescendants}`}
+                </Text> : null}
+              </View>
+            </Pressable>
+            {!compact ? <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
+              {triggerPromote ? <IconButton theme={theme} icon="ArrowLeftToLine" size="sm" label={t("treeView.promote")} disabled={busy} onPress={() => triggerPromote(child)} /> : null}
+              {canDemote && triggerDemote ? <IconButton theme={theme} icon="ArrowRightToLine" size="sm" label={t("treeView.demote")} disabled={busy} onPress={() => triggerDemote(child, siblings)} /> : null}
+              <IconButton theme={theme} icon="ChevronRight" size="sm" label={STATUS_LABELS[child.status]} onPress={() => openSiblingOrChild(child)} />
+            </View> : <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />}
+          </View>;
+        })}
+      </View> : <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 18 }}>{t("detail.noSubtasks")}</Text>}
+      {triggerCreateSubtask ? <Pressable testID="detail-add-subtask-footer" accessibilityRole="button" accessibilityLabel={t("detail.addSubtask")} disabled={busy}
+        onPress={() => triggerCreateSubtask(item)}
+        style={({ pressed }) => ({
+          flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 1,
+          minHeight: compact ? 44 : 32, borderRadius: radius.md, borderWidth: 1, borderStyle: "dashed",
+          borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface0, opacity: busy ? 0.5 : 1,
+        })}>
+        <Icon name="Plus" size={14} color={colors.foregroundMuted} />
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "500" }}>{t("detail.addSubtask")}</Text>
+      </Pressable> : null}
+    </View> : null}
     {quick?.on && item.kind === "prompt" && !trashed ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}>{quick.template ? t("detail.quickTemplateHint") : t("detail.quickHint")}</Text> : null}
     {item.historyCount ? <View style={{ gap: space.sm }}>
       <Button theme={theme} label={historyOpen ? t("detail.collapseHistory") : t("detail.historySummary", { count: item.historyCount })} icon="History" onPress={() => setHistoryOpen(value => !value)} />

@@ -221,7 +221,7 @@ function formatTime(value: string): string {
 }
 
 const kindLabel = (kind: NoteFields["kind"]) => ({ task: t("cli.kindTask"), prompt: t("cli.kindPrompt"), idea: t("cli.kindIdea") })[kind];
-const statusLabel = (status: NoteFields["status"]) => ({ todo: t("cli.statusTodo"), doing: t("cli.statusDoing"), done: t("cli.statusDone") })[status];
+const statusLabel = (status: NoteFields["status"]) => ({ inbox: t("serverStore.inbox"), todo: t("cli.statusTodo"), doing: t("cli.statusDoing"), done: t("cli.statusDone") })[status];
 
 /** `--due today|tomorrow|+N|YYYY-MM-DD`; an empty value clears the deadline, omitting the flag leaves it alone. */
 function parseDue(raw: string | undefined): string | null | undefined {

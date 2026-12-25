@@ -1,4 +1,5 @@
 import { t } from "../shared/text";
+import { t as i18nT } from "../shared/i18n";
 import { createHash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { mkdir, open, readdir, readFile, stat, unlink } from "node:fs/promises";
@@ -44,11 +45,12 @@ import {
   bindNewWorkspace,
   bindWorkspace,
   draftFromAgent as buildDraftFromAgent,
+  syntheticLinkLaunchId,
   unbindWorkspace,
   type LaunchBindRuntime,
 } from "./launch-bind";
 
-export { agentPresets, clearProviderCatalogs, loadLaunchOptions, type AgentPreset };
+export { agentPresets, clearProviderCatalogs, loadLaunchOptions, syntheticLinkLaunchId, type AgentPreset };
 
 type Paseo = PluginHandlerContext["paseo"];
 const journalSchema = launchReceiptSchema.omit({ replayed: true }).extend({
@@ -75,7 +77,13 @@ function attachmentText(attachment: Attachment): string {
 
 function sourceAttachment(note: BoardItem, projectName: string) {
   // The task is the user's edited prompt. Source metadata must not reintroduce deleted note content.
-  const lines = [t("serverLaunch.sourceText", { id: note.id, project: projectName, title: note.title, status: { todo: t("serverLaunch.todo"), doing: t("serverLaunch.doing"), done: t("serverLaunch.done") }[note.status], priority: note.priority === "high" ? t("serverLaunch.yes") : t("serverLaunch.no") })];
+  const statusLabel = {
+    inbox: i18nT("serverLaunch.statusInbox") || "Inbox",
+    todo: t("serverLaunch.todo"),
+    doing: t("serverLaunch.doing"),
+    done: t("serverLaunch.done"),
+  }[note.status];
+  const lines = [t("serverLaunch.sourceText", { id: note.id, project: projectName, title: note.title, status: statusLabel, priority: note.priority === "high" ? t("serverLaunch.yes") : t("serverLaunch.no") })];
   return { type: "text" as const, mimeType: "text/plain" as const, contextKind: "project-notes", title: t("serverLaunch.sourceTitle", { id: note.id.slice(0, 8), title: note.title }), text: lines.join("\n") };
 }
 
@@ -122,7 +130,10 @@ export class LaunchService {
     private readonly options: LaunchServiceOptions = {},
   ) {
     this.spaces = options.spaces ?? new SpacesService();
-    this.links = options.links ?? new LinkStore();
+    const defaultLinksFile = path.basename(this.root) === "launches"
+      ? path.join(path.dirname(this.root), "links.json")
+      : path.join(this.root, "links.json");
+    this.links = options.links ?? new LinkStore({ file: defaultLinksFile });
     this.bindRuntime = {
       boards: this.boards,
       links: this.links,
@@ -802,12 +813,50 @@ export class LaunchService {
   }
 
   /**
-   * Launch records for task cards (every note, newest first) or one note's detail (`itemId`). Reads only this plugin's
-   * own small record files: regular files, no symbolic links, at most 64 KiB, parsed again only after they change.
+   * Launch records for task cards (every note, newest first) or one note's detail (`itemId`). Unifies launch journals
+   * (`launches/*.json`) with `links.json` (`space_task` edges) into one ledger so Agent-created tasks bound in a Space
+   * surface automatically across cards, task details, SpacePanel, and DesignStatusService.
    */
   async records(options: { itemId?: string; paseo?: Paseo } = {}): Promise<{ revision: string; records: LaunchRecord[]; agents?: LaunchAgent[] }> {
     // A launch this process no longer runs (a reload or crash cut it short) is uncertain, as status() would report it.
-    const records = (await this.scanRecords()).map(record => PENDING_STAGES.has(record.stage) && !this.active.has(record.launchId) && !this.accepting.has(record.launchId) ? { ...record, stage: "uncertain" as const } : record);
+    const [scanned, spaceTaskEdges] = await Promise.all([
+      this.scanRecords(),
+      this.links.list({ relation: "space_task" }).catch(() => []),
+    ]);
+    const journalRecords = scanned.map(record =>
+      PENDING_STAGES.has(record.stage) && !this.active.has(record.launchId) && !this.accepting.has(record.launchId)
+        ? { ...record, stage: "uncertain" as const }
+        : record,
+    );
+    const coveredPairs = new Set<string>();
+    for (const record of journalRecords) {
+      if (record.workspaceId && record.itemId) {
+        coveredPairs.add(`${record.workspaceId}\0${record.itemId}`);
+      }
+    }
+    const synthetic: LaunchRecord[] = [];
+    for (const edge of spaceTaskEdges) {
+      const workspaceId = edge.fromId;
+      const taskId = edge.toId;
+      if (!workspaceId || !taskId) continue;
+      const pairKey = `${workspaceId}\0${taskId}`;
+      if (coveredPairs.has(pairKey)) continue;
+      coveredPairs.add(pairKey);
+      synthetic.push({
+        launchId: syntheticLinkLaunchId(workspaceId, taskId),
+        itemId: taskId,
+        stage: "started",
+        workspaceId,
+        agentId: null,
+        error: null,
+        at: edge.createdAt,
+        archivedAt: null,
+        bound: true,
+      });
+    }
+    const records = synthetic.length > 0
+      ? [...journalRecords, ...synthetic].sort((a, b) => b.at.localeCompare(a.at) || a.launchId.localeCompare(b.launchId))
+      : journalRecords;
     const revision = createHash("sha256").update(JSON.stringify(records)).digest("hex").slice(0, 16);
     if (!options.itemId) return { revision, records: records.filter(record => record.itemId !== null).slice(0, MAX_LISTED_RECORDS) };
     const agents = options.paseo ? await this.itemAgents(options.paseo, options.itemId) : [];

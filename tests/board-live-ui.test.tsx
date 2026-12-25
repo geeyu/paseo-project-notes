@@ -30,6 +30,7 @@ vi.mock("@getpaseo/plugin/client", () => {
     usePaseo: () => ({ agents: { ref: () => ({ send: async () => undefined }) } }),
     useWorkspace: () => null,
     useAgent: () => null,
+    useComposers: () => [],
     useRpc: (contract: PluginRpcContract) => {
       if (!cache.has(contract.name)) cache.set(contract.name, async (input: unknown) => {
         const parsed = await contract.input.parseAsync(input);
@@ -118,6 +119,10 @@ beforeEach(() => {
   host.appState.currentState = "active"; host.calls.length = 0; host.handlers.clear(); host.toasts.length = 0; navigation.openAgent.mockReset();
   serverBoard = { projectId: "prj_git", revision: 1, items: [note({})] };
   host.handlers.set("project-notes.dashboard", async input => dashboard(input));
+  host.handlers.set("project-notes.prompts.read", async () => ({ version: 1, revision: 1, prompts: [] }));
+  host.handlers.set("project-notes.deferred.list", async () => []);
+  host.handlers.set("project-notes.composer.capabilities", async () => ({ steerableProviders: [], slashSteerableProviders: [] }));
+  host.handlers.set("settings.quick-prompts.read", async () => ({ status: "ready", revision: "rev-q1", values: { prompts: [] } }));
   host.handlers.set("project-notes.taxonomy.read", async () => ({ revision: 1, pools: [], filters: [] }));
   host.handlers.set("project-notes.design-status", async (input: { itemIds: string[] }) => Object.fromEntries(input.itemIds.map(id => [id, id === taskId ? { branch: "main", commit: "0123456789abcdef", updatedAt: now } : null])));
   host.handlers.set("project-notes.workflows.read", async () => ({ revision: 1, config: { version: 1, space: { mode: "per-pool", isolation: "local", concurrent: 1, title: "{{pool.name}}" }, roles: {}, skills: { roots: [], default: [] }, workflows: { default: "direct", items: { direct: { name: "direct", stages: [{ id: "implement", role: "orchestrator", skills: [], syncNote: true }] } } }, templates: { task: "{title}", syncNote: "", analyze: "" } } }));
@@ -136,7 +141,7 @@ describe("task cards follow the agents their notes started", () => {
     expect(texts(root)).not.toContain("另");
     // One records read for the board; never a timeline or a per-agent read.
     expect(calls("project-notes.launches")).toEqual([{}]);
-    expect(host.calls.map(call => call.method).filter(method => !["project-notes.dashboard", "project-notes.design-status", "project-notes.design-library.list", "project-notes.launches", "project-notes.taxonomy.read", "project-notes.workflows.read", "project-notes.space-panel", "project-notes.space.inbox"].includes(method))).toEqual([]);
+    expect(host.calls.map(call => call.method).filter(method => !["project-notes.dashboard", "project-notes.prompts.read", "project-notes.design-status", "project-notes.design-library.list", "project-notes.launches", "project-notes.taxonomy.read", "project-notes.workflows.read", "project-notes.space-panel", "project-notes.space.inbox"].includes(method))).toEqual([]);
     await press(root, /^打开 Agent（运行中/);
     expect(navigation.openAgent).toHaveBeenCalledWith({ agentId: "agent-1", serverId: "srv-1" });
     // The agent waits for an approval: amber 等你处理.
@@ -199,19 +204,38 @@ describe("one-tap prompts on the board", () => {
   const entry = (patch: Partial<QuickEntry> = {}): QuickEntry => ({ projectId: "prj_git", itemId: promptId, label: "跑测试并修复", template: false, hidden: false, revision: 1, ...patch });
   const saving = () => host.handlers.set("settings.quick-prompts.write", async input => ({ status: "saved", revision: "rev-q2", values: input.values }));
 
-  it("adds a prompt from its detail and shows the list above the prompts", async () => {
-    serverBoard = { projectId: "prj_git", revision: 1, items: [prompt()] };
+  it("toggles one-tap send from the standalone PromptStore library and opens the manager from the menu", async () => {
+    const storePrompt = { id: promptId, title: "跑测试并修复", body: "运行全部测试，修好失败的用例。", tags: [], pinned: false, revision: 1, createdAt: now, updatedAt: now, deletedAt: null };
+    host.handlers.set("project-notes.prompts.read", async () => ({ version: 1, revision: 1, prompts: [storePrompt] }));
+    const quick = fakeQuick([]);
+    host.handlers.set("settings.quick-prompts.read", async () => ({ status: "ready", revision: quick.revision()!, values: { prompts: quick.entries() } }));
     saving();
-    const root = await mount({ directory: fakeDirectory([]).directory, quick: fakeQuick([]) }, { view: "quick" });
-    // Opened from the pill's 「管理一键发送…」: the prompts with the manager open.
+
+    // Opened from the pill's 「管理一键发送…」: QuickManager opens immediately.
+    const root = await mount({ directory: fakeDirectory([]).directory, quick }, { view: "quick" });
     expect(texts(root)).toContain("还没有一键发送的指令");
-    await press(root, "管理一键发送，当前 0 条");
-    await press(root, "跑测试并修复");
-    await press(root, "一键发送");
-    expect(calls("settings.quick-prompts.write")).toEqual([{ revision: "rev-q1", values: { prompts: [entry()] } }]);
-    expect(host.toasts).toContain("已加入一键发送");
-    expect(labels(root)).toContain("一键发送已开");
-    expect(texts(root)).toContain("已显示在每个 Agent 的输入框上方，点按即发；会打断回合或取消审批时先问你。");
+    await act(async () => renderer.unmount());
+
+    // Open the standalone Prompt Library from the toolbar and toggle one-tap send on a PromptStore item.
+    const boardRoot = await mount({ directory: fakeDirectory([]).directory, quick });
+    await press(boardRoot, "指令库");
+    await advance(0);
+    expect(texts(boardRoot)).toContain("跑测试并修复");
+    await press(boardRoot, "设为一键发送");
+    await advance(0);
+    expect(calls("settings.quick-prompts.write")).toEqual([{
+      revision: "rev-q1",
+      values: { prompts: [entry({ projectId: "__inbox__" })] },
+    }]);
+    expect(host.toasts).toContain("已设一键发送");
+    expect(labels(boardRoot)).toContain("已设一键发送");
+
+    // Closing Prompt Library and opening 一键发送 from 更多操作 shows the saved entry in QuickManager.
+    await press(boardRoot, "关闭");
+    await press(boardRoot, "更多操作");
+    await press(boardRoot, "一键发送");
+    await advance(0);
+    expect(texts(boardRoot)).toContain("跑测试并修复");
   });
 
   it("moves and removes entries in the manager, and asks to fill in a prompt with variables", async () => {

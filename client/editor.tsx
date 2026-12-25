@@ -30,6 +30,7 @@ export function editorFor(item: BoardItem): Editor {
       status: item.status,
       priority: item.priority,
       pinned: item.pinned,
+      parentId: item.parentId ?? null,
       ...(item.due !== undefined ? { due: item.due } : {}),
       ...(item.tags !== undefined ? { tags: item.tags } : {}),
       ...(item.source !== undefined ? { source: item.source } : {}),
@@ -48,8 +49,15 @@ const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.tas
  * New / edit form for a bounded sheet body (Modal.Content scrollable={false}): the fields scroll on their own and
  * 保存 stays pinned — above the keyboard on phones, in the footer on desktop. The project is fixed after creation.
  */
-export function EditorForm({ theme, hostId, editor, poolName, busy, compact, error, changedElsewhere, pools = [], repos = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCopyDraft, onLoadLatest }: {
-  theme: PluginTheme; hostId: string; editor: Editor; poolName?: string; busy: boolean; compact: boolean; error: string | null; changedElsewhere: boolean;
+export function EditorForm({ theme, hostId, editor, poolName, parentLabel, submitLabel, startLabel: customStartLabel, busy, compact, error, changedElsewhere, pools = [], repos = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCopyDraft, onLoadLatest }: {
+  theme: PluginTheme; hostId: string; editor: Editor; poolName?: string;
+  /** Optional parent WorkNode title shown as a context bar when creating/editing a subtask. */
+  parentLabel?: string;
+  /** Optional custom submit button text (e.g. from TaskCreateSheet); defaults to editor.create / editor.save. */
+  submitLabel?: string;
+  /** Optional custom start button text; defaults to editor.createAndStart / editor.createAndStartDesign. */
+  startLabel?: string;
+  busy: boolean; compact: boolean; error: string | null; changedElsewhere: boolean;
   /** The library: a task is filed under one pool; the Paseo project only matters at launch. */
   pools?: readonly { id: string; name: string; repoIds?: readonly string[] }[];
   /** The repositories this note may start in: the pool's bound list, or the one fallback when it has none. */
@@ -195,9 +203,10 @@ export function EditorForm({ theme, hostId, editor, poolName, busy, compact, err
     </View>)}
   </View> : null;
   const canSave = !busy && !enhancing && !changedElsewhere && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
-  const startLabel = t(designFirst ? "editor.createAndStartDesign" : "editor.createAndStart");
+  const startLabel = customStartLabel ?? t(designFirst ? "editor.createAndStartDesign" : "editor.createAndStart");
+  const resolvedSubmitLabel = submitLabel ?? t(creating ? "editor.create" : "editor.save");
   const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={startLabel} icon="Play" variant="primary" busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields, designFirst ? "design-first" : undefined, profileId)} /> : null;
-  const save = <Button theme={theme} label={t(creating ? "editor.create" : "editor.save")} variant={start ? "secondary" : "primary"} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
+  const save = <Button theme={theme} label={resolvedSubmitLabel} variant={start ? "secondary" : "primary"} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
   // Edit mode keeps a single 保存 action; copying a draft only exists while creating.
   const copyDraft = creating ? <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" onPress={() => onCopyDraft(latest.current.fields)} /> : null;
   const cancel = <Button theme={theme} label={t("editor.cancel")} disabled={busy} onPress={onCancel} />;
@@ -213,6 +222,11 @@ export function EditorForm({ theme, hostId, editor, poolName, busy, compact, err
   return <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
     {compact && banners ? <View style={[bar, { borderBottomWidth: hairline }]}>{banners}</View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: compact ? space.sm + 2 : space.lg, padding: compact ? space.md : space.xl }}>
+      {parentLabel ? <View testID="editor-parent-banner" style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), backgroundColor: toneColor(theme, "accent", "soft") }}>
+        <Icon name="CornerDownRight" size={14} color={toneColor(theme, "accent", "mark")} />
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("editor.parentTaskLabel")}</Text>
+        <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>{parentLabel}</Text>
+      </View> : null}
       {creating && fields.kind === "task" ? <View style={{ gap: space.xs }}>
         <View style={{ flexDirection: "row", padding: 3, gap: space.xxs, alignSelf: "stretch", borderRadius: radius.md, backgroundColor: colors.surface2 }}>
           {([
@@ -319,7 +333,7 @@ export function EditorForm({ theme, hostId, editor, poolName, busy, compact, err
         </View> : null}
         {fields.kind === "task" && !creating ? <View style={{ gap: space.xs + 2 }}>
           <FieldLabel theme={theme}>{t("editor.status")}</FieldLabel>
-          <StatusSegmented theme={theme} value={fields.status} onChange={status => { if (!busy) update({ status }); }} />
+          <StatusSegmented theme={theme} value={fields.status} includeInbox compact={compact} onChange={status => { if (!busy) update({ status }); }} />
         </View> : null}
         <View style={{ gap: space.xs + 2 }}>
           <FieldLabel theme={theme}>{t("editor.marks")}</FieldLabel>
@@ -334,9 +348,9 @@ export function EditorForm({ theme, hostId, editor, poolName, busy, compact, err
     {compact ? <View style={[bar, { borderTopWidth: hairline, paddingHorizontal: space.lg, paddingVertical: space.sm }]}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         {creating && fields.kind === "task" ? <>
-          <Button theme={theme} label={t("editor.create")} variant="secondary" grow disabled={!canSave} onPress={() => onSave(latest.current.fields)} />
+          <Button theme={theme} label={resolvedSubmitLabel} variant="secondary" grow disabled={!canSave} onPress={() => onSave(latest.current.fields)} />
           {onStart ? <Button theme={theme} label={startLabel} icon="Play" variant="primary" grow busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields, designFirst ? "design-first" : undefined, profileId)} /> : null}
-        </> : <Button theme={theme} label={t(creating ? "editor.create" : "editor.save")} variant="primary" grow busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />}
+        </> : <Button theme={theme} label={resolvedSubmitLabel} variant="primary" grow busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />}
       </View>
     </View> : <View style={[bar, { borderTopWidth: hairline }]}>
       {banners}

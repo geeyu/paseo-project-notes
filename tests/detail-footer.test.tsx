@@ -324,9 +324,10 @@ describe("first-run onboarding", () => {
       await advance(0);
       expect(root.findAll(node => is(node, "Modal") && node.props.title === "首次使用引导").length).toBeGreaterThan(0);
       expect(texts(root)).toEqual(expect.arrayContaining(["项目管理", "新建第一条任务", "去配置项目", "先看看板"]));
-      // Duplicate dashed empty boxes are gone: each step action appears once, not repeated.
-      expect(root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "打开项目管理")).toHaveLength(1);
-      expect(root.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "新建任务")).toHaveLength(1);
+      const guide = root.find(node => is(node, "Modal") && node.props.title === "首次使用引导");
+      // Duplicate dashed empty boxes are gone: each step action appears once inside the guide, not repeated.
+      expect(guide.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "打开项目管理")).toHaveLength(1);
+      expect(guide.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "新建任务")).toHaveLength(1);
       const dialogText = texts(root).join("\n");
       expect(dialogText).not.toContain("角色");
       expect(dialogText).not.toContain("技能：");
@@ -354,5 +355,57 @@ describe("first-run onboarding", () => {
       await act(async () => renderer.unmount());
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe("detail ancestor breadcrumbs and subtask tree", () => {
+  it("renders nested subtasks with rollup progress, drills down with ancestor breadcrumbs, and opens the subtask editor", async () => {
+    const rootTaskId = "11111111-1111-4111-8111-111111111111";
+    const childDoneId = "22222222-2222-4222-8222-222222222222";
+    const grandChildId = "44444444-4444-4444-8444-444444444444";
+    serverBoard = {
+      projectId: "prj_git",
+      revision: 1,
+      items: [
+        task({ id: rootTaskId, parentId: null, title: "认证体系升级", status: "doing" }),
+        task({ id: taskId, parentId: rootTaskId, title: "修复登录超时", status: "doing" }),
+        task({ id: childDoneId, parentId: taskId, title: "补齐弱网重试单测", status: "done" }),
+        task({ id: grandChildId, parentId: childDoneId, title: "覆盖断网重连边界", status: "todo" }),
+      ],
+    };
+    const root = await mount({ services: { directory: fakeDirectory([]), quick: fakeQuick([]) } });
+
+    // Open top-level task: no ancestor breadcrumbs, nested subtask tree shows all 3 descendants with 1/3 · 33% rollup.
+    await press(root, "认证体系升级");
+    await advance(0);
+    expect(root.findAll(node => node.props.testID === "detail-breadcrumbs")).toHaveLength(0);
+    const subtasksBox = root.find(node => node.props.testID === "detail-subtasks");
+    expect(texts(subtasksBox)).toEqual(expect.arrayContaining(["子任务", "1/3 · 33%", "修复登录超时", "补齐弱网重试单测", "覆盖断网重连边界"]));
+    expect(subtasksBox.find(node => node.props.testID === `detail-subtask-${taskId}`)).toBeDefined();
+    expect(subtasksBox.find(node => node.props.testID === `detail-subtask-${childDoneId}`)).toBeDefined();
+    expect(subtasksBox.find(node => node.props.testID === `detail-subtask-${grandChildId}`)).toBeDefined();
+
+    // Drill down into child task: ancestor breadcrumb shows parent "认证体系升级" and navigates back cleanly.
+    await press(subtasksBox, "修复登录超时");
+    await advance(0);
+    const breadcrumbs = root.find(node => node.props.testID === "detail-breadcrumbs");
+    expect(texts(breadcrumbs)).toEqual(expect.arrayContaining(["认证体系升级", "修复登录超时"]));
+    const midSubtasks = root.find(node => node.props.testID === "detail-subtasks");
+    expect(texts(midSubtasks)).toContain("1/2 · 50%");
+
+    // Navigate back up via ancestor breadcrumb.
+    await act(async () => {
+      breadcrumbs.find(node => is(node, "Pressable") && node.props.testID === `detail-breadcrumb-${rootTaskId}`).props.onPress();
+    });
+    await advance(0);
+    expect(root.findAll(node => node.props.testID === "detail-breadcrumbs")).toHaveLength(0);
+
+    // Clicking 添加子任务 opens the editor pre-scoped under the parent task.
+    await act(async () => {
+      root.find(node => is(node, "Pressable") && node.props.testID === "detail-add-subtask-footer").props.onPress();
+    });
+    await advance(0);
+    const parentBanner = root.find(node => node.props.testID === "editor-parent-banner");
+    expect(texts(parentBanner)).toEqual(expect.arrayContaining(["上级任务", "认证体系升级"]));
   });
 });

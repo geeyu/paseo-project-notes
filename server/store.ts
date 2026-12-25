@@ -1,4 +1,6 @@
 import { t } from "../shared/text";
+import { t as i18nT } from "../shared/i18n";
+import { wouldCreateCycle } from "../shared/tree";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -47,21 +49,174 @@ type StoredItem = z.infer<typeof storedItemSchema>;
 type BoardDocument = z.infer<typeof documentSchema>;
 type ReceiptRecord = { requestId: string; hash: string; stableHash?: string; itemId: string };
 
-/** Notes written before deadlines, tags, sources or the library carry none of them; keep one stable shape. */
+/** Notes written before deadlines, tags, sources, hierarchy, or unified WorkNodes carry none of them; keep one stable shape. */
 function normalizeFields<T extends object>(fields: T): T {
   const target = fields as Record<string, unknown>;
+  // Transparent backward-compatible normalization: legacy `idea` cards become `task` WorkNodes in `inbox`.
+  if (target.kind === "idea") {
+    target.kind = "task";
+    target.status = "inbox";
+    target.completedAt = null;
+  }
   if (target.due === undefined) target.due = null;
   if (target.tags === undefined) target.tags = [];
   if (target.source === undefined) target.source = null;
-  // Flat board model: legacy parentId links are always flattened to null.
-  target.parentId = null;
+  if (target.parentId === undefined) target.parentId = null;
+  if (target.kind === "prompt" && target.parentId !== null) target.parentId = null;
   if (target.poolId === undefined) target.poolId = null;
   if (target.completedAt === undefined) target.completedAt = null;
+  if (target.status !== "done" && target.completedAt != null) target.completedAt = null;
   if (target.workType === undefined && target.kind === "task") {
     const tags = Array.isArray(target.tags) ? target.tags as string[] : [];
     target.workType = tags.some(tag => /缺陷|bug/i.test(tag)) ? "bug" : tags.some(tag => /杂项|chore/i.test(tag)) ? "chore" : "requirement";
   }
   return fields;
+}
+
+type HierarchyNode = Pick<BoardItem, "id" | "parentId" | "kind" | "deletedAt">;
+
+function loadGlobalHierarchy(
+  db: DatabaseSync,
+  currentProjectId: string,
+  currentItems: readonly StoredItem[],
+  includeCurrentDeleted: boolean,
+): HierarchyNode[] {
+  const rows = db
+    .prepare("SELECT project_id, item_id, item_json, deleted_at FROM items WHERE deleted_at IS NULL")
+    .all() as Array<{ project_id: string; item_id: string; item_json: string; deleted_at: string | null }>;
+  const nodes: HierarchyNode[] = [];
+  for (const row of rows) {
+    if (row.project_id === currentProjectId) continue;
+    const parsed = parseItem(row.item_json);
+    nodes.push({
+      id: parsed.id,
+      parentId: parsed.parentId ?? null,
+      kind: parsed.kind,
+      deletedAt: row.deleted_at,
+    });
+  }
+  for (const item of currentItems) {
+    if (includeCurrentDeleted || item.deletedAt === null) {
+      nodes.push({
+        id: item.id,
+        parentId: item.parentId ?? null,
+        kind: item.kind,
+        deletedAt: item.deletedAt,
+      });
+    }
+  }
+  return nodes;
+}
+
+/** Validates that `parentId` points to an active, non-prompt WorkNode (same board or cross-board in SQLite) without creating a cycle. */
+function validateParent(
+  db: DatabaseSync,
+  projectId: string,
+  items: readonly StoredItem[],
+  nodeId: string | null,
+  parentId: string | null | undefined,
+  nodeKind: string,
+): void {
+  if (parentId === null || parentId === undefined) return;
+  const invalidMessage = () => i18nT("serverStore.invalidParent") || "Invalid parent task";
+  if (nodeKind === "prompt") throw new Error(invalidMessage());
+  if (nodeId && parentId === nodeId) throw new Error(invalidMessage());
+
+  const localById = new Map(items.map(entry => [entry.id, entry]));
+  const localParent = localById.get(parentId);
+  if (localParent) {
+    if (localParent.deletedAt !== null || localParent.kind === "prompt") {
+      throw new Error(invalidMessage());
+    }
+    if (!nodeId) return;
+    // Fast path: walk the ancestor chain locally; query SQLite globally only if any ancestor crosses boards.
+    const visited = new Set<string>([nodeId]);
+    let cursor: string | null = localParent.id;
+    let crossesBoard = false;
+    while (cursor) {
+      if (visited.has(cursor)) throw new Error(invalidMessage());
+      visited.add(cursor);
+      const node = localById.get(cursor);
+      if (!node) {
+        crossesBoard = true;
+        break;
+      }
+      cursor = node.parentId ?? null;
+    }
+    if (!crossesBoard) return;
+  }
+
+  const globalItems = loadGlobalHierarchy(db, projectId, items, false);
+  const globalParent = globalItems.find(entry => entry.id === parentId);
+  if (!globalParent || globalParent.deletedAt !== null || globalParent.kind === "prompt") {
+    throw new Error(invalidMessage());
+  }
+  if (nodeId && wouldCreateCycle(globalItems, nodeId, parentId)) {
+    throw new Error(invalidMessage());
+  }
+}
+
+/** Resolves the nearest surviving, active, non-prompt ancestor when reparenting children of deleted/purged/demoted nodes. */
+function resolveLiveFallbackParent(
+  items: readonly HierarchyNode[],
+  candidateId: string | null | undefined,
+  excludedIds: ReadonlySet<string>,
+): string | null {
+  if (!candidateId) return null;
+  const byId = new Map(items.map(entry => [entry.id, entry]));
+  const visited = new Set<string>();
+  let cursor: string | null = candidateId;
+  while (cursor) {
+    if (visited.has(cursor)) return null;
+    visited.add(cursor);
+    const node = byId.get(cursor);
+    if (!node) return null;
+    if (!excludedIds.has(node.id) && node.deletedAt === null && node.kind !== "prompt") return node.id;
+    cursor = node.parentId ?? null;
+  }
+  return null;
+}
+
+/** Sanitizes legacy imported parent links: preserves valid trees while clearing missing, trashed, self, prompt, or cyclic links. */
+function sanitizeLegacyParents(items: StoredItem[]): void {
+  const byId = new Map(items.map(entry => [entry.id, entry]));
+  const rawParent = new Map<string, string | null>();
+  for (const item of items) {
+    const pid = item.kind === "prompt" ? null : (item.parentId ?? null);
+    if (!pid || pid === item.id) {
+      rawParent.set(item.id, null);
+      continue;
+    }
+    const parent = byId.get(pid);
+    if (!parent || parent.deletedAt !== null || parent.kind === "prompt") {
+      rawParent.set(item.id, null);
+      continue;
+    }
+    rawParent.set(item.id, pid);
+  }
+  const safeParent = new Map<string, string | null>();
+  for (const item of items) {
+    const pid = rawParent.get(item.id) ?? null;
+    if (!pid) {
+      safeParent.set(item.id, null);
+      continue;
+    }
+    const visited = new Set<string>([item.id]);
+    let cursor: string | null = pid;
+    let cyclic = false;
+    while (cursor) {
+      if (visited.has(cursor)) {
+        cyclic = true;
+        break;
+      }
+      visited.add(cursor);
+      cursor = rawParent.get(cursor) ?? null;
+    }
+    safeParent.set(item.id, cyclic ? null : pid);
+  }
+  for (const item of items) {
+    item.parentId = safeParent.get(item.id) ?? null;
+  }
 }
 
 const versionKey = (version: NoteVersion) => createHash("sha256").update(JSON.stringify(version)).digest("hex");
@@ -181,17 +336,20 @@ function syncFtsItem(db: DatabaseSync, projectId: string, item: Pick<BoardItem, 
 
 function stripItem(item: StoredItem): BoardItem {
   const { history: _history, historyKeys: _keys, ...clean } = item;
-  return { ...clean, parentId: null };
+  return normalizeFields({ ...clean });
 }
 
-function parseFlatItem(json: string): BoardItem {
+function parseItem(json: string): BoardItem {
   const parsed = JSON.parse(json) as BoardItem;
-  return parsed.parentId !== null ? { ...parsed, parentId: null } : parsed;
+  return normalizeFields(parsed);
 }
 
-function parseFlatVersion(json: string): NoteVersion {
+function parseVersion(json: string): NoteVersion {
   const parsed = JSON.parse(json) as NoteVersion;
-  return typeof parsed.parentId === "string" ? { ...parsed, parentId: null } : parsed;
+  if (parsed.kind === "idea") {
+    return { ...parsed, kind: "task", status: "inbox", ...(parsed.completedAt != null ? { completedAt: null } : {}) };
+  }
+  return parsed;
 }
 
 function boardToken(projectId: string, revision: number, items: readonly BoardItem[]): string {
@@ -429,11 +587,11 @@ export class BoardStore {
       item.historyKeys = keys;
       item.historyCount = Math.min(10, keys.length);
       delete item.history;
-      item.parentId = null;
       normalizeFields(item);
       if (item.status === "done" && !item.completedAt) item.completedAt = item.updatedAt;
       else if (item.status !== "done" && item.completedAt != null) item.completedAt = null;
     }
+    sanitizeLegacyParents(doc.items);
 
     const presentIds = new Set(doc.items.map(item => item.id));
     const removedIds = [...new Set(doc.receipts.flatMap(r => r.removedIds ?? []))].filter(id => !presentIds.has(id));
@@ -511,7 +669,7 @@ export class BoardStore {
     const rows = db.prepare("SELECT item_json, history_keys_json FROM items WHERE project_id = ? ORDER BY position ASC")
       .all(projectId) as Array<{ item_json: string; history_keys_json: string }>;
     return rows.map(row => {
-      const parsed = parseFlatItem(row.item_json);
+      const parsed = parseItem(row.item_json);
       const historyKeys = JSON.parse(row.history_keys_json) as string[];
       return { ...parsed, historyKeys };
     });
@@ -522,7 +680,7 @@ export class BoardStore {
     if (hit && hit.token === row.token) return hit;
     const rows = db.prepare("SELECT item_json FROM items WHERE project_id = ? ORDER BY position ASC")
       .all(row.project_id) as Array<{ item_json: string }>;
-    const items = rows.map(r => parseFlatItem(r.item_json));
+    const items = rows.map(r => parseItem(r.item_json));
     const entry: BoardEntry = { snapshot: { projectId: row.project_id, revision: row.revision, items }, token: row.token };
     this.cache.set(row.project_id, entry);
     this.names.set(this.boardFile(row.project_id), row.project_id);
@@ -543,7 +701,7 @@ export class BoardStore {
   private loadHistoryRows(db: DatabaseSync, projectId: string, itemId: string): Array<{ version: NoteVersion; key: string; protected: boolean }> {
     const rows = db.prepare("SELECT version_key, version_json, protected FROM item_history WHERE project_id = ? AND item_id = ? ORDER BY seq ASC")
       .all(projectId, itemId) as Array<{ version_key: string; version_json: string; protected: number }>;
-    return rows.map(r => ({ version: parseFlatVersion(r.version_json), key: r.version_key, protected: r.protected === 1 }));
+    return rows.map(r => ({ version: parseVersion(r.version_json), key: r.version_key, protected: r.protected === 1 }));
   }
 
   async readHistory(projectId: string, itemId: string): Promise<{ versions: NoteVersion[]; missing: boolean; missingCount: number; itemRevision: number }> {
@@ -584,7 +742,7 @@ export class BoardStore {
         const row = db.prepare("SELECT project_id, item_json FROM items WHERE item_id = ? LIMIT 1")
           .get(itemId) as { project_id: string; item_json: string } | undefined;
         if (!row) return null;
-        return { projectId: row.project_id, item: parseFlatItem(row.item_json) };
+        return { projectId: row.project_id, item: parseItem(row.item_json) };
       });
     };
     const hit = await query();
@@ -700,6 +858,111 @@ export class BoardStore {
     finally { if (this.queues.get(input.projectId) === next) this.queues.delete(input.projectId); }
   }
 
+  /**
+   * Promotes active direct children of removed/demoted nodes (both in the current board and in any other board
+   * inside the same SQLite transaction) to the nearest surviving non-prompt ancestor.
+   */
+  private promoteDirectChildren(
+    db: DatabaseSync,
+    currentProjectId: string,
+    items: StoredItem[],
+    removedTargets: ReadonlyArray<Pick<StoredItem, "id" | "parentId">>,
+    now: string,
+    reparentedIds: string[],
+    touchedOtherProjects: Set<string>,
+  ): void {
+    if (removedTargets.length === 0) return;
+    const removedIds = removedTargets.map(target => target.id);
+    const removedSet = new Set(removedIds);
+
+    const otherProjectIds = new Set<string>();
+    const CHUNK_SIZE = 400;
+    for (let i = 0; i < removedIds.length; i += CHUNK_SIZE) {
+      const chunk = removedIds.slice(i, i + CHUNK_SIZE);
+      const placeholders = chunk.map(() => "?").join(", ");
+      const rows = db
+        .prepare(
+          `SELECT DISTINCT project_id FROM items WHERE project_id != ? AND deleted_at IS NULL AND json_extract(item_json, '$.parentId') IN (${placeholders})`,
+        )
+        .all(currentProjectId, ...chunk) as Array<{ project_id: string }>;
+      for (const row of rows) otherProjectIds.add(row.project_id);
+    }
+
+    const hasLocalChildren = items.some(
+      child => child.deletedAt === null && !removedSet.has(child.id) && Boolean(child.parentId && removedSet.has(child.parentId)),
+    );
+    const localById = new Map(items.map(entry => [entry.id, entry]));
+    const targetCrossesBoard = removedTargets.some(target => {
+      let cursor = target.parentId ?? null;
+      const visited = new Set<string>([target.id]);
+      while (cursor) {
+        if (visited.has(cursor)) return false;
+        visited.add(cursor);
+        const node = localById.get(cursor);
+        if (!node) return true;
+        cursor = node.parentId ?? null;
+      }
+      return false;
+    });
+
+    const needGlobal = otherProjectIds.size > 0 || (hasLocalChildren && targetCrossesBoard);
+    const lookupNodes: readonly HierarchyNode[] = needGlobal
+      ? loadGlobalHierarchy(db, currentProjectId, items, true)
+      : items;
+
+    for (const child of items) {
+      if (child.deletedAt === null && !removedSet.has(child.id) && child.parentId && removedSet.has(child.parentId)) {
+        const nextParent = resolveLiveFallbackParent(lookupNodes, child.parentId, new Set([...removedSet, child.id]));
+        child.parentId = nextParent;
+        child.revision += 1;
+        child.updatedAt = now;
+        reparentedIds.push(child.id);
+      }
+    }
+
+    if (otherProjectIds.size === 0) return;
+
+    const updateOtherItemStmt = db.prepare(
+      "UPDATE items SET item_json = ?, history_keys_json = ?, deleted_at = ?, updated_at = ? WHERE project_id = ? AND item_id = ?",
+    );
+    const updateOtherBoardStmt = db.prepare(
+      "UPDATE boards SET revision = ?, token = ?, approx_bytes = ?, updated_at = ? WHERE project_id = ?",
+    );
+    for (const otherProjectId of otherProjectIds) {
+      const otherBoardRow = db
+        .prepare("SELECT revision FROM boards WHERE project_id = ?")
+        .get(otherProjectId) as { revision: number } | undefined;
+      const otherItems = this.loadStoredItems(db, otherProjectId);
+      const otherReceipts = this.loadReceipts(db, otherProjectId);
+      let changed = false;
+      for (const child of otherItems) {
+        if (child.deletedAt === null && child.parentId && removedSet.has(child.parentId)) {
+          const nextParent = resolveLiveFallbackParent(lookupNodes, child.parentId, new Set([...removedSet, child.id]));
+          child.parentId = nextParent;
+          child.revision += 1;
+          child.updatedAt = now;
+          updateOtherItemStmt.run(
+            JSON.stringify(stripItem(child)),
+            JSON.stringify(child.historyKeys ?? []),
+            child.deletedAt,
+            child.updatedAt,
+            otherProjectId,
+            child.id,
+          );
+          changed = true;
+        }
+      }
+      if (changed) {
+        const otherRevision = (otherBoardRow?.revision ?? 0) + 1;
+        const otherCleanItems = otherItems.map(stripItem);
+        const otherToken = boardToken(otherProjectId, otherRevision, otherCleanItems);
+        const otherApproxBytes = compactBoardBytes(otherProjectId, otherRevision, otherItems, otherReceipts);
+        updateOtherBoardStmt.run(otherRevision, otherToken, otherApproxBytes, now, otherProjectId);
+        touchedOtherProjects.add(otherProjectId);
+      }
+    }
+  }
+
   private async apply(input: WriteBoardInput): Promise<{ board: BoardSnapshot; itemId: string; replayed: boolean }> {
     await this.ensureLegacyProjectImported(input.projectId, SINGLE);
     const db = (await this.openDb(true, SINGLE))!;
@@ -723,7 +986,13 @@ export class BoardStore {
         const items = this.loadStoredItems(db, input.projectId).map(stripItem);
         const revision = boardRow?.revision ?? 0;
         const snapshot: BoardSnapshot = { projectId: input.projectId, revision, items };
-        return { board: snapshot, token: boardToken(input.projectId, revision, items), itemId: existingReceipt.item_id, replayed: true };
+        return {
+          board: snapshot,
+          token: boardToken(input.projectId, revision, items),
+          itemId: existingReceipt.item_id,
+          replayed: true,
+          touchedOtherProjects: [] as string[],
+        };
       }
 
       let items = this.loadStoredItems(db, input.projectId);
@@ -736,11 +1005,22 @@ export class BoardStore {
       const op = input.operation;
       let itemId: string;
       const purgedIds: string[] = [];
+      const reparentedIds: string[] = [];
+      const touchedOtherProjects = new Set<string>();
       let historyCandidate: { itemId: string; version: NoteVersion; retainKeys: string[] } | null = null;
 
       if (op.type === "create") {
         if (items.length >= 4000) throw new Error(t("serverStore.noteLimit"));
-        const created = { ...normalizeFields({ ...op.fields, parentId: null }), completedAt: op.fields.status === "done" ? now : null };
+        const rawParentId = op.fields.parentId ?? null;
+        const normalized = normalizeFields({ ...op.fields });
+        if (rawParentId !== null) {
+          validateParent(db, input.projectId, items, null, rawParentId, normalized.kind);
+        }
+        const created = {
+          ...normalized,
+          parentId: normalized.kind === "prompt" ? null : rawParentId,
+          completedAt: normalized.status === "done" ? now : null,
+        };
         itemId = randomUUID();
         items.unshift(storedItemSchema.parse({
           ...created, id: itemId, projectId: input.projectId, revision: 1,
@@ -748,9 +1028,10 @@ export class BoardStore {
         }));
       } else if (op.type === "emptyTrash") {
         if (revision !== op.expectedRevision) throw new Error(t("serverStore.trashChanged"));
-        const removed = items.filter(item => item.deletedAt !== null).map(item => item.id);
-        purgedIds.push(...removed);
+        const removedItems = items.filter(item => item.deletedAt !== null);
+        purgedIds.push(...removedItems.map(item => item.id));
         itemId = "";
+        this.promoteDirectChildren(db, input.projectId, items, removedItems, now, reparentedIds, touchedOtherProjects);
         items = items.filter(item => item.deletedAt === null);
       } else {
         itemId = op.id;
@@ -763,6 +1044,7 @@ export class BoardStore {
 
         if (op.type === "purge") {
           if (!existing.deletedAt) throw new Error(t("serverStore.trashFirst"));
+          this.promoteDirectChildren(db, input.projectId, items, [existing], now, reparentedIds, touchedOtherProjects);
           purgedIds.push(itemId);
           items.splice(index, 1);
         } else if (op.type === "repairHistory") {
@@ -784,18 +1066,64 @@ export class BoardStore {
             version = committedVersions.find(entry => entry.revision === op.revision);
             if (!version) throw new Error(t("serverStore.versionMissing"));
           }
-          const completedAt = op.type === "update"
-            ? op.fields.status === undefined ? existing.completedAt ?? null
-              : existing.status !== "done" && op.fields.status === "done" ? now
-                : existing.status === "done" && op.fields.status !== "done" ? null
-                  : existing.completedAt ?? null
-            : version ? (version.status === "done" ? version.completedAt ?? now : null) : undefined;
-          const restored = version ? { ...fieldsSchema.parse(version), parentId: null } : null;
-          const changes = op.type === "update"
-            ? { ...op.fields, parentId: null, completedAt }
-            : restored
-              ? { ...restored, completedAt }
-              : { deletedAt: op.type === "delete" ? now : null };
+
+          let changes: Record<string, unknown>;
+          if (op.type === "update") {
+            const patch = { ...op.fields };
+            if (patch.kind === "idea") {
+              patch.kind = "task";
+              patch.status = "inbox";
+            }
+            const nextKind = patch.kind ?? existing.kind;
+            const nextStatus = patch.status ?? existing.status;
+            if (patch.parentId !== undefined && patch.parentId !== null) {
+              validateParent(db, input.projectId, items, existing.id, patch.parentId, nextKind);
+            } else if (nextKind === "prompt" && (existing.parentId ?? null) !== null && patch.parentId === undefined) {
+              patch.parentId = null;
+            }
+            if (existing.kind !== "prompt" && nextKind === "prompt") {
+              this.promoteDirectChildren(db, input.projectId, items, [existing], now, reparentedIds, touchedOtherProjects);
+            }
+            const completedAt = patch.status === undefined
+              ? (nextStatus === "done" ? existing.completedAt ?? null : null)
+              : existing.status !== "done" && nextStatus === "done" ? now
+                : existing.status === "done" && nextStatus !== "done" ? null
+                  : existing.completedAt ?? null;
+            changes = { ...patch, completedAt };
+          } else if (version) {
+            const rawRestored = fieldsSchema.parse(version);
+            const rawRestoredParent = rawRestored.parentId ?? null;
+            const restored = normalizeFields({ ...rawRestored });
+            // Gracefully degrade missing/deleted/prompt/cyclic parentId to null instead of blocking version recovery.
+            let nextParentId = restored.kind === "prompt" ? null : rawRestoredParent;
+            if (nextParentId !== null) {
+              try {
+                validateParent(db, input.projectId, items, existing.id, nextParentId, restored.kind);
+              } catch {
+                nextParentId = null;
+              }
+            }
+            if (existing.kind !== "prompt" && restored.kind === "prompt") {
+              this.promoteDirectChildren(db, input.projectId, items, [existing], now, reparentedIds, touchedOtherProjects);
+            }
+            const completedAt = restored.status === "done" ? (restored.completedAt ?? now) : null;
+            changes = { ...restored, parentId: nextParentId, completedAt };
+          } else if (op.type === "delete") {
+            this.promoteDirectChildren(db, input.projectId, items, [existing], now, reparentedIds, touchedOtherProjects);
+            changes = { deletedAt: now };
+          } else {
+            // restore from trash: clear dangling/cyclic parentId safely instead of failing recovery.
+            let nextParentId = existing.parentId ?? null;
+            if (nextParentId !== null) {
+              try {
+                validateParent(db, input.projectId, items, existing.id, nextParentId, existing.kind);
+              } catch {
+                nextParentId = null;
+              }
+            }
+            changes = { deletedAt: null, parentId: nextParentId };
+          }
+
           const contentChanged = ("title" in changes && changes.title !== existing.title) || ("body" in changes && changes.body !== existing.body) || ("kind" in changes && changes.kind !== existing.kind);
           if (contentChanged) {
             if (expectedKeys.some(key => !present.has(key))) throw new Error(t("serverStore.incompleteHistory"));
@@ -806,7 +1134,7 @@ export class BoardStore {
             existing.historyCount = nextKeys.length;
             historyCandidate = { itemId, version: candidate, retainKeys: nextKeys };
           }
-          items[index] = storedItemSchema.parse({ ...existing, ...changes, parentId: null, revision: existing.revision + 1, updatedAt: now });
+          items[index] = storedItemSchema.parse({ ...existing, ...changes, revision: existing.revision + 1, updatedAt: now });
           normalizeFields(items[index]!);
         }
       }
@@ -832,6 +1160,8 @@ export class BoardStore {
         "INSERT INTO boards (project_id, revision, token, approx_bytes, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET revision = excluded.revision, token = excluded.token, approx_bytes = excluded.approx_bytes, updated_at = excluded.updated_at",
       ).run(input.projectId, revision, token, approxBytes, now);
 
+      const updateItemStmt = db.prepare("UPDATE items SET item_json = ?, history_keys_json = ?, deleted_at = ?, updated_at = ? WHERE project_id = ? AND item_id = ?");
+
       if (op.type === "create") {
         const created = items[0]!;
         const minRow = db.prepare("SELECT MIN(position) AS min_pos FROM items WHERE project_id = ?").get(input.projectId) as { min_pos: number | null } | undefined;
@@ -850,9 +1180,14 @@ export class BoardStore {
         }
       } else {
         const updated = items.find(x => x.id === itemId)!;
-        db.prepare("UPDATE items SET item_json = ?, history_keys_json = ?, deleted_at = ?, updated_at = ? WHERE project_id = ? AND item_id = ?")
-          .run(JSON.stringify(stripItem(updated)), JSON.stringify(updated.historyKeys ?? []), updated.deletedAt, updated.updatedAt, input.projectId, updated.id);
+        updateItemStmt.run(JSON.stringify(stripItem(updated)), JSON.stringify(updated.historyKeys ?? []), updated.deletedAt, updated.updatedAt, input.projectId, updated.id);
         syncFtsItem(db, input.projectId, updated);
+      }
+
+      for (const reparentedId of reparentedIds) {
+        const child = items.find(x => x.id === reparentedId);
+        if (!child) continue;
+        updateItemStmt.run(JSON.stringify(stripItem(child)), JSON.stringify(child.historyKeys ?? []), child.deletedAt, child.updatedAt, input.projectId, child.id);
       }
 
       if (historyCandidate) {
@@ -880,9 +1215,18 @@ export class BoardStore {
         ).run(input.projectId, input.projectId, MAX_RECEIPTS);
       }
 
-      return { board: { projectId: input.projectId, revision, items: cleanItems }, token, itemId, replayed: false };
+      return {
+        board: { projectId: input.projectId, revision, items: cleanItems },
+        token,
+        itemId,
+        replayed: false,
+        touchedOtherProjects: [...touchedOtherProjects],
+      };
     });
 
+    for (const otherProjectId of result.touchedOtherProjects) {
+      this.cache.delete(otherProjectId);
+    }
     this.cache.set(input.projectId, { snapshot: result.board, token: result.token });
     this.names.set(this.boardFile(input.projectId), input.projectId);
     return { board: result.board, itemId: result.itemId, replayed: result.replayed };
@@ -975,7 +1319,7 @@ export class BoardStore {
         const rows = db.prepare(`SELECT item_json FROM items WHERE deleted_at IS NULL AND project_id IN (${placeholders})${kindClause}`)
           .all(...options.eligibleProjectIds) as Array<{ item_json: string }>;
         return {
-          matches: rows.map(r => ({ item: parseFlatItem(r.item_json), rank: 0 })),
+          matches: rows.map(r => ({ item: parseItem(r.item_json), rank: 0 })),
           allActive: null,
         };
       }
@@ -1039,7 +1383,7 @@ export class BoardStore {
         if (needle.length >= 3) {
           const rows = db.prepare(`SELECT item_json FROM items WHERE deleted_at IS NULL AND project_id IN (${placeholders})${kindClause}`)
             .all(...options.eligibleProjectIds) as Array<{ item_json: string }>;
-          return { matches: [], allActive: rows.map(r => parseFlatItem(r.item_json)) };
+          return { matches: [], allActive: rows.map(r => parseItem(r.item_json)) };
         }
         return { matches: [], allActive: [] };
       }
@@ -1051,7 +1395,7 @@ export class BoardStore {
         const projectId = key.slice(0, sep);
         const itemId = key.slice(sep + 1);
         const row = lookup.get(projectId, itemId) as { item_json: string } | undefined;
-        if (row) matches.push({ item: parseFlatItem(row.item_json), rank });
+        if (row) matches.push({ item: parseItem(row.item_json), rank });
       }
       return { matches, allActive: null };
     });

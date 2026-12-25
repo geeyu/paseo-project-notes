@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 // Registration tests isolate catalog I/O; the i18n suite exercises the real locale store.
 vi.mock("../client/i18n-client", async importOriginal => {
@@ -39,12 +39,25 @@ function host() {
   const unsubscribe = vi.fn(), release = vi.fn(async () => {});
   const subscription = { subscribe: vi.fn(value => { observer = value; return unsubscribe; }), release };
   const list = vi.fn(async () => ({ entries: [{ agent: { id: "agent-1", workspaceId: "workspace-1", status: "closed" } }], subscription }));
-  const pills: any[] = [], slashes: any[] = [], screens: any[] = [], headerButtons: any[] = [], actions: any[] = [], commandCenterItems: any[] = [], panels: any[] = [];
+  const pills: any[] = [], slashes: any[] = [], screens: any[] = [], headerButtons: any[] = [], actions: any[] = [], commandCenterItems: any[] = [], panels: any[] = [], sidebarViews: any[] = [];
   const removers: ReturnType<typeof vi.fn>[] = [];
   const removal = () => { const remove = vi.fn(); removers.push(remove); return remove; };
+  const workspaceLayoutHandles = new Map<string, { open: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn>; get: ReturnType<typeof vi.fn> }>();
+  const workspaceLayout = vi.fn((workspaceId: string) => {
+    let handle = workspaceLayoutHandles.get(workspaceId);
+    if (!handle) {
+      handle = { open: vi.fn(), close: vi.fn(), get: vi.fn(() => ({ tabs: [] })) };
+      workspaceLayoutHandles.set(workspaceId, handle);
+    }
+    return handle;
+  });
+  const sidebarView = { select: vi.fn(), toggle: vi.fn() };
   const client = {
     paseo: { agents: { list } }, rpc: vi.fn(async (..._args: unknown[]) => ({})), openScreen: vi.fn(),
-    addScreen: vi.fn(screen => { screens.push({ ...screen, title: typeof screen.title === "function" ? screen.title({}) : screen.title }); return removal(); }), addSidebarHeaderItem: vi.fn(removal),
+    workspaceLayout, sidebarView,
+    addScreen: vi.fn(screen => { screens.push({ ...screen, title: typeof screen.title === "function" ? screen.title({}) : screen.title }); return removal(); }),
+    addSidebarHeaderItem: vi.fn(removal),
+    addSidebarView: vi.fn(view => { sidebarViews.push(view); return removal(); }),
     addWorkspacePanel: vi.fn(panel => { panels.push(panel); return removal(); }),
     addAction: vi.fn(action => { actions.push(action); return removal(); }),
     addCommandCenterItem: vi.fn(item => { commandCenterItems.push(item); return removal(); }),
@@ -53,33 +66,58 @@ function host() {
     addComposerPill: vi.fn(pill => { const registration = { update: vi.fn(), remove: vi.fn() }; pills.push({ ...pill, registration }); return registration; }),
     addHeaderButton: vi.fn(button => { const registration = { update: vi.fn(), remove: vi.fn() }; headerButtons.push({ ...button, registration }); return registration; }),
   };
-  return { client, pills, slashes, screens, headerButtons, actions, commandCenterItems, panels, removers, observer: () => observer, unsubscribe, release, subscription };
+  return { client, pills, slashes, screens, headerButtons, actions, commandCenterItems, panels, sidebarViews, workspaceLayout, workspaceLayoutHandles, removers, observer: () => observer, unsubscribe, release, subscription };
 }
 describe("composer contributions", () => {
-  it("registers Paseo 0.22 native screens, panels, actions, and command center items", async () => {
+  beforeEach(() => {
+    screen.width = 1280;
+    screen.listeners.clear();
+  });
+
+  it("registers Paseo 0.22 native screens, panels (project-notes + single-slot page-peek), optional project-tree sidebar view, actions, and command center items", async () => {
     const modern = host(); const stop = contribute(modern.client as unknown as PluginClientContext);
     await Promise.resolve();
     expect(modern.screens.map(screen => [screen.id, screen.title])).toEqual([["notes", "项目"], ["prompts", "指令库"]]);
     expect(modern.client.addSidebarHeaderItem).toHaveBeenCalledTimes(1);
     expect(modern.client.addAttachmentSource).toHaveBeenCalledTimes(1);
     expect(modern.client.addChatFooterItem).toHaveBeenCalledTimes(1);
-    expect(modern.panels).toEqual([expect.objectContaining({ id: "project-notes", minWidth: 360 })]);
+
+    // Registers both `project-notes` and `page-peek` workspace panels; `page-peek` omits `identity` and rejects `{}`.
+    expect(modern.panels.map(panel => panel.id)).toEqual(["project-notes", "page-peek"]);
+    const cockpitPanel = modern.panels.find(panel => panel.id === "project-notes")!;
+    const peekPanel = modern.panels.find(panel => panel.id === "page-peek")!;
+    expect(cockpitPanel).toMatchObject({ id: "project-notes", minWidth: 360 });
+    expect(peekPanel).toMatchObject({ id: "page-peek", minWidth: 360 });
+    expect("identity" in peekPanel).toBe(false);
+    expect(peekPanel.params).toBeDefined();
+    expect(peekPanel.params.safeParse({}).success).toBe(false);
+    expect(peekPanel.params.safeParse({ entityType: "task", entityId: "task-1" }).success).toBe(true);
+
+    // Optional `project-tree` Sidebar View is registered, and startup NEVER hijacks the default sidebar via `sidebarView.select`.
+    expect(modern.sidebarViews.map(view => view.id)).toEqual(["project-tree"]);
+    expect(modern.client.sidebarView.select).not.toHaveBeenCalled();
+
+    // Zero startup `prompts.read` RPCs.
+    expect(modern.client.rpc.mock.calls.map(([contract]) => (contract as { name: string }).name)).not.toContain("project-notes.prompts.read");
+
     expect(modern.actions.map(action => [action.id, action.context])).toEqual([
       ["open-notes", "global"],
       ["open-project-notes", "workspace"],
       ["open-prompts", "agent"],
       ["toggle-space-cockpit", "workspace"],
+      ["toggle-project-sidebar", "global"],
     ]);
     expect(modern.commandCenterItems.map(item => [item.id, item.action])).toEqual([
       ["open-notes", "open-notes"],
       ["open-project-notes", "open-project-notes"],
       ["open-prompts", "open-prompts"],
+      ["toggle-project-sidebar", "toggle-project-sidebar"],
     ]);
     const workspaceLayout = { open: vi.fn() };
     modern.actions.find(action => action.id === "open-project-notes").run({ workspaceLayout });
     expect(workspaceLayout.open).toHaveBeenCalledWith({ panelId: "project-notes" }, { placement: { type: "beside" } });
     stop(); stop();
-    expect(modern.removers.length).toBeGreaterThanOrEqual(19);
+    expect(modern.removers.length).toBeGreaterThanOrEqual(21);
     for (const remove of modern.removers) expect(remove).toHaveBeenCalledTimes(1);
   });
   it("releases the remaining registrations even if one remover throws", async () => {
@@ -137,26 +175,27 @@ describe("composer contributions", () => {
     expect(h.unsubscribe).toHaveBeenCalledTimes(1);
     expect(h.release).toHaveBeenCalledTimes(1);
   });
-  it("registers one latest-design header button per Space and removes it with the last agent", async () => {
-    const h = host(), shared = services(h), { stop } = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
-    await Promise.resolve();
-    h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-1", workspaceId: "workspace-1", labels: { "project-notes.item-id": "task-1" } } } });
+  it("registers strictly one project-notes-hub header button per Space (never redundant note-latest-design) and removes it with the last agent", async () => {
+    const h = host(), stop = contribute(h.client as unknown as PluginClientContext);
+    await flush();
     expect(h.headerButtons).toHaveLength(1);
-    expect(h.headerButtons[0]).toMatchObject({ id: "note-latest-design", workspaceId: "workspace-1", button: { title: "最新设计" } });
+    expect(h.headerButtons[0]).toMatchObject({ id: "project-notes-hub", workspaceId: "workspace-1" });
+    expect(h.headerButtons.some(btn => btn.id === "note-latest-design")).toBe(false);
     expect(h.headerButtons[0].button.behavior.kind).toBe("action");
-    // A second agent in the same Space shares the one header button.
-    h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-2", workspaceId: "workspace-1" } } });
+    // A second agent in the same Space shares the single project-notes-hub header button.
+    h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-2", workspaceId: "workspace-1", labels: { "project-notes.item-id": "task-2" } } } });
     expect(h.headerButtons).toHaveLength(1);
-    // The shared palette is a Space-level shortcut: it opens the latest design by workspace, never by one agent.
+    expect(h.headerButtons.some(btn => btn.id === "note-latest-design")).toBe(false);
+    // Pressing the single Space header button opens the right-split project-notes Space Cockpit.
     h.headerButtons[0].button.behavior.onPress();
-    expect(designDialogs.openLatestDesignDialog).toHaveBeenCalledWith("workspace-1");
-    expect(designDialogs.openLatestDesignDialog).toHaveBeenCalledTimes(1);
+    expect(h.workspaceLayout).toHaveBeenCalledWith("workspace-1");
+    expect(h.workspaceLayoutHandles.get("workspace-1")?.open).toHaveBeenCalledWith({ panelId: "project-notes" }, { placement: { type: "beside" } });
     // The button survives while one agent remains, then disappears with the last one.
     h.observer().update({ type: "agent_update", payload: { kind: "remove", agentId: "agent-1" } });
     expect(h.headerButtons[0].registration.remove).not.toHaveBeenCalled();
     h.observer().update({ type: "agent_update", payload: { kind: "remove", agentId: "agent-2" } });
     expect(h.headerButtons[0].registration.remove).toHaveBeenCalledTimes(1);
-    stop(); shared.directory.dispose(); shared.quick.dispose();
+    stop();
   });
   it("hides the prompts pill while the library is empty, adds it when prompts exist, removes it when they disappear and never duplicates it", async () => {
     const h = host();
@@ -213,16 +252,12 @@ describe("composer contributions", () => {
     expect(ids).not.toContain("note-design");
     stop(); shared.directory.dispose(); shared.quick.dispose();
   });
-  it("does not let a later agent in the same Space hijack the header palette", async () => {
+  it("does not register redundant note-latest-design header buttons from composer pills", async () => {
     const h = host(), shared = services(h), { stop } = contributePromptPills(h.client as unknown as PluginClientContext, () => null, shared, noActions);
     await Promise.resolve();
     h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-1", workspaceId: "workspace-1", labels: { "project-notes.item-id": "task-1" } } } });
     h.observer().update({ type: "agent_update", payload: { kind: "upsert", agent: { id: "agent-2", workspaceId: "workspace-1", labels: { "project-notes.item-id": "task-2" } } } });
-    expect(h.headerButtons).toHaveLength(1);
-    designDialogs.openLatestDesignDialog.mockClear();
-    h.headerButtons[0].button.behavior.onPress();
-    expect(designDialogs.openLatestDesignDialog).toHaveBeenCalledWith("workspace-1");
-    expect(designDialogs.openLatestDesignDialog.mock.calls[0]).toHaveLength(1);
+    expect(h.headerButtons).toHaveLength(0);
     stop(); shared.directory.dispose(); shared.quick.dispose();
   });
   it("reads subsequent metadata pages and preserves an update that arrives during pagination", async () => {
@@ -331,13 +366,23 @@ describe("composer contributions", () => {
     };
     const stop = contribute(extendedClient as unknown as PluginClientContext);
     await Promise.resolve();
-    expect(timelineRenderers).toEqual([{ kind: "turn-digest", version: 1 }]);
-    expect(pillItems).toEqual(["space-checklist"]);
+    expect(timelineRenderers).toEqual([
+      { kind: "turn-digest", version: 1 },
+      { kind: "project-action", version: 1 },
+    ]);
+    for (const renderer of timelineRenderers) expect(renderer.kind).toMatch(KEBAB_RE);
+    expect(pillItems).toEqual(["space-status"]);
     expect(rowBadges).toEqual(["space-status"]);
     expect(newWorkspaceItems).toEqual(["space-project-pool"]);
     expect(keybindings).toEqual([{ action: "toggle-space-cockpit", combo: "Mod+Shift+L" }]);
+    expect(h.sidebarViews.map(view => view.id)).toEqual(["project-tree"]);
+    expect(h.client.sidebarView.select).not.toHaveBeenCalled();
+    expect(h.headerButtons.some(btn => btn.id === "note-latest-design")).toBe(false);
+    expect(h.client.rpc.mock.calls.map(([contract]) => (contract as { name: string }).name)).not.toContain("project-notes.prompts.read");
     for (const cmd of h.slashes) expect(cmd.name).toMatch(KEBAB_RE);
     for (const act of h.actions) expect(act.id).toMatch(KEBAB_RE);
+    for (const panel of h.panels) expect(panel.id).toMatch(KEBAB_RE);
+    for (const view of h.sidebarViews) expect(view.id).toMatch(KEBAB_RE);
     stop();
   });
 });

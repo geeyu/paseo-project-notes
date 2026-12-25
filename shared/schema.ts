@@ -37,7 +37,7 @@ export const tagsSchema = z.array(z.string().trim().min(1).max(24)).max(12);
 export const dueSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, { error: () => t("schema.dueFormat") });
 
 export const kindSchema = z.enum(["task", "prompt", "idea"]);
-export const statusSchema = z.enum(["todo", "doing", "done"]);
+export const statusSchema = z.enum(["inbox", "todo", "doing", "done"]);
 /** What kind of work a task is: the axis people sort by inside a pool. */
 export const workTypeSchema = z.enum(["requirement", "bug", "chore"]);
 /** Task metadata fields a user can explicitly lock by editing in the UI, preventing background reconciler overrides. */
@@ -73,7 +73,7 @@ export const fieldsSchema = z.object({
   due: dueSchema.nullable().optional(),
   tags: tagsSchema.optional(),
   source: sourceSchema.nullable().optional(),
-  /** @deprecated Legacy field tolerated on read and flattened/cleared; flat tasks + Space live checklists replace sub-cards. */
+  /** Parent WorkNode UUID forming an infinite-depth, cycle-checked task hierarchy. */
   parentId: z.string().uuid().nullable().optional(),
   /** The pool (需求池) a task is filed under. Absent on tasks written before the library. */
   poolId: z.string().max(512).nullable().optional(),

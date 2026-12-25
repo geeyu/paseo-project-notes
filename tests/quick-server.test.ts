@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { PaseoApi } from "@getpaseo/client";
 import { BoardStore } from "../server/store";
 import { DeferredSend } from "../server/deferred-send";
+import { PromptStore } from "../server/prompt-store";
 import { QuickPrompts, notePromptKey as serverKey } from "../server/quick";
 import { notePromptKey as pickerKey } from "../client/deferred-state";
 import { createQuickSender } from "../client/quick-send";
@@ -115,5 +116,32 @@ describe("one-tap sends on the server", () => {
       await createQuickSender(rpc)(press, hooks);
       expect([ids[2] === ids[0], a.sent.length]).toEqual([false, 2]);
     } finally { timed.stop(); }
+  });
+
+  it("never resurrects a prompt from legacy boards.sqlite once migrated and purged in PromptStore", async () => {
+    const id = await create({ title: "旧版待删指令", body: "执行一次检查" });
+    const promptStore = new PromptStore(home, store);
+    const quick = new QuickPrompts(store, ledger, undefined, promptStore);
+    const a = daemon("example-acp", "idle");
+
+    // 1. Before deletion, the migrated prompt resolves from PromptStore and sends cleanly.
+    const resolvedBefore = await quick.prompt("prj", id);
+    expect(resolvedBefore).toMatchObject({ id, title: "旧版待删指令" });
+
+    // 2. Soft-deleting in PromptStore blocks quick send even though legacy row remains in boards.sqlite.
+    await promptStore.write({ requestId: "quick-del-1", operation: { type: "delete", id, expectedRevision: 1 } });
+    expect(await quick.prompt("prj", id)).toBeNull();
+    expect(await quick.send(input(id), a.paseo)).toMatchObject({ status: "missing" });
+
+    // 3. Purging in PromptStore permanently removes it from prompts.json — QuickPrompts must NOT fall back to boards.sqlite!
+    await promptStore.write({ requestId: "quick-purge-1", operation: { type: "purge", id, expectedRevision: 2 } });
+    expect(await promptStore.get(id)).toBeNull();
+    // Legacy row still physically sits in boards.sqlite
+    expect((await store.read("prj")).items.some(item => item.id === id && item.deletedAt === null)).toBe(true);
+    // QuickPrompts strictly honors PromptStore migration tombstones and refuses to resurrect it.
+    expect(await quick.prompt("prj", id)).toBeNull();
+    expect(await quick.note({} as never, "prj", id)).toBeNull();
+    expect(await quick.send(input(id), a.paseo)).toMatchObject({ status: "missing" });
+    expect(a.sent).toEqual([]);
   });
 });

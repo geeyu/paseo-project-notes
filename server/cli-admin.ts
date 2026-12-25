@@ -59,6 +59,9 @@ export const ADMIN_VALUE_OPTIONS = [
   "commit",
   "branch",
   "summary",
+  "parent",
+  "target-sibling",
+  "auto-summary",
 ] as const;
 
 export const ADMIN_FLAG_OPTIONS = [
@@ -71,7 +74,9 @@ export const ADMIN_FLAG_OPTIONS = [
   "no-bind-space",
   "install-skill",
   "done",
-  "undone",
+  "promote",
+  "demote",
+  "no-parent",
 ] as const;
 
 const THEME_LIST = UI_TOKEN_THEMES.join("|");
@@ -80,7 +85,7 @@ export const ADMIN_USAGE = `Management API CLI commands (v0.22+, all support --j
   notes setup [--install-skill] [--json]
   notes overview [--scope context|all] [--workspace <id>] [--json]
   notes project <ls|show|create|update|delete> [<projectId>] [--name <n>] [--color <c>] [--repos id1,id2] [--json]
-  notes task <ls|show|create|update|status|done|delete|restore|checklist> [--project <poolId>] [--work-type requirement|bug|chore] [--repo <id>] [--link-design <ref>] [--json]
+  notes task <ls|show|create|update|status|done|reparent|delete|restore> [--project <poolId>] [--parent <id>] [--work-type requirement|bug|chore] [--repo <id>] [--link-design <ref>] [--json]
   notes idea <ls|show|add|archive|to-task|to-design> [--archetype diagram|spec|ui] [--slug <s>] [--project <poolId>] [--keep-idea] [--json]
   notes prompt <ls|show|create|update|render|delete> [--var k=v] [--tags t1,t2] [--json]
   notes design <ls|show|create|check|submit-review|start-revision|archive|unarchive|rename|share> [--slug <s>] [--title <t>] [--archetype diagram|spec|ui] [--theme ${THEME_LIST}] [--project <poolId>] [--task <id>] [--workspace <id>] [--local] [--json]
@@ -106,14 +111,14 @@ const SUBCOMMAND_HELP: Record<string, string> = {
   create --name <name> [--color <c>] [--repos id1,id2] [--json]
   update <projectId> [--name <name>] [--color <c>] [--repos id1,id2] [--json]
   delete <projectId> [--json]`,
-  task: `Usage: notes task <ls|show|create|update|status|done|delete|restore|checklist> [options]
-  ls [--project <poolId>] [--status todo|doing|done] [--work-type requirement|bug|chore] [--workspace <id>] [--query <text>] [--all|--include-done] [--trash] [--limit N] [--json]
+  task: `Usage: notes task <ls|show|create|update|status|done|reparent|delete|restore> [options]
+  ls [--project <poolId>] [--status inbox|todo|doing|done] [--work-type requirement|bug|chore] [--workspace <id>] [--query <text>] [--all|--include-done] [--trash] [--limit N] [--json]
   show <taskId> [--history] [--json]
-  create --title <title> [--body <text>|--body-file <path|->] [--project <poolId>] [--repo <id>] [--work-type requirement|bug|chore] [--status todo|doing|done] [--high] [--pinned] [--due <date>] [--tags a,b] [--link-design ref1,ref2] [--json]
-  update <taskId> [--title ...] [--body ...] [--project ...] [--repo ...] [--status ...] [--work-type ...] [--high|--normal] [--pinned|--no-pinned] [--due ...|--no-due] [--tags ...] [--json]
-  status <taskId> <todo|doing|done> [--json]
-  done|delete|restore <taskId> [--json]
-  checklist [ls|add <text>|toggle <id> [--done|--undone]|promote <id> [--project <poolId>]|clear-done] [--workspace <id>] [--json]`,
+  create --title <title> [--parent <parentId>] [--body <text>|--body-file <path|->] [--project <poolId>] [--repo <id>] [--work-type requirement|bug|chore] [--status inbox|todo|doing|done] [--auto-summary <text>] [--high] [--pinned] [--due <date>] [--tags a,b] [--link-design ref1,ref2] [--no-bind-space] [--json]
+  update <taskId> [--title ...] [--parent <id>|--no-parent] [--body ...] [--project ...] [--repo ...] [--status ...] [--work-type ...] [--auto-summary <text>] [--high|--normal] [--pinned|--no-pinned] [--due ...|--no-due] [--tags ...] [--json]
+  status <taskId> <inbox|todo|doing|done> [--auto-summary <text>] [--json]
+  reparent <taskId> [--parent <parentId>|--no-parent|--promote|--demote [--target-sibling <id>]] [--json]
+  done|delete|restore <taskId> [--json]`,
   idea: `Usage: notes idea <ls|show|add|archive|to-task|to-design> [options]
   ls [--project <poolId>] [--query <text>] [--trash] [--limit N] [--json]
   show <ideaId> [--json]
@@ -370,7 +375,9 @@ export async function runAdminCli(
       if (!name) throw new CliError(t("cli.adminRequires", { command: "project create", arg: "--name <name>" }));
       const color = args.values.has("color") ? poolColorSchema.parse(args.values.get("color")) : undefined;
       const repoIds = args.values.has("repos") ? splitCsv(args.values.get("repos")) : undefined;
-      const data = await service.mutateProject({ action: "create", name, ...(color ? { color } : {}), ...(repoIds ? { repoIds } : {}) });
+      const data = await service.mutateProject({ action: "create", name, ...(color ? { color } : {}), ...(repoIds ? { repoIds } : {}) }, ctx) as {
+        project?: { id: string; name: string };
+      };
       emit(`Created project ${data.project?.id ?? ""} (${data.project?.name ?? name})`, data);
       return 0;
     }
@@ -424,68 +431,17 @@ export async function runAdminCli(
       emit(JSON.stringify(data, null, 2), data);
       return 0;
     }
-    if (action === "checklist") {
-      const rawOp = args.positionals[1] ?? "ls";
-      const workspaceId = args.values.get("workspace") ?? ctx.workspaceId ?? undefined;
-      if (rawOp === "ls" || rawOp === "list") {
-        const data = await service.mutateTask({ action: "checklist", checklistOp: "list", ...(workspaceId ? { workspaceId } : {}) }, ctx) as {
-          file: { items: Array<{ id: string; done: boolean; kind: string; text: string }> };
-        };
-        const lines = data.file.items.map(item => `[${item.done ? "x" : " "}] ${item.id}\t${item.kind}\t${item.text}`);
-        emit(lines.join("\n") || "(empty checklist)", data);
-        return 0;
-      }
-      if (rawOp === "add") {
-        const text = args.values.get("title") ?? args.positionals.slice(2).join(" ").trim();
-        if (!text) throw new CliError(t("cli.adminRequires", { command: "task checklist add", arg: "<text>" }));
-        const data = await service.mutateTask({ action: "checklist", checklistOp: "add", text, ...(workspaceId ? { workspaceId } : {}) }, ctx);
-        emit(`Added checklist item: ${text}`, data);
-        return 0;
-      }
-      if (rawOp === "toggle") {
-        const checklistId = args.positionals[2] ?? args.values.get("id");
-        if (!checklistId) throw new CliError(t("cli.adminRequires", { command: "task checklist toggle", arg: "<checklistId>" }));
-        const done = args.flags.has("done") ? true : args.flags.has("undone") ? false : undefined;
-        const data = await service.mutateTask({
-          action: "checklist",
-          checklistOp: "toggle",
-          checklistId,
-          ...(done !== undefined ? { done } : {}),
-          ...(workspaceId ? { workspaceId } : {}),
-        }, ctx);
-        emit(`Toggled checklist item ${checklistId}`, data);
-        return 0;
-      }
-      if (rawOp === "promote" || rawOp === "promote-task" || rawOp === "promote_task") {
-        const checklistId = args.positionals[2] ?? args.values.get("id");
-        if (!checklistId) throw new CliError(t("cli.adminRequires", { command: "task checklist promote", arg: "<checklistId>" }));
-        const poolId = args.values.get("pool") ?? args.values.get("project");
-        const data = await service.mutateTask({
-          action: "checklist",
-          checklistOp: "promote_task",
-          checklistId,
-          ...(poolId !== undefined ? { poolId } : {}),
-          ...(workspaceId ? { workspaceId } : {}),
-        }, ctx) as { promotedTaskId?: string | null };
-        emit(`Promoted checklist item ${checklistId} -> task ${data.promotedTaskId ?? ""}`, data);
-        return 0;
-      }
-      if (rawOp === "clear-done" || rawOp === "clear_done") {
-        const data = await service.mutateTask({ action: "checklist", checklistOp: "clear_done", ...(workspaceId ? { workspaceId } : {}) }, ctx);
-        emit("Cleared completed checklist items", data);
-        return 0;
-      }
-      throw new CliError(t("cli.adminUnknownAction", { command: "task checklist", action: rawOp }));
-    }
     if (action === "create" || action === "add") {
       const title = args.values.get("title") ?? args.positionals[1];
       if (!title) throw new CliError(t("cli.adminRequires", { command: "task create", arg: "--title <title>" }));
       const body = (await readBody(args, deps)) ?? "";
+      const hasProject = args.values.has("pool") || args.values.has("project");
       const data = await service.mutateTask({
         action: "create",
         title,
         body,
-        projectId: args.values.get("pool") ?? args.values.get("project") ?? null,
+        ...(args.values.has("parent") ? { parentId: args.values.get("parent")?.trim() || null } : {}),
+        ...(hasProject ? { projectId: args.values.get("pool") ?? args.values.get("project") ?? null } : {}),
         repoId: args.values.get("repo") ?? null,
         status: args.values.has("status") ? statusSchema.parse(args.values.get("status")) : "todo",
         workType: args.values.has("work-type") ? workTypeSchema.parse(args.values.get("work-type")) : "requirement",
@@ -493,7 +449,9 @@ export async function runAdminCli(
         pinned: args.flags.has("pinned"),
         due: args.values.get("due") ?? null,
         tags: splitCsv(args.values.get("tags")),
+        ...(args.values.has("auto-summary") ? { autoSummary: args.values.get("auto-summary") } : {}),
         linkDesignIds: splitCsv(args.values.get("link-design")),
+        ...(args.flags.has("no-bind-space") ? { bindCurrentSpace: false } : {}),
         requestId: args.values.get("request-id"),
       }, ctx);
       emit(`Created task ${data.task?.id ?? ""}: ${data.task?.title ?? title}`, data);
@@ -503,8 +461,40 @@ export async function runAdminCli(
       const id = args.positionals[1] ?? args.values.get("id");
       const status = action === "done" ? "done" : statusSchema.parse(args.positionals[2] ?? args.values.get("status"));
       if (!id) throw new CliError(t("cli.adminRequires", { command: `task ${action}`, arg: "<taskId>" }));
-      const data = await service.mutateTask({ action: "transition", id, status, requestId: args.values.get("request-id") }, ctx);
+      const data = await service.mutateTask({
+        action: "transition",
+        id,
+        status,
+        ...(args.values.has("auto-summary") ? { autoSummary: args.values.get("auto-summary") } : {}),
+        requestId: args.values.get("request-id"),
+      }, ctx);
       emit(`Task ${id} -> ${status}`, data);
+      return 0;
+    }
+    if (action === "reparent") {
+      const id = args.positionals[1] ?? args.values.get("id");
+      if (!id) throw new CliError(t("cli.adminRequires", { command: "task reparent", arg: "<taskId>" }));
+      const mode = args.flags.has("promote")
+        ? "promote"
+        : args.flags.has("demote")
+          ? "demote"
+          : "set_parent";
+      const parentId = args.flags.has("no-parent")
+        ? null
+        : args.values.has("parent")
+          ? (args.values.get("parent")?.trim() || null)
+          : (mode === "set_parent" && args.positionals[2] !== undefined ? (args.positionals[2]!.trim() || null) : undefined);
+      const targetSiblingId = args.values.get("target-sibling")
+        ?? (mode === "demote" ? args.positionals[2] : undefined);
+      const data = await service.mutateTask({
+        action: "reparent",
+        id,
+        mode,
+        ...(parentId !== undefined ? { parentId } : {}),
+        ...(targetSiblingId !== undefined ? { targetSiblingId } : {}),
+        requestId: args.values.get("request-id"),
+      }, ctx) as { parentId?: string | null };
+      emit(`Reparented task ${id} -> ${data.parentId ?? "(root)"}`, data);
       return 0;
     }
     if (action === "delete" || action === "restore") {
@@ -522,11 +512,13 @@ export async function runAdminCli(
         action: "update",
         id,
         ...(args.values.has("title") ? { title: args.values.get("title") } : {}),
+        ...(args.flags.has("no-parent") ? { parentId: null } : args.values.has("parent") ? { parentId: args.values.get("parent")?.trim() || null } : {}),
         ...(body !== undefined ? { body } : {}),
         ...(args.values.has("pool") || args.values.has("project") ? { projectId: args.values.get("pool") ?? args.values.get("project") } : {}),
         ...(args.values.has("repo") ? { repoId: args.values.get("repo") } : {}),
         ...(args.values.has("status") ? { status: statusSchema.parse(args.values.get("status")) } : {}),
         ...(args.values.has("work-type") ? { workType: workTypeSchema.parse(args.values.get("work-type")) } : {}),
+        ...(args.values.has("auto-summary") ? { autoSummary: args.values.get("auto-summary") } : {}),
         ...(args.flags.has("high") ? { priority: "high" } : args.flags.has("normal") ? { priority: "normal" } : {}),
         ...(args.flags.has("pinned") ? { pinned: true } : args.flags.has("no-pinned") ? { pinned: false } : {}),
         ...(args.values.has("due") ? { due: args.values.get("due") || null } : args.flags.has("no-due") ? { due: null } : {}),
@@ -812,7 +804,7 @@ export async function runAdminCli(
     if (action === "show") {
       const id = args.positionals[1] ?? args.values.get("workspace");
       if (!id) throw new CliError(t("cli.adminRequires", { command: "space show", arg: "<workspaceId>" }));
-      const data = await service.get({ entity: "space", id, include: ["checklist", "links"] }, ctx);
+      const data = await service.get({ entity: "space", id, include: ["links"] }, ctx);
       emit(JSON.stringify(data, null, 2), data);
       return 0;
     }
@@ -882,7 +874,6 @@ export async function runAdminCli(
       boards: service.boards,
       taxonomy: service.taxonomy,
       links: service.links,
-      checklists: service.checklists,
       env: deps.env,
     });
     const report = workspaceId

@@ -14,7 +14,14 @@ afterEach(async () => {
   for (const s of stores.splice(0)) s.close();
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })));
 });
-const fields: NoteFields = { kind: "task", title: "兼容测试", body: "第一版完整正文", status: "todo", priority: "normal", pinned: false };
+const fields = {
+  kind: "task" as const,
+  title: "兼容测试",
+  body: "第一版完整正文",
+  status: "todo" as const,
+  priority: "normal" as const,
+  pinned: false,
+} satisfies NoteFields;
 const projectId = "version-project";
 const versionKey = (version: NoteVersion) => createHash("sha256").update(JSON.stringify(version)).digest("hex");
 

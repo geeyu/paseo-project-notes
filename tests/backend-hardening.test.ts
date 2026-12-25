@@ -709,23 +709,19 @@ describe("9. store: BoardStore.getItem, targeted purge/emptyTrash updates, and r
     }
   });
 
-  it("purges and empties trash without touching unrelated flat items", async () => {
+  it("promotes active children safely on delete/purge/emptyTrash without touching unrelated items", async () => {
     const dir = await makeTemp("pn-harden-purge-");
     const store = new BoardStore(dir);
     stores.push(store);
-    const parent = await store.write({ projectId: "prj", requestId: "purge-p-01", operation: { type: "create", fields: taskFields("父任务") } });
-    // Legacy parentId input is flattened to null at write time; purging must never rewrite sibling items.
-    const child = await store.write({ projectId: "prj", requestId: "purge-c-01", operation: { type: "create", fields: taskFields("独立任务", parent.itemId) } });
-    expect((await store.getItem(child.itemId))?.item.parentId).toBeNull();
+    const grandparent = await store.write({ projectId: "prj", requestId: "purge-gp-01", operation: { type: "create", fields: taskFields("祖父任务") } });
+    const parent = await store.write({ projectId: "prj", requestId: "purge-p-01", operation: { type: "create", fields: taskFields("父任务", grandparent.itemId) } });
+    const child = await store.write({ projectId: "prj", requestId: "purge-c-01", operation: { type: "create", fields: taskFields("子任务", parent.itemId) } });
+    expect((await store.getItem(child.itemId))?.item.parentId).toBe(parent.itemId);
     const unrelated1 = await store.write({ projectId: "prj", requestId: "purge-u-01", operation: { type: "create", fields: taskFields("无关一") } });
     const unrelated2 = await store.write({ projectId: "prj", requestId: "purge-u-02", operation: { type: "create", fields: taskFields("无关二") } });
     const parent2 = await store.write({ projectId: "prj", requestId: "purge-p-02", operation: { type: "create", fields: taskFields("父任务二") } });
 
-    // Soft-delete both parents first.
-    await store.write({ projectId: "prj", requestId: "purge-del-1", operation: { type: "delete", id: parent.itemId, expectedRevision: 1 } });
-    await store.write({ projectId: "prj", requestId: "purge-del-2", operation: { type: "delete", id: parent2.itemId, expectedRevision: 1 } });
-
-    // Attach a SQLite audit trigger to count exact `UPDATE` rows touched on `items`.
+    // Attach a SQLite audit trigger to verify exact `UPDATE` rows touched on `items`.
     const audit = new DatabaseSync(store.dbPath);
     audit.exec(`
       CREATE TABLE update_log (item_id TEXT NOT NULL);
@@ -734,13 +730,29 @@ describe("9. store: BoardStore.getItem, targeted purge/emptyTrash updates, and r
       END;
     `);
     try {
-      // Purge parent1 -> 0 UPDATEs on surviving flat items!
+      // Soft-delete `parent` -> ONLY `parent` and its direct active `child` are updated; `child` promotes to `grandparent`.
+      await store.write({ projectId: "prj", requestId: "purge-del-1", operation: { type: "delete", id: parent.itemId, expectedRevision: 1 } });
+      const afterDelParent = (audit.prepare("SELECT item_id FROM update_log").all() as Array<{ item_id: string }>).map(r => r.item_id);
+      expect(afterDelParent.sort()).toEqual([parent.itemId, child.itemId].sort());
+      expect((await store.getItem(child.itemId))?.item.parentId).toBe(grandparent.itemId);
+
+      // Soft-delete `grandparent` -> ONLY `grandparent` and `child` are updated; `child` promotes to root (`null`).
+      audit.exec("DELETE FROM update_log");
+      await store.write({ projectId: "prj", requestId: "purge-del-gp", operation: { type: "delete", id: grandparent.itemId, expectedRevision: 1 } });
+      const afterDelGp = (audit.prepare("SELECT item_id FROM update_log").all() as Array<{ item_id: string }>).map(r => r.item_id);
+      expect(afterDelGp.sort()).toEqual([grandparent.itemId, child.itemId].sort());
+      expect((await store.getItem(child.itemId))?.item.parentId).toBeNull();
+
+      await store.write({ projectId: "prj", requestId: "purge-del-2", operation: { type: "delete", id: parent2.itemId, expectedRevision: 1 } });
+
+      // Purge `parent` -> 0 UPDATEs on surviving unrelated items!
+      audit.exec("DELETE FROM update_log");
       await store.write({ projectId: "prj", requestId: "purge-run-1", operation: { type: "purge", id: parent.itemId, expectedRevision: 2 } });
       const afterPurge = audit.prepare("SELECT item_id FROM update_log").all();
       expect(afterPurge).toEqual([]);
       expect((await store.getItem(child.itemId))?.item.parentId).toBeNull();
 
-      // Empty trash -> 0 UPDATEs on items!
+      // Empty trash -> 0 UPDATEs on surviving items!
       audit.exec("DELETE FROM update_log");
       const board = await store.read("prj");
       await store.write({ projectId: "prj", requestId: "purge-empty-1", operation: { type: "emptyTrash", expectedRevision: board.revision } });
@@ -748,6 +760,7 @@ describe("9. store: BoardStore.getItem, targeted purge/emptyTrash updates, and r
       expect(afterEmpty).toEqual([]);
       expect(await store.getItem(unrelated1.itemId)).not.toBeNull();
       expect(await store.getItem(unrelated2.itemId)).not.toBeNull();
+      expect((await store.getItem(child.itemId))?.item.parentId).toBeNull();
     } finally {
       audit.close();
     }

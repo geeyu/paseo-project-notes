@@ -1,0 +1,696 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { FlatList, Icon } from "@getpaseo/plugin/client/ui";
+import { memo, useCallback, useMemo, useState } from "react";
+import { Platform, Pressable, Text, View } from "react-native";
+import type { BoardItem, TaskStatus } from "../shared/board";
+import type { DesignStatus } from "../shared/launch";
+import { workTypeOf } from "../shared/organize";
+import type { SpacePanelSpace } from "../shared/spaces";
+import type { Pool } from "../shared/taxonomy";
+import { t } from "../shared/text";
+import { buildWorkTree, flattenWorkTree, type WorkTreeNode } from "../shared/tree";
+import { DesignLine } from "./design";
+import { Button, Chip, EmptyState, IconButton, Spacer, fontSize, hairline, hue, isDarkTheme, radius, space, toneColor, withAlpha } from "./kit";
+import { LaunchChip, type LaunchLinks } from "./launch-ui";
+import { notePagePill } from "./space-panel";
+import { GroupHeader, MARK_HUES, PagePill, RollupPill, ScopeMark, StatusGlyph, WorkTypeBadge, itemKey, touch, type NoteActions } from "./ui";
+
+export interface WorkTreeViewProps {
+  theme: PluginTheme;
+  items: readonly BoardItem[];
+  pools: readonly Pool[];
+  poolOf: (item: BoardItem) => string;
+  poolLabel: (item: BoardItem) => string;
+  allowGroupByPool: boolean;
+  includeInbox: boolean;
+  onToggleIncludeInbox: () => void;
+  selectedKey?: string | null;
+  busyKey?: string | null;
+  compact: boolean;
+  actions: NoteActions;
+  launches?: LaunchLinks;
+  designs?: Readonly<Record<string, DesignStatus | null | undefined>>;
+  spaceOf?: (item: BoardItem) => SpacePanelSpace | undefined;
+  onOpenDesign?: (itemId: string) => void;
+  onOpenCreate: (status?: TaskStatus, options?: { poolId?: string | null }) => void;
+  onCreateSubtask: (parent: BoardItem) => void;
+  onPromote: (item: BoardItem) => void;
+  onDemote: (item: BoardItem, orderedSiblingIds: readonly string[]) => void;
+  onMore?: (item: BoardItem) => void;
+  selectable?: boolean;
+  selectedIds?: ReadonlySet<string> | null;
+  onToggleSelect?: (id: string) => void;
+}
+
+type TreeRowEntry =
+  | { kind: "group"; key: string; poolId: string; title: string; count: number; doneCount: number; open: boolean }
+  | { kind: "node"; key: string; node: WorkTreeNode<BoardItem>; siblingIds: readonly string[]; canDemote: boolean; showPoolTag: boolean }
+  | { kind: "group-add"; key: string; poolId: string; title: string }
+  | { kind: "footer-add"; key: string };
+
+const NEXT_STATUS: Record<TaskStatus, TaskStatus> = {
+  inbox: "todo",
+  todo: "doing",
+  doing: "done",
+  done: "todo",
+};
+
+const TreeRowItem = memo(function TreeRowItem({
+  theme,
+  node,
+  siblingIds,
+  canDemote,
+  showPoolTag,
+  poolName,
+  collapsed,
+  selected,
+  busy,
+  compact,
+  selectable,
+  checked,
+  onToggleCollapse,
+  onToggleSelect,
+  actions,
+  launches,
+  design,
+  pagePill,
+  onOpenDesign,
+  onCreateSubtask,
+  onPromote,
+  onDemote,
+  onMore,
+}: {
+  theme: PluginTheme;
+  node: WorkTreeNode<BoardItem>;
+  siblingIds: readonly string[];
+  canDemote: boolean;
+  showPoolTag: boolean;
+  poolName: string;
+  collapsed: boolean;
+  selected: boolean;
+  busy: boolean;
+  compact: boolean;
+  selectable: boolean;
+  checked: boolean;
+  onToggleCollapse: (id: string) => void;
+  onToggleSelect?: (id: string) => void;
+  actions: NoteActions;
+  launches?: LaunchLinks;
+  design?: DesignStatus | null;
+  pagePill?: { stage: string; status: string; queuedPosition?: number } | null;
+  onOpenDesign?: (itemId: string) => void;
+  onCreateSubtask: (parent: BoardItem) => void;
+  onPromote: (item: BoardItem) => void;
+  onDemote: (item: BoardItem, orderedSiblingIds: readonly string[]) => void;
+  onMore?: (item: BoardItem) => void;
+}) {
+  const { colors } = theme;
+  const dark = isDarkTheme(theme);
+  const [hovered, setHovered] = useState(false);
+  const item = node.item;
+  const done = item.status === "done";
+  const hasChildren = node.children.length > 0;
+  const stepPx = compact ? 10 : 16;
+  const visualDepth = Math.min(node.depth, compact ? 4 : 8);
+  const autoSummary = item.autoSummary?.trim() ?? "";
+  const canPromote = node.depth > 0 || Boolean(item.parentId);
+  const showDesktopQuick = !compact && !selectable && (hovered || selected);
+
+  const rowBg = selected
+    ? toneColor(theme, "accent", "soft")
+    : hovered
+      ? colors.surface2
+      : colors.surface0;
+  const rowBorder = selected
+    ? toneColor(theme, "accent", "line")
+    : dark
+      ? withAlpha(colors.foreground, 0.06)
+      : withAlpha(colors.border, 0.75);
+
+  const cycleStatus = () => {
+    if (busy) return;
+    actions.status(item, NEXT_STATUS[item.status]);
+  };
+
+  return (
+    <View
+      testID={`tree-row-${item.id}`}
+      {...(Platform.OS === "web" ? { onPointerEnter: () => setHovered(true), onPointerLeave: () => setHovered(false) } : {})}
+      style={{
+        position: "relative",
+        borderRadius: radius.md,
+        borderWidth: hairline,
+        borderColor: rowBorder,
+        backgroundColor: rowBg,
+        overflow: "hidden",
+        opacity: busy ? 0.65 : 1,
+      }}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={item.title}
+        aria-selected={selected}
+        onPress={() => (selectable ? onToggleSelect?.(item.id) : actions.open(item))}
+        style={({ pressed }) => ({
+          position: "absolute",
+          top: 0,
+          right: 0,
+          bottom: 0,
+          left: 0,
+          backgroundColor: pressed ? colors.surface2 : "transparent",
+        })}
+      />
+      <View
+        style={[
+          touch.through,
+          {
+            flexDirection: "row",
+            alignItems: "flex-start",
+            minHeight: compact ? 46 : 38,
+            paddingLeft: space.xs + 2,
+            paddingRight: space.xs + 2,
+            paddingVertical: compact ? 6 : 5,
+            gap: space.xs,
+          },
+        ]}
+      >
+        {/* Indentation guides */}
+        {visualDepth > 0 ? (
+          <View style={[touch.ignore, { flexDirection: "row", alignSelf: "stretch", paddingTop: 2, paddingBottom: 2 }]}>
+            {Array.from({ length: visualDepth }).map((_, level) => (
+              <View
+                key={level}
+                style={{
+                  width: stepPx,
+                  alignItems: "center",
+                  justifyContent: "center",
+                }}
+              >
+                <View style={{ width: hairline, flex: 1, backgroundColor: colors.border, opacity: 0.75 }} />
+              </View>
+            ))}
+          </View>
+        ) : null}
+
+        {/* Expand / collapse chevron */}
+        <View style={{ width: compact ? 28 : 22, minHeight: compact ? 34 : 26, alignItems: "center", justifyContent: "center" }}>
+          {hasChildren ? (
+            <Pressable
+              testID={`tree-toggle-${item.id}`}
+              accessibilityRole="button"
+              accessibilityLabel={t("treeView.toggleChildren")}
+              aria-expanded={!collapsed}
+              hitSlop={compact ? { top: 8, bottom: 8, left: 8, right: 6 } : { top: 6, bottom: 6, left: 4, right: 4 }}
+              onPress={() => onToggleCollapse(item.id)}
+              style={({ pressed }) => ({
+                width: compact ? 28 : 22,
+                height: compact ? 34 : 24,
+                borderRadius: radius.sm,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: pressed ? colors.surface2 : "transparent",
+              })}
+            >
+              <Icon name={collapsed ? "ChevronRight" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
+            </Pressable>
+          ) : (
+            <View style={[touch.ignore, { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.border, opacity: 0.45 }]} />
+          )}
+        </View>
+
+        {/* Selection checkbox or clickable status glyph */}
+        {selectable ? (
+          <Pressable
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked }}
+            accessibilityLabel={t("ui.selectTitle", { title: item.title })}
+            onPress={() => onToggleSelect?.(item.id)}
+            hitSlop={compact ? { top: 8, bottom: 8, left: 4, right: 4 } : { top: 4, bottom: 4, left: 2, right: 2 }}
+            style={{ width: compact ? 30 : 24, minHeight: compact ? 34 : 26, alignItems: "center", justifyContent: "center" }}
+          >
+            <View
+              style={{
+                width: 17,
+                height: 17,
+                borderRadius: 5,
+                borderWidth: 1.5,
+                borderColor: checked ? toneColor(theme, "info", "mark") : colors.border,
+                backgroundColor: checked ? toneColor(theme, "info", "mark") : "transparent",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              {checked ? <Icon name="Check" size={11} color={colors.surface0} /> : null}
+            </View>
+          </Pressable>
+        ) : (
+          <Pressable
+            testID={`tree-status-${item.id}`}
+            accessibilityRole="button"
+            accessibilityLabel={t("treeView.cycleStatus", { title: item.title })}
+            disabled={busy}
+            hitSlop={compact ? { top: 8, bottom: 8, left: 4, right: 4 } : { top: 4, bottom: 4, left: 2, right: 2 }}
+            onPress={cycleStatus}
+            style={({ pressed }) => ({
+              width: compact ? 30 : 24,
+              minHeight: compact ? 34 : 26,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: radius.sm,
+              opacity: pressed ? 0.65 : 1,
+            })}
+          >
+            <StatusGlyph theme={theme} status={item.status} size={16} />
+          </Pressable>
+        )}
+
+        {/* Title, Rollup, AI summary & metadata */}
+        <View style={[touch.through, { flex: 1, minWidth: 0, gap: 4, paddingTop: compact ? 5 : 2 }]}>
+          <View style={[touch.ignore, { flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }]}>
+            <WorkTypeBadge theme={theme} type={workTypeOf(item)} />
+            {item.pinned ? <Icon name="Pin" size={12} color={hue(theme, MARK_HUES.pinned)} /> : null}
+            {item.priority === "high" ? <Icon name="Flag" size={12} color={hue(theme, MARK_HUES.high)} /> : null}
+            <Text
+              numberOfLines={compact ? 2 : 1}
+              style={{
+                flexShrink: 1,
+                minWidth: 0,
+                color: done ? colors.foregroundMuted : colors.foreground,
+                fontSize: fontSize.body,
+                lineHeight: 20,
+                fontWeight: node.depth === 0 ? "600" : "500",
+                textDecorationLine: done ? "line-through" : "none",
+              }}
+            >
+              {item.title}
+            </Text>
+            {node.rollup.totalDescendants > 0 ? <RollupPill theme={theme} rollup={node.rollup} showPercent compact={compact} /> : null}
+          </View>
+
+          {autoSummary ? (
+            <View style={[touch.ignore, { flexDirection: "row", alignItems: "center", gap: 4 }]}>
+              <Icon name="Sparkles" size={11} color={toneColor(theme, "accent", "mark")} />
+              <Text
+                testID={`tree-summary-${item.id}`}
+                numberOfLines={1}
+                style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 17 }}
+              >
+                {autoSummary}
+              </Text>
+            </View>
+          ) : null}
+
+          {showPoolTag || design || pagePill || launches ? (
+            <View style={[touch.through, { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }]}>
+              {showPoolTag ? (
+                <View style={[touch.ignore, { flexDirection: "row", alignItems: "center", gap: 4 }]}>
+                  <Icon name="Folder" size={11} color={colors.foregroundMuted} />
+                  <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, maxWidth: 120 }}>
+                    {poolName}
+                  </Text>
+                </View>
+              ) : null}
+              {pagePill ? (
+                <PagePill theme={theme} stage={pagePill.stage} status={pagePill.status} queuedPosition={pagePill.queuedPosition} />
+              ) : launches ? (
+                <LaunchChip theme={theme} links={launches} itemId={item.id} />
+              ) : null}
+              {design ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
+            </View>
+          ) : null}
+        </View>
+
+        {/* Quick actions */}
+        {showDesktopQuick ? (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0, alignSelf: "center" }}>
+            <IconButton
+              theme={theme}
+              testID={`tree-add-subtask-${item.id}`}
+              icon="Plus"
+              size="sm"
+              label={t("treeView.addSubtask")}
+              disabled={busy}
+              onPress={() => onCreateSubtask(item)}
+            />
+            {canPromote ? (
+              <IconButton
+                theme={theme}
+                testID={`tree-promote-${item.id}`}
+                icon="ArrowLeftToLine"
+                size="sm"
+                label={t("treeView.promote")}
+                disabled={busy}
+                onPress={() => onPromote(item)}
+              />
+            ) : null}
+            {canDemote ? (
+              <IconButton
+                theme={theme}
+                testID={`tree-demote-${item.id}`}
+                icon="ArrowRightToLine"
+                size="sm"
+                label={t("treeView.demote")}
+                disabled={busy}
+                onPress={() => onDemote(item, siblingIds)}
+              />
+            ) : null}
+            {onMore ? (
+              <IconButton
+                theme={theme}
+                icon="Ellipsis"
+                size="sm"
+                label={t("ui.moreTitle", { title: item.title })}
+                onPress={() => onMore(item)}
+              />
+            ) : null}
+          </View>
+        ) : compact && !selectable ? (
+          <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0 }}>
+            {onMore ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t("ui.moreTitle", { title: item.title })}
+                onPress={() => onMore(item)}
+                style={({ pressed }) => ({
+                  width: 36,
+                  minHeight: 36,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  borderRadius: radius.sm,
+                  opacity: pressed ? 0.65 : 1,
+                })}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+              >
+                <Icon name="Ellipsis" size={16} color={colors.foregroundMuted} />
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
+});
+
+/** Notion-style infinite-depth WorkNode outline tree view with per-project grouping, rollups, and inline actions. */
+export function WorkTreeView({
+  theme,
+  items,
+  pools,
+  poolOf,
+  poolLabel,
+  allowGroupByPool,
+  includeInbox,
+  onToggleIncludeInbox,
+  selectedKey,
+  busyKey,
+  compact,
+  actions,
+  launches,
+  designs,
+  spaceOf,
+  onOpenDesign,
+  onOpenCreate,
+  onCreateSubtask,
+  onPromote,
+  onDemote,
+  onMore,
+  selectable = false,
+  selectedIds = null,
+  onToggleSelect,
+}: WorkTreeViewProps) {
+  const { colors } = theme;
+  const [collapsedIds, setCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(() => new Set());
+  const [groupByPool, setGroupByPool] = useState(true);
+
+  const effectiveGrouped = allowGroupByPool && groupByPool;
+
+  const toggleNode = useCallback((id: string) => {
+    setCollapsedIds(current => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
+  const toggleGroup = useCallback((poolId: string) => {
+    setCollapsedGroups(current => {
+      const next = new Set(current);
+      if (next.has(poolId)) next.delete(poolId);
+      else next.add(poolId);
+      return next;
+    });
+  }, []);
+
+  const { rows, allParentIds, groupPoolIds } = useMemo(() => {
+    const out: TreeRowEntry[] = [];
+    const parentIds: string[] = [];
+    const groupIds: string[] = [];
+
+    const appendTree = (subset: readonly BoardItem[], showPoolTag: boolean) => {
+      const roots = buildWorkTree(subset);
+      const collectParents = (nodes: readonly WorkTreeNode<BoardItem>[]) => {
+        for (const n of nodes) {
+          if (n.children.length > 0) {
+            parentIds.push(n.item.id);
+            collectParents(n.children);
+          }
+        }
+      };
+      collectParents(roots);
+
+      const flat = flattenWorkTree(roots, collapsedIds);
+      const siblingsByParent = new Map<string, string[]>();
+      for (const n of flat) {
+        const pid = n.item.parentId && subset.some(entry => entry.id === n.item.parentId) ? n.item.parentId : "__root__";
+        const list = siblingsByParent.get(pid);
+        if (list) list.push(n.item.id);
+        else siblingsByParent.set(pid, [n.item.id]);
+      }
+
+      for (const n of flat) {
+        const pid = n.item.parentId && subset.some(entry => entry.id === n.item.parentId) ? n.item.parentId : "__root__";
+        const sibs = siblingsByParent.get(pid) ?? [];
+        const idx = sibs.indexOf(n.item.id);
+        out.push({
+          kind: "node",
+          key: itemKey(n.item),
+          node: n,
+          siblingIds: sibs,
+          canDemote: idx > 0,
+          showPoolTag,
+        });
+      }
+    };
+
+    if (effectiveGrouped) {
+      const buckets = new Map<string, { title: string; items: BoardItem[] }>();
+      for (const pool of pools) buckets.set(pool.id, { title: pool.name, items: [] });
+      for (const item of items) {
+        const pid = poolOf(item);
+        const existing = buckets.get(pid);
+        if (existing) existing.items.push(item);
+        else buckets.set(pid, { title: poolLabel(item), items: [item] });
+      }
+      for (const [poolId, bucket] of buckets) {
+        if (!bucket.items.length) continue;
+        groupIds.push(poolId);
+        const open = !collapsedGroups.has(poolId);
+        const doneCount = bucket.items.filter(entry => entry.status === "done").length;
+        out.push({
+          kind: "group",
+          key: `group:${poolId}`,
+          poolId,
+          title: bucket.title,
+          count: bucket.items.length,
+          doneCount,
+          open,
+        });
+        if (open) {
+          appendTree(bucket.items, false);
+          out.push({ kind: "group-add", key: `add:${poolId}`, poolId, title: bucket.title });
+        }
+      }
+    } else {
+      appendTree(items, allowGroupByPool);
+      if (items.length > 0) out.push({ kind: "footer-add", key: "footer-add" });
+    }
+
+    return { rows: out, allParentIds: parentIds, groupPoolIds: groupIds };
+  }, [items, pools, poolOf, poolLabel, effectiveGrouped, allowGroupByPool, collapsedIds, collapsedGroups]);
+
+  const expandAll = () => {
+    setCollapsedIds(new Set());
+    setCollapsedGroups(new Set());
+  };
+
+  const collapseAll = () => {
+    setCollapsedIds(new Set(allParentIds));
+    if (effectiveGrouped && groupPoolIds.length > 1) {
+      setCollapsedGroups(new Set(groupPoolIds));
+    }
+  };
+
+  const hasExpandable = allParentIds.length > 0 || (effectiveGrouped && groupPoolIds.length > 0);
+  const anyCollapsed = collapsedIds.size > 0 || collapsedGroups.size > 0;
+
+  return (
+    <View testID="work-tree-view" style={{ flex: 1, minHeight: 0 }}>
+      {/* Tree controls bar */}
+      <View
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: space.xs + 2,
+          paddingHorizontal: space.md,
+          paddingVertical: space.xs + 2,
+          borderBottomWidth: hairline,
+          borderBottomColor: colors.border,
+          backgroundColor: colors.surface0,
+        }}
+      >
+        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500", fontVariant: ["tabular-nums"] }}>
+          {t("treeView.nodeCount", { count: items.length })}
+        </Text>
+        <Spacer />
+        <Chip
+          theme={theme}
+          testID="tree-include-inbox"
+          icon="Inbox"
+          label={t("treeView.includeInbox")}
+          selected={includeInbox}
+          tone={includeInbox ? "accent" : undefined}
+          onPress={onToggleIncludeInbox}
+        />
+        {allowGroupByPool ? (
+          <Chip
+            theme={theme}
+            testID="tree-group-toggle"
+            icon={groupByPool ? "FolderTree" : "ListTree"}
+            label={groupByPool ? t("treeView.groupByProject") : t("treeView.flatOutline")}
+            selected={groupByPool}
+            onPress={() => setGroupByPool(value => !value)}
+          />
+        ) : null}
+        {hasExpandable ? (
+          <Button
+            theme={theme}
+            testID="tree-expand-collapse"
+            label={anyCollapsed ? t("treeView.expandAll") : t("treeView.collapseAll")}
+            icon={anyCollapsed ? "ChevronsUpDown" : "ChevronsDownUp"}
+            size="sm"
+            variant="ghost"
+            onPress={anyCollapsed ? expandAll : collapseAll}
+          />
+        ) : null}
+      </View>
+
+      {items.length === 0 ? (
+        <View style={{ flex: 1, justifyContent: "center", padding: space.lg }}>
+          <EmptyState
+            theme={theme}
+            icon="ListTree"
+            tone="accent"
+            title={t("treeView.emptyTitle")}
+            message={t("treeView.emptyHint")}
+            action={{ label: t("treeView.newTaskInGroup"), icon: "Plus", onPress: () => onOpenCreate("todo") }}
+          />
+        </View>
+      ) : (
+        <FlatList
+          data={rows}
+          keyExtractor={entry => entry.key}
+          initialNumToRender={16}
+          maxToRenderPerBatch={16}
+          windowSize={7}
+          style={{ flex: 1 }}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{
+            paddingHorizontal: space.md,
+            paddingTop: space.sm,
+            paddingBottom: compact ? 84 : space.xxl,
+            gap: 5,
+          }}
+          renderItem={({ item: entry }) => {
+            if (entry.kind === "group") {
+              return (
+                <View style={{ marginTop: space.xs }}>
+                  <GroupHeader
+                    theme={theme}
+                    title={entry.title}
+                    count={entry.count}
+                    open={entry.open}
+                    onToggle={() => toggleGroup(entry.poolId)}
+                    leading={<ScopeMark theme={theme} project={{ id: entry.poolId, name: entry.title, path: "" }} size={15} />}
+                    color={colors.foreground}
+                  />
+                </View>
+              );
+            }
+            if (entry.kind === "group-add" || entry.kind === "footer-add") {
+              const targetPoolId = entry.kind === "group-add" ? entry.poolId : undefined;
+              return (
+                <Pressable
+                  testID={entry.kind === "group-add" ? `tree-add-in-${entry.poolId}` : "tree-add-root"}
+                  accessibilityRole="button"
+                  accessibilityLabel={t("treeView.newTaskInGroup")}
+                  onPress={() => onOpenCreate("todo", targetPoolId ? { poolId: targetPoolId } : undefined)}
+                  style={({ pressed }) => ({
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: space.xs + 2,
+                    minHeight: compact ? 44 : 32,
+                    paddingHorizontal: space.md,
+                    marginBottom: space.xs,
+                    borderRadius: radius.md,
+                    borderWidth: hairline,
+                    borderStyle: "dashed",
+                    borderColor: colors.border,
+                    backgroundColor: pressed ? colors.surface2 : "transparent",
+                  })}
+                >
+                  <Icon name="Plus" size={14} color={colors.foregroundMuted} />
+                  <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small, fontWeight: "500" }}>
+                    {t("treeView.newTaskInGroup")}
+                  </Text>
+                </Pressable>
+              );
+            }
+            const item = entry.node.item;
+            const itemSpace = spaceOf?.(item);
+            const rowKey = itemKey(item);
+            return (
+              <TreeRowItem
+                theme={theme}
+                node={entry.node}
+                siblingIds={entry.siblingIds}
+                canDemote={entry.canDemote}
+                showPoolTag={entry.showPoolTag}
+                poolName={poolLabel(item)}
+                collapsed={collapsedIds.has(item.id)}
+                selected={selectedKey === rowKey}
+                busy={busyKey === rowKey}
+                compact={compact}
+                selectable={selectable}
+                checked={Boolean(selectedIds?.has(item.id))}
+                onToggleCollapse={toggleNode}
+                onToggleSelect={onToggleSelect}
+                actions={actions}
+                launches={launches}
+                design={designs?.[item.id] ?? null}
+                pagePill={notePagePill(itemSpace, item.id)}
+                onOpenDesign={onOpenDesign}
+                onCreateSubtask={onCreateSubtask}
+                onPromote={onPromote}
+                onDemote={onDemote}
+                onMore={onMore}
+              />
+            );
+          }}
+        />
+      )}
+    </View>
+  );
+}

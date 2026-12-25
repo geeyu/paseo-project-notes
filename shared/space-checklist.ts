@@ -10,7 +10,7 @@ import {
 export * from "./space-checklist-schema";
 
 /**
- * Paseo RPC contracts for Space Live Checklist & Global Space Inbox.
+ * Paseo RPC contracts for Space Context Views, Global Space Inbox, and Project Action Cards.
  */
 
 export const spaceChecklistReadRpc = defineRpc({
@@ -41,11 +41,34 @@ export const spaceSetProjectRpc = defineRpc({
   input: z.object({
     workspaceId: z.string().min(1).max(512),
     poolId: z.string().max(512).nullable(),
+    migrateSpaceTasks: z.boolean().optional(),
   }),
   output: z.object({
     ok: z.literal(true),
     workspaceId: z.string(),
     poolId: z.string().nullable(),
+    migratedTasks: z.number().int().nonnegative().optional(),
+  }),
+});
+
+export const spaceResolveProjectActionRpc = defineRpc({
+  name: "project-notes.space.resolve-project-action",
+  input: z.object({
+    workspaceId: z.string().min(1).max(512),
+    operation: z.enum(["confirm", "undo", "switch", "dismiss"]),
+    targetPoolId: z.string().max(512).nullable().optional(),
+    targetPoolName: z.string().trim().min(1).max(60).optional(),
+    repoId: z.string().max(512).nullable().optional(),
+    previousPoolId: z.string().max(512).nullable().optional(),
+    migrateSpaceTasks: z.boolean().optional(),
+  }),
+  output: z.object({
+    ok: z.literal(true),
+    workspaceId: z.string(),
+    poolId: z.string().nullable(),
+    poolName: z.string().nullable(),
+    createdPool: z.boolean(),
+    migratedTasks: z.number().int().nonnegative(),
   }),
 });
 

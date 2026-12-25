@@ -340,8 +340,10 @@ describe("DesignPopover RPC routing", () => {
       agentId: "agent-2", openScreen: () => undefined, theme, host: { id: "host", label: "Paseo" }, layout: { compact: true, platform: "ios" }, client: unboundClient, directory: unboundDirectory,
     } as never)));
     for (let i = 0; i < 10; i += 1) await act(async () => { await Promise.resolve(); });
-    expect(JSON.stringify(unboundTree.toJSON())).toContain("这个 Space 还没有绑定任务");
-    expect(JSON.stringify(unboundTree.toJSON())).toContain("当前 Space 还没有设计");
+    const unboundJson = JSON.stringify(unboundTree.toJSON());
+    expect(unboundJson).toContain("绑定任务");
+    expect(unboundJson).toContain("项目舱");
+    expect(unboundJson).toContain("当前 Space 还没有设计");
     expect(probe.views).toHaveLength(0);
     expect(unboundTree.root.findAllByType("RNModal" as never)).toHaveLength(1);
     await act(async () => unboundTree.unmount());

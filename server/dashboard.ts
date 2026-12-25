@@ -71,17 +71,46 @@ export function boardProjects(projects: readonly PaseoProject[]): BoardProject[]
   return [{ id: INBOX_PROJECT_ID, name: t("serverStore.inbox"), path: getInboxDescription() }, ...projects.map(p => ({ id: p.projectId, name: p.projectDisplayName, path: p.projectRootPath }))];
 }
 
+export interface DashboardServiceOptions {
+  historyLimit?: number;
+  /** When true, omits legacy `kind === "prompt"` entries (which now live in `PromptStore`). Defaults to false for compatibility. */
+  excludePrompts?: boolean;
+}
+
 /**
  * Dashboard reads with content revisions. A caller that sends its last revision gets
  * `{ unchanged: true }` or only what changed since then; unknown revisions get everything.
  * Boards the size limits leave out are listed in `unavailable` (part of the revision), never a failed overview.
+ * Preserves full WorkNode `parentId` hierarchies and `inbox` status transparently from `BoardStore`.
  */
 export class DashboardService {
   /** Recent revisions → per-board tokens, so a delta can be computed against any of them. */
   private history = new Map<string, Map<string, string>>();
-  constructor(private readonly store: BoardStore, private readonly projects: ProjectDirectory, private readonly historyLimit = 64) {}
+  private readonly historyLimit: number;
+  private readonly excludePrompts: boolean;
+  constructor(
+    private readonly store: BoardStore,
+    private readonly projects: ProjectDirectory,
+    historyLimitOrOptions: number | DashboardServiceOptions = 64,
+  ) {
+    if (typeof historyLimitOrOptions === "number") {
+      this.historyLimit = historyLimitOrOptions;
+      this.excludePrompts = false;
+    } else {
+      this.historyLimit = historyLimitOrOptions.historyLimit ?? 64;
+      this.excludePrompts = Boolean(historyLimitOrOptions.excludePrompts);
+    }
+  }
   async read(paseo: Paseo, known?: string, refreshProjectIds: readonly string[] = []): Promise<DashboardUpdate> {
-    const [listed, { entries, unavailable: skipped }] = await Promise.all([this.projects.list(paseo), this.store.readEntries()]);
+    const [listed, { entries: rawEntries, unavailable: skipped }] = await Promise.all([this.projects.list(paseo), this.store.readEntries()]);
+    const entries = this.excludePrompts
+      ? rawEntries.map(entry => {
+          const items = entry.snapshot.items.filter(item => item.kind !== "prompt");
+          if (items.length === entry.snapshot.items.length) return entry;
+          const snapshot = { ...entry.snapshot, items };
+          return { snapshot, token: hash(JSON.stringify(snapshot)).slice(0, 16) };
+        })
+      : rawEntries;
     const projects = boardProjects(listed);
     const knownIds = new Set(projects.map(p => p.id));
     const retiredProjectIds: string[] = [];

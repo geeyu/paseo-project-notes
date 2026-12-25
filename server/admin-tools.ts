@@ -14,12 +14,12 @@ import {
   pmTaskInputSchema,
 } from "../shared/admin-contract";
 import type { BoardProject } from "../shared/schema";
-import { ADMIN_TOOL_DESCRIPTIONS, AdminService, type AdminContext } from "./admin-service";
+import { ADMIN_TOOL_DESCRIPTIONS, AdminService, type AdminContext, type AdminServiceDeps } from "./admin-service";
 export { ADMIN_TOOL_DESCRIPTIONS };
 import { agentLabels, designKeyFromLabels } from "./canvas/repo";
 import { resolvePluginDirs } from "./canvas/tools";
 import type { LinkStore } from "./links";
-import type { SpaceChecklistStore } from "./space-checklist";
+import type { PromptStore } from "./prompt-store";
 import type { WorkspaceStateBus } from "./state-bus";
 import type { BoardStore } from "./store";
 import type { TaxonomyStore } from "./taxonomy";
@@ -37,9 +37,12 @@ export interface CreateAdminToolsOptions {
   boards?: BoardStore;
   taxonomy?: TaxonomyStore;
   links?: LinkStore;
-  checklists?: SpaceChecklistStore;
+  prompts?: PromptStore;
   stateBus?: WorkspaceStateBus;
+  launches?: AdminServiceDeps["launches"];
+  designs?: AdminServiceDeps["designs"];
   onTaskDone?: (itemId: string) => Promise<void>;
+  onTaskTransition?: AdminServiceDeps["onTaskTransition"];
   resolveCliPath?: (paseo: unknown) => Promise<string | null>;
   now?: () => number;
 }
@@ -58,9 +61,12 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
       boards: options.boards,
       taxonomy: options.taxonomy,
       links: options.links,
-      checklists: options.checklists,
+      prompts: options.prompts,
       stateBus: options.stateBus,
+      launches: options.launches,
+      designs: options.designs,
       onTaskDone: options.onTaskDone,
+      onTaskTransition: options.onTaskTransition,
       resolveCliPath: options.resolveCliPath ? () => options.resolveCliPath!(paseo) : undefined,
       now: options.now,
       loadRepos: async (): Promise<BoardProject[]> => {
@@ -140,12 +146,12 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
 
   const pmProject = defineAgentTool({
     name: "pm_project",
-    title: "Manage projects",
+    title: "Manage projects & Space project binding",
     description: ADMIN_TOOL_DESCRIPTIONS.pm_project,
     input: pmProjectInputSchema,
-    async execute(input, { paseo }) {
+    async execute(input, { agent, paseo }) {
       try {
-        const data = await serviceFor(paseo).mutateProject(input);
+        const data = await serviceFor(paseo).mutateProject(input, ctxOf(agent, paseo));
         return ok(JSON.stringify(data, null, 2), data);
       } catch (error) {
         return fail(error);
@@ -155,7 +161,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
 
   const pmTask = defineAgentTool({
     name: "pm_task",
-    title: "Manage tasks and Space live checklists",
+    title: "Manage hierarchical tasks (WorkNodes)",
     description: ADMIN_TOOL_DESCRIPTIONS.pm_task,
     input: pmTaskInputSchema,
     async execute(input, { agent, paseo }) {
@@ -175,7 +181,7 @@ export function createAdminTools(options: CreateAdminToolsOptions = {}): AgentTo
     input: pmIdeaPromptInputSchema,
     async execute(input, { agent, paseo }) {
       try {
-        const data = await serviceFor(paseo).mutateIdeaPrompt(input, ctxOf(agent));
+        const data = await serviceFor(paseo).mutateIdeaPrompt(input, ctxOf(agent, paseo));
         return ok(JSON.stringify(data, null, 2), data);
       } catch (error) {
         return fail(error);

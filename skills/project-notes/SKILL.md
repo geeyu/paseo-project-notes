@@ -1,23 +1,30 @@
 ---
 name: project-notes
 description: >-
-  Generic operational guide for the Paseo Project Notes plugin (`paseo-project-notes`):
-  projects, tasks, ideas, reusable prompts, Design Canvas (diagrams, tech specs, UI demos,
-  motion labs, and spatial storytelling boards), StateReconciler, CLI (`bin/notes.mjs`), and Stdio MCP.
+  Generic operational guide for the Paseo Project Notes plugin (`paseo-project-notes` v0.24):
+  unified infinite-depth WorkNode tasks & Rollup, decoupled PromptStore (`prompts.json`),
+  Project auto-affiliation (`ensure_space` + `project-action` timeline cards), Space Cockpit,
+  native `page-peek` Side Peek, optional `project-tree` sidebar, 4-view Workbench, Design Canvas,
+  StateReconciler, CLI (`bin/notes.mjs`), and Stdio MCP.
 ---
 
-# Project Notes — Agent & Canvas Guide
+# Project Notes — v0.24 "Notion × Paseo" Agent & Canvas Guide
 
-> Bundled generic skill for `paseo-project-notes`. Teaches any coding agent how to operate the 12 core tools, CLI, Stdio MCP server, background state reconciliation, and Design Canvas without private skills.
+> Bundled generic skill for `paseo-project-notes`. Teaches any coding agent how to operate the 12 core tools, CLI, Stdio MCP server, infinite-depth WorkNode tree, decoupled PromptStore, automated project affiliation, and Design Canvas without private skills.
 
-## 1. Core Entities & v0.23 State Engine
+## 1. Core Entities & v0.24 Architecture
 
-- **Project**: Logical project/pool grouping tasks & designs, binding `0..N` Git repos.
-- **Task**: Work item (`todo | doing | done`, `requirement | bug | chore`) with `origin` (`user | auto`), field-level human locks (`lockedFields`), and compact pointer-only handover `snapshot` (<=20 lines; never overwrites `body`).
-- **Idea / Prompt**: Lightweight inbox note (promote to Task / incubate to Design) & global reusable `{{variable}}` template.
-- **Design**: First-class visual artifact (`diagram | spec | ui`) stored in `dsn-<8hex>/<slug>` — never write `design/` inside a business repo. Full **6-state lifecycle** (`drafting → in_review → approved → implementing → delivered` + `revising`), 4-state decisions (`open | resolved | converged | dropped`) with `actor` / `evidence` / `stateHistory` / `delivery`, and one-click undo (`userLockedState`).
-- **Space & Links**: Multi-task workspaces unified across `links.json` + `launches/`, with live chat footer updates (`+N` switcher) & Task/Design dual anchors.
-- **StateReconciler**: Event-driven background reconciliation (`agent.turn.after`, `workspace.archive.after`, task completion) with zero-LLM gate for casual chats, deterministic advancement, optional background JSON planning, and stock cleanup (`notes reconcile`).
+- **WorkNode (Unified Task & Inbox)**: Single hierarchical entity (`status`: `inbox | todo | doing | done`, `workType`: `requirement | bug | chore`) with arbitrary-depth `parentId` nesting & live **Rollup** progress (`doneDescendants / totalDescendants`), `origin` (`user | auto`), human field locks (`lockedFields`), concise `autoSummary`, and pointer-only handover `snapshot` (<=20 lines; never overwrites `body`). Legacy ideas project directly into `inbox`.
+- **Project (Pool) & Tiered Auto-Affiliation**: Logical project grouping WorkNodes, Designs, and Spaces (`0..N` bound Git repos). `pm_project(action="ensure_space", name/poolId, confidence, reason)` automates project creation/binding:
+  - `confidence="high"` (unbound Space or matching repo): auto-creates/binds the pool, migrates Space tasks, and emits an undoable `project-action` timeline card (`mode: "applied"` — Undo / Switch Project).
+  - `confidence="low"` or already bound to another pool: emits a non-destructive 1-click confirmation card (`mode: "proposal"` — Confirm / Dismiss).
+- **PromptStore (Decoupled Prompt Library)**: Independent global reusable `{{variable}}` template store persisted in `prompts.json` (cross-process locked, atomic rename), completely decoupled from WorkNode boards.
+- **Design**: First-class visual artifact (`diagram | spec | ui`) stored in `dsn-<8hex>/<slug>` — never write `design/` inside a business repo. Full 6-state lifecycle (`drafting → in_review → approved → implementing → delivered` + `revising`), 4-state decisions (`open | resolved | converged | dropped`) with `actor` / `evidence` / `stateHistory` / `delivery`, and 1-click undo (`userLockedState`).
+- **Native Paseo Surfaces & Commands**:
+  - **Right-Split Space Cockpit (`project-notes`)**: Isomorphic 2-tab panel (`Current Space | Global`) featuring project affiliation bar, Space designs, infinite-depth task tree, AI Organize, dismissible `NeedsYouStrip`, and embedded live `<AgentChat />`.
+  - **Native Single-Slot Side Peek (`page-peek`)**: Reuses one workspace tab in place with ancestor breadcrumbs, pinned properties, AI live telemetry, subtask Rollup tree, and Design/Space backlinks.
+  - **Optional Sidebar (`project-tree`)** & **Fullscreen 4-View Workbench** (`Outline Tree | Board | Inbox | Design`) + standalone Prompt Library entry.
+  - **Slash Commands & StateReconciler**: `/summary` (AI workspace organization) and `/design` (open/create design); event-driven background reconciliation (`agent.turn.after`, `workspace.archive.after`, task completion) with zero-LLM casual-chat gate.
 
 ## 2. Three Equivalent Access Paths
 
@@ -25,23 +32,29 @@ description: >-
 2. **CLI**: `node <pluginDir>/bin/notes.mjs <command> --json` (`setup` checks versions/paths).
 3. **Stdio MCP**: `node <pluginDir>/bin/notes.mjs mcp`.
 
-## 3. Core 12 Tools & Reconciliation
+## 3. Core 12 Tools & CLI Reference
 
 | Goal | Agent / MCP Tool | CLI Equivalent |
 | --- | --- | --- |
-| Read current Space, projects, tasks & designs | `pm_overview` | `notes overview --json` |
+| Read current Space, projects, tasks & designs | `pm_overview` | `notes overview [--scope context\|all] --json` |
 | Search / list entities | `pm_query` | `notes <project\|task\|idea\|prompt\|design\|space> ls --json` |
-| Read full entity details, artboards & version diff (`include: ["diff"]`) | `pm_get` | `notes <task\|prompt\|design\|space> show <id> --json` |
-| Create / update / delete projects | `pm_project` | `notes project <create\|update\|delete>` |
-| Manage tasks, statuses & handover snapshots | `pm_task` | `notes task <create\|update\|status\|done\|delete\|restore>` |
-| Manage ideas & prompts | `pm_idea_prompt` | `notes idea ...` / `notes prompt ...` |
-| Maintain links & sync Space designs | `pm_link` | `notes link <ls\|add\|rm>` / `notes space sync-designs` |
+| Read full details, artboards & diff (`include: ["diff"]`) | `pm_get` | `notes <task\|prompt\|design\|space> show <id> --json` |
+| Create/update/delete pools & tiered Space affiliation (`ensure_space`) | `pm_project` | `notes project <ls\|create\|update\|delete>` |
+| Create (auto-binds current Space; supports `parentId`/`autoSummary`), atomic `transition` (status + `autoSummary` + `snapshot`), & `reparent` (`set_parent`\|`promote`\|`demote`) | `pm_task` | `notes task <create\|update\|status\|done\|reparent\|delete\|restore>` |
+| Manage Inbox captures & decoupled `PromptStore` (`prompts.json`) | `pm_idea_prompt` | `notes idea ...` / `notes prompt <ls\|show\|create\|update\|render\|delete>` |
+| Maintain `links.json` graph & sync Space designs | `pm_link` | `notes link <ls\|add\|rm>` / `notes space sync-designs` |
 | Create a design (`diagram \| spec \| ui`) | `design_create` | `notes design create --slug <s> --title <t> [--archetype ...] [--theme ...]` |
 | Decisions (add/converge), reports, tweaks, comments, refs | `design_mutate` | *(Tool / MCP)* |
-| Run built-in AST / APCA / WCAG / OKLCH + SVG geometry, shell-pollution & a11y gate | `design_check` | `notes design check <designId> --json` |
+| Built-in AST / APCA / WCAG / OKLCH + SVG geometry & a11y gate | `design_check` | `notes design check <designId> --json` |
 | Review / revise / implementing / delivered / archive | `design_transition` | `notes design <submit-review\|start-revision\|implementing\|delivered\|archive>` |
 | Publish read-only share (`index.html` + `demo.html`) | `design_share` | `notes design share <designId> [--local] --json` |
-| Reconcile workspace or stock task/design states | Gallery "Reconcile" | `notes reconcile --all --dry-run\|--apply --json` |
+| Reconcile workspace or stock task/design states | `/summary` or "AI Organize" | `notes reconcile --all --dry-run\|--apply --json` |
+
+### Key v0.24 Workflow Examples
+
+- **Hierarchy & Subtasks**: `pm_task(action="create", title, parentId, autoSummary)` binds the current Space by default (pass `bindCurrentSpace: false` for detached backlog items). Restructure freely via `pm_task(action="reparent", id, mode="set_parent"|"promote"|"demote")` or `notes task reparent <id> --parent <pid>|--promote|--demote --json`.
+- **Atomic Completion**: Call `pm_task(action="transition", id, status="done", autoSummary="<1 concise factual sentence>", snapshot={ completed, verified, authorityRefs, nextSteps })` in one call.
+- **Project Auto-Bind**: Call `pm_project(action="ensure_space", name, confidence="high"|"low", reason)` whenever a Space belongs to a new or different project.
 
 ## 4. Choosing Design Shape & Verified Themes
 

@@ -50,7 +50,7 @@ let sequence = 0;
 const nextUuid = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, "0")}`;
 const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-function note(projectId, kind, title, body, { status = "todo", high = false, pinned = false, updated = hours(1), created, deleted = null, workType, origin, lockedFields, snapshot, lastActor, autoSummary, lastAutoTransition } = {}) {
+function note(projectId, kind, title, body, { status = "todo", high = false, pinned = false, updated = hours(1), created, deleted = null, workType, parentId = null, origin, lockedFields, snapshot, lastActor, autoSummary, lastAutoTransition } = {}) {
   return {
     id: nextUuid(),
     projectId,
@@ -61,6 +61,7 @@ function note(projectId, kind, title, body, { status = "todo", high = false, pin
     status,
     priority: high ? "high" : "normal",
     pinned,
+    parentId: parentId ?? null,
     createdAt: created ?? updated,
     updatedAt: updated,
     deletedAt: deleted,
@@ -211,15 +212,150 @@ const seed = isEn
       note("prj_docs", "prompt", "英文周报模板", "Summarize this week's progress in three bullet points…", { updated: days(20), deleted: days(7) }),
     ];
 
-// Flat follow-up task for checkout timeout copy (flat tasks + Space live checklists replace sub-cards).
+// 2–3 level nested parentId subtasks (with autoSummary & snapshot) + Inbox triage items.
+// Appended after uuid(1)..uuid(22) so all existing fixture UUIDs and E2E selectors remain stable.
+const webSubtask1 = note(
+  "prj_web",
+  "task",
+  pick("Write distinct copy for timeout vs offline errors", "补齐弱网重试的失败提示文案"),
+  pick("Differentiate \"Request timed out\" from \"No internet connection\" in the top banner, each with a clear next action.", "顶部提示区分「等待超时」和「是否未连上网络」，各自给出下一步。"),
+  {
+    status: "done",
+    parentId: uuid(1),
+    updated: minutes(30),
+    workType: "requirement",
+    autoSummary: pick("Shipped timeout vs offline banner copy and bilingual i18n keys", "已完成超时与断网两套文案及中英文词条"),
+  },
+);
+const webSubtask2 = note(
+  "prj_web",
+  "task",
+  pick("Implement cart idempotency key and double-submit lock", "实现购物车幂等键与防重复提交锁"),
+  pick("Attach deterministic X-Idempotency-Key per cart revision and lock in-flight checkout taps.", "按购物车修订号生成幂等键，并在提交中禁用重复触发。"),
+  {
+    status: "doing",
+    parentId: uuid(1),
+    updated: minutes(15),
+    workType: "bug",
+    autoSummary: pick("Wired cart_rev idempotency key in checkout hook; adding rapid-tap lock tests", "已在结账 Hook 接入 cart_rev 幂等键，待补弱网并发单测"),
+    snapshot: {
+      updatedAt: minutes(15),
+      goal: pick("Prevent duplicate order submissions across flaky mobile retries.", "防止弱网重试场景下重复提交订单或重复扣款。"),
+      authorityRefs: ["design:note-preview-3/flow", "docs/retry-checklist.md"],
+      repo: "web-app",
+      branch: "feat/checkout-idempotency-lock",
+      headCommit: "a4d9c12",
+      completed: [
+        pick("Generated deterministic idempotency key from cartId + revision", "基于 cartId + revision 生成确定性幂等键"),
+      ],
+      nextSteps: [
+        pick("Finish rapid-tap debounce & reconnect recovery assertions", "补齐快速连点防重与断网恢复测试断言"),
+      ],
+      pitfalls: [
+        pick("Reset key only after confirmed order or cart item mutation", "仅在订单确认或购物车内容变更后才轮换幂等键"),
+      ],
+      verified: pick("checkout hook unit suite 14/14 passing", "结账 Hook 单测 14/14 通过"),
+      source: "reconciler",
+    },
+  },
+);
+const webGrandchild = note(
+  "prj_web",
+  "task",
+  pick("Add LTE 30s timeout and rapid-tap E2E coverage", "补充 LTE 30s 超时与快速连点 E2E 用例"),
+  pick("Verify zero cart loss and single POST submission under throttled network profiles.", "在弱网模拟下验证购物车零丢失且仅发出一次下单请求。"),
+  {
+    status: "todo",
+    parentId: webSubtask2.id,
+    updated: minutes(10),
+    workType: "chore",
+    autoSummary: pick("Queued behind idempotency lock PR; covers offline & rapid-tap edge cases", "等待幂等锁合入后执行，覆盖断网与连点边界"),
+  },
+);
+const releaseSubtask1 = note(
+  "prj_release",
+  "task",
+  pick("Collect structured registry 429/503 retry telemetry", "采集镜像仓库 429/503 结构化重试日志"),
+  pick("Record status code, registry mirror, and elapsed pull latency on every failed attempt.", "在每次拉取失败时记录状态码、镜像源与耗时指标。"),
+  {
+    status: "done",
+    parentId: uuid(5),
+    updated: minutes(50),
+    workType: "chore",
+    autoSummary: pick("Structured HTTP 429/503 metrics live in nightly build logs", "结构化 429/503 观测日志已上线夜间构建流水线"),
+  },
+);
+const releaseSubtask2 = note(
+  "prj_release",
+  "task",
+  pick("Ship capped jittered backoff in pull worker", "落地带随机抖动的指数退避拉取策略"),
+  pick("Apply capped exponential backoff (2s → 4s → 8s + jitter) for idempotent image pulls.", "对幂等镜像拉取实施带随机抖动的上限指数退避（2s → 4s → 8s）。"),
+  {
+    status: "doing",
+    parentId: uuid(5),
+    updated: minutes(20),
+    workType: "bug",
+    autoSummary: pick("Implemented jittered pull backoff; waiting on 20-build soak run", "已落地抖动指数退避 worker，待跑满 20 轮夜间回归"),
+    snapshot: {
+      updatedAt: minutes(14),
+      goal: pick("Stabilize nightly container pulls against registry burst throttling.", "在镜像仓库突发限流下稳定夜间容器拉取。"),
+      authorityRefs: ["design:note-preview-3/flow"],
+      repo: "release-pipeline",
+      branch: "fix/nightly-registry-backoff",
+      headCommit: "b2c3d4e",
+      completed: [pick("Added jittered backoff state machine and unit tests (18/18)", "完成抖动退避状态机与 18/18 单测")],
+      nextSteps: [pick("Run 20-build nightly soak verification", "触发 20 轮夜间构建回归验证")],
+      pitfalls: [pick("Never retry manifest push without digest verification", "未校验 digest 前禁止重试写操作")],
+      verified: pick("retry matrix 18/18 green", "重试矩阵单测 18/18 通过"),
+      source: "reconciler",
+    },
+  },
+);
+const releaseGrandchild = note(
+  "prj_release",
+  "task",
+  pick("Run 20-build nightly soak stability verification", "执行 20 轮夜间构建稳定性压测回归"),
+  pick("Confirm zero unrecovered image-pull flakes across 20 consecutive CI runs.", "确认连续 20 轮 CI 构建无未恢复的镜像拉取失败。"),
+  {
+    status: "todo",
+    parentId: releaseSubtask2.id,
+    updated: minutes(12),
+    workType: "chore",
+    autoSummary: pick("Ready to trigger once backoff PR merges to main", "待退避改动合入主分支后自动触发"),
+  },
+);
+const inboxNote1 = note(
+  "__inbox__",
+  "task",
+  pick("Explore keyboard-first triage shortcuts for Inbox", "调研收集箱全键盘快捷键整理流"),
+  pick("Support Enter to capture, T to move to To do, and Space to peek details without leaving keyboard.", "支持回车秒记、快捷键排进待办与侧栏预览，减少鼠标跳转。"),
+  { status: "inbox", updated: minutes(18), workType: "requirement" },
+);
+const inboxNote2 = note(
+  "prj_web",
+  "task",
+  pick("Audit dark-mode contrast on checkout promo badges", "排查深色模式下购物车促销角标对比度"),
+  pick("Verify promo pill text hits >= 4.5:1 WCAG contrast on dark surfaces.", "核对深色主题下促销标签对比度满足 WCAG >= 4.5:1。"),
+  { status: "inbox", high: true, updated: hours(2), workType: "bug" },
+);
+const inboxNote3 = note(
+  "prj_monitor",
+  "task",
+  pick("Sketch weekly on-call digest card layout", "构思值班周报摘要卡片排版"),
+  pick("Group P0/P1 incidents, MTTR trend, and linked remediation tasks in one summary card.", "将 P0/P1 告警、MTTR 趋势与整改任务聚合在一张周报卡内。"),
+  { status: "inbox", updated: hours(6), workType: "chore" },
+);
+
 seed.push(
-  note(
-    "prj_web",
-    "task",
-    pick("Write distinct copy for timeout vs offline errors", "补齐弱网重试的失败提示文案"),
-    pick("Differentiate \"Request timed out\" from \"No internet connection\" in the top banner, each with a clear next action.", "顶部提示区分「等待超时」和「是否未连上网络」，各自给出下一步。"),
-    { updated: minutes(30), workType: "requirement" },
-  ),
+  webSubtask1,
+  webSubtask2,
+  webGrandchild,
+  releaseSubtask1,
+  releaseSubtask2,
+  releaseGrandchild,
+  inboxNote1,
+  inboxNote2,
+  inboxNote3,
 );
 
 // Project directory (pools) with repository bindings.
@@ -283,6 +419,35 @@ if (scenario === "many") {
 }
 
 let revisionCounter = 1;
+
+/** Decoupled global PromptStore state seeded with the same UUIDs as legacy prompts so quick prompts resolve cleanly. */
+const previewPromptsFile = {
+  version: 1,
+  revision: 1,
+  migratedLegacyAt: new Date(NOW - 30 * 60_000).toISOString(),
+  prompts: scenario === "empty"
+    ? []
+    : seed
+        .filter(item => item.kind === "prompt")
+        .map(item => ({
+          id: item.id,
+          title: item.title,
+          body: item.body,
+          tags: item.projectId === "prj_monitor"
+            ? [pick("sre", "值班")]
+            : item.projectId === "prj_checkout"
+              ? [pick("perf", "压测")]
+              : item.projectId === "prj_web"
+                ? [pick("release", "发布")]
+                : [pick("review", "评审")],
+          pinned: Boolean(item.pinned),
+          revision: item.revision,
+          createdAt: item.createdAt,
+          updatedAt: item.updatedAt,
+          deletedAt: item.deletedAt,
+        })),
+};
+const promptReceipts = new Map();
 
 /** One-tap prompt setting for the fixture preview. */
 export const quickState = {
@@ -714,31 +879,84 @@ function buildSpaceInbox(input = {}) {
     for (const item of checklist.items) {
       if (item.promotedTaskId) linkedTaskIds.add(item.promotedTaskId);
     }
+    // Expand linked tasks to include nested descendants so Space Cockpit renders multi-level task trees.
+    let grew = true;
+    while (grew) {
+      grew = false;
+      for (const task of allTasks) {
+        if (task.parentId && linkedTaskIds.has(task.parentId) && !linkedTaskIds.has(task.id)) {
+          linkedTaskIds.add(task.id);
+          grew = true;
+        }
+      }
+    }
+    const taskById = new Map(allTasks.map(task => [task.id, task]));
+    const rootAncestorId = id => {
+      let current = taskById.get(id);
+      const seen = new Set();
+      while (current?.parentId && taskById.has(current.parentId) && !seen.has(current.id)) {
+        seen.add(current.id);
+        current = taskById.get(current.parentId);
+      }
+      return current?.id ?? id;
+    };
+    const activeSpaceDesigns = previewDesigns.filter(
+      design => !design.archived && ((design.noteId && linkedTaskIds.has(design.noteId)) || (poolId && design.poolId === poolId && design.noteId && linkedTaskIds.has(design.noteId))),
+    );
+    const designRefsByTaskId = new Map();
+    const taskIdsByDesignKey = new Map();
+    for (const design of activeSpaceDesigns) {
+      const ref = `${design.key}/${design.slug}`;
+      const matchedIds = [];
+      for (const id of linkedTaskIds) {
+        if (design.noteId === id || (design.noteId && rootAncestorId(id) === design.noteId)) {
+          matchedIds.push(id);
+          const list = designRefsByTaskId.get(id) ?? [];
+          if (!list.includes(ref)) list.push(ref);
+          designRefsByTaskId.set(id, list);
+        }
+      }
+      taskIdsByDesignKey.set(ref, matchedIds);
+    }
     const linkedTasks = [...linkedTaskIds]
-      .map(id => allTasks.find(task => task.id === id))
+      .map(id => taskById.get(id))
       .filter(Boolean)
       .map(task => ({
         projectId: task.projectId,
         itemId: task.id,
+        parentId: task.parentId ?? null,
         title: task.title,
+        body: task.body ?? "",
         status: task.status,
+        workType: task.workType ?? "requirement",
+        priority: task.priority ?? "normal",
+        pinned: Boolean(task.pinned),
+        poolId: task.poolId ?? task.projectId,
+        repoId: task.repoId ?? null,
+        revision: task.revision ?? 1,
         ...(task.autoSummary ? { autoSummary: task.autoSummary } : {}),
+        ...(task.snapshot ? { snapshot: structuredClone(task.snapshot) } : {}),
         ...(task.lastActor ? { lastActor: task.lastActor } : {}),
         hasUndo: Boolean(task.lastAutoTransition && task.lastActor === "reconciler"),
+        designRefs: designRefsByTaskId.get(task.id) ?? [],
+        createdAt: task.createdAt ?? "",
+        updatedAt: task.updatedAt ?? "",
       }));
-    const linkedDesigns = previewDesigns
-      .filter(design => !design.archived && design.noteId && linkedTaskIds.has(design.noteId))
-      .map(design => {
-        const wf = getWorkflowFor(design);
-        return {
-          key: design.key,
-          slug: design.slug,
-          title: design.title,
-          lifecycleState: wf.state,
-          openDecisions: wf.decisions.filter(d => d.status === "open").length,
-          needsDevSync: Boolean(design.needsDevSync),
-        };
-      });
+    const linkedDesigns = activeSpaceDesigns.map(design => {
+      const wf = getWorkflowFor(design);
+      const ref = `${design.key}/${design.slug}`;
+      return {
+        key: design.key,
+        slug: design.slug,
+        title: design.title,
+        lifecycleState: wf.state,
+        openDecisions: wf.decisions.filter(d => d.status === "open").length,
+        needsDevSync: Boolean(design.needsDevSync),
+        activeBaseline: design.activeBaseline ?? wf.activeBaseline ?? null,
+        workingVersion: design.workingVersion ?? wf.workingVersion ?? null,
+        taskIds: taskIdsByDesignKey.get(ref) ?? (design.noteId ? [design.noteId] : []),
+      };
+    });
     spaces.push({
       workspaceId,
       title: panelSpace?.entry.title ?? workspaceId,
@@ -760,19 +978,23 @@ function buildSpaceInbox(input = {}) {
     });
   }
 
+  let activeSpaces = 0;
   let activeSpacesWithChecklist = 0;
   let openChecklistItems = 0;
   for (const entry of spaces) {
+    if (!entry.archived) activeSpaces += 1;
     if (!entry.archived && entry.checklistOpen > 0) {
       activeSpacesWithChecklist += 1;
       openChecklistItems += entry.checklistOpen;
     }
   }
+  let inboxTasks = 0;
   let todoTasks = 0;
   let doingTasks = 0;
   let doneTasks = 0;
   for (const task of scopedTasks) {
-    if (task.status === "todo") todoTasks += 1;
+    if (task.status === "inbox") inboxTasks += 1;
+    else if (task.status === "todo") todoTasks += 1;
     else if (task.status === "doing") doingTasks += 1;
     else if (task.status === "done") doneTasks += 1;
   }
@@ -784,8 +1006,11 @@ function buildSpaceInbox(input = {}) {
     spaces,
     totals: {
       needsYouCount: filteredNeedsYou.length,
+      activeSpaces,
+      activeTasks: todoTasks + doingTasks,
       activeSpacesWithChecklist,
       openChecklistItems,
+      inboxTasks,
       todoTasks,
       doingTasks,
       doneTasks,
@@ -1981,8 +2206,191 @@ export async function call(method, input) {
       spacePoolOverrides.set(input.workspaceId, poolId);
       const panelSpace = previewSpaces.find(space => space.entry.workspaceId === input.workspaceId);
       if (panelSpace) panelSpace.entry.poolId = poolId;
+      let migratedTasks = 0;
+      if (input.migrateSpaceTasks && panelSpace) {
+        const linkedIds = new Set((panelSpace.tasks ?? []).map(entry => entry.itemId));
+        for (const candidate of boards.values()) {
+          for (const item of candidate.items) {
+            if (item.deletedAt === null && item.kind === "task" && linkedIds.has(item.id) && (item.poolId ?? null) !== poolId) {
+              item.poolId = poolId;
+              item.revision += 1;
+              item.updatedAt = new Date().toISOString();
+              migratedTasks += 1;
+            }
+          }
+        }
+        if (migratedTasks > 0) revisionCounter += 1;
+      }
       emitWorkspaceState(input.workspaceId, "link");
-      return { ok: true, workspaceId: input.workspaceId, poolId };
+      return { ok: true, workspaceId: input.workspaceId, poolId, migratedTasks };
+    }
+
+    case "project-notes.space.resolve-project-action": {
+      const now = new Date().toISOString();
+      const op = input.operation;
+      const panelSpace = previewSpaces.find(space => space.entry.workspaceId === input.workspaceId);
+      const currentPoolId = resolveSpacePoolId(input.workspaceId, panelSpace?.entry.poolId ?? null);
+      if (op === "dismiss") {
+        const currentPool = currentPoolId ? taxonomy.pools.find(pool => pool.id === currentPoolId) : null;
+        return {
+          ok: true,
+          workspaceId: input.workspaceId,
+          poolId: currentPoolId,
+          poolName: currentPool?.name ?? null,
+          createdPool: false,
+          migratedTasks: 0,
+        };
+      }
+      let nextPoolId = null;
+      let nextPoolName = null;
+      let createdPool = false;
+      if (op === "undo") {
+        nextPoolId = input.previousPoolId ?? null;
+        nextPoolName = nextPoolId ? (taxonomy.pools.find(pool => pool.id === nextPoolId)?.name ?? null) : null;
+      } else {
+        const requestedId = input.targetPoolId ?? null;
+        const existingPool = requestedId
+          ? taxonomy.pools.find(pool => pool.id === requestedId)
+          : input.targetPoolName
+            ? taxonomy.pools.find(pool => pool.name.toLowerCase() === input.targetPoolName.trim().toLowerCase())
+            : null;
+        if (existingPool) {
+          nextPoolId = existingPool.id;
+          nextPoolName = existingPool.name;
+          if (input.repoId && !(existingPool.repoIds ?? []).includes(input.repoId)) {
+            existingPool.repoIds = [...(existingPool.repoIds ?? []), input.repoId];
+            taxonomy.revision += 1;
+          }
+        } else if (input.targetPoolName?.trim()) {
+          const created = {
+            id: `pool:${nextUuid()}`,
+            name: input.targetPoolName.trim().slice(0, 60),
+            color: "blue",
+            order: taxonomy.pools.length,
+            createdAt: now,
+            repoIds: input.repoId ? [input.repoId] : [],
+          };
+          taxonomy.pools.push(created);
+          taxonomy.revision += 1;
+          nextPoolId = created.id;
+          nextPoolName = created.name;
+          createdPool = true;
+        } else {
+          nextPoolId = requestedId;
+          nextPoolName = null;
+        }
+      }
+
+      spacePoolOverrides.set(input.workspaceId, nextPoolId);
+      if (panelSpace) panelSpace.entry.poolId = nextPoolId;
+
+      let migratedTasks = 0;
+      if (input.migrateSpaceTasks !== false && panelSpace) {
+        const linkedIds = new Set((panelSpace.tasks ?? []).map(entry => entry.itemId));
+        for (const candidate of boards.values()) {
+          for (const item of candidate.items) {
+            if (item.deletedAt === null && item.kind === "task" && (linkedIds.has(item.id) || (item.parentId && linkedIds.has(item.parentId)))) {
+              if ((item.poolId ?? null) !== nextPoolId) {
+                item.poolId = nextPoolId;
+                item.revision += 1;
+                item.updatedAt = now;
+                migratedTasks += 1;
+              }
+            }
+          }
+        }
+        if (migratedTasks > 0) revisionCounter += 1;
+      }
+
+      emitWorkspaceState(input.workspaceId, "link");
+      return {
+        ok: true,
+        workspaceId: input.workspaceId,
+        poolId: nextPoolId,
+        poolName: nextPoolName,
+        createdPool,
+        migratedTasks,
+      };
+    }
+
+    case "project-notes.prompts.read": {
+      const includeDeleted = Boolean(input?.includeDeleted);
+      return {
+        version: 1,
+        revision: previewPromptsFile.revision,
+        migratedLegacyAt: previewPromptsFile.migratedLegacyAt,
+        prompts: structuredClone(
+          includeDeleted
+            ? previewPromptsFile.prompts
+            : previewPromptsFile.prompts.filter(entry => entry.deletedAt === null),
+        ),
+      };
+    }
+
+    case "project-notes.prompts.write": {
+      const op = input.operation;
+      const hash = JSON.stringify(op);
+      if (input.requestId) {
+        const prior = promptReceipts.get(input.requestId);
+        if (prior) {
+          if (prior.hash !== hash) {
+            throw new Error(pick("Request ID was already used for another prompt write.", "请求标识已用于另一项指令修改。"));
+          }
+          return {
+            file: structuredClone(previewPromptsFile),
+            promptId: prior.promptId,
+            replayed: true,
+          };
+        }
+      }
+      const now = new Date().toISOString();
+      let promptId;
+      if (op.type === "create") {
+        promptId = crypto.randomUUID();
+        previewPromptsFile.prompts.unshift({
+          id: promptId,
+          title: op.fields.title.trim().slice(0, 160),
+          body: op.fields.body ?? "",
+          tags: Array.isArray(op.fields.tags) ? op.fields.tags : [],
+          pinned: Boolean(op.fields.pinned),
+          revision: 1,
+          createdAt: now,
+          updatedAt: now,
+          deletedAt: null,
+        });
+      } else {
+        promptId = op.id;
+        const idx = previewPromptsFile.prompts.findIndex(entry => entry.id === op.id);
+        if (idx < 0) throw new Error(pick("Prompt not found.", "找不到这条指令。"));
+        const existing = previewPromptsFile.prompts[idx];
+        if (op.expectedRevision !== undefined && existing.revision !== op.expectedRevision) {
+          throw new Error(pick("Prompt was updated elsewhere. Refresh and try again.", "指令已在别处更新，请刷新后重试。"));
+        }
+        if (op.type === "update") {
+          previewPromptsFile.prompts[idx] = {
+            ...existing,
+            ...(op.fields.title !== undefined ? { title: op.fields.title.trim().slice(0, 160) } : {}),
+            ...(op.fields.body !== undefined ? { body: op.fields.body } : {}),
+            ...(op.fields.tags !== undefined ? { tags: op.fields.tags } : {}),
+            ...(op.fields.pinned !== undefined ? { pinned: Boolean(op.fields.pinned) } : {}),
+            revision: existing.revision + 1,
+            updatedAt: now,
+          };
+        } else if (op.type === "delete") {
+          previewPromptsFile.prompts[idx] = { ...existing, deletedAt: now, revision: existing.revision + 1, updatedAt: now };
+        } else if (op.type === "restore") {
+          previewPromptsFile.prompts[idx] = { ...existing, deletedAt: null, revision: existing.revision + 1, updatedAt: now };
+        } else if (op.type === "purge") {
+          previewPromptsFile.prompts.splice(idx, 1);
+        }
+      }
+      previewPromptsFile.revision += 1;
+      if (input.requestId) promptReceipts.set(input.requestId, { hash, promptId });
+      return {
+        file: structuredClone(previewPromptsFile),
+        promptId,
+        replayed: false,
+      };
     }
 
     case "project-notes.space.inbox":
@@ -2218,6 +2626,25 @@ export async function call(method, input) {
     }
 
     case "project-notes.quick.note": {
+      const fromStore = previewPromptsFile.prompts.find(item => item.id === input.itemId && !item.deletedAt);
+      if (fromStore) {
+        return {
+          id: fromStore.id,
+          projectId: input.projectId || "__inbox__",
+          projectName: pick("Global prompt", "全局指令"),
+          kind: "prompt",
+          title: fromStore.title,
+          body: fromStore.body,
+          status: "todo",
+          priority: "normal",
+          pinned: fromStore.pinned,
+          tags: fromStore.tags,
+          revision: fromStore.revision,
+          createdAt: fromStore.createdAt,
+          updatedAt: fromStore.updatedAt,
+          deletedAt: null,
+        };
+      }
       const found = board(input.projectId).items.find(item => item.id === input.itemId && !item.deletedAt && item.kind === "prompt");
       return found ? { ...structuredClone(found), projectName: projects.find(project => project.id === input.projectId)?.name ?? "" } : null;
     }
@@ -2799,11 +3226,32 @@ export async function call(method, input) {
     case "project-notes.deferred.resume":
       return null;
 
-    case "project-notes.composer.search":
-      return { items: [] };
+    case "project-notes.composer.search": {
+      const q = (input?.query ?? "").trim().toLowerCase();
+      const matched = previewPromptsFile.prompts
+        .filter(entry => entry.deletedAt === null)
+        .filter(entry => !q || `${entry.title}\n${entry.body}\n${(entry.tags ?? []).join(" ")}`.toLowerCase().includes(q))
+        .map(entry => ({
+          id: entry.id,
+          projectId: "__inbox__",
+          projectName: pick("Global prompt", "全局指令"),
+          kind: "prompt",
+          title: entry.title,
+          body: entry.body,
+          status: "todo",
+          priority: "normal",
+          pinned: entry.pinned,
+          tags: entry.tags,
+          revision: entry.revision,
+          createdAt: entry.createdAt,
+          updatedAt: entry.updatedAt,
+          deletedAt: null,
+        }));
+      return { items: matched, unavailable: 0, truncated: false };
+    }
 
     case "project-notes.composer.capabilities":
-      return { supported: true };
+      return { steerableProviders: [], slashSteerableProviders: [] };
 
     default:
       throw new Error(pick(`Unmocked preview RPC: ${method}`, `未模拟的 RPC：${method}`));

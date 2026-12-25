@@ -153,7 +153,12 @@ export class TaskLifecycle {
 
   private taskSpaces(entries: readonly SpaceEntry[], note: BoardItem | null, config: WorkflowConfig | undefined, records: readonly LaunchRecord[]): SpaceEntry[] {
     if (!entries.length) return [];
-    const linked = new Set(records.map(record => record.workspaceId).filter((value): value is string => !!value));
+    const linked = new Set(
+      records
+        .filter(record => !record.bound)
+        .map(record => record.workspaceId)
+        .filter((value): value is string => !!value),
+    );
     const key = note && config ? spaceKeyForNote(config.space.mode, note) : null;
     return entries.filter(entry => linked.has(entry.workspaceId) || (key !== null && entry.key === key));
   }

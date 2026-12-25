@@ -354,4 +354,46 @@ describe("the shared one-tap list", () => {
     store.dispose();
     expect(release).toHaveBeenCalledTimes(1);
   });
+
+  it("never calls prompts.read on startup or settings refresh, and loads prompts only when refreshPrompts() is explicitly invoked", async () => {
+    const calls: string[] = [];
+    const rpc = vi.fn(async (contract: { name: string }) => {
+      calls.push(contract.name);
+      if (contract.name === "settings.quick-prompts.read") return { status: "ready", values: { prompts: [entry(1)] }, revision: "rev-1" };
+      if (contract.name === "project-notes.prompts.read") {
+        return {
+          revision: 2,
+          prompts: [{
+            id: uuid(1),
+            title: "评审代码",
+            body: "请帮我评审当前 diff",
+            tags: [],
+            pinned: false,
+            revision: 2,
+            createdAt: "2026-12-25T00:00:00.000Z",
+            updatedAt: "2026-12-25T00:00:00.000Z",
+            deletedAt: null,
+          }],
+        };
+      }
+      throw new Error(`unexpected ${contract.name}`);
+    });
+    const store = createQuickStore({ rpc, paseo: {} } as never);
+    await vi.waitFor(() => expect(store.ready()).toBe(true));
+    expect(calls).toEqual(["settings.quick-prompts.read"]);
+    expect(store.promptsReady?.()).toBe(false);
+    expect(store.prompts?.()).toEqual([]);
+
+    // Explicit refresh() still reads only quick settings, never prompts.read.
+    await store.refresh();
+    expect(calls).toEqual(["settings.quick-prompts.read", "settings.quick-prompts.read"]);
+    expect(store.promptsReady?.()).toBe(false);
+
+    // Explicit on-demand refreshPrompts() loads the PromptStore.
+    await store.refreshPrompts?.();
+    expect(calls).toEqual(["settings.quick-prompts.read", "settings.quick-prompts.read", "project-notes.prompts.read"]);
+    expect(store.promptsReady?.()).toBe(true);
+    expect(store.prompts?.().map(item => item.title)).toEqual(["评审代码"]);
+    store.dispose();
+  });
 });

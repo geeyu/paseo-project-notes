@@ -7,7 +7,8 @@ import { t } from "../shared/text";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Text, View } from "react-native";
-import { NotesSurface, NotesWorkspacePanel } from "../client/board";
+import { NotesSurface } from "../client/board";
+import { SpaceCockpitPanel } from "../client/space-cockpit";
 import { createNotesUiStore, defaultNotesFilters, NotesUiProvider } from "../client/store";
 import { Icon, setPreviewLocale, Toasts } from "./adapter.jsx";
 import { createPreviewServices, previewLang } from "./fixtures.js";
@@ -57,16 +58,20 @@ const navigation = params.get("nav") === "0" ? undefined : {
 const services = params.get("live") === "0" ? undefined : createPreviewServices();
 globalThis.__previewDirectory = services?.directory ?? null;
 
-// Normalize ?view=board|prompts|designs (plus legacy aliases).
+// Normalize ?view=tree|board|inbox|prompts|designs (plus legacy aliases).
 const rawView = (params.get("view") ?? "").trim().toLowerCase();
 let initialKind = null;
 let normalizedViewParam = null;
-if (rawView === "board" || rawView === "tasks" || rawView === "task") {
+if (rawView === "tree" || rawView === "outline") {
+  normalizedViewParam = "tree";
+} else if (rawView === "board" || rawView === "tasks" || rawView === "task") {
   initialKind = "task";
+  normalizedViewParam = "board";
 } else if (rawView === "prompts" || rawView === "prompt") {
   initialKind = "prompt";
-} else if (rawView === "ideas" || rawView === "idea") {
+} else if (rawView === "inbox" || rawView === "ideas" || rawView === "idea") {
   initialKind = "idea";
+  normalizedViewParam = "inbox";
 } else if (rawView === "designs" || rawView === "design") {
   normalizedViewParam = "design";
 } else if (rawView === "quick") {
@@ -127,11 +132,12 @@ function HostChrome() {
 }
 
 const framedPhone = viewportMode === "phone" && innerWidth > 460;
+const previewTab = { id: "preview-tab", state: null, setTitle() {}, setModified() {}, setState() {} };
 const appSurface = (
   <View style={{ flex: 1, minHeight: 0, backgroundColor: theme.colors.surface0 }}>
     {params.get("chrome") !== "0" ? <HostChrome /> : null}
     <View style={{ flex: 1, minHeight: 0 }}>
-      {panel ? <NotesWorkspacePanel {...props} context="workspace" workspaceId="wks_fixture" /> : <NotesSurface {...props} />}
+      {panel ? <SpaceCockpitPanel {...props} workspaceId={params.get("workspaceId") || "wks_agent_7c21e0"} params={{}} revision={1} tab={previewTab} openScreen={() => {}} /> : <NotesSurface {...props} />}
     </View>
   </View>
 );

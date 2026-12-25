@@ -4,14 +4,13 @@ import type {
   PluginButtonRegistration,
   PluginClientContext,
   PluginComposerPillItemProps,
-  PluginComposerPillPopoverProps,
   PluginNewWorkspace,
   PluginTimelineItemProps,
   PluginWorkspaceRowBadgeItemProps,
 } from "@getpaseo/plugin/client";
 import * as paseoUi from "@getpaseo/plugin/client/ui";
 import { createElement, Fragment, useEffect, useMemo, useState, type ComponentType } from "react";
-import { Platform, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import { onTextChange } from "../shared/i18n";
 import {
   reconcileNowRpc,
@@ -20,12 +19,15 @@ import {
   watchWorkspaceStateSub,
 } from "../shared/reconcile";
 import {
+  PROJECT_ACTION_TIMELINE_KIND,
   TURN_DIGEST_TIMELINE_KIND,
   WORKSPACE_META_KEYS,
-  spaceChecklistMutateRpc,
-  spaceChecklistReadRpc,
+  projectActionTimelineSchema,
   spaceInboxRpc,
+  spaceResolveProjectActionRpc,
   turnDigestTimelineSchema,
+  type PagePeekParams,
+  type ProjectActionTimelineData,
   type TurnDigestTimelineData,
 } from "../shared/space-checklist";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
@@ -34,6 +36,11 @@ import type { NotesServices } from "./board-controller";
 import { showComposerNotice } from "./composer-notice";
 import { useI18n } from "./i18n-client";
 import { fontSize, toneColor } from "./kit";
+
+type ExtendedHookServices = NotesServices & {
+  openPagePeek?: (workspaceId: string, params: PagePeekParams) => boolean;
+  openCockpit?: (workspaceId: string, tab?: "space" | "global") => void;
+};
 
 function safeClientExport<K extends keyof typeof paseoClient>(name: K): (typeof paseoClient)[K] | undefined {
   try {
@@ -53,6 +60,23 @@ function safeUiExport<K extends keyof typeof paseoUi>(name: K): (typeof paseoUi)
 
 const rawUseWorkspace = safeClientExport("useWorkspace");
 const rawUseNewWorkspace = safeClientExport("useNewWorkspace");
+
+function readTaskStats(raw: unknown): { active: number; doing: number; done: number; inbox: number; designs: number } | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  const num = (key: string) => {
+    const value = obj[key];
+    return typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
+  };
+  if (typeof obj.active !== "number" && typeof obj.doing !== "number" && typeof obj.designs !== "number") return null;
+  return {
+    active: num("active"),
+    doing: num("doing"),
+    done: num("done"),
+    inbox: num("inbox"),
+    designs: num("designs"),
+  };
+}
 
 function readChecklistStats(raw: unknown): { open: number; done: number; suggested: number } | null {
   if (!raw || typeof raw !== "object") return null;
@@ -95,7 +119,16 @@ function useSafeNewWorkspace(): PluginNewWorkspace | null {
   return null;
 }
 
-function openSpaceCockpit(client: PluginClientContext, workspaceId?: string | null): void {
+function openSpaceCockpit(
+  client: PluginClientContext,
+  services: ExtendedHookServices,
+  workspaceId?: string | null,
+  tab?: "space" | "global",
+): void {
+  if (workspaceId && services.openCockpit) {
+    services.openCockpit(workspaceId, tab);
+    return;
+  }
   if (workspaceId && typeof client.workspaceLayout === "function") {
     try {
       client.workspaceLayout(workspaceId).open({ panelId: "project-notes" }, { placement: { type: "beside" } });
@@ -107,7 +140,8 @@ function openSpaceCockpit(client: PluginClientContext, workspaceId?: string | nu
   client.openScreen({ screenId: "notes" });
 }
 
-function statusBootLabel(status: "todo" | "doing" | "done"): string {
+function statusBootLabel(status: "inbox" | "todo" | "doing" | "done"): string {
+  if (status === "inbox") return t("boot.chatFooterInboxStatus");
   if (status === "doing") return t("boot.chatFooterDoing");
   if (status === "done") return t("boot.chatFooterDone");
   return t("boot.chatFooterTodo");
@@ -118,25 +152,24 @@ function hairlineWidth(): number {
 }
 
 export interface NativeHooksDeps {
-  services: NotesServices;
-  SpacePopover: ComponentType<PluginComposerPillPopoverProps>;
+  services: ExtendedHookServices;
   /** Optional localized helper from `createClientI18n`; falls back to `onTextChange` when omitted. */
   localized?: (register: () => (() => void) | readonly (() => void)[]) => () => void;
 }
 
 /**
- * Registers all Paseo-native Zero-Burden Flow hooks in the resident boot bundle:
- * 1. Top-right workspace header hub button (dynamic needs/active counter + right-split cockpit)
- * 2. Composer checklist pill item (zero-polling metadata read + lightweight popover)
- * 3. Sidebar workspace row badges (zero-polling metadata read, <= 2 badges)
- * 4. New workspace project pool selector
- * 5. Turn-digest timeline renderer with 1-click auto-transition undo
- * 6. Five high-frequency workspace slash commands + `toggle-space-cockpit` action & `Mod+Shift+L` keybinding
+ * Registers all Paseo-native hooks in the resident boot bundle:
+ * 1. Single top-right workspace header button (`project-notes-hub`)
+ * 2. Lean composer status pill (`space-status`) opening the right-split Space Cockpit directly
+ * 3. Sidebar workspace row badges (`space-status`) reading `TASK_STATS` + `NEEDS_YOU`
+ * 4. New workspace project pool selector (`space-project-pool`)
+ * 5. Timeline renderers: `turn-digest` (1-click undo) & `project-action` (interactive auto-project card)
+ * 6. Streamlined slash commands (`/summary`, `/design`) + `toggle-space-cockpit` & `toggle-project-sidebar` actions
  *
  * Uses strictly `boot.*` keys from `BOOT_RESOURCES` and never imports full locale catalogs.
  */
 export function contributeNativeHooks(client: PluginClientContext, deps: NativeHooksDeps): () => void {
-  const { services, SpacePopover } = deps;
+  const { services } = deps;
   const { directory } = services;
   const removers: (() => void)[] = [];
   const own = (remove: (() => void) | void) => {
@@ -171,11 +204,11 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
     });
   };
 
-  // ---- 1. Top-right Header Button (`project-notes-hub`) -----------------------------------
+  // ---- 1. Single Top-Right Header Button (`project-notes-hub`) ----------------------------
   if (typeof client.addHeaderButton === "function") {
     const headerHandles = new Map<string, PluginButtonRegistration>();
     let remoteNeedsCount = 0;
-    let remoteOpenChecklistCount = 0;
+    let remoteActiveCount = 0;
     let stoppedHeaders = false;
 
     const computeHubLabel = (): string => {
@@ -188,12 +221,12 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       const needs = Math.max(dirNeeds, remoteNeedsCount);
       if (needs > 0) return t("boot.headerHubNeeds", { count: needs });
 
-      const activeTasks = new Set(
+      const runningTasks = new Set(
         agents
           .filter(agent => agent.itemId && (agent.status === "running" || agent.status === "initializing" || agent.status === "waiting"))
           .map(agent => agent.itemId!),
       ).size;
-      const activeCount = Math.max(activeTasks, remoteOpenChecklistCount);
+      const activeCount = Math.max(runningTasks, remoteActiveCount);
       if (activeCount > 0) return t("boot.headerHubLabel", { count: activeCount });
       return t("boot.name");
     };
@@ -224,10 +257,10 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
               button: {
                 title: nextTitle,
                 label: nextLabel,
-                icon: "ListChecks",
+                icon: "Layers",
                 behavior: {
                   kind: "action",
-                  onPress: () => openSpaceCockpit(client, workspaceId),
+                  onPress: () => openSpaceCockpit(client, services, workspaceId, "space"),
                 },
               },
             });
@@ -263,7 +296,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
             void client.rpc(spaceInboxRpc, {}).then(snapshot => {
               if (stoppedHeaders) return;
               remoteNeedsCount = snapshot.totals.needsYouCount;
-              remoteOpenChecklistCount = snapshot.totals.openChecklistItems + snapshot.totals.doingTasks;
+              remoteActiveCount = snapshot.totals.activeTasks || snapshot.totals.doingTasks;
               syncHeaderButtons();
             }, () => undefined);
           }, 250);
@@ -297,33 +330,46 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
     });
   }
 
-  // ---- 2. Composer Checklist Pill Item (`addComposerPillItem`) ----------------------------
+  // ---- 2. Lean Composer Status Pill (`space-status` -> direct right-split Cockpit) --------
   if (typeof client.addComposerPillItem === "function") {
-    function SpaceChecklistPill({ workspaceId, openPopover }: PluginComposerPillItemProps) {
+    function SpaceStatusPill({ workspaceId }: PluginComposerPillItemProps) {
       useI18n();
       const ComposerPillComp = safeUiExport("ComposerPill") as ComponentType<paseoUi.ComposerPillProps> | undefined;
       const meta = useWorkspaceMetadata(workspaceId);
       if (typeof ComposerPillComp !== "function") return null;
-      const stats = readChecklistStats(meta?.[WORKSPACE_META_KEYS.CHECKLIST_STATS]);
-      const open = stats?.open ?? 0;
-      const total = stats ? stats.open + stats.done : 0;
-      const label = total > 0
-        ? t("boot.checklistPillLabel", { open, total })
-        : t("boot.checklistPillEmpty");
+
+      const taskStats = readTaskStats(meta?.[WORKSPACE_META_KEYS.TASK_STATS]);
+      const checklistStats = !taskStats ? readChecklistStats(meta?.[WORKSPACE_META_KEYS.CHECKLIST_STATS]) : null;
+
+      let label = t("boot.spacePillEmpty");
+      let hasItems = false;
+      if (taskStats && (taskStats.active > 0 || taskStats.designs > 0)) {
+        hasItems = true;
+        label = taskStats.designs > 0
+          ? t("boot.spacePillLabel", { tasks: taskStats.active, designs: taskStats.designs })
+          : t("boot.spacePillTasksOnly", { tasks: taskStats.active });
+      } else if (checklistStats && checklistStats.open + checklistStats.done > 0) {
+        hasItems = true;
+        label = t("boot.checklistPillLabel", {
+          open: checklistStats.open,
+          total: checklistStats.open + checklistStats.done,
+        });
+      }
+
       return createElement(ComposerPillComp, {
-        icon: total > 0 ? "ListChecks" : "Sparkles",
-        title: t("boot.checklistPillTitle"),
+        icon: hasItems ? "Layers" : "Sparkles",
+        title: t("boot.spacePillTitle"),
         label,
-        onPress: () => openPopover(SpacePopover),
+        onPress: () => openSpaceCockpit(client, services, workspaceId, "space"),
       });
     }
 
     safeRun("composer-pill-item", () =>
       registerLocalized(() =>
         client.addComposerPillItem({
-          id: "space-checklist",
-          title: t("boot.checklistPillTitle"),
-          Component: SpaceChecklistPill,
+          id: "space-status",
+          title: t("boot.spacePillTitle"),
+          Component: SpaceStatusPill,
         }),
       ),
     );
@@ -338,10 +384,8 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       if (typeof BadgeComp !== "function" || !meta) return null;
 
       const needs = readNeedsYouMeta(meta[WORKSPACE_META_KEYS.NEEDS_YOU]);
-      const stats = readChecklistStats(meta[WORKSPACE_META_KEYS.CHECKLIST_STATS]);
-      const total = stats ? stats.open + stats.done : 0;
-      const hasChecklist = Boolean(stats && total > 0);
-      if (!needs && !hasChecklist) return null;
+      const taskStats = readTaskStats(meta[WORKSPACE_META_KEYS.TASK_STATS]);
+      const checklistStats = !taskStats ? readChecklistStats(meta[WORKSPACE_META_KEYS.CHECKLIST_STATS]) : null;
 
       const badges = [];
       if (needs) {
@@ -354,16 +398,39 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
           }),
         );
       }
-      if (hasChecklist && stats) {
+      if (taskStats) {
+        if (taskStats.doing > 0) {
+          badges.push(
+            createElement(BadgeComp, {
+              key: "tasks",
+              icon: "Layers",
+              label: t("boot.rowBadgeDoing", { count: taskStats.doing }),
+              tone: "info",
+            }),
+          );
+        } else if (taskStats.active > 0) {
+          badges.push(
+            createElement(BadgeComp, {
+              key: "tasks",
+              icon: "Layers",
+              label: t("boot.rowBadgeTasks", { count: taskStats.active }),
+              tone: "muted",
+            }),
+          );
+        }
+      } else if (checklistStats && checklistStats.open + checklistStats.done > 0) {
+        const total = checklistStats.open + checklistStats.done;
         badges.push(
           createElement(BadgeComp, {
             key: "checklist",
             icon: "ListChecks",
-            label: t("boot.rowBadgeChecklist", { open: stats.open, total }),
-            tone: stats.open === 0 ? "success" : "muted",
+            label: t("boot.rowBadgeChecklist", { open: checklistStats.open, total }),
+            tone: checklistStats.open === 0 ? "success" : "muted",
           }),
         );
       }
+
+      if (!badges.length) return null;
       if (badges.length === 1) return badges[0]!;
       return createElement(Fragment, null, ...badges);
     }
@@ -372,8 +439,8 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       registerLocalized(() =>
         client.addWorkspaceRowBadgeItem({
           id: "space-status",
-          title: t("boot.checklistPillTitle"),
-          icon: "ListChecks",
+          title: t("boot.spacePillTitle"),
+          icon: "Layers",
           Component: SpaceStatusBadges,
         }),
       ),
@@ -434,7 +501,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
     );
   }
 
-  // ---- 5. Timeline Turn-Digest Renderer (`addTimelineRenderer`) ---------------------------
+  // ---- 5. Timeline Renderers (`turn-digest` + interactive `project-action`) ---------------
   if (typeof client.addTimelineRenderer === "function") {
     function TurnDigestCard({ theme, layout, agentId, item }: PluginTimelineItemProps<TurnDigestTimelineData>) {
       useI18n();
@@ -446,7 +513,6 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       const baseFont = theme.fontSize?.base ?? 14;
       const metaFont = fontSize?.meta ?? 12;
       const minTouch = layout.compact ? 44 : 28;
-      const totalChecklist = data.checklistOpenCount + data.checklistDoneCount;
 
       const handleUndoTask = async (projectId: string, itemId: string) => {
         const key = `task:${projectId}:${itemId}`;
@@ -480,7 +546,7 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
 
       const handleOpenHub = () => {
         const wsId = directory.get(agentId)?.workspaceId ?? null;
-        openSpaceCockpit(client, wsId);
+        openSpaceCockpit(client, services, wsId, "global");
       };
 
       return (
@@ -494,7 +560,6 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
             backgroundColor: colors.surface1,
           }}
         >
-          {/* Card header */}
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
             {typeof HostIcon === "function"
               ? createElement(HostIcon, { name: "Sparkles", size: 14, color: toneColor(theme as PluginTheme, "accent", "mark") })
@@ -505,11 +570,6 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
             {data.headCommit ? (
               <Text style={{ color: colors.foregroundMuted, fontSize: metaFont, fontVariant: ["tabular-nums"] }}>
                 {data.headCommit.slice(0, 7)}
-              </Text>
-            ) : null}
-            {totalChecklist > 0 ? (
-              <Text style={{ color: colors.foregroundMuted, fontSize: metaFont, fontVariant: ["tabular-nums"] }}>
-                {t("boot.rowBadgeChecklist", { open: data.checklistOpenCount, total: totalChecklist })}
               </Text>
             ) : null}
             <Pressable
@@ -533,12 +593,10 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
             </Pressable>
           </View>
 
-          {/* Summary line */}
           <Text numberOfLines={2} style={{ color: colors.foreground, fontSize: baseFont, lineHeight: 20 }}>
             {data.summary}
           </Text>
 
-          {/* Task transition rows */}
           {data.taskTransitions.map(tr => {
             const key = `task:${tr.projectId}:${tr.itemId}`;
             const undone = Boolean(undoneMap[key]);
@@ -588,7 +646,6 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
             );
           })}
 
-          {/* Design transition rows */}
           {data.designTransitions.map(tr => {
             const key = `design:${tr.workspaceId}:${tr.slug}`;
             const undone = Boolean(undoneMap[key]);
@@ -641,7 +698,350 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
       );
     }
 
-    safeRun("timeline-renderer", () =>
+    function ProjectActionCard({ theme, layout, item }: PluginTimelineItemProps<ProjectActionTimelineData>) {
+      useI18n();
+      const { colors } = theme;
+      const HostIcon = safeUiExport("Icon") as ComponentType<paseoUi.IconProps> | undefined;
+      const data = item.data;
+      const baseFont = theme.fontSize?.base ?? 14;
+      const metaFont = fontSize?.meta ?? 12;
+      const minTouch = layout.compact ? 44 : 30;
+
+      const [busy, setBusy] = useState(false);
+      const [pickerOpen, setPickerOpen] = useState(false);
+      const [loadingPools, setLoadingPools] = useState(false);
+      const [pools, setPools] = useState<Pool[]>([]);
+      const [resolvedLabel, setResolvedLabel] = useState<string | null>(null);
+      const [actionError, setActionError] = useState<string | null>(null);
+
+      const loadPools = async () => {
+        if (pools.length > 0 || loadingPools) return;
+        setLoadingPools(true);
+        try {
+          const tax = await client.rpc(readTaxonomyRpc, {});
+          setPools(tax.pools ?? []);
+        } catch {
+          // Ignore transient failure; unassigned remains available.
+        } finally {
+          setLoadingPools(false);
+        }
+      };
+
+      const togglePicker = () => {
+        const next = !pickerOpen;
+        setPickerOpen(next);
+        if (next) void loadPools();
+      };
+
+      const runAction = async (
+        operation: "confirm" | "undo" | "switch" | "dismiss",
+        overrides?: { targetPoolId?: string | null; targetPoolName?: string },
+      ) => {
+        if (busy) return;
+        setBusy(true);
+        setActionError(null);
+        try {
+          const res = await client.rpc(spaceResolveProjectActionRpc, {
+            workspaceId: data.workspaceId,
+            operation,
+            ...(operation === "confirm"
+              ? {
+                  targetPoolId: data.targetPoolId ?? null,
+                  targetPoolName: data.targetPoolName,
+                  repoId: data.repoId ?? null,
+                  migrateSpaceTasks: data.migrateSpaceTasks,
+                }
+              : operation === "undo"
+                ? {
+                    previousPoolId: data.previousPoolId ?? null,
+                    migrateSpaceTasks: data.migrateSpaceTasks,
+                  }
+                : operation === "switch"
+                  ? {
+                      targetPoolId: overrides?.targetPoolId ?? null,
+                      ...(overrides?.targetPoolName ? { targetPoolName: overrides.targetPoolName } : {}),
+                      migrateSpaceTasks: data.migrateSpaceTasks,
+                    }
+                  : {}),
+          });
+          setPickerOpen(false);
+          if (operation === "undo") {
+            setResolvedLabel(t("boot.projectActionDoneUndone"));
+          } else if (operation === "dismiss") {
+            setResolvedLabel(t("boot.projectActionDoneDismissed"));
+          } else if (operation === "confirm") {
+            setResolvedLabel(t("boot.projectActionDoneConfirmed", { name: res.poolName ?? data.targetPoolName }));
+          } else {
+            const labelName = res.poolName ?? overrides?.targetPoolName ?? t("boot.projectActionUnassigned");
+            setResolvedLabel(t("boot.projectActionDoneSwitched", { name: labelName }));
+          }
+        } catch (err) {
+          setActionError(err instanceof Error ? err.message : t("board.operationFailed"));
+        } finally {
+          setBusy(false);
+        }
+      };
+
+      if (resolvedLabel) {
+        return (
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 8,
+              paddingHorizontal: 12,
+              paddingVertical: 9,
+              borderRadius: 10,
+              borderWidth: hairlineWidth(),
+              borderColor: colors.border,
+              backgroundColor: colors.surface1,
+            }}
+          >
+            {typeof HostIcon === "function"
+              ? createElement(HostIcon, { name: "CheckCircle2", size: 14, color: toneColor(theme as PluginTheme, "success", "mark") })
+              : null}
+            <Text numberOfLines={2} style={{ flex: 1, color: colors.foregroundMuted, fontSize: metaFont + 1 }}>
+              {resolvedLabel}
+            </Text>
+          </View>
+        );
+      }
+
+      const isApplied = data.mode === "applied";
+      const badgeTone = isApplied ? "accent" : "warning";
+
+      return (
+        <View
+          style={{
+            padding: 12,
+            gap: 8,
+            borderRadius: 10,
+            borderWidth: hairlineWidth(),
+            borderColor: toneColor(theme as PluginTheme, badgeTone, "line"),
+            backgroundColor: colors.surface1,
+          }}
+        >
+          {/* Header badge + title */}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            {typeof HostIcon === "function"
+              ? createElement(HostIcon, { name: "FolderKanban", size: 14, color: toneColor(theme as PluginTheme, badgeTone, "mark") })
+              : null}
+            <View
+              style={{
+                paddingHorizontal: 6,
+                paddingVertical: 1,
+                borderRadius: 5,
+                backgroundColor: toneColor(theme as PluginTheme, badgeTone, "soft"),
+              }}
+            >
+              <Text style={{ color: toneColor(theme as PluginTheme, badgeTone, "text"), fontSize: metaFont, fontWeight: "600" }}>
+                {isApplied ? t("boot.projectActionBadgeApplied") : t("boot.projectActionBadgeProposal")}
+              </Text>
+            </View>
+            <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: baseFont, fontWeight: "600" }}>
+              {data.title}
+            </Text>
+          </View>
+
+          {data.reason?.trim() ? (
+            <Text style={{ color: colors.foregroundMuted, fontSize: metaFont + 1, lineHeight: 18 }}>
+              {data.reason.trim()}
+            </Text>
+          ) : null}
+
+          {isApplied && data.migratedTasks > 0 ? (
+            <Text style={{ color: toneColor(theme as PluginTheme, "accent", "text"), fontSize: metaFont }}>
+              {t("boot.projectActionMigrated", { count: data.migratedTasks })}
+            </Text>
+          ) : null}
+
+          {actionError ? (
+            <Text style={{ color: toneColor(theme as PluginTheme, "danger", "text"), fontSize: metaFont }}>
+              {actionError}
+            </Text>
+          ) : null}
+
+          {/* Action buttons */}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            {isApplied ? (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("boot.projectActionUndo")}
+                  disabled={busy}
+                  onPress={() => void runAction("undo")}
+                  hitSlop={6}
+                  style={({ pressed }) => ({
+                    minHeight: minTouch,
+                    paddingHorizontal: 10,
+                    justifyContent: "center",
+                    borderRadius: 6,
+                    borderWidth: hairlineWidth(),
+                    borderColor: toneColor(theme as PluginTheme, "warning", "line"),
+                    backgroundColor: pressed ? colors.surface2 : toneColor(theme as PluginTheme, "warning", "soft"),
+                    opacity: busy ? 0.55 : 1,
+                  })}
+                >
+                  <Text style={{ color: toneColor(theme as PluginTheme, "warning", "text"), fontSize: metaFont + 1, fontWeight: "600" }}>
+                    {t("boot.projectActionUndo")}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("boot.projectActionSwitch")}
+                  disabled={busy}
+                  onPress={togglePicker}
+                  hitSlop={6}
+                  style={({ pressed }) => ({
+                    minHeight: minTouch,
+                    paddingHorizontal: 10,
+                    justifyContent: "center",
+                    borderRadius: 6,
+                    borderWidth: hairlineWidth(),
+                    borderColor: colors.border,
+                    backgroundColor: pressed || pickerOpen ? colors.surface2 : colors.surface0,
+                    opacity: busy ? 0.55 : 1,
+                  })}
+                >
+                  <Text style={{ color: colors.foreground, fontSize: metaFont + 1, fontWeight: "500" }}>
+                    {t("boot.projectActionSwitch")}
+                  </Text>
+                </Pressable>
+              </>
+            ) : (
+              <>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("boot.projectActionConfirm")}
+                  disabled={busy}
+                  onPress={() => void runAction("confirm")}
+                  hitSlop={6}
+                  style={({ pressed }) => ({
+                    minHeight: minTouch,
+                    paddingHorizontal: 12,
+                    justifyContent: "center",
+                    borderRadius: 6,
+                    backgroundColor: colors.accent,
+                    opacity: busy ? 0.55 : pressed ? 0.8 : 1,
+                  })}
+                >
+                  <Text style={{ color: colors.accentForeground, fontSize: metaFont + 1, fontWeight: "600" }}>
+                    {t("boot.projectActionConfirm")}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("boot.projectActionChooseExisting")}
+                  disabled={busy}
+                  onPress={togglePicker}
+                  hitSlop={6}
+                  style={({ pressed }) => ({
+                    minHeight: minTouch,
+                    paddingHorizontal: 10,
+                    justifyContent: "center",
+                    borderRadius: 6,
+                    borderWidth: hairlineWidth(),
+                    borderColor: colors.border,
+                    backgroundColor: pressed || pickerOpen ? colors.surface2 : colors.surface0,
+                    opacity: busy ? 0.55 : 1,
+                  })}
+                >
+                  <Text style={{ color: colors.foreground, fontSize: metaFont + 1, fontWeight: "500" }}>
+                    {t("boot.projectActionChooseExisting")}
+                  </Text>
+                </Pressable>
+
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("boot.projectActionDismiss")}
+                  disabled={busy}
+                  onPress={() => void runAction("dismiss")}
+                  hitSlop={6}
+                  style={({ pressed }) => ({
+                    minHeight: minTouch,
+                    paddingHorizontal: 10,
+                    justifyContent: "center",
+                    borderRadius: 6,
+                    backgroundColor: pressed ? colors.surface2 : "transparent",
+                    opacity: busy ? 0.55 : 1,
+                  })}
+                >
+                  <Text style={{ color: colors.foregroundMuted, fontSize: metaFont + 1 }}>
+                    {t("boot.projectActionDismiss")}
+                  </Text>
+                </Pressable>
+              </>
+            )}
+          </View>
+
+          {/* Inline project picker list */}
+          {pickerOpen ? (
+            <View
+              style={{
+                marginTop: 2,
+                padding: 8,
+                gap: 4,
+                borderRadius: 8,
+                borderWidth: hairlineWidth(),
+                borderColor: colors.border,
+                backgroundColor: colors.surface0,
+              }}
+            >
+              <Text style={{ color: colors.foregroundMuted, fontSize: metaFont, fontWeight: "600", marginBottom: 2 }}>
+                {t("boot.projectActionPickPrompt")}
+              </Text>
+              {loadingPools ? (
+                <ActivityIndicator size="small" color={colors.foregroundMuted} />
+              ) : (
+                <>
+                  {pools.map(pool => (
+                    <Pressable
+                      key={pool.id}
+                      accessibilityRole="button"
+                      accessibilityLabel={pool.name}
+                      disabled={busy}
+                      onPress={() => void runAction("switch", { targetPoolId: pool.id, targetPoolName: pool.name })}
+                      style={({ pressed }) => ({
+                        minHeight: minTouch,
+                        paddingHorizontal: 8,
+                        justifyContent: "center",
+                        borderRadius: 6,
+                        backgroundColor: pressed ? colors.surface2 : "transparent",
+                      })}
+                    >
+                      <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: metaFont + 1 }}>
+                        {pool.name}
+                      </Text>
+                    </Pressable>
+                  ))}
+                  <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t("boot.projectActionUnassigned")}
+                    disabled={busy}
+                    onPress={() => void runAction("switch", { targetPoolId: null })}
+                    style={({ pressed }) => ({
+                      minHeight: minTouch,
+                      paddingHorizontal: 8,
+                      justifyContent: "center",
+                      borderRadius: 6,
+                      backgroundColor: pressed ? colors.surface2 : "transparent",
+                    })}
+                  >
+                    <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: metaFont + 1 }}>
+                      {t("boot.projectActionUnassigned")}
+                    </Text>
+                  </Pressable>
+                </>
+              )}
+            </View>
+          ) : null}
+        </View>
+      );
+    }
+
+    safeRun("timeline-renderer-turn-digest", () =>
       own(
         client.addTimelineRenderer({
           kind: TURN_DIGEST_TIMELINE_KIND,
@@ -651,131 +1051,111 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
         }),
       ),
     );
+
+    safeRun("timeline-renderer-project-action", () =>
+      own(
+        client.addTimelineRenderer({
+          kind: PROJECT_ACTION_TIMELINE_KIND,
+          version: 1,
+          schema: projectActionTimelineSchema,
+          Component: ProjectActionCard,
+        }),
+      ),
+    );
   }
 
-  // ---- 6. Five High-Frequency Slash Commands + Toggle Cockpit Action & Keybinding ---------
+  // ---- 6. Streamlined Slash Commands (`/summary`, `/design`) ------------------------------
   if (typeof client.addSlashCommand === "function") {
     safeRun("slash-commands", () =>
       registerLocalized(() => [
-      client.addSlashCommand({
-        name: "todo",
-        description: t("boot.todoDescription"),
-        argumentHint: t("boot.todoArgument"),
-        context: "workspace",
-        async onSubmit(context) {
-          const text = context.args.trim();
-          if (!text) {
-            context.workspaceLayout.open({ panelId: "project-notes" }, { placement: { type: "beside" } });
-            return;
-          }
-          await context.rpc(spaceChecklistMutateRpc, {
-            workspaceId: context.workspace.id,
-            op: { type: "add", text, source: "user" },
-          });
-          showComposerNotice(context.paseo, t("boot.todoSaved"));
-        },
-      }),
-      client.addSlashCommand({
-        name: "done",
-        description: t("boot.doneDescription"),
-        argumentHint: t("boot.doneArgument"),
-        context: "workspace",
-        async onSubmit(context) {
-          const file = await context.rpc(spaceChecklistReadRpc, { workspaceId: context.workspace.id });
-          const openItems = file.items.filter(item => item.kind !== "suggested" && !item.done);
-          const needle = context.args.trim().toLowerCase();
-          const target = needle
-            ? [...openItems].reverse().find(item => item.text.toLowerCase().includes(needle))
-            : openItems[openItems.length - 1];
-          if (!target) {
-            context.workspaceLayout.open({ panelId: "project-notes" }, { placement: { type: "beside" } });
-            return;
-          }
-          await context.rpc(spaceChecklistMutateRpc, {
-            workspaceId: context.workspace.id,
-            expectedRevision: file.revision,
-            op: { type: "toggle", id: target.id, done: true },
-          });
-          showComposerNotice(context.paseo, t("boot.doneSaved"));
-        },
-      }),
-      client.addSlashCommand({
-        name: "summary",
-        description: t("boot.summaryDescription"),
-        argumentHint: "",
-        context: "workspace",
-        async onSubmit(context) {
-          await context.rpc(reconcileNowRpc, {
-            scope: "workspace",
-            workspaceId: context.workspace.id,
-            dryRun: false,
-          });
-          showComposerNotice(context.paseo, t("boot.summaryDone"));
-        },
-      }),
-      client.addSlashCommand({
-        name: "promote",
-        description: t("boot.promoteDescription"),
-        argumentHint: "",
-        context: "workspace",
-        async onSubmit(context) {
-          const file = await context.rpc(spaceChecklistReadRpc, { workspaceId: context.workspace.id });
-          const openItems = file.items.filter(item => item.kind !== "suggested" && !item.done);
-          const target = openItems.find(item => !item.promotedTaskId) ?? openItems[0];
-          if (!target) {
-            context.workspaceLayout.open({ panelId: "project-notes" }, { placement: { type: "beside" } });
-            return;
-          }
-          await context.rpc(spaceChecklistMutateRpc, {
-            workspaceId: context.workspace.id,
-            expectedRevision: file.revision,
-            op: { type: "promote_task", id: target.id },
-          });
-          showComposerNotice(context.paseo, t("boot.promoteDone"));
-        },
-      }),
-      client.addSlashCommand({
-        name: "design",
-        description: t("boot.designCmdDescription"),
-        argumentHint: "",
-        context: "workspace",
-        onSubmit(context) {
-          try {
-            context.workspaceLayout.open({ panelId: "project-notes" }, { placement: { type: "beside" } });
-          } catch {
-            context.openScreen({ screenId: "notes", params: { view: "design" } });
-          }
-        },
-      }),
+        client.addSlashCommand({
+          name: "summary",
+          description: t("boot.summaryDescription"),
+          argumentHint: "",
+          context: "workspace",
+          async onSubmit(context) {
+            const res = await context.rpc(reconcileNowRpc, {
+              scope: "workspace",
+              workspaceId: context.workspace.id,
+              dryRun: false,
+            });
+            if (res.aiStatus === "unavailable" || res.aiStatus === "failed") {
+              showComposerNotice(
+                context.paseo,
+                t("boot.summaryUnavailable", { error: res.error || res.skippedReason || t("board.operationFailed") }),
+              );
+              return;
+            }
+            showComposerNotice(context.paseo, t("boot.summaryDone"));
+          },
+        }),
+        client.addSlashCommand({
+          name: "design",
+          description: t("boot.designCmdDescription"),
+          argumentHint: "",
+          context: "workspace",
+          onSubmit(context) {
+            if (services.openLatestDesignDialog?.(context.workspace.id)) return;
+            try {
+              context.workspaceLayout.open({ panelId: "project-notes" }, { placement: { type: "beside" } });
+            } catch {
+              context.openScreen({ screenId: "notes", params: { view: "design" } });
+            }
+          },
+        }),
       ]),
     );
   }
 
+  // ---- 7. Actions, Keybinding & Command Center (`toggle-space-cockpit`, `toggle-project-sidebar`)
   if (typeof client.addAction === "function") {
     safeRun("toggle-cockpit-action", () => {
-      registerLocalized(() =>
-        client.addAction({
-          id: "toggle-space-cockpit",
-          title: t("boot.headerHubTitle"),
-          icon: "ListChecks",
-          context: "workspace",
-          run({ workspaceLayout }) {
-            try {
-              const state = typeof workspaceLayout.get === "function" ? workspaceLayout.get() : null;
-              const existing = state?.tabs.find(
-                tab => tab.panelId === "project-notes" || tab.panelId.endsWith("/project-notes"),
-              );
-              if (existing && typeof workspaceLayout.close === "function") {
-                workspaceLayout.close(existing.id);
-                return;
+      registerLocalized(() => {
+        const cleanups: (() => void)[] = [
+          client.addAction({
+            id: "toggle-space-cockpit",
+            title: t("boot.headerHubTitle"),
+            icon: "Layers",
+            context: "workspace",
+            run({ workspaceLayout }) {
+              try {
+                const state = typeof workspaceLayout.get === "function" ? workspaceLayout.get() : null;
+                const existing = state?.tabs.find(
+                  tab => tab.panelId === "project-notes" || tab.panelId.endsWith("/project-notes"),
+                );
+                if (existing && typeof workspaceLayout.close === "function") {
+                  workspaceLayout.close(existing.id);
+                  return;
+                }
+              } catch {
+                // Fall through to open when layout inspection is unavailable.
               }
-            } catch {
-              // Fall through to open when layout inspection is unavailable.
-            }
-            workspaceLayout.open({ panelId: "project-notes" }, { placement: { type: "beside" } });
-          },
-        }),
-      );
+              workspaceLayout.open({ panelId: "project-notes" }, { placement: { type: "beside" } });
+            },
+          }),
+          client.addAction({
+            id: "toggle-project-sidebar",
+            title: t("boot.sidebarTreeToggle"),
+            icon: "FolderTree",
+            context: "global",
+            run() {
+              if (typeof client.sidebarView?.toggle === "function") {
+                void client.sidebarView.toggle("project-tree");
+              }
+            },
+          }),
+        ];
+        if (typeof client.addCommandCenterItem === "function") {
+          cleanups.push(
+            client.addCommandCenterItem({
+              id: "toggle-project-sidebar",
+              action: "toggle-project-sidebar",
+              keywords: ["sidebar", "tree", "project", t("boot.sidebarTreeTitle"), t("boot.keywordProjects")],
+            }),
+          );
+        }
+        return cleanups;
+      });
       if (typeof client.addKeybinding === "function") {
         safeRun("toggle-cockpit-keybinding", () =>
           own(
@@ -801,7 +1181,8 @@ export function contributeNativeHooks(client: PluginClientContext, deps: NativeH
         failures.push(error);
       }
     }
-    removers.length = 0;
-    if (failures.length) throw new AggregateError(failures, t("boot.unloadFailed"));
+    if (failures.length) {
+      throw new AggregateError(failures, t("boot.unloadFailed"));
+    }
   };
 }

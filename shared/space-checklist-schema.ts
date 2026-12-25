@@ -1,14 +1,16 @@
 import { z } from "zod";
-import { statusSchema } from "./schema";
+import { statusSchema, taskSnapshotSchema, workTypeSchema } from "./schema";
 
 /**
- * Pure Zod schemas & helpers for Space Live Checklist & Global Space Inbox (Zero-Burden Flow).
+ * Pure Zod schemas & helpers for Space Context Views, Global Space Inbox, and Interactive Timeline Action Cards.
  * Kept free of `@getpaseo/plugin` so the standalone CLI (`bin/notes.mjs`) bundles cleanly with prod deps only.
  */
 
 export const WORKSPACE_META_KEYS = {
   POOL_ID: "project-notes.poolId",
   NEEDS_YOU: "project-notes.needsYou",
+  TASK_STATS: "project-notes.taskStats",
+  /** Legacy metadata key retained for backward compatibility on read. */
   CHECKLIST_STATS: "project-notes.checklistStats",
   SUMMARY_DIGEST: "project-notes.summaryDigest",
 } as const;
@@ -20,6 +22,8 @@ export const AGENT_META_KEYS = {
 
 /** Paseo timeline renderer `kind` MUST strictly match `/^[a-z][a-z0-9-]*$/` (no dots or uppercase). */
 export const TURN_DIGEST_TIMELINE_KIND = "turn-digest" as const;
+/** Interactive 1-click timeline card for tiered auto-project creation/binding/switching. */
+export const PROJECT_ACTION_TIMELINE_KIND = "project-action" as const;
 
 export const checklistItemKindSchema = z.enum(["item", "suggested", "decision_pin"]);
 export type ChecklistItemKind = z.infer<typeof checklistItemKindSchema>;
@@ -31,7 +35,6 @@ export const checklistItemSchema = z.object({
   id: z.string().min(1).max(80),
   text: z.string().trim().min(1).max(300),
   done: z.boolean(),
-  /** True once created/edited/toggled by the human; background reconcilers must never overwrite or clear it. */
   locked: z.boolean().default(false),
   source: checklistItemSourceSchema.default("user"),
   kind: checklistItemKindSchema.default("item"),
@@ -68,6 +71,17 @@ export const spaceChecklistStatsSchema = z.object({
   updatedAt: z.string(),
 });
 export type SpaceChecklistStats = z.infer<typeof spaceChecklistStatsSchema>;
+
+/** Zero-polling task & design counts synced into `workspace.metadata[WORKSPACE_META_KEYS.TASK_STATS]`. */
+export const spaceTaskStatsSchema = z.object({
+  active: z.number().int().nonnegative(),
+  doing: z.number().int().nonnegative(),
+  done: z.number().int().nonnegative(),
+  inbox: z.number().int().nonnegative().default(0),
+  designs: z.number().int().nonnegative().default(0),
+  updatedAt: z.string(),
+});
+export type SpaceTaskStats = z.infer<typeof spaceTaskStatsSchema>;
 
 export const spaceNeedsYouMetaSchema = z.object({
   count: z.number().int().nonnegative(),
@@ -159,6 +173,44 @@ export const needsYouItemSchema = z.object({
 });
 export type NeedsYouItem = z.infer<typeof needsYouItemSchema>;
 
+export const spaceInboxTaskSchema = z.object({
+  projectId: z.string(),
+  itemId: z.string(),
+  parentId: z.string().uuid().nullable().optional().default(null),
+  title: z.string(),
+  body: z.string().default(""),
+  status: statusSchema,
+  workType: workTypeSchema.default("requirement"),
+  priority: z.enum(["normal", "high"]).default("normal"),
+  pinned: z.boolean().default(false),
+  poolId: z.string().max(512).nullable().optional().default(null),
+  repoId: z.string().max(512).nullable().optional().default(null),
+  revision: z.number().int().positive().default(1),
+  autoSummary: z.string().optional(),
+  snapshot: taskSnapshotSchema.nullable().optional(),
+  lastActor: z.enum(["user", "reconciler", "agent"]).optional(),
+  hasUndo: z.boolean().optional(),
+  /** Bidirectional Task -> Design references (`<key>/<slug>`). */
+  designRefs: z.array(z.string()).default([]),
+  createdAt: z.string().default(""),
+  updatedAt: z.string().default(""),
+});
+export type SpaceInboxTask = z.infer<typeof spaceInboxTaskSchema>;
+
+export const spaceInboxDesignSchema = z.object({
+  key: z.string(),
+  slug: z.string(),
+  title: z.string(),
+  lifecycleState: z.string(),
+  openDecisions: z.number().int().nonnegative(),
+  needsDevSync: z.boolean().optional(),
+  activeBaseline: z.string().nullable().optional(),
+  workingVersion: z.string().nullable().optional(),
+  /** Bidirectional Design -> Task IDs. */
+  taskIds: z.array(z.string()).default([]),
+});
+export type SpaceInboxDesign = z.infer<typeof spaceInboxDesignSchema>;
+
 export const spaceInboxEntrySchema = z.object({
   workspaceId: z.string(),
   title: z.string(),
@@ -169,28 +221,13 @@ export const spaceInboxEntrySchema = z.object({
   agentStatus: z.string().nullable().optional(),
   attention: z.string().nullable().optional(),
   archived: z.boolean().default(false),
-  checklistOpen: z.number().int().nonnegative(),
-  checklistDone: z.number().int().nonnegative(),
-  checklistSuggested: z.number().int().nonnegative(),
+  checklistOpen: z.number().int().nonnegative().default(0),
+  checklistDone: z.number().int().nonnegative().default(0),
+  checklistSuggested: z.number().int().nonnegative().default(0),
   summaryDigest: spaceSummaryDigestSchema.nullable().optional(),
-  items: z.array(checklistItemSchema),
-  linkedTasks: z.array(z.object({
-    projectId: z.string(),
-    itemId: z.string(),
-    title: z.string(),
-    status: statusSchema,
-    autoSummary: z.string().optional(),
-    lastActor: z.enum(["user", "reconciler", "agent"]).optional(),
-    hasUndo: z.boolean().optional(),
-  })),
-  linkedDesigns: z.array(z.object({
-    key: z.string(),
-    slug: z.string(),
-    title: z.string(),
-    lifecycleState: z.string(),
-    openDecisions: z.number().int().nonnegative(),
-    needsDevSync: z.boolean().optional(),
-  })),
+  items: z.array(checklistItemSchema).default([]),
+  linkedTasks: z.array(spaceInboxTaskSchema).default([]),
+  linkedDesigns: z.array(spaceInboxDesignSchema).default([]),
   updatedAt: z.string(),
 });
 export type SpaceInboxEntry = z.infer<typeof spaceInboxEntrySchema>;
@@ -201,8 +238,11 @@ export const spaceInboxSnapshotSchema = z.object({
   spaces: z.array(spaceInboxEntrySchema),
   totals: z.object({
     needsYouCount: z.number().int().nonnegative(),
-    activeSpacesWithChecklist: z.number().int().nonnegative(),
-    openChecklistItems: z.number().int().nonnegative(),
+    activeSpaces: z.number().int().nonnegative().default(0),
+    activeTasks: z.number().int().nonnegative().default(0),
+    activeSpacesWithChecklist: z.number().int().nonnegative().default(0),
+    openChecklistItems: z.number().int().nonnegative().default(0),
+    inboxTasks: z.number().int().nonnegative().default(0),
     todoTasks: z.number().int().nonnegative(),
     doingTasks: z.number().int().nonnegative(),
     doneTasks: z.number().int().nonnegative(),
@@ -223,7 +263,7 @@ export const turnDigestTimelineSchema = z.object({
     from: statusSchema,
     to: statusSchema,
     undoable: z.boolean().default(true),
-  })).default([]),
+  })).max(20).default([]),
   designTransitions: z.array(z.object({
     workspaceId: z.string(),
     slug: z.string(),
@@ -231,7 +271,35 @@ export const turnDigestTimelineSchema = z.object({
     from: z.string(),
     to: z.string(),
     undoable: z.boolean().default(true),
-  })).default([]),
+  })).max(20).default([]),
   at: z.string(),
 });
 export type TurnDigestTimelineData = z.infer<typeof turnDigestTimelineSchema>;
+
+/** Interactive timeline card for tiered auto-project creation, binding, and mid-session switching. */
+export const projectActionTimelineSchema = z.object({
+  actionId: z.string().min(1).max(160),
+  mode: z.enum(["applied", "proposal"]),
+  kind: z.enum(["auto_create_pool", "auto_bind_pool", "switch_pool", "create_and_switch_pool"]),
+  workspaceId: z.string().min(1).max(512),
+  title: z.string().max(240),
+  reason: z.string().max(400).optional(),
+  targetPoolId: z.string().max(512).nullable().default(null),
+  targetPoolName: z.string().max(120),
+  previousPoolId: z.string().max(512).nullable().default(null),
+  previousPoolName: z.string().max(120).nullable().default(null),
+  repoId: z.string().max(512).nullable().default(null),
+  migrateSpaceTasks: z.boolean().default(true),
+  migratedTasks: z.number().int().nonnegative().default(0),
+  at: z.string(),
+});
+export type ProjectActionTimelineData = z.infer<typeof projectActionTimelineSchema>;
+
+/** Params schema for the Paseo native single-slot Side Peek workspace panel (`page-peek`). Rejects `{}` so it stays hidden from manual tab launchers. */
+export const pagePeekParamsSchema = z.object({
+  entityType: z.enum(["task", "design"]),
+  entityId: z.string().min(1).max(260),
+  projectId: z.string().max(512).optional(),
+  slug: z.string().max(120).optional(),
+});
+export type PagePeekParams = z.infer<typeof pagePeekParamsSchema>;

@@ -14,7 +14,6 @@ import { composerSearchRpc } from "../shared/composer";
 import { composerCapabilitiesRpc } from "../shared/composer-boot";
 import { quickRef, type QuickEntry } from "../shared/quick";
 import type { QuickActions } from "./quick-send";
-import { openLatestDesignDialog } from "./design-popover";
 
 /** Pick the light or the dark shade of a mark for the composer's ground, by the same contrast rule as the kit. */
 function markColor(surface: string, light: string, dark: string): string {
@@ -25,8 +24,8 @@ function markColor(surface: string, light: string, dark: string): string {
   const luminance = 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
   return 1.05 / (luminance + 0.05) > (luminance + 0.05) / 0.05 ? dark : light;
 }
-/** The kit's violet (prompts), amber (waits for something) and blue (the notes screen) marks. */
-const VIOLET: [string, string] = ["#8B5CF6", "#A78BFA"], AMBER: [string, string] = ["#D97706", "#FBBF24"], GREEN: [string, string] = ["#059669", "#34D399"];
+/** The kit's violet (prompts) and amber (waits for something) marks. */
+const VIOLET: [string, string] = ["#8B5CF6", "#A78BFA"], AMBER: [string, string] = ["#D97706", "#FBBF24"];
 const mark = (name: string, colors: [string, string]) => function PillMark({ theme, size }: PluginButtonIconProps) {
   return <Icon name={name} color={markColor(theme.colors.surface0, colors[0], colors[1])} size={size} />;
 };
@@ -40,18 +39,12 @@ interface PromptProbe {
 const promptProbes = new WeakMap<object, PromptProbe>();
 
 /**
- * Composer pills: 「提示词」 (`note-prompts`) on every agent, then the quick prompts (`quick-*` / `quick-menu`),
- * plus the Space-level latest design header button (`note-latest-design`).
- * Coexists peacefully with Zero-Burden Flow's `space-checklist` composer pill item and `project-notes-hub` header
- * button registered in `paseo-native-hooks.tsx` (distinct contribution IDs, zero overlapping lifecycle teardown).
- * One shared observation of the agent directory, no timeline reads or per-agent polling; the library and each prompt's
- * text are read only when used, and the send itself (`actions`, the quick chunk) comes with the first press.
+ * Composer pills: 「指令」 (`note-prompts`) on every agent, then the quick prompts (`quick-*` / `quick-menu`).
+ * Top-right header slot is owned solely by `project-notes-hub` in `paseo-native-hooks.tsx`; designs are accessed
+ * directly from the right-split Space Cockpit and the 1-line chat footer backlinks bar.
  */
 export function contributePromptPills(client: PluginClientContext, PromptPopover: ComponentType<PluginButtonContentProps & { quick?: QuickEntry }>, services: { directory: AgentDirectory; quick: QuickStore }, actions: () => Promise<QuickActions>) {
   const { directory, quick: store } = services;
-  function DesignIcon({ theme, size }: PluginButtonIconProps) {
-    return <Icon name="Palette" color={markColor(theme.colors.surface0, GREEN[0], GREEN[1])} size={size} />;
-  }
   const activeToasts = new Set<(message: string) => void>();
   let stopNotice: (() => void) | null = null;
   function PromptIcon({ theme, size }: PluginButtonIconProps) {
@@ -109,20 +102,6 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   const library = new Map<string, { workspaceId: string; registration: PluginButtonRegistration }>();
   // Every agent seen, with its workspace, so heads and old pills can be reconciled even while the library pill is hidden.
   const places = new Map<string, string>();
-  // One header palette per Space: the latest design is one tap away, even before the note is linked. It is a
-  // Space-level shortcut (opened by workspaceId), never bound to whichever agent happened to register last.
-  const headers = new Map<string, { registration: PluginButtonRegistration }>();
-  const ensureHeader = (workspaceId: string) => {
-    if (headers.has(workspaceId)) return;
-    const registration = client.addHeaderButton({ id: "note-latest-design", workspaceId,
-      button: { title: t("boot.latestDesignTitle"), icon: DesignIcon, behavior: { kind: "action", onPress: () => openLatestDesignDialog(workspaceId) } } });
-    headers.set(workspaceId, { registration });
-  };
-  const pruneHeaders = () => {
-    for (const [workspaceId, entry] of [...headers]) {
-      if (![...places.values()].some(workspace => workspace === workspaceId)) { entry.registration.remove(); headers.delete(workspaceId); }
-    }
-  };
   let stopped = false, capabilities: "none" | "loading" | "loaded" = "none";
   const probeKey = client as unknown as object;
   let cachedProbe = promptProbes.get(probeKey);
@@ -167,7 +146,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
     client.rpc(composerCapabilitiesRpc, {}).then(result => { if (stopped) return; capabilities = "loaded"; quick.setSteerable(result.steerableProviders); }, () => { capabilities = "none"; });
   };
   function dropPills(id: string) { library.get(id)?.registration.remove(); library.delete(id); quick.removeAgent(id); }
-  function remove(id: string) { dropPills(id); places.delete(id); pruneHeaders(); }
+  function remove(id: string) { dropPills(id); places.delete(id); }
   // The library pill exists only while prompts exist: it appears before the quick pills and leaves when the last prompt goes.
   function reconcileLibrary() {
     if (stopped) return;
@@ -193,8 +172,7 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
       existingLibrary?.registration.remove();
       library.set(agent.id, { workspaceId: agent.workspaceId, registration: client.addComposerPill({ id: "note-prompts", workspaceId: agent.workspaceId, agentId: agent.id, button: { title: t("boot.pillTitle"), label: t("boot.pillLabel"), icon: PromptIcon, behavior: { kind: "popover", Content: PromptPopover } } }) });
     }
-    ensureHeader(agent.workspaceId);
-    // After the library pill: registration order is display order. Task and design live in the chat footer only.
+    // After the library pill: registration order is display order.
     quick.setAgent(agent);
   }
   const stopDirectory = directory.subscribe(changed => {
@@ -216,7 +194,6 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
   const stopText = onTextChange(() => {
     // Presentation only (no behavior): an open library popover stays open.
     for (const pill of library.values()) pill.registration.update({ title: t("boot.pillTitle"), label: t("boot.pillLabel") });
-    for (const header of headers.values()) header.registration.update({ title: t("boot.latestDesignTitle") });
     quick.refreshText();
   });
   return {
@@ -230,8 +207,6 @@ export function contributePromptPills(client: PluginClientContext, PromptPopover
       stopText(); stopStore(); stopDirectory(); resized?.remove();
       quick.removeAll();
       for (const id of [...library.keys()]) remove(id);
-      for (const entry of headers.values()) entry.registration.remove();
-      headers.clear();
     },
   };
 }

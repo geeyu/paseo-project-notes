@@ -57,11 +57,22 @@ describe("AdminService & Management API CLI", () => {
     expect(a.invariants).toContain("agent_cannot_approve_design");
   });
 
-  it("supports end-to-end project, task, idea promotion, global prompt rendering, standalone design, and Space sync", async () => {
-    // 1. Project lifecycle + in-use guard
+  it("supports end-to-end project, ensure_space, task reparenting, in-place & copied idea promotion, decoupled PromptStore, standalone design, and Space sync", async () => {
+    // 1. Project lifecycle + in-use guard + ensure_space ergonomics
     const createdProj = await service.mutateProject({ action: "create", name: "Design Platform", color: "green", repoIds: ["prj_repo1"] });
     const projectId = createdProj.project!.id;
     expect(createdProj.project?.repoIds).toEqual(["prj_repo1"]);
+
+    const ensuredSpace = await service.mutateProject({
+      action: "ensure_space",
+      workspaceId: "wks_ensure_demo",
+      name: "Auto Bound Domain",
+      color: "violet",
+      confidence: "high",
+    });
+    expect(ensuredSpace.project).toMatchObject({ name: "Auto Bound Domain", color: "violet" });
+    expect("status" in ensuredSpace && ensuredSpace.status).toBe("created_and_bound");
+    expect(await service.links.spaceProjectOf("wks_ensure_demo")).toBe(ensuredSpace.project!.id);
 
     // 2. Standalone diagram design without task or repo, attached to current Space
     const design = await service.createDesign({
@@ -103,27 +114,120 @@ describe("AdminService & Management API CLI", () => {
     expect(taskRes.linkedDesigns).toEqual([design.designId]);
 
     // Transition task and verify optimistic concurrency check
-    await service.mutateTask({ action: "transition", id: taskId, status: "doing" });
+    await service.mutateTask({ action: "transition", id: taskId, status: "doing", autoSummary: "API scaffolding ready" });
     await expect(service.mutateTask({ action: "update", id: taskId, title: "Conflict", expectedRevision: 1 })).rejects.toThrow(/CONFLICT_REVISION/);
 
-    // 4. Idea -> promote to Task & promote to Design (with idea_origin links)
-    const idea1 = await service.mutateIdeaPrompt({ action: "idea_create", title: "Sync Space designs", body: "Auto link on bind", projectId });
-    const promotedTask = await service.mutateIdeaPrompt({ action: "idea_to_task", id: idea1.idea!.id, workType: "requirement", keepIdea: false });
-    expect(promotedTask.task!.title).toBe("Sync Space designs");
-    const taskDetail = await service.get({ entity: "task", id: promotedTask.task!.id, include: ["links"] });
-    expect((taskDetail as { links: { originIdeaIds: string[] } }).links.originIdeaIds).toEqual([idea1.idea!.id]);
+    // Hierarchical subtasks & pm_task(action="reparent"): set_parent, demote, promote, and cycle guard
+    const childRes = await service.mutateTask({
+      action: "create",
+      title: "Build contract schemas",
+      parentId: taskId,
+      status: "done",
+      bindCurrentSpace: true,
+    }, { workspaceId: "wks_live" });
+    const siblingRes = await service.mutateTask({
+      action: "create",
+      title: "Write integration tests",
+      projectId,
+      bindCurrentSpace: true,
+    }, { workspaceId: "wks_live" });
+    expect(childRes.task!.parentId).toBe(taskId);
+    expect(childRes.task!.poolId).toBe(projectId);
 
+    const demoted = await service.mutateTask({
+      action: "reparent",
+      id: siblingRes.task!.id,
+      mode: "demote",
+      targetSiblingId: taskId,
+    }, { workspaceId: "wks_live" });
+    expect(demoted).toMatchObject({ changed: true, parentId: taskId, previousParentId: null });
+
+    const nested = await service.mutateTask({
+      action: "reparent",
+      id: siblingRes.task!.id,
+      mode: "set_parent",
+      parentId: childRes.task!.id,
+    }, { workspaceId: "wks_live" });
+    expect(nested).toMatchObject({ changed: true, parentId: childRes.task!.id, previousParentId: taskId });
+
+    // Cycle attempt must be refused with VALIDATION_ERROR
+    await expect(
+      service.mutateTask({ action: "reparent", id: taskId, mode: "set_parent", parentId: siblingRes.task!.id }),
+    ).rejects.toThrow(/VALIDATION_ERROR/);
+
+    const promotedBack = await service.mutateTask({
+      action: "reparent",
+      id: siblingRes.task!.id,
+      mode: "promote",
+    }, { workspaceId: "wks_live" });
+    expect(promotedBack).toMatchObject({ changed: true, parentId: taskId, previousParentId: childRes.task!.id });
+
+    const rootDetail = await service.get({ entity: "task", id: taskId, include: ["links"] }) as {
+      ancestors: Array<{ id: string }>;
+      children: Array<{ id: string }>;
+      rollup: { totalDescendants: number; doneDescendants: number; progressPct: number };
+    };
+    expect(rootDetail.ancestors).toEqual([]);
+    expect(rootDetail.children.map(c => c.id).sort()).toEqual([childRes.task!.id, siblingRes.task!.id].sort());
+    expect(rootDetail.rollup).toMatchObject({ totalDescendants: 2, doneDescendants: 1, progressPct: 50 });
+
+    // 4a. Unified Notion WorkNode idea -> task promotion: in-place same UUID transition (inbox -> todo, zero duplication)
+    const idea1 = await service.mutateIdeaPrompt({ action: "idea_create", title: "Sync Space designs", body: "Auto link on bind", projectId });
+    expect(idea1.idea).toMatchObject({ kind: "task", status: "inbox" });
+    const countBeforePromote = (await service.boards.read(INBOX_PROJECT_ID)).items.length;
+    const promotedInPlace = await service.mutateIdeaPrompt({
+      action: "idea_to_task",
+      id: idea1.idea!.id,
+      workType: "requirement",
+      keepIdea: false,
+    });
+    expect(promotedInPlace).toMatchObject({
+      sourceIdeaId: idea1.idea!.id,
+      inPlace: true,
+      task: { id: idea1.idea!.id, title: "Sync Space designs", status: "todo", poolId: projectId },
+    });
+    expect((await service.boards.read(INBOX_PROJECT_ID)).items).toHaveLength(countBeforePromote);
+    const remainingIdeas = await service.query({ entity: "ideas" });
+    expect((remainingIdeas.items as Array<{ id: string }>).some(i => i.id === idea1.idea!.id)).toBe(false);
+
+    // 4b. Explicit keepIdea=true still duplicates to a new task UUID and records `idea_origin` link
+    const ideaKeep = await service.mutateIdeaPrompt({ action: "idea_create", title: "Keep Original Idea", body: "Seed note", projectId });
+    const promotedCopy = await service.mutateIdeaPrompt({
+      action: "idea_to_task",
+      id: ideaKeep.idea!.id,
+      workType: "chore",
+      keepIdea: true,
+    });
+    expect(promotedCopy.inPlace).toBe(false);
+    expect(promotedCopy.linkCreated).toBe("idea_origin");
+    expect(promotedCopy.task!.id).not.toBe(ideaKeep.idea!.id);
+    expect((await service.boards.getItem(ideaKeep.idea!.id))?.item.status).toBe("inbox");
+    const copyDetail = await service.get({ entity: "task", id: promotedCopy.task!.id, include: ["links"] });
+    expect((copyDetail as { links: { originIdeaIds: string[] } }).links.originIdeaIds).toEqual([ideaKeep.idea!.id]);
+
+    // 4c. Idea -> promote to Design (with idea_origin link)
     const idea2 = await service.mutateIdeaPrompt({ action: "idea_create", title: "ER Diagram Idea", body: "Draw entities" });
     const promotedDesign = await service.mutateIdeaPrompt({ action: "idea_to_design", id: idea2.idea!.id, archetype: "diagram", keepIdea: true }, { workspaceId: "wks_live" });
     expect(promotedDesign.design!.archetype).toBe("diagram");
 
-    // 5. Global prompts are unaffected by projectId filter and render {{vars}}
+    // 5. Decoupled global PromptStore: stored in prompts.json (never boards.sqlite), unaffected by projectId filter, renders {{vars}}
     const prompt = await service.mutateIdeaPrompt({ action: "prompt_create", title: "Review Checklist", body: "Inspect {{module}} for {{risk}}", tags: ["review"] });
-    const rendered = await service.mutateIdeaPrompt({ action: "prompt_render", id: prompt.prompt!.id, vars: { module: "auth" } });
+    const promptId = prompt.prompt!.id;
+    const storedPrompts = await service.prompts.read();
+    expect(storedPrompts.prompts.map(p => p.id)).toEqual([promptId]);
+    const boardPrompts = (await service.boards.readAll()).flatMap(b => b.items).filter(i => i.kind === "prompt");
+    expect(boardPrompts).toEqual([]);
+
+    const rendered = await service.mutateIdeaPrompt({ action: "prompt_render", id: promptId, vars: { module: "auth" } });
     expect(rendered.rendered).toBe("Inspect auth for {{risk}}");
     expect(rendered.missingVariables).toEqual(["risk"]);
     const queriedPrompts = await service.query({ entity: "prompts", projectId: "unrelated-pool" });
     expect(queriedPrompts.total).toBe(1);
+
+    await service.mutateIdeaPrompt({ action: "prompt_update", id: promptId, pinned: true, body: "Audit {{module}}" });
+    expect((await service.prompts.get(promptId))?.pinned).toBe(true);
+    await service.mutateIdeaPrompt({ action: "prompt_delete", id: promptId });
+    expect((await service.query({ entity: "prompts" })).total).toBe(0);
   });
 
   it("enforces Agent design redlines: cannot overwrite resolved decision and cannot approve baseline", async () => {
@@ -172,7 +276,7 @@ describe("AdminService & Management API CLI", () => {
 
   it("washes historical note-*, ws-*, launches, unpooled tasks, and standalone duplicates idempotently", async () => {
     const proj = await service.mutateProject({ action: "create", name: "App Pool", color: "blue", repoIds: ["prj_repo1"] });
-    const poolId = proj.project!.id;
+    expect(proj.project!.id).toBeTruthy();
 
     // Legacy task missing poolId (only repoId)
     const written = await service.boards.write({

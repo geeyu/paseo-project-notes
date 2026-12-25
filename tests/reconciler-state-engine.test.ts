@@ -10,14 +10,14 @@ import { LaunchService } from "../server/launch";
 import { TaskLifecycle } from "../server/lifecycle";
 import { LinkStore } from "../server/links";
 import { StateReconciler } from "../server/reconciler";
-import { SpaceChecklistStore } from "../server/space-checklist";
 import { WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore } from "../server/store";
-import { TaxonomyStore, applyTaxonomyOperation } from "../server/taxonomy";
+import { TaxonomyStore } from "../server/taxonomy";
 import { INBOX_PROJECT_ID } from "../shared/schema";
-import { designRef } from "../shared/links";
+import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
 
 const cleanupDirs: string[] = [];
+const openStores: BoardStore[] = [];
 
 async function makeEnv() {
   const dir = await mkdtemp(path.join(tmpdir(), "pn-reconcile-"));
@@ -25,6 +25,7 @@ async function makeEnv() {
   const env = { ...process.env, PASEO_HOME: dir };
   const pluginData = path.join(dir, "plugin-data", "paseo-project-notes");
   const boards = new BoardStore(path.join(pluginData, "boards"));
+  openStores.push(boards);
   const taxonomy = new TaxonomyStore(pluginData);
   const links = new LinkStore({ env });
   const stateBus = new WorkspaceStateBus();
@@ -32,6 +33,7 @@ async function makeEnv() {
 }
 
 afterEach(async () => {
+  while (openStores.length) openStores.pop()!.close();
   while (cleanupDirs.length) {
     const dir = cleanupDirs.pop()!;
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -139,7 +141,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect((revising as { state: string }).state).toBe("revising");
   });
 
-  it("short-circuits casual chats with 0 LLM calls, auto-registers heavy work, honors lockedFields, and refreshes snapshots", async () => {
+  it("short-circuits casual chats, runs deterministic Stage 2A without regex fallback, handles manual aiStatus & WorkNode creation, honors lockedFields, and refreshes snapshots", async () => {
     const { env, boards, taxonomy, links, stateBus } = await makeEnv();
     const admin = new AdminService({ env, boards, taxonomy, links, stateBus });
     const createdPool = await admin.mutateProject({
@@ -148,10 +150,11 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       color: "amber",
       repoIds: ["prj_admin"],
     });
-    const adminPoolId = (createdPool as { project: { id: string } }).project.id;
+    const adminPoolId = createdPool.project!.id;
 
     const plannerSpy = vi.fn(async () => ({
       shouldRegisterTask: true,
+      summaryText: "多文件重构运营配置卡片并补齐接口适配",
       taskCreate: {
         title: "重构运营卡片配置",
         poolId: adminPoolId,
@@ -169,7 +172,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       designUpdates: [],
     }));
 
-    // 1. Casual chat (no git changes, no linked tasks/designs) → skipped at 0 LLM cost.
+    // 1. Casual chat (no git changes, no linked tasks/designs, no transcript) → skipped at 0 LLM cost.
     const casualReconciler = new StateReconciler({
       boards,
       taxonomy,
@@ -182,41 +185,100 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     });
     const skipped = await casualReconciler.reconcileWorkspace({ workspaceId: "wks_casual" });
     expect(skipped.skippedReason).toBe("no_engineering_signal");
+    expect(skipped.aiStatus).toBe("skipped");
     expect(plannerSpy).not.toHaveBeenCalled();
 
-    // 2. Heavy engineering work without a bound task → does NOT auto-create noisy Kanban cards;
-    // instead captures summaryDigest & suggested item into the Space Live Checklist and emits stateBus.
-    const events: string[] = [];
-    const off = stateBus.subscribe("wks_heavy", e => events.push(`${e.workspaceId}:${e.reason}`));
-    const checklists = new SpaceChecklistStore({ env, boards, links, stateBus });
+    // 2. Automatic turn on unbound heavy work → keeps Kanban clean (0 auto-created cards), syncs SUMMARY_DIGEST + TASK_STATS to workspace metadata.
+    const wsMeta: Record<string, unknown> = {};
+    const fakePaseo = {
+      workspaces: {
+        list: async () => ({ entries: [{ id: "wks_heavy", workspaceDirectory: "/tmp/fake-repo", projectId: "prj_admin" }] }),
+        ref: () => ({
+          setMetadata: async (patch: Record<string, unknown>) => {
+            Object.assign(wsMeta, patch);
+          },
+        }),
+      },
+      agents: { list: async () => ({ entries: [] }) },
+    } as never;
+
     const heavyReconciler = new StateReconciler({
       boards,
       taxonomy,
       links,
       stateBus,
-      checklists,
       env,
       debounceMs: 0,
       probeGit: async () => ({ branch: "feat/cards", headCommit: "9a8b7c6", changedFiles: 4, changedPaths: ["a.ts", "b.ts", "c.ts", "d.ts"], repoName: "matey-admin" }),
       planWithLlm: plannerSpy,
     });
-    // Provide a mock workspace lookup by seeding a directory on paseo mock.
-    const fakePaseo = {
-      workspaces: { list: async () => ({ entries: [{ id: "wks_heavy", workspaceDirectory: "/tmp/fake-repo", projectId: "prj_admin" }] }) },
-      agents: { list: async () => ({ entries: [] }) },
-    } as never;
-    const report = await heavyReconciler.reconcileWorkspace({ workspaceId: "wks_heavy", paseo: fakePaseo });
-    off();
-
-    expect(report.changedCount).toBe(0);
+    const autoReport = await heavyReconciler.reconcileWorkspace({ workspaceId: "wks_heavy", paseo: fakePaseo });
+    expect(autoReport.changedCount).toBe(0);
+    expect(autoReport.aiStatus).toBe("applied");
     expect((await boards.read(INBOX_PROJECT_ID)).items).toHaveLength(0);
-    expect(events.length).toBeGreaterThan(0);
-    const checklistAfter = await checklists.read("wks_heavy");
-    expect(checklistAfter.summaryDigest?.headCommit).toBe("9a8b7c6");
-    expect(checklistAfter.items.some(i => i.kind === "suggested")).toBe(true);
+    expect(wsMeta[WORKSPACE_META_KEYS.SUMMARY_DIGEST]).toMatchObject({
+      text: "多文件重构运营配置卡片并补齐接口适配",
+      headCommit: "9a8b7c6",
+    });
+    expect(wsMeta[WORKSPACE_META_KEYS.TASK_STATS]).toMatchObject({ active: 0, doing: 0, done: 0 });
 
-    // 3. Promote/bind a task with user-locked title & poolId → subsequent reconciler must NOT overwrite them, only refresh snapshot.
-    const created = await boards.write({
+    // 3. Manual trigger without an available LLM → explicit `aiStatus: "unavailable"` + error, ZERO regex garbage tasks created!
+    const noLlmReconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      probeGit: async () => null,
+    });
+    const unavailableReport = await noLlmReconciler.reconcileWorkspace({
+      workspaceId: "wks_no_llm",
+      trigger: "manual",
+    });
+    expect(unavailableReport.aiStatus).toBe("unavailable");
+    expect(unavailableReport.error).toBeTruthy();
+    expect(unavailableReport.changedCount).toBe(0);
+    expect((await boards.read(INBOX_PROJECT_ID)).items).toHaveLength(0);
+
+    // 4. Manual trigger with LLM → creates a REAL WorkNode task bound to Space, emits stateBus, and syncs TASK_STATS.
+    const manualEvents: string[] = [];
+    const offManual = stateBus.subscribe("wks_heavy", e => manualEvents.push(`${e.workspaceId}:${e.reason}`));
+    const manualReport = await heavyReconciler.reconcileWorkspace({
+      workspaceId: "wks_heavy",
+      trigger: "manual",
+      paseo: fakePaseo,
+    });
+    offManual();
+    expect(manualReport.aiStatus).toBe("applied");
+    expect(manualReport.changedCount).toBe(1);
+    expect(manualReport.actions[0]).toMatchObject({
+      entity: "task",
+      title: "重构运营卡片配置",
+      action: "created",
+      to: "doing",
+      applied: true,
+    });
+    expect(manualEvents).toContain("wks_heavy:reconciled");
+    const createdManualTask = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === manualReport.actions[0]!.id)!;
+    expect(createdManualTask).toMatchObject({
+      kind: "task",
+      status: "doing",
+      origin: "auto",
+      poolId: adminPoolId,
+      lastActor: "reconciler",
+      snapshot: {
+        goal: "统一卡片配置视图",
+        headCommit: "9a8b7c6",
+        completed: ["完成接口适配"],
+        nextSteps: ["补单测与实拍"],
+      },
+    });
+    expect((await links.snapshotIndex()).tasksBySpace.get("wks_heavy")).toContain(createdManualTask.id);
+    expect(wsMeta[WORKSPACE_META_KEYS.TASK_STATS]).toMatchObject({ active: 1, doing: 1, done: 0 });
+
+    // 5. Deterministic Stage 2A (`todo -> doing`) + `lockedFields` protection + snapshot refresh.
+    const lockedTask = await boards.write({
       projectId: INBOX_PROJECT_ID,
       requestId: "user-create-lock-001",
       operation: {
@@ -225,7 +287,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
           kind: "task",
           title: "用户手动定名",
           body: "",
-          status: "doing",
+          status: "todo",
           priority: "normal",
           pinned: false,
           poolId: adminPoolId,
@@ -234,21 +296,24 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
         },
       },
     });
-    const createdTask = created.board.items[0]!;
-    await links.link({ relation: "space_task", fromType: "space", fromId: "wks_heavy", toType: "task", toId: createdTask.id });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "wks_locked", toType: "task", toId: lockedTask.itemId });
+    const fakePaseoLocked = {
+      workspaces: { list: async () => ({ entries: [{ id: "wks_locked", workspaceDirectory: "/tmp/fake-repo", projectId: "prj_admin" }] }) },
+      agents: { list: async () => ({ entries: [] }) },
+    } as never;
+
     const refineReconciler = new StateReconciler({
       boards,
       taxonomy,
       links,
       stateBus,
-      checklists,
       env,
       debounceMs: 0,
-      probeGit: async () => ({ branch: "feat/cards", headCommit: "fedcba9", changedFiles: 1, changedPaths: ["a.ts"], repoName: "matey-admin" }),
+      probeGit: async () => ({ branch: "feat/cards", headCommit: "fedcba9", changedFiles: 2, changedPaths: ["a.ts", "b.ts"], repoName: "matey-admin" }),
       planWithLlm: async () => ({
         shouldRegisterTask: false,
         taskUpdates: [{
-          taskId: createdTask.id,
+          taskId: lockedTask.itemId,
           title: "AI试图改名",
           poolId: null,
           snapshot: { nextSteps: ["准备发测试"] },
@@ -256,8 +321,12 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
         designUpdates: [],
       }),
     });
-    await refineReconciler.reconcileWorkspace({ workspaceId: "wks_heavy", paseo: fakePaseo });
-    const afterLock = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === createdTask.id)!;
+    await refineReconciler.reconcileWorkspace({ workspaceId: "wks_locked", paseo: fakePaseoLocked });
+    const afterLock = (await boards.read(INBOX_PROJECT_ID)).items.find(i => i.id === lockedTask.itemId)!;
+    // Stage 2A deterministically moved sole unlocked todo task to doing.
+    expect(afterLock.status).toBe("doing");
+    expect(afterLock.lastAutoTransition).toMatchObject({ from: "todo", to: "doing" });
+    // User-locked fields stayed intact while snapshot refreshed.
     expect(afterLock.title).toBe("用户手动定名");
     expect(afterLock.poolId).toBe(adminPoolId);
     expect(afterLock.snapshot?.headCommit).toBe("fedcba9");
@@ -482,7 +551,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect((await canvasStore.readWorkflow(blockedDesign.directory, "blocked-verify", blockedDesign.key, env)).state).toBe("in_review");
     expect((await canvasStore.readWorkflow(revDesign.directory, "revising-v2", revDesign.key, env)).state).toBe("revising");
 
-    // P1-1: Task status lock enforced on `action: "transition"` as well, and `reopenDecision` clears `resolutionNote`.
+    // P1-1: Task status lock enforced on `action: "transition"` as well.
     const lockedTask = await admin.mutateTask({ action: "create", title: "Locked Status Task", status: "doing" });
     await boards.write({
       projectId: INBOX_PROJECT_ID,

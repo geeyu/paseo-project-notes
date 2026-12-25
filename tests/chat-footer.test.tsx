@@ -5,10 +5,26 @@ import { bindTranslator, createTranslator } from "../shared/i18n";
 import { BUILTIN_CATALOGS } from "../server/locales";
 import type { ChatNote } from "../shared/launch";
 import type { BoardItem } from "../shared/board";
+import { watchWorkspaceStateSub } from "../shared/reconcile";
 import type { AgentDirectory } from "../client/agent-directory";
 
+const appState = vi.hoisted(() => {
+  const listeners = new Set<(state: string) => void>();
+  return {
+    currentState: "active",
+    addEventListener: (_event: string, listener: (state: string) => void) => {
+      listeners.add(listener);
+      return { remove: () => { listeners.delete(listener); } };
+    },
+    emit(next: string) {
+      this.currentState = next;
+      for (const listener of [...listeners]) listener(next);
+    },
+  };
+});
+
 vi.mock("react-native", () => ({ View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView",
-  Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, ActivityIndicator: "ActivityIndicator", AppState: undefined }));
+  Platform: { OS: "web" }, StyleSheet: { hairlineWidth: 1 }, ActivityIndicator: "ActivityIndicator", AppState: appState }));
 vi.mock("@getpaseo/plugin/client/ui", () => {
   const Modal = Object.assign(({ open, title, children }: { open: boolean; title: string; children: unknown }) => open ? createElement("Modal", { title }, children as never) : null,
     { Content: ({ children }: { children: unknown }) => children as never });
@@ -52,7 +68,7 @@ function controllableDirectory(workspaceId: string, itemId: string | null, statu
     },
   };
 }
-function mount(options: { workspaceId?: string | null; note?: ChatNote | null; itemId?: string | null; items?: BoardItem[]; designStatus?: unknown; directory?: AgentDirectory } = {}) {
+function mount(options: { workspaceId?: string | null; note?: ChatNote | null; itemId?: string | null; items?: BoardItem[]; designStatus?: unknown; directory?: AgentDirectory; services?: Record<string, unknown> } = {}) {
   const openScreen = vi.fn(), bind = vi.fn(async () => ({ launchId: "bind-1", stage: "started", workspaceId: "wks_1", agentId: "agent-1", error: null, replayed: false }));
   const rpc = vi.fn(async (contract: { name: string }) => {
     if (contract.name === "project-notes.workspace-note") return { note: "note" in options ? options.note : note };
@@ -68,12 +84,18 @@ function mount(options: { workspaceId?: string | null; note?: ChatNote | null; i
     if (contract.name === "project-notes.space-draft") return { title: "登录页点不动了", body: "登录页点不动了，一直转圈", workType: "bug" };
     throw new Error(`unexpected ${contract.name}`);
   });
-  const client = { rpc };
+  let pushWorkspaceState: (() => void) | null = null;
+  const subscribe = vi.fn((contract: { name: string }, _input: unknown, onEvent: () => void) => {
+    if (contract.name === watchWorkspaceStateSub.name) pushWorkspaceState = onEvent;
+    return () => { pushWorkspaceState = null; };
+  });
+  const client = { rpc, subscribe };
   const tree = create(createElement(ChatNoteFooter, {
     agentId: "agent-1", openScreen, theme, host: { id: "host", label: "Paseo" }, layout: { compact: false, platform: "web" },
     client, directory: options.directory ?? directoryFor("workspaceId" in options ? options.workspaceId ?? null : "wks_1", options.itemId ?? null),
+    ...(options.services ? { services: options.services } : {}),
   } as never));
-  return { tree, openScreen, client, rpc, bind };
+  return { tree, openScreen, client, rpc, bind, subscribe, emitWorkspaceState: () => pushWorkspaceState?.() };
 }
 
 const text = (tree: ReturnType<typeof create>) => tree.root.findAllByType("Text" as never).map(node => node.props.children).join("|");
@@ -85,6 +107,7 @@ const press = async (tree: ReturnType<typeof create>, label: string) => {
 describe("chat footer", () => {
   beforeEach(() => {
     closeDesignDialog();
+    appState.emit("active");
     bindTranslator(createTranslator("zh-CN", BUILTIN_CATALOGS["zh-CN"]));
   });
 
@@ -104,11 +127,16 @@ describe("chat footer", () => {
     expect(openScreen).toHaveBeenCalledWith({ screenId: "notes", params: { itemId: note.itemId } });
   });
 
-  it("offers to link a note for a Space the plugin did not start, and shows the note once linked", async () => {
-    const { tree, rpc, bind } = mount({ note: null });
+  it("offers a lightweight 1-line bind whisper for an unbound Space and shows the note once linked", async () => {
+    const openCockpit = vi.fn();
+    const { tree, rpc, bind } = mount({ note: null, services: { openCockpit } });
     await act(async () => { await Promise.resolve(); });
-    expect(text(tree)).toContain("这个 Space 还没有绑定任务");
+    expect(text(tree)).toContain("绑定任务");
+    expect(text(tree)).toContain("项目舱");
+    expect(text(tree)).not.toContain("这个 Space 还没有绑定任务");
     expect(text(tree)).not.toContain("绑定：");
+    await press(tree, "项目舱");
+    expect(openCockpit).toHaveBeenCalledWith("wks_1", "space");
     await press(tree, "绑定任务");
     await act(async () => { await Promise.resolve(); });
     expect(rpc).toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.dashboard" }), {});
@@ -263,23 +291,41 @@ describe("chat footer", () => {
     expect(text(tree)).toContain("设计 · 待确认");
   });
 
-  it("polls the design pill on a timer and refreshes when the app returns to foreground", async () => {
+  it("refreshes the design pill on workspace state push events and foreground resume with zero timer polling", async () => {
     vi.useFakeTimers();
     try {
-      let ready = false;
-      const { tree, rpc } = mount({
-        designStatus: () => ready
-          ? { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0" }
-          : { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "in_review", workingVersion: "v1.0", openDecisions: 1 },
+      let stage: "review" | "approved" | "delivered" = "review";
+      const { tree, rpc, emitWorkspaceState } = mount({
+        designStatus: () => stage === "delivered"
+          ? { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "delivered", activeBaseline: "v1.0", workingVersion: "v1.0" }
+          : stage === "approved"
+            ? { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "approved", activeBaseline: "v1.0", workingVersion: "v1.0" }
+            : { branch: "main", commit: "0123456789abcdef", updatedAt: null, lifecycleState: "in_review", workingVersion: "v1.0", openDecisions: 1 },
       });
       await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
       expect(text(tree)).toContain("设计 · 待确认");
-      const before = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
-      ready = true;
-      await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
-      const after = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
-      expect(after).toBeGreaterThan(before);
+      const initialCalls = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
+
+      // Zero background timer polling: advancing timers alone fires no redundant RPCs.
+      stage = "approved";
+      await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+      expect(rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length).toBe(initialCalls);
+
+      // Push event via watchWorkspaceStateSub refreshes immediately.
+      await act(async () => { emitWorkspaceState(); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      const afterPush = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
+      expect(afterPush).toBeGreaterThan(initialCalls);
       expect(text(tree)).toContain("设计 · v1.0");
+
+      // Returning from background to foreground via AppState triggers a fresh read.
+      stage = "delivered";
+      await act(async () => { appState.emit("background"); });
+      await act(async () => { appState.emit("active"); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+      const afterForeground = rpc.mock.calls.filter(([contract]) => contract.name === "project-notes.design-status").length;
+      expect(afterForeground).toBeGreaterThan(afterPush);
+      expect(text(tree)).toContain("设计 · 已落地");
       await act(async () => tree.unmount());
     } finally {
       vi.useRealTimers();

@@ -1,0 +1,538 @@
+import type { PluginTheme } from "@getpaseo/plugin";
+import { useRpc } from "@getpaseo/plugin/client";
+import { Icon, Modal, copyText, useToast } from "@getpaseo/plugin/client/ui";
+import { QueryClient, QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
+import { useContext, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
+import { Text, View } from "react-native";
+import {
+  INBOX_PROJECT_ID,
+  newFields,
+  writeBoardRpc,
+  type BoardItem,
+  type NoteFields,
+  type TaskSnapshot,
+  type TaskStatus,
+} from "../shared/board";
+import { bindWorkspaceRpc, orchestrateRpc } from "../shared/launch";
+import type { SpaceInboxTask } from "../shared/space-checklist";
+import type { Pool } from "../shared/taxonomy";
+import { t } from "../shared/text";
+import { EditorForm, editorFor, type Editor } from "./editor";
+import { useI18n } from "./i18n-client";
+import { Badge, Banner, Button, fontSize, hairline, radius, space, toneColor } from "./kit";
+
+type WorkType = NonNullable<NoteFields["workType"]>;
+
+export interface TaskCreateDraft {
+  title?: string;
+  body?: string;
+  status?: TaskStatus;
+  workType?: WorkType;
+  priority?: "normal" | "high";
+  pinned?: boolean;
+  poolId?: string | null;
+  repoId?: string | null;
+  parentId?: string | null;
+  parentTitle?: string | null;
+  parentProjectId?: string;
+  sourceDesignRefs?: readonly string[];
+}
+
+export interface TaskCreateResult {
+  itemId: string;
+  projectId: string;
+  launchedAgentId?: string | null;
+  launchedWorkspaceId?: string | null;
+}
+
+export interface TaskCreateSheetProps {
+  open: boolean;
+  onClose: () => void;
+  theme: PluginTheme;
+  hostId: string;
+  compact: boolean;
+  pools: readonly Pool[];
+  repos: readonly { id: string; name: string }[];
+  workspaceId?: string | null;
+  mode: "create" | "subtask" | "spinoff" | "edit";
+  /** Required when `mode === "edit"`. */
+  editingItem?: BoardItem | null;
+  initialDraft?: TaskCreateDraft;
+  onCreated?: (result: TaskCreateResult) => void;
+  onOpenAgent?: (agentId: string) => void;
+  onOpenWorkspace?: (workspaceId: string) => void;
+}
+
+type CompatEditorFormProps = Parameters<typeof EditorForm>[0] & {
+  submitLabel?: string;
+  startLabel?: string;
+};
+
+const CompatEditorForm = EditorForm as ComponentType<CompatEditorFormProps>;
+
+let sheetReqSeq = 0;
+function nextRequestId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${(++sheetReqSeq).toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function deriveTitle(title: string, body: string): string {
+  const trimmed = title.trim();
+  if (trimmed) return trimmed.slice(0, 160);
+  const firstLine = body
+    .split(/\r?\n/)
+    .map(line => line.replace(/^#+\s*/, "").trim())
+    .find(Boolean);
+  return (firstLine ?? t("cockpit.newTask")).slice(0, 160);
+}
+
+/** Formats AI summary, handover snapshot, body, and linked design refs into a rich spinoff draft. */
+export function buildSpinoffDraft(
+  task: Pick<SpaceInboxTask, "title" | "body" | "workType" | "priority" | "poolId" | "repoId" | "autoSummary" | "snapshot" | "designRefs">,
+  fallbackPoolId?: string | null,
+  fallbackRepoId?: string | null,
+): TaskCreateDraft {
+  const sections: string[] = [];
+  if (task.autoSummary?.trim()) {
+    sections.push(`> ${task.autoSummary.trim()}`);
+  }
+  const snap: TaskSnapshot | null | undefined = task.snapshot;
+  if (snap) {
+    const snapLines: string[] = [];
+    if (snap.goal?.trim()) snapLines.push(`- ${t("cockpit.snapshotGoal")}: ${snap.goal.trim()}`);
+    if (snap.branch || snap.headCommit) {
+      const ref = [snap.branch, snap.headCommit ? snap.headCommit.slice(0, 7) : ""].filter(Boolean).join("@");
+      if (ref) snapLines.push(`- Git: \`${ref}\``);
+    }
+    if (snap.verified?.trim()) snapLines.push(`- ${t("detail.snapshotVerified")}: ${snap.verified.trim()}`);
+    if (snap.completed?.length) {
+      snapLines.push(`- ${t("detail.snapshotCompleted")}:`);
+      for (const line of snap.completed) snapLines.push(`  - ${line}`);
+    }
+    if (snap.nextSteps?.length) {
+      snapLines.push(`- ${t("detail.snapshotNext")}:`);
+      for (const line of snap.nextSteps) snapLines.push(`  - ${line}`);
+    }
+    if (snap.authorityRefs?.length) {
+      snapLines.push(`- ${t("detail.snapshotRefs")}: ${snap.authorityRefs.join(", ")}`);
+    }
+    if (snapLines.length) sections.push(snapLines.join("\n"));
+  }
+  if (task.designRefs?.length) {
+    sections.push(`${t("cockpit.designsSectionTitle")}: ${task.designRefs.join(", ")}`);
+  }
+  if (task.body?.trim()) {
+    sections.push(task.body.trim());
+  }
+  return {
+    title: task.title,
+    body: sections.join("\n\n").slice(0, 32000),
+    status: "todo",
+    workType: task.workType ?? "requirement",
+    priority: task.priority ?? "normal",
+    poolId: task.poolId ?? fallbackPoolId ?? null,
+    repoId: task.repoId ?? fallbackRepoId ?? null,
+    sourceDesignRefs: task.designRefs ?? [],
+  };
+}
+
+let fallbackQueryClient: QueryClient | null = null;
+function SheetQueryBoundary({ children }: { children: ReactNode }) {
+  const existing = useContext(QueryClientContext);
+  const client = useMemo(() => {
+    if (existing) return null;
+    if (!fallbackQueryClient) {
+      fallbackQueryClient = new QueryClient({
+        defaultOptions: { queries: { gcTime: 60_000, retry: false } },
+      });
+    }
+    return fallbackQueryClient;
+  }, [existing]);
+  return client ? <QueryClientProvider client={client}>{children}</QueryClientProvider> : <>{children}</>;
+}
+
+/**
+ * Context-aware task creation, subtask breakdown, spinoff, and inline edit sheet.
+ * Reuses `EditorForm` inside a bounded `<Modal.Content scrollable={false}>` container.
+ */
+export function TaskCreateSheet({
+  open,
+  onClose,
+  theme,
+  hostId,
+  compact,
+  pools,
+  repos,
+  workspaceId,
+  mode,
+  editingItem,
+  initialDraft,
+  onCreated,
+  onOpenAgent,
+  onOpenWorkspace,
+}: TaskCreateSheetProps) {
+  useI18n({ full: true });
+  const { colors } = theme;
+  const writeBoard = useRpc(writeBoardRpc);
+  const bindWorkspace = useRpc(bindWorkspaceRpc);
+  const orchestrate = useRpc(orchestrateRpc);
+  const toast = useToast();
+
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [launchedTarget, setLaunchedTarget] = useState<{ agentId?: string | null; workspaceId?: string | null } | null>(null);
+  const [openKey, setOpenKey] = useState(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (open) {
+      setError(null);
+      setBusy(false);
+      setLaunchedTarget(null);
+      setOpenKey(prev => prev + 1);
+    }
+  }, [open, mode, initialDraft?.parentId, editingItem?.id]);
+
+  const validRepos = useMemo(
+    () => repos.filter(repo => repo.id !== INBOX_PROJECT_ID),
+    [repos],
+  );
+  const poolById = useMemo(() => new Map(pools.map(pool => [pool.id, pool])), [pools]);
+  const repoById = useMemo(() => new Map(validRepos.map(repo => [repo.id, repo])), [validRepos]);
+  const targetProjectId = mode === "subtask"
+    ? (initialDraft?.parentProjectId ?? INBOX_PROJECT_ID)
+    : INBOX_PROJECT_ID;
+
+  const defaultRepo = (poolId: string): string | null => {
+    const pool = poolById.get(poolId);
+    const firstBound = pool?.repoIds?.find(id => repoById.has(id));
+    return firstBound ?? validRepos[0]?.id ?? null;
+  };
+
+  const editor = useMemo<Editor>(() => {
+    if (mode === "edit" && editingItem) {
+      return editorFor(editingItem);
+    }
+    const base = newFields("task", initialDraft?.status ?? "todo", {
+      poolId: initialDraft?.poolId ?? null,
+      workType: initialDraft?.workType ?? "requirement",
+    });
+    const draftRepo = initialDraft?.repoId && initialDraft.repoId !== INBOX_PROJECT_ID
+      ? initialDraft.repoId
+      : null;
+    const resolvedRepo =
+      draftRepo
+      ?? (initialDraft?.poolId ? defaultRepo(initialDraft.poolId) : null)
+      ?? validRepos[0]?.id
+      ?? null;
+    return {
+      original: null,
+      projectId: targetProjectId,
+      fields: {
+        ...base,
+        title: initialDraft?.title ?? "",
+        body: initialDraft?.body ?? "",
+        status: initialDraft?.status ?? "todo",
+        workType: initialDraft?.workType ?? "requirement",
+        priority: initialDraft?.priority ?? "normal",
+        pinned: initialDraft?.pinned ?? false,
+        poolId: initialDraft?.poolId ?? null,
+        repoId: resolvedRepo,
+        ...(mode === "subtask" && initialDraft?.parentId ? { parentId: initialDraft.parentId } : {}),
+      },
+    };
+  }, [mode, editingItem, initialDraft, validRepos, poolById, repoById, targetProjectId]);
+
+  const modalTitle =
+    mode === "subtask"
+      ? t("cockpit.subtaskSheetTitle")
+      : mode === "spinoff"
+        ? t("cockpit.spinoffSheetTitle")
+        : mode === "edit"
+          ? t("peek.editTaskTitle")
+          : t("cockpit.createSheetTitle");
+
+  const handleSave = async (fields: NoteFields) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const normalizedTitle = deriveTitle(fields.title, fields.body);
+      const safeRepoId = fields.repoId && fields.repoId !== INBOX_PROJECT_ID ? fields.repoId : null;
+      if (mode === "edit" && editingItem) {
+        const nextFields: Partial<NoteFields> = {
+          title: normalizedTitle,
+          body: fields.body,
+          status: fields.status,
+          workType: fields.workType ?? "requirement",
+          priority: fields.priority,
+          pinned: fields.pinned,
+          poolId: fields.poolId ?? null,
+          repoId: safeRepoId,
+        };
+        const updated = await writeBoard({
+          projectId: editingItem.projectId,
+          requestId: nextRequestId("edit"),
+          operation: {
+            type: "update",
+            id: editingItem.id,
+            expectedRevision: editingItem.revision,
+            fields: nextFields,
+          },
+        });
+        if (!mountedRef.current) return;
+        toast.show(t("peek.savedNotice"), { variant: "success" });
+        onCreated?.({ itemId: updated.itemId, projectId: editingItem.projectId });
+        onClose();
+        return;
+      }
+
+      const createFields: NoteFields = {
+        ...fields,
+        kind: "task",
+        title: normalizedTitle,
+        status: fields.status ?? initialDraft?.status ?? "todo",
+        workType: fields.workType ?? "requirement",
+        poolId: fields.poolId ?? null,
+        repoId: safeRepoId,
+        parentId: mode === "subtask" ? (initialDraft?.parentId ?? null) : null,
+      };
+      const created = await writeBoard({
+        projectId: targetProjectId,
+        requestId: nextRequestId("create"),
+        operation: { type: "create", fields: createFields },
+      });
+      if (!mountedRef.current) return;
+
+      const shouldBindCurrentSpace = (mode === "create" || mode === "subtask") && Boolean(workspaceId);
+      if (shouldBindCurrentSpace && workspaceId) {
+        try {
+          await bindWorkspace({
+            itemId: created.itemId,
+            sourceProjectId: targetProjectId,
+            workspaceId,
+          });
+        } catch {
+          // Task was still created cleanly; avoid discarding the created result.
+        }
+      }
+
+      if (!mountedRef.current) return;
+      if (mode === "spinoff") {
+        toast.show(t("cockpit.spinoffCreated"), { variant: "success" });
+      } else if (shouldBindCurrentSpace) {
+        toast.show(t("cockpit.taskCreatedAndBound"), { variant: "success" });
+      } else {
+        toast.show(t("cockpit.taskCreated"), { variant: "success" });
+      }
+      onCreated?.({ itemId: created.itemId, projectId: targetProjectId });
+      onClose();
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : t("board.operationFailed"));
+      }
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
+  const handleStart = async (fields: NoteFields, workflowId?: string, profileId?: string) => {
+    if (busy || mode === "edit") return;
+    setBusy(true);
+    setError(null);
+    try {
+      const normalizedTitle = deriveTitle(fields.title, fields.body);
+      const safeRepoId = fields.repoId && fields.repoId !== INBOX_PROJECT_ID ? fields.repoId : null;
+      const createFields: NoteFields = {
+        ...fields,
+        kind: "task",
+        title: normalizedTitle,
+        status: "doing",
+        workType: fields.workType ?? "requirement",
+        poolId: fields.poolId ?? null,
+        repoId: safeRepoId,
+        parentId: mode === "subtask" ? (initialDraft?.parentId ?? null) : null,
+      };
+      const created = await writeBoard({
+        projectId: targetProjectId,
+        requestId: nextRequestId("create-start"),
+        operation: { type: "create", fields: createFields },
+      });
+      if (!mountedRef.current) return;
+
+      const receipt = await orchestrate({
+        launchId: nextRequestId("launch"),
+        sourceProjectId: targetProjectId,
+        itemId: created.itemId,
+        projectId: targetProjectId,
+        ...(createFields.repoId ? { repoId: createFields.repoId } : {}),
+        ...(workflowId ? { workflow: workflowId } : {}),
+        ...(profileId ? { profileId } : {}),
+      });
+      if (!mountedRef.current) return;
+
+      onCreated?.({
+        itemId: created.itemId,
+        projectId: targetProjectId,
+        launchedAgentId: receipt.agentId,
+        launchedWorkspaceId: receipt.workspaceId,
+      });
+
+      if (receipt.error) {
+        setError(receipt.error);
+        return;
+      }
+
+      toast.show(t("cockpit.taskLaunchedNewSpace"), { variant: "success" });
+      if (receipt.agentId && onOpenAgent) {
+        onClose();
+        onOpenAgent(receipt.agentId);
+        return;
+      }
+      if (receipt.workspaceId && onOpenWorkspace) {
+        onClose();
+        onOpenWorkspace(receipt.workspaceId);
+        return;
+      }
+      if (receipt.agentId || receipt.workspaceId) {
+        setLaunchedTarget({ agentId: receipt.agentId, workspaceId: receipt.workspaceId });
+        return;
+      }
+      onClose();
+    } catch (err) {
+      if (mountedRef.current) {
+        setError(err instanceof Error ? err.message : t("launchUi.requestFailed"));
+      }
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  };
+
+  const handleCopyDraft = (fields: NoteFields) => {
+    const text = [fields.title.trim(), fields.body.trim()].filter(Boolean).join("\n\n");
+    if (!text) return;
+    void copyText(text).then(
+      () => toast.show(t("editor.copyDraft"), { variant: "info" }),
+      () => undefined,
+    );
+  };
+
+  const parentTitle = mode === "subtask" ? (initialDraft?.parentTitle?.trim() || null) : null;
+  const designRefs = mode === "spinoff" ? (initialDraft?.sourceDesignRefs ?? []) : [];
+
+  return (
+    <Modal title={modalTitle} open={open} onOpenChange={next => { if (!next && !busy) onClose(); }}>
+      <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
+        <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }}>
+          {/* Subtask parent affiliation bar */}
+          {parentTitle ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: space.sm,
+                paddingHorizontal: compact ? space.md : space.xl,
+                paddingVertical: space.sm,
+                borderBottomWidth: hairline,
+                borderBottomColor: toneColor(theme, "accent", "line"),
+                backgroundColor: toneColor(theme, "accent", "soft"),
+              }}
+            >
+              <Icon name="GitBranch" size={14} color={toneColor(theme, "accent", "mark")} />
+              <Text
+                numberOfLines={1}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  color: toneColor(theme, "accent", "text"),
+                  fontSize: fontSize.small,
+                  fontWeight: "600",
+                }}
+              >
+                {t("cockpit.parentTaskBanner", { title: parentTitle })}
+              </Text>
+            </View>
+          ) : null}
+
+          {/* Spinoff context banner + carried design refs */}
+          {mode === "spinoff" ? (
+            <View
+              style={{
+                gap: space.xs + 2,
+                paddingHorizontal: compact ? space.md : space.xl,
+                paddingVertical: space.sm,
+                borderBottomWidth: hairline,
+                borderBottomColor: toneColor(theme, "info", "line"),
+                backgroundColor: toneColor(theme, "info", "soft"),
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.sm }}>
+                <Icon name="Sparkles" size={14} color={toneColor(theme, "info", "mark")} />
+                <Text style={{ flex: 1, color: colors.foreground, fontSize: fontSize.meta, lineHeight: 18 }}>
+                  {t("cockpit.spinoffContextBanner")}
+                </Text>
+              </View>
+              {designRefs.length > 0 ? (
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+                  {designRefs.map(ref => (
+                    <Badge key={ref} theme={theme} icon="Palette" label={ref.split("/").pop() ?? ref} tone="info" />
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+
+          {/* Post-launch quick jump banner when no auto-navigation callback was supplied */}
+          {launchedTarget ? (
+            <View style={{ paddingHorizontal: compact ? space.md : space.xl, paddingVertical: space.sm }}>
+              <Banner
+                theme={theme}
+                tone="success"
+                message={t("cockpit.taskLaunchedNewSpace")}
+                action={
+                  launchedTarget.agentId && onOpenAgent
+                    ? { label: t("cockpit.jumpNewSpace"), onPress: () => { onClose(); onOpenAgent(launchedTarget.agentId!); } }
+                    : launchedTarget.workspaceId && onOpenWorkspace
+                      ? { label: t("cockpit.jumpNewSpace"), onPress: () => { onClose(); onOpenWorkspace(launchedTarget.workspaceId!); } }
+                      : { label: t("cockpit.close"), onPress: onClose }
+                }
+              />
+              <View style={{ marginTop: space.sm, alignItems: "flex-end" }}>
+                <Button theme={theme} label={t("cockpit.close")} variant="secondary" onPress={onClose} />
+              </View>
+            </View>
+          ) : (
+            <SheetQueryBoundary>
+              <CompatEditorForm
+                key={`${mode}-${openKey}-${editingItem?.id ?? "new"}`}
+                theme={theme}
+                hostId={hostId}
+                editor={editor}
+                busy={busy}
+                compact={compact}
+                error={error}
+                changedElsewhere={false}
+                pools={pools}
+                repos={validRepos}
+                defaultRepo={defaultRepo}
+                submitLabel={mode === "edit" ? t("editor.save") : t("editor.create")}
+                startLabel={mode === "edit" ? undefined : t("cockpit.createAndLaunchNewSpace")}
+                onCancel={onClose}
+                onSave={fields => { void handleSave(fields); }}
+                onStart={mode === "edit" ? undefined : (fields, workflowId, profileId) => { void handleStart(fields, workflowId, profileId); }}
+                onCopyDraft={handleCopyDraft}
+                onLoadLatest={() => undefined}
+              />
+            </SheetQueryBoundary>
+          )}
+        </View>
+      </Modal.Content>
+    </Modal>
+  );
+}

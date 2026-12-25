@@ -5,12 +5,9 @@ import type { BoardItem } from "../shared/schema";
 import {
   AGENT_META_KEYS,
   WORKSPACE_META_KEYS,
-  computeChecklistStats,
-  emptySpaceChecklist,
   spaceInboxRpc,
   spaceSummaryDigestSchema,
   type NeedsYouItem,
-  type SpaceChecklistFile,
   type SpaceInboxEntry,
   type SpaceInboxSnapshot,
   type SpaceSummaryDigest,
@@ -29,13 +26,11 @@ import type { DesignStatusService } from "./design-status";
 import { resolveTaskDevAgentIds } from "./dev-agents";
 import type { LaunchService } from "./launch";
 import type { LinkIndex, LinkStore } from "./links";
-import type { SpaceChecklistStore } from "./space-checklist";
 import type { BoardStore } from "./store";
 import type { TaxonomyStore } from "./taxonomy";
 import { withTimeout } from "./timeout";
 
 export interface SpaceInboxServiceDeps {
-  checklists: SpaceChecklistStore;
   boards: BoardStore;
   taxonomy: TaxonomyStore;
   links: LinkStore;
@@ -91,6 +86,8 @@ interface AggregatedDesign {
   lifecycleState: string;
   openDecisions: number;
   needsDevSync: boolean;
+  activeBaseline: string | null;
+  workingVersion: string | null;
   poolId: string | null;
   workspaceIds: Set<string>;
   taskIds: Set<string>;
@@ -269,7 +266,6 @@ export class SpaceInboxService {
     const env = this.env();
 
     const [
-      checklistFiles,
       boards,
       taxonomy,
       linkIdx,
@@ -279,7 +275,6 @@ export class SpaceInboxService {
       libraryEntries,
       designMetas,
     ] = await Promise.all([
-      this.deps.checklists.readAll().catch(() => [] as SpaceChecklistFile[]),
       this.deps.boards.readAll().catch(() => []),
       this.deps.taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
       this.deps.links.snapshotIndex().catch(() => null as LinkIndex | null),
@@ -303,9 +298,6 @@ export class SpaceInboxService {
         taskById.set(item.id, item);
       }
     }
-
-    const checklistByWs = new Map<string, SpaceChecklistFile>();
-    for (const file of checklistFiles) checklistByWs.set(file.workspaceId, file);
 
     const workspaceById = new Map<string, RawWorkspace>();
     for (const ws of paseoWorkspaces) workspaceById.set(ws.id, ws);
@@ -347,10 +339,9 @@ export class SpaceInboxService {
       if (record.workspaceId && record.itemId) addWsTask(record.workspaceId, record.itemId);
     }
 
-    // Gather all candidate Space IDs.
+    // Gather all candidate Space IDs (no legacy checklist pollution).
     const candidateWsIds = new Set<string>();
     for (const ws of paseoWorkspaces) candidateWsIds.add(ws.id);
-    for (const file of checklistFiles) candidateWsIds.add(file.workspaceId);
     for (const wsId of primaryAgentByWs.keys()) candidateWsIds.add(wsId);
     for (const wsId of taskIdsByWs.keys()) candidateWsIds.add(wsId);
     if (linkIdx) {
@@ -452,6 +443,8 @@ export class SpaceInboxService {
               lifecycleState: state.workflow.state,
               openDecisions,
               needsDevSync,
+              activeBaseline: state.workflow.activeBaseline ?? null,
+              workingVersion: state.workflow.workingVersion ?? null,
               poolId,
               workspaceIds: linkedSpaceIds,
               taskIds: linkedTaskIds,
@@ -508,6 +501,8 @@ export class SpaceInboxService {
             lifecycleState: detail.lifecycleState ?? "drafting",
             openDecisions: detail.openDecisions ?? 0,
             needsDevSync: Boolean(detail.needsDevSync),
+            activeBaseline: (detail as { activeBaseline?: string | null }).activeBaseline ?? status.activeBaseline ?? null,
+            workingVersion: (detail as { workingVersion?: string | null }).workingVersion ?? status.workingVersion ?? null,
             poolId: nonEmptyString(task?.poolId) ?? (spaceIds.size > 0 ? poolIdByWs.get([...spaceIds][0]!) ?? null : null),
             workspaceIds: spaceIds,
             taskIds: new Set([taskId]),
@@ -546,6 +541,8 @@ export class SpaceInboxService {
             lifecycleState: summary.lifecycleState ?? "drafting",
             openDecisions: summary.openDecisions ?? 0,
             needsDevSync: Boolean(summary.needsDevSync),
+            activeBaseline: (summary as { activeBaseline?: string | null }).activeBaseline ?? null,
+            workingVersion: (summary as { workingVersion?: string | null }).workingVersion ?? null,
             poolId: linkIdx?.projectByDesign.get(ref) ?? poolIdByWs.get(wsId) ?? null,
             workspaceIds: new Set([wsId]),
             taskIds: new Set(),
@@ -557,24 +554,45 @@ export class SpaceInboxService {
       ),
     );
 
-    // Index designs by workspace for fast lookup.
+    // Index designs by workspace and bidirectionally by task for fast lookup.
     const designsByWs = new Map<string, AggregatedDesign[]>();
+    const designRefsByTask = new Map<string, Set<string>>();
+    const addTaskDesignRef = (taskId: string, ref: string) => {
+      let set = designRefsByTask.get(taskId);
+      if (!set) { set = new Set(); designRefsByTask.set(taskId, set); }
+      set.add(ref);
+    };
+    if (linkIdx) {
+      for (const [taskId, linked] of linkIdx.designsByTask.entries()) {
+        for (const item of linked) addTaskDesignRef(taskId, item.designId);
+      }
+    }
     for (const design of designsByRef.values()) {
       for (const wsId of design.workspaceIds) {
         const list = designsByWs.get(wsId) ?? [];
         list.push(design);
         designsByWs.set(wsId, list);
       }
+      for (const taskId of design.taskIds) {
+        addTaskDesignRef(taskId, design.ref);
+      }
     }
 
-    // Build SpaceInboxEntry for every candidate workspace.
+    // Track workspace-level launch archival when live workspace handle is no longer listed.
+    const launchRecordsByWs = new Map<string, Array<{ archivedAt?: string | null }>>();
+    for (const record of launchRecords) {
+      if (!record.workspaceId) continue;
+      const list = launchRecordsByWs.get(record.workspaceId) ?? [];
+      list.push(record);
+      launchRecordsByWs.set(record.workspaceId, list);
+    }
+
+    // Build SpaceInboxEntry for every candidate workspace (strictly zero legacy checklist items).
     const allSpaceEntries: SpaceInboxEntry[] = [];
     const spaceById = new Map<string, SpaceInboxEntry>();
     for (const wsId of candidateWsIds) {
       const ws = workspaceById.get(wsId) ?? null;
       const agent = primaryAgentByWs.get(wsId) ?? null;
-      const checklist = checklistByWs.get(wsId) ?? emptySpaceChecklist(wsId);
-      const stats = computeChecklistStats(checklist);
       const linkedTaskItems = [...(taskIdsByWs.get(wsId) ?? [])]
         .map(id => taskById.get(id))
         .filter((item): item is BoardItem => Boolean(item))
@@ -586,11 +604,23 @@ export class SpaceInboxService {
       const linkedTasks: SpaceInboxEntry["linkedTasks"] = linkedTaskItems.map(item => ({
         projectId: item.projectId,
         itemId: item.id,
+        parentId: item.parentId ?? null,
         title: item.title,
+        body: item.body,
         status: item.status,
+        workType: item.workType ?? "requirement",
+        priority: item.priority,
+        pinned: item.pinned,
+        poolId: item.poolId ?? null,
+        repoId: item.repoId ?? null,
+        revision: item.revision,
         ...(item.autoSummary ? { autoSummary: item.autoSummary } : {}),
+        ...(item.snapshot !== undefined ? { snapshot: item.snapshot } : {}),
         ...(item.lastActor ? { lastActor: item.lastActor } : {}),
         hasUndo: Boolean(item.lastAutoTransition),
+        designRefs: [...(designRefsByTask.get(item.id) ?? [])].sort(),
+        createdAt: item.createdAt,
+        updatedAt: item.updatedAt,
       }));
       const linkedDesigns: SpaceInboxEntry["linkedDesigns"] = (designsByWs.get(wsId) ?? [])
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -601,6 +631,9 @@ export class SpaceInboxService {
           lifecycleState: design.lifecycleState,
           openDecisions: design.openDecisions,
           ...(design.needsDevSync ? { needsDevSync: true } : {}),
+          activeBaseline: design.activeBaseline,
+          workingVersion: design.workingVersion,
+          taskIds: [...design.taskIds].sort(),
         }));
 
       const poolId = poolIdByWs.get(wsId) ?? null;
@@ -612,8 +645,13 @@ export class SpaceInboxService {
         ?? nonEmptyString(linkedTaskItems[0]?.title)
         ?? wsId;
       const projectId = nonEmptyString(ws?.projectId) ?? linkedTaskItems[0]?.projectId ?? null;
-      const archived = Boolean(ws?.archivedAt || ws?.status === "archived" || (!ws && checklist.archivedAt));
-      const summaryDigest = checklist.summaryDigest ?? parseSummaryDigestMeta(ws?.metadata) ?? null;
+      const wsLaunches = launchRecordsByWs.get(wsId) ?? [];
+      const archived = Boolean(
+        ws?.archivedAt
+        || ws?.status === "archived"
+        || (!ws && !agent && wsLaunches.length > 0 && wsLaunches.every(r => Boolean(r.archivedAt))),
+      );
+      const summaryDigest = parseSummaryDigestMeta(ws?.metadata) ?? null;
       const updatedAt = latestIso(
         [
           ws?.activityAt,
@@ -621,7 +659,6 @@ export class SpaceInboxService {
           ws?.updatedAt,
           agent?.lastUserMessageAt,
           agent?.updatedAt,
-          checklist.revision > 0 ? checklist.updatedAt : null,
           summaryDigest?.at,
           linkedTaskItems[0]?.updatedAt,
         ],
@@ -638,11 +675,11 @@ export class SpaceInboxService {
         agentStatus: nonEmptyString(agent?.status),
         attention: agentAttentionLabel(agent, ws),
         archived,
-        checklistOpen: stats.open,
-        checklistDone: stats.done,
-        checklistSuggested: stats.suggested,
+        checklistOpen: 0,
+        checklistDone: 0,
+        checklistSuggested: 0,
         summaryDigest,
-        items: checklist.items,
+        items: [],
         linkedTasks,
         linkedDesigns,
         updatedAt,
@@ -795,21 +832,19 @@ export class SpaceInboxService {
       return b.at.localeCompare(a.at) || a.id.localeCompare(b.id);
     });
 
+    let inboxTasks = 0;
     let todoTasks = 0;
     let doingTasks = 0;
     let doneTasks = 0;
     for (const task of scopedTasks) {
-      if (task.status === "todo") todoTasks += 1;
+      if (task.status === "inbox") inboxTasks += 1;
+      else if (task.status === "todo") todoTasks += 1;
       else if (task.status === "doing") doingTasks += 1;
       else if (task.status === "done") doneTasks += 1;
     }
 
-    const activeSpacesWithChecklist = scopedSpaces.filter(
-      space => !space.archived && (space.checklistOpen > 0 || space.checklistSuggested > 0),
-    ).length;
-    const openChecklistItems = scopedSpaces
-      .filter(space => !space.archived)
-      .reduce((sum, space) => sum + space.checklistOpen, 0);
+    const activeSpaces = scopedSpaces.filter(space => !space.archived).length;
+    const activeTasksCount = inboxTasks + todoTasks + doingTasks;
 
     return spaceInboxRpc.output.parse({
       generatedAt,
@@ -817,8 +852,11 @@ export class SpaceInboxService {
       spaces: scopedSpaces,
       totals: {
         needsYouCount: scopedNeedsYou.length,
-        activeSpacesWithChecklist,
-        openChecklistItems,
+        activeSpaces,
+        activeTasks: activeTasksCount,
+        activeSpacesWithChecklist: 0,
+        openChecklistItems: 0,
+        inboxTasks,
         todoTasks,
         doingTasks,
         doneTasks,

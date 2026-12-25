@@ -4,14 +4,39 @@ import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { noteContext, templateVariables } from "../shared/composer";
 import { SEND_NOUN_LIMIT } from "../shared/deferred-rpc";
 import { promptSource } from "../shared/prompt-source";
+import type { PromptItem } from "../shared/prompts-schema";
 import type { QuickSendResult } from "../shared/quick-send";
 import { boardProjects, type ProjectDirectory } from "./dashboard";
 import type { DeferredSend } from "./deferred-send";
+import type { PromptStore } from "./prompt-store";
 import { contentKey } from "./send-plan";
 import type { BoardStore } from "./store";
 
 type Paseo = PluginHandlerContext["paseo"];
 type QuickSendInput = { agentId: string; projectId: string; itemId: string; messageId: string; consent?: { interrupt: boolean; approvals: string[]; turn?: string | null } | null; wait?: boolean };
+
+function promptItemToBoardItem(prompt: PromptItem, projectId: string): BoardItem {
+  return {
+    id: prompt.id,
+    projectId: projectId || INBOX_PROJECT_ID,
+    kind: "prompt",
+    title: prompt.title,
+    body: prompt.body,
+    status: "todo",
+    priority: "normal",
+    pinned: prompt.pinned,
+    due: null,
+    tags: prompt.tags,
+    source: null,
+    parentId: null,
+    poolId: null,
+    completedAt: null,
+    revision: prompt.revision,
+    createdAt: prompt.createdAt,
+    updatedAt: prompt.updatedAt,
+    deletedAt: prompt.deletedAt,
+  };
+}
 
 /**
  * The ledger key of a prompt's text, the same as the prompt picker's (`notePromptKey` in client/deferred-state.ts): a
@@ -29,22 +54,52 @@ export function notePromptKey(note: Pick<BoardItem, "id" | "title">, body: strin
  * consent the user gave covers what sending would do now.
  */
 export class QuickPrompts {
-  constructor(private readonly store: BoardStore, private readonly ledger: Pick<DeferredSend, "send" | "enqueue">, private readonly projects?: ProjectDirectory) {}
+  constructor(
+    private readonly store: BoardStore,
+    private readonly ledger: Pick<DeferredSend, "send" | "enqueue">,
+    private readonly projects?: ProjectDirectory,
+    private readonly prompts?: PromptStore,
+  ) {}
+
+  private async resolvePrompt(projectId: string, itemId: string): Promise<{ item: BoardItem; fromPromptStore: boolean } | null> {
+    if (this.prompts) {
+      const library = await this.prompts.read({ includeDeleted: true });
+      const fromLibrary = library.prompts.find(item => item.id === itemId);
+      if (fromLibrary) {
+        if (fromLibrary.deletedAt !== null) return null;
+        return { item: promptItemToBoardItem(fromLibrary, projectId), fromPromptStore: true };
+      }
+      if (library.migratedLegacyAt) return null;
+    }
+    const board = await this.store.read(projectId);
+    const hit = board.items.find(item => item.id === itemId && item.deletedAt === null && item.kind === "prompt");
+    if (hit) return { item: hit, fromPromptStore: false };
+    const globalHit = await this.store.getItem(itemId);
+    if (globalHit && globalHit.item.deletedAt === null && globalHit.item.kind === "prompt") {
+      return { item: globalHit.item, fromPromptStore: false };
+    }
+    return null;
+  }
 
   /** The prompt as it is now; null once it is gone, in the trash or no longer a prompt. */
   async prompt(projectId: string, itemId: string): Promise<BoardItem | null> {
-    const board = await this.store.read(projectId);
-    return board.items.find(item => item.id === itemId && item.deletedAt === null && item.kind === "prompt") ?? null;
+    return (await this.resolvePrompt(projectId, itemId))?.item ?? null;
   }
 
   /** The prompt for a template pill's fill form, with its project's name. */
   async note(paseo: Paseo, projectId: string, itemId: string) {
-    const item = await this.prompt(projectId, itemId);
-    if (!item) return null;
-    let projectName = projectId === INBOX_PROJECT_ID ? t("serverLaunch.inbox") : t("serverComposer.historicalProject");
+    const resolved = await this.resolvePrompt(projectId, itemId);
+    if (!resolved) return null;
+    const { item, fromPromptStore } = resolved;
+    let projectName = fromPromptStore
+      ? t("composer.libraryTitle")
+      : (projectId === INBOX_PROJECT_ID ? t("serverLaunch.inbox") : t("serverComposer.historicalProject"));
     if (this.projects && projectId !== INBOX_PROJECT_ID) {
-      try { projectName = boardProjects(await this.projects.list(paseo)).find(project => project.id === projectId)?.name ?? projectName; }
-      catch { /* The name is decoration; the prompt still opens. */ }
+      try {
+        projectName = boardProjects(await this.projects.list(paseo)).find(project => project.id === projectId)?.name ?? projectName;
+      } catch {
+        /* The name is decoration; the prompt still opens. */
+      }
     }
     return { ...item, projectName };
   }

@@ -11,18 +11,18 @@ import contribute from "../index.server";
 import { AdminService, getAdminSchemaManifest } from "../server/admin-service";
 import { createAdminTools } from "../server/admin-tools";
 import { runCli, type CliDeps } from "../server/cli";
+import { DesignStatusService } from "../server/design-status";
 import { LinkStore } from "../server/links";
-import { SpaceChecklistStore } from "../server/space-checklist";
 import { WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore, defaultStorageRoot, pluginDataRoot } from "../server/store";
 import { writeBoardRpc, INBOX_PROJECT_ID } from "../shared/board";
+import { promptsReadRpc, promptsWriteRpc } from "../shared/prompts";
 import { undoTaskTransitionRpc, watchWorkspaceStateSub } from "../shared/reconcile";
 import {
   AGENT_META_KEYS,
   WORKSPACE_META_KEYS,
-  spaceChecklistMutateRpc,
-  spaceChecklistReadRpc,
   spaceInboxRpc,
+  spaceResolveProjectActionRpc,
   spaceSetProjectRpc,
 } from "../shared/space-checklist";
 import { writeTaxonomyRpc, readTaxonomyRpc } from "../shared/taxonomy";
@@ -32,7 +32,8 @@ function makeFakePaseo() {
   const agentMeta = new Map<string, Record<string, unknown>>();
   const workspaceMetaCalls: Array<{ id: string; patch: Record<string, unknown> }> = [];
   const agentMetaCalls: Array<{ id: string; patch: Record<string, unknown> }> = [];
-  const workspacesList: Array<{ id: string; projectId?: string | null; name?: string | null; workspaceDirectory?: string | null; status?: string | null }> = [];
+  const workspacesList: Array<{ id: string; projectId?: string | null; name?: string | null; title?: string | null; workspaceDirectory?: string | null; status?: string | null }> = [];
+  let setMetadataHook: ((id: string, patch: Record<string, unknown>) => Promise<void> | void) | null = null;
 
   const applyPatch = (store: Map<string, Record<string, unknown>>, id: string, patch: Record<string, unknown>) => {
     const current = { ...(store.get(id) ?? {}) };
@@ -49,12 +50,16 @@ function makeFakePaseo() {
     workspaceMetaCalls,
     agentMetaCalls,
     workspacesList,
+    setWorkspaceMetadataHook(fn: ((id: string, patch: Record<string, unknown>) => Promise<void> | void) | null) {
+      setMetadataHook = fn;
+    },
     projects: {
       list: vi.fn(async () => ({
         requestId: "r",
         projects: [
           { projectId: "prj_alpha", projectDisplayName: "Alpha Repo", projectRootPath: "/repo/alpha", projectKind: "git" },
           { projectId: "prj_shared", projectDisplayName: "Shared Repo", projectRootPath: "/repo/shared", projectKind: "git" },
+          { projectId: "prj_fresh", projectDisplayName: "Nova Billing", projectRootPath: "/repo/nova-billing", projectKind: "git" },
         ],
       })),
       subscribe: vi.fn(() => () => undefined),
@@ -85,6 +90,7 @@ function makeFakePaseo() {
         }),
         setMetadata: vi.fn(async (patch: Record<string, unknown>) => {
           workspaceMetaCalls.push({ id, patch });
+          if (setMetadataHook) await setMetadataHook(id, patch);
           applyPatch(workspaceMeta, id, patch);
         }),
       })),
@@ -183,10 +189,10 @@ function mountServerHost(paseo: FakePaseo) {
 }
 
 async function flushMicrotasks(): Promise<void> {
-  await new Promise<void>(resolve => setTimeout(resolve, 15));
+  await new Promise<void>(resolve => setTimeout(resolve, 25));
 }
 
-describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hooks", () => {
+describe("Notion × Paseo: 12 Admin Tools, CLI alignment & Server Lifecycle Hooks", () => {
   let home: string;
   let prevHome: string | undefined;
   let env: Record<string, string | undefined>;
@@ -194,7 +200,7 @@ describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hoo
 
   beforeEach(async () => {
     prevHome = process.env.PASEO_HOME;
-    home = await mkdtemp(path.join(tmpdir(), "project-notes-slice2-"));
+    home = await mkdtemp(path.join(tmpdir(), "project-notes-hooks-"));
     process.env.PASEO_HOME = home;
     env = { ...process.env, PASEO_HOME: home };
     await mkdir(pluginDataRoot(env), { recursive: true });
@@ -210,25 +216,33 @@ describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hoo
     await rm(home, { recursive: true, force: true });
   });
 
-  it("keeps createAdminTools strictly at 12 tools, drops parentId from pm_task, and supports full checklist operations", async () => {
+  it("keeps createAdminTools strictly at 12 tools, exposes parentId/autoSummary/reparent on pm_task (no checklist), and syncs TASK_STATS", async () => {
     const boards = new BoardStore(defaultStorageRoot(env));
     cleanups.push(() => boards.close());
     const links = new LinkStore({ env });
     const stateBus = new WorkspaceStateBus();
-    const checklists = new SpaceChecklistStore({ env, boards, links, stateBus });
 
-    const tools = createAdminTools({ boards, links, checklists, stateBus });
+    const tools = createAdminTools({ boards, links, stateBus });
     expect(tools).toHaveLength(12);
 
     const manifest = getAdminSchemaManifest();
     expect(manifest.agentTools).toHaveLength(12);
     const pmTaskSpec = manifest.agentTools.find(tool => tool.name === "pm_task")!;
-    expect(pmTaskSpec.summary).not.toContain("parentId");
-    expect(JSON.stringify(pmTaskSpec.inputJsonSchema)).not.toContain("parentId");
+    const pmTaskSchemaJson = JSON.stringify(pmTaskSpec.inputJsonSchema);
+    expect(pmTaskSchemaJson).toContain("parentId");
+    expect(pmTaskSchemaJson).toContain("autoSummary");
+    expect(pmTaskSchemaJson).toContain('"const":"reparent"');
+    expect(pmTaskSchemaJson).not.toContain('"const":"checklist"');
 
     const pmTask = tools.find(tool => tool.name === "pm_task")!;
-    expect(pmTask.description).not.toContain("parentId");
-    expect(pmTask.description).toContain("checklist");
+    expect(pmTask.description).toContain("parentId");
+    expect(pmTask.description).toContain("autoSummary");
+    expect(pmTask.description).toContain("reparent");
+    expect(pmTask.description.toLowerCase()).not.toContain("checklist");
+
+    const service = new AdminService({ env, boards, links, stateBus });
+    const pool = (await service.mutateProject({ action: "create", name: "Checkout Pool", color: "blue" })).project!;
+    await links.setSpaceProject("wks_tools", pool.id);
 
     const paseo = makeFakePaseo();
     const agent = { id: "agent-top", workspaceId: "wks_tools", cwd: home, parentAgentId: null, background: false };
@@ -238,53 +252,78 @@ describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hoo
       return res.structuredContent as Record<string, unknown>;
     };
 
-    // 1. list (empty)
-    const initial = await exec({ action: "checklist" });
-    expect(initial.workspaceId).toBe("wks_tools");
-    expect((initial.stats as { open: number }).open).toBe(0);
+    // 1. Create root task -> auto-inherits Space's project poolId and binds Space.
+    const rootRes = await exec({
+      action: "create",
+      title: "Ship Checkout V2",
+      status: "doing",
+      autoSummary: "API contract ready",
+      bindCurrentSpace: true,
+    });
+    const rootId = (rootRes.task as { id: string }).id;
+    expect(rootRes.task).toMatchObject({ poolId: pool.id, parentId: null, autoSummary: "API contract ready" });
 
-    // 2. add two items
-    const added1 = await exec({ action: "checklist", checklistOp: "add", text: "Fix login edge case" });
-    const added2 = await exec({ action: "checklist", checklistOp: "add", text: "Promote to kanban card" });
-    const itemsAfterAdd = (added2.file as { items: Array<{ id: string; text: string; done: boolean }> }).items;
-    expect(itemsAfterAdd).toHaveLength(2);
-    expect((added2.stats as { open: number }).open).toBe(2);
+    // 2. Create child subtask with parentId -> inherits poolId and records parentId.
+    const childRes = await exec({
+      action: "create",
+      title: "Add idempotency key",
+      parentId: rootId,
+      status: "todo",
+      bindCurrentSpace: true,
+    });
+    const childId = (childRes.task as { id: string }).id;
+    expect(childRes.task).toMatchObject({ parentId: rootId, poolId: pool.id });
 
-    // 3. toggle first item done
-    const firstId = itemsAfterAdd[0]!.id;
-    const secondId = itemsAfterAdd[1]!.id;
-    const toggled = await exec({ action: "checklist", checklistOp: "toggle", checklistId: firstId, done: true });
-    expect((toggled.stats as { open: number; done: number })).toMatchObject({ open: 1, done: 1 });
+    // 3. Create sibling and reparent via demote -> promote -> cycle guard.
+    const sibRes = await exec({ action: "create", title: "Write checkout tests", status: "todo", bindCurrentSpace: true });
+    const sibId = (sibRes.task as { id: string }).id;
+    const demoted = await exec({ action: "reparent", id: sibId, mode: "demote", targetSiblingId: childId });
+    expect(demoted).toMatchObject({ changed: true, parentId: childId });
 
-    // 4. promote_task on second item (resolves pool via space_project link)
-    const service = new AdminService({ env, boards, links, checklists, stateBus });
-    const pool = (await service.mutateProject({ action: "create", name: "Checkout Pool", color: "blue" })).project!;
-    await links.setSpaceProject("wks_tools", pool.id);
-    const promoted = await exec({ action: "checklist", checklistOp: "promote_task", checklistId: secondId });
-    expect(typeof promoted.promotedTaskId).toBe("string");
-    const createdTask = await service.get({ entity: "task", id: promoted.promotedTaskId as string, include: ["links"] }) as Record<string, unknown>;
-    expect(createdTask.title).toBe("Promote to kanban card");
-    expect(createdTask.poolId).toBe(pool.id);
-    expect("parentId" in createdTask).toBe(false);
+    // Cycle attempt returns tool error cleanly.
+    const cycleAttempt = await pmTask.execute(
+      { action: "reparent", id: rootId, mode: "set_parent", parentId: sibId } as never,
+      { agent, paseo } as never,
+    );
+    expect(cycleAttempt.isError).toBe(true);
 
-    // 5. clear_done removes completed items
-    const cleared = await exec({ action: "checklist", checklistOp: "clear_done" });
-    const remaining = (cleared.file as { items: Array<{ id: string }> }).items;
-    expect(remaining.map(item => item.id)).toEqual([secondId]);
+    const promoted = await exec({ action: "reparent", id: sibId, mode: "promote" });
+    expect(promoted).toMatchObject({ changed: true, parentId: rootId });
 
-    // 6. Legacy parentId passed to pm_task create/update is tolerated without crashing and omitted from query/get
-    const legacyCreate = await exec({ action: "create", title: "Flat task", parentId: "00000000-0000-4000-8000-000000000099" });
-    const flatTaskId = (legacyCreate.task as { id: string }).id;
-    const queried = await service.query({ entity: "tasks" });
-    const flatRow = (queried.items as Array<Record<string, unknown>>).find(row => row.id === flatTaskId)!;
-    expect("parentId" in flatRow).toBe(false);
+    // 4. Transition child to done with atomic autoSummary & snapshot.
+    const doneRes = await exec({
+      action: "transition",
+      id: childId,
+      status: "done",
+      autoSummary: "Idempotency verified via 12 unit tests",
+      snapshot: {
+        updatedAt: "2026-12-25T15:00:00.000Z",
+        completed: ["Added idempotency middleware"],
+        verified: "vitest 12/12 green",
+        source: "agent",
+      },
+    });
+    expect(doneRes.task).toMatchObject({
+      status: "done",
+      autoSummary: "Idempotency verified via 12 unit tests",
+    });
 
-    // 7. Workspace metadata synced asynchronously after checklist mutations
+    // 5. pm_query surfaces parentId & autoSummary cleanly.
+    const queried = await service.query({ entity: "tasks", includeDone: true });
+    const childRow = (queried.items as Array<Record<string, unknown>>).find(row => row.id === childId)!;
+    expect(childRow.parentId).toBe(rootId);
+    expect(childRow.autoSummary).toBe("Idempotency verified via 12 unit tests");
+
+    // 6. Workspace metadata TASK_STATS synced asynchronously.
     await flushMicrotasks();
-    expect(paseo.workspaceMeta.get("wks_tools")?.[WORKSPACE_META_KEYS.CHECKLIST_STATS]).toMatchObject({ open: 1, done: 0 });
+    expect(paseo.workspaceMeta.get("wks_tools")?.[WORKSPACE_META_KEYS.TASK_STATS]).toMatchObject({
+      active: 2,
+      doing: 1,
+      done: 1,
+    });
   });
 
-  it("returns Space live checklist & summaryDigest in pm_get(entity='space') and supports space_project in pm_link & CLI", async () => {
+  it("returns Space task tree, linked designs, and project in pm_get(entity='space') and supports space_project & reparent via pm_link & CLI", async () => {
     const stateBus = new WorkspaceStateBus();
     const service = new AdminService({ env, stateBus });
     cleanups.push(() => service.boards.close());
@@ -326,28 +365,62 @@ describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hoo
     const edges = (await service.mutateLink({ action: "list", relation: "space_project", fromId: "wks_space_1" }) as { edges: Array<{ toId: string }> }).edges;
     expect(edges.map(e => e.toId)).toEqual([poolB.id]);
 
-    // Seed live checklist + summaryDigest
-    await service.mutateTask({ action: "checklist", workspaceId: "wks_space_1", checklistOp: "add", text: "Check API contract" });
-    await service.checklists.upsertFromReconciler({
-      workspaceId: "wks_space_1",
-      summaryText: "Completed schema alignment and tests",
-      headCommit: "abc1234",
-    });
+    // Seed a 2-level task tree + design inside wks_space_1
+    const spaceDesign = await service.createDesign({
+      slug: "space-arch",
+      title: "Space Architecture",
+      archetype: "diagram",
+      projectId: poolB.id,
+      bindCurrentSpace: true,
+      artboards: [{ id: "overview", title: "Overview", width: 1440 }],
+    }, { workspaceId: "wks_space_1" });
+    const rootTask = await service.mutateTask({
+      action: "create",
+      title: "Parent Feature",
+      status: "doing",
+      autoSummary: "Core path implemented",
+      bindCurrentSpace: true,
+    }, { workspaceId: "wks_space_1" });
+    const childTask = await service.mutateTask({
+      action: "create",
+      title: "Child Verification",
+      parentId: rootTask.task!.id,
+      status: "done",
+      bindCurrentSpace: true,
+    }, { workspaceId: "wks_space_1" });
 
-    // pm_get without include=['checklist'] returns compact stats & summaryDigest
-    const compact = await service.get({ entity: "space", id: "wks_space_1" }) as Record<string, unknown>;
-    expect(compact.projectId).toBe(poolB.id);
-    expect(compact.checklistStats).toMatchObject({ open: 1, done: 0 });
-    expect(compact.summaryDigest).toMatchObject({ text: "Completed schema alignment and tests", headCommit: "abc1234" });
-    expect("checklist" in compact).toBe(false);
-
-    // pm_get with include=['checklist'] returns full checklist items + digest
-    const full = await service.get({ entity: "space", id: "wks_space_1", include: ["checklist"] }) as {
-      checklist: Array<{ text: string }>;
-      summaryDigest: { text: string };
+    // pm_get(entity="space") returns project, flattened task tree with depth & rollup, and linked designs
+    const spaceView = await service.get({ entity: "space", id: "wks_space_1", include: ["links"] }) as {
+      workspaceId: string;
+      projectId: string | null;
+      projectName: string | null;
+      tasks: Array<{ id: string; parentId: string | null; depth: number; rollup: { totalDescendants: number; doneDescendants: number; progressPct: number }; designIds: string[] }>;
+      designs: Array<{ designId: string; slug: string; taskIds: string[] }>;
+      links: unknown[];
     };
-    expect(full.checklist.map(item => item.text)).toEqual(["Check API contract"]);
-    expect(full.summaryDigest.text).toBe("Completed schema alignment and tests");
+    expect(spaceView.projectId).toBe(poolB.id);
+    expect(spaceView.projectName).toBe("Pool B");
+    expect(spaceView.tasks).toHaveLength(2);
+    expect(spaceView.tasks[0]).toMatchObject({
+      id: rootTask.task!.id,
+      parentId: null,
+      depth: 0,
+      rollup: { totalDescendants: 1, doneDescendants: 1, progressPct: 100 },
+      designIds: [spaceDesign.designId],
+    });
+    expect(spaceView.tasks[1]).toMatchObject({
+      id: childTask.task!.id,
+      parentId: rootTask.task!.id,
+      depth: 1,
+    });
+    expect(spaceView.designs).toEqual([
+      expect.objectContaining({
+        designId: spaceDesign.designId,
+        slug: "space-arch",
+        taskIds: [rootTask.task!.id],
+      }),
+    ]);
+    expect(spaceView.links.length).toBeGreaterThan(0);
 
     // Unlink space_project clears link and workspace metadata
     const unlinked = await service.mutateLink({
@@ -360,7 +433,7 @@ describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hoo
     await flushMicrotasks();
     expect(paseo.workspaceMeta.get("wks_space_1")?.[WORKSPACE_META_KEYS.POOL_ID]).toBeUndefined();
 
-    // CLI checklist & link add --relation space_project
+    // CLI task create --parent, task reparent --promote, and link add --relation space_project
     const out: string[] = [];
     const cliDeps: CliDeps = {
       store: service.boards,
@@ -370,36 +443,35 @@ describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hoo
       cwd: home,
       env,
     };
-    expect(await runCli(["task", "checklist", "add", "CLI checklist item", "--workspace", "wks_cli", "--json"], cliDeps)).toBe(0);
-    const cliAdded = JSON.parse(out.join(""));
-    expect(cliAdded.stats.open).toBe(1);
+    expect(await runCli(["task", "create", "--title", "CLI Root", "--no-bind-space", "--json"], cliDeps)).toBe(0);
+    const cliRoot = JSON.parse(out.join("")).task as { id: string };
+
+    out.length = 0;
+    expect(await runCli(["task", "create", "--title", "CLI Subtask", "--parent", cliRoot.id, "--no-bind-space", "--json"], cliDeps)).toBe(0);
+    const cliSub = JSON.parse(out.join("")).task as { id: string; parentId: string | null };
+    expect(cliSub.parentId).toBe(cliRoot.id);
+
+    out.length = 0;
+    expect(await runCli(["task", "reparent", cliSub.id, "--promote", "--json"], cliDeps)).toBe(0);
+    expect(JSON.parse(out.join("")).parentId).toBeNull();
 
     out.length = 0;
     expect(await runCli(["link", "add", "--relation", "space_project", "--from", "wks_cli", "--to", poolA.id, "--json"], cliDeps)).toBe(0);
     expect(await service.links.spaceProjectOf("wks_cli")).toBe(poolA.id);
   });
 
-  it("handles workspace.archive.before warnings, ignores unlocked AI items, and enforces 800ms timeout guardrail", async () => {
+  it("checks open design decisions in workspace.archive.before and enforces 800ms timeout guardrail", async () => {
     const paseo = makeFakePaseo();
-    const { callRpc, runHook, cleanup } = mountServerHost(paseo);
+    const { runHook, cleanup } = mountServerHost(paseo);
     cleanups.push(cleanup);
 
-    // 1. Only AI-suggested unlocked items -> no archive warning
-    const checklists = new SpaceChecklistStore({ env });
-    await checklists.upsertFromReconciler({
-      workspaceId: "wks_ai_only",
-      suggestedTexts: ["AI suggested follow-up"],
+    // 1. Space with no open design decisions -> returns undefined (never blocks archive).
+    const cleanResults = await runHook("workspace.archive.before", {
+      workspace: { id: "wks_clean", projectId: null, cwd: home, name: "Clean Space", archivedAt: null, untrusted: false, metadata: {} },
     });
-    const aiOnlyResults = await runHook("workspace.archive.before", {
-      workspace: { id: "wks_ai_only", projectId: null, cwd: home, name: "AI Only", archivedAt: null, untrusted: false, metadata: {} },
-    });
-    expect(aiOnlyResults).toEqual([undefined]);
+    expect(cleanResults).toEqual([undefined]);
 
-    // 2. Locked human unchecked checklist item + open design decision -> structured PluginArchiveWarning[]
-    await callRpc(spaceChecklistMutateRpc, {
-      workspaceId: "wks_warn",
-      op: { type: "add", text: "Do not forget DB migration", source: "user" },
-    });
+    // 2. Space with an open design decision -> returns structured `project-notes.open-decisions` warning.
     const admin = new AdminService({ env });
     cleanups.push(() => admin.boards.close());
     const design = await admin.createDesign({
@@ -421,20 +493,16 @@ describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hoo
       workspace: { id: "wks_warn", projectId: null, cwd: home, name: "Warn Space", archivedAt: null, untrusted: false, metadata: {} },
     });
     const checkResult = warnResults[0] as { warnings: Array<{ code?: string; message: string }> };
-    expect(checkResult?.warnings).toHaveLength(2);
+    expect(checkResult?.warnings).toHaveLength(1);
     expect(checkResult.warnings[0]).toMatchObject({
-      code: "project-notes.open-checklist",
-      message: expect.stringContaining("1"),
-    });
-    expect(checkResult.warnings[1]).toMatchObject({
       code: "project-notes.open-decisions",
       message: expect.stringContaining("1"),
     });
 
-    // 3. Slow checklist store (>800ms) -> times out fast and returns undefined, never blocking archive
-    vi.spyOn(SpaceChecklistStore.prototype, "read").mockImplementation(
+    // 3. Slow DesignStatusService (>800ms) -> times out at ~800ms and returns undefined, never blocking archive.
+    vi.spyOn(DesignStatusService.prototype, "statusForWorkspace").mockImplementation(
       () => new Promise(resolve => {
-        const timer = setTimeout(() => resolve({ version: 1, revision: 0, workspaceId: "wks_slow", updatedAt: "", archivedAt: null, summaryDigest: null, items: [] }), 4_000);
+        const timer = setTimeout(() => resolve({ design: null, count: 0, totalOpenDecisions: 0 }), 4_000);
         (timer as { unref?: () => void }).unref?.();
       }),
     );
@@ -448,12 +516,12 @@ describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hoo
     expect(elapsedMs).toBeLessThan(1_800);
   });
 
-  it("auto-fills workspace project metadata in workspace.create.before and binds space_project in workspace.create.after", async () => {
+  it("auto-matches or auto-creates project pools in workspace.create.before/after, binds space_project + metadata[POOL_ID], and serves new RPCs", async () => {
     const paseo = makeFakePaseo();
     const { callRpc, subscribe, runHook, cleanup } = mountServerHost(paseo);
     cleanups.push(cleanup);
 
-    // Seed pools: Alpha Pool uniquely owns prj_alpha; two pools share prj_shared
+    // Seed pools: Alpha Pool uniquely owns prj_alpha; two pools share prj_shared.
     const baseTax = await callRpc(readTaxonomyRpc, {});
     const t1 = await callRpc(writeTaxonomyRpc, { expectedRevision: baseTax.revision, operation: { type: "pool.create", name: "Alpha Pool" } });
     const alphaPoolId = t1.pools.find(p => p.name === "Alpha Pool")!.id;
@@ -462,7 +530,7 @@ describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hoo
     const betaPoolId = t3.pools.find(p => p.name === "Beta Pool")!.id;
     await callRpc(writeTaxonomyRpc, { expectedRevision: t3.revision, operation: { type: "pool.update", id: betaPoolId, repoIds: ["prj_shared"] } });
 
-    // workspace.create.before fills unique poolId
+    // workspace.create.before fills unique poolId.
     const [enriched] = await runHook("workspace.create.before", {
       request: { source: { kind: "directory", path: "/repo/alpha", projectId: "prj_alpha" }, metadata: { existing: true } },
     });
@@ -470,13 +538,13 @@ describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hoo
       metadata: { existing: true, [WORKSPACE_META_KEYS.POOL_ID]: alphaPoolId },
     });
 
-    // Ambiguous repo (2 pools) returns undefined
+    // Ambiguous repo (2 pools) returns undefined.
     const [ambiguous] = await runHook("workspace.create.before", {
       request: { source: { kind: "directory", path: "/repo/shared", projectId: "prj_shared" }, metadata: {} },
     });
     expect(ambiguous).toBeUndefined();
 
-    // workspace.create.after creates space_project link, backfills missing metadata, and emits stateBus link event
+    // workspace.create.after binds matched pool, syncs metadata[POOL_ID], and emits stateBus link event.
     const sub = subscribe("wks_created");
     cleanups.push(sub.close);
     await runHook("workspace.create.after", {
@@ -487,31 +555,45 @@ describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hoo
     expect(paseo.workspaceMeta.get("wks_created")?.[WORKSPACE_META_KEYS.POOL_ID]).toBe(alphaPoolId);
     expect(sub.events.some(e => e.reason === "link")).toBe(true);
 
-    // spaceSetProjectRpc updates binding and emits link
+    // workspace.create.after for a brand-new repo (`prj_fresh` -> "Nova Billing") auto-creates a new pool and binds it!
+    await runHook("workspace.create.after", {
+      workspace: { id: "wks_brand_new", projectId: "prj_fresh", cwd: "/repo/nova-billing", name: "New Chat", archivedAt: null, untrusted: false, metadata: {} },
+    });
+    const taxAfterAuto = await callRpc(readTaxonomyRpc, {});
+    const autoPool = taxAfterAuto.pools.find(p => p.name === "Nova Billing");
+    expect(autoPool).toBeDefined();
+    expect(autoPool!.repoIds).toContain("prj_fresh");
+    expect(await links.spaceProjectOf("wks_brand_new")).toBe(autoPool!.id);
+    expect(paseo.workspaceMeta.get("wks_brand_new")?.[WORKSPACE_META_KEYS.POOL_ID]).toBe(autoPool!.id);
+
+    // spaceSetProjectRpc updates binding and emits link.
     await callRpc(spaceSetProjectRpc, { workspaceId: "wks_created", poolId: betaPoolId });
     expect(await links.spaceProjectOf("wks_created")).toBe(betaPoolId);
     expect(paseo.workspaceMeta.get("wks_created")?.[WORKSPACE_META_KEYS.POOL_ID]).toBe(betaPoolId);
 
-    // spaceChecklistReadRpc, spaceChecklistMutateRpc(promote_task) & spaceInboxRpc work end-to-end
-    const readFile = await callRpc(spaceChecklistReadRpc, { workspaceId: "wks_created" });
-    expect(readFile.items).toEqual([]);
-    const addedForPromote = await callRpc(spaceChecklistMutateRpc, {
+    // spaceResolveProjectActionRpc switches & undoes cleanly.
+    const switched = await callRpc(spaceResolveProjectActionRpc, {
       workspaceId: "wks_created",
-      op: { type: "add", text: "Ship release checklist" },
+      operation: "switch",
+      targetPoolId: alphaPoolId,
     });
-    const addedItemId = (addedForPromote.file.items ?? [])[0]!.id;
-    const promotedRpc = await callRpc(spaceChecklistMutateRpc, {
-      workspaceId: "wks_created",
-      op: { type: "promote_task", id: addedItemId },
+    expect(switched).toMatchObject({ ok: true, poolId: alphaPoolId, poolName: "Alpha Pool" });
+    expect(await links.spaceProjectOf("wks_created")).toBe(alphaPoolId);
+
+    // promptsWriteRpc & promptsReadRpc persist decoupled prompts.
+    const writtenPrompt = await callRpc(promptsWriteRpc, {
+      requestId: "rpc-prompt-create-1",
+      operation: { type: "create", fields: { title: "Ship Check", body: "Run tests on {{branch}}", tags: ["release"], pinned: true } },
     });
-    expect(promotedRpc.promotedTaskId).toBeTruthy();
-    expect(promotedRpc.promotedProjectId).toBe(INBOX_PROJECT_ID);
-    await flushMicrotasks();
-    expect(paseo.workspaceMeta.get("wks_created")?.[WORKSPACE_META_KEYS.CHECKLIST_STATS]).toMatchObject({ open: 1, done: 0 });
+    expect(writtenPrompt.replayed).toBe(false);
+    const readPrompts = await callRpc(promptsReadRpc, {});
+    expect(readPrompts.prompts.map(p => p.id)).toEqual([writtenPrompt.promptId]);
+
+    // spaceInboxRpc works end-to-end.
     const inbox = await callRpc(spaceInboxRpc, { workspaceId: "wks_created" });
     expect(inbox.generatedAt).toBeTruthy();
 
-    // undoTaskTransitionRpc restores previous status and locks `status`
+    // undoTaskTransitionRpc restores previous status and locks `status`.
     const createdAutoTask = await callRpc(writeBoardRpc, {
       projectId: INBOX_PROJECT_ID,
       requestId: "undo-auto-seed-1",
@@ -599,19 +681,19 @@ describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hoo
     expect(sub.events.length).toBe(beforeSubCount);
   });
 
-  it("injects open checklist items in agent.open.before without calling setMetadata, and injects zero prompt on idle Spaces", async () => {
+  it("injects 5-point self-tracking protocol + live Space context in agent.open.before for all top-level agents (including idle Spaces) without blocking on setMetadata or injecting checklist", async () => {
     const paseo = makeFakePaseo();
     const { callRpc, runHook, cleanup } = mountServerHost(paseo);
     cleanups.push(cleanup);
 
-    const baseOpenRequest = (workspaceId: string) => ({
+    const baseOpenRequest = (workspaceId: string, overrides: Record<string, unknown> = {}) => ({
       agentId: "agent-open",
       workspaceId,
       provider: "claude",
       cwd: home,
       reason: "create" as const,
       purpose: "interactive" as const,
-      title: "Session",
+      title: "New Chat",
       background: false,
       labels: {},
       metadata: {},
@@ -619,57 +701,106 @@ describe("Zero-Burden Flow: 12 Admin Tools, CLI alignment & Server Lifecycle Hoo
       tools: [],
       env: {},
       mcpServers: {},
+      ...overrides,
     });
 
-    // 1. Fresh idle Space -> zero system prompt injection and zero setMetadata calls
-    const [idleResult] = await runHook("agent.open.before", { request: baseOpenRequest("wks_idle") }) as Array<{
-      tools: Array<{ name: string }>;
-      appendSystemPrompt?: string[];
-    }>;
-    expect(idleResult).toBeDefined();
-    expect(idleResult!.tools).toHaveLength(12);
-    expect(idleResult!.appendSystemPrompt).toBeUndefined();
-    expect(paseo.workspaceMetaCalls).toHaveLength(0);
-    expect(paseo.agentMetaCalls).toHaveLength(0);
-
-    // 2. Space with 6 open items + 1 done item + 1 AI suggestion -> injects top 5 open non-suggested items
-    for (let i = 1; i <= 6; i += 1) {
-      await callRpc(spaceChecklistMutateRpc, {
-        workspaceId: "wks_active",
-        op: { type: "add", text: `Open item ${i}` },
-      });
+    // 1. Fresh idle Space -> STILL injects 12 tools + 5-point self-tracking protocol, never blocks on setMetadata, zero checklist noise.
+    let releaseSlowMeta!: () => void;
+    const slowMetaGate = new Promise<void>(resolve => { releaseSlowMeta = resolve; });
+    paseo.setWorkspaceMetadataHook(() => slowMetaGate);
+    try {
+      const started = Date.now();
+      const [idleResult] = await runHook("agent.open.before", {
+        request: baseOpenRequest("wks_idle", { title: "Payments Refactor" }),
+      }) as Array<{
+        tools: Array<{ name: string }>;
+        appendSystemPrompt?: string[];
+      }>;
+      const elapsed = Date.now() - started;
+      // Must return immediately without awaiting background setMetadata!
+      expect(elapsed).toBeLessThan(500);
+      expect(idleResult).toBeDefined();
+      expect(idleResult!.tools).toHaveLength(12);
+      expect(idleResult!.appendSystemPrompt).toHaveLength(1);
+      const idleBlock = idleResult!.appendSystemPrompt![0]!;
+      expect(idleBlock).toContain("[Project Notes · Live Space Context & Self-Tracking Protocol]");
+      expect(idleBlock).toContain("Space: workspaceId=wks_idle");
+      expect(idleBlock).toContain("Tasks: (none yet)");
+      expect(idleBlock).toContain('1. Before starting substantive work');
+      expect(idleBlock).toContain('2. As scope evolves');
+      expect(idleBlock).toContain('3. When completing a task or subtask');
+      expect(idleBlock).toContain('4. If this Space belongs to a different project');
+      expect(idleBlock).toContain("5. Never fabricate verification results");
+      expect(idleBlock.toLowerCase()).not.toContain("checklist");
+    } finally {
+      paseo.setWorkspaceMetadataHook(null);
+      releaseSlowMeta();
     }
-    const doneAdded = await callRpc(spaceChecklistMutateRpc, {
-      workspaceId: "wks_active",
-      op: { type: "add", text: "Already done item" },
-    });
-    const doneId = (doneAdded.file.items ?? []).find(item => item.text === "Already done item")!.id;
-    await callRpc(spaceChecklistMutateRpc, {
-      workspaceId: "wks_active",
-      op: { type: "toggle", id: doneId, done: true },
-    });
-    const checklists = new SpaceChecklistStore({ env });
-    await checklists.upsertFromReconciler({
-      workspaceId: "wks_active",
-      suggestedTexts: ["Hidden suggestion"],
+
+    // 2. Active Space with bound project, 2-level task tree, and open design -> injects real live Space context with 0 setMetadata calls.
+    const baseTax = await callRpc(readTaxonomyRpc, {});
+    const taxWithPool = await callRpc(writeTaxonomyRpc, { expectedRevision: baseTax.revision, operation: { type: "pool.create", name: "Studio Engine" } });
+    const poolId = taxWithPool.pools.find(p => p.name === "Studio Engine")!.id;
+    await callRpc(spaceSetProjectRpc, { workspaceId: "wks_active", poolId });
+
+    const admin = new AdminService({ env });
+    cleanups.push(() => admin.boards.close());
+    const parentTask = await admin.mutateTask({
+      action: "create",
+      title: "Implement hierarchical sidebar",
+      status: "doing",
+      autoSummary: "Tree builder ready",
+      bindCurrentSpace: true,
+    }, { workspaceId: "wks_active" });
+    const childTask = await admin.mutateTask({
+      action: "create",
+      title: "Add keyboard indent shortcuts",
+      parentId: parentTask.task!.id,
+      status: "todo",
+      bindCurrentSpace: true,
+    }, { workspaceId: "wks_active" });
+    const design = await admin.createDesign({
+      slug: "sidebar-tree",
+      title: "Sidebar Tree Spec",
+      archetype: "ui",
+      bindCurrentSpace: true,
+      artboards: [{ id: "main", title: "Main", width: 1440 }],
+    }, { workspaceId: "wks_active" });
+    await admin.mutateDesign({
+      op: "add_decision",
+      designId: design.designId,
+      id: "d-tree01",
+      title: "Default expand depth",
+      options: [{ id: "d2", label: "2 levels", recommended: true }],
     });
 
-    // Reset metadata call counters before testing agent.open.before
     paseo.workspaceMetaCalls.length = 0;
     paseo.agentMetaCalls.length = 0;
 
     const [activeResult] = await runHook("agent.open.before", { request: baseOpenRequest("wks_active") }) as Array<{
+      tools: Array<{ name: string }>;
       appendSystemPrompt?: string[];
     }>;
     expect(activeResult).toBeDefined();
+    expect(activeResult!.tools).toHaveLength(12);
     expect(activeResult!.appendSystemPrompt).toHaveLength(1);
-    const block = activeResult!.appendSystemPrompt![0]!;
-    expect(block).toContain("[Project Notes · Active Space State]");
-    expect(block).toContain("- Checklist (open=6): Open item 1; Open item 2; Open item 3; Open item 4; Open item 5");
-    expect(block).not.toContain("Open item 6");
-    expect(block).not.toContain("Already done item");
-    expect(block).not.toContain("Hidden suggestion");
+    const activeBlock = activeResult!.appendSystemPrompt![0]!;
+    expect(activeBlock).toContain(`project=Studio Engine (${poolId})`);
+    expect(activeBlock).toContain(`- [doing] Implement hierarchical sidebar (id=${parentTask.task!.id}) — Tree builder ready`);
+    expect(activeBlock).toContain(`  - [todo] Add keyboard indent shortcuts (id=${childTask.task!.id})`);
+    expect(activeBlock).toContain(`${design.designId} "Sidebar Tree Spec" state=drafting openDecisions=1`);
+    expect(activeBlock.toLowerCase()).not.toContain("checklist");
     expect(paseo.workspaceMetaCalls).toHaveLength(0);
     expect(paseo.agentMetaCalls).toHaveLength(0);
+
+    // 3. Subagent receives strictly 3 read-only tools and zero protocol prompt injection.
+    const [subResult] = await runHook("agent.open.before", {
+      request: baseOpenRequest("wks_active", { labels: { "paseo.parent-agent-id": "agent-parent" } }),
+    }) as Array<{
+      tools: Array<{ name: string }>;
+      appendSystemPrompt?: string[];
+    }>;
+    expect(subResult!.tools.map(t => t.name).sort()).toEqual(["pm_get", "pm_overview", "pm_query"]);
+    expect(subResult!.appendSystemPrompt).toBeUndefined();
   });
 });

@@ -10,12 +10,19 @@ import {
   type PmTaskInput,
 } from "../../shared/admin-contract";
 import { designRef, isValidLinkEndpoints, parseDesignRef } from "../../shared/links";
-import { INBOX_PROJECT_ID, fieldsSchema, type LockableTaskField } from "../../shared/schema";
+import { INBOX_PROJECT_ID, fieldsSchema, type BoardItem, type LockableTaskField } from "../../shared/schema";
+import { WORKSPACE_META_KEYS } from "../../shared/space-checklist-schema";
 import {
-  WORKSPACE_META_KEYS,
-  computeChecklistStats,
-  type SpaceChecklistMutationOp,
-} from "../../shared/space-checklist-schema";
+  computeDemoteParent,
+  computePromoteParent,
+  defaultWorkNodeCompare,
+  wouldCreateCycle,
+} from "../../shared/tree";
+import {
+  ensureSpaceProject,
+  syncWorkspaceMetadataSafe,
+  syncWorkspaceTaskStatsMetadata,
+} from "../auto-project";
 import { keyFromDirectory } from "../canvas/paths";
 import { listDesigns, updateDesignMeta } from "../design-library";
 import { applyTaxonomyOperation } from "../taxonomy";
@@ -26,6 +33,7 @@ import {
   assertWritableActor,
   designsRoot,
   findItem,
+  isInboxIdeaNode,
   resolveDesign,
   type AdminContext,
   type AdminRuntime,
@@ -52,11 +60,85 @@ function notifyTaskTransition(runtime: AdminRuntime, event: TaskTransitionEvent)
   }
 }
 
+function triggerTaskStatsSync(
+  runtime: AdminRuntime,
+  ctx: AdminContext,
+  workspaceIds: Iterable<string | null | undefined>,
+): void {
+  if (!ctx.paseo) return;
+  const seen = new Set<string>();
+  for (const wsId of workspaceIds) {
+    if (!wsId || wsId === "*" || seen.has(wsId)) continue;
+    seen.add(wsId);
+    const cwd = ctx.workspaceId === wsId ? (ctx.cwd ?? null) : null;
+    void syncWorkspaceTaskStatsMetadata(
+      {
+        boards: runtime.boards,
+        links: runtime.links,
+        ...(runtime.launches ? { launches: runtime.launches } : {}),
+        ...(runtime.designs ? { designs: runtime.designs } : {}),
+      },
+      ctx.paseo,
+      wsId,
+      cwd,
+    ).catch(() => undefined);
+  }
+}
+
 // ---- 4. pm_project -----------------------------------------------------------------
 
 export async function mutateProject(runtime: AdminRuntime, raw: PmProjectInput, ctx: AdminContext = {}) {
   assertWritableActor(ctx, "projects");
   const input = pmProjectInputSchema.parse(raw);
+
+  if (input.action === "ensure_space") {
+    const workspaceId = input.workspaceId ?? ctx.workspaceId ?? null;
+    if (!workspaceId) {
+      throw new AdminError("VALIDATION_ERROR", "ensure_space requires workspaceId (or an active Paseo Space)");
+    }
+    let wsRepoId: string | null = input.repoIds?.[0] ?? null;
+    let wsName: string | null = null;
+    let wsCwd: string | null = workspaceId === ctx.workspaceId ? (ctx.cwd ?? null) : null;
+    if (!wsRepoId || !wsName || !wsCwd) {
+      const live = await runtime.loadWorkspaces().catch(() => []);
+      const hit = live.find(w => w.workspaceId === workspaceId);
+      if (hit) {
+        wsRepoId ??= hit.projectId ?? null;
+        wsName ??= hit.name ?? null;
+        wsCwd ??= hit.cwd ?? null;
+      }
+    }
+    const result = await ensureSpaceProject(
+      {
+        taxonomy: runtime.taxonomy,
+        links: runtime.links,
+        boards: runtime.boards,
+        ...(runtime.launches ? { launches: runtime.launches } : {}),
+        stateBus: runtime.stateBus,
+      },
+      {
+        workspaceId,
+        ...(input.poolId !== undefined ? { poolId: input.poolId } : {}),
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.color !== undefined ? { color: input.color } : {}),
+        ...(wsRepoId ? { repoId: wsRepoId } : {}),
+        ...(input.repoIds ? { repoIds: input.repoIds } : {}),
+        ...(wsName ? { workspaceName: wsName } : {}),
+        ...(wsCwd ? { cwd: wsCwd } : {}),
+        confidence: input.confidence,
+        ...(input.reason !== undefined ? { reason: input.reason } : {}),
+        migrateSpaceTasks: input.migrateSpaceTasks,
+        agentId: ctx.agentId ?? null,
+        emitCard: true,
+        paseo: ctx.paseo,
+      },
+    );
+    triggerTaskStatsSync(runtime, ctx, [workspaceId]);
+    const latestTax = result.poolId ? await runtime.taxonomy.read().catch(() => null) : null;
+    const targetPool = result.poolId ? latestTax?.pools.find(p => p.id === result.poolId) : undefined;
+    return { ...result, project: targetPool ?? undefined };
+  }
+
   const current = await runtime.taxonomy.read();
   if (input.action === "create") {
     let createdId = "";
@@ -98,117 +180,70 @@ export async function mutateProject(runtime: AdminRuntime, raw: PmProjectInput, 
   return { deleted: input.id, revision: next.revision };
 }
 
-async function resolveChecklistTargetProject(
-  runtime: AdminRuntime,
-  workspaceId: string,
-  explicitPoolId?: string | null,
-): Promise<{ projectId: string; poolId: string | null; repoId?: string | null }> {
-  const tax = await runtime.taxonomy.read().catch(() => null);
-  const pools = tax?.pools ?? [];
-
-  let wsRepoId: string | null = null;
-  const liveWorkspaces = await runtime.loadWorkspaces().catch(() => []);
-  const liveWs = liveWorkspaces.find(w => w.workspaceId === workspaceId);
-  if (liveWs?.projectId) {
-    wsRepoId = liveWs.projectId;
-  } else {
-    const spacesFile = await runtime.spaces.read().catch(() => null);
-    const storedWs = spacesFile ? Object.values(spacesFile.entries).find(e => e.workspaceId === workspaceId) : undefined;
-    if (storedWs?.projectId) wsRepoId = storedWs.projectId;
-  }
-
-  let resolvedPoolId: string | null = null;
-  if (explicitPoolId && explicitPoolId !== "unassigned") {
-    resolvedPoolId = explicitPoolId;
-  } else if (explicitPoolId !== "unassigned") {
-    const linkedPoolId = await runtime.links.spaceProjectOf(workspaceId).catch(() => null);
-    if (linkedPoolId) {
-      resolvedPoolId = linkedPoolId;
-    } else if (wsRepoId) {
-      const matched = pools.filter(pool => pool.repoIds.includes(wsRepoId!));
-      if (matched.length === 1) resolvedPoolId = matched[0]!.id;
-    }
-  }
-
-  const pool = resolvedPoolId ? pools.find(p => p.id === resolvedPoolId) ?? null : null;
-  const repoId = wsRepoId ?? pool?.repoIds[0] ?? null;
-  return { projectId: INBOX_PROJECT_ID, poolId: resolvedPoolId, repoId };
-}
-
 // ---- 5. pm_task --------------------------------------------------------------------
 
 export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: AdminContext = {}) {
   const input = pmTaskInputSchema.parse(raw);
-
-  if (input.action === "checklist") {
-    const workspaceId = input.workspaceId ?? ctx.workspaceId ?? null;
-    if (!workspaceId) {
-      throw new AdminError("VALIDATION_ERROR", "checklist action requires workspaceId (or an active Paseo Space)");
-    }
-    const op = input.checklistOp ?? "list";
-    if (op === "list") {
-      const file = await runtime.checklists.read(workspaceId);
-      return { workspaceId, file, stats: computeChecklistStats(file) };
-    }
-    assertWritableActor(ctx, "space checklists");
-
-    let mutationOp: SpaceChecklistMutationOp;
-    if (op === "add") {
-      if (!input.text?.trim()) {
-        throw new AdminError("VALIDATION_ERROR", "checklist add requires non-empty text");
-      }
-      mutationOp = { type: "add", text: input.text.trim(), source: ctx.agentId ? "agent" : "user" };
-    } else if (op === "toggle") {
-      if (!input.checklistId) {
-        throw new AdminError("VALIDATION_ERROR", "checklist toggle requires checklistId");
-      }
-      mutationOp = {
-        type: "toggle",
-        id: input.checklistId,
-        ...(input.done !== undefined ? { done: input.done } : {}),
-      };
-    } else if (op === "promote_task") {
-      if (!input.checklistId) {
-        throw new AdminError("VALIDATION_ERROR", "checklist promote_task requires checklistId");
-      }
-      mutationOp = {
-        type: "promote_task",
-        id: input.checklistId,
-        ...(input.poolId !== undefined ? { poolId: input.poolId } : {}),
-      };
-    } else {
-      mutationOp = { type: "clear_done" };
-    }
-
-    const result = await runtime.checklists.mutate({
-      workspaceId,
-      op: mutationOp,
-      ...(op === "promote_task"
-        ? { resolveProjectId: (wsId, poolId) => resolveChecklistTargetProject(runtime, wsId, poolId) }
-        : {}),
-    });
-    if (ctx.paseo) {
-      void runtime.checklists.syncWorkspaceMetadata(ctx.paseo, workspaceId, {
-        [WORKSPACE_META_KEYS.CHECKLIST_STATS]: result.stats,
-      }).catch(() => undefined);
-    }
-    return { workspaceId, ...result };
-  }
-
   const requestId = input.requestId ?? `admin-${randomUUID()}`;
+  const actor = ctx.agentId ? ("agent" as const) : ("user" as const);
   assertWritableActor(ctx, "project tasks");
 
   if (input.action === "create") {
-    const tax = await runtime.taxonomy.read().catch(() => null);
-    const poolId = input.projectId === "unassigned" ? null : (input.projectId ?? null);
-    if (poolId && tax && tax.pools.length > 0 && !tax.pools.some(p => p.id === poolId)) {
-      throw new AdminError("VALIDATION_ERROR", `Unknown project/pool id: ${poolId}. Valid ids: ${tax.pools.map(p => p.id).join(", ")}`);
+    let parentTask: BoardItem | null = null;
+    if (input.parentId) {
+      parentTask = await findItem(runtime, input.parentId);
+      if (!parentTask || parentTask.kind !== "task" || parentTask.deletedAt !== null) {
+        throw new AdminError("NOT_FOUND", `Parent task not found: ${input.parentId}`);
+      }
     }
-    let repoId = input.repoId ?? null;
+
+    let tax = await runtime.taxonomy.read().catch(() => null);
+    let poolId: string | null = null;
+    if (input.projectId !== undefined) {
+      poolId = input.projectId === "unassigned" ? null : (input.projectId ?? null);
+      if (poolId && tax && tax.pools.length > 0 && !tax.pools.some(p => p.id === poolId)) {
+        throw new AdminError("VALIDATION_ERROR", `Unknown project/pool id: ${poolId}. Valid ids: ${tax.pools.map(p => p.id).join(", ")}`);
+      }
+    } else if (parentTask?.poolId) {
+      poolId = parentTask.poolId;
+    } else if (ctx.workspaceId) {
+      poolId = await runtime.links.spaceProjectOf(ctx.workspaceId).catch(() => null);
+      if (!poolId) {
+        const live = await runtime.loadWorkspaces().catch(() => []);
+        const hit = live.find(w => w.workspaceId === ctx.workspaceId);
+        const ensured = await ensureSpaceProject(
+          {
+            taxonomy: runtime.taxonomy,
+            links: runtime.links,
+            boards: runtime.boards,
+            ...(runtime.launches ? { launches: runtime.launches } : {}),
+            stateBus: runtime.stateBus,
+          },
+          {
+            workspaceId: ctx.workspaceId,
+            repoId: hit?.projectId ?? input.repoId ?? null,
+            workspaceName: hit?.name ?? null,
+            cwd: ctx.cwd ?? hit?.cwd ?? null,
+            confidence: "high",
+            migrateSpaceTasks: false,
+            agentId: ctx.agentId ?? null,
+            emitCard: Boolean(ctx.paseo),
+            paseo: ctx.paseo,
+          },
+        ).catch(() => null);
+        if (ensured?.poolId) {
+          poolId = ensured.poolId;
+          tax = await runtime.taxonomy.read().catch(() => tax);
+        }
+      }
+    }
+
+    let repoId = input.repoId ?? parentTask?.repoId ?? null;
     if (!repoId && poolId) {
       const pool = tax?.pools.find(p => p.id === poolId);
       repoId = pool?.repoIds[0] ?? null;
     }
+
     const fields = fieldsSchema.parse({
       kind: "task",
       title: input.title,
@@ -218,16 +253,20 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
       pinned: input.pinned,
       due: input.due ?? null,
       tags: input.tags ?? [],
+      parentId: input.parentId ?? null,
       poolId,
       repoId,
       workType: input.workType,
+      lastActor: actor,
+      ...(input.autoSummary !== undefined ? { autoSummary: input.autoSummary } : {}),
       ...(input.origin ? { origin: input.origin } : {}),
       ...(input.snapshot !== undefined ? { snapshot: input.snapshot } : {}),
     });
+
     // Validate all design links up front so an invalid designId never leaves an orphan task.
     const resolvedDesigns = await Promise.all((input.linkDesignIds ?? []).map(arg => resolveDesign(runtime, arg, ctx)));
     const written = await runtime.boards.write({
-      projectId: INBOX_PROJECT_ID,
+      projectId: parentTask ? parentTask.projectId : INBOX_PROJECT_ID,
       requestId,
       operation: { type: "create", fields },
     });
@@ -237,7 +276,9 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
       await updateDesignMeta(resolved.key, resolved.slug, { noteId: written.itemId, ...(poolId ? { poolId } : {}) }, runtime.env).catch(() => undefined);
       linkedDesigns.push(resolved.designId);
     }
-    if (input.bindCurrentSpace && ctx.workspaceId) {
+
+    const shouldBindSpace = Boolean(ctx.workspaceId) && (input.bindCurrentSpace ?? true);
+    if (shouldBindSpace && ctx.workspaceId) {
       const indexBefore = await runtime.links.snapshotIndex().catch(() => null);
       const existingSpaceTaskIds = (indexBefore?.tasksBySpace.get(ctx.workspaceId) ?? []).filter(id => id !== written.itemId);
       // Prevent cross-task design contamination when a second task is created inside an already-bound Space.
@@ -255,8 +296,12 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
         });
       }
     }
+
     const item = written.board.items.find(i => i.id === written.itemId)!;
     runtime.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "board");
+    if (shouldBindSpace && ctx.workspaceId) {
+      triggerTaskStatsSync(runtime, ctx, [ctx.workspaceId]);
+    }
     return { task: item, replayed: written.replayed, linkedDesigns };
   }
 
@@ -274,7 +319,11 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
       operation: { type: input.action, id: existing.id, expectedRevision },
     });
     const updatedTask = written.board.items.find(i => i.id === existing.id);
-    runtime.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "board");
+    const linkIndexAfter = await runtime.links.snapshotIndex().catch(() => null);
+    const affectedSpaces = [...(linkIndexAfter?.spacesByTask.get(existing.id) ?? [])];
+    if (ctx.workspaceId && !affectedSpaces.includes(ctx.workspaceId)) affectedSpaces.push(ctx.workspaceId);
+    runtime.stateBus?.emit([...affectedSpaces, "*"], "board");
+    triggerTaskStatsSync(runtime, ctx, affectedSpaces);
     if (!written.replayed && input.action === "delete" && existing.deletedAt === null && updatedTask?.deletedAt) {
       notifyTaskTransition(runtime, {
         itemId: existing.id,
@@ -295,6 +344,88 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
     return { task: updatedTask, replayed: written.replayed };
   }
 
+  if (input.action === "reparent") {
+    if (existing.deletedAt !== null) {
+      throw new AdminError("NOT_FOUND", `Active task not found: ${input.id}`);
+    }
+    const [all, linkIndex] = await Promise.all([
+      allItems(runtime),
+      runtime.links.snapshotIndex().catch(() => null),
+    ]);
+    const activeTasks = all.filter(item => item.deletedAt === null && item.kind === "task");
+    const previousParentId = existing.parentId ?? null;
+    let nextParentId: string | null = previousParentId;
+
+    if (input.mode === "set_parent") {
+      const target = input.parentId ?? null;
+      if (target !== null) {
+        const parentExists = activeTasks.some(item => item.id === target);
+        if (!parentExists) throw new AdminError("NOT_FOUND", `Parent task not found: ${target}`);
+        if (wouldCreateCycle(activeTasks, existing.id, target)) {
+          throw new AdminError("VALIDATION_ERROR", `Cannot reparent task ${existing.id} under ${target}: cycle detected`);
+        }
+      }
+      nextParentId = target;
+    } else if (input.mode === "promote") {
+      const promoted = computePromoteParent(activeTasks, existing.id);
+      if (promoted === undefined) {
+        return { task: existing, previousParentId, parentId: previousParentId, changed: false, replayed: false };
+      }
+      nextParentId = promoted;
+    } else {
+      // mode === "demote"
+      if (input.targetSiblingId) {
+        const target = activeTasks.find(item => item.id === input.targetSiblingId);
+        if (!target) throw new AdminError("NOT_FOUND", `Target sibling task not found: ${input.targetSiblingId}`);
+        if (target.id === existing.id || wouldCreateCycle(activeTasks, existing.id, target.id)) {
+          throw new AdminError("VALIDATION_ERROR", `Cannot demote task ${existing.id} under ${input.targetSiblingId}: cycle or self-reference`);
+        }
+        nextParentId = target.id;
+      } else {
+        const taskSpaces = linkIndex?.spacesByTask.get(existing.id) ?? [];
+        const scopeSpaceId = ctx.workspaceId && taskSpaces.includes(ctx.workspaceId)
+          ? ctx.workspaceId
+          : (taskSpaces[0] ?? null);
+        const scopedTasks = scopeSpaceId
+          ? (() => {
+              const wsSet = new Set(linkIndex?.tasksBySpace.get(scopeSpaceId) ?? []);
+              return activeTasks.filter(item => wsSet.has(item.id));
+            })()
+          : activeTasks.filter(item => (item.poolId ?? null) === (existing.poolId ?? null));
+        const orderedSiblingIds = [...scopedTasks]
+          .filter(item => (item.parentId ?? null) === previousParentId)
+          .sort(defaultWorkNodeCompare)
+          .map(item => item.id);
+        const demoted = computeDemoteParent(activeTasks, existing.id, { orderedSiblingIds });
+        if (!demoted) {
+          return { task: existing, previousParentId, parentId: previousParentId, changed: false, replayed: false };
+        }
+        nextParentId = demoted;
+      }
+    }
+
+    if (nextParentId === previousParentId) {
+      return { task: existing, previousParentId, parentId: nextParentId, changed: false, replayed: false };
+    }
+
+    const written = await runtime.boards.write({
+      projectId: existing.projectId,
+      requestId,
+      operation: {
+        type: "update",
+        id: existing.id,
+        expectedRevision,
+        fields: fieldsSchema.partial().parse({ parentId: nextParentId, lastActor: actor }),
+      },
+    });
+    const updatedTask = written.board.items.find(i => i.id === existing.id);
+    const affectedSpaces = [...(linkIndex?.spacesByTask.get(existing.id) ?? [])];
+    if (ctx.workspaceId && !affectedSpaces.includes(ctx.workspaceId)) affectedSpaces.push(ctx.workspaceId);
+    runtime.stateBus?.emit([...affectedSpaces, "*"], "board");
+    triggerTaskStatsSync(runtime, ctx, affectedSpaces);
+    return { task: updatedTask, previousParentId, parentId: nextParentId, changed: true, replayed: written.replayed };
+  }
+
   const patch: Record<string, unknown> = {};
   const locked = new Set<LockableTaskField>(existing.lockedFields ?? []);
   if (input.action === "transition") {
@@ -302,6 +433,9 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
       throw new AdminError("FORBIDDEN_AGENT_ACTION", "Task field 'status' was explicitly locked by the user; pass force=true only on explicit user instruction");
     }
     patch.status = input.status;
+    if (input.autoSummary !== undefined) patch.autoSummary = input.autoSummary;
+    if (input.snapshot !== undefined) patch.snapshot = input.snapshot;
+    patch.lastActor = actor;
   } else {
     const checkLock = (field: LockableTaskField, changed: boolean) => {
       if (changed && locked.has(field) && !input.force) {
@@ -310,6 +444,19 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
     };
     if (input.title !== undefined) { checkLock("title", input.title !== existing.title); patch.title = input.title; }
     if (input.body !== undefined) patch.body = input.body;
+    if (input.parentId !== undefined) {
+      const nextParent = input.parentId ?? null;
+      if (nextParent !== null) {
+        const activeTasks = (await allItems(runtime)).filter(item => item.deletedAt === null && item.kind === "task");
+        if (!activeTasks.some(item => item.id === nextParent)) {
+          throw new AdminError("NOT_FOUND", `Parent task not found: ${nextParent}`);
+        }
+        if (wouldCreateCycle(activeTasks, existing.id, nextParent)) {
+          throw new AdminError("VALIDATION_ERROR", `Cannot set parentId=${nextParent} on task ${existing.id}: cycle detected`);
+        }
+      }
+      patch.parentId = nextParent;
+    }
     if (input.projectId !== undefined) {
       const nextPoolId = input.projectId === "unassigned" ? null : input.projectId;
       checkLock("poolId", nextPoolId !== (existing.poolId ?? null));
@@ -332,8 +479,11 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
     if (input.pinned !== undefined) patch.pinned = input.pinned;
     if (input.due !== undefined) patch.due = input.due;
     if (input.tags !== undefined) patch.tags = input.tags;
+    if (input.autoSummary !== undefined) patch.autoSummary = input.autoSummary;
     if (input.snapshot !== undefined) patch.snapshot = input.snapshot;
+    if (Object.keys(patch).length > 0) patch.lastActor = actor;
   }
+
   const written = await runtime.boards.write({
     projectId: existing.projectId,
     requestId,
@@ -360,6 +510,7 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
   const affectedSpaces = [...(linkIndexAfter?.spacesByTask.get(existing.id) ?? [])];
   if (ctx.workspaceId && !affectedSpaces.includes(ctx.workspaceId)) affectedSpaces.push(ctx.workspaceId);
   runtime.stateBus?.emit([...affectedSpaces, "*"], "board");
+  triggerTaskStatsSync(runtime, ctx, affectedSpaces);
   if (updatedTask && !written.replayed && existing.status !== updatedTask.status) {
     if (updatedTask.status === "done" && (!ctx.paseo || !runtime.onTaskTransition)) {
       await runtime.onTaskDone?.(existing.id).catch(() => undefined);
@@ -379,62 +530,106 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
 export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptInput, ctx: AdminContext = {}) {
   assertWritableActor(ctx, "ideas and prompts");
   const input = pmIdeaPromptInputSchema.parse(raw);
+  const actor = ctx.agentId ? ("agent" as const) : ("user" as const);
 
   if (input.action === "idea_create") {
     const requestId = input.requestId ?? `admin-${randomUUID()}`;
     const fields = fieldsSchema.parse({
-      kind: "idea",
+      kind: "task",
       title: input.title,
       body: input.body,
-      status: "todo",
+      status: "inbox",
       priority: input.priority,
       pinned: input.pinned,
       tags: input.tags ?? [],
+      parentId: null,
       poolId: input.projectId === "unassigned" ? null : (input.projectId ?? null),
+      lastActor: actor,
     });
     const written = await runtime.boards.write({ projectId: INBOX_PROJECT_ID, requestId, operation: { type: "create", fields } });
+    runtime.stateBus?.emit("*", "board");
     return { idea: written.board.items.find(i => i.id === written.itemId), replayed: written.replayed };
   }
 
   if (input.action === "idea_archive") {
     const idea = await findItem(runtime, input.id);
-    if (!idea || idea.kind !== "idea") throw new AdminError("NOT_FOUND", `Idea not found: ${input.id}`);
+    if (!idea || !isInboxIdeaNode(idea)) throw new AdminError("NOT_FOUND", `Idea not found: ${input.id}`);
     const written = await runtime.boards.write({
       projectId: idea.projectId,
       requestId: input.requestId ?? `admin-${randomUUID()}`,
       operation: { type: "delete", id: idea.id, expectedRevision: idea.revision },
     });
+    runtime.stateBus?.emit("*", "board");
     return { archived: idea.id, replayed: written.replayed };
   }
 
   if (input.action === "idea_to_task") {
     const idea = await findItem(runtime, input.id);
-    if (!idea || idea.kind !== "idea" || idea.deletedAt !== null) throw new AdminError("NOT_FOUND", `Active idea not found: ${input.id}`);
+    if (!idea || !isInboxIdeaNode(idea) || idea.deletedAt !== null) {
+      throw new AdminError("NOT_FOUND", `Active idea not found: ${input.id}`);
+    }
+    const targetProjectId = input.projectId !== undefined
+      ? (input.projectId === "unassigned" ? null : input.projectId)
+      : (idea.poolId ?? null);
+
+    if (!input.keepIdea) {
+      // Unified Notion WorkNode model: in-place transition inbox -> todo preserving the exact same UUID.
+      const tax = await runtime.taxonomy.read().catch(() => null);
+      if (targetProjectId && tax && tax.pools.length > 0 && !tax.pools.some(p => p.id === targetProjectId)) {
+        throw new AdminError("VALIDATION_ERROR", `Unknown project/pool id: ${targetProjectId}`);
+      }
+      const nextPool = targetProjectId ? tax?.pools.find(p => p.id === targetProjectId) : undefined;
+      const nextRepoId = nextPool
+        ? (idea.repoId && nextPool.repoIds.includes(idea.repoId) ? idea.repoId : (nextPool.repoIds[0] ?? null))
+        : (idea.repoId ?? null);
+      const written = await runtime.boards.write({
+        projectId: idea.projectId,
+        requestId: input.requestId ?? `admin-${randomUUID()}`,
+        operation: {
+          type: "update",
+          id: idea.id,
+          expectedRevision: idea.revision,
+          fields: fieldsSchema.partial().parse({
+            kind: "task",
+            status: "todo",
+            workType: input.workType,
+            poolId: targetProjectId,
+            repoId: nextRepoId,
+            lastActor: actor,
+          }),
+        },
+      });
+      const updatedTask = written.board.items.find(i => i.id === idea.id)!;
+      const linkIndexAfter = await runtime.links.snapshotIndex().catch(() => null);
+      const affectedSpaces = [...(linkIndexAfter?.spacesByTask.get(idea.id) ?? [])];
+      if (ctx.workspaceId && !affectedSpaces.includes(ctx.workspaceId)) affectedSpaces.push(ctx.workspaceId);
+      runtime.stateBus?.emit([...affectedSpaces, "*"], "board");
+      triggerTaskStatsSync(runtime, ctx, affectedSpaces);
+      return { sourceIdeaId: idea.id, task: updatedTask, inPlace: true, replayed: written.replayed };
+    }
+
+    // Only duplicate when caller explicitly requests keepIdea=true.
     const created = await mutateTask(runtime, {
       action: "create",
       title: idea.title,
       body: idea.body,
-      projectId: input.projectId ?? idea.poolId ?? null,
+      projectId: targetProjectId,
       workType: input.workType,
       priority: idea.priority,
       tags: idea.tags,
+      bindCurrentSpace: false,
       requestId: input.requestId,
     }, ctx);
     const createdTask = created.task!;
     await runtime.links.link({ relation: "idea_origin", fromType: "idea", fromId: idea.id, toType: "task", toId: createdTask.id });
-    if (!input.keepIdea) {
-      await runtime.boards.write({
-        projectId: idea.projectId,
-        requestId: `promote-${idea.id}`,
-        operation: { type: "delete", id: idea.id, expectedRevision: idea.revision },
-      }).catch(() => undefined);
-    }
-    return { sourceIdeaId: idea.id, task: createdTask, linkCreated: "idea_origin" };
+    return { sourceIdeaId: idea.id, task: createdTask, inPlace: false, linkCreated: "idea_origin", replayed: created.replayed };
   }
 
   if (input.action === "idea_to_design") {
     const idea = await findItem(runtime, input.id);
-    if (!idea || idea.kind !== "idea" || idea.deletedAt !== null) throw new AdminError("NOT_FOUND", `Active idea not found: ${input.id}`);
+    if (!idea || !isInboxIdeaNode(idea) || idea.deletedAt !== null) {
+      throw new AdminError("NOT_FOUND", `Active idea not found: ${input.id}`);
+    }
     const slug = input.slug ?? `idea-${idea.id.slice(0, 8)}`;
     const created = await createDesign(runtime, {
       slug,
@@ -442,7 +637,7 @@ export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptI
       archetype: input.archetype,
       description: idea.body.slice(0, 3900) || undefined,
       projectId: input.projectId ?? idea.poolId ?? null,
-      taskIds: [],
+      taskIds: input.keepIdea && idea.kind === "task" ? [idea.id] : [],
       bindCurrentSpace: input.bindCurrentSpace,
       artboards: [{ id: "overview", title: idea.title, width: 1440, layout: input.archetype === "diagram" ? "diagram" : "flow" }],
     }, ctx);
@@ -454,30 +649,30 @@ export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptI
         operation: { type: "delete", id: idea.id, expectedRevision: idea.revision },
       }).catch(() => undefined);
     }
+    runtime.stateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "design");
     return { sourceIdeaId: idea.id, design: created, linkCreated: "idea_origin" };
   }
 
   if (input.action === "prompt_create") {
-    const fields = fieldsSchema.parse({
-      kind: "prompt",
-      title: input.title,
-      body: input.body,
-      status: "todo",
-      priority: "normal",
-      pinned: input.pinned,
-      tags: input.tags ?? [],
-      poolId: null,
+    const written = await runtime.prompts.write({
+      ...(input.requestId ? { requestId: input.requestId } : {}),
+      operation: {
+        type: "create",
+        fields: {
+          title: input.title,
+          body: input.body,
+          tags: input.tags ?? [],
+          pinned: input.pinned,
+        },
+      },
     });
-    const written = await runtime.boards.write({
-      projectId: INBOX_PROJECT_ID,
-      requestId: input.requestId ?? `admin-${randomUUID()}`,
-      operation: { type: "create", fields },
-    });
-    return { prompt: written.board.items.find(i => i.id === written.itemId), replayed: written.replayed };
+    const prompt = written.file.prompts.find(p => p.id === written.promptId);
+    runtime.stateBus?.emit("*", "board");
+    return { prompt, replayed: written.replayed };
   }
 
-  const prompt = await findItem(runtime, input.id);
-  if (!prompt || prompt.kind !== "prompt" || prompt.deletedAt !== null) throw new AdminError("NOT_FOUND", `Prompt not found: ${input.id}`);
+  const prompt = await runtime.prompts.get(input.id);
+  if (!prompt || prompt.deletedAt !== null) throw new AdminError("NOT_FOUND", `Prompt not found: ${input.id}`);
 
   if (input.action === "prompt_render") {
     const template = prompt.body || prompt.title;
@@ -486,25 +681,25 @@ export async function mutateIdeaPrompt(runtime: AdminRuntime, raw: PmIdeaPromptI
   }
 
   if (input.action === "prompt_delete") {
-    const written = await runtime.boards.write({
-      projectId: prompt.projectId,
-      requestId: input.requestId ?? `admin-${randomUUID()}`,
+    const written = await runtime.prompts.write({
+      ...(input.requestId ? { requestId: input.requestId } : {}),
       operation: { type: "delete", id: prompt.id, expectedRevision: prompt.revision },
     });
+    runtime.stateBus?.emit("*", "board");
     return { deleted: prompt.id, replayed: written.replayed };
   }
 
-  const patch: Record<string, unknown> = {};
+  const patch: { title?: string; body?: string; tags?: string[]; pinned?: boolean } = {};
   if (input.title !== undefined) patch.title = input.title;
   if (input.body !== undefined) patch.body = input.body;
   if (input.tags !== undefined) patch.tags = input.tags;
   if (input.pinned !== undefined) patch.pinned = input.pinned;
-  const written = await runtime.boards.write({
-    projectId: prompt.projectId,
-    requestId: input.requestId ?? `admin-${randomUUID()}`,
-    operation: { type: "update", id: prompt.id, expectedRevision: prompt.revision, fields: fieldsSchema.partial().parse(patch) },
+  const written = await runtime.prompts.write({
+    ...(input.requestId ? { requestId: input.requestId } : {}),
+    operation: { type: "update", id: prompt.id, expectedRevision: prompt.revision, fields: patch },
   });
-  return { prompt: written.board.items.find(i => i.id === prompt.id), replayed: written.replayed };
+  runtime.stateBus?.emit("*", "board");
+  return { prompt: written.file.prompts.find(p => p.id === prompt.id), replayed: written.replayed };
 }
 
 // ---- 7. pm_link --------------------------------------------------------------------
@@ -545,6 +740,7 @@ export async function mutateLink(runtime: AdminRuntime, raw: PmLinkInput, ctx: A
       }
     }
     runtime.stateBus?.emit([input.workspaceId, "*"], "link");
+    triggerTaskStatsSync(runtime, ctx, [input.workspaceId]);
     return { workspaceId: input.workspaceId, taskId: input.taskId, ...synced };
   }
 
@@ -559,11 +755,12 @@ export async function mutateLink(runtime: AdminRuntime, raw: PmLinkInput, ctx: A
       const alreadyLinked = existingEdges.some(edge => edge.toId === toId);
       await runtime.links.setSpaceProject(fromId, toId);
       if (ctx.paseo) {
-        void runtime.checklists.syncWorkspaceMetadata(ctx.paseo, fromId, {
+        void syncWorkspaceMetadataSafe(ctx.paseo, fromId, {
           [WORKSPACE_META_KEYS.POOL_ID]: toId,
         }).catch(() => undefined);
       }
       runtime.stateBus?.emit([fromId, "*"], "link");
+      triggerTaskStatsSync(runtime, ctx, [fromId]);
       const [edge] = await runtime.links.list({ relation: "space_project", fromType: "space", fromId, toType: "project", toId });
       return { edge, created: !alreadyLinked };
     }
@@ -589,10 +786,13 @@ export async function mutateLink(runtime: AdminRuntime, raw: PmLinkInput, ctx: A
         ).catch(() => undefined);
       }
     }
-    if (input.fromType === "space") runtime.stateBus?.emit([fromId, "*"], "link");
-    else if (input.toType === "space") runtime.stateBus?.emit([toId, "*"], "link");
-    else if (ctx.workspaceId) runtime.stateBus?.emit([ctx.workspaceId, "*"], "link");
+    const touchedSpaces: string[] = [];
+    if (input.fromType === "space") touchedSpaces.push(fromId);
+    else if (input.toType === "space") touchedSpaces.push(toId);
+    else if (ctx.workspaceId) touchedSpaces.push(ctx.workspaceId);
+    if (touchedSpaces.length) runtime.stateBus?.emit([...touchedSpaces, "*"], "link");
     else runtime.stateBus?.emitAll("link");
+    triggerTaskStatsSync(runtime, ctx, touchedSpaces);
     return result;
   }
 
@@ -624,7 +824,7 @@ export async function mutateLink(runtime: AdminRuntime, raw: PmLinkInput, ctx: A
   }
   if (ctx.paseo && unlinkedSpaceProjects.size > 0) {
     for (const wsId of unlinkedSpaceProjects) {
-      void runtime.checklists.syncWorkspaceMetadata(ctx.paseo, wsId, {
+      void syncWorkspaceMetadataSafe(ctx.paseo, wsId, {
         [WORKSPACE_META_KEYS.POOL_ID]: null,
       }).catch(() => undefined);
     }
@@ -643,5 +843,6 @@ export async function mutateLink(runtime: AdminRuntime, raw: PmLinkInput, ctx: A
   }
   if (touchedSpaces.size > 1) runtime.stateBus?.emit([...touchedSpaces], "link");
   else runtime.stateBus?.emitAll("link");
+  triggerTaskStatsSync(runtime, ctx, touchedSpaces);
   return { removed: removed.removed };
 }

@@ -9,14 +9,50 @@ import { searchIndexed, searchText } from "./search";
 import { matchesFilters, type NotesFilters } from "./store";
 import type { ScopeSelection } from "./taxonomy";
 
-const STATUS_RANK: Record<TaskStatus, number> = { doing: 0, todo: 1, done: 2 };
+export type BoardView = "tree" | "board" | "inbox" | "design";
+
+/** Maps URL/screen params (including legacy "task" / "idea" aliases) to one of the 4 Notion views. */
+export function normalizeBoardView(raw?: string | null): BoardView | null {
+  switch (raw) {
+    case "tree":
+      return "tree";
+    case "board":
+    case "task":
+      return "board";
+    case "inbox":
+    case "idea":
+      return "inbox";
+    case "design":
+      return "design";
+    default:
+      return null;
+  }
+}
+
+const STATUS_RANK: Record<TaskStatus, number> = { doing: 0, todo: 1, inbox: 2, done: 3 };
 
 export function errorText(error: unknown) { return error instanceof Error ? error.message : t("board.operationFailed"); }
+
+/** True for unified WorkNodes (tasks + legacy ideas); prompts live in the decoupled PromptStore. */
+export function isWorkItem(item: Pick<BoardItem, "kind">): boolean {
+  return item.kind === "task" || item.kind === "idea";
+}
+
+/** True for Inbox items (explicit `status === "inbox"` or unmigrated legacy `kind === "idea"`). */
+export function isInboxItem(item: Pick<BoardItem, "kind" | "status">): boolean {
+  if (item.kind === "prompt") return false;
+  return item.status === "inbox" || item.kind === "idea";
+}
+
+/** True for active board/outline tasks (todo, doing, done — excluding inbox and prompts). */
+export function isBoardTaskItem(item: Pick<BoardItem, "kind" | "status">): boolean {
+  return isWorkItem(item) && !isInboxItem(item);
+}
 
 /** Completed tasks sink by completion time; everything else keeps pins, priority and freshness first. */
 export function compareItems(a: BoardItem, b: BoardItem) {
   // Status is the primary key, so the comparator stays transitive across a mixed list (columns are grouped from it).
-  if (a.kind === "task" && b.kind === "task") {
+  if (isWorkItem(a) && isWorkItem(b)) {
     const byStatus = STATUS_RANK[a.status] - STATUS_RANK[b.status];
     if (byStatus) return byStatus;
     if (a.status === "done")
@@ -48,18 +84,30 @@ export function splitItems(allItems: readonly BoardItem[]) {
   return { activeItems: active, trashedItems: trashed, counts: tally };
 }
 
-/** Counts for the rail and the mobile pool screens, over live tasks only. */
+/** Counts for the rail and the mobile pool screens, over live active board tasks (excluding inbox). */
 export function computeStats(activeItems: readonly BoardItem[], poolOf: (item: BoardItem) => string) {
   const pool = new Map<string, number>();
   let doing = 0, bugs = 0;
   for (const item of activeItems) {
-    if (item.kind !== "task") continue;
+    if (!isBoardTaskItem(item)) continue;
     const poolId = poolOf(item);
     pool.set(poolId, (pool.get(poolId) ?? 0) + 1);
     if (item.status === "doing") doing++;
     if (workTypeOf(item) === "bug") bugs++;
   }
   return { pool, doing, bugs, all: [...pool.values()].reduce((sum, value) => sum + value, 0) };
+}
+
+/** Tallies live WorkNodes across board/outline tasks and inbox items. */
+export function countWorkViews(activeItems: readonly BoardItem[]) {
+  let tasks = 0;
+  let inbox = 0;
+  for (const item of activeItems) {
+    if (!isWorkItem(item)) continue;
+    if (isInboxItem(item)) inbox++;
+    else tasks++;
+  }
+  return { tasks, inbox, total: tasks + inbox };
 }
 
 export function countKinds(activeItems: readonly BoardItem[]): Record<NoteKind, number> {
@@ -112,12 +160,68 @@ export interface ScopedItemsInput {
   poolOf: (item: BoardItem) => string;
 }
 
-/** Rows before the filter panel narrows them: designs and Space names join the searchable text later. */
+/** Legacy kind-based selector kept for test and caller compatibility. */
 export function selectScopedItems(input: ScopedItemsInput): BoardItem[] {
   const source = input.includeTrash ? [...input.activeItems, ...input.trashedItems] : [...input.activeItems];
   return source
     .filter(item => item.kind === input.kind && inScopeSelection(item, input.kind, input.selection, input))
     .sort(compareItems);
+}
+
+export interface WorkScopedInput {
+  activeItems: readonly BoardItem[];
+  trashedItems: readonly BoardItem[];
+  includeTrash: boolean;
+  view: "tree" | "board" | "inbox";
+  includeInboxInTree?: boolean;
+  selection: ScopeSelection;
+  needsIds: ReadonlySet<string>;
+  filterById: ReadonlyMap<string, SavedFilter>;
+  poolOf: (item: BoardItem) => string;
+}
+
+/** Unified WorkNode selector powering Tree Outline, Kanban Board, and Inbox views. */
+export function selectWorkScopedItems(input: WorkScopedInput): BoardItem[] {
+  const source = input.includeTrash ? [...input.activeItems, ...input.trashedItems] : [...input.activeItems];
+  return source
+    .filter(item => {
+      if (!isWorkItem(item)) return false;
+      const inbox = isInboxItem(item);
+      if (input.view === "inbox") {
+        if (!inbox) return false;
+        if (input.selection.kind === "pool") return input.poolOf(item) === input.selection.poolId;
+        return true;
+      }
+      if (input.view === "board" && inbox) return false;
+      if (input.view === "tree" && inbox && !input.includeInboxInTree) return false;
+      return inScopeSelection(item, "task", input.selection, input);
+    })
+    .sort(compareItems);
+}
+
+/**
+ * Notion Board dual-mode filter:
+ * - `flatMode === true`: show every level of the hierarchy (cards carry parent breadcrumb badges).
+ * - `flatMode === false`: show only top-level tasks within the visible set (orphaned subtasks whose parent
+ *   is outside the visible set safely surface as roots so zero items vanish).
+ */
+export function filterBoardHierarchy(items: readonly BoardItem[], flatMode: boolean): BoardItem[] {
+  if (flatMode) return [...items];
+  const visibleIds = new Set(items.map(item => item.id));
+  return items.filter(item => !item.parentId || !visibleIds.has(item.parentId));
+}
+
+/** Builds a map from child item UUID to its direct parent's title for flattened board breadcrumbs. */
+export function parentTitleMap(allItems: readonly BoardItem[]): Map<string, string> {
+  const byId = new Map<string, BoardItem>();
+  for (const item of allItems) byId.set(item.id, item);
+  const map = new Map<string, string>();
+  for (const item of allItems) {
+    if (!item.parentId || item.parentId === item.id) continue;
+    const parent = byId.get(item.parentId);
+    if (parent) map.set(item.id, parent.title);
+  }
+  return map;
 }
 
 export interface SearchIndexInput {
@@ -147,7 +251,7 @@ export function filterVisibleItems(searched: readonly BoardItem[], filters: Note
 }
 
 export function groupByStatus(visibleItems: readonly BoardItem[]): Record<TaskStatus, BoardItem[]> {
-  const columns: Record<TaskStatus, BoardItem[]> = { todo: [], doing: [], done: [] };
+  const columns: Record<TaskStatus, BoardItem[]> = { inbox: [], todo: [], doing: [], done: [] };
   for (const item of visibleItems) columns[item.status].push(item);
   return columns;
 }
@@ -156,7 +260,7 @@ export function groupByStatus(visibleItems: readonly BoardItem[]): Record<TaskSt
 export function collectLaunchIds(activeItems: readonly BoardItem[], launchPhaseOf: (item: BoardItem) => string | null, phases: ReadonlySet<string>): Set<string> {
   const ids = new Set<string>();
   for (const item of activeItems) {
-    if (item.kind !== "task") continue;
+    if (!isWorkItem(item)) continue;
     const phase = launchPhaseOf(item);
     if (phase && phases.has(phase)) ids.add(item.id);
   }
@@ -194,7 +298,6 @@ export function designIdsOf(scoped: readonly BoardItem[], batch: number, sheetIt
   if (paramItem && !ids.includes(paramItem)) ids.push(paramItem);
   return ids;
 }
-
 
 export type DraftFill = { title: boolean; workType: boolean; priority: boolean; pool: boolean };
 
@@ -247,7 +350,8 @@ export interface BoardViewFlags {
 }
 
 export function boardViewFlags(input: {
-  kind: NoteKind;
+  view?: BoardView;
+  kind?: NoteKind;
   filters: NotesFilters;
   compact: boolean;
   boardLayout: boolean;
@@ -255,11 +359,13 @@ export function boardViewFlags(input: {
   selection: ScopeSelection;
   activeFilter: SavedFilter | null;
 }): BoardViewFlags {
-  const boardView = input.kind === "task" && !input.filters.includeTrash && !input.compact && input.boardLayout && input.width >= BOARD_MIN_WIDTH;
+  const isBoard = input.view ? input.view === "board" : input.kind === "task";
+  const isWork = input.view ? (input.view === "board" || input.view === "tree" || input.view === "inbox") : input.kind === "task";
+  const boardView = isBoard && !input.filters.includeTrash && !input.compact && input.boardLayout && input.width >= BOARD_MIN_WIDTH;
   // The phone keeps the same three statuses: tabs, swipeable pages, a tinted page per status.
-  const mobileBoard = input.kind === "task" && !input.filters.includeTrash && input.compact && input.boardLayout;
+  const mobileBoard = isBoard && !input.filters.includeTrash && input.compact && input.boardLayout;
   // Cross-cutting views say which pool a task came from; a pool view already says it.
-  const showPool = input.kind === "task" && (input.selection.kind === "all" || input.selection.kind === "needs" || input.selection.kind === "doing" || input.selection.kind === "bugs" || (input.selection.kind === "filter" && !input.activeFilter?.poolId));
+  const showPool = isWork && (input.selection.kind === "all" || input.selection.kind === "needs" || input.selection.kind === "doing" || input.selection.kind === "bugs" || (input.selection.kind === "filter" && !input.activeFilter?.poolId));
   const activePoolId = input.selection.kind === "pool" ? input.selection.poolId : input.activeFilter?.poolId ?? null;
   return { boardView, mobileBoard, showPool, activePoolId };
 }
@@ -269,11 +375,19 @@ export function rootDraft(input: {
   kind: NoteKind;
   status: TaskStatus;
   filedPool: string | null;
+  parentId?: string | null;
   defaultProjectId?: string;
   projects: readonly BoardProject[];
   defaultRepoFor: (poolId: string | null | undefined) => string | null;
 }): { projectId: string; fields: NoteFields } {
   const suggested = input.defaultProjectId && input.projects.some(project => project.id === input.defaultProjectId) ? input.defaultProjectId : INBOX_PROJECT_ID;
   const poolId = input.filedPool ?? (input.projects.some(project => project.id === suggested) ? suggested : INBOX_PROJECT_ID);
-  return { projectId: suggested, fields: { ...newFields(input.kind, input.status, { poolId }), repoId: input.defaultRepoFor(poolId) } };
+  return {
+    projectId: suggested,
+    fields: {
+      ...newFields(input.kind, input.status, { poolId }),
+      repoId: input.defaultRepoFor(poolId),
+      ...(input.parentId !== undefined ? { parentId: input.parentId } : {}),
+    },
+  };
 }

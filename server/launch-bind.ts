@@ -19,6 +19,10 @@ type Paseo = PluginHandlerContext["paseo"];
 const SPACE_DRAFT_TITLE_MAX = 20;
 const PLACEHOLDER_TITLES = /^(?:新对话|new chat|未命名(?:对话)?|untitled)(?:\s*\d+)?$/i;
 
+export function syntheticLinkLaunchId(workspaceId: string, taskId: string): string {
+  return `link-${createHash("sha256").update(`${workspaceId}:${taskId}`).digest("hex").slice(0, 16)}`;
+}
+
 export interface BoundJournalRecord {
   launchId: string;
   stage: "started";
@@ -262,6 +266,19 @@ export async function bindNewWorkspace(
 
 export async function unbindWorkspace(runtime: LaunchBindRuntime, launchId: string): Promise<{ workspaceId: string | null }> {
   runtime.file(launchId);
+  if (launchId.startsWith("link-")) {
+    const edges = await runtime.links.list({ relation: "space_task" });
+    const matched = edges.find(edge => syntheticLinkLaunchId(edge.fromId, edge.toId) === launchId);
+    if (!matched) throw new Error(t("serverLaunch.notBound"));
+    await runtime.links.unlink({
+      relation: "space_task",
+      fromType: "space",
+      fromId: matched.fromId,
+      toType: "task",
+      toId: matched.toId,
+    });
+    return { workspaceId: matched.fromId };
+  }
   const removed = await withFileLock(runtime.journalLock(launchId), async () => {
     const record = await runtime.read(launchId);
     if (!record || record.bound !== true) throw new Error(t("serverLaunch.notBound"));

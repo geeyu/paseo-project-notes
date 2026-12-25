@@ -7,6 +7,7 @@ import type { BoardItem, BoardSnapshot } from "../shared/board";
 import { mergeWorkflowConfig } from "../shared/workflows";
 import { LaunchService } from "../server/launch";
 import { TaskLifecycle, countActiveTasksForSpace } from "../server/lifecycle";
+import { LinkStore } from "../server/links";
 import { SpaceStore, SpacesService } from "../server/spaces";
 import { DEFAULT_WORKFLOW_CONFIG } from "../server/workflows";
 import type { BoardStore } from "../server/store";
@@ -176,5 +177,54 @@ describe("Space lifecycle linked to tasks", () => {
     expect(unarchived).toEqual(["agent-a"]);
     expect((await spaces.read()).entries["pool:prj"]!.state).toBe("active");
     expect((await readJournal("launch-restore-0001")).archivedAt).toBeNull();
+  });
+
+  it("ignores synthetic bound=true link records in taskSpaces so finishing an external linked task never archives a shared Space, while keeping active bound tasks as archive protection", async () => {
+    const ITEM_EXT = "00000000-0000-4000-8000-0000000000c3";
+    const externalNote: BoardItem = {
+      ...note(ITEM_EXT, "doing"),
+      projectId: "other-prj",
+      poolId: "other-prj",
+    };
+    const otherBoard: BoardSnapshot = { projectId: "other-prj", revision: 1, items: [externalNote] };
+    // Mark all tasks in `pool:prj` as done already, while external task `ITEM_EXT` is linked to `ws-1` via links.json (synthesizing a `bound: true` record).
+    board.items[0]!.status = "done";
+    board.items[1]!.status = "done";
+
+    const links = new LinkStore({ file: join(dir, "links.json") });
+    await links.link({ relation: "space_task", fromType: "space", fromId: "ws-1", toType: "task", toId: ITEM_EXT });
+
+    const multiBoards = {
+      read: async (id: string) => (id === "other-prj" ? otherBoard : board),
+      readAll: async () => [board, otherBoard],
+    } as unknown as BoardStore;
+    const linkedLaunches = new LaunchService(multiBoards, undefined, join(dir, "launches"), { links });
+    const linkedLifecycle = new TaskLifecycle(linkedLaunches, async () => settings, {
+      spaces: new SpacesService(spaces, { restoreWorkspace: async id => { restored.push(id); workspaceArchived = false; } }),
+      boards: multiBoards,
+      links,
+      workflows: async () => config(),
+      restoreWorkspace: async id => { restored.push(id); workspaceArchived = false; },
+      unarchiveAgent: async id => { unarchived.push(id); },
+    });
+
+    try {
+      const paseo = fakePaseo();
+      // 1. Finishing `ITEM_A` (owned by `pool:prj`) MUST NOT archive `ws-1` while `ITEM_EXT` is still active & linked via links.json!
+      linkedLifecycle.schedule(ITEM_A, "done", paseo);
+      await linkedLifecycle.stop();
+      expect(archivedWorkspaces).toEqual([]);
+      expect((await spaces.read()).entries["pool:prj"]!.state).toBe("active");
+
+      // 2. Finishing `ITEM_EXT` itself (whose only link to `ws-1` is a synthetic `bound: true` record) MUST NOT trigger archiving `ws-1`!
+      externalNote.status = "done";
+      linkedLifecycle.schedule(ITEM_EXT, "done", paseo);
+      await linkedLifecycle.stop();
+      expect(archivedWorkspaces).toEqual([]);
+      expect((await spaces.read()).entries["pool:prj"]!.state).toBe("active");
+    } finally {
+      await linkedLifecycle.stop();
+      await linkedLaunches.stop();
+    }
   });
 });

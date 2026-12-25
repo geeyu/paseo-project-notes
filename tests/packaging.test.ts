@@ -55,6 +55,7 @@ describe("packaging", () => {
       "server/admin/migration.ts",
       "server/admin/read-queries.ts",
       "server/atomic-io.ts",
+      "server/auto-project.ts",
       "server/canvas/baseline-diff.ts",
       "server/canvas/check-sources.ts",
       "server/canvas/check.ts",
@@ -82,10 +83,10 @@ describe("packaging", () => {
       "server/links.ts",
       "server/mcp-stdio.ts",
       "server/path-lock.ts",
+      "server/prompt-store.ts",
       "server/reconciler.ts",
       "server/report-server.ts",
       "server/report.ts",
-      "server/space-checklist.ts",
       "server/space-store.ts",
       "server/store.ts",
       "server/taxonomy.ts",
@@ -103,6 +104,7 @@ describe("packaging", () => {
       "shared/links.ts",
       "shared/organize.ts",
       "shared/precision-tokens.ts",
+      "shared/prompts-schema.ts",
       "shared/report-schema.ts",
       "shared/report.ts",
       "shared/schema.ts",
@@ -110,8 +112,11 @@ describe("packaging", () => {
       "shared/space-checklist-schema.ts",
       "shared/spaces-schema.ts",
       "shared/taxonomy-schema.ts",
+      "shared/tree.ts",
     ]);
-    expect([...new Set(inputs.map(packageOf).filter(Boolean))].sort()).toEqual([
+    const bundledPackages = [...new Set(inputs.map(packageOf).filter(Boolean))].sort();
+    expect(bundledPackages.some(pkg => pkg?.startsWith("@getpaseo/"))).toBe(false);
+    expect(bundledPackages).toEqual([
       "@jridgewell/sourcemap-codec",
       "@polka/url",
       "css-tree",

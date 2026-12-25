@@ -4,7 +4,8 @@ import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type StyleProp, type ViewStyle } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus } from "../shared/board";
-import type { NeedsYouItem, SpaceInboxEntry, SpaceInboxSnapshot } from "../shared/space-checklist";
+import type { NeedsYouItem } from "../shared/space-checklist";
+import type { WorkTreeRollup } from "../shared/tree";
 import { workTypeOf } from "../shared/organize";
 import { basename, filePathFromLink } from "../shared/files";
 import { Button, Chip, IconButton, ProjectMark, Spacer, StatusDot, Tabs, control, fontSize, hairline, hue, isDarkTheme, radius, relativeTime, space, toneColor, useOwnedText, withAlpha, type Hue, type Tone } from "./kit";
@@ -17,16 +18,22 @@ export const KIND_ICONS: Record<NoteKind, string> = { task: "CheckSquare", promp
 /** Fixed category colors: the same in tabs, the editor, list marks and empty states. */
 export const KIND_TONES: Record<NoteKind, Hue> = { task: "blue", prompt: "violet", idea: "amber" };
 export const STATUSES: TaskStatus[] = ["todo", "doing", "done"];
-export const STATUS_LABELS: Record<TaskStatus, string> = { get todo() { return t("ui.todo"); }, get doing() { return t("ui.doing"); }, get done() { return t("ui.done"); } };
-/** Grey → blue → green, like running and done everywhere else in Paseo's plugins. */
-export const STATUS_TONES: Record<TaskStatus, Tone> = { todo: "neutral", doing: "info", done: "success" };
+export const ALL_STATUSES: TaskStatus[] = ["inbox", "todo", "doing", "done"];
+export const STATUS_LABELS: Record<TaskStatus, string> = {
+  get inbox() { return t("ui.inboxStatus"); },
+  get todo() { return t("ui.todo"); },
+  get doing() { return t("ui.doing"); },
+  get done() { return t("ui.done"); },
+};
+/** Grey (inbox/todo) → blue (doing) → green (done), like running and done everywhere else in Paseo's plugins. */
+export const STATUS_TONES: Record<TaskStatus, Tone> = { inbox: "neutral", todo: "neutral", doing: "info", done: "success" };
 /** 重点 is red and 置顶 amber: attention colors, which the kit keeps out of project marks. */
 export const MARK_HUES = { high: "red", pinned: "amber" } as const satisfies Record<string, Hue>;
 export const ALL_PROJECT_ID = "__all_projects__";
 
 export function statusColor(theme: PluginTheme, status: TaskStatus) { return toneColor(theme, STATUS_TONES[status], "mark"); }
-/** Colored text for a status label; 待办 keeps the regular text color. */
-export function statusText(theme: PluginTheme, status: TaskStatus) { return status === "todo" ? theme.colors.foreground : toneColor(theme, STATUS_TONES[status]); }
+/** Colored text for a status label; 待办 / 收集箱 keep the regular text color. */
+export function statusText(theme: PluginTheme, status: TaskStatus) { return status === "todo" || status === "inbox" ? theme.colors.foreground : toneColor(theme, STATUS_TONES[status]); }
 /** One-line preview of a body: whitespace and list markers collapse, so two lines show two lines of content. */
 export function excerpt(body: string) {
   const text = body.slice(0, 2000)
@@ -59,6 +66,10 @@ export interface NoteActions {
   remove(item: BoardItem): void; restore(item: BoardItem): void; status(item: BoardItem, status: TaskStatus): void;
   update(item: BoardItem, fields: Partial<NoteFields>): void;
   undoAutoTransition?(item: BoardItem): void;
+  createSubtask?(parent: BoardItem): void;
+  promote?(item: BoardItem): void;
+  demote?(item: BoardItem, orderedSiblingIds?: readonly string[]): void;
+  moveToTodo?(item: BoardItem): void;
 }
 
 export const WORK_TYPES = ["requirement", "bug", "chore"] as const;
@@ -94,17 +105,51 @@ export function PrimaryIconButton({ theme, icon, label, onPress, disabled = fals
 }
 
 /**
- * 待办 a grey ring, 进行中 a blue ring filled halfway, 已完成 a filled green disc with a check. Drawn rather than
- * Lucide outlines so the states differ in shape as well as color, and look the same on cards, headers and controls.
+ * 收集箱 a dashed grey ring with a center dot, 待办 a grey ring, 进行中 a blue ring filled halfway, 已完成 a filled green disc with a check.
+ * Drawn rather than Lucide outlines so the states differ in shape as well as color, and look the same on cards, headers and controls.
  */
 export function StatusGlyph({ theme, status, size = 16 }: { theme: PluginTheme; status: TaskStatus; size?: number }) {
   const color = statusColor(theme, status), ring = size - 2, stroke = size >= 14 ? 1.5 : 1.25, fill = ring - 2 * stroke - 3;
   const disc: ViewStyle = { width: ring, height: ring, borderRadius: ring / 2, alignItems: "center", justifyContent: "center" };
   return <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ width: size, height: size, alignItems: "center", justifyContent: "center" }}>
     {status === "done" ? <View style={[disc, { backgroundColor: color }]}><Icon name="Check" size={Math.round(ring * 0.72)} color={theme.colors.surface0} /></View>
+      : status === "inbox" ? <View style={[disc, { borderWidth: stroke, borderStyle: "dashed", borderColor: color }]}>
+        <View style={{ width: Math.max(3, Math.round(size * 0.24)), height: Math.max(3, Math.round(size * 0.24)), borderRadius: 99, backgroundColor: color, opacity: 0.75 }} />
+      </View>
       : <View style={[disc, { borderWidth: stroke, borderColor: color }]}>
         {status === "doing" ? <View style={{ width: fill / 2, height: fill, marginLeft: fill / 2, borderTopRightRadius: fill / 2, borderBottomRightRadius: fill / 2, backgroundColor: color }} /> : null}
       </View>}
+  </View>;
+}
+
+/** Notion-style Rollup progress pill with mini bar for tasks that have nested descendants. */
+export function RollupPill({ theme, rollup, showPercent = false, compact = false }: {
+  theme: PluginTheme;
+  rollup: WorkTreeRollup;
+  showPercent?: boolean;
+  compact?: boolean;
+}) {
+  if (rollup.totalDescendants <= 0) return null;
+  const { colors } = theme;
+  const allDone = rollup.doneDescendants >= rollup.totalDescendants;
+  const tone: Tone = allDone ? "success" : rollup.doingDescendants > 0 ? "info" : "neutral";
+  const barColor = tone === "neutral" ? colors.foregroundMuted : toneColor(theme, tone, "mark");
+  const textColor = tone === "neutral" ? colors.foregroundMuted : toneColor(theme, tone, "text");
+  const label = showPercent
+    ? t("treeView.subtaskProgress", { done: rollup.doneDescendants, total: rollup.totalDescendants, pct: rollup.progressPct })
+    : t("treeView.subtaskCount", { done: rollup.doneDescendants, total: rollup.totalDescendants });
+  return <View testID="rollup-pill" style={{
+    flexDirection: "row", alignItems: "center", gap: 5, alignSelf: "flex-start",
+    minHeight: 20, paddingHorizontal: 7, borderRadius: radius.full,
+    borderWidth: hairline,
+    borderColor: tone === "neutral" ? colors.border : toneColor(theme, tone, "line"),
+    backgroundColor: tone === "neutral" ? colors.surface2 : toneColor(theme, tone, "soft"),
+  }}>
+    <Icon name="CornerDownRight" size={11} color={barColor} />
+    <Text numberOfLines={1} style={{ color: textColor, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>{label}</Text>
+    {!compact || showPercent ? <View style={{ width: 32, height: 4, borderRadius: 2, backgroundColor: withAlpha(colors.foreground, isDarkTheme(theme) ? 0.14 : 0.12), overflow: "hidden" }}>
+      <View style={{ width: `${Math.max(0, Math.min(100, rollup.progressPct))}%`, height: "100%", borderRadius: 2, backgroundColor: barColor }} />
+    </View> : null}
   </View>;
 }
 
@@ -171,12 +216,18 @@ function PressableFrame({ theme, label, onPress, selected = false, selectedColor
   </View>;
 }
 
-function NoteText({ theme, item, project, previewLines }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; previewLines: number }) {
+function NoteText({ theme, item, project, previewLines, parentTitle }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; previewLines: number; parentTitle?: string | null }) {
   const { colors } = theme, done = item.kind === "task" && item.status === "done" && item.deletedAt === null;
   const autoSummary = item.kind === "task" && item.deletedAt === null && item.autoSummary?.trim() ? item.autoSummary.trim() : "";
   const preview = done || autoSummary ? "" : excerpt(item.body);
   // Grows without a zero basis: inside the column that also holds the launch line, `flex: 1` collapses on native (Yoga).
   return <View aria-hidden style={[touch.ignore, { flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 3 }]}>
+    {parentTitle ? <View testID={`note-parent-crumb-${item.id}`} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+      <Icon name="CornerDownRight" size={11} color={colors.foregroundMuted} />
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>
+        {t("treeView.parentBreadcrumb", { title: parentTitle })}
+      </Text>
+    </View> : null}
     <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs + 2 }}>
       {item.kind === "task" ? <WorkTypeBadge theme={theme} type={workTypeOf(item)} /> : null}
       <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, lineHeight: 20, fontWeight: "500" }}>{item.title}</Text>
@@ -228,7 +279,7 @@ function SelectBox({ theme, item, selected, onPress }: { theme: PluginTheme; ite
  * title, a short excerpt and the colored meta, then what the agents it started are doing (pressing that opens the
  * agent). Tap elsewhere opens the detail.
  */
-export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, design, onOpenDesign, onUndoAutoTransition, onMore, selectable = false, selected = false, onSelect, pagePill, compact = false, hasLaunch = false }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onUndoAutoTransition?: (item: BoardItem) => void; onMore?: () => void; selectable?: boolean; selected?: boolean; onSelect?: () => void; pagePill?: { stage: string; status: string; queuedPosition?: number } | null; compact?: boolean; hasLaunch?: boolean }) {
+export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, design, onOpenDesign, onUndoAutoTransition, onMore, selectable = false, selected = false, onSelect, pagePill, compact = false, hasLaunch = false, rollup = null, parentTitle = null }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onUndoAutoTransition?: (item: BoardItem) => void; onMore?: () => void; selectable?: boolean; selected?: boolean; onSelect?: () => void; pagePill?: { stage: string; status: string; queuedPosition?: number } | null; compact?: boolean; hasLaunch?: boolean; rollup?: WorkTreeRollup | null; parentTitle?: string | null }) {
   const { colors } = theme, dark = isDarkTheme(theme), [hovered, setHovered] = useState(false), trashed = item.deletedAt !== null;
   const toggle = (fields: Partial<NoteFields>) => { if (!busy) actions.update(item, fields); };
   const undoAuto = onUndoAutoTransition ?? actions.undoAutoTransition;
@@ -258,8 +309,9 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
     <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={cardSurface} hovered={cardHoverSurface} style={[{ borderWidth: hairline, borderColor: cardBorder }, webShadow]}>
       <View style={[touch.through, { paddingTop: space.md - 2, paddingLeft: space.md - 2 }]}>{selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : <CardStatusIndicator theme={theme} status={item.status} testID={`note-status-${item.id}`} />}</View>
       <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2, paddingVertical: space.md - 2, paddingRight: onMore ? 40 : space.md }]}>
-        <NoteText theme={theme} item={item} project={project} previewLines={compact ? 0 : 2} />
+        <NoteText theme={theme} item={item} project={project} previewLines={compact ? 0 : 2} parentTitle={parentTitle} />
         {!trashed ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+          {rollup && rollup.totalDescendants > 0 ? <RollupPill theme={theme} rollup={rollup} compact={compact} /> : null}
           {pagePill ? <PagePill theme={theme} stage={pagePill.stage} status={pagePill.status} queuedPosition={pagePill.queuedPosition} />
             : launches ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
           <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} />
@@ -277,7 +329,7 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
  * List row (kit Row metrics): tasks lead with their status glyph, prompts and ideas with their colored kind icon (and
  * a copy button), the trash with the kind icon and a green 恢复. The selected row is tinted with the kind's color.
  */
-export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, design, onOpenDesign, onUndoAutoTransition, onMore, selectable = false, onSelect, compact = false }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onUndoAutoTransition?: (item: BoardItem) => void; onMore?: () => void; selectable?: boolean; onSelect?: () => void; compact?: boolean }) {
+export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, design, onOpenDesign, onUndoAutoTransition, onMore, selectable = false, onSelect, compact = false, rollup = null, parentTitle = null }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onUndoAutoTransition?: (item: BoardItem) => void; onMore?: () => void; selectable?: boolean; onSelect?: () => void; compact?: boolean; rollup?: WorkTreeRollup | null; parentTitle?: string | null }) {
   const { colors } = theme, trashed = item.deletedAt !== null, task = item.kind === "task" && !trashed;
   const undoAuto = onUndoAutoTransition ?? actions.undoAutoTransition;
   const showAutoUndo = !trashed && item.kind === "task" && Boolean(item.lastAutoTransition) && item.lastActor === "reconciler";
@@ -290,8 +342,9 @@ export const NoteRow = memo(function NoteRow({ theme, item, project, selected = 
   return <PressableFrame theme={theme} label={item.title} onPress={() => selectable ? onSelect?.() : actions.open(item)} selected={selected} selectedColor={toneColor(theme, KIND_TONES[item.kind], "soft")} base={colors.surface1} hovered={colors.surface2} style={{ paddingVertical: 10, paddingHorizontal: space.md, borderWidth: hairline, borderColor: selected ? toneColor(theme, KIND_TONES[item.kind], "line") : colors.border }}>
     <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{leading}</View>
     <View style={[touch.through, { flex: 1, minWidth: 0, gap: space.xs + 2 }]}>
-      <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} />
+      <NoteText theme={theme} item={item} project={project} previewLines={task ? 1 : 2} parentTitle={parentTitle} />
       {!trashed ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+        {rollup && rollup.totalDescendants > 0 ? <RollupPill theme={theme} rollup={rollup} compact={compact} /> : null}
         {launches ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
         {design ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
         {showAutoUndo ? <AutoFlowUndoPill theme={theme} item={item} busy={busy} compact={compact} onUndo={undoAuto} /> : null}
@@ -317,15 +370,18 @@ export function GroupHeader({ theme, title, count, leading, color, open, onToggl
   </View>;
 }
 
-/** The kit `Segmented` for a task's status, with the drawn glyphs; the selected status gets its color as ground and border. */
-export function StatusSegmented({ theme, value, onChange }: { theme: PluginTheme; value: TaskStatus; onChange: (status: TaskStatus) => void }) {
+/** The kit `Segmented` for a task's status, with the drawn glyphs; supports 3-state (todo/doing/done) or 4-state (+inbox). */
+export function StatusSegmented({ theme, value, onChange, includeInbox = false, compact = false }: {
+  theme: PluginTheme; value: TaskStatus; onChange: (status: TaskStatus) => void; includeInbox?: boolean; compact?: boolean;
+}) {
   const { colors } = theme;
-  return <View accessibilityRole="tablist" accessibilityLabel={t("ui.status")} style={{ flexDirection: "row", alignSelf: "flex-start", padding: space.xxs, gap: space.xxs, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
-    {STATUSES.map(status => {
-      const selected = status === value, tinted = selected && status !== "todo";
+  const list = includeInbox || value === "inbox" ? ALL_STATUSES : STATUSES;
+  return <View accessibilityRole="tablist" accessibilityLabel={t("ui.status")} style={{ flexDirection: "row", flexWrap: "wrap", alignSelf: "flex-start", maxWidth: "100%", padding: space.xxs, gap: space.xxs, borderRadius: radius.md, backgroundColor: colors.surface2 }}>
+    {list.map(status => {
+      const selected = status === value, tinted = selected && status !== "todo" && status !== "inbox";
       // aria-selected too: react-native-web 0.21 drops accessibilityState from the DOM.
       return <Pressable key={status} accessibilityRole="tab" accessibilityLabel={STATUS_LABELS[status]} aria-selected={selected} onPress={() => onChange(status)} hitSlop={{ top: 6, bottom: 6 }}
-        style={state => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: control.md - 2 * space.xxs, paddingHorizontal: 10, borderRadius: radius.sm, borderWidth: selected ? hairline : 0,
+        style={state => ({ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: compact ? 36 : control.md - 2 * space.xxs, paddingHorizontal: compact ? 8 : 10, borderRadius: radius.sm, borderWidth: selected ? hairline : 0,
           borderColor: tinted ? toneColor(theme, STATUS_TONES[status], "line") : colors.border, backgroundColor: tinted ? toneColor(theme, STATUS_TONES[status], "soft") : selected ? colors.surface0 : hover(state).hovered ? colors.surface1 : "transparent",
           opacity: hover(state).pressed ? 0.7 : 1, transform: hover(state).pressed ? [{ scale: 0.94 }] : undefined })}>
         <StatusGlyph theme={theme} status={status} size={14} />
@@ -572,116 +628,6 @@ export function NeedsYouStrip({ theme, items, compact = false, onJump, onDismiss
       {header}
       {items.map(renderChip)}
     </ScrollView>
-  </View>;
-}
-
-/** Collapsible Active Space Tray: shows open live checklist items grouped by Space, hidden completely when count is 0. */
-export function ActiveSpaceTray({ theme, inbox, compact = false, expanded, onToggleExpand, busyKey, onToggleItem, onPromoteItem, onOpenSpace }: {
-  theme: PluginTheme;
-  inbox: SpaceInboxSnapshot | null;
-  compact?: boolean;
-  expanded: boolean;
-  onToggleExpand: () => void;
-  busyKey: string | null;
-  onToggleItem: (workspaceId: string, itemId: string) => void;
-  onPromoteItem: (workspaceId: string, itemId: string, poolId: string | null | undefined) => void;
-  onOpenSpace: (entry: SpaceInboxEntry) => void;
-}) {
-  if (!inbox || inbox.totals.openChecklistItems <= 0) return null;
-  const { colors } = theme;
-  const openSpaces = inbox.spaces
-    .map(entry => ({ entry, openItems: entry.items.filter(item => item.kind !== "suggested" && !item.done) }))
-    .filter(group => group.openItems.length > 0);
-  if (!openSpaces.length) return null;
-
-  return <View testID="active-space-tray" style={{ flexGrow: 0, flexShrink: 0, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface1 }}>
-    <Pressable testID="active-space-tray-toggle" accessibilityRole="button"
-      accessibilityLabel={t(expanded ? "cockpit.collapseTray" : "cockpit.expandTray")}
-      accessibilityState={{ expanded }} aria-expanded={expanded}
-      onPress={onToggleExpand}
-      style={state => ({
-        flexDirection: "row", alignItems: "center", gap: space.sm,
-        minHeight: compact ? 44 : 36, paddingHorizontal: space.md,
-        backgroundColor: hover(state).pressed || hover(state).hovered ? colors.surface2 : colors.surface1,
-      })}>
-      <Icon name="ListTodo" size={14} color={toneColor(theme, "accent", "mark")} />
-      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
-        {t("cockpit.activeSpacesTray", { spaces: inbox.totals.activeSpacesWithChecklist, count: inbox.totals.openChecklistItems })}
-      </Text>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
-        <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
-          {t(expanded ? "cockpit.collapseTray" : "cockpit.expandTray")}
-        </Text>
-        <Icon name={expanded ? "ChevronDown" : "ChevronUp"} size={14} color={toneColor(theme, "accent", "mark")} />
-      </View>
-    </Pressable>
-
-    {expanded ? <ScrollView testID="active-space-tray-body" nestedScrollEnabled keyboardShouldPersistTaps="handled"
-      style={{ maxHeight: compact ? 240 : 280, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface0 }}
-      contentContainerStyle={{ padding: space.md, gap: space.sm }}>
-      {openSpaces.map(({ entry, openItems }) => {
-        const total = entry.checklistOpen + entry.checklistDone;
-        return <View key={entry.workspaceId} testID={`tray-space-${entry.workspaceId}`}
-          style={{ borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.sm + 2, paddingVertical: compact ? 2 : space.xs + 2, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface2 }}>
-            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
-              {entry.title}
-            </Text>
-            {entry.poolName ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, maxWidth: 110 }}>{entry.poolName}</Text> : null}
-            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
-              {t("cockpit.inboxChecklistMeta", { open: entry.checklistOpen, total })}
-            </Text>
-            <Pressable testID={`tray-open-space-${entry.workspaceId}`} accessibilityRole="button"
-              accessibilityLabel={`${t("cockpit.inboxOpenAgent")}: ${entry.title}`}
-              onPress={() => onOpenSpace(entry)}
-              style={state => ({
-                flexDirection: "row", alignItems: "center", gap: 3,
-                minHeight: compact ? 44 : 24, paddingHorizontal: 8, borderRadius: radius.sm,
-                backgroundColor: hover(state).pressed ? colors.surface1 : colors.surface0,
-                borderWidth: hairline, borderColor: colors.border,
-              })}>
-              <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.inboxOpenAgent")}</Text>
-              <Icon name="ArrowUpRight" size={12} color={toneColor(theme, "accent", "mark")} />
-            </Pressable>
-          </View>
-          <View>
-            {openItems.map((checkItem, idx) => {
-              const key = `${entry.workspaceId}:${checkItem.id}`;
-              const itemBusy = busyKey === key;
-              return <View key={checkItem.id}
-                style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.sm + 2, paddingVertical: compact ? 2 : space.xs + 1,
-                  borderTopWidth: idx ? hairline : 0, borderTopColor: colors.border, opacity: itemBusy ? 0.55 : 1 }}>
-                <Pressable testID={`tray-check-${checkItem.id}`} accessibilityRole="checkbox"
-                  accessibilityState={{ checked: checkItem.done, disabled: itemBusy }}
-                  accessibilityLabel={checkItem.text} disabled={itemBusy}
-                  onPress={() => onToggleItem(entry.workspaceId, checkItem.id)}
-                  style={{ minWidth: compact ? 44 : 26, minHeight: compact ? 44 : 28, alignItems: "center", justifyContent: "center" }}>
-                  <View style={{ width: 17, height: 17, borderRadius: 5, borderWidth: 1.5, borderColor: checkItem.done ? toneColor(theme, "success", "mark") : colors.foregroundMuted,
-                    backgroundColor: checkItem.done ? toneColor(theme, "success", "mark") : "transparent", alignItems: "center", justifyContent: "center" }}>
-                    {checkItem.done ? <Icon name="Check" size={11} color={colors.surface0} /> : null}
-                  </View>
-                </Pressable>
-                <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>{checkItem.text}</Text>
-                {checkItem.promotedTaskId ? <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: radius.full, backgroundColor: toneColor(theme, "success", "soft"), borderWidth: hairline, borderColor: toneColor(theme, "success", "line") }}>
-                  <Text style={{ color: toneColor(theme, "success", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.promotedBadge")}</Text>
-                </View> : <Pressable testID={`tray-promote-${checkItem.id}`} accessibilityRole="button"
-                  accessibilityLabel={`${t("cockpit.promoteAction")}: ${checkItem.text}`} disabled={itemBusy}
-                  onPress={() => onPromoteItem(entry.workspaceId, checkItem.id, entry.poolId)}
-                  style={state => ({
-                    flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0,
-                    minHeight: compact ? 44 : 26, paddingHorizontal: 8, borderRadius: radius.sm,
-                    borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"),
-                    backgroundColor: hover(state).pressed ? colors.surface2 : toneColor(theme, "accent", "soft"),
-                  })}>
-                  <Icon name="ArrowUpCircle" size={12} color={toneColor(theme, "accent", "mark")} />
-                  <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.promoteAction")}</Text>
-                </Pressable>}
-              </View>;
-            })}
-          </View>
-        </View>;
-      })}
-    </ScrollView> : null}
   </View>;
 }
 

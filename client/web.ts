@@ -55,3 +55,51 @@ export function useComposerDraft(agentId?: string): ComposerDraft | null {
   const hasTarget = target !== null;
   return useMemo(() => (hasTarget ? draftFromComposer(() => targetRef.current) : null), [hasTarget, agentId]);
 }
+
+const BLOCKING_KEY_TARGET_SELECTOR = '[role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"], .xterm, #overlay-root';
+const OPEN_OVERLAY_SELECTOR = '[data-testid="confirm-backdrop"], #overlay-root [role="dialog"], #overlay-root [aria-modal="true"], #overlay-root [role="menu"], #overlay-root [role="listbox"]';
+
+/** True when a keyboard event originates from an editable control, terminal, or modal/menu overlay. */
+export function isEditableKeyTarget(target: unknown): boolean {
+  if (!target || typeof target !== "object") return false;
+  const element = target as { tagName?: unknown; isContentEditable?: unknown; closest?: unknown };
+  if (typeof element.tagName === "string" && /^(INPUT|TEXTAREA|SELECT)$/i.test(element.tagName)) return true;
+  if (element.isContentEditable === true) return true;
+  if (typeof element.closest === "function") {
+    try {
+      if ((element.closest as (selector: string) => unknown)(BLOCKING_KEY_TARGET_SELECTOR)) return true;
+    } catch {
+      // Ignore malformed host shims.
+    }
+  }
+  return false;
+}
+
+/** True when a global web overlay/dialog/menu is mounted in the document. */
+export function hasOpenWebOverlay(): boolean {
+  if (typeof document === "undefined" || typeof document.querySelector !== "function") return false;
+  try {
+    return Boolean(document.querySelector(OPEN_OVERLAY_SELECTOR));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Safely subscribes to web `keydown` events with cross-platform guards (`Platform.OS === "web"`,
+ * non-ReactNative runtime, and `typeof window !== "undefined"`). Returns a cleanup callback.
+ */
+export function listenWebKeydown(
+  handler: (event: KeyboardEvent) => void,
+  options?: { platform?: string },
+): () => void {
+  if (options?.platform !== undefined && options.platform !== "web") return () => {};
+  if (typeof navigator !== "undefined" && (navigator as { product?: string }).product === "ReactNative") return () => {};
+  if (typeof window === "undefined" || typeof window.addEventListener !== "function") return () => {};
+  window.addEventListener("keydown", handler);
+  return () => {
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("keydown", handler);
+    }
+  };
+}

@@ -45,7 +45,12 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
   const FlatList = ({ data, renderItem, ListEmptyComponent, ...props }: any) => h("FlatList", props, data.length ? data.map((item: any, index: number) => h("Row", { key: index }, renderItem({ item, index }))) : ListEmptyComponent);
   return { Icon: "Icon", Modal, FlatList, ScrollView: "ScrollView", TextInput: "TextInput", copyText: async (text: string) => { host.copies.push(text); }, useToast: () => ({ show: (message: string) => host.toasts.push(message) }) };
 });
-vi.mock("../client/web", () => ({ useComposerDraft: () => null }));
+vi.mock("../client/web", () => ({
+  useComposerDraft: () => null,
+  listenWebKeydown: () => () => {},
+  isEditableKeyTarget: () => false,
+  hasOpenWebOverlay: () => false,
+}));
 vi.mock("../client/motion", () => ({ Breathe: ({ children }: { children: unknown }) => children, Flash: () => null, useChangeCount: () => 0 }));
 
 // These imports deliberately happen before beforeEach binds English, catching frozen translated constants.
@@ -96,7 +101,12 @@ afterEach(async () => {
 describe("English views", () => {
   it("renders board actions and editor labels in English while preserving user content", async () => {
     await mount(createElement(NotesSurface, props));
-    expect(buttons()).toEqual(expect.arrayContaining(["New task", "Board", "List", "Tasks", "Designs", "Prompts", "Ideas", "Views", "More actions", "All projects 1", "Requirement", "Bug", "Chore", "Important"]));
+    expect(buttons()).toEqual(expect.arrayContaining([
+      "Outline", "Board", "Inbox", "Designs", "Prompt library",
+      "Top-level", "Flatten all", "List",
+      "New task", "More actions", "All projects 1",
+      "Requirement", "Bug", "Chore", "Important",
+    ]));
     expect(buttons()).not.toContain("用户原始标题: Move to In progress");
     expect(buttons()).not.toContain("Project settings");
     expect(texts()).toContain("用户原始标题");

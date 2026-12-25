@@ -51,10 +51,18 @@ import { workspaceRoot } from "./server/canvas/workspace";
 import { designKeyFromLabels } from "./server/canvas/repo";
 import { createDesignTools } from "./server/canvas/tools";
 import { createAdminTools } from "./server/admin-tools";
-import { AdminService, type AdminServiceDeps } from "./server/admin-service";
-import type { PmTaskInput } from "./shared/admin-contract";
+import type { AdminServiceDeps } from "./server/admin-service";
 import { LinkStore } from "./server/links";
+import { PromptStore } from "./server/prompt-store";
+import {
+  ensureSpaceProject,
+  resolveSpaceProjectAction,
+  syncWorkspaceMetadataSafe,
+  syncWorkspaceTaskStatsMetadata,
+} from "./server/auto-project";
 import { designRef, parseDesignRef } from "./shared/links";
+import { promptsReadRpc, promptsWriteRpc } from "./shared/prompts";
+import { buildWorkTree, flattenWorkTree } from "./shared/tree";
 import { ENABLED_LABEL } from "./shared/canvas/prompts";
 import { buildDesignLibraryView } from "./server/design-library-view";
 import { createTaxonomyHelpers } from "./server/taxonomy-helpers";
@@ -62,20 +70,18 @@ import { runReportExport } from "./server/report-export-service";
 import { createAgentWatcher } from "./server/agent-wake";
 import { WorkspaceStateBus } from "./server/state-bus";
 import { StateReconciler } from "./server/reconciler";
-import { SpaceChecklistStore } from "./server/space-checklist";
 import { SpaceInboxService } from "./server/space-inbox";
 import { withTimeout } from "./server/timeout";
 import { reconcileNowRpc, undoTaskTransitionRpc, watchWorkspaceStateSub } from "./shared/reconcile";
 import {
   AGENT_META_KEYS,
   WORKSPACE_META_KEYS,
-  spaceChecklistMutateRpc,
-  spaceChecklistReadRpc,
   spaceDismissNeedsYouRpc,
   spaceInboxRpc,
+  spaceResolveProjectActionRpc,
   spaceSetProjectRpc,
 } from "./shared/space-checklist";
-import type { LockableTaskField } from "./shared/schema";
+import type { BoardItem, LockableTaskField } from "./shared/schema";
 
 const ARCHIVE_CHECK_TIMEOUT_MS = 800;
 
@@ -133,80 +139,46 @@ export default function contribute(server: PluginServerContext) {
   const workflows = new WorkflowStore();
   const spaces = new SpacesService();
   const links = new LinkStore();
+  const promptStore = new PromptStore(undefined, store);
   const stateBus = new WorkspaceStateBus();
-  const checklists = new SpaceChecklistStore({ boards: store, links, stateBus });
   const analysisAgent = (paseo: PluginHandlerContext["paseo"], projectId: string) => resolveAnalysisAgent(paseo, () => projects.list(paseo), projectId);
   const launches = new LaunchService(store, projects, undefined, { workflows, spaces, taxonomy, links });
   const designs = new DesignStatusService({ noteLaunchRecords: async () => (await launches.records()).records, links });
-  const spaceInbox = new SpaceInboxService({ checklists, boards: store, taxonomy, links, launches, designs });
+  const spaceInbox = new SpaceInboxService({ boards: store, taxonomy, links, launches, designs });
   const reconciler = new StateReconciler({
     boards: store,
     taxonomy,
     links,
     stateBus,
-    checklists,
+    designs,
     resolveAgent: paseo => analysisAgent(paseo, INBOX_PROJECT_ID),
     launchTaskIdsForWorkspace: workspaceId => launches.taskIdsForWorkspace(workspaceId),
   });
+  let unloading = false;
+  const pendingBackgroundOps = new Set<Promise<unknown>>();
+  const trackBackground = (op: Promise<unknown>): void => {
+    const wrapped = op.catch(() => undefined).finally(() => {
+      pendingBackgroundOps.delete(wrapped);
+    });
+    pendingBackgroundOps.add(wrapped);
+  };
+  const syncSpaceTaskStats = (paseo: unknown, workspaceId: string | null | undefined, cwd?: string | null): void => {
+    if (unloading || !paseo || !workspaceId || workspaceId === "*") return;
+    trackBackground(
+      syncWorkspaceTaskStatsMetadata(
+        { boards: store, links, launches, designs },
+        paseo,
+        workspaceId,
+        cwd ?? null,
+      ),
+    );
+  };
   const resolveUniquePoolForRepo = async (repoId: string | null | undefined) => {
     if (!repoId) return null;
     const library = await taxonomy.read().catch(() => null);
     if (!library) return null;
     const matched = library.pools.filter(pool => pool.repoIds.includes(repoId));
     return matched.length === 1 ? matched[0]! : null;
-  };
-  const resolveWorkspaceRepoId = async (paseo: unknown, workspaceId: string): Promise<string | null> => {
-    const api = paseo as {
-      workspaces?: {
-        ref?: (id: string) => {
-          current?: () => { projectId?: string | null } | null;
-          refresh?: () => Promise<{ projectId?: string | null } | null>;
-        } | null;
-        list?: (opts?: unknown) => Promise<{ entries?: Array<{ id: string; projectId?: string | null }> }>;
-      };
-    } | undefined;
-    const ref = api?.workspaces?.ref?.(workspaceId);
-    const current = ref?.current?.();
-    if (current?.projectId) return current.projectId;
-    if (typeof ref?.refresh === "function") {
-      const refreshed = await withTimeout(ref.refresh(), 1_500).catch(() => null);
-      if (refreshed?.projectId) return refreshed.projectId;
-    }
-    const spacesFile = await spaces.read().catch(() => null);
-    const stored = spacesFile ? Object.values(spacesFile.entries).find(entry => entry.workspaceId === workspaceId) : undefined;
-    if (stored?.projectId) return stored.projectId;
-    if (typeof api?.workspaces?.list === "function") {
-      const listed = await withTimeout(api.workspaces.list({ page: { limit: 200 } }), 1_500).catch(() => null);
-      const found = listed?.entries?.find(entry => entry.id === workspaceId);
-      if (found?.projectId) return found.projectId;
-    }
-    return null;
-  };
-  const resolveChecklistProjectId = async (
-    paseo: unknown,
-    workspaceId: string,
-    explicitPoolId?: string | null,
-  ): Promise<{ projectId: string; poolId: string | null; repoId?: string | null }> => {
-    const library = await taxonomy.read().catch(() => null);
-    const pools = library?.pools ?? [];
-    const wsRepoId = await resolveWorkspaceRepoId(paseo, workspaceId).catch(() => null);
-
-    let resolvedPoolId: string | null = null;
-    if (explicitPoolId && explicitPoolId !== "unassigned") {
-      resolvedPoolId = explicitPoolId;
-    } else if (explicitPoolId !== "unassigned") {
-      const linkedPoolId = await links.spaceProjectOf(workspaceId).catch(() => null);
-      if (linkedPoolId) {
-        resolvedPoolId = linkedPoolId;
-      } else if (wsRepoId) {
-        const matched = pools.filter(pool => pool.repoIds.includes(wsRepoId));
-        if (matched.length === 1) resolvedPoolId = matched[0]!.id;
-      }
-    }
-
-    const pool = resolvedPoolId ? pools.find(p => p.id === resolvedPoolId) ?? null : null;
-    const repoId = wsRepoId ?? pool?.repoIds[0] ?? null;
-    return { projectId: INBOX_PROJECT_ID, poolId: resolvedPoolId, repoId };
   };
   const onTaskDone = async (itemId: string) => { await reconciler.onTaskCompleted(itemId); };
   const lifecycleState = typeof server.registerSettings === "function" ? server.registerSettings(lifecycleSettings) : null;
@@ -225,47 +197,23 @@ export default function contribute(server: PluginServerContext) {
   };
   // Top-level interactive agents receive all 12 management + design tools; background/subagent helpers receive
   // strictly read-only tools (pm_overview, pm_query, pm_get) so they can inspect context without mutating the board.
-  const baseAdminTools = createAdminTools({ boards: store, taxonomy, links, checklists, stateBus, onTaskDone, resolveCliPath: paseo => notesCliPath(paseo as never) });
-  // Route pm_task through AdminService with onTaskTransition wired to TaskLifecycle so agent-driven
-  // status transitions / deletes / restores trigger Space archival & restoration identically to UI writes.
-  const adminTools = baseAdminTools.map(tool => (
-    tool.name !== "pm_task"
-      ? tool
-      : {
-        ...tool,
-        async execute(input: unknown, context: Parameters<typeof tool.execute>[1]) {
-          const { agent, paseo } = context;
-          try {
-            const service = new AdminService({
-              boards: store,
-              taxonomy,
-              links,
-              checklists,
-              stateBus,
-              onTaskDone,
-              onTaskTransition,
-              resolveCliPath: () => notesCliPath(paseo as never),
-            });
-            const data = await service.mutateTask(input as PmTaskInput, {
-              workspaceId: agent.workspaceId,
-              agentId: agent.id,
-              cwd: agent.cwd,
-              parentAgentId: agent.parentAgentId ?? null,
-              background: Boolean(agent.background),
-              paseo,
-            });
-            return { text: JSON.stringify(data, null, 2), structuredContent: data };
-          } catch (error) {
-            return { text: error instanceof Error ? error.message : String(error), isError: true };
-          }
-        },
-      }
-  ));
+  const adminTools = createAdminTools({
+    boards: store,
+    taxonomy,
+    links,
+    prompts: promptStore,
+    stateBus,
+    launches,
+    designs,
+    onTaskDone,
+    onTaskTransition,
+    resolveCliPath: paseo => notesCliPath(paseo as never),
+  });
   const readOnlyToolNames = new Set(["pm_overview", "pm_query", "pm_get"]);
   const readOnlyAdminTools = adminTools.filter(tool => readOnlyToolNames.has(tool.name));
   const adminToolNames = new Set(adminTools.map(tool => tool.name));
   const legacyDesignAliases = createDesignTools().filter(tool => !adminToolNames.has(tool.name));
-  const composer = new ComposerLibrary(store, projects);
+  const composer = new ComposerLibrary(store, projects, promptStore);
   // One ledger for every prompt sent to an existing agent, sent now or queued for 「等这一轮结束再发」, in one file beside
   // the boards, kept across reloads. It plans a send now again from the daemon's provider config. After a reload it has
   // no daemon API until a call brings one, so every handler hands it over and delivery resumes with the next board or
@@ -287,7 +235,7 @@ export default function contribute(server: PluginServerContext) {
   };
   if (typeof server.addHook === "function") {
     try {
-      stopHooks.push(server.addHook("agent.open.before", async ({ request }) => {
+      stopHooks.push(server.addHook("agent.open.before", async ({ request }, { paseo }) => {
         if (request.purpose !== "interactive") return;
         const isSubagent = request.background || Boolean(request.labels["paseo.parent-agent-id"]);
         const designKey = designKeyFromLabels(request.labels) ?? designKeyFor(request.cwd) ?? undefined;
@@ -298,45 +246,92 @@ export default function contribute(server: PluginServerContext) {
           ...(wantLegacyAliases ? legacyDesignAliases : []),
         ].filter(tool => !existingNames.has(tool.name));
 
-        // Only inject a compact live state block into top-level agents whose Space has open checklist items,
-        // active bound tasks, or pending designs (zero overhead on fresh chats; never await setMetadata here).
+        // Inject a concise self-tracking protocol + live Space context into EVERY interactive top-level agent
+        // (fresh or existing Space). Never await setMetadata here to avoid blocking session open.
         let appendSystemPrompt = request.appendSystemPrompt;
-        if (!isSubagent && request.capabilities?.appendSystemPrompt && request.workspaceId) {
+        if (!isSubagent && request.capabilities?.appendSystemPrompt) {
           try {
-            const [wsNotes, cwdKey, checklistFile] = await Promise.all([
-              launches.notesForWorkspace(request.workspaceId).catch(() => []),
-              Promise.resolve(request.cwd && !request.cwd.startsWith("pn:") ? keyFromDirectory(request.cwd) : null),
-              checklists.read(request.workspaceId).catch(() => null),
-            ]);
-            const activeNotes = wsNotes.filter(n => n.status !== "done");
-            const openChecklistItems = checklistFile
-              ? checklistFile.items.filter(item => !item.done && item.kind !== "suggested")
-              : [];
-            const spaceDesign = await designs.statusForWorkspace(request.workspaceId, cwdKey).catch(() => ({ design: null, count: 0 }));
-            const hasPendingDesign = Boolean(
-              spaceDesign.design && (spaceDesign.design.lifecycleState !== "delivered" || (spaceDesign.design.openDecisions ?? 0) > 0),
-            );
-            if (activeNotes.length > 0 || hasPendingDesign || openChecklistItems.length > 0) {
-              const allBoards = activeNotes.some(n => n.hasSnapshot) ? await store.readAll().catch(() => []) : [];
-              const snapById = new Map(allBoards.flatMap(b => b.items).map(i => [i.id, i.snapshot]));
-              const lines: string[] = ["[Project Notes · Active Space State]"];
-              if (openChecklistItems.length > 0) {
-                const preview = openChecklistItems.slice(0, 5).map(item => item.text).join("; ");
-                lines.push(`- Checklist (open=${openChecklistItems.length}): ${preview}`);
+            const wsId = request.workspaceId ?? null;
+            const cwd = request.cwd && !request.cwd.startsWith("pn:") ? request.cwd : null;
+            const cwdKey = cwd ? keyFromDirectory(cwd) : null;
+            let projectLabel = "(auto-binding)";
+            const taskLines: string[] = [];
+            const designLines: string[] = [];
+
+            if (wsId) {
+              const [linkIdx, launchTaskIds, tax, allBoards, spaceDesign] = await Promise.all([
+                links.snapshotIndex().catch(() => null),
+                launches.taskIdsForWorkspace(wsId).catch(() => []),
+                taxonomy.read().catch(() => ({ revision: 0, pools: [], filters: [] })),
+                store.readAll().catch(() => []),
+                designs.statusForWorkspace(wsId, cwdKey).catch(() => ({ design: null, count: 0 })),
+              ]);
+
+              const poolId = linkIdx?.projectBySpace.get(wsId) ?? null;
+              if (poolId) {
+                const poolName = tax.pools.find(p => p.id === poolId)?.name ?? poolId;
+                projectLabel = `${poolName} (${poolId})`;
+              } else if (!unloading) {
+                // Fire-and-forget project binding/creation; never await setMetadata inside agent.open.before.
+                trackBackground(
+                  ensureSpaceProject(
+                    { taxonomy, links, boards: store, launches, stateBus },
+                    {
+                      workspaceId: wsId,
+                      cwd,
+                      workspaceName: request.title ?? null,
+                      confidence: "high",
+                      migrateSpaceTasks: false,
+                      agentId: request.agentId ?? null,
+                      emitCard: false,
+                      paseo,
+                    },
+                  ),
+                );
               }
-              for (const note of activeNotes.slice(0, 3)) {
-                lines.push(`- Task [${note.status}] ${note.title} (id=${note.itemId.slice(0, 8)})`);
-                const snap = snapById.get(note.itemId);
-                if (snap?.branch || snap?.headCommit) lines.push(`  Git: ${snap.repo ?? ""}@${snap.branch ?? "-"} HEAD=${snap.headCommit ?? "-"}`);
-                if (snap?.authorityRefs?.length) lines.push(`  Authority: ${snap.authorityRefs.slice(0, 4).join(", ")}`);
-                if (snap?.nextSteps?.length) lines.push(`  Next: ${snap.nextSteps.slice(0, 3).join("; ")}`);
+
+              const spaceTaskIds = new Set<string>([
+                ...(linkIdx?.tasksBySpace.get(wsId) ?? []),
+                ...launchTaskIds,
+              ]);
+              if (spaceTaskIds.size > 0) {
+                const spaceTasks = allBoards
+                  .flatMap(board => board.items)
+                  .filter((item): item is BoardItem => item.deletedAt === null && item.kind === "task" && spaceTaskIds.has(item.id));
+                const activeSpaceTasks = spaceTasks.filter(item => item.status !== "done");
+                const displayTasks = activeSpaceTasks.length > 0 ? activeSpaceTasks : spaceTasks.slice(0, 3);
+                const flattened = flattenWorkTree(buildWorkTree(displayTasks));
+                for (const node of flattened.slice(0, 6)) {
+                  const indent = "  ".repeat(Math.min(node.depth, 4));
+                  const summaryHint = node.item.autoSummary ? ` — ${node.item.autoSummary.slice(0, 80)}` : "";
+                  taskLines.push(`${indent}- [${node.item.status}] ${node.item.title} (id=${node.item.id})${summaryHint}`);
+                }
+                if (flattened.length > 6) {
+                  taskLines.push(`- (+${flattened.length - 6} more tasks; use pm_get(entity="space", id="${wsId}"))`);
+                }
               }
-              if (spaceDesign.design && hasPendingDesign) {
+
+              if (spaceDesign.design && (spaceDesign.design.lifecycleState !== "delivered" || (spaceDesign.design.openDecisions ?? 0) > 0)) {
                 const d = spaceDesign.design;
-                lines.push(`- Design: ${d.key}/${d.slug} "${d.title}" state=${d.lifecycleState ?? "drafting"}${(d.openDecisions ?? 0) > 0 ? ` openDecisions=${d.openDecisions}` : ""}`);
+                designLines.push(`- ${d.key}/${d.slug} "${d.title}" state=${d.lifecycleState ?? "drafting"}${(d.openDecisions ?? 0) > 0 ? ` openDecisions=${d.openDecisions}` : ""}`);
               }
-              appendSystemPrompt = [...(request.appendSystemPrompt ?? []), lines.join("\n")];
+            } else {
+              projectLabel = "(none)";
             }
+
+            const protocolLines: string[] = [
+              "[Project Notes · Live Space Context & Self-Tracking Protocol]",
+              `Space: workspaceId=${wsId ?? "(none)"} | project=${projectLabel}`,
+              taskLines.length > 0 ? `Tasks:\n${taskLines.join("\n")}` : "Tasks: (none yet)",
+              ...(designLines.length > 0 ? [`Designs:\n${designLines.join("\n")}`] : []),
+              "Protocol:",
+              '1. Before starting substantive work in this Space (skip pure greetings/simple Q&A), proactively call pm_task(action="create", status="doing", bindCurrentSpace=true) to register or attach to the task; break complex work into subtasks using parentId (infinite hierarchy).',
+              '2. As scope evolves, adjust the hierarchy freely with pm_task(action="reparent", mode="set_parent"|"promote"|"demote") and link designs via linkDesignIds or pm_link.',
+              '3. When completing a task or subtask, call pm_task(action="transition", id, status="done", autoSummary="<1 concise factual sentence of what you did & verified>", snapshot={ completed, verified, authorityRefs, nextSteps }).',
+              '4. If this Space belongs to a different project or a new product/repo without a project pool yet, call pm_project(action="ensure_space", name/poolId, confidence="high"|"low", reason) (high auto-applies with 1-click undo card; low emits a 1-click confirmation card when already bound elsewhere).',
+              "5. Never fabricate verification results and never overwrite user-locked fields or user-resolved design decisions.",
+            ];
+            appendSystemPrompt = [...(request.appendSystemPrompt ?? []), protocolLines.join("\n")];
           } catch { /* never block agent open */ }
         }
         return {
@@ -369,15 +364,23 @@ export default function contribute(server: PluginServerContext) {
       stopHooks.push(server.addHook("workspace.create.after", async ({ workspace }, { paseo }) => {
         try {
           const explicitPoolId = readMetaPoolId(workspace.metadata);
-          const resolvedPoolId = explicitPoolId ?? (await resolveUniquePoolForRepo(workspace.projectId))?.id ?? null;
-          if (!resolvedPoolId) return;
-          await links.setSpaceProject(workspace.id, resolvedPoolId);
-          if (!explicitPoolId) {
-            await checklists.syncWorkspaceMetadata(paseo, workspace.id, {
-              [WORKSPACE_META_KEYS.POOL_ID]: resolvedPoolId,
-            }).catch(() => undefined);
-          }
-          stateBus.emit([workspace.id, "*"], "link");
+          const ws = workspace as { id: string; projectId?: string | null; title?: string | null; name?: string | null; cwd?: string | null; workspaceDirectory?: string | null };
+          const cwd = ws.cwd ?? ws.workspaceDirectory ?? null;
+          await ensureSpaceProject(
+            { taxonomy, links, boards: store, launches, stateBus },
+            {
+              workspaceId: ws.id,
+              ...(explicitPoolId ? { poolId: explicitPoolId } : {}),
+              repoId: ws.projectId ?? null,
+              workspaceName: ws.title ?? ws.name ?? null,
+              cwd,
+              confidence: "high",
+              migrateSpaceTasks: false,
+              emitCard: false,
+              paseo,
+            },
+          );
+          syncSpaceTaskStats(paseo, ws.id, cwd);
         } catch { /* never block workspace creation */ }
       }));
     } catch { /* older host without workspace.create.after */ }
@@ -387,20 +390,8 @@ export default function contribute(server: PluginServerContext) {
           const cwdKey = workspace.cwd && !workspace.cwd.startsWith("pn:") ? keyFromDirectory(workspace.cwd) : null;
           const warnings = await withTimeout(
             (async (): Promise<PluginArchiveWarning[]> => {
-              const [checklistFile, spaceDesign] = await Promise.all([
-                checklists.read(workspace.id).catch(() => null),
-                designs.statusForWorkspace(workspace.id, cwdKey).catch(() => ({ design: null, count: 0, totalOpenDecisions: 0 })),
-              ]);
+              const spaceDesign = await designs.statusForWorkspace(workspace.id, cwdKey).catch(() => ({ design: null, count: 0, totalOpenDecisions: 0 }));
               const out: PluginArchiveWarning[] = [];
-              const lockedOpenCount = checklistFile
-                ? checklistFile.items.filter(item => item.locked && !item.done && item.kind !== "suggested").length
-                : 0;
-              if (lockedOpenCount > 0) {
-                out.push({
-                  code: "project-notes.open-checklist",
-                  message: t("boot.archiveWarnChecklist", { count: lockedOpenCount }),
-                });
-              }
               const openDecisions = spaceDesign.totalOpenDecisions ?? spaceDesign.design?.openDecisions ?? 0;
               if (openDecisions > 0) {
                 out.push({
@@ -432,7 +423,7 @@ export default function contribute(server: PluginServerContext) {
       syncAgentMetadata(paseo, agent.id, { [AGENT_META_KEYS.NEEDS_YOU]: null });
       if (agent.workspaceId) {
         const remainingWsCount = countWorkspacePendingPermissions(agent.workspaceId);
-        void checklists.syncWorkspaceMetadata(paseo, agent.workspaceId, {
+        void syncWorkspaceMetadataSafe(paseo, agent.workspaceId, {
           [WORKSPACE_META_KEYS.NEEDS_YOU]: remainingWsCount > 0
             ? { count: remainingWsCount, reason: "permission", at: new Date().toISOString() }
             : null,
@@ -484,7 +475,7 @@ export default function contribute(server: PluginServerContext) {
         });
         if (agent.workspaceId) {
           const wsCount = countWorkspacePendingPermissions(agent.workspaceId);
-          void checklists.syncWorkspaceMetadata(paseo, agent.workspaceId, {
+          void syncWorkspaceMetadataSafe(paseo, agent.workspaceId, {
             [WORKSPACE_META_KEYS.NEEDS_YOU]: { count: Math.max(1, wsCount), reason: "permission", at },
           }).catch(() => undefined);
         }
@@ -516,7 +507,7 @@ export default function contribute(server: PluginServerContext) {
         }
         if (agent.workspaceId) {
           const remainingWsCount = countWorkspacePendingPermissions(agent.workspaceId);
-          void checklists.syncWorkspaceMetadata(paseo, agent.workspaceId, {
+          void syncWorkspaceMetadataSafe(paseo, agent.workspaceId, {
             [WORKSPACE_META_KEYS.NEEDS_YOU]: remainingWsCount > 0
               ? { count: remainingWsCount, reason: "permission", at }
               : null,
@@ -533,7 +524,7 @@ export default function contribute(server: PluginServerContext) {
         if (outcome.kind === "failed") {
           const at = new Date().toISOString();
           syncAgentMetadata(paseo, agent.id, { [AGENT_META_KEYS.NEEDS_YOU]: { count: 1, reason: "error", at } });
-          void checklists.syncWorkspaceMetadata(paseo, agent.workspaceId, {
+          void syncWorkspaceMetadataSafe(paseo, agent.workspaceId, {
             [WORKSPACE_META_KEYS.NEEDS_YOU]: { count: 1, reason: "error", at },
           }).catch(() => undefined);
           stateBus.emit([agent.workspaceId, "*"], "attention");
@@ -592,24 +583,66 @@ export default function contribute(server: PluginServerContext) {
     }
     return reconciler.reconcileAll({ dryRun: input.dryRun });
   });
-  handle(spaceChecklistReadRpc, ({ workspaceId }) => checklists.read(workspaceId));
-  handle(spaceChecklistMutateRpc, async (input, { paseo }) => {
-    const result = await checklists.mutate({
-      ...input,
-      resolveProjectId: (wsId, explicitPoolId) => resolveChecklistProjectId(paseo, wsId, explicitPoolId),
-    });
-    void checklists.syncWorkspaceMetadata(paseo, input.workspaceId, {
-      [WORKSPACE_META_KEYS.CHECKLIST_STATS]: result.stats,
-    }).catch(() => undefined);
+  handle(promptsReadRpc, input => promptStore.read({ includeDeleted: input.includeDeleted }));
+  handle(promptsWriteRpc, async input => {
+    const result = await promptStore.write(input);
+    stateBus.emit("*", "board");
     return result;
   });
-  handle(spaceSetProjectRpc, async ({ workspaceId, poolId }, { paseo }) => {
-    await links.setSpaceProject(workspaceId, poolId);
-    await checklists.syncWorkspaceMetadata(paseo, workspaceId, {
-      [WORKSPACE_META_KEYS.POOL_ID]: poolId,
-    }).catch(() => undefined);
-    stateBus.emit([workspaceId, "*"], "link");
-    return { ok: true as const, workspaceId, poolId };
+  handle(spaceResolveProjectActionRpc, async (input, { paseo }) => {
+    const result = await resolveSpaceProjectAction(
+      { taxonomy, links, boards: store, launches, stateBus },
+      { ...input, paseo },
+    );
+    syncSpaceTaskStats(paseo, input.workspaceId);
+    return result;
+  });
+  handle(spaceSetProjectRpc, async ({ workspaceId, poolId, migrateSpaceTasks }, { paseo }) => {
+    let migratedTasks = 0;
+    const tax = await taxonomy.read().catch(() => null);
+    const poolExists = poolId === null || Boolean(tax?.pools.some(p => p.id === poolId));
+    if (migrateSpaceTasks && poolExists) {
+      const resolved = await resolveSpaceProjectAction(
+        { taxonomy, links, boards: store, launches, stateBus },
+        { workspaceId, operation: "switch", targetPoolId: poolId, migrateSpaceTasks: true, paseo },
+      );
+      migratedTasks = resolved.migratedTasks;
+    } else {
+      const previousPoolId = await links.spaceProjectOf(workspaceId).catch(() => null);
+      await links.setSpaceProject(workspaceId, poolId);
+      if (migrateSpaceTasks) {
+        const allowedSources = new Set<string | null>([previousPoolId, null]);
+        const [linkIdx, launchTaskIds] = await Promise.all([
+          links.snapshotIndex().catch(() => null),
+          launches.taskIdsForWorkspace(workspaceId).catch(() => []),
+        ]);
+        const taskIds = new Set<string>([...(linkIdx?.tasksBySpace.get(workspaceId) ?? []), ...launchTaskIds]);
+        for (const taskId of taskIds) {
+          const found = await store.getItem(taskId).catch(() => null);
+          if (!found || found.item.deletedAt !== null || found.item.kind !== "task") continue;
+          if ((found.item.lockedFields ?? []).includes("poolId")) continue;
+          const currentItemPool = found.item.poolId ?? null;
+          if (currentItemPool === poolId || !allowedSources.has(currentItemPool)) continue;
+          const written = await store.write({
+            projectId: found.projectId,
+            requestId: `space-set-project-${randomUUID()}`,
+            operation: {
+              type: "update",
+              id: found.item.id,
+              expectedRevision: found.item.revision,
+              fields: { poolId },
+            },
+          }).catch(() => null);
+          if (written) migratedTasks += 1;
+        }
+      }
+      await syncWorkspaceMetadataSafe(paseo, workspaceId, {
+        [WORKSPACE_META_KEYS.POOL_ID]: poolId,
+      }).catch(() => undefined);
+      stateBus.emit([workspaceId, "*"], "link");
+    }
+    syncSpaceTaskStats(paseo, workspaceId);
+    return { ok: true as const, workspaceId, poolId, migratedTasks };
   });
   handle(spaceInboxRpc, (input, { paseo }) => spaceInbox.read(input, paseo));
   handle(spaceDismissNeedsYouRpc, async ({ designRefs, archive }) => {
@@ -631,7 +664,7 @@ export default function contribute(server: PluginServerContext) {
   handle(undoTaskTransitionRpc, input => reconciler.undoTaskTransition(input));
   // 一键发送: the list is a host setting (every app follows a change at once); the server only reads the note to send it.
   if (typeof server.registerSettings === "function") server.registerSettings(quickSettings);
-  const quick = new QuickPrompts(store, deferred, projects);
+  const quick = new QuickPrompts(store, deferred, projects, promptStore);
   registerClientChunks({ handle });
   const { legacyPools, removeUnusedSpaces } = createTaxonomyHelpers({ store, projects, workflows, launches, spaces });
   handle(readTaxonomyRpc, async (_input, { paseo }) => taxonomy.read(() => legacyPools(paseo)));
@@ -640,7 +673,7 @@ export default function contribute(server: PluginServerContext) {
     const operation = input.operation;
     if (operation.type === "pool.delete") {
       const boards = await store.readAll();
-      const used = boards.some(board => board.items.some(item => item.deletedAt === null && (item.poolId ?? item.projectId) === operation.id));
+      const used = boards.some(board => board.items.some(item => item.deletedAt === null && item.kind !== "prompt" && (item.poolId ?? item.projectId) === operation.id));
       if (used) throw new Error(t("tree.poolInUse"));
     }
     if (operation.type === "pool.update" && operation.repoIds) {
@@ -786,7 +819,7 @@ export default function contribute(server: PluginServerContext) {
       links,
     }, filter, workspaceDesignKey);
   });
-  handle(designLibraryUpdateMetaRpc, async ({ key, slug, poolId, noteId, taskIds, title, lifecycleState, archived }) => {
+  handle(designLibraryUpdateMetaRpc, async ({ key, slug, poolId, noteId, taskIds, title, lifecycleState, archived }, { paseo }) => {
     const renamed = title !== undefined ? await renameLibraryDesign(key, slug, title) : null;
     const state = lifecycleState !== undefined ? await setLibraryDesignState(key, slug, lifecycleState) : null;
     const ref = designRef(key, slug);
@@ -800,7 +833,9 @@ export default function contribute(server: PluginServerContext) {
       ...(archived !== undefined ? { archived } : {}),
     });
     const linkIdx = await links.snapshotIndex().catch(() => null);
-    stateBus.emit([...(linkIdx?.spacesByDesign.get(ref) ?? []), "*"], "design");
+    const affectedSpaces = linkIdx?.spacesByDesign.get(ref) ?? [];
+    stateBus.emit([...affectedSpaces, "*"], "design");
+    for (const wsId of affectedSpaces) syncSpaceTaskStats(paseo, wsId);
     return {
       key,
       slug,
@@ -880,11 +915,13 @@ export default function contribute(server: PluginServerContext) {
   handle(bindWorkspaceRpc, async (input, { paseo }) => {
     const res = await launches.bind(input, paseo);
     stateBus.emit([input.workspaceId, "*"], "launch");
+    syncSpaceTaskStats(paseo, input.workspaceId);
     return res;
   });
   handle(bindNewNoteRpc, async (input, { paseo }) => {
     const res = await launches.bindNew(input, paseo);
     stateBus.emit([input.workspaceId, "*"], "launch");
+    syncSpaceTaskStats(paseo, input.workspaceId);
     return res;
   });
   handle(spaceDraftRpc, async ({ agentId, refine }, { paseo }) => {
@@ -895,9 +932,10 @@ export default function contribute(server: PluginServerContext) {
       ...(refine ? { analyze: input => new AnalyzeService(paseo, undefined, () => analysisAgent(paseo, INBOX_PROJECT_ID), analysisPrompt).analyze(input, 6_000) } : {}),
     });
   });
-  handle(unbindWorkspaceRpc, async ({ launchId }) => {
+  handle(unbindWorkspaceRpc, async ({ launchId }, { paseo }) => {
     const { workspaceId } = await launches.unbind(launchId);
     stateBus.emit(workspaceId ? [workspaceId, "*"] : "*", "launch");
+    syncSpaceTaskStats(paseo, workspaceId);
     return { ok: true as const };
   });
   handle(launchesRpc, async ({ revision, itemId }, { paseo }) => {
@@ -948,7 +986,13 @@ export default function contribute(server: PluginServerContext) {
     if (current && previous && current.kind === "task") {
       if (!previous.deletedAt && current.deletedAt) lifecycle.scheduleDelete(current.id, paseo);
       else if (previous.deletedAt && !current.deletedAt) lifecycle.scheduleRestore(current.id, paseo);
-      else if (!current.deletedAt && previous.status !== current.status) lifecycle.schedule(current.id, current.status, paseo);
+      else if (
+        !current.deletedAt
+        && previous.status !== current.status
+        && (current.status === "todo" || current.status === "doing" || current.status === "done")
+      ) {
+        lifecycle.schedule(current.id, current.status, paseo);
+      }
     }
     const [linkIdx, launchRes] = await Promise.all([
       links.snapshotIndex().catch(() => null),
@@ -958,6 +1002,7 @@ export default function contribute(server: PluginServerContext) {
     for (const wsId of linkIdx?.spacesByTask.get(result.itemId) ?? []) affected.add(wsId);
     for (const r of launchRes.records) if (r.workspaceId) affected.add(r.workspaceId);
     stateBus.emit([...affected], "board");
+    for (const wsId of affected) syncSpaceTaskStats(paseo, wsId);
     // A new card was already saved from local inference; the agent refines it afterwards, off this request.
     if (current && input.operation.type === "create" && input.operation.organize) {
       const scope: OrganizeScope = { title: false, workType: false, priority: false, pool: false, ...input.operation.organize };
@@ -974,11 +1019,13 @@ export default function contribute(server: PluginServerContext) {
   });
   ensureBeforeExitHook();
   return async () => {
+    unloading = true;
     for (const off of stopHooks.splice(0)) { try { off(); } catch { /* already released */ } }
     pendingPermissionRequestsByAgent.clear();
     pendingPermissionAgentsByWorkspace.clear();
     wake.stop();
     await reconciler.stop();
+    await Promise.allSettled([...pendingBackgroundOps]);
     stateBus.clear();
     await closeAllWatchers();
     await locales.ready.catch(() => undefined);

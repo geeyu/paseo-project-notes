@@ -1,13 +1,14 @@
-import { mkdir } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { AnalyzeInput, AnalyzeResult } from "../shared/analyze";
 import { inferFields, type InferResult } from "../shared/infer";
 import { renderTemplate, WorkflowError } from "../shared/workflows";
-import { pluginDataRoot } from "./store";
+import { paseoHome, pluginDataRoot } from "./store";
 import { DEFAULT_WORKFLOW_CONFIG } from "./workflows";
 import { loadLaunchOptions } from "./launch";
+import { budget, providerCatalog } from "./launch-presets";
 
 import { withTimeout } from "./timeout";
 import { t } from "../shared/text";
@@ -49,7 +50,12 @@ export interface AnalyzeAgentRequest {
   cwd: string;
   background: true;
   autoArchive: true;
-  config: { provider: string; modeId?: string; thinkingOptionId?: string };
+  config: {
+    provider: string;
+    modeId?: string;
+    thinkingOptionId?: string;
+    toolPolicy?: { preapproved: never[]; unmatched: "deny" };
+  };
   outputSchema: Record<string, unknown>;
   prompt: string;
 }
@@ -176,20 +182,129 @@ export class AnalyzeService {
   }
 }
 
-/** The first ready Agent profile of the note's project; a launch dialog's own pick never reaches the background job. */
+interface MetadataGenerationProviderEntry {
+  provider: string;
+  model?: string;
+  thinkingOptionId?: string;
+}
+
+function extractMetadataGenerationProviders(raw: unknown): MetadataGenerationProviderEntry[] {
+  if (!raw || typeof raw !== "object") return [];
+  const obj = raw as {
+    daemon?: { metadataGeneration?: { providers?: unknown } };
+    metadataGeneration?: { providers?: unknown };
+  };
+  const list = obj.daemon?.metadataGeneration?.providers ?? obj.metadataGeneration?.providers;
+  if (!Array.isArray(list)) return [];
+  const out: MetadataGenerationProviderEntry[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const entry = item as { provider?: unknown; model?: unknown; thinkingOptionId?: unknown };
+    if (typeof entry.provider !== "string" || !entry.provider.trim()) continue;
+    out.push({
+      provider: entry.provider.trim(),
+      ...(typeof entry.model === "string" && entry.model.trim() ? { model: entry.model.trim() } : {}),
+      ...(typeof entry.thinkingOptionId === "string" && entry.thinkingOptionId.trim()
+        ? { thinkingOptionId: entry.thinkingOptionId.trim() }
+        : {}),
+    });
+  }
+  return out;
+}
+
+async function readMetadataGenerationProviders(paseo: Paseo): Promise<MetadataGenerationProviderEntry[]> {
+  const api = paseo as unknown as {
+    config?: { get?: () => Promise<{ config?: unknown }> };
+    daemon?: { config?: unknown; getConfig?: () => Promise<unknown> };
+  };
+  try {
+    if (typeof api.config?.get === "function") {
+      const res = await api.config.get();
+      const fromConfig = extractMetadataGenerationProviders(res?.config ?? res);
+      if (fromConfig.length > 0) return fromConfig;
+    }
+  } catch { /* fallback below */ }
+  try {
+    if (api.daemon) {
+      const daemonCfg = typeof api.daemon.getConfig === "function" ? await api.daemon.getConfig() : api.daemon.config;
+      const fromDaemon = extractMetadataGenerationProviders(daemonCfg);
+      if (fromDaemon.length > 0) return fromDaemon;
+    }
+  } catch { /* fallback below */ }
+  try {
+    const disk: unknown = JSON.parse(await readFile(join(paseoHome(), "config.json"), "utf8"));
+    return extractMetadataGenerationProviders(disk);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Resolves a ready background analysis agent with 3-tier fallback so background AI organization
+ * works even when the user never manually configured `daemon.agentProfiles`:
+ * 1) Paseo daemon `metadataGeneration.providers` matching a ready provider
+ * 2) Configured `options.agents` preset matching a ready provider (validating `preset.model` against live models)
+ * 3) Any ready provider in `options.providers` with available models (preferring `isDefault` or first model)
+ */
 export async function resolveAnalysisAgent(paseo: Paseo, listProjects: ListProjects, projectId: string) {
   let options = await loadLaunchOptions(paseo, projectId, listProjects);
-  // 随手记 has no folder of its own; its analysis still runs in the plugin's own directory, so any project's
-  // provider catalogue can choose the agent.
+  // Inbox notes have no folder of their own; use the first registered Paseo project's provider catalog,
+  // or probe the plugin data directory directly when zero projects are registered.
   if (!options.project) {
-    const fallback = (await listProjects()).find(project => project.projectRootPath.trim());
-    if (!fallback) return undefined;
-    options = await loadLaunchOptions(paseo, fallback.projectId, listProjects);
+    const fallback = (await listProjects().catch(() => [])).find(project => project.projectRootPath.trim());
+    if (fallback) {
+      options = await loadLaunchOptions(paseo, fallback.projectId, listProjects);
+    } else if (paseo.providers && typeof paseo.providers.snapshot === "function") {
+      const fallbackDir = pluginDataRoot();
+      await mkdir(fallbackDir, { recursive: true }).catch(() => undefined);
+      const providers = await providerCatalog(paseo, fallbackDir, budget(12_000)).catch(() => []);
+      options = { ...options, providers };
+    }
   }
-  const preset = options.agents.find(agent => options.providers.some(provider => provider.id === agent.provider && provider.status === "ready" && provider.models.length > 0));
-  if (!preset) return undefined;
-  const provider = options.providers.find(value => value.id === preset.provider)!;
-  const model = preset.model ?? provider.models.find(value => value.isDefault)?.id ?? provider.models[0]?.id;
-  if (!model) return undefined;
-  return { provider: preset.provider, model, ...(preset.modeId ?? provider.defaultModeId ? { modeId: preset.modeId ?? provider.defaultModeId ?? undefined } : {}), ...(preset.thinkingOptionId ? { thinkingOptionId: preset.thinkingOptionId } : {}) };
+
+  const readyProviders = options.providers.filter(provider => provider.status === "ready" && provider.models.length > 0);
+  if (readyProviders.length === 0) return undefined;
+
+  const pickForProvider = (
+    provider: (typeof readyProviders)[number],
+    requestedModel?: string | null,
+    requestedModeId?: string | null,
+    requestedThinkingOptionId?: string | null,
+  ) => {
+    const modelEntry = (requestedModel ? provider.models.find(m => m.id === requestedModel) : undefined)
+      ?? provider.models.find(m => m.isDefault)
+      ?? provider.models[0];
+    if (!modelEntry) return undefined;
+    const modeId = requestedModeId ?? provider.defaultModeId ?? undefined;
+    const thinkingOptionId = requestedThinkingOptionId
+      && (modelEntry.thinkingOptions.length === 0 || modelEntry.thinkingOptions.some(opt => opt.id === requestedThinkingOptionId))
+      ? requestedThinkingOptionId
+      : undefined;
+    return {
+      provider: provider.id,
+      model: modelEntry.id,
+      ...(modeId ? { modeId } : {}),
+      ...(thinkingOptionId ? { thinkingOptionId } : {}),
+    };
+  };
+
+  // Tier 1: Paseo daemon metadataGeneration ready provider
+  const metaProviders = await readMetadataGenerationProviders(paseo);
+  for (const candidate of metaProviders) {
+    const provider = readyProviders.find(p => p.id === candidate.provider);
+    if (!provider) continue;
+    const picked = pickForProvider(provider, candidate.model, undefined, candidate.thinkingOptionId);
+    if (picked) return picked;
+  }
+
+  // Tier 2: Ready preset from options.agents with model validation
+  for (const preset of options.agents) {
+    const provider = readyProviders.find(p => p.id === preset.provider);
+    if (!provider) continue;
+    const picked = pickForProvider(provider, preset.model, preset.modeId, preset.thinkingOptionId);
+    if (picked) return picked;
+  }
+
+  // Tier 3: Fallback to the first ready provider's default or first model
+  return pickForProvider(readyProviders[0]!);
 }

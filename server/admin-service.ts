@@ -36,7 +36,7 @@ import {
   type TaskTransitionEvent,
 } from "./admin/read-queries";
 import { LinkStore } from "./links";
-import { SpaceChecklistStore } from "./space-checklist";
+import { PromptStore } from "./prompt-store";
 import { SpaceStore } from "./space-store";
 import type { WorkspaceStateBus } from "./state-bus";
 import { BoardStore, defaultStorageRoot, PLUGIN_ID, pluginDataRoot } from "./store";
@@ -50,17 +50,17 @@ export const PLUGIN_VERSION = "0.23.0";
  */
 export const ADMIN_TOOL_DESCRIPTIONS = {
   pm_overview:
-    "Read a real-time compact snapshot of the current Space (linked tasks & designs), projects, kanban counts, and active/pending-review designs. Call this first before creating tasks or designs to avoid duplicates and discover context.",
+    "Read a real-time compact snapshot of the current Space (project, hierarchical linked tasks & designs), projects, kanban counts, and active/pending-review designs. Call this first before creating tasks or designs to avoid duplicates and discover context.",
   pm_query:
-    "List and filter projects, repos, tasks, ideas, prompts, designs, spaces, links, reports, or active read-only shares.",
+    "List and filter projects, repos, tasks (WorkNodes with parentId/autoSummary/snapshot), ideas (inbox WorkNodes), global prompts, designs, spaces, links, reports, or active read-only shares.",
   pm_get:
-    "Read full details, body/manifest, Space live checklist & summaryDigest (`include: [\"checklist\"]`), workflow/decisions, open comments, reports, baseline/revision diff (`include: [\"diff\"]`, `diffFrom`, `diffTo`), and bidirectional links for one project, task, idea, prompt, design, or Space.",
+    "Read full details, body/manifest, task hierarchy (ancestors, children, progress rollup), Space task tree & linked designs, workflow/decisions, open comments, reports, baseline/revision diff (`include: [\"diff\"]`, `diffFrom`, `diffTo`), and bidirectional links for one project, task, idea, prompt, design, or Space.",
   pm_project:
-    "Create, update, bind code repositories to, or delete logical projects (pools). Projects may hold 0 repositories for pure planning/design domains. Refuses deleting a project with active tasks or linked designs (PROJECT_IN_USE).",
+    "Create, update, bind code repositories to, or delete logical projects (pools), or call `action: \"ensure_space\"` to bind/auto-create/switch the logical project of a Space (`confidence: \"high\"` auto-applies with a 1-click undo card; `\"low\"` emits a 1-click confirmation card when already bound elsewhere). Projects may hold 0 repositories for pure planning/design domains. Refuses deleting a project with active tasks or linked designs (PROJECT_IN_USE).",
   pm_task:
-    "Create, edit, transition kanban status (todo/doing/done), delete, or restore flat tasks, or manage a Space's live checklist (`action: \"checklist\"` with `checklistOp`: `list` | `add` | `toggle` | `promote_task` | `clear_done`). Supports immediate linking to designs (`linkDesignIds`) or the current Space (`bindCurrentSpace`), optimistic concurrency (`expectedRevision`), and idempotency (`requestId`).",
+    "Manage unified infinite-depth WorkNode tasks: `create` (supports `parentId`, `status: inbox|todo|doing|done`, `autoSummary`, `snapshot`, `linkDesignIds`; defaults `bindCurrentSpace=true` in active Paseo Spaces and auto-inherits project `poolId` from parent task or Space), `update` (supports `parentId` cycle-checked & `autoSummary`), `transition` (atomically updates `status` + `autoSummary` + `snapshot`), `reparent` (`mode: set_parent | promote | demote` with cycle guards), `delete`, and `restore`. Supports optimistic concurrency (`expectedRevision`) and idempotency (`requestId`).",
   pm_idea_prompt:
-    "Capture or archive ideas, promote an idea directly into a task (`idea_to_task`) or standalone design (`idea_to_design`), or create/update/render global prompt templates (`{{var}}`). Prompts are global and unaffected by project filters.",
+    "Capture or archive inbox WorkNode ideas (`idea_create` / `idea_archive`), promote an idea in-place to a `todo` task keeping the same UUID (`idea_to_task`, set `keepIdea=true` only to duplicate) or into a standalone design (`idea_to_design`), or manage and render decoupled global prompt templates (`{{var}}`) backed by PromptStore.",
   pm_link:
     "Link, unlink, or list M:N relationships in links.json (`space_project`, `design_task`, `design_project`, `design_space`, `space_task`, `idea_origin`), or run `sync_space_to_task` to attach all designs of a Space to a task without moving files.",
   design_create:
@@ -70,7 +70,7 @@ export const ADMIN_TOOL_DESCRIPTIONS = {
   design_check:
     "Run deterministic HTML5/CSS/SVG/a11y checks over a design's artboards and local stylesheets (offline self-containment, duplicate page chrome in diagram/spec, SVG geometry/overflow/crossing/overlap, unlabeled button controls, data-dc-id anchors, 390px phone reflow, APCA/WCAG/OKLCH token contrast, reduced-motion, font size >= 12px). Supports optional `categories` and `artboardId` filters. Fix all errors before submitting for review.",
   design_transition:
-    "Move a design to `in_review` (`submit_review`), start a revision (`start_revision`), or toggle manual archive (`archive` / `unarchive`). Agents cannot approve or lock baselines; only the user can.",
+    "Move a design to `in_review` (`submit_review`), start a revision (`start_revision`), mark `implementing` (`start_implementing`) or `delivered` (`mark_delivered`), or toggle manual archive (`archive` / `unarchive`). Agents cannot approve or lock baselines; only the user can.",
   design_share:
     "Publish a sanitized offline-ready read-only LAN/local share URL for a design, list active shares, or stop a running share.",
 } as const;
@@ -90,8 +90,10 @@ export interface AdminServiceDeps {
   taxonomy?: TaxonomyStore;
   links?: LinkStore;
   spaces?: SpaceStore;
-  checklists?: SpaceChecklistStore;
+  prompts?: PromptStore;
   stateBus?: WorkspaceStateBus;
+  launches?: { taskIdsForWorkspace(wsId: string): Promise<string[]> };
+  designs?: { statusForWorkspace(wsId: string, cwdKey?: string | null): Promise<{ count: number }> };
   onTaskDone?: (itemId: string) => Promise<void>;
   onTaskTransition?: (event: TaskTransitionEvent) => void;
   cliPath?: string | null;
@@ -130,29 +132,27 @@ export class AdminService {
   readonly taxonomy: TaxonomyStore;
   readonly links: LinkStore;
   readonly spaces: SpaceStore;
-  private _checklists?: SpaceChecklistStore;
-  private readonly stateBus?: WorkspaceStateBus;
+  readonly prompts: PromptStore;
   private readonly runtime: AdminRuntime;
 
   constructor(deps: AdminServiceDeps = {}) {
     this.env = deps.env ?? process.env;
+    const dataRoot = pluginDataRoot(this.env);
     this.boards = deps.boards ?? new BoardStore(defaultStorageRoot(this.env));
-    this.taxonomy = deps.taxonomy ?? new TaxonomyStore(pluginDataRoot(this.env));
+    this.taxonomy = deps.taxonomy ?? new TaxonomyStore(dataRoot);
     this.links = deps.links ?? new LinkStore({ env: this.env });
-    this.spaces = deps.spaces ?? new SpaceStore(pluginDataRoot(this.env));
-    this._checklists = deps.checklists;
-    this.stateBus = deps.stateBus;
-    const getChecklists = () => this.checklists;
+    this.spaces = deps.spaces ?? new SpaceStore(dataRoot);
+    this.prompts = deps.prompts ?? new PromptStore(dataRoot, this.boards);
     this.runtime = {
       env: this.env,
       boards: this.boards,
       taxonomy: this.taxonomy,
       links: this.links,
       spaces: this.spaces,
-      get checklists() {
-        return getChecklists();
-      },
+      prompts: this.prompts,
       stateBus: deps.stateBus,
+      launches: deps.launches,
+      designs: deps.designs,
       onTaskDone: deps.onTaskDone,
       onTaskTransition: deps.onTaskTransition,
       cliPath: deps.cliPath ?? null,
@@ -162,16 +162,6 @@ export class AdminService {
       resolvePluginDirs: deps.resolvePluginDirs ?? (async () => []),
       now: deps.now ?? Date.now,
     };
-  }
-
-  get checklists(): SpaceChecklistStore {
-    this._checklists ??= new SpaceChecklistStore({
-      env: this.env,
-      boards: this.boards,
-      links: this.links,
-      stateBus: this.stateBus,
-    });
-    return this._checklists;
   }
 
   /** Resolves `<key>/<slug>` or unique `<slug>` against the design library with symlink/traversal guards. */
