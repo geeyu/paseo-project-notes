@@ -73,7 +73,7 @@ export const fieldsSchema = z.object({
   due: dueSchema.nullable().optional(),
   tags: tagsSchema.optional(),
   source: sourceSchema.nullable().optional(),
-  /** The card this one is a subtask of. Validated against the same board: it must exist, not be trashed and not form a cycle. */
+  /** @deprecated Legacy field tolerated on read and flattened/cleared; flat tasks + Space live checklists replace sub-cards. */
   parentId: z.string().uuid().nullable().optional(),
   /** The pool (需求池) a task is filed under. Absent on tasks written before the library. */
   poolId: z.string().max(512).nullable().optional(),
@@ -88,6 +88,23 @@ export const fieldsSchema = z.object({
   lockedFields: z.array(lockableTaskFieldSchema).max(10).optional(),
   /** Live pointer-only engineering handover snapshot kept in sync with reality. */
   snapshot: taskSnapshotSchema.nullable().optional(),
+  /** Actor that last changed this task's status or summary. */
+  lastActor: z.enum(["user", "reconciler", "agent"]).optional(),
+  /** Compact 1-line automatic summary surfaced on flat task cards without overwriting `body`. */
+  autoSummary: z.string().max(300).optional(),
+  /** Last automatic status transition, enabling 1-click undo + automatic status lock. */
+  lastAutoTransition: z.object({
+    from: statusSchema,
+    to: statusSchema,
+    at: z.string(),
+    reason: z.string().max(300),
+  }).nullable().optional(),
+  /** Idempotency cursor for background reconciliation. */
+  reconcileCursor: z.object({
+    turnId: z.string().max(160).optional(),
+    headCommit: z.string().max(64).optional(),
+    at: z.string(),
+  }).optional(),
 });
 export const noteVersionSchema = fieldsSchema.extend({
   revision: z.number().int().positive(),

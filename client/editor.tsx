@@ -19,7 +19,26 @@ import { FieldLabel, FormField, MARK_HUES, StatusSegmented, WORK_TYPES, WORK_TYP
 import { AgentPickerList } from "./agent-picker";
 
 export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
-export function editorFor(item: BoardItem): Editor { return { original: item, projectId: item.projectId, fields: { ...item, parentId: item.parentId ?? null, poolId: item.poolId ?? null } }; }
+export function editorFor(item: BoardItem): Editor {
+  return {
+    original: item,
+    projectId: item.projectId,
+    fields: {
+      kind: item.kind,
+      title: item.title,
+      body: item.body,
+      status: item.status,
+      priority: item.priority,
+      pinned: item.pinned,
+      ...(item.due !== undefined ? { due: item.due } : {}),
+      ...(item.tags !== undefined ? { tags: item.tags } : {}),
+      ...(item.source !== undefined ? { source: item.source } : {}),
+      poolId: item.poolId ?? null,
+      ...(item.repoId !== undefined ? { repoId: item.repoId } : {}),
+      ...(item.workType ? { workType: item.workType } : {}),
+    },
+  };
+}
 
 const AvoidView = (KeyboardAvoidingView ?? View) as typeof KeyboardAvoidingView;
 const TITLE_HINTS: Record<NoteKind, string> = { get task() { return t("editor.taskTitleHint"); }, get prompt() { return t("editor.promptTitleHint"); }, get idea() { return t("editor.ideaTitleHint"); } };
@@ -29,10 +48,8 @@ const BODY_HINTS: Record<NoteKind, string> = { get task() { return t("editor.tas
  * New / edit form for a bounded sheet body (Modal.Content scrollable={false}): the fields scroll on their own and
  * 保存 stays pinned — above the keyboard on phones, in the footer on desktop. The project is fixed after creation.
  */
-export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null, busy, compact, error, changedElsewhere, pools = [], repos = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCopyDraft, onLoadLatest }: {
+export function EditorForm({ theme, hostId, editor, poolName, busy, compact, error, changedElsewhere, pools = [], repos = [], onFiling, onManage, defaultRepo, onCancel, onSave, onStart, onCopyDraft, onLoadLatest }: {
   theme: PluginTheme; hostId: string; editor: Editor; poolName?: string; busy: boolean; compact: boolean; error: string | null; changedElsewhere: boolean;
-  /** The card this draft is a subtask of, shown above the fields; null for a root card. */
-  parentTitle?: string | null;
   /** The library: a task is filed under one pool; the Paseo project only matters at launch. */
   pools?: readonly { id: string; name: string; repoIds?: readonly string[] }[];
   /** The repositories this note may start in: the pool's bound list, or the one fallback when it has none. */
@@ -189,17 +206,13 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
     {error ? <Banner theme={theme} tone="danger" message={t("editor.errorDraftKept", { error })} /> : null}
   </View> : null;
   const bar = { gap: space.md, paddingHorizontal: space.xl, paddingVertical: space.md, borderColor: colors.surface2 };
-  const bodyField = <FormField theme={theme} label={t("editor.body")} value={fields.body} onChangeText={body => update({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 96 : 140} maxHeight={compact ? 300 : undefined} placeholder={compact && creating && fields.kind === "task" ? t("editor.mobileBodyHintTask") : BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
+  const bodyField = <FormField theme={theme} compact={compact} label={t("editor.body")} value={fields.body} onChangeText={body => update({ body })} maxLength={32000} editable={!busy} multiline grow={!compact} minHeight={compact ? 96 : 140} maxHeight={compact ? 300 : undefined} placeholder={compact && creating && fields.kind === "task" ? t("editor.mobileBodyHintTask") : BODY_HINTS[fields.kind]} onPasteFiles={paste} onSelectionChange={(start, end) => { caret.current = { start, end }; }}
     below={imageStrip}
     footer={pasting ? { text: t("editor.imagePasting") } : pasteNotice ? { text: pasteNotice, tone: "danger" } : compact ? null : { text: t("editor.imageHint") }}
     corner={canPickFiles() ? <IconButton theme={theme} icon="Plus" label={t("editor.attach")} disabled={busy || pasting} onPress={() => void attach()} /> : undefined} />;
   return <AvoidView behavior={Platform?.OS === "ios" ? "padding" : undefined} style={{ flex: 1, minHeight: 0 }}>
     {compact && banners ? <View style={[bar, { borderBottomWidth: hairline }]}>{banners}</View> : null}
     <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, gap: compact ? space.sm + 2 : space.lg, padding: compact ? space.md : space.xl }}>
-      {parentTitle ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, minHeight: 24 }}>
-        <Icon name="Layers" size={14} color={colors.foregroundMuted} />
-        <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("editor.childOf", { title: parentTitle })}</Text>
-      </View> : null}
       {creating && fields.kind === "task" ? <View style={{ gap: space.xs }}>
         <View style={{ flexDirection: "row", padding: 3, gap: space.xxs, alignSelf: "stretch", borderRadius: radius.md, backgroundColor: colors.surface2 }}>
           {([
@@ -208,14 +221,14 @@ export function EditorForm({ theme, hostId, editor, poolName, parentTitle = null
           ] as const).map(option => <Pressable key={option.key} accessibilityRole="tab" accessibilityState={{ selected: option.active }} aria-selected={option.active}
             testID={option.key === "design" ? "editor-design-first" : undefined}
             onPress={() => { if (!busy) setDesignFirst(option.key === "design"); }}
-            style={({ pressed }) => ({ flex: 1, minHeight: 34, alignItems: "center", justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm,
+            style={({ pressed }) => ({ flex: 1, minHeight: compact ? 44 : 34, alignItems: "center", justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm,
               backgroundColor: option.active ? colors.surface0 : pressed ? colors.surface1 : "transparent", borderWidth: option.active ? hairline : 0, borderColor: colors.border })}>
             <Text numberOfLines={1} style={{ color: option.active ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: option.active ? "600" : "400" }}>{option.label}</Text>
           </Pressable>)}
         </View>
         <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, lineHeight: 16 }}>{t(designFirst ? "editor.designFirstHint" : "editor.directStartHint")}</Text>
       </View> : null}
-      <FormField theme={theme} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={creating ? t("editor.optionalTitlePlaceholder") : TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />
+      <FormField theme={theme} compact={compact} label={t("editor.title")} value={fields.title} onChangeText={title => update({ title })} maxLength={160} editable={!busy} placeholder={creating ? t("editor.optionalTitlePlaceholder") : TITLE_HINTS[fields.kind]} onSubmitEditing={canSave ? () => onSave(latest.current.fields) : undefined} />
       {bodyField}
       {fields.kind === "task" ? <View style={{ borderRadius: radius.lg, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
         <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, gap: space.xs }}>

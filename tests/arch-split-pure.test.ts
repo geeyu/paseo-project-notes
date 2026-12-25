@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { BoardItem, BoardProject } from "../shared/board";
 import {
-  boardViewFlags, compareItems, computeStats, createProjectLookup, inferDraftFields, rootDraft, selectScopedItems, subtaskDraft,
+  boardViewFlags, compareItems, computeStats, createProjectLookup, inferDraftFields, rootDraft, selectScopedItems,
 } from "../client/board-selectors";
 import { approveDesignRpc, createRequestId, handoffDesignRpc, resolveDecisionRpc, syncRevisionToDevRpc } from "../client/canvas/workflow-actions";
 import type { CallRpc } from "../client/canvas/types";
@@ -41,16 +41,14 @@ describe("board selectors", () => {
     expect(flags).toEqual({ boardView: true, mobileBoard: false, showPool: true, activePoolId: null });
   });
 
-  it("infers local fields only for new cards and keeps subtask type inheritance", () => {
+  it("infers local fields only for new cards and creates flat root drafts", () => {
     const inferred = inferDraftFields({
       creating: true, pools: [{ id: "p1", name: "产品", color: "blue", repoIds: [] }] as never, knownTags: [],
-      fields: { kind: "task", status: "todo", title: "", body: "修一个线上 bug：登录按钮错位", priority: "normal", pinned: false, parentId: null, poolId: null, workType: "requirement" },
+      fields: { kind: "task", status: "todo", title: "", body: "修一个线上 bug：登录按钮错位", priority: "normal", pinned: false, poolId: null, workType: "requirement" },
     });
     expect(inferred.fill.title).toBe(true);
     expect(inferred.fill.workType).toBe(true);
     expect(inferred.fields.workType).toBe("bug");
-    const subtask = subtaskDraft(task({ id: "parent", projectId: "proj", poolId: "pool", workType: "requirement", repoId: "repo" }), () => null);
-    expect(subtask.fields).toMatchObject({ parentId: "parent", poolId: "pool", workType: "requirement", repoId: "repo", status: "todo" });
     const root = rootDraft({ kind: "idea", status: "todo", filedPool: null, defaultProjectId: "__inbox__", projects: [], defaultRepoFor: () => null });
     expect(root.projectId).toBe("__inbox__");
     expect(root.fields.repoId).toBeNull();

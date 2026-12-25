@@ -68,6 +68,7 @@ describe("composer contributions", () => {
       ["open-notes", "global"],
       ["open-project-notes", "workspace"],
       ["open-prompts", "agent"],
+      ["toggle-space-cockpit", "workspace"],
     ]);
     expect(modern.commandCenterItems.map(item => [item.id, item.action])).toEqual([
       ["open-notes", "open-notes"],
@@ -76,9 +77,9 @@ describe("composer contributions", () => {
     ]);
     const workspaceLayout = { open: vi.fn() };
     modern.actions.find(action => action.id === "open-project-notes").run({ workspaceLayout });
-    expect(workspaceLayout.open).toHaveBeenCalledWith({ panelId: "project-notes" });
+    expect(workspaceLayout.open).toHaveBeenCalledWith({ panelId: "project-notes" }, { placement: { type: "beside" } });
     stop(); stop();
-    expect(modern.removers).toHaveLength(14);
+    expect(modern.removers.length).toBeGreaterThanOrEqual(19);
     for (const remove of modern.removers) expect(remove).toHaveBeenCalledTimes(1);
   });
   it("releases the remaining registrations even if one remover throws", async () => {

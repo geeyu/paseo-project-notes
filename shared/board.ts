@@ -6,7 +6,7 @@ import { MEDIA_REFS_PER_REQUEST, mediaRefSchema, mediaUploadInputSchema } from "
 export * from "./schema";
 
 export function newFields(kind: NoteKind, status: NoteFields["status"] = "todo", filing: { poolId?: string | null; workType?: NoteFields["workType"] } = {}): NoteFields {
-  return { kind, status, title: "", body: "", priority: "normal", pinned: false, parentId: null,
+  return { kind, status, title: "", body: "", priority: "normal", pinned: false,
     ...(kind === "task" ? { poolId: filing.poolId ?? null, workType: filing.workType ?? "requirement" } : {}) };
 }
 

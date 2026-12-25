@@ -36,6 +36,7 @@ import {
   type TaskTransitionEvent,
 } from "./admin/read-queries";
 import { LinkStore } from "./links";
+import { SpaceChecklistStore } from "./space-checklist";
 import { SpaceStore } from "./space-store";
 import type { WorkspaceStateBus } from "./state-bus";
 import { BoardStore, defaultStorageRoot, PLUGIN_ID, pluginDataRoot } from "./store";
@@ -53,15 +54,15 @@ export const ADMIN_TOOL_DESCRIPTIONS = {
   pm_query:
     "List and filter projects, repos, tasks, ideas, prompts, designs, spaces, links, reports, or active read-only shares.",
   pm_get:
-    "Read full details, body/manifest, workflow/decisions, open comments, reports, baseline/revision diff (`include: [\"diff\"]`, `diffFrom`, `diffTo`), and bidirectional links for one project, task, idea, prompt, design, or Space.",
+    "Read full details, body/manifest, Space live checklist & summaryDigest (`include: [\"checklist\"]`), workflow/decisions, open comments, reports, baseline/revision diff (`include: [\"diff\"]`, `diffFrom`, `diffTo`), and bidirectional links for one project, task, idea, prompt, design, or Space.",
   pm_project:
     "Create, update, bind code repositories to, or delete logical projects (pools). Projects may hold 0 repositories for pure planning/design domains. Refuses deleting a project with active tasks or linked designs (PROJECT_IN_USE).",
   pm_task:
-    "Create, edit, transition kanban status (todo/doing/done), delete, or restore tasks. Supports immediate linking to designs (`linkDesignIds`) or the current Space (`bindCurrentSpace`), optimistic concurrency (`expectedRevision`), and idempotency (`requestId`).",
+    "Create, edit, transition kanban status (todo/doing/done), delete, or restore flat tasks, or manage a Space's live checklist (`action: \"checklist\"` with `checklistOp`: `list` | `add` | `toggle` | `promote_task` | `clear_done`). Supports immediate linking to designs (`linkDesignIds`) or the current Space (`bindCurrentSpace`), optimistic concurrency (`expectedRevision`), and idempotency (`requestId`).",
   pm_idea_prompt:
     "Capture or archive ideas, promote an idea directly into a task (`idea_to_task`) or standalone design (`idea_to_design`), or create/update/render global prompt templates (`{{var}}`). Prompts are global and unaffected by project filters.",
   pm_link:
-    "Link, unlink, or list M:N relationships in links.json (`design_task`, `design_project`, `design_space`, `space_task`, `idea_origin`), or run `sync_space_to_task` to attach all designs of a Space to a task without moving files.",
+    "Link, unlink, or list M:N relationships in links.json (`space_project`, `design_task`, `design_project`, `design_space`, `space_task`, `idea_origin`), or run `sync_space_to_task` to attach all designs of a Space to a task without moving files.",
   design_create:
     "Create a standalone or linked design (`archetype`: `diagram` for single SVG/flowchart/ER, `spec` for architecture/DB/API, `ui` for interactive screens; optional `theme` preset and spatial `connections`/`storyOrder`) in an independent `dsn-<id>` folder inside the plugin library. Does NOT require a task or repository; automatically binds to the current Space (`bindCurrentSpace=true`) so it appears immediately in the chat footer. NEVER create a `design/` folder inside a business repository.",
   design_mutate:
@@ -89,6 +90,7 @@ export interface AdminServiceDeps {
   taxonomy?: TaxonomyStore;
   links?: LinkStore;
   spaces?: SpaceStore;
+  checklists?: SpaceChecklistStore;
   stateBus?: WorkspaceStateBus;
   onTaskDone?: (itemId: string) => Promise<void>;
   onTaskTransition?: (event: TaskTransitionEvent) => void;
@@ -128,6 +130,8 @@ export class AdminService {
   readonly taxonomy: TaxonomyStore;
   readonly links: LinkStore;
   readonly spaces: SpaceStore;
+  private _checklists?: SpaceChecklistStore;
+  private readonly stateBus?: WorkspaceStateBus;
   private readonly runtime: AdminRuntime;
 
   constructor(deps: AdminServiceDeps = {}) {
@@ -136,12 +140,18 @@ export class AdminService {
     this.taxonomy = deps.taxonomy ?? new TaxonomyStore(pluginDataRoot(this.env));
     this.links = deps.links ?? new LinkStore({ env: this.env });
     this.spaces = deps.spaces ?? new SpaceStore(pluginDataRoot(this.env));
+    this._checklists = deps.checklists;
+    this.stateBus = deps.stateBus;
+    const getChecklists = () => this.checklists;
     this.runtime = {
       env: this.env,
       boards: this.boards,
       taxonomy: this.taxonomy,
       links: this.links,
       spaces: this.spaces,
+      get checklists() {
+        return getChecklists();
+      },
       stateBus: deps.stateBus,
       onTaskDone: deps.onTaskDone,
       onTaskTransition: deps.onTaskTransition,
@@ -152,6 +162,16 @@ export class AdminService {
       resolvePluginDirs: deps.resolvePluginDirs ?? (async () => []),
       now: deps.now ?? Date.now,
     };
+  }
+
+  get checklists(): SpaceChecklistStore {
+    this._checklists ??= new SpaceChecklistStore({
+      env: this.env,
+      boards: this.boards,
+      links: this.links,
+      stateBus: this.stateBus,
+    });
+    return this._checklists;
   }
 
   /** Resolves `<key>/<slug>` or unique `<slug>` against the design library with symlink/traversal guards. */

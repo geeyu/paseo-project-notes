@@ -50,7 +50,7 @@ let sequence = 0;
 const nextUuid = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, "0")}`;
 const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-function note(projectId, kind, title, body, { status = "todo", high = false, pinned = false, updated = hours(1), created, deleted = null, parentId = null, workType, origin, lockedFields, snapshot } = {}) {
+function note(projectId, kind, title, body, { status = "todo", high = false, pinned = false, updated = hours(1), created, deleted = null, workType, origin, lockedFields, snapshot, lastActor, autoSummary, lastAutoTransition } = {}) {
   return {
     id: nextUuid(),
     projectId,
@@ -65,11 +65,13 @@ function note(projectId, kind, title, body, { status = "todo", high = false, pin
     updatedAt: updated,
     deletedAt: deleted,
     completedAt: status === "done" ? updated : null,
-    parentId,
     ...(workType ? { workType } : {}),
     ...(origin ? { origin } : {}),
     ...(lockedFields ? { lockedFields } : {}),
     ...(snapshot ? { snapshot } : {}),
+    ...(lastActor ? { lastActor } : {}),
+    ...(autoSummary ? { autoSummary } : {}),
+    ...(lastAutoTransition ? { lastAutoTransition } : {}),
   };
 }
 
@@ -83,6 +85,7 @@ const seed = isEn
         status: "doing",
         updated: minutes(40),
         workType: "bug",
+        autoSummary: "Added HTTP 429/503 telemetry; next: ship jittered backoff in pull worker",
         snapshot: {
           updatedAt: minutes(12),
           goal: "Eliminate intermittent nightly image-pull failures with structured retry telemetry and jittered backoff.",
@@ -108,7 +111,21 @@ const seed = isEn
           source: "reconciler",
         },
       }),
-      note("prj_monitor", "task", "Rewrite alert severity tiers for infra-monitor", "P0 pages on-call immediately, P1 posts to the ops channel, and P2 aggregates into the daily digest.", { status: "doing", pinned: true, updated: hours(5), workType: "bug", origin: "auto" }),
+      note("prj_monitor", "task", "Rewrite alert severity tiers for infra-monitor", "P0 pages on-call immediately, P1 posts to the ops channel, and P2 aggregates into the daily digest.", {
+        status: "doing",
+        pinned: true,
+        updated: hours(5),
+        workType: "bug",
+        origin: "auto",
+        lastActor: "reconciler",
+        autoSummary: "3 alert-tier files modified on branch; auto-promoted to In progress",
+        lastAutoTransition: {
+          from: "todo",
+          to: "doing",
+          at: minutes(18),
+          reason: "Workspace coding activity detected (3 files changed)",
+        },
+      }),
       note("prj_release", "task", "Run v2.4 production release & rollback drill", "", { status: "done", updated: days(4), workType: "requirement" }),
       note("prj_web", "task", "Fix product grid column width on landscape iPad", "Three columns collapsed at 1024px viewport width, clipping product titles to a single line.", { status: "done", updated: days(6), workType: "bug" }),
       note("prj_web", "task", "Document CLI --json output schema", "", { status: "done", updated: days(8), workType: "chore" }),
@@ -135,6 +152,7 @@ const seed = isEn
         status: "doing",
         updated: minutes(40),
         workType: "bug",
+        autoSummary: "已补齐 429/503 重试观测日志，下一步落地指数退避",
         snapshot: {
           updatedAt: minutes(12),
           goal: "通过结构化重试日志与抖动退避策略，根治 release-pipeline 夜间拉取镜像偶发失败。",
@@ -160,7 +178,21 @@ const seed = isEn
           source: "reconciler",
         },
       }),
-      note("prj_monitor", "task", "重写 infra-monitor 的告警分级", "P0 直接电话，P1 发到值班群，P2 只进日报。", { status: "doing", pinned: true, updated: hours(5), workType: "bug", origin: "auto" }),
+      note("prj_monitor", "task", "重写 infra-monitor 的告警分级", "P0 直接电话，P1 发到值班群，P2 只进日报。", {
+        status: "doing",
+        pinned: true,
+        updated: hours(5),
+        workType: "bug",
+        origin: "auto",
+        lastActor: "reconciler",
+        autoSummary: "检测到 3 个告警分级文件变更，已自动推进为进行中",
+        lastAutoTransition: {
+          from: "todo",
+          to: "doing",
+          at: minutes(18),
+          reason: "工作区已有代码改动（3 个文件），自动推进为进行中",
+        },
+      }),
       note("prj_release", "task", "v2.4 发版与回滚演练", "", { status: "done", updated: days(4), workType: "requirement" }),
       note("prj_web", "task", "修复商品网格在 iPad 横屏下的列宽", "三列在 1024 px 宽时被挤压，商品标题只剩一行。", { status: "done", updated: days(6), workType: "bug" }),
       note("prj_web", "task", "补齐 CLI 的 --json 输出文档", "", { status: "done", updated: days(8), workType: "chore" }),
@@ -179,14 +211,14 @@ const seed = isEn
       note("prj_docs", "prompt", "英文周报模板", "Summarize this week's progress in three bullet points…", { updated: days(20), deleted: days(7) }),
     ];
 
-// Subtask under the retry task so preview covers subtask badge, parent trail, and child list.
+// Flat follow-up task for checkout timeout copy (flat tasks + Space live checklists replace sub-cards).
 seed.push(
   note(
     "prj_web",
     "task",
     pick("Write distinct copy for timeout vs offline errors", "补齐弱网重试的失败提示文案"),
     pick("Differentiate \"Request timed out\" from \"No internet connection\" in the top banner, each with a clear next action.", "顶部提示区分「等待超时」和「是否未连上网络」，各自给出下一步。"),
-    { parentId: seed[0].id, updated: minutes(30), workType: "requirement" },
+    { updated: minutes(30), workType: "requirement" },
   ),
 );
 
@@ -445,6 +477,319 @@ const previewSpaces = scenario === "empty" ? [] : [
 const previewSpaceLog = scenario === "empty" ? [] : [
   { at: days(4), workspaceId: "wks_agent_93be10", key: "pool:prj_release:v24", reason: "tasks-finished", archivedPages: 1 },
 ];
+
+// ── Zero-Burden Space Live Checklists & Project Overrides ───────────────────────────────────────────────
+let checklistSeq = 100;
+const spacePoolOverrides = new Map();
+const spaceChecklists = new Map();
+
+function computeChecklistStatsLocal(file) {
+  let open = 0;
+  let done = 0;
+  let suggested = 0;
+  for (const item of file.items) {
+    if (item.kind === "suggested") {
+      if (!item.done) suggested += 1;
+      continue;
+    }
+    if (item.done) done += 1;
+    else open += 1;
+  }
+  return { open, done, suggested, updatedAt: file.updatedAt };
+}
+
+function emptyChecklistFile(workspaceId) {
+  return {
+    version: 1,
+    revision: 0,
+    workspaceId,
+    updatedAt: "1970-01-01T00:00:00.000Z",
+    archivedAt: null,
+    summaryDigest: null,
+    items: [],
+  };
+}
+
+function getOrCreateChecklist(workspaceId) {
+  let file = spaceChecklists.get(workspaceId);
+  if (!file) {
+    file = emptyChecklistFile(workspaceId);
+    spaceChecklists.set(workspaceId, file);
+  }
+  return file;
+}
+
+if (scenario !== "empty") {
+  spaceChecklists.set("wks_agent_7c21e0", {
+    version: 1,
+    revision: 3,
+    workspaceId: "wks_agent_7c21e0",
+    updatedAt: minutes(8),
+    archivedAt: null,
+    summaryDigest: {
+      text: pick(
+        "Registry 429/503 telemetry landed; next step is capped exponential backoff and 20-build soak verification.",
+        "镜像仓库 429/503 观测日志已落地，下一步推进抖动指数退避与 20 轮夜间回归。",
+      ),
+      turnId: "turn-rel-12",
+      headCommit: "b2c3d4e",
+      at: minutes(8),
+    },
+    items: [
+      {
+        id: "chk-rel-1",
+        text: pick("Verify registry 429 retry jitter in staging logs", "在测试环境核对镜像仓库 429 抖动退避日志"),
+        done: false,
+        locked: true,
+        source: "user",
+        kind: "item",
+        promotedTaskId: null,
+        createdAt: minutes(45),
+        updatedAt: minutes(45),
+        lastTurnId: null,
+      },
+      {
+        id: "chk-rel-2",
+        text: pick("Add 20-build nightly soak assertion to CI pipeline", "补充连续 20 轮夜间构建回归断言"),
+        done: false,
+        locked: false,
+        source: "agent",
+        kind: "item",
+        promotedTaskId: null,
+        createdAt: minutes(20),
+        updatedAt: minutes(20),
+        lastTurnId: "turn-rel-12",
+      },
+      {
+        id: "chk-rel-3",
+        text: pick("Emit structured status codes in pull worker", "在拉取 worker 输出结构化状态码日志"),
+        done: true,
+        locked: true,
+        source: "user",
+        kind: "item",
+        promotedTaskId: null,
+        createdAt: hours(2),
+        updatedAt: minutes(30),
+        lastTurnId: null,
+      },
+      {
+        id: "chk-rel-4",
+        text: pick("Double-check fallback timeout stays 15s in runbook", "核对 runbook 中的超时降级阈值仍为 15 秒"),
+        done: false,
+        locked: false,
+        source: "reconciler",
+        kind: "suggested",
+        promotedTaskId: null,
+        createdAt: minutes(8),
+        updatedAt: minutes(8),
+        lastTurnId: "turn-rel-12",
+      },
+    ],
+  });
+  spaceChecklists.set("wks_agent_51d2a4", {
+    version: 1,
+    revision: 2,
+    workspaceId: "wks_agent_51d2a4",
+    updatedAt: minutes(5),
+    archivedAt: null,
+    summaryDigest: {
+      text: pick(
+        "Rewrote P0/P1/P2 alert tiers across 3 monitor modules; waiting on approval to run webhook smoke test.",
+        "已完成 3 个告警分级模块改动，等待审批后执行值班通道冒烟测试。",
+      ),
+      turnId: "turn-mon-05",
+      headCommit: "a9f8e7d",
+      at: minutes(5),
+    },
+    items: [
+      {
+        id: "chk-mon-1",
+        text: pick("Verify P0 alert triggers on-call webhook escalation", "核对 P0 告警触发值班电话通道"),
+        done: false,
+        locked: true,
+        source: "user",
+        kind: "item",
+        promotedTaskId: null,
+        createdAt: minutes(25),
+        updatedAt: minutes(25),
+        lastTurnId: null,
+      },
+      {
+        id: "chk-mon-2",
+        text: pick("Confirm P2 daily digest cutoff at 09:00 UTC", "确认 P2 日报汇总截断时间为每日 09:00"),
+        done: false,
+        locked: false,
+        source: "reconciler",
+        kind: "decision_pin",
+        promotedTaskId: null,
+        createdAt: minutes(5),
+        updatedAt: minutes(5),
+        lastTurnId: "turn-mon-05",
+      },
+    ],
+  });
+}
+
+function resolveSpacePoolId(workspaceId, fallback = null) {
+  if (spacePoolOverrides.has(workspaceId)) return spacePoolOverrides.get(workspaceId);
+  const matched = previewSpaces.find(space => space.entry.workspaceId === workspaceId);
+  return matched?.entry.poolId ?? fallback;
+}
+
+function buildSpaceInbox(input = {}) {
+  const filterPoolId = input?.poolId ?? null;
+  const filterWorkspaceId = input?.workspaceId ?? null;
+  const poolNameById = new Map(taxonomy.pools.map(pool => [pool.id, pool.name]));
+  const allTasks = [...boards.values()].flatMap(b => b.items).filter(item => item.deletedAt === null && item.kind === "task");
+  const scopedTasks = filterPoolId ? allTasks.filter(item => (item.poolId ?? item.projectId) === filterPoolId) : allTasks;
+
+  const needsYou = [];
+  if (scenario !== "empty") {
+    const monPoolId = resolveSpacePoolId("wks_agent_51d2a4", "prj_monitor");
+    if ((!filterPoolId || monPoolId === filterPoolId) && (!filterWorkspaceId || filterWorkspaceId === "wks_agent_51d2a4")) {
+      needsYou.push({
+        id: "ny-perm-51d2a4",
+        kind: "permission",
+        title: pick("Approval needed · Rewrite alert severity tiers", "等待审批 · 重写 infra-monitor 的告警分级"),
+        subtitle: poolNameById.get(monPoolId) ?? pick("Observability", "监控"),
+        workspaceId: "wks_agent_51d2a4",
+        agentId: "agent_51d2a4",
+        itemId: uuid(6),
+        poolId: monPoolId,
+        count: 1,
+        at: minutes(2),
+      });
+    }
+    for (const design of previewDesigns) {
+      if (design.archived) continue;
+      if (filterPoolId && design.poolId !== filterPoolId) continue;
+      if (filterWorkspaceId) continue;
+      const wf = getWorkflowFor(design);
+      const openDecisions = wf.decisions.filter(d => d.status === "open").length;
+      if (wf.state === "in_review" || openDecisions > 0) {
+        needsYou.push({
+          id: `ny-design-${design.slug}`,
+          kind: openDecisions > 0 ? "decision" : "design_review",
+          title: openDecisions > 0
+            ? pick(`Design review · ${design.title} (${openDecisions} decisions)`, `设计待确认 · ${design.title}（${openDecisions} 项待拍板）`)
+            : pick(`Design review · ${design.title}`, `设计待确认 · ${design.title}`),
+          subtitle: design.poolName ?? (design.poolId ? poolNameById.get(design.poolId) : undefined),
+          designKey: design.key,
+          designSlug: design.slug,
+          itemId: design.noteId ?? null,
+          poolId: design.poolId ?? null,
+          ...(openDecisions > 0 ? { count: openDecisions } : {}),
+          at: design.updatedAt ?? design.createdAt,
+        });
+      } else if (design.needsDevSync) {
+        needsYou.push({
+          id: `ny-sync-${design.slug}`,
+          kind: "dev_sync",
+          title: pick(`Sync baseline · ${design.title}`, `待同步基线 · ${design.title}`),
+          subtitle: design.poolName ?? (design.poolId ? poolNameById.get(design.poolId) : undefined),
+          designKey: design.key,
+          designSlug: design.slug,
+          itemId: design.noteId ?? null,
+          poolId: design.poolId ?? null,
+          at: design.updatedAt ?? design.createdAt,
+        });
+      }
+    }
+  }
+
+  const workspaceIds = new Set(previewSpaces.map(space => space.entry.workspaceId));
+  for (const wsId of spaceChecklists.keys()) workspaceIds.add(wsId);
+
+  const spaces = [];
+  for (const workspaceId of workspaceIds) {
+    if (filterWorkspaceId && workspaceId !== filterWorkspaceId) continue;
+    const panelSpace = previewSpaces.find(space => space.entry.workspaceId === workspaceId);
+    const poolId = resolveSpacePoolId(workspaceId, panelSpace?.entry.poolId ?? null);
+    if (filterPoolId && poolId !== filterPoolId) continue;
+    const checklist = spaceChecklists.get(workspaceId) ?? emptyChecklistFile(workspaceId);
+    const stats = computeChecklistStatsLocal(checklist);
+    const primaryPage = panelSpace?.pages[0];
+    const linkedTaskIds = new Set((panelSpace?.tasks ?? []).map(entry => entry.itemId));
+    for (const item of checklist.items) {
+      if (item.promotedTaskId) linkedTaskIds.add(item.promotedTaskId);
+    }
+    const linkedTasks = [...linkedTaskIds]
+      .map(id => allTasks.find(task => task.id === id))
+      .filter(Boolean)
+      .map(task => ({
+        projectId: task.projectId,
+        itemId: task.id,
+        title: task.title,
+        status: task.status,
+        ...(task.autoSummary ? { autoSummary: task.autoSummary } : {}),
+        ...(task.lastActor ? { lastActor: task.lastActor } : {}),
+        hasUndo: Boolean(task.lastAutoTransition && task.lastActor === "reconciler"),
+      }));
+    const linkedDesigns = previewDesigns
+      .filter(design => !design.archived && design.noteId && linkedTaskIds.has(design.noteId))
+      .map(design => {
+        const wf = getWorkflowFor(design);
+        return {
+          key: design.key,
+          slug: design.slug,
+          title: design.title,
+          lifecycleState: wf.state,
+          openDecisions: wf.decisions.filter(d => d.status === "open").length,
+          needsDevSync: Boolean(design.needsDevSync),
+        };
+      });
+    spaces.push({
+      workspaceId,
+      title: panelSpace?.entry.title ?? workspaceId,
+      projectId: panelSpace?.entry.projectId ?? poolId,
+      poolId,
+      poolName: poolId ? (poolNameById.get(poolId) ?? null) : null,
+      agentId: primaryPage?.agentId ?? null,
+      agentStatus: primaryPage?.liveStatus ?? "idle",
+      attention: workspaceId === "wks_agent_51d2a4" ? "permission" : null,
+      archived: panelSpace?.entry.state === "archived",
+      checklistOpen: stats.open,
+      checklistDone: stats.done,
+      checklistSuggested: stats.suggested,
+      summaryDigest: checklist.summaryDigest ? structuredClone(checklist.summaryDigest) : null,
+      items: structuredClone(checklist.items),
+      linkedTasks,
+      linkedDesigns,
+      updatedAt: checklist.updatedAt !== "1970-01-01T00:00:00.000Z" ? checklist.updatedAt : (panelSpace?.entry.updatedAt ?? new Date(NOW).toISOString()),
+    });
+  }
+
+  let activeSpacesWithChecklist = 0;
+  let openChecklistItems = 0;
+  for (const entry of spaces) {
+    if (!entry.archived && entry.checklistOpen > 0) {
+      activeSpacesWithChecklist += 1;
+      openChecklistItems += entry.checklistOpen;
+    }
+  }
+  let todoTasks = 0;
+  let doingTasks = 0;
+  let doneTasks = 0;
+  for (const task of scopedTasks) {
+    if (task.status === "todo") todoTasks += 1;
+    else if (task.status === "doing") doingTasks += 1;
+    else if (task.status === "done") doneTasks += 1;
+  }
+
+  return {
+    generatedAt: new Date().toISOString(),
+    needsYou,
+    spaces,
+    totals: {
+      needsYouCount: needsYou.length,
+      activeSpacesWithChecklist,
+      openChecklistItems,
+      todoTasks,
+      doingTasks,
+      doneTasks,
+    },
+  };
+}
 
 // ── Interactive Design Gallery & Canvas fixtures (with spatial connections + real HTML artboards) ───────
 const artboardCss = `
@@ -1518,7 +1863,152 @@ export async function call(method, input) {
       target.revision++;
       revisionCounter++;
       receipts.set(input.requestId, { hash, itemId });
+      emitWorkspaceState("*", "board");
       return { board: snapshot(target), itemId, replayed: false };
+    }
+
+    case "project-notes.space.checklist-read":
+      return structuredClone(getOrCreateChecklist(input.workspaceId));
+
+    case "project-notes.space.checklist-mutate": {
+      const file = getOrCreateChecklist(input.workspaceId);
+      if (input.expectedRevision !== undefined && file.revision !== input.expectedRevision) {
+        throw new Error(pick("Checklist changed elsewhere. Refresh and retry.", "清单已在别处更新，请刷新后重试。"));
+      }
+      const now = new Date().toISOString();
+      const op = input.op;
+      let promotedTaskId = null;
+      let promotedProjectId = null;
+
+      if (op.type === "add") {
+        const text = op.text.trim();
+        if (!text) throw new Error(pick("Checklist text cannot be empty.", "清单内容不能为空。"));
+        const source = op.source ?? "user";
+        file.items.push({
+          id: `chk-${++checklistSeq}`,
+          text: text.slice(0, 300),
+          done: false,
+          locked: source === "user",
+          source,
+          kind: op.kind ?? "item",
+          promotedTaskId: null,
+          createdAt: now,
+          updatedAt: now,
+          lastTurnId: null,
+        });
+        if (file.items.length > 60) file.items = file.items.slice(-60);
+      } else if (op.type === "toggle") {
+        const item = file.items.find(entry => entry.id === op.id);
+        if (!item) throw new Error(pick("Checklist item not found.", "找不到这条清单项。"));
+        item.done = op.done !== undefined ? Boolean(op.done) : !item.done;
+        item.locked = true;
+        item.updatedAt = now;
+      } else if (op.type === "edit") {
+        const item = file.items.find(entry => entry.id === op.id);
+        if (!item) throw new Error(pick("Checklist item not found.", "找不到这条清单项。"));
+        item.text = op.text.trim().slice(0, 300);
+        item.locked = true;
+        item.updatedAt = now;
+      } else if (op.type === "remove" || op.type === "dismiss") {
+        file.items = file.items.filter(entry => entry.id !== op.id);
+      } else if (op.type === "accept") {
+        const item = file.items.find(entry => entry.id === op.id);
+        if (!item) throw new Error(pick("Checklist item not found.", "找不到这条清单项。"));
+        item.kind = "item";
+        item.locked = true;
+        item.updatedAt = now;
+      } else if (op.type === "promote_task") {
+        const item = file.items.find(entry => entry.id === op.id);
+        if (!item) throw new Error(pick("Checklist item not found.", "找不到这条清单项。"));
+        const targetPoolId = op.poolId ?? resolveSpacePoolId(input.workspaceId, "__inbox__") ?? "__inbox__";
+        const pool = taxonomy.pools.find(entry => entry.id === targetPoolId);
+        const targetProjectId = projects.some(project => project.id === targetPoolId) ? targetPoolId : "__inbox__";
+        if (item.promotedTaskId) {
+          promotedTaskId = item.promotedTaskId;
+          promotedProjectId = targetProjectId;
+        } else {
+          const targetBoard = board(targetProjectId);
+          const createdId = crypto.randomUUID();
+          targetBoard.items.unshift({
+            id: createdId,
+            projectId: targetProjectId,
+            revision: 1,
+            kind: "task",
+            title: item.text.slice(0, 160),
+            body: item.text,
+            status: "todo",
+            priority: "normal",
+            pinned: false,
+            poolId: targetPoolId,
+            repoId: pool?.repoIds?.[0] ?? null,
+            workType: "requirement",
+            createdAt: now,
+            updatedAt: now,
+            deletedAt: null,
+            completedAt: null,
+            origin: "user",
+            lastActor: "user",
+          });
+          targetBoard.revision += 1;
+          revisionCounter += 1;
+          item.promotedTaskId = createdId;
+          item.kind = "item";
+          item.locked = true;
+          item.updatedAt = now;
+          promotedTaskId = createdId;
+          promotedProjectId = targetProjectId;
+          emitWorkspaceState(input.workspaceId, "board");
+        }
+      } else if (op.type === "clear_done") {
+        file.items = file.items.filter(entry => !(entry.done && entry.kind !== "suggested"));
+      }
+
+      file.revision += 1;
+      file.updatedAt = now;
+      const stats = computeChecklistStatsLocal(file);
+      emitWorkspaceState(input.workspaceId, "checklist");
+      return {
+        file: structuredClone(file),
+        stats,
+        ...(promotedTaskId ? { promotedTaskId, promotedProjectId } : {}),
+      };
+    }
+
+    case "project-notes.space.set-project": {
+      const poolId = input.poolId ?? null;
+      spacePoolOverrides.set(input.workspaceId, poolId);
+      const panelSpace = previewSpaces.find(space => space.entry.workspaceId === input.workspaceId);
+      if (panelSpace) panelSpace.entry.poolId = poolId;
+      emitWorkspaceState(input.workspaceId, "link");
+      return { ok: true, workspaceId: input.workspaceId, poolId };
+    }
+
+    case "project-notes.space.inbox":
+      return buildSpaceInbox(input);
+
+    case "project-notes.task.undo-auto-transition": {
+      let targetBoard = board(input.projectId);
+      let existing = targetBoard.items.find(item => item.id === input.itemId);
+      if (!existing) {
+        for (const candidate of boards.values()) {
+          const found = candidate.items.find(item => item.id === input.itemId);
+          if (found) { targetBoard = candidate; existing = found; break; }
+        }
+      }
+      if (!existing) throw new Error(pick("This task no longer exists. Please refresh.", "这条任务已不存在，请刷新。"));
+      const now = new Date().toISOString();
+      const restoredStatus = existing.lastAutoTransition?.from ?? (existing.status === "done" ? "doing" : "todo");
+      existing.status = restoredStatus;
+      existing.completedAt = restoredStatus === "done" ? (existing.completedAt ?? now) : null;
+      existing.lastActor = "user";
+      existing.lastAutoTransition = null;
+      existing.lockedFields = Array.from(new Set([...(existing.lockedFields ?? []), "status"]));
+      existing.revision += 1;
+      existing.updatedAt = now;
+      targetBoard.revision += 1;
+      revisionCounter += 1;
+      emitWorkspaceState("*", "board");
+      return { ok: true, restoredStatus };
     }
 
     case "project-notes.space-panel":

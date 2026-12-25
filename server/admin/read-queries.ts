@@ -18,6 +18,7 @@ import {
 } from "../../shared/canvas/design";
 import { designRef, parseDesignRef } from "../../shared/links";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject } from "../../shared/schema";
+import { computeChecklistStats } from "../../shared/space-checklist-schema";
 import { computeDesignDiffForDir } from "../canvas/baseline-diff";
 import { keyFromDirectory, resolveInside } from "../canvas/paths";
 import * as canvasStore from "../canvas/store";
@@ -33,6 +34,7 @@ import {
 } from "../design-library";
 import { buildLinkIndex, type LinkStore } from "../links";
 import { listExportRecords, readDesignComments, readDesignManifest, reportRoot } from "../report";
+import type { SpaceChecklistStore } from "../space-checklist";
 import type { SpaceStore } from "../space-store";
 import type { WorkspaceStateBus } from "../state-bus";
 import type { BoardStore } from "../store";
@@ -69,6 +71,7 @@ export interface AdminRuntime {
   readonly taxonomy: TaxonomyStore;
   readonly links: LinkStore;
   readonly spaces: SpaceStore;
+  readonly checklists: SpaceChecklistStore;
   readonly stateBus?: WorkspaceStateBus;
   readonly onTaskDone?: (itemId: string) => Promise<void>;
   readonly onTaskTransition?: (event: TaskTransitionEvent) => void;
@@ -442,7 +445,7 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput) {
         workspaceId: entry.workspaceId,
         key: entry.key,
         title: entry.title,
-        projectId: entry.poolId ?? entry.projectId,
+        projectId: linkIndex?.projectBySpace.get(entry.workspaceId) ?? entry.poolId ?? entry.projectId,
         state: entry.state,
         taskIds: linkIndex?.tasksBySpace.get(entry.workspaceId) ?? [],
         designIds: linkIndex?.designsBySpace.get(entry.workspaceId) ?? [],
@@ -455,6 +458,7 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput) {
         ...(existing ?? {}),
         workspaceId: ws.workspaceId,
         title: existing?.title ?? ws.name ?? ws.workspaceId,
+        projectId: linkIndex?.projectBySpace.get(ws.workspaceId) ?? existing?.projectId ?? ws.projectId ?? null,
         cwd: ws.cwd,
         cwdDesignKey: keyFromDirectory(ws.cwd),
         status: ws.status ?? "active",
@@ -534,7 +538,6 @@ export async function query(runtime: AdminRuntime, raw: PmQueryInput) {
     pinned: item.pinned,
     projectId: item.kind === "prompt" ? null : (item.poolId ?? (item.projectId === INBOX_PROJECT_ID ? null : item.projectId)),
     repoId: item.repoId ?? null,
-    parentId: item.parentId ?? null,
     due: item.due ?? null,
     tags: item.tags ?? [],
     revision: item.revision,
@@ -562,29 +565,52 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
   }
 
   if (input.entity === "space") {
-    const [file, live, linkIndex] = await Promise.all([
+    const [file, live, linkIndex, initialChecklist] = await Promise.all([
       runtime.spaces.read().catch(() => ({ version: 1 as const, entries: {}, log: [] })),
       runtime.loadWorkspaces().catch(() => []),
       runtime.links.snapshotIndex().catch(() => null),
+      runtime.checklists.read(input.id).catch(() => null),
     ]);
     const stored = Object.values(file.entries).find(e => e.workspaceId === input.id || e.key === input.id);
     const ws = live.find(w => w.workspaceId === input.id);
-    if (!stored && !ws) throw new AdminError("NOT_FOUND", `Space not found: ${input.id}`);
-    const workspaceId = ws?.workspaceId ?? stored!.workspaceId;
+    const workspaceId = ws?.workspaceId ?? stored?.workspaceId ?? input.id;
+    const checklistFile = workspaceId === input.id
+      ? initialChecklist
+      : await runtime.checklists.read(workspaceId).catch(() => null);
+    const hasChecklistData = Boolean(
+      checklistFile && (checklistFile.revision > 0 || checklistFile.items.length > 0 || checklistFile.summaryDigest),
+    );
+    const hasSpaceLinks = Boolean(
+      linkIndex && (
+        (linkIndex.tasksBySpace.get(workspaceId)?.length ?? 0) > 0
+        || (linkIndex.designsBySpace.get(workspaceId)?.length ?? 0) > 0
+        || linkIndex.projectBySpace.has(workspaceId)
+      ),
+    );
+    if (!stored && !ws && !hasChecklistData && !hasSpaceLinks) {
+      throw new AdminError("NOT_FOUND", `Space not found: ${input.id}`);
+    }
     const cwdDesignKey = ws?.cwd ? keyFromDirectory(ws.cwd) : null;
     const designIds = new Set(linkIndex?.designsBySpace.get(workspaceId) ?? []);
     if (cwdDesignKey) {
       const legacy = await listDesigns({ root: designsRoot(runtime) }).catch(() => []);
       for (const d of legacy) if (d.key === cwdDesignKey) designIds.add(designRef(d.key, d.slug));
     }
+    const checklistStats = checklistFile
+      ? computeChecklistStats(checklistFile)
+      : { open: 0, done: 0, suggested: 0, updatedAt: "1970-01-01T00:00:00.000Z" };
     return {
       workspaceId,
       title: stored?.title ?? ws?.name ?? workspaceId,
+      projectId: linkIndex?.projectBySpace.get(workspaceId) ?? stored?.poolId ?? stored?.projectId ?? null,
       state: stored?.state ?? ws?.status ?? "active",
       cwd: ws?.cwd ?? null,
       cwdDesignKey,
       taskIds: linkIndex?.tasksBySpace.get(workspaceId) ?? [],
       designIds: [...designIds],
+      checklistStats,
+      summaryDigest: checklistFile?.summaryDigest ?? null,
+      ...(include.has("checklist") ? { checklist: checklistFile?.items ?? [] } : {}),
     };
   }
 
@@ -642,14 +668,13 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
   // task | idea | prompt
   const item = await findItem(runtime, input.id);
   if (!item || item.kind !== input.entity) throw new AdminError("NOT_FOUND", `${input.entity} not found: ${input.id}`);
-  const [linkIndex, all, history] = await Promise.all([
+  const [linkIndex, history] = await Promise.all([
     runtime.links.snapshotIndex().catch(() => null),
-    include.has("children") ? allItems(runtime) : Promise.resolve([]),
     include.has("history") ? runtime.boards.readHistory(item.projectId, item.id).catch(() => null) : Promise.resolve(null),
   ]);
+  const { parentId: _deprecatedParentId, ...restItem } = item;
   return {
-    ...item,
-    ...(include.has("children") && item.kind === "task" ? { children: all.filter(c => c.parentId === item.id && c.deletedAt === null).map(c => ({ id: c.id, title: c.title, status: c.status })) } : {}),
+    ...restItem,
     ...(include.has("links") ? {
       links: item.kind === "task"
         ? {

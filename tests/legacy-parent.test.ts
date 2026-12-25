@@ -38,22 +38,24 @@ async function legacy() {
 }
 
 describe("legacy parentId migration", () => {
-  it("keeps valid links and turns missing, trashed, self and cyclic parents into roots in SQLite while backing up legacy JSON", async () => {
+  it("flattens all legacy parentId links (valid, missing, trashed, self, cyclic) to root in SQLite while backing up legacy JSON", async () => {
     const { root, store } = await legacy();
     try {
       const board = await store.read(projectId);
       const parents = new Map(board.items.map(entry => [entry.id, entry.parentId]));
-      expect(parents.get(ids.child)).toBe(ids.root);
-      for (const id of [ids.missing, ids.trashed, ids.self, ids.cycleA, ids.cycleB]) expect(parents.get(id)).toBeNull();
+      for (const id of [ids.root, ids.child, ids.missing, ids.trashed, ids.self, ids.cycleA, ids.cycleB]) {
+        expect(parents.get(id)).toBeNull();
+      }
       expect(board.items.find(entry => entry.id === ids.trashed)?.deletedAt).toBe(now);
 
-      // Fresh BoardStore reads persisted repaired links from boards.sqlite, and original JSON is safely archived.
+      // Fresh BoardStore reads persisted flat items from boards.sqlite, and original JSON is safely archived.
       const reopened = new BoardStore(root);
       try {
         const persisted = await reopened.read(projectId);
         const savedParents = new Map(persisted.items.map(entry => [entry.id, entry.parentId]));
-        expect(savedParents.get(ids.child)).toBe(ids.root);
-        for (const id of [ids.missing, ids.trashed, ids.self, ids.cycleA, ids.cycleB]) expect(savedParents.get(id)).toBeNull();
+        for (const id of [ids.root, ids.child, ids.missing, ids.trashed, ids.self, ids.cycleA, ids.cycleB]) {
+          expect(savedParents.get(id)).toBeNull();
+        }
       } finally {
         reopened.close();
       }

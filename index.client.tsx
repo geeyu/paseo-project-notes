@@ -1,6 +1,6 @@
 import { createClientI18n, useI18n } from "./client/i18n-client";
 import { t } from "./shared/text";
-import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
+import type { PluginClientContext, PluginComposerPillPopoverProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
 import { createChunkLoader, lazySurfaces } from "./client/lazy-chunk";
 import { clearCachedChunkTexts } from "./client/chunk-runtime";
@@ -10,10 +10,12 @@ import { PROMPT_CHUNK } from "./shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "./shared/generated/quick-chunk-manifest";
 import { UI_CHUNK } from "./shared/generated/ui-chunk-manifest";
 import { contributePromptPills } from "./client/composer-pills";
+import { contributeNativeHooks } from "./client/paseo-native-hooks";
 import { notesAttachmentSource } from "./shared/composer-boot";
 import { showComposerNotice } from "./client/composer-notice";
 import { createAgentDirectory } from "./client/agent-directory";
 import { ChatNoteFooter, disposeDialogQueryClient, type ChatFooterProps } from "./client/chat-footer";
+import { hasSpaceDialogHost, openDesignDialog as openBootDesignDialog, openLatestDesignDialog as openBootLatestDesignDialog } from "./client/design-popover";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
 import { createElement, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
@@ -75,13 +77,39 @@ export default function contribute(client: PluginClientContext) {
   const actions = () => quickChunk.load() as unknown as Promise<QuickActions>;
   // One live copy of the agent directory and of the quick prompt list, shared by the pills and the board (task-card
   // status, the quick prompt manager), which get them as a prop.
-  const services: NotesServices = { directory: createAgentDirectory(client.paseo), quick: createQuickStore(client) };
+  const services: NotesServices = {
+    directory: createAgentDirectory(client.paseo),
+    quick: createQuickStore(client),
+    openDesignDialog: (itemId: string, agentId?: string) => {
+      if (!hasSpaceDialogHost()) return false;
+      openBootDesignDialog(itemId, agentId);
+      return true;
+    },
+    openLatestDesignDialog: (workspaceId: string, agentId?: string, itemId?: string) => {
+      if (!hasSpaceDialogHost()) return false;
+      openBootLatestDesignDialog(workspaceId, agentId, itemId);
+      return true;
+    },
+  };
   const withServices = (Lazy: ComponentType<any>) => function NotesView(props: object) {
     return createElement(Lazy, { ...props, services });
   };
   // The notes surface carries the one-time first-run guide inside the UI chunk; the boot stub stays dependency-light.
   const NotesSurface = withServices(lazy("notes"));
   const PromptScreen = lazyPrompt("prompts"), NotesWorkspacePanel = withServices(lazy("project-notes"));
+  const openSplit = (workspaceId: string) => {
+    try {
+      if (typeof client.workspaceLayout === "function") {
+        client.workspaceLayout(workspaceId).open({ panelId: "project-notes" }, { placement: { type: "beside" } });
+        return;
+      }
+    } catch {
+      // Fallback to full screen when workspace layout is unavailable.
+    }
+    client.openScreen({ screenId: "notes" });
+  };
+  const LazySpacePopover = lazy("space-popover");
+  const SpacePopover = (props: PluginComposerPillPopoverProps) => createElement(LazySpacePopover, { ...props, services, openSplit });
   const removers: (() => void)[] = [];
   const own = (remove: () => void) => { removers.push(remove); };
   own(client.addScreen({ id: "notes", title: () => t("boot.screenTitle"), Component: NotesSurface }));
@@ -95,7 +123,7 @@ export default function contribute(client: PluginClientContext) {
   own(i18n.localized(() => [
     client.addAction({ id: "open-notes", title: t("boot.openNotes"), icon: "NotebookPen", context: "global", run({ openScreen }) { openScreen({ screenId: "notes" }); } }),
     client.addCommandCenterItem({ id: "open-notes", action: "open-notes", keywords: ["notes", "tasks", "prompts", "ideas", t("boot.keywordBrand"), t("boot.keywordNotes")] }),
-    client.addAction({ id: "open-project-notes", title: t("boot.openProjects"), icon: "NotebookPen", context: "workspace", run({ workspaceLayout }) { workspaceLayout.open({ panelId: "project-notes" }); } }),
+    client.addAction({ id: "open-project-notes", title: t("boot.openProjects"), icon: "NotebookPen", context: "workspace", run({ workspaceLayout }) { workspaceLayout.open({ panelId: "project-notes" }, { placement: { type: "beside" } }); } }),
     client.addCommandCenterItem({ id: "open-project-notes", action: "open-project-notes", keywords: ["notes", t("boot.keywordProjects"), t("boot.keywordTasks")] }),
     client.addAction({ id: "open-prompts", title: t("boot.promptsTitle"), icon: "Terminal", context: "agent", run({ agent, openScreen }) { openScreen({ screenId: "prompts", params: { agentId: agent.id } }); } }),
     client.addCommandCenterItem({ id: "open-prompts", action: "open-prompts", keywords: ["prompt", "prompts", t("boot.promptsTitle")] }),
@@ -111,6 +139,7 @@ export default function contribute(client: PluginClientContext) {
   own(i18n.localized(() => client.addAttachmentSource(notesAttachmentSource())));
   const pills = contributePromptPills(client, lazyPrompt("prompt-popover"), services, actions);
   services.setPromptCount = pills.setPromptCount;
+  const stopNativeHooks = contributeNativeHooks(client, { services, SpacePopover, localized: i18n.localized });
   let stopped = false;
   return () => {
     if (stopped) return;
@@ -118,6 +147,7 @@ export default function contribute(client: PluginClientContext) {
     const failures: unknown[] = [];
     for (const remove of [
       pills.stop,
+      stopNativeHooks,
       ...removers.reverse(),
       () => (lazy as { dispose?: () => void }).dispose?.(),
       () => (lazyPrompt as { dispose?: () => void }).dispose?.(),

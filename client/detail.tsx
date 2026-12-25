@@ -9,7 +9,7 @@ import { KeyboardAvoidingView, Platform, Pressable, Text, View } from "react-nat
 import { INBOX_PROJECT_ID, readHistoryRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { Banner, Button, Chip, EmptyState, aria, fontSize, hairline, radius, relativeTime, space, toneColor } from "./kit";
 import { AgentPickerList } from "./agent-picker";
-import { STATUS_LABELS, StatusGlyph, StatusSegmented, readableBody, type NoteActions } from "./ui";
+import { StatusSegmented, readableBody, type NoteActions } from "./ui";
 import { LaunchHistory, type LaunchLinks } from "./launch-ui";
 import { DesignListCard, designStatusList } from "./design";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
@@ -161,7 +161,7 @@ export function DetailMarkButtons({ theme, item, busy, size = "md", onUpdate }: 
  * Full text and core actions of one note: title and ownership meta → state-driven actions → task designs → body →
  * revision snapshots → sessions. Secondary and destructive actions live in the detail's top-right menu.
  */
-export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, parentChain = [], parentMissing = false, parentMore = false, children = [], onOpenItem, onCreateChild, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, tab: controlledTab, onTabChange }: {
+export function NoteDetail({ theme, item, project, actions, busy, compact, hostId, onRestoreVersion, onRepairHistory, quick, launches, design, onOpenDesign, onOpenDesignArtboard, onOpenDesignReport, poolName, pools, onFiling, hideStart = false, hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage, onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, tab: controlledTab, onTabChange }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
   quick?: QuickToggle; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (slug?: string | null) => void;
@@ -173,10 +173,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   poolName?: string; pools?: readonly { id: string; name: string }[]; onFiling?: (poolId: string) => void;
   /** The phone layout has its own sticky action bar and header pencil, so inline copies would be duplicates. */
   hideStart?: boolean; hideEdit?: boolean;
-  /** Ancestors nearest-first (a trashed parent ends the walk); a parentId that resolves to nothing reads as missing. */
-  parentChain?: readonly BoardItem[]; parentMissing?: boolean; parentMore?: boolean;
-  /** Direct children, unfinished first; opening one pushes a new detail onto the trail. */
-  children?: readonly BoardItem[]; onOpenItem?: (item: BoardItem) => void; onCreateChild?: () => void;
   /** Links an existing Paseo workspace to this note, and unlinks one that was linked. */
   onBindWorkspace?: () => void; onUnbindWorkspace?: (launchId: string) => void;
   /** Starts the note with the picked Paseo Agent 配置 (null/undefined = Paseo default). */
@@ -352,23 +348,8 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
   }
   // The phone has its own sticky primary bar and header pencil; an inline row would only leave copy and push the body down.
   const inlineActions = !(compact && hideStart && hideEdit && !trashed);
-  const parentPath = [...parentChain].reverse();
-  const childrenDone = children.filter(child => child.status === "done").length;
-  const showChildren = !trashed && item.kind === "task" && (children.length > 0 || onCreateChild !== undefined);
 
   return <View style={{ gap: space.lg }}>
-    {parentPath.length > 0 || parentMissing ? <View testID="detail-parent-chain" accessibilityLabel={t("detail.parentChainLabel")}
-      style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 4 }}>
-      {parentMore ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>…</Text> : null}
-      {parentPath.map(parent => <View key={parent.id} style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-        <Pressable testID={`detail-parent-${parent.id}`} accessibilityRole="link" accessibilityLabel={t("detail.openParent", { title: parent.title })}
-          onPress={() => onOpenItem?.(parent)} style={({ pressed }) => ({ maxWidth: 180, opacity: pressed ? 0.7 : 1 })}>
-          <Text numberOfLines={1} style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{parent.title}</Text>
-        </Pressable>
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>›</Text>
-      </View>)}
-      {parentMissing ? <Text style={{ color: toneColor(theme, "warning", "text"), fontSize: fontSize.meta }}>{t("detail.parentMissing")}</Text> : null}
-    </View> : null}
     <View style={{ gap: space.sm }}>
       <View style={{ gap: space.xs }}>
         <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs }}>
@@ -402,7 +383,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
           const selected = tab === entry.key;
           return <Pressable key={entry.key} accessibilityRole="tab" accessibilityLabel={entry.label} aria-selected={selected} accessibilityState={{ selected }}
             onPress={() => setTab(entry.key)}
-            style={({ pressed }) => ({ flex: 1, minHeight: 32, alignItems: "center", justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm,
+            style={({ pressed }) => ({ flex: 1, minHeight: compact ? 44 : 32, alignItems: "center", justifyContent: "center", paddingHorizontal: space.sm, borderRadius: radius.sm,
               backgroundColor: selected ? colors.surface0 : pressed ? colors.surface1 : "transparent", borderWidth: selected ? hairline : 0, borderColor: colors.border })}>
             <Text numberOfLines={1} style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: fontSize.small, fontWeight: selected ? "600" : "400" }}>{entry.label}</Text>
           </Pressable>;
@@ -442,31 +423,6 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
         : <EmptyState theme={theme} icon="LayoutGrid" tone="accent" title={t("detail.noDesigns")} message={t("detail.noDesignsHint")}
           action={canCreateDesign ? { label: t("detail.newDesign"), icon: "Plus", onPress: () => { setDesignError(null); setNewDesignOpen(true); } } : undefined} />}
     </View> : <>
-    {showChildren ? <View testID="detail-subtasks" style={{ gap: space.sm }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
-        <Text style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{t("detail.childrenTitle")}</Text>
-        {children.length > 0 ? <Text testID="detail-subtask-progress" style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600", fontVariant: ["tabular-nums"] }}>
-          {t("detail.childrenProgress", { done: childrenDone, total: children.length })}
-        </Text> : null}
-        {onCreateChild ? <Button theme={theme} label={t("detail.newChild")} icon="Plus" size="sm" onPress={onCreateChild} /> : null}
-      </View>
-      {children.length === 0
-        ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.small }}>{t("detail.childrenEmpty")}</Text>
-        : <View style={{ borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, overflow: "hidden" }}>
-          {children.map((child, index) => <Pressable key={child.id} testID={`detail-child-${child.id}`} accessibilityRole="button"
-            accessibilityLabel={t("detail.openChild", { title: child.title })} onPress={() => onOpenItem?.(child)}
-            style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 42, paddingHorizontal: space.md, paddingVertical: space.sm,
-              backgroundColor: pressed ? colors.surface2 : colors.surface1, borderTopWidth: index ? hairline : 0, borderTopColor: colors.border })}>
-            <StatusGlyph theme={theme} status={child.status} size={15} />
-            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: child.status === "done" ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.small, fontWeight: "500",
-              textDecorationLine: child.status === "done" ? "line-through" : undefined }}>{child.title}</Text>
-            {child.priority === "high" ? <Text style={{ flexShrink: 0, color: toneColor(theme, "danger", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("detail.priority")}</Text> : null}
-            <Text style={{ flexShrink: 0, color: child.status === "done" ? colors.foregroundMuted : toneColor(theme, child.status === "doing" ? "info" : "neutral", "text"), fontSize: fontSize.meta, fontWeight: "500" }}>
-              {STATUS_LABELS[child.status]}
-            </Text>
-          </Pressable>)}
-        </View>}
-    </View> : null}
     {item.snapshot ? <View testID="detail-snapshot" style={{ padding: space.md, gap: space.xs + 2, borderRadius: radius.md, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), backgroundColor: colors.surface1 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
         <Icon name="Activity" size={14} color={toneColor(theme, "accent", "mark")} />
@@ -561,7 +517,7 @@ export function NoteDetail({ theme, item, project, actions, busy, compact, hostI
             autoFocus
             placeholder={t("detail.newDesignPlaceholder")}
             placeholderTextColor={colors.foregroundMuted}
-            style={{ minHeight: 96, maxHeight: 180, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, color: colors.foreground, fontSize: fontSize.body, textAlignVertical: "top" }}
+            style={{ minHeight: 96, maxHeight: 180, paddingHorizontal: space.md, paddingTop: space.sm, paddingBottom: space.sm, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, color: colors.foreground, fontSize: compact || Platform?.OS !== "web" ? 16 : fontSize.body, textAlignVertical: "top" }}
           />
           {designError ? <Banner theme={theme} tone="danger" message={designError} /> : null}
           <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: space.sm }}>

@@ -100,8 +100,8 @@ export type PmQueryInput = z.input<typeof pmQueryInputSchema>;
 export const pmGetInputSchema = z.object({
   entity: adminEntityGetSchema.describe("Entity type to inspect"),
   id: z.string().min(1).max(512).describe("Entity id (task/idea/prompt UUID, project/pool id, workspaceId, or designId '<key>/<slug>' or unique slug)"),
-  include: z.array(z.enum(["history", "children", "links", "manifest", "workflow", "comments", "resolvedComments", "reports", "tweaks", "diff"])).optional()
-    .describe("Optional sub-sections to include"),
+  include: z.array(z.enum(["history", "checklist", "links", "manifest", "workflow", "comments", "resolvedComments", "reports", "tweaks", "diff"])).optional()
+    .describe("Optional sub-sections to include (use 'checklist' on space for full live checklist items)"),
   diffFrom: z.string().max(128).optional().describe("For design diff: baseline version (e.g. 'v1.0') or revision snapshot id; defaults to activeBaseline"),
   diffTo: z.string().max(128).optional().describe("For design diff: target baseline/revision or 'working' (default)"),
 });
@@ -145,7 +145,6 @@ export const pmTaskInputSchema = z.discriminatedUnion("action", [
     pinned: z.boolean().default(false),
     due: dueSchema.nullable().optional(),
     tags: tagsSchema.optional(),
-    parentId: z.string().uuid().nullable().optional(),
     linkDesignIds: z.array(z.string().min(1).max(260)).max(20).optional().describe("Designs ('<key>/<slug>' or slug) to link right away"),
     bindCurrentSpace: z.boolean().optional().describe("Also link current Space to this task (syncs Space designs unless another active task is already bound or syncDesigns=false)"),
     syncDesigns: z.boolean().optional().describe("Explicitly control whether Space-attached designs are synced to this new task"),
@@ -166,7 +165,6 @@ export const pmTaskInputSchema = z.discriminatedUnion("action", [
     pinned: z.boolean().optional(),
     due: dueSchema.nullable().optional(),
     tags: tagsSchema.optional(),
-    parentId: z.string().uuid().nullable().optional(),
     snapshot: taskSnapshotSchema.nullable().optional().describe("Update compact pointer-only handover snapshot without overwriting body"),
     force: z.boolean().optional().describe("Explicitly override user-locked fields when instructed by the user"),
     expectedRevision: z.number().int().positive().optional(),
@@ -191,6 +189,15 @@ export const pmTaskInputSchema = z.discriminatedUnion("action", [
     id: z.string().uuid(),
     expectedRevision: z.number().int().positive().optional(),
     requestId: z.string().min(8).max(160).optional(),
+  }),
+  z.object({
+    action: z.literal("checklist"),
+    workspaceId: z.string().min(1).max(512).optional().describe("Target Space workspaceId; defaults to the current Space in Paseo sessions"),
+    checklistOp: z.enum(["list", "add", "toggle", "promote_task", "clear_done"]).default("list").describe("Live Space checklist operation"),
+    checklistId: z.string().min(1).max(80).optional().describe("Checklist item id for toggle or promote_task"),
+    text: z.string().trim().min(1).max(300).optional().describe("Checklist item text for add"),
+    done: z.boolean().optional().describe("Explicit done flag for toggle"),
+    poolId: z.string().max(512).nullable().optional().describe("Optional target project/pool id when promoting to a task"),
   }),
 ]);
 export type PmTaskInput = z.input<typeof pmTaskInputSchema>;
@@ -519,7 +526,7 @@ export const CORE_TOOL_SPECS: ReadonlyArray<{
     name: "pm_get",
     domain: "overview",
     kind: "read",
-    summary: "Read full details and bidirectional links for a single project, task, idea, prompt, design, or Space.",
+    summary: "Read full details, Space live checklist/digest, and bidirectional links for a single project, task, idea, prompt, design, or Space.",
     cliEquivalent: "notes <task|design|space> show <id> --json",
     guards: ["Read-only", "Resolves designs by '<key>/<slug>' or unique slug without disk scanning"],
     schema: pmGetInputSchema,
@@ -537,8 +544,8 @@ export const CORE_TOOL_SPECS: ReadonlyArray<{
     name: "pm_task",
     domain: "task",
     kind: "write",
-    summary: "Create, update, transition status (todo/doing/done), delete, or restore tasks with optional immediate design/Space linking.",
-    cliEquivalent: "notes task <create|update|status|done|delete|restore> ...",
+    summary: "Create, update, transition status (todo/doing/done), delete, or restore flat tasks, or manage a Space's live checklist (action='checklist': list/add/toggle/promote_task/clear_done).",
+    cliEquivalent: "notes task <create|update|status|done|delete|restore|checklist> ...",
     guards: ["Idempotent via requestId", "Optimistic concurrency via expectedRevision"],
     schema: pmTaskInputSchema,
   },
@@ -555,7 +562,7 @@ export const CORE_TOOL_SPECS: ReadonlyArray<{
     name: "pm_link",
     domain: "link",
     kind: "write",
-    summary: "Create, remove, or inspect first-class M:N links (design_task, design_project, design_space, space_task, idea_origin), or sync all designs on a Space to a task.",
+    summary: "Create, remove, or inspect first-class M:N links (space_project, design_task, design_project, design_space, space_task, idea_origin), or sync all designs on a Space to a task.",
     cliEquivalent: "notes link <ls|add|rm> | notes space sync-designs <workspaceId> <taskId>",
     guards: ["Idempotent edge upserts", "Never moves physical design folders on disk"],
     schema: pmLinkInputSchema,
@@ -610,7 +617,7 @@ export const CORE_TOOL_SPECS: ReadonlyArray<{
 export const CORE_CLI_SPECS: readonly AdminCliDescriptor[] = [
   { command: "notes overview [--scope context|all] [--workspace <id>] [--json]", summary: "Real-time workspace/global overview snapshot", examples: ["notes overview --json", "notes overview --scope all --json"] },
   { command: "notes project <ls|create|update|delete> [options]", summary: "Manage logical projects (pools) and bound repositories", examples: ["notes project ls --json", "notes project create --name \"Design Platform\" --color green --json"] },
-  { command: "notes task <ls|show|create|update|status|done|delete|restore> [options]", summary: "Manage tasks across projects and kanban statuses", examples: ["notes task ls --project <poolId> --json", "notes task create --title \"...\" --project <poolId> --work-type requirement --link-design <ref> --json", "notes task status <id> doing --json"] },
+  { command: "notes task <ls|show|create|update|status|done|delete|restore|checklist> [options]", summary: "Manage flat tasks across projects/statuses and Space live checklists", examples: ["notes task ls --project <poolId> --json", "notes task create --title \"...\" --project <poolId> --work-type requirement --link-design <ref> --json", "notes task checklist add \"Verify migration\" --json", "notes task status <id> doing --json"] },
   { command: "notes idea <ls|add|archive|to-task|to-design> [options]", summary: "Capture ideas and promote them directly to tasks or designs", examples: ["notes idea ls --json", "notes idea to-design <id> --archetype diagram --json"] },
   { command: "notes prompt <ls|show|create|update|render|delete> [options]", summary: "Manage and render global reusable prompt templates", examples: ["notes prompt ls --json", "notes prompt render <id> --var target=auth --json"] },
   { command: "notes design <ls|show|create|check|submit-review|start-revision|archive|unarchive|rename|share> [options]", summary: "Full design library lifecycle, validation, and sharing", examples: ["notes design ls --json", "notes design create --slug arch-v1 --title \"Architecture\" --archetype diagram --json", "notes design check dsn-xxxx/arch-v1 --json"] },

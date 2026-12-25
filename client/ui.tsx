@@ -1,9 +1,10 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { Icon, TextInput } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, StyleSheet, Text, View, type DimensionValue, type StyleProp, type ViewStyle } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardProject, type NoteFields, type NoteKind, type TaskStatus } from "../shared/board";
+import type { NeedsYouItem, SpaceInboxEntry, SpaceInboxSnapshot } from "../shared/space-checklist";
 import { workTypeOf } from "../shared/organize";
 import { basename, filePathFromLink } from "../shared/files";
 import { Button, Chip, IconButton, ProjectMark, Spacer, StatusDot, Tabs, control, fontSize, hairline, hue, isDarkTheme, radius, relativeTime, space, toneColor, useOwnedText, withAlpha, type Hue, type Tone } from "./kit";
@@ -57,6 +58,7 @@ export interface NoteActions {
   open(item: BoardItem): void; start(item: BoardItem): void; edit(item: BoardItem): void; copy(item: BoardItem): void;
   remove(item: BoardItem): void; restore(item: BoardItem): void; status(item: BoardItem, status: TaskStatus): void;
   update(item: BoardItem, fields: Partial<NoteFields>): void;
+  undoAutoTransition?(item: BoardItem): void;
 }
 
 export const WORK_TYPES = ["requirement", "bug", "chore"] as const;
@@ -171,19 +173,42 @@ function PressableFrame({ theme, label, onPress, selected = false, selectedColor
 
 function NoteText({ theme, item, project, previewLines }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; previewLines: number }) {
   const { colors } = theme, done = item.kind === "task" && item.status === "done" && item.deletedAt === null;
-  const preview = done ? "" : excerpt(item.body);
+  const autoSummary = item.kind === "task" && item.deletedAt === null && item.autoSummary?.trim() ? item.autoSummary.trim() : "";
+  const preview = done || autoSummary ? "" : excerpt(item.body);
   // Grows without a zero basis: inside the column that also holds the launch line, `flex: 1` collapses on native (Yoga).
   return <View aria-hidden style={[touch.ignore, { flexGrow: 1, flexShrink: 1, minWidth: 0, gap: 3 }]}>
     <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.xs + 2 }}>
-      {item.kind === "task" && item.parentId ? <View style={{ flexDirection: "row", alignItems: "center", gap: 3, paddingTop: 2 }}>
-        <Icon name="Layers" size={11} color={colors.foregroundMuted} />
-        <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("ui.childBadge")}</Text>
-      </View> : null}
       {item.kind === "task" ? <WorkTypeBadge theme={theme} type={workTypeOf(item)} /> : null}
       <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: done ? colors.foregroundMuted : colors.foreground, fontSize: fontSize.body, lineHeight: 20, fontWeight: "500" }}>{item.title}</Text>
     </View>
+    {autoSummary ? <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+      <Icon name="Sparkles" size={11} color={toneColor(theme, "accent", "mark")} />
+      <Text testID={`note-auto-summary-${item.id}`} numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 18 }}>{autoSummary}</Text>
+    </View> : null}
     {preview && previewLines > 0 ? <Text numberOfLines={previewLines} style={{ color: colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{preview}</Text> : null}
     <View style={{ paddingTop: 1 }}><NoteMeta theme={theme} item={item} project={project} /></View>
+  </View>;
+}
+
+/** Auto-flow badge with 1-click undo when the background reconciler automatically transitioned a task's status. */
+function AutoFlowUndoPill({ theme, item, busy, compact = false, onUndo }: {
+  theme: PluginTheme; item: BoardItem; busy: boolean; compact?: boolean; onUndo?: (item: BoardItem) => void;
+}) {
+  const { colors } = theme;
+  return <View testID={`note-auto-flow-${item.id}`}
+    style={{ flexDirection: "row", alignItems: "center", gap: 4, alignSelf: "flex-start", minHeight: compact ? 26 : 22, paddingLeft: 7, paddingRight: onUndo ? 2 : 7,
+      borderRadius: radius.full, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), backgroundColor: toneColor(theme, "accent", "soft") }}>
+    <Icon name="Sparkles" size={11} color={toneColor(theme, "accent", "mark")} />
+    <Text numberOfLines={1} style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.autoFlowBadge")}</Text>
+    {onUndo ? <Pressable testID={`note-undo-auto-${item.id}`} accessibilityRole="button"
+      accessibilityLabel={`${t("cockpit.undoAutoFlow")}: ${item.title}`} disabled={busy}
+      onPress={event => { event?.stopPropagation?.(); onUndo(item); }}
+      hitSlop={compact ? { top: 10, bottom: 10, left: 6, right: 8 } : { top: 6, bottom: 6, left: 4, right: 6 }}
+      style={state => ({ flexDirection: "row", alignItems: "center", gap: 3, minHeight: compact ? 22 : 18, paddingHorizontal: compact ? 8 : 6, borderRadius: radius.full,
+        backgroundColor: hover(state).pressed ? colors.surface2 : colors.surface0, borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"), opacity: busy ? 0.5 : 1 })}>
+      <Icon name="RotateCcw" size={11} color={toneColor(theme, "accent", "text")} />
+      <Text numberOfLines={1} style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.undoAutoFlow")}</Text>
+    </Pressable> : null}
   </View>;
 }
 
@@ -203,9 +228,11 @@ function SelectBox({ theme, item, selected, onPress }: { theme: PluginTheme; ite
  * title, a short excerpt and the colored meta, then what the agents it started are doing (pressing that opens the
  * agent). Tap elsewhere opens the detail.
  */
-export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, selected = false, onSelect, pagePill, compact = false, hasLaunch = false }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; selected?: boolean; onSelect?: () => void; pagePill?: { stage: string; status: string; queuedPosition?: number } | null; compact?: boolean; hasLaunch?: boolean }) {
+export const NoteCard = memo(function NoteCard({ theme, item, project, busy, actions, launches, design, onOpenDesign, onUndoAutoTransition, onMore, selectable = false, selected = false, onSelect, pagePill, compact = false, hasLaunch = false }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onUndoAutoTransition?: (item: BoardItem) => void; onMore?: () => void; selectable?: boolean; selected?: boolean; onSelect?: () => void; pagePill?: { stage: string; status: string; queuedPosition?: number } | null; compact?: boolean; hasLaunch?: boolean }) {
   const { colors } = theme, dark = isDarkTheme(theme), [hovered, setHovered] = useState(false), trashed = item.deletedAt !== null;
   const toggle = (fields: Partial<NoteFields>) => { if (!busy) actions.update(item, fields); };
+  const undoAuto = onUndoAutoTransition ?? actions.undoAutoTransition;
+  const showAutoUndo = !trashed && item.kind === "task" && Boolean(item.lastAutoTransition) && item.lastActor === "reconciler";
   const cardSurface = dark ? colors.surface1 : colors.surface0;
   const cardHoverSurface = dark ? colors.surface2 : colors.surface0;
   const cardBorder = selected
@@ -236,6 +263,7 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
           {pagePill ? <PagePill theme={theme} stage={pagePill.stage} status={pagePill.status} queuedPosition={pagePill.queuedPosition} />
             : launches ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
           <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} />
+          {showAutoUndo ? <AutoFlowUndoPill theme={theme} item={item} busy={busy} compact={compact} onUndo={undoAuto} /> : null}
           {compact && !selectable && item.kind === "task" && item.status !== "done" && !hasLaunch
             ? <Button theme={theme} label={t("detail.start")} icon="Play" size="sm" variant="secondary" busy={busy} onPress={() => actions.start(item)} /> : null}
         </View> : null}
@@ -249,8 +277,10 @@ export const NoteCard = memo(function NoteCard({ theme, item, project, busy, act
  * List row (kit Row metrics): tasks lead with their status glyph, prompts and ideas with their colored kind icon (and
  * a copy button), the trash with the kind icon and a green 恢复. The selected row is tinted with the kind's color.
  */
-export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, design, onOpenDesign, onMore, selectable = false, onSelect }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onMore?: () => void; selectable?: boolean; onSelect?: () => void }) {
+export const NoteRow = memo(function NoteRow({ theme, item, project, selected = false, busy, actions, launches, design, onOpenDesign, onUndoAutoTransition, onMore, selectable = false, onSelect, compact = false }: { theme: PluginTheme; item: BoardItem; project: ScopeProject | null; selected?: boolean; busy: boolean; actions: NoteActions; launches?: LaunchLinks; design?: DesignStatus | null; onOpenDesign?: (itemId: string) => void; onUndoAutoTransition?: (item: BoardItem) => void; onMore?: () => void; selectable?: boolean; onSelect?: () => void; compact?: boolean }) {
   const { colors } = theme, trashed = item.deletedAt !== null, task = item.kind === "task" && !trashed;
+  const undoAuto = onUndoAutoTransition ?? actions.undoAutoTransition;
+  const showAutoUndo = !trashed && item.kind === "task" && Boolean(item.lastAutoTransition) && item.lastActor === "reconciler";
   const leading = selectable ? <SelectBox theme={theme} item={item} selected={selected} onPress={() => onSelect?.()} /> : task ? <CardStatusIndicator theme={theme} status={item.status} testID={`note-status-${item.id}`} /> : <KindIcon theme={theme} kind={item.kind} />;
   const trailing = trashed ? <View style={{ marginVertical: -space.xs }}><Button theme={theme} label={t("ui.restore")} icon="RotateCcw" size="sm" tone="success" disabled={busy} accessibilityLabel={t("ui.restoreTitle", { title: item.title })} onPress={() => actions.restore(item)} /></View>
     : <View style={{ flexDirection: "row", alignItems: "center", marginVertical: -space.xs, marginRight: -space.xs }}>
@@ -264,6 +294,7 @@ export const NoteRow = memo(function NoteRow({ theme, item, project, selected = 
       {!trashed ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
         {launches ? <LaunchChip theme={theme} links={launches} itemId={item.id} /> : null}
         {design ? <DesignLine theme={theme} status={design} onOpen={onOpenDesign ? () => onOpenDesign(item.id) : undefined} /> : null}
+        {showAutoUndo ? <AutoFlowUndoPill theme={theme} item={item} busy={busy} compact={compact} onUndo={undoAuto} /> : null}
       </View> : null}
     </View>
     {trailing ? <View style={[touch.through, { minHeight: 20, justifyContent: "center" }]}>{trailing}</View> : null}
@@ -306,8 +337,8 @@ export function StatusSegmented({ theme, value, onChange }: { theme: PluginTheme
 }
 
 /** Like the kit TextField, plus length limits, a bounded or filling (grow) multiline height and submit-on-enter. */
-export function FormField({ theme, label, value, onChangeText, placeholder, multiline = false, grow = false, minHeight, maxHeight, maxLength, autoFocus = false, editable = true, onSubmitEditing, accessibilityLabel, onPasteImages, onPasteFiles, corner, below, footer, onSelectionChange }: {
-  theme: PluginTheme; label: string; value: string; onChangeText: (value: string) => void; placeholder?: string; multiline?: boolean; grow?: boolean; minHeight?: number; maxHeight?: number;
+export function FormField({ theme, label, value, onChangeText, placeholder, multiline = false, grow = false, compact = false, minHeight, maxHeight, maxLength, autoFocus = false, editable = true, onSubmitEditing, accessibilityLabel, onPasteImages, onPasteFiles, corner, below, footer, onSelectionChange }: {
+  theme: PluginTheme; label: string; value: string; onChangeText: (value: string) => void; placeholder?: string; multiline?: boolean; grow?: boolean; compact?: boolean; minHeight?: number; maxHeight?: number;
   maxLength?: number; autoFocus?: boolean; editable?: boolean; onSubmitEditing?: () => void; accessibilityLabel?: string;
   /* Web only: image files pasted into this field. The default paste is cancelled so no filename text lands in the body. */
   onPasteImages?: (files: File[]) => void;
@@ -357,7 +388,7 @@ export function FormField({ theme, label, value, onChangeText, placeholder, mult
       <TextInput key={generation} ref={input} accessibilityLabel={accessibilityLabel ?? label} defaultValue={seed} onChangeText={onType} placeholder={placeholder} placeholderTextColor={colors.foregroundMuted} multiline={multiline} editable={editable}
         maxLength={maxLength} onSubmitEditing={onSubmitEditing} returnKeyType={multiline ? "default" : "done"} blurOnSubmit={!multiline} textAlignVertical={multiline ? "top" : "center"}
         onSelectionChange={onSelectionChange ? event => onSelectionChange(event.nativeEvent.selection.start, event.nativeEvent.selection.end) : undefined}
-        style={{ color: colors.foreground, backgroundColor: colors.surface2, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, minHeight: minHeight ?? (multiline ? 120 : 36), ...(maxHeight ? { maxHeight } : {}), ...(grow ? { flexGrow: 1 } : {}), paddingHorizontal: space.md, paddingVertical: space.sm, fontSize: Platform?.OS !== "web" ? 16 : fontSize.body, lineHeight: 20, opacity: editable ? 1 : 0.6 }} />
+        style={{ color: colors.foreground, backgroundColor: colors.surface2, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, minHeight: minHeight ?? (multiline ? 120 : 36), ...(maxHeight ? { maxHeight } : {}), ...(grow ? { flexGrow: 1 } : {}), paddingHorizontal: space.md, paddingVertical: space.sm, fontSize: compact || Platform?.OS !== "web" ? 16 : fontSize.body, lineHeight: 20, opacity: editable ? 1 : 0.6 }} />
       {corner ? <View style={{ position: "absolute", right: space.xs + 2, bottom: 4 }}>{corner}</View> : null}
     </View>
     {below ?? null}
@@ -452,6 +483,177 @@ export function FilterPanel({ theme, pools = [], onManagePools, poolOnly = false
       <><Chip theme={theme} label={t("filters.all")} selected={filters.priority === "all"} onPress={() => setFilters({ priority: "all" })} testID="filter-priority-all" />
       <Chip theme={theme} label={t("ui.priority")} tone="danger" selected={filters.priority === "high"} onPress={() => setFilters({ priority: "high" })} testID="filter-priority-high" /></>)}
     {(poolOnly ? filters.poolId !== null : hasActiveFilters(filters)) ? <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("filters.activeCount", { count: poolOnly ? 1 : activeFilterList(filters, pools).length })}</Text> : null}
+  </View>;
+}
+
+/** Zero-noise top blocker strip: renders ONLY when at least one real human-blocking item exists. */
+export function NeedsYouStrip({ theme, items, compact = false, onJump }: {
+  theme: PluginTheme; items: readonly NeedsYouItem[]; compact?: boolean; onJump: (entry: NeedsYouItem) => void;
+}) {
+  if (!items.length) return null;
+  const { colors } = theme;
+  const kindMeta = (kind: NeedsYouItem["kind"]): { icon: string; tone: Tone } => {
+    switch (kind) {
+      case "error": return { icon: "CircleAlert", tone: "danger" };
+      case "permission": return { icon: "ShieldAlert", tone: "warning" };
+      case "decision": return { icon: "HelpCircle", tone: "warning" };
+      case "design_review": return { icon: "Palette", tone: "warning" };
+      case "dev_sync": return { icon: "RefreshCw", tone: "info" };
+    }
+  };
+  const renderChip = (entry: NeedsYouItem) => {
+    const meta = kindMeta(entry.kind);
+    return <Pressable key={entry.id} testID={`needs-you-item-${entry.id}`} accessibilityRole="button"
+      accessibilityLabel={`${entry.title} - ${t("cockpit.needsYouJump")}`}
+      hitSlop={compact ? { top: 6, bottom: 6, left: 2, right: 2 } : undefined}
+      onPress={() => onJump(entry)}
+      style={state => ({
+        flexDirection: "row", alignItems: "center", gap: 6,
+        minHeight: compact ? 32 : 26, paddingHorizontal: compact ? 10 : 9, borderRadius: radius.full,
+        borderWidth: hairline, borderColor: toneColor(theme, meta.tone, "line"),
+        backgroundColor: hover(state).pressed ? colors.surface2 : colors.surface0,
+        maxWidth: compact ? 300 : 320, flexShrink: 0,
+      })}>
+      <Icon name={meta.icon} size={13} color={toneColor(theme, meta.tone, "mark")} />
+      <Text numberOfLines={1} style={{ flexShrink: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>{entry.title}</Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
+        <Text style={{ color: toneColor(theme, meta.tone, "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.needsYouJump")}</Text>
+        <Icon name="ArrowUpRight" size={12} color={toneColor(theme, meta.tone, "mark")} />
+      </View>
+    </Pressable>;
+  };
+  const header = <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}>
+    <Icon name="AlertTriangle" size={13} color={toneColor(theme, "warning", "mark")} />
+    <Text numberOfLines={1} style={{ color: toneColor(theme, "warning", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
+      {t("cockpit.needsYouTitle", { count: items.length })}
+    </Text>
+  </View>;
+
+  if (compact) {
+    return <View testID="needs-you-strip" style={{ flexGrow: 0, flexShrink: 0, borderBottomWidth: hairline, borderBottomColor: toneColor(theme, "warning", "line"), backgroundColor: toneColor(theme, "warning", "soft") }}>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" nestedScrollEnabled
+        style={{ flexGrow: 0, flexShrink: 0 }}
+        contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs }}>
+        {header}
+        {items.map(renderChip)}
+      </ScrollView>
+    </View>;
+  }
+
+  return <View testID="needs-you-strip" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: space.sm, rowGap: space.xs, paddingHorizontal: space.md, paddingVertical: 5,
+    borderBottomWidth: hairline, borderBottomColor: toneColor(theme, "warning", "line"), backgroundColor: toneColor(theme, "warning", "soft") }}>
+    {header}
+    {items.map(renderChip)}
+  </View>;
+}
+
+/** Collapsible Active Space Tray: shows open live checklist items grouped by Space, hidden completely when count is 0. */
+export function ActiveSpaceTray({ theme, inbox, compact = false, expanded, onToggleExpand, busyKey, onToggleItem, onPromoteItem, onOpenSpace }: {
+  theme: PluginTheme;
+  inbox: SpaceInboxSnapshot | null;
+  compact?: boolean;
+  expanded: boolean;
+  onToggleExpand: () => void;
+  busyKey: string | null;
+  onToggleItem: (workspaceId: string, itemId: string) => void;
+  onPromoteItem: (workspaceId: string, itemId: string, poolId: string | null | undefined) => void;
+  onOpenSpace: (entry: SpaceInboxEntry) => void;
+}) {
+  if (!inbox || inbox.totals.openChecklistItems <= 0) return null;
+  const { colors } = theme;
+  const openSpaces = inbox.spaces
+    .map(entry => ({ entry, openItems: entry.items.filter(item => item.kind !== "suggested" && !item.done) }))
+    .filter(group => group.openItems.length > 0);
+  if (!openSpaces.length) return null;
+
+  return <View testID="active-space-tray" style={{ flexGrow: 0, flexShrink: 0, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface1 }}>
+    <Pressable testID="active-space-tray-toggle" accessibilityRole="button"
+      accessibilityLabel={t(expanded ? "cockpit.collapseTray" : "cockpit.expandTray")}
+      accessibilityState={{ expanded }} aria-expanded={expanded}
+      onPress={onToggleExpand}
+      style={state => ({
+        flexDirection: "row", alignItems: "center", gap: space.sm,
+        minHeight: compact ? 44 : 36, paddingHorizontal: space.md,
+        backgroundColor: hover(state).pressed || hover(state).hovered ? colors.surface2 : colors.surface1,
+      })}>
+      <Icon name="ListTodo" size={14} color={toneColor(theme, "accent", "mark")} />
+      <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>
+        {t("cockpit.activeSpacesTray", { spaces: inbox.totals.activeSpacesWithChecklist, count: inbox.totals.openChecklistItems })}
+      </Text>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0 }}>
+        <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
+          {t(expanded ? "cockpit.collapseTray" : "cockpit.expandTray")}
+        </Text>
+        <Icon name={expanded ? "ChevronDown" : "ChevronUp"} size={14} color={toneColor(theme, "accent", "mark")} />
+      </View>
+    </Pressable>
+
+    {expanded ? <ScrollView testID="active-space-tray-body" nestedScrollEnabled keyboardShouldPersistTaps="handled"
+      style={{ maxHeight: compact ? 240 : 280, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface0 }}
+      contentContainerStyle={{ padding: space.md, gap: space.sm }}>
+      {openSpaces.map(({ entry, openItems }) => {
+        const total = entry.checklistOpen + entry.checklistDone;
+        return <View key={entry.workspaceId} testID={`tray-space-${entry.workspaceId}`}
+          style={{ borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: colors.surface1, overflow: "hidden" }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.sm + 2, paddingVertical: compact ? 2 : space.xs + 2, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface2 }}>
+            <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "600" }}>
+              {entry.title}
+            </Text>
+            {entry.poolName ? <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, maxWidth: 110 }}>{entry.poolName}</Text> : null}
+            <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontVariant: ["tabular-nums"] }}>
+              {t("cockpit.inboxChecklistMeta", { open: entry.checklistOpen, total })}
+            </Text>
+            <Pressable testID={`tray-open-space-${entry.workspaceId}`} accessibilityRole="button"
+              accessibilityLabel={`${t("cockpit.inboxOpenAgent")}: ${entry.title}`}
+              onPress={() => onOpenSpace(entry)}
+              style={state => ({
+                flexDirection: "row", alignItems: "center", gap: 3,
+                minHeight: compact ? 44 : 24, paddingHorizontal: 8, borderRadius: radius.sm,
+                backgroundColor: hover(state).pressed ? colors.surface1 : colors.surface0,
+                borderWidth: hairline, borderColor: colors.border,
+              })}>
+              <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.inboxOpenAgent")}</Text>
+              <Icon name="ArrowUpRight" size={12} color={toneColor(theme, "accent", "mark")} />
+            </Pressable>
+          </View>
+          <View>
+            {openItems.map((checkItem, idx) => {
+              const key = `${entry.workspaceId}:${checkItem.id}`;
+              const itemBusy = busyKey === key;
+              return <View key={checkItem.id}
+                style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.sm + 2, paddingVertical: compact ? 2 : space.xs + 1,
+                  borderTopWidth: idx ? hairline : 0, borderTopColor: colors.border, opacity: itemBusy ? 0.55 : 1 }}>
+                <Pressable testID={`tray-check-${checkItem.id}`} accessibilityRole="checkbox"
+                  accessibilityState={{ checked: checkItem.done, disabled: itemBusy }}
+                  accessibilityLabel={checkItem.text} disabled={itemBusy}
+                  onPress={() => onToggleItem(entry.workspaceId, checkItem.id)}
+                  style={{ minWidth: compact ? 44 : 26, minHeight: compact ? 44 : 28, alignItems: "center", justifyContent: "center" }}>
+                  <View style={{ width: 17, height: 17, borderRadius: 5, borderWidth: 1.5, borderColor: checkItem.done ? toneColor(theme, "success", "mark") : colors.foregroundMuted,
+                    backgroundColor: checkItem.done ? toneColor(theme, "success", "mark") : "transparent", alignItems: "center", justifyContent: "center" }}>
+                    {checkItem.done ? <Icon name="Check" size={11} color={colors.surface0} /> : null}
+                  </View>
+                </Pressable>
+                <Text numberOfLines={2} style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, lineHeight: 19 }}>{checkItem.text}</Text>
+                {checkItem.promotedTaskId ? <View style={{ paddingHorizontal: 7, paddingVertical: 2, borderRadius: radius.full, backgroundColor: toneColor(theme, "success", "soft"), borderWidth: hairline, borderColor: toneColor(theme, "success", "line") }}>
+                  <Text style={{ color: toneColor(theme, "success", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.promotedBadge")}</Text>
+                </View> : <Pressable testID={`tray-promote-${checkItem.id}`} accessibilityRole="button"
+                  accessibilityLabel={`${t("cockpit.promoteAction")}: ${checkItem.text}`} disabled={itemBusy}
+                  onPress={() => onPromoteItem(entry.workspaceId, checkItem.id, entry.poolId)}
+                  style={state => ({
+                    flexDirection: "row", alignItems: "center", gap: 4, flexShrink: 0,
+                    minHeight: compact ? 44 : 26, paddingHorizontal: 8, borderRadius: radius.sm,
+                    borderWidth: hairline, borderColor: toneColor(theme, "accent", "line"),
+                    backgroundColor: hover(state).pressed ? colors.surface2 : toneColor(theme, "accent", "soft"),
+                  })}>
+                  <Icon name="ArrowUpCircle" size={12} color={toneColor(theme, "accent", "mark")} />
+                  <Text style={{ color: toneColor(theme, "accent", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>{t("cockpit.promoteAction")}</Text>
+                </Pressable>}
+              </View>;
+            })}
+          </View>
+        </View>;
+      })}
+    </ScrollView> : null}
   </View>;
 }
 

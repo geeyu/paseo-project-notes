@@ -17,92 +17,50 @@ async function fixture() {
   return { store, projectId, write, create };
 }
 
-describe("parentId relationship", () => {
-  it("links a child to an existing card and lets update move it back to a root", async () => {
+describe("flat task hierarchy (deprecated parentId flattened to null)", () => {
+  it("ignores legacy parentId on create and update so every task stays flat at root", async () => {
     const { write, create } = await fixture();
     const parent = await create("父任务");
-    const child = await create("子任务", { parentId: parent.itemId });
-    expect(child.board.items.find(entry => entry.id === child.itemId)?.parentId).toBe(parent.itemId);
-    const moved = await write({ type: "update", id: child.itemId, expectedRevision: 1, fields: { parentId: null } });
-    expect(moved.board.items.find(entry => entry.id === child.itemId)?.parentId).toBeNull();
+    const child = await create("独立任务", { parentId: parent.itemId });
+    expect(child.board.items.find(entry => entry.id === child.itemId)?.parentId).toBeNull();
+    const updated = await write({ type: "update", id: child.itemId, expectedRevision: 1, fields: { title: "更新后仍扁平", parentId: parent.itemId } });
+    expect(updated.board.items.find(entry => entry.id === child.itemId)).toMatchObject({ title: "更新后仍扁平", parentId: null });
   });
 
-  it("rejects a missing parent, a trashed parent and a parent from another board", async () => {
+  it("accepts legacy missing, trashed, cross-board, or self parentId inputs safely by flattening them to null", async () => {
     const { write, create } = await fixture();
-    await expect(create("找不到父", { parentId: "00000000-0000-4000-8000-000000000099" })).rejects.toThrow("父任务不存在或已删除");
+    const missingParent = await create("找不到父也安全扁平", { parentId: "00000000-0000-4000-8000-000000000099" });
+    expect(missingParent.board.items.find(entry => entry.id === missingParent.itemId)?.parentId).toBeNull();
 
-    const trashed = await create("准备删除的父");
+    const trashed = await create("准备删除的旧父");
     const deleted = await write({ type: "delete", id: trashed.itemId, expectedRevision: 1 });
     expect(deleted.board.items.find(entry => entry.id === trashed.itemId)?.deletedAt).not.toBeNull();
-    await expect(create("已删除父的子", { parentId: trashed.itemId })).rejects.toThrow("父任务不存在或已删除");
+    const fromTrashed = await create("已删除父仍扁平", { parentId: trashed.itemId });
+    expect(fromTrashed.board.items.find(entry => entry.id === fromTrashed.itemId)?.parentId).toBeNull();
 
-    // Boards are isolated: a card of another board is not present here, so it reads as missing.
-    const elsewhere = await create("别处的父");
-    await expect(write({ type: "create", fields: { kind: "task", title: "跨板子", body: "", status: "todo", priority: "normal", pinned: false, parentId: elsewhere.itemId } }, "another-project")).rejects.toThrow("父任务不存在或已删除");
+    const elsewhere = await create("别处的卡片");
+    const crossBoard = await write({ type: "create", fields: { kind: "task", title: "跨板扁平", body: "", status: "todo", priority: "normal", pinned: false, parentId: elsewhere.itemId } }, "another-project");
+    expect(crossBoard.board.items.find(entry => entry.id === crossBoard.itemId)?.parentId).toBeNull();
+
+    const alone = await create("自指扁平");
+    const selfUpdated = await write({ type: "update", id: alone.itemId, expectedRevision: 1, fields: { parentId: alone.itemId } });
+    expect(selfUpdated.board.items.find(entry => entry.id === alone.itemId)?.parentId).toBeNull();
   });
 
-  it("rejects making a card its own parent or closing a loop", async () => {
-    const { write, create } = await fixture();
-    const alone = await create("自己是父");
-    await expect(write({ type: "update", id: alone.itemId, expectedRevision: 1, fields: { parentId: alone.itemId } })).rejects.toThrow("父子关系不能成环");
-
-    const a = await create("环 A");
-    const b = await create("环 B", { parentId: a.itemId });
-    await expect(write({ type: "update", id: a.itemId, expectedRevision: 1, fields: { parentId: b.itemId } })).rejects.toThrow("父子关系不能成环");
-  });
-
-  it("turns children of a purged parent into roots without touching anything else", async () => {
-    const { write, create } = await fixture();
-    const parent = await create("待清理父");
-    const child = await create("留下来的子", { parentId: parent.itemId, status: "doing" });
-    const grandchild = await create("孙任务", { parentId: child.itemId });
-    const deleted = await write({ type: "delete", id: parent.itemId, expectedRevision: 1 });
-    const purge = await write({ type: "purge", id: parent.itemId, expectedRevision: deleted.board.items.find(entry => entry.id === parent.itemId)!.revision });
-    expect(purge.board.items.map(entry => entry.id)).not.toContain(parent.itemId);
-    expect(purge.board.items.find(entry => entry.id === child.itemId)).toMatchObject({ parentId: null, status: "doing", deletedAt: null, completedAt: null });
-    expect(purge.board.items.find(entry => entry.id === grandchild.itemId)?.parentId).toBe(child.itemId);
-  });
-
-  it("turns children of an emptied trash into roots without deleting them", async () => {
-    const { write, create } = await fixture();
-    const parent = await create("进回收站的父");
-    const child = await create("子", { parentId: parent.itemId });
-    const deleted = await write({ type: "delete", id: parent.itemId, expectedRevision: 1 });
-    const emptied = await write({ type: "emptyTrash", expectedRevision: deleted.board.revision });
-    expect(emptied.board.items.map(entry => entry.id)).not.toContain(parent.itemId);
-    expect(emptied.board.items.find(entry => entry.id === child.itemId)).toMatchObject({ parentId: null, deletedAt: null });
-  });
-
-  it("deletes and restores a parent without cascading to its children", async () => {
-    const { write, create } = await fixture();
-    const parent = await create("父");
-    const child = await create("子", { parentId: parent.itemId });
-    const deleted = await write({ type: "delete", id: parent.itemId, expectedRevision: 1 });
-    const trashed = deleted.board.items.find(entry => entry.id === parent.itemId)!;
-    expect(deleted.board.items.find(entry => entry.id === child.itemId)).toMatchObject({ parentId: parent.itemId, deletedAt: null });
-    const restored = await write({ type: "restore", id: parent.itemId, expectedRevision: trashed.revision });
-    expect(restored.board.items.find(entry => entry.id === child.itemId)).toMatchObject({ parentId: parent.itemId, deletedAt: null });
-  });
-
-  it("keeps a child of a trashed parent editable while the link does not change", async () => {
-    const { write, create } = await fixture();
-    const parent = await create("父");
-    const child = await create("子", { parentId: parent.itemId });
-    await write({ type: "delete", id: parent.itemId, expectedRevision: 1 });
-    // The editor sends the whole card back, parentId included: an unchanged link must not be re-validated.
-    const edited = await write({ type: "update", id: child.itemId, expectedRevision: 1, fields: { title: "子任务改名", body: "仍可编辑", parentId: parent.itemId } });
-    expect(edited.board.items.find(entry => entry.id === child.itemId)).toMatchObject({ title: "子任务改名", parentId: parent.itemId });
-  });
-
-  it("restores an old snapshot as a root when its parent is gone", async () => {
+  it("purges, empties trash, deletes, restores, and restores snapshots independently without parent-child cascading", async () => {
     const { store, write, create, projectId } = await fixture();
-    const parent = await create("父");
-    const child = await create("子", { parentId: parent.itemId });
-    await write({ type: "update", id: child.itemId, expectedRevision: 1, fields: { title: "子任务第一版" } });
-    const deleted = await write({ type: "delete", id: parent.itemId, expectedRevision: 1 });
-    await write({ type: "purge", id: parent.itemId, expectedRevision: deleted.board.items.find(entry => entry.id === parent.itemId)!.revision });
-    expect((await store.read(projectId)).items.find(entry => entry.id === child.itemId)?.parentId).toBeNull();
-    const restored = await write({ type: "restoreVersion", id: child.itemId, expectedRevision: 2, revision: 1 });
-    expect(restored.board.items.find(entry => entry.id === child.itemId)).toMatchObject({ parentId: null });
+    const first = await create("任务一");
+    const second = await create("任务二", { parentId: first.itemId, status: "doing" });
+    await write({ type: "update", id: second.itemId, expectedRevision: 1, fields: { title: "任务二第一版" } });
+    const deleted = await write({ type: "delete", id: first.itemId, expectedRevision: 1 });
+    expect(deleted.board.items.find(entry => entry.id === second.itemId)).toMatchObject({ parentId: null, status: "doing", deletedAt: null });
+
+    const purge = await write({ type: "purge", id: first.itemId, expectedRevision: deleted.board.items.find(entry => entry.id === first.itemId)!.revision });
+    expect(purge.board.items.map(entry => entry.id)).not.toContain(first.itemId);
+    expect(purge.board.items.find(entry => entry.id === second.itemId)).toMatchObject({ parentId: null, status: "doing", deletedAt: null, completedAt: null });
+
+    const restored = await write({ type: "restoreVersion", id: second.itemId, expectedRevision: 2, revision: 1 });
+    expect(restored.board.items.find(entry => entry.id === second.itemId)).toMatchObject({ parentId: null });
+    expect((await store.read(projectId)).items.find(entry => entry.id === second.itemId)?.parentId).toBeNull();
   });
 });

@@ -40,9 +40,12 @@ interface PromptProbe {
 const promptProbes = new WeakMap<object, PromptProbe>();
 
 /**
- * Composer pills: 「提示词」 (the library) on every agent, then the quick prompts. One shared observation of the agent
- * directory, no timeline reads or per-agent polling; the library and each prompt's text are read only when used, and
- * the send itself (`actions`, the quick chunk) comes with the first press.
+ * Composer pills: 「提示词」 (`note-prompts`) on every agent, then the quick prompts (`quick-*` / `quick-menu`),
+ * plus the Space-level latest design header button (`note-latest-design`).
+ * Coexists peacefully with Zero-Burden Flow's `space-checklist` composer pill item and `project-notes-hub` header
+ * button registered in `paseo-native-hooks.tsx` (distinct contribution IDs, zero overlapping lifecycle teardown).
+ * One shared observation of the agent directory, no timeline reads or per-agent polling; the library and each prompt's
+ * text are read only when used, and the send itself (`actions`, the quick chunk) comes with the first press.
  */
 export function contributePromptPills(client: PluginClientContext, PromptPopover: ComponentType<PluginButtonContentProps & { quick?: QuickEntry }>, services: { directory: AgentDirectory; quick: QuickStore }, actions: () => Promise<QuickActions>) {
   const { directory, quick: store } = services;

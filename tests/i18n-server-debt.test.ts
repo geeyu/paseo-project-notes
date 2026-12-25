@@ -727,9 +727,9 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
           debounceMs: 0,
           probeGit: async () => {
             probeCalls += 1;
-            return probeCalls === 1
-              ? { branch: "feat/i18n", headCommit: "1111111", changedFiles: 1, changedPaths: ["a.ts"], repoName: "repo" }
-              : { branch: "feat/i18n", headCommit: "2222222", changedFiles: 3, changedPaths: ["a.ts", "b.ts", "c.ts"], repoName: "repo" };
+            if (probeCalls === 1) return { branch: "feat/i18n", headCommit: "1111111", changedFiles: 1, changedPaths: ["a.ts"], repoName: "repo" };
+            if (probeCalls === 2) return { branch: "feat/i18n", headCommit: "1111111", changedFiles: 0, changedPaths: [], repoName: "repo" };
+            return { branch: "feat/i18n", headCommit: "2222222", changedFiles: 3, changedPaths: ["a.ts", "b.ts", "c.ts"], repoName: "repo" };
           },
           planWithLlm: async () => null,
         });
@@ -738,6 +738,7 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
             list: async () => ({
               entries: [
                 { id: "wks_i18n_det", workspaceDirectory: "/tmp/repo-det", projectId: "prj_1" },
+                { id: "wks_i18n_det2", workspaceDirectory: "/tmp/repo-det2", projectId: "prj_1" },
                 { id: "wks_i18n_auto", workspaceDirectory: "/tmp/repo-auto", projectId: "prj_1" },
               ],
             }),
@@ -748,9 +749,11 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
 
         const tWs2 = await admin.mutateTask(
           { action: "create", title: "Todo Two", status: "todo", bindCurrentSpace: true },
-          { workspaceId: "wks_i18n_det" },
+          { workspaceId: "wks_i18n_det2" },
         );
-        const wsRep2 = await wsReconciler.reconcileWorkspace({ workspaceId: "wks_i18n_det", paseo: fakePaseo });
+        // Seed initial snapshot headCommit on wks_i18n_det2, then advance to a new commit + 3 changed files.
+        await wsReconciler.reconcileWorkspace({ workspaceId: "wks_i18n_det2", paseo: fakePaseo });
+        const wsRep2 = await wsReconciler.reconcileWorkspace({ workspaceId: "wks_i18n_det2", paseo: fakePaseo });
 
         const autoReconciler = new StateReconciler({
           boards,
@@ -822,12 +825,8 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     expect(en.wsRep2.actions.find((a) => a.id === en.ids.tWs2)?.reason).toBe(
       "Workspace has code changes (3 files / new commit); automatically moved to in progress",
     );
-    expect(en.autoDry.actions[0]?.reason).toBe(
-      "Substantive engineering progress detected; would automatically create task and bind to current workspace",
-    );
-    expect(en.autoApplied.actions[0]?.reason).toBe(
-      "Substantive engineering progress detected; automatically created task and bound to current workspace",
-    );
+    expect(en.autoDry.actions).toEqual([]);
+    expect(en.autoApplied.actions).toEqual([]);
 
     const allEnglishOutputs = [
       ...en.report.actions.map((a) => a.reason),
@@ -878,8 +877,8 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     expect(zh.wsRep2.actions.find((a) => a.id === zh.ids.tWs2)?.reason).toBe(
       "工作区已有代码改动（3 个文件 / 新提交），自动推进为进行中",
     );
-    expect(zh.autoDry.actions[0]?.reason).toBe("检测到实质工程推进，拟自动立项并绑定当前工作区");
-    expect(zh.autoApplied.actions[0]?.reason).toBe("检测到实质工程推进，自动立项并绑定当前工作区");
+    expect(zh.autoDry.actions).toEqual([]);
+    expect(zh.autoApplied.actions).toEqual([]);
   });
 
   it("outputs bilingual English (zero CJK) and Chinese copy in server/canvas/gate-runner.ts", async () => {

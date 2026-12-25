@@ -6,7 +6,7 @@ import { designLifecycleStateSchema, slugSchema } from "./canvas/design";
 export const workspaceStateEventSchema = z.object({
   version: z.number().int().nonnegative(),
   workspaceId: z.string().max(160),
-  reason: z.enum(["reconciled", "board", "link", "design", "launch"]).default("reconciled"),
+  reason: z.enum(["reconciled", "board", "link", "design", "launch", "checklist", "attention"]).default("reconciled"),
   at: z.string(),
 });
 export type WorkspaceStateEvent = z.infer<typeof workspaceStateEventSchema>;
@@ -82,5 +82,17 @@ export const reopenDecisionRpc = defineRpc({
   output: z.object({
     decisionId: z.string(),
     status: z.literal("open"),
+  }),
+});
+
+export const undoTaskTransitionRpc = defineRpc({
+  name: "project-notes.task.undo-auto-transition",
+  input: z.object({
+    projectId: z.string().min(1).max(512),
+    itemId: z.string().uuid(),
+  }),
+  output: z.object({
+    ok: z.literal(true),
+    restoredStatus: z.enum(["todo", "doing", "done"]),
   }),
 });

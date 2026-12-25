@@ -264,35 +264,18 @@ describe("board card design pill and detail design list", () => {
     await act(async () => renderer.unmount());
   });
 
-  it("renders parent breadcrumbs and subtasks, opens them on press and creates a child", async () => {
-    const parent = { ...item, id: "00000000-0000-4000-8000-000000000010", title: "父任务" };
-    const grand = { ...item, id: "00000000-0000-4000-8000-000000000011", title: "总任务" };
-    const childDone = { ...item, id: "00000000-0000-4000-8000-000000000020", title: "子任务甲", status: "done" as const, parentId: item.id };
-    const childDoing = { ...item, id: "00000000-0000-4000-8000-000000000021", title: "子任务乙", status: "doing" as const, priority: "high" as const, parentId: item.id };
-    const onOpenItem = vi.fn(), onCreateChild = vi.fn();
+  it("renders flat task details without deprecated parent breadcrumbs or subtask creation controls", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const element = createElement(QueryClientProvider, { client },
       createElement(NoteDetail, {
         theme, item, project: { id: "prj_x", name: "项目", path: "/repo" }, actions: actions as never, busy: false, compact: false, hostId: "host-1",
-        parentChain: [parent, grand], children: [childDoing, childDone], onOpenItem, onCreateChild,
       } as never));
     let renderer!: ReactTestRenderer;
     await act(async () => { renderer = create(element as never); });
     await flush();
-    expect(renderer.root.findAll(node => node.props.testID === "detail-parent-chain")).toHaveLength(1);
-    expect(renderer.root.findAll(node => node.props.testID === "detail-subtasks")).toHaveLength(1);
-    expect(textOf(renderer)).toContain("父任务");
-    expect(textOf(renderer)).toContain("总任务");
-    expect(textOf(renderer)).toContain("已完成 1/2");
-    expect(textOf(renderer)).toContain("子任务甲");
-    expect(textOf(renderer)).toContain("子任务乙");
-    expect(textOf(renderer)).toContain("重点");
-    await press(renderer, "打开父任务：父任务");
-    expect(onOpenItem).toHaveBeenCalledWith(parent);
-    await press(renderer, "打开子任务：子任务乙");
-    expect(onOpenItem).toHaveBeenCalledWith(childDoing);
-    await press(renderer, "新建子任务");
-    expect(onCreateChild).toHaveBeenCalledTimes(1);
+    expect(renderer.root.findAll(node => node.props.testID === "detail-parent-chain")).toHaveLength(0);
+    expect(renderer.root.findAll(node => node.props.testID === "detail-subtasks")).toHaveLength(0);
+    expect(labels(renderer)).not.toContain("新建子任务");
     await act(async () => renderer.unmount());
   });
 

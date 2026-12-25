@@ -9,6 +9,7 @@ export const linkEntityTypeSchema = z.enum(["design", "task", "project", "space"
 export type LinkEntityType = z.infer<typeof linkEntityTypeSchema>;
 
 export const linkRelationSchema = z.enum([
+  "space_project",
   "design_task",
   "design_project",
   "design_space",
@@ -79,6 +80,7 @@ export function isIndependentDesignKey(key: string): boolean {
 
 /** Endpoint types allowed for each relation. */
 export const LINK_RELATION_ENDPOINTS: Record<LinkRelation, { from: LinkEntityType; to: LinkEntityType }> = {
+  space_project: { from: "space", to: "project" },
   design_task: { from: "design", to: "task" },
   design_project: { from: "design", to: "project" },
   design_space: { from: "design", to: "space" },

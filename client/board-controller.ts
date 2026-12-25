@@ -1,4 +1,5 @@
 import { t } from "../shared/text";
+import * as paseoClient from "@getpaseo/plugin/client";
 import { useRpc, type PluginScreenProps, type PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from "@tanstack/react-query";
@@ -6,6 +7,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Platform } from "react-native";
 import { INBOX_PROJECT_ID, writeBoardRpc, type BoardItem, type BoardProject, type BoardSnapshot, type NoteFields, type NoteKind, type TaskStatus, type UnavailableBoard, type WriteBoardInput } from "../shared/board";
 import { orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch";
+import { undoTaskTransitionRpc, watchWorkspaceStateSub, type WorkspaceStateEvent } from "../shared/reconcile";
+import { WORKSPACE_META_KEYS, spaceChecklistMutateRpc, spaceInboxRpc, type NeedsYouItem, type SpaceInboxEntry, type SpaceInboxSnapshot } from "../shared/space-checklist";
 import type { DashboardData } from "./sync";
 import { collectTags } from "../shared/organize";
 import type { Editor } from "./editor";
@@ -29,10 +32,10 @@ import { spaceOfNote, useSpaceConfig, useSpacePanelQuery, type SpacePanelTarget 
 import type { SpacePanelSpace } from "../shared/spaces";
 import { writePref } from "./prefs";
 import {
-  ancestorTree, boardViewFlags, boundRepoIds, collectLaunchIds, computeStats, countKinds, createProjectLookup,
-  defaultRepoId, designIdsOf, detailChildrenOf, errorText, filterSearched, filterVisibleItems, groupByStatus,
+  boardViewFlags, boundRepoIds, collectLaunchIds, computeStats, countKinds, createProjectLookup,
+  defaultRepoId, designIdsOf, errorText, filterSearched, filterVisibleItems, groupByStatus,
   indexItems, inferDraftFields, poolIdOf, poolLabelOf, repoOptionsOf, reposForPool, rootDraft, selectScopedItems, selectedItemsOf,
-  splitItems, subtaskDraft, syncStateOf, unavailableText,
+  splitItems, syncStateOf, unavailableText,
 } from "./board-selectors";
 import { readViewState } from "./board-dashboard";
 export { compareItems, errorText, unavailableText, BOARD_MIN_WIDTH } from "./board-selectors";
@@ -44,6 +47,10 @@ export interface NotesServices {
   quick: QuickStore;
   /** Opens a Space workspace in Paseo; falls back to `navigation.openWorkspace`. */
   openWorkspace?: (workspaceId: string) => void;
+  /** Opens the resident Boot Bundle's DesignDialog when mounted; returns false if no dialog host is active. */
+  openDesignDialog?: (itemId: string, agentId?: string) => boolean;
+  /** Opens the resident Boot Bundle's latest Space design dialog; returns false if no dialog host is active. */
+  openLatestDesignDialog?: (workspaceId: string, agentId?: string, itemId?: string) => boolean;
   /** Keeps the composer's prompt-library pill in step with the board's live prompt count. */
   setPromptCount?: (count: number) => void;
 }
@@ -74,6 +81,42 @@ const NO_SPACES: readonly SpacePanelSpace[] = [];
 let localRequestSequence = 0;
 function requestId() { return `notes-${Date.now().toString(36)}-${(++localRequestSequence).toString(36)}-${Math.random().toString(36).slice(2, 10)}`; }
 
+/** Subscribes to global workspace state events when the host provides `useSubscription` (gracefully no-ops in minimal test doubles). */
+function useWorkspaceStateWatch(visible: boolean, onEvent: (event: WorkspaceStateEvent) => void) {
+  const onEventRef = useRef(onEvent);
+  onEventRef.current = onEvent;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const input = useMemo(() => ({ workspaceId: "*" }), []);
+  const handleEvent = useCallback((event: WorkspaceStateEvent) => {
+    if (visibleRef.current) onEventRef.current(event);
+  }, []);
+  let useSub: typeof paseoClient.useSubscription | undefined;
+  try {
+    useSub = typeof paseoClient.useSubscription === "function" ? paseoClient.useSubscription : undefined;
+  } catch {
+    useSub = undefined;
+  }
+  if (useSub) {
+    useSub(watchWorkspaceStateSub, input, handleEvent);
+  }
+}
+
+function useSafePaseo(): ReturnType<typeof paseoClient.usePaseo> | null {
+  let fn: typeof paseoClient.usePaseo | undefined;
+  try {
+    fn = typeof paseoClient.usePaseo === "function" ? paseoClient.usePaseo : undefined;
+  } catch {
+    fn = undefined;
+  }
+  if (!fn) return null;
+  try {
+    return fn();
+  } catch {
+    return null;
+  }
+}
+
 export interface BoardControllerInput {
   host: HostProps["host"];
   navigation?: HostProps["navigation"];
@@ -91,6 +134,10 @@ export interface BoardControllerInput {
 export function useBoardController({ host, navigation, services, params, defaultProjectId, compact, width, visible, dashboard: board, queryKey, patchBoard }: BoardControllerInput) {
   const write = useRpc(writeBoardRpc);
   const orchestrate = useRpc(orchestrateRpc);
+  const loadSpaceInbox = useRpc(spaceInboxRpc);
+  const mutateChecklist = useRpc(spaceChecklistMutateRpc);
+  const undoTaskTransition = useRpc(undoTaskTransitionRpc);
+  const paseo = useSafePaseo();
   const toast = useToast();
   const queryClient = useQueryClient();
   const mounted = useRef(true);
@@ -112,8 +159,6 @@ export function useBoardController({ host, navigation, services, params, default
   const [archiveTab, setArchiveTab] = useState<ArchiveTab | null>(null);
   const [closedSections, setClosedSections] = useState<ReadonlySet<string>>(() => new Set(["status:done"]));
   const [sheet, setSheet] = useState<Sheet | null>(null);
-  // The detail trail: card opens reset it; moving to a parent or child pushes, and the phone back button pops.
-  const [detailStack, setDetailStack] = useState<string[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [manageOpen, setManageOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string> | null>(null);
@@ -122,6 +167,8 @@ export function useBoardController({ host, navigation, services, params, default
   const [cardMenu, setCardMenu] = useState<BoardItem | null>(null);
   const [operationError, setOperationError] = useState<string | null>(null);
   const [pendingKey, setPendingKey] = useState<string | null>(null);
+  const [checklistBusyKey, setChecklistBusyKey] = useState<string | null>(null);
+  const [startingSpace, setStartingSpace] = useState(false);
   const [launchItem, setLaunchItem] = useState<BoardItem | null>(null);
   const [launchOpen, setLaunchOpen] = useState(false);
   const [bindItem, setBindItem] = useState<BoardItem | null>(null);
@@ -193,7 +240,7 @@ export function useBoardController({ host, navigation, services, params, default
   const refresh = async () => {
     if (refreshing) return;
     setRefreshing(true);
-    try { await Promise.all([board.refetch(), taxonomy.refetch(), spacePanel.refetch()]); } finally { if (mounted.current) setRefreshing(false); }
+    try { await Promise.all([board.refetch(), taxonomy.refetch(), spacePanel.refetch(), spaceInboxQuery.refetch()]); } finally { if (mounted.current) setRefreshing(false); }
   };
 
   const projects = board.data?.projects ?? NO_PROJECTS;
@@ -241,7 +288,6 @@ export function useBoardController({ host, navigation, services, params, default
     setFilters({ kind: "task", includeTrash: false });
     setOperationError(null);
     setSelection({ kind: "pool", poolId: poolOf(item) });
-    setDetailStack([itemKey(item)]);
     setSheet({ mode: "detail", key: itemKey(item) });
   }, [params, allItems, poolOf, setFilters]);
   useEffect(() => {
@@ -297,6 +343,36 @@ export function useBoardController({ host, navigation, services, params, default
     services?.setPromptCount?.(kindCounts.prompt);
   }, [board.data, kindCounts.prompt, services]);
   const { boardView, mobileBoard, showPool, activePoolId } = boardViewFlags({ kind, filters, compact, boardLayout, width, selection, activeFilter });
+  const inboxPoolId = activePoolId ?? filters.poolId ?? null;
+  const spaceInboxKey = useMemo(() => ["project-notes", "space-inbox", host.id, inboxPoolId] as const, [host.id, inboxPoolId]);
+  const spaceInboxQuery = useQuery<SpaceInboxSnapshot | null>({
+    queryKey: spaceInboxKey,
+    enabled: visible,
+    retry: false,
+    staleTime: 10_000,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      try {
+        return await loadSpaceInbox({ poolId: inboxPoolId });
+      } catch {
+        // Silent fallback when the host or a test double does not implement `spaceInboxRpc`.
+        return null;
+      }
+    },
+  });
+  const spaceInbox = spaceInboxQuery.data ?? null;
+  useWorkspaceStateWatch(visible, event => {
+    void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", host.id] });
+    if (event.reason === "board" || event.reason === "reconciled" || event.reason === "link") {
+      void queryClient.invalidateQueries({ queryKey });
+    }
+    if (event.reason === "design" || event.reason === "reconciled") {
+      void queryClient.invalidateQueries({ queryKey: ["project-notes", "design-library", "list"] });
+    }
+    if (event.reason === "launch" || event.reason === "reconciled") {
+      void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] });
+    }
+  });
   const byStatus = useMemo(() => groupByStatus(visibleItems), [visibleItems]);
   // A task's design opens full-screen, focused on that task's design (optionally one artboard or attached report).
   const openDesign = useCallback((itemId: string, artboardId: string | null = null, slug: string | null = null) => {
@@ -319,7 +395,15 @@ export function useBoardController({ host, navigation, services, params, default
   // params: view=design opens the gallery; legacy design=1 opens it too, and with itemId opens that task's canvas.
   const designParam = typeof params?.design === "string" && params.design ? params.design : null;
   const designItem = typeof params?.itemId === "string" ? params.itemId : "";
-  const paramSlug = typeof params?.slug === "string" && params.slug ? params.slug : null;
+  const parsedDesignRef = designParam && designParam.includes("/")
+    ? (() => {
+      const idx = designParam.indexOf("/");
+      const key = designParam.slice(0, idx).trim();
+      const slug = designParam.slice(idx + 1).trim();
+      return key && slug ? { key, slug } : null;
+    })()
+    : null;
+  const paramSlug = (typeof params?.slug === "string" && params.slug ? params.slug : null) ?? parsedDesignRef?.slug ?? null;
   const paramReport = typeof params?.reportId === "string" && params.reportId ? params.reportId : null;
   const paramArtboard = typeof params?.artboardId === "string" && params.artboardId ? params.artboardId : null;
   const appliedDesign = useRef<string | null>(null);
@@ -332,32 +416,29 @@ export function useBoardController({ host, navigation, services, params, default
     if (direct && designLibrary.isPending) return;
     appliedDesign.current = token;
     setDesignView(true);
+    if (parsedDesignRef) {
+      const matched = rawDesigns.find(entry => entry.key === parsedDesignRef.key && entry.slug === parsedDesignRef.slug);
+      if (matched) {
+        setDesignFocus({ design: matched, reportId: paramReport, artboardId: paramArtboard });
+        return;
+      }
+    }
     if (designItem || paramSlug || paramReport || paramArtboard) {
       setDesignFocus({ ...(designItem ? { noteId: designItem } : {}), slug: paramSlug, reportId: paramReport, artboardId: paramArtboard });
     }
-  }, [params?.view, designParam, designItem, paramSlug, paramReport, paramArtboard, designLibrary.isPending]);
+  }, [params?.view, designParam, designItem, paramSlug, paramReport, paramArtboard, parsedDesignRef, rawDesigns, designLibrary.isPending]);
   const editor = sheet?.mode === "editor" ? sheet.editor : null;
   const latestEditorItem = editor?.original ? allItems.find(item => item.id === editor.original?.id && item.projectId === editor.projectId) ?? null : null;
   const editorChangedElsewhere = Boolean(!savingEditor && !savingEditorRef.current && editor?.original && latestEditorItem && latestEditorItem.revision !== editor.original.revision);
   // A board refresh can remove the open card (another process purged it): close the empty sheet instead of keeping
   // shortcuts disabled behind a hidden dialog.
-  useEffect(() => { if (sheet?.mode === "detail" && board.data && !sheetItem) { setSheet(null); setDetailStack([]); } }, [sheet, sheetItem, board.data]);
-  const detailTree = sheetItem ? ancestorTree(sheetItem, allItems) : null;
-  const detailChildren = sheetItem ? detailChildrenOf(sheetItem, allItems) : [];
-  const editorParent = editor?.fields.parentId ? allItems.find(item => item.id === editor.fields.parentId) ?? null : null;
+  useEffect(() => { if (sheet?.mode === "detail" && board.data && !sheetItem) setSheet(null); }, [sheet, sheetItem, board.data]);
   const editorRepos = reposFor(editor?.fields.poolId);
 
   const openSection = (key: string) => setClosedSections(current => { if (!current.has(key)) return current; const next = new Set(current); next.delete(key); return next; });
   const toggleSection = (key: string) => setClosedSections(current => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
-  const openCreate = (status: TaskStatus = "todo", returnTo: string | null = null, parent: BoardItem | null = null) => {
+  const openCreate = (status: TaskStatus = "todo", returnTo: string | null = null) => {
     setOperationError(null);
-    // A subtask lives in the parent's board, pool and work type; its status starts at 待办.
-    if (parent) {
-      const draft = subtaskDraft(parent, defaultRepoFor);
-      setDetailStack(current => current.includes(itemKey(parent)) ? current : [...current, itemKey(parent)]);
-      setSheet({ mode: "editor", returnTo: itemKey(parent), editor: { original: null, ...draft } });
-      return;
-    }
     const filedPool = kind === "task" && selection.kind === "pool" ? selection.poolId : activeFilter?.poolId ?? filters.poolId ?? null;
     const draft = rootDraft({ kind, status, filedPool, defaultProjectId, projects, defaultRepoFor });
     if (kind === "task") {
@@ -366,19 +447,13 @@ export function useBoardController({ host, navigation, services, params, default
     }
     setSheet({ mode: "editor", returnTo, editor: { original: null, ...draft } });
   };
-  const closeSheet = () => { if (sheet?.mode === "editor" && inFlight.current) return; setSheet(null); setDetailStack([]); setOperationError(null); };
+  const closeSheet = () => { if (sheet?.mode === "editor" && inFlight.current) return; setSheet(null); setOperationError(null); };
   const cancelEditor = () => {
     if (sheet?.mode === "editor" && sheet.returnTo) { setSheet({ mode: "detail", key: sheet.returnTo }); setOperationError(null); return; }
     closeSheet();
   };
-  /** The phone's back arrow: one detail back, or to the board from the first one. */
-  const backFromDetail = () => {
-    if (detailStack.length > 1) {
-      const next = detailStack.slice(0, -1);
-      setDetailStack(next);
-      setSheet({ mode: "detail", key: next[next.length - 1]! });
-    } else closeSheet();
-  };
+  /** The phone's back arrow returns from the detail screen to the board. */
+  const backFromDetail = () => { closeSheet(); };
   // Closing the editor with its X / backdrop / Esc is a cancel, so it goes back to the detail it was opened from.
   const dismissSheet = () => {
     if (sheet?.mode === "editor") { if (!inFlight.current) cancelEditor(); return; }
@@ -530,12 +605,117 @@ export function useBoardController({ host, navigation, services, params, default
     setDesignView(false);
   };
 
-  // A card opens a fresh trail; a parent/child inside the detail pushes onto it.
-  const openDetail = (item: BoardItem, push = false) => {
+  const openDetail = (item: BoardItem) => {
     const key = itemKey(item);
     setOperationError(null);
-    setDetailStack(current => push ? [...current, key] : [key]);
     setSheet({ mode: "detail", key });
+  };
+
+  const toggleChecklistItem = async (workspaceId: string, itemId: string) => {
+    const busyId = `${workspaceId}:${itemId}`;
+    if (checklistBusyKey) return;
+    setChecklistBusyKey(busyId);
+    setOperationError(null);
+    try {
+      const result = await mutateChecklist({ workspaceId, op: { type: "toggle", id: itemId } });
+      await queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", host.id] });
+      const toggled = result.file.items.find(entry => entry.id === itemId);
+      if (mounted.current && toggled?.done) toast.show(t("cockpit.checkedNotice"), { variant: "success" });
+    } catch (error) {
+      if (mounted.current) setOperationError(errorText(error));
+    } finally {
+      if (mounted.current) setChecklistBusyKey(null);
+    }
+  };
+
+  const promoteChecklistItem = async (workspaceId: string, itemId: string, poolId?: string | null) => {
+    const busyId = `${workspaceId}:${itemId}`;
+    if (checklistBusyKey) return;
+    setChecklistBusyKey(busyId);
+    setOperationError(null);
+    try {
+      await mutateChecklist({ workspaceId, op: { type: "promote_task", id: itemId, poolId: poolId ?? inboxPoolId ?? null } });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", host.id] }),
+        board.refetch(),
+      ]);
+      if (mounted.current) toast.show(t("boot.promoteDone"), { variant: "success" });
+    } catch (error) {
+      if (mounted.current) setOperationError(errorText(error));
+    } finally {
+      if (mounted.current) setChecklistBusyKey(null);
+    }
+  };
+
+  const undoAutoTransition = async (item: BoardItem) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setOperationError(null);
+    setPendingKey(itemKey(item));
+    try {
+      await undoTaskTransition({ projectId: item.projectId, itemId: item.id });
+      await Promise.all([
+        board.refetch(),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", host.id] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] }),
+      ]);
+      if (mounted.current) toast.show(t("cockpit.undoAutoSuccess"), { variant: "success" });
+    } catch (error) {
+      if (mounted.current) setOperationError(errorText(error));
+    } finally {
+      inFlight.current = false;
+      if (mounted.current) setPendingKey(null);
+    }
+  };
+
+  const openNeedsYou = (entry: NeedsYouItem) => {
+    if ((entry.kind === "design_review" || entry.kind === "decision" || entry.kind === "dev_sync") && (entry.designKey || entry.designSlug)) {
+      const matched = rawDesigns.find(design => (entry.designKey ? design.key === entry.designKey : true) && (!entry.designSlug || design.slug === entry.designSlug));
+      if (matched) { openDesignEntry(matched); return; }
+      if (entry.itemId && designs[entry.itemId]) { openDesign(entry.itemId, null, entry.designSlug ?? null); return; }
+      setDesignFocus({ ...(entry.itemId ? { noteId: entry.itemId } : {}), slug: entry.designSlug ?? null });
+      return;
+    }
+    if (entry.agentId && openAgent) { openAgent(entry.agentId); return; }
+    if (entry.workspaceId && openWorkspace) { openWorkspace(entry.workspaceId); return; }
+    if (entry.itemId) {
+      const matched = allItems.find(item => item.id === entry.itemId && item.deletedAt === null);
+      if (matched) { openDetail(matched); return; }
+    }
+    if (entry.workspaceId) openSpacePanel({ workspaceId: entry.workspaceId });
+  };
+
+  const openInboxSpace = (entry: SpaceInboxEntry) => {
+    if (entry.agentId && openAgent) { openAgent(entry.agentId); return; }
+    if (openWorkspace) { openWorkspace(entry.workspaceId); return; }
+    openSpacePanel({ workspaceId: entry.workspaceId });
+  };
+
+  const instantStartSpace = async () => {
+    if (startingSpace) return;
+    const repoId = defaultRepoFor(inboxPoolId) ?? repos[0]?.id ?? null;
+    const repo = repoId ? projects.find(project => project.id === repoId) ?? null : null;
+    const workspacesApi = (paseo as { workspaces?: { create?: (input: Record<string, unknown>) => Promise<unknown> } } | null)?.workspaces;
+    if (repo?.path && typeof workspacesApi?.create === "function") {
+      try {
+        setStartingSpace(true);
+        const created = await workspacesApi.create({
+          source: { kind: "directory", projectId: repo.id, path: repo.path },
+          ...(inboxPoolId ? { metadata: { [WORKSPACE_META_KEYS.POOL_ID]: inboxPoolId } } : {}),
+        });
+        const workspaceId = (created as { id?: string; ref?: { workspaceId?: string } } | null)?.id
+          ?? (created as { ref?: { workspaceId?: string } } | null)?.ref?.workspaceId;
+        if (workspaceId && openWorkspace) openWorkspace(workspaceId);
+        void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", host.id] });
+        void queryClient.invalidateQueries({ queryKey: ["project-notes", "space-panel"] });
+        return;
+      } catch {
+        // Fall through to opening a quick doing-task draft when native workspace creation is unavailable.
+      } finally {
+        if (mounted.current) setStartingSpace(false);
+      }
+    }
+    openCreate("doing");
   };
 
   const { restoreVersion, repairHistory, confirmPurge, actionPurge, actionEmptyTrash, startNote } = createBoardActions({
@@ -601,10 +781,12 @@ export function useBoardController({ host, navigation, services, params, default
       commitStatus(item, next);
     },
     update: (item, fields) => void perform(item.projectId, { type: "update", id: item.id, expectedRevision: item.revision, fields }, itemKey(item)),
+    undoAutoTransition: item => void undoAutoTransition(item),
   };
   const actions = useMemo<NoteActions>(() => ({
     open: item => latest.current.open(item), start: item => latest.current.start(item), edit: item => latest.current.edit(item), copy: item => latest.current.copy(item),
     remove: item => latest.current.remove(item), restore: item => latest.current.restore(item), status: (item, next) => latest.current.status(item, next), update: (item, fields) => latest.current.update(item, fields),
+    undoAutoTransition: item => latest.current.undoAutoTransition?.(item),
   }), []);
   const filing = (item: BoardItem) => ({
     poolName: poolLabel(item), pools,
@@ -631,8 +813,9 @@ export function useBoardController({ host, navigation, services, params, default
     view, designView, switchView,
     exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen, manageOpen, setManageOpen, openMenu,
     closedSections, openSection, toggleSection,
-    sheet, setSheet, sheetItem, detailStack, editor, editorParent, editorRepos, editorChangedElsewhere, latestEditorItem,
-    detailTree, detailChildren, detailOnOpenSpace,
+    sheet, setSheet, sheetItem, editor, editorRepos, editorChangedElsewhere, latestEditorItem,
+    detailOnOpenSpace,
+    spaceInbox, checklistBusyKey, toggleChecklistItem, promoteChecklistItem, undoAutoTransition, openNeedsYou, openInboxSpace, startingSpace, instantStartSpace,
     openCreate, closeSheet, cancelEditor, backFromDetail, dismissSheet, updateDraft, save,
     launchItem, launchOpen, closeLaunch, chooseAgent,
     bindItem, setBindItem, purgeItem, setPurgeItem, purging, confirmPurge, actionPurge, actionEmptyTrash,

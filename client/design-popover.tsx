@@ -25,6 +25,7 @@ let request: DialogRequest | null = null;
 let seq = 0;
 const listeners = new Set<() => void>();
 const emit = () => { for (const listener of listeners) listener(); };
+export function hasSpaceDialogHost(): boolean { return listeners.size > 0; }
 export function openDesignDialog(itemId: string, agentId?: string) { request = { kind: "design", itemId, ...(agentId ? { agentId } : {}), seq: ++seq }; emit(); }
 /** The header button's one-step path: opens the newest design belonging to this Space or its bound task (never another Space's). */
 export function openLatestDesignDialog(workspaceId: string, agentId?: string, itemId?: string) {

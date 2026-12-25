@@ -131,7 +131,7 @@ export class LinkStore {
     return file.edges.filter(edge => matchesFilter(edge, filter));
   }
 
-  /** Idempotently creates or updates an edge. `design_project` keeps at most one project per design. */
+  /** Idempotently creates or updates an edge. `design_project` and `space_project` keep at most one project per entity. */
   async link(input: UpsertLinkInput): Promise<{ edge: LinkEdge; created: boolean }> {
     const fromId = input.fromId.trim();
     const toId = input.toId.trim();
@@ -142,10 +142,10 @@ export class LinkStore {
     return this.mutate<{ edge: LinkEdge; created: boolean }>((file, nowIso) => {
       const id = linkEdgeId(input.relation, fromId, toId);
       let changed = false;
-      if (input.relation === "design_project") {
+      if (input.relation === "design_project" || input.relation === "space_project") {
         const before = file.edges.length;
         file.edges = file.edges.filter(
-          edge => !(edge.relation === "design_project" && edge.fromId === fromId && edge.toId !== toId),
+          edge => !(edge.relation === input.relation && edge.fromId === fromId && edge.toId !== toId),
         );
         if (file.edges.length !== before) changed = true;
       }
@@ -207,6 +207,26 @@ export class LinkStore {
       return;
     }
     await this.link({ relation: "design_project", fromType: "design", fromId: designId, toType: "project", toId: projectId });
+  }
+
+  /** Returns the single project (poolId) associated with a Space, or null when unbound. */
+  async spaceProjectOf(workspaceId: string): Promise<string | null> {
+    const trimmed = workspaceId.trim();
+    if (!trimmed) return null;
+    const index = await this.snapshotIndex();
+    return index.projectBySpace.get(trimmed) ?? null;
+  }
+
+  /** Replaces a Space's single optional project (`space_project`); `null` unbinds it. */
+  async setSpaceProject(workspaceId: string, poolId: string | null): Promise<void> {
+    const fromId = workspaceId.trim();
+    if (!fromId) throw new Error("workspaceId must be non-empty");
+    const nextPool = poolId?.trim() || null;
+    if (!nextPool) {
+      await this.unlink({ relation: "space_project", fromType: "space", fromId });
+      return;
+    }
+    await this.link({ relation: "space_project", fromType: "space", fromId, toType: "project", toId: nextPool });
   }
 
   /** Replaces a design's linked task list atomically. */
@@ -337,11 +357,15 @@ export interface LinkIndex {
   spacesByDesign: Map<string, string[]>;
   projectByDesign: Map<string, string>;
   designsByProject: Map<string, string[]>;
+  projectBySpace: Map<string, string>;
+  spacesByProject: Map<string, string[]>;
   tasksBySpace: Map<string, string[]>;
   spacesByTask: Map<string, string[]>;
   originsByTarget: Map<string, string[]>;
   targetsByIdea: Map<string, Array<{ type: "task" | "design"; id: string }>>;
 }
+
+export type LinkSnapshotIndex = LinkIndex;
 
 function pushUnique<T>(map: Map<string, T[]>, key: string, value: T, same: (a: T, b: T) => boolean = (a, b) => a === b): void {
   let list = map.get(key);
@@ -357,6 +381,8 @@ export function buildLinkIndex(file: LinksFile): LinkIndex {
     spacesByDesign: new Map(),
     projectByDesign: new Map(),
     designsByProject: new Map(),
+    projectBySpace: new Map(),
+    spacesByProject: new Map(),
     tasksBySpace: new Map(),
     spacesByTask: new Map(),
     originsByTarget: new Map(),
@@ -373,6 +399,9 @@ export function buildLinkIndex(file: LinksFile): LinkIndex {
     } else if (edge.relation === "design_project") {
       index.projectByDesign.set(edge.fromId, edge.toId);
       pushUnique(index.designsByProject, edge.toId, edge.fromId);
+    } else if (edge.relation === "space_project") {
+      index.projectBySpace.set(edge.fromId, edge.toId);
+      pushUnique(index.spacesByProject, edge.toId, edge.fromId);
     } else if (edge.relation === "space_task") {
       pushUnique(index.tasksBySpace, edge.fromId, edge.toId);
       pushUnique(index.spacesByTask, edge.toId, edge.fromId);

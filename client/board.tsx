@@ -15,7 +15,7 @@ import { reportExportRpc, reportListRpc } from "../shared/report-rpc";
 import { EditorForm, editorFor } from "./editor";
 import { ActionMenu, Banner, Button, Chip, ChipBar, EmptyState, IconButton, SearchField, Segmented, Skeleton, Spacer, SyncStatus, Toolbar, fontSize, hairline, isDarkTheme, radius, space, toneColor, withAlpha, type MenuAction } from "./kit";
 import { LaunchDialog } from "./launch";
-import { activeFilterList, GroupHeader, KIND_ICONS, KIND_LABELS, KIND_TONES, NoteCard, NoteRow, PrimaryIconButton, STATUSES, STATUS_LABELS, STATUS_TONES, StatusGlyph, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, itemKey, statusColor, statusText, type ArchiveTab } from "./ui";
+import { activeFilterList, ActiveSpaceTray, GroupHeader, KIND_ICONS, KIND_LABELS, KIND_TONES, NeedsYouStrip, NoteCard, NoteRow, PrimaryIconButton, STATUSES, STATUS_LABELS, STATUS_TONES, StatusGlyph, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, itemKey, statusColor, statusText, type ArchiveTab } from "./ui";
 import { useForeground } from "./visibility";
 import { WorkspaceBinder } from "./launch-ui";
 import { QuickManager, QuickStrip, quickChanges } from "./quick-ui";
@@ -102,8 +102,9 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     poolLabel, asProject, reposFor, defaultRepoFor, search, setSearch, needle, resetViewFilters, filterBarOpen, setFilterBarOpen, confirmDone, setConfirmDone, submitConfirmDone,
     spaceEntries, spaceOf, spaceOpen, setSpaceOpen, spaceTarget, openSpacePanel, designs, designLibrary, rawDesigns, designFocus, openDesignEntry, closeDesignFocus,
     openDesign, openDesignArtboard, openDesignReport, view, switchView, exportOpen, setExportOpen, archiveTab, setArchiveTab, menuOpen, setMenuOpen,
-    manageOpen, setManageOpen, openMenu, closedSections, toggleSection, sheet, setSheet, sheetItem, editor, editorParent, editorRepos,
-    editorChangedElsewhere, latestEditorItem, detailTree, detailChildren, detailOnOpenSpace, openCreate, cancelEditor, backFromDetail,
+    manageOpen, setManageOpen, openMenu, closedSections, toggleSection, sheet, setSheet, sheetItem, editor, editorRepos,
+    editorChangedElsewhere, latestEditorItem, detailOnOpenSpace, spaceInbox, checklistBusyKey, toggleChecklistItem, promoteChecklistItem,
+    undoAutoTransition, openNeedsYou, openInboxSpace, startingSpace, instantStartSpace, openCreate, cancelEditor, backFromDetail,
     dismissSheet, updateDraft, save, launchItem, launchOpen, closeLaunch, chooseAgent, bindItem,
     setBindItem, purgeItem, setPurgeItem, purging, confirmPurge, actionPurge, actionEmptyTrash, operationError, setOperationError, pendingKey,
     selectedIds, setSelectedIds, selectedItems, toggleSelect, moving, setMoving, bulkBusy, bulkChange, requestBulkDone, bulkDelete, moveSelected, cardMenu, setCardMenu,
@@ -125,6 +126,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const [exportPreset, setExportPreset] = useState<{ key: string; slug: string; title: string } | null>(null);
   const [sharingDesignKey, setSharingDesignKey] = useState<string | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [trayExpanded, setTrayExpanded] = useState(false);
   const toast = useToast();
   const exportReport = useRpc(reportExportRpc);
   const listReports = useRpc(reportListRpc);
@@ -157,7 +159,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const statusTab = (status: TaskStatus) => {
     const selected = mobileStatus === status, tone = STATUS_TONES[status];
     return <Pressable key={status} accessibilityRole="tab" accessibilityLabel={STATUS_LABELS[status]} aria-selected={selected} onPress={() => jumpStatus(status)} hitSlop={{ top: 6, bottom: 6 }}
-      style={{ flex: 1, minWidth: 0, minHeight: 40, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 1, paddingHorizontal: space.xs,
+      style={{ flex: 1, minWidth: 0, minHeight: 44, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 1, paddingHorizontal: space.xs,
         borderRadius: radius.md, borderWidth: selected ? 1.5 : hairline, borderColor: selected ? (status === "todo" ? colors.foregroundMuted : toneColor(theme, tone, "line")) : colors.border,
         backgroundColor: statusWash(status, selected ? (dark ? 0.16 : 0.11) : (dark ? 0.07 : 0.04)), opacity: selected ? 1 : 0.9 }}>
       <StatusGlyph theme={theme} status={status} size={14} />
@@ -464,6 +466,11 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const handleCreate = view === "design" ? () => openDesignCreate() : () => openCreate();
   const create = compact || mediumDesktop ? <PrimaryIconButton theme={theme} icon="Plus" label={createLabel} disabled={createDisabled} onPress={handleCreate} />
     : <Button theme={theme} label={createLabel} icon="Plus" variant="primary" disabled={createDisabled} onPress={handleCreate} />;
+  const startSpaceButton = view === "task"
+    ? (mediumDesktop
+      ? <IconButton theme={theme} testID="instant-start-space" icon="TerminalSquare" label={t("cockpit.instantStartSpace")} disabled={startingSpace} onPress={() => void instantStartSpace()} />
+      : <Button theme={theme} testID="instant-start-space" label={t("cockpit.instantStartSpace")} icon="TerminalSquare" size="sm" variant="secondary" busy={startingSpace} onPress={() => void instantStartSpace()} />)
+    : null;
   const more = <IconButton theme={theme} icon="Ellipsis" label={t("board.more")} onPress={openMenu} />;
   const kindSwitch = <Pressable accessibilityRole="button" accessibilityLabel={t("boardShell.kindLabel")} accessibilityState={{ expanded: kindMenuOpen }} testID="kind-switch" onPress={() => setKindMenuOpen(true)}
     style={state => {
@@ -490,7 +497,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     {view === "design" ? null : <IconButton theme={theme} icon="CheckSquare" label={selectedIds ? t("library.cancelSelect") : t("library.select")}
       active={selectedIds !== null} onPress={() => setSelectedIds(current => current ? null : new Set())} />}
     <IconButton theme={theme} icon="Archive" label={t("board.completed")} onPress={() => setArchiveTab("done")} />
-    {sync}{create}{more}
+    {sync}{startSpaceButton}{create}{more}
   </Toolbar>;
   const kindActions: MenuAction[] = [
     { key: "kind-task", label: `${t("library.tasks")} (${kindCounts.task})`, icon: KIND_ICONS.task, onPress: () => { switchView("task"); setKindMenuOpen(false); } },
@@ -535,12 +542,12 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   const card = (item: BoardItem) => {
     const space = spaceOf(item);
     return <NoteCard theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches} compact={compact} hasLaunch={(launches?.records(item.id)?.length ?? 0) > 0}
-      design={designs[item.id] ?? null} onOpenDesign={openDesign} pagePill={notePagePill(space, item.id)}
+      design={designs[item.id] ?? null} onOpenDesign={openDesign} onUndoAutoTransition={undoAutoTransition} pagePill={notePagePill(space, item.id)}
       selectable={selectedIds !== null} selected={selectedIds?.has(item.id)} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />;
   };
   const row = (item: BoardItem) => {
-    return <NoteRow key={itemKey(item)} theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches}
-      design={designs[item.id] ?? null} onOpenDesign={openDesign}
+    return <NoteRow key={itemKey(item)} theme={theme} item={item} project={showPool ? asProject(item) : null} busy={pendingKey === itemKey(item)} actions={actions} launches={launches} compact={compact}
+      design={designs[item.id] ?? null} onOpenDesign={openDesign} onUndoAutoTransition={undoAutoTransition}
       selectable={selectedIds !== null} selected={selectedIds?.has(item.id)} onSelect={() => toggleSelect(item.id)} onMore={() => setCardMenu(item)} />;
   };
   type ListEntry = { key: string; item: BoardItem } | { key: string; section: Section; open: boolean } | { key: string; empty: true };
@@ -613,6 +620,9 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
   return <View style={{ flex: 1, minHeight: 0 }}>
     {toolbar}
     {filterBar}
+    {view !== "prompt" && spaceInbox && spaceInbox.needsYou.length > 0
+      ? <NeedsYouStrip theme={theme} items={spaceInbox.needsYou} compact={compact} onJump={openNeedsYou} />
+      : null}
     {view === "prompt" ? <View testID="prompt-global-banner" style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.md, paddingVertical: space.xs + 1, borderBottomWidth: hairline, borderBottomColor: colors.border, backgroundColor: colors.surface1 }}>
       <Icon name={KIND_ICONS.prompt} size={13} color={toneColor(theme, "violet", "mark")} />
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("library.promptsGlobalHint")}</Text>
@@ -657,15 +667,33 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
     {unavailable.length > 0 ? <View style={{ paddingHorizontal: space.md, paddingTop: space.sm }}><Banner theme={theme} tone="warning" message={unavailableText(unavailable, projectName)} /></View> : null}
     {services && kind === "prompt" && !filters.includeTrash && view !== "design" ? <QuickStrip theme={theme} entries={quickList} compact={compact} onManage={() => { setQuickError(null); setQuickOpen(true); }} /> : null}
     <View style={{ flex: 1, minHeight: 0 }}>{content}</View>
+    {view !== "prompt" && spaceInbox && spaceInbox.totals.openChecklistItems > 0 ? <ActiveSpaceTray
+      theme={theme} inbox={spaceInbox} compact={compact} expanded={trayExpanded}
+      onToggleExpand={() => setTrayExpanded(value => !value)} busyKey={checklistBusyKey}
+      onToggleItem={(workspaceId, itemId) => void toggleChecklistItem(workspaceId, itemId)}
+      onPromoteItem={(workspaceId, itemId, poolId) => void promoteChecklistItem(workspaceId, itemId, poolId)}
+      onOpenSpace={openInboxSpace} /> : null}
 
-    {compact ? <View style={{ paddingHorizontal: space.md, paddingVertical: space.sm, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface1 }}>
-      <Button theme={theme} label={createLabel} icon="Plus" variant="primary" grow disabled={createDisabled} onPress={handleCreate} />
+    {compact ? <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: space.sm, borderTopWidth: hairline, borderTopColor: colors.border, backgroundColor: colors.surface1 }}>
+      {view === "task" ? <Pressable testID="instant-start-space" accessibilityRole="button" accessibilityLabel={t("cockpit.instantStartSpace")}
+        accessibilityState={{ disabled: startingSpace, busy: startingSpace }} disabled={startingSpace}
+        onPress={() => void instantStartSpace()}
+        style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: hairline, borderColor: colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface0, opacity: startingSpace ? 0.5 : 1, flexShrink: 1 })}>
+        <Icon name="TerminalSquare" size={15} color={colors.foreground} />
+        <Text numberOfLines={1} style={{ color: colors.foreground, fontSize: fontSize.small, fontWeight: "500" }}>{t("cockpit.instantStartSpace")}</Text>
+      </Pressable> : null}
+      <Pressable accessibilityRole="button" accessibilityLabel={createLabel} accessibilityState={{ disabled: createDisabled }}
+        disabled={createDisabled} onPress={handleCreate}
+        style={({ pressed }) => ({ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: space.xs + 2, minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md, backgroundColor: colors.accent, opacity: createDisabled ? 0.45 : pressed ? 0.8 : 1 })}>
+        <Icon name="Plus" size={16} color={colors.accentForeground} />
+        <Text numberOfLines={1} style={{ color: colors.accentForeground, fontSize: fontSize.body, fontWeight: "500" }}>{createLabel}</Text>
+      </Pressable>
     </View> : null}
 
     {editor ? (compact
       ? <Modal title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onOpenChange={open => { if (!open) dismissSheet(); }}>
           <Modal.Content scrollable={false} contentContainerStyle={{ padding: 0, gap: 0 }}>
-            <EditorForm theme={theme} hostId={host.id} editor={editor} poolName={editor.original ? poolLabel(editor.original) : undefined} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
+            <EditorForm theme={theme} hostId={host.id} editor={editor} poolName={editor.original ? poolLabel(editor.original) : undefined} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
           pools={pools} repos={editorRepos} onFiling={poolId => updateDraft({ poolId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
           onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId, profileId) => void save(true, fields, false, workflowId, profileId)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
@@ -673,7 +701,7 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
           </Modal.Content>
         </Modal>
       : <WideSheet theme={theme} title={sheetTitle} open={sheet !== null && sheet.mode === "editor"} onClose={dismissSheet} maxWidth={760} scroll={false}>
-          <EditorForm theme={theme} hostId={host.id} editor={editor} poolName={editor.original ? poolLabel(editor.original) : undefined} parentTitle={editorParent?.title ?? null} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
+          <EditorForm theme={theme} hostId={host.id} editor={editor} poolName={editor.original ? poolLabel(editor.original) : undefined} busy={mutation.isPending} compact={compact} error={operationError} changedElsewhere={editorChangedElsewhere}
           pools={pools} repos={editorRepos} onFiling={poolId => updateDraft({ poolId, repoId: defaultRepoFor(poolId) })} onManage={() => setManageOpen(true)} defaultRepo={defaultRepoFor}
           onCancel={cancelEditor} onSave={fields => void save(false, fields)} onStart={(fields, workflowId, profileId) => void save(true, fields, false, workflowId, profileId)} onCopyDraft={fields => void copy(`${fields.title}\n\n${fields.body}`.trim())}
           onLoadLatest={() => { if (latestEditorItem) setSheet(current => current?.mode === "editor" ? { ...current, editor: editorFor(latestEditorItem) } : current); }} />
@@ -689,10 +717,8 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
         onManage={() => setManageOpen(true)}
         onPromoteToTask={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => void promoteIdeaToTask(sheetItem) : undefined}
         onPromoteToDesign={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => promoteIdeaToDesign(sheetItem) : undefined}
-        parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
-        onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)}
         onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
-        onOpenItem={target => openDetail(target, true)} onStart={profileId => { setOperationError(null); void startNote(sheetItem, undefined, profileId); }} onProfileChange={setDetailProfileId}
+        onStart={profileId => { setOperationError(null); void startNote(sheetItem, undefined, profileId); }} onProfileChange={setDetailProfileId}
         onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} onOpenSpace={detailOnOpenSpace} /> : null}
     </WideSheet>
     <ActionMenu theme={theme} title={t("board.more")} open={menuOpen} onClose={() => setMenuOpen(false)} actions={menuActions} />
@@ -733,10 +759,8 @@ function Board({ theme, host, layout, navigation, services, params, dashboard, q
           tab={detailTab} onTabChange={setDetailTab} onManage={() => setManageOpen(true)}
           onPromoteToTask={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => void promoteIdeaToTask(sheetItem) : undefined}
           onPromoteToDesign={sheetItem.kind === "idea" && !sheetItem.deletedAt ? () => promoteIdeaToDesign(sheetItem) : undefined}
-          parentChain={detailTree?.chain} parentMissing={detailTree?.missing} parentMore={detailTree?.more} children={detailChildren}
-          onCreateChild={() => openCreate("todo", itemKey(sheetItem), sheetItem)}
           onBindWorkspace={() => setBindItem(sheetItem)} onUnbindWorkspace={launchId => void unbindWorkspaceFrom(launchId)}
-          onOpenItem={target => openDetail(target, true)} onStart={profileId => { setOperationError(null); void startNote(sheetItem, undefined, profileId); }} onProfileChange={setDetailProfileId}
+          onStart={profileId => { setOperationError(null); void startNote(sheetItem, undefined, profileId); }} onProfileChange={setDetailProfileId}
           onOpenSession={openAgent} spaceInfo={detailSpace} spacePages={detailSpacePages} onOpenSpace={detailOnOpenSpace} />
       </ScrollView>
       {!compactTaskControlsHidden && compactPrimary ? <View style={{ position: "absolute", left: 0, right: 0, bottom: 0, flexDirection: "row", gap: space.sm, padding: space.md, backgroundColor: colors.surface1, borderTopWidth: hairline, borderTopColor: colors.border }}>

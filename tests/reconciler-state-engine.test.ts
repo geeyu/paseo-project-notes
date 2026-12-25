@@ -10,6 +10,7 @@ import { LaunchService } from "../server/launch";
 import { TaskLifecycle } from "../server/lifecycle";
 import { LinkStore } from "../server/links";
 import { StateReconciler } from "../server/reconciler";
+import { SpaceChecklistStore } from "../server/space-checklist";
 import { WorkspaceStateBus } from "../server/state-bus";
 import { BoardStore } from "../server/store";
 import { TaxonomyStore, applyTaxonomyOperation } from "../server/taxonomy";
@@ -183,14 +184,17 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect(skipped.skippedReason).toBe("no_engineering_signal");
     expect(plannerSpy).not.toHaveBeenCalled();
 
-    // 2. Heavy engineering work (changedFiles >= 2) → triggers planner, creates `auto` doing task + snapshot + emits stateBus.
+    // 2. Heavy engineering work without a bound task → does NOT auto-create noisy Kanban cards;
+    // instead captures summaryDigest & suggested item into the Space Live Checklist and emits stateBus.
     const events: string[] = [];
     const off = stateBus.subscribe("wks_heavy", e => events.push(`${e.workspaceId}:${e.reason}`));
+    const checklists = new SpaceChecklistStore({ env, boards, links, stateBus });
     const heavyReconciler = new StateReconciler({
       boards,
       taxonomy,
       links,
       stateBus,
+      checklists,
       env,
       debounceMs: 0,
       probeGit: async () => ({ branch: "feat/cards", headCommit: "9a8b7c6", changedFiles: 4, changedPaths: ["a.ts", "b.ts", "c.ts", "d.ts"], repoName: "matey-admin" }),
@@ -204,35 +208,40 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     const report = await heavyReconciler.reconcileWorkspace({ workspaceId: "wks_heavy", paseo: fakePaseo });
     off();
 
-    expect(report.changedCount).toBe(1);
-    expect(report.actions[0]?.action).toBe("created");
+    expect(report.changedCount).toBe(0);
+    expect((await boards.read(INBOX_PROJECT_ID)).items).toHaveLength(0);
     expect(events.length).toBeGreaterThan(0);
+    const checklistAfter = await checklists.read("wks_heavy");
+    expect(checklistAfter.summaryDigest?.headCommit).toBe("9a8b7c6");
+    expect(checklistAfter.items.some(i => i.kind === "suggested")).toBe(true);
 
-    const createdBoard = await boards.read(INBOX_PROJECT_ID);
-    const createdTask = createdBoard.items[0]!;
-    expect(createdTask.origin).toBe("auto");
-    expect(createdTask.status).toBe("doing");
-    expect(createdTask.poolId).toBe(adminPoolId);
-    expect(createdTask.repoId).toBe("prj_admin");
-    expect(createdTask.snapshot?.branch).toBe("feat/cards");
-    expect(createdTask.snapshot?.headCommit).toBe("9a8b7c6");
-
-    // 3. Simulate user manually locking title & poolId → subsequent reconciler must NOT overwrite them, only refresh snapshot.
-    await boards.write({
+    // 3. Promote/bind a task with user-locked title & poolId → subsequent reconciler must NOT overwrite them, only refresh snapshot.
+    const created = await boards.write({
       projectId: INBOX_PROJECT_ID,
-      requestId: "user-lock-edit-001",
+      requestId: "user-create-lock-001",
       operation: {
-        type: "update",
-        id: createdTask.id,
-        expectedRevision: createdTask.revision,
-        fields: { title: "用户手动定名", lockedFields: ["title", "poolId"] },
+        type: "create",
+        fields: {
+          kind: "task",
+          title: "用户手动定名",
+          body: "",
+          status: "doing",
+          priority: "normal",
+          pinned: false,
+          poolId: adminPoolId,
+          repoId: "prj_admin",
+          lockedFields: ["title", "poolId"],
+        },
       },
     });
+    const createdTask = created.board.items[0]!;
+    await links.link({ relation: "space_task", fromType: "space", fromId: "wks_heavy", toType: "task", toId: createdTask.id });
     const refineReconciler = new StateReconciler({
       boards,
       taxonomy,
       links,
       stateBus,
+      checklists,
       env,
       debounceMs: 0,
       probeGit: async () => ({ branch: "feat/cards", headCommit: "fedcba9", changedFiles: 1, changedPaths: ["a.ts"], repoName: "matey-admin" }),

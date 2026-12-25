@@ -19,14 +19,23 @@ import { designRef, parseDesignRef } from "../shared/links";
 import type { ReconcileActionItem, ReconcileReport } from "../shared/reconcile";
 import {
   fieldsSchema,
-  INBOX_PROJECT_ID,
   statusSchema,
   taskSnapshotSchema,
   workTypeSchema,
   type BoardItem,
   type LockableTaskField,
   type TaskSnapshot,
+  type TaskStatus,
 } from "../shared/schema";
+import {
+  AGENT_META_KEYS,
+  TURN_DIGEST_TIMELINE_KIND,
+  WORKSPACE_META_KEYS,
+  computeChecklistStats,
+  turnDigestTimelineSchema,
+  type SpaceChecklistFile,
+  type TurnDigestTimelineData,
+} from "../shared/space-checklist-schema";
 import { t } from "../shared/text";
 import type { AnalyzeAgentHandle, AnalyzeAgentRequest } from "./analyze";
 import * as canvasStore from "./canvas/store";
@@ -36,10 +45,10 @@ import {
   listDesigns,
   readDesignMeta,
   readDesignState,
-  updateDesignMeta,
   type DesignMeta,
 } from "./design-library";
 import type { LinkStore } from "./links";
+import type { SpaceChecklistStore } from "./space-checklist";
 import type { WorkspaceStateBus } from "./state-bus";
 import { pluginDataRoot, type BoardStore } from "./store";
 import type { TaxonomyStore } from "./taxonomy";
@@ -71,11 +80,13 @@ export interface TurnExcerpt {
 export interface WorkspaceProbe {
   workspaceId: string;
   agentId: string | null;
+  agentMetadata?: Record<string, unknown> | null;
   cwd: string | null;
   repoId: string | null;
   git: GitProbe | null;
   commitChanged: boolean;
   excerpts: TurnExcerpt[];
+  checklist?: SpaceChecklistFile | null;
   linkedTasks: BoardItem[];
   linkedDesigns: Array<{
     designId: string;
@@ -119,6 +130,7 @@ const llmTaskUpdateSchema = z.object({
   poolId: z.string().max(512).nullable().optional(),
   status: statusSchema.optional(),
   workType: workTypeSchema.optional(),
+  autoSummary: z.string().max(240).optional(),
   snapshot: llmSnapshotSchema.optional(),
   reason: z.string().max(300).optional(),
 });
@@ -136,6 +148,9 @@ const llmTaskCreateSchema = z.object({
 export const reconcilePlanSchema = z.object({
   shouldRegisterTask: z.boolean().default(false),
   taskCreate: llmTaskCreateSchema.nullable().optional(),
+  summaryText: z.string().max(400).optional(),
+  completedChecklistMatches: z.array(z.string().max(300)).max(20).optional(),
+  suggestedChecklistItems: z.array(z.string().max(300)).max(10).optional(),
   taskUpdates: z.array(llmTaskUpdateSchema).max(10).default([]),
   designUpdates: z.array(llmDesignUpdateSchema).max(10).default([]),
 });
@@ -145,6 +160,9 @@ const RECONCILE_OUTPUT_SCHEMA: Record<string, unknown> = {
   type: "object",
   properties: {
     shouldRegisterTask: { type: "boolean" },
+    summaryText: { type: "string" },
+    completedChecklistMatches: { type: "array", items: { type: "string" } },
+    suggestedChecklistItems: { type: "array", items: { type: "string" } },
     taskCreate: {
       type: ["object", "null"],
       properties: {
@@ -178,6 +196,7 @@ const RECONCILE_OUTPUT_SCHEMA: Record<string, unknown> = {
           poolId: { type: ["string", "null"] },
           status: { type: "string", enum: ["todo", "doing", "done"] },
           workType: { type: "string", enum: ["requirement", "bug", "chore"] },
+          autoSummary: { type: "string" },
           reason: { type: "string" },
           snapshot: {
             type: "object",
@@ -231,6 +250,7 @@ export interface ReconcilerDeps {
   boards: BoardStore;
   taxonomy: TaxonomyStore;
   links: LinkStore;
+  checklists?: SpaceChecklistStore;
   stateBus?: WorkspaceStateBus;
   env?: Record<string, string | undefined>;
   now?: () => number;
@@ -243,6 +263,8 @@ export interface ReconcilerDeps {
   /** Optional launch record lookup so legacy launch-only bindings are also visible during reconciliation. */
   launchTaskIdsForWorkspace?: (workspaceId: string) => Promise<string[]>;
 }
+
+export type StateReconcilerDeps = ReconcilerDeps;
 
 /** Runs lightweight git status + HEAD probes with a short timeout; returns null outside a git repo. */
 export async function defaultProbeGit(cwd: string): Promise<GitProbe | null> {
@@ -308,19 +330,26 @@ function buildReconcilePrompt(
     .join("\n\n")
     .slice(-MAX_TRANSCRIPT_CHARS);
 
+  const checklistLines = (probe.checklist?.items ?? [])
+    .slice(0, 20)
+    .map(item => `- [${item.done ? "x" : " "}] (${item.kind}${item.locked ? ",locked" : ""}) ${item.text}`)
+    .join("\n") || "(empty)";
+
   return [
     "You are Paseo's background project StateReconciler. Emit strict structured JSON grounded only in objective evidence; never guess or fabricate. Write human-facing titles/reasons in the same language as the user's conversation.",
     "",
     "Strict Rules:",
-    "1. NO SPAM TASKS: Set shouldRegisterTask=true ONLY when this Space has no linked active task AND substantive engineering work is underway (>=2 changed source files, a new commit, or active implementation of a design). Pure Q&A, reading articles, data lookup, or tiny tweaks MUST set shouldRegisterTask=false.",
-    "2. RESPECT HUMAN LOCKS: Never include any field listed in a task's `locked=[...]` inside `taskUpdates`. Never include any design with `userLockedState=true` inside `designUpdates`.",
+    "1. NEVER CREATE PERMANENT BOARD TASKS: Keep shouldRegisterTask=false. Summarize turn progress in `summaryText` (<=240 chars), report completed unlocked checklist texts in `completedChecklistMatches`, and suggest concise follow-up items in `suggestedChecklistItems` (max 6).",
+    "2. RESPECT HUMAN LOCKS: Never include any field listed in a task's `locked=[...]` inside `taskUpdates`. Never include any design with `userLockedState=true` inside `designUpdates`. Never modify locked checklist items.",
     "3. CONVERGE DESIGNS & DECISIONS:",
     "   - If the user clearly approved a plan/option or instructed implementation in the transcript, mark matching open decisions as `resolved` (with `evidenceQuote` quoting the user) and advance `in_review`/`drafting` designs to `approved` or `implementing`.",
     "   - If the transcript or git evidence confirms implementation is complete, verified, or merged, advance the design to `delivered` with `convergeRemainingOpen=true`.",
-    "4. COMPACT HANDOVER SNAPSHOT: When a task makes real progress, emit a pointer-only `snapshot` (<=20 lines: `goal`, `authorityRefs` holding only designIds / OpenViking URIs / file paths without copying full specs, plus concise `completed`, `nextSteps`, `pitfalls`, `verified`).",
+    "4. COMPACT HANDOVER SNAPSHOT & 1-LINE SUMMARY: When a bound task makes real progress, emit a concise 1-line `autoSummary` (<=240 chars) and pointer-only `snapshot` (<=20 lines).",
     "5. ACCURATE POOL ROUTING: Choose `poolId` strictly from the available pools list below, disambiguating shared repositories by domain semantics.",
     "",
     `## Workspace\nworkspaceId=${probe.workspaceId} cwd=${probe.cwd ?? "-"} repoId=${probe.repoId ?? "-"}\nGit: ${gitStr}`,
+    "",
+    `## Space Checklist\n${checklistLines}`,
     "",
     `## Available Pools\n${poolLines}`,
     "",
@@ -330,6 +359,78 @@ function buildReconcilePrompt(
     "",
     `## Recent Excerpts\n${transcript || "(none)"}`,
   ].join("\n");
+}
+
+const STOP_WORDS = new Set([
+  "the", "and", "for", "with", "from", "that", "this", "into", "task", "todo", "doing", "done", "fix", "add", "update", "impl",
+]);
+
+function extractMatchTokens(title: string): string[] {
+  const lower = title.trim().toLowerCase();
+  if (!lower) return [];
+  const tokens = new Set<string>();
+  for (const part of lower.match(/[a-z0-9][a-z0-9_-]{2,}/g) ?? []) {
+    if (!STOP_WORDS.has(part)) tokens.add(part);
+  }
+  for (const cjk of lower.match(/[\u4e00-\u9fff]{2,}/g) ?? []) {
+    tokens.add(cjk);
+    if (cjk.length > 2) {
+      for (let i = 0; i <= cjk.length - 2; i += 1) tokens.add(cjk.slice(i, i + 2));
+    }
+  }
+  return [...tokens];
+}
+
+/**
+ * Picks at most one `todo` task to advance deterministically to `doing`:
+ * - When a Space has a single active (non-done) linked task and it is `todo`, pick it.
+ * - When multiple active tasks are bound, advance ONLY if a single `todo` task uniquely matches objective git/turn evidence.
+ */
+function pickTargetedTodoTask(probe: WorkspaceProbe): BoardItem | null {
+  const activeTasks = probe.linkedTasks.filter(task => task.status !== "done");
+  const unlockedTodos = activeTasks.filter(task => task.status === "todo" && !lockedSetOf(task).has("status"));
+  if (unlockedTodos.length === 0) return null;
+  if (activeTasks.length === 1 && unlockedTodos.length === 1) {
+    return unlockedTodos[0]!;
+  }
+
+  const evidenceCorpus = [
+    probe.git?.branch ?? "",
+    ...(probe.git?.changedPaths ?? []),
+    ...probe.excerpts.slice(-2).map(ex => ex.text),
+  ]
+    .join(" ")
+    .toLowerCase();
+  if (!evidenceCorpus.trim()) return null;
+
+  let bestTask: BoardItem | null = null;
+  let bestScore = 0;
+  let secondScore = 0;
+  for (const task of unlockedTodos) {
+    const titleLower = task.title.trim().toLowerCase();
+    let score = 0;
+    if (titleLower.length >= 4 && evidenceCorpus.includes(titleLower)) score += 3;
+    for (const token of extractMatchTokens(task.title)) {
+      if (evidenceCorpus.includes(token)) score += 1;
+    }
+    if (score > bestScore) {
+      secondScore = bestScore;
+      bestScore = score;
+      bestTask = task;
+    } else if (score > secondScore) {
+      secondScore = score;
+    }
+  }
+  if (!bestTask || bestScore <= 0 || bestScore === secondScore) return null;
+  return bestTask;
+}
+
+interface WorkspaceRunOutcome {
+  taskTransitions: TurnDigestTimelineData["taskTransitions"];
+  designTransitions: TurnDigestTimelineData["designTransitions"];
+  newSummaryText: string | null;
+  checklistChanged: boolean;
+  latestChecklist: SpaceChecklistFile | null;
 }
 
 function lockedSetOf(task: BoardItem): Set<LockableTaskField> {
@@ -394,6 +495,7 @@ export class StateReconciler {
   private readonly inFlight = new Map<string, Promise<ReconcileReport>>();
   private readonly rerunQueued = new Map<string, { workspaceId: string; agentId?: string; turnId?: string | null; trigger: string; paseo?: Paseo }>();
   private readonly lastHeadByWorkspace = new Map<string, string>();
+  private readonly lastDigestTurnByAgent = new Map<string, string>();
   private stopped = false;
 
   constructor(private readonly deps: ReconcilerDeps) {}
@@ -558,6 +660,41 @@ export class StateReconciler {
     return actions;
   }
 
+  /** Reverts the last automatic status transition on a task, clears it, locks `status`, and notifies subscribers. */
+  async undoTaskTransition(input: {
+    projectId: string;
+    itemId: string;
+  }): Promise<{ ok: true; restoredStatus: "todo" | "doing" | "done" }> {
+    const board = await this.deps.boards.read(input.projectId);
+    const task = board.items.find(item => item.id === input.itemId && item.deletedAt === null);
+    if (!task) throw new Error(`Task not found: ${input.itemId}`);
+    const last = task.lastAutoTransition;
+    if (!last) throw new Error(`Task has no automatic status transition to undo: ${input.itemId}`);
+    const restoredStatus: TaskStatus = last.from;
+    const lockedFields: LockableTaskField[] = [...new Set([...(task.lockedFields ?? []), "status" as const])];
+
+    await this.deps.boards.write({
+      projectId: input.projectId,
+      requestId: `undo-task-transition-${randomUUID()}`,
+      operation: {
+        type: "update",
+        id: task.id,
+        expectedRevision: task.revision,
+        fields: {
+          status: restoredStatus,
+          lastAutoTransition: null,
+          lockedFields,
+          lastActor: "user",
+        },
+      },
+    });
+
+    const linkIndex = await this.deps.links.snapshotIndex().catch(() => null);
+    const linkedSpaces = linkIndex?.spacesByTask.get(task.id) ?? [];
+    this.deps.stateBus?.emit([...linkedSpaces, "*"], "board");
+    return { ok: true, restoredStatus };
+  }
+
   /** Reconciles one active Space against real git diff, conversation turns, and linked Tasks/Designs. */
   async reconcileWorkspace(input: {
     workspaceId: string;
@@ -648,17 +785,83 @@ export class StateReconciler {
     const actions: ReconcileActionItem[] = [];
     const tax = await this.deps.taxonomy.read().catch(() => null);
     const pools = tax?.pools ?? [];
+    const turnId = input.turnId?.trim() || undefined;
+    const runOutcome: WorkspaceRunOutcome = {
+      taskTransitions: [],
+      designTransitions: [],
+      newSummaryText: null,
+      checklistChanged: false,
+      latestChecklist: probe.checklist ?? null,
+    };
 
     // Stage 2A: deterministic high-confidence rules (zero hallucination, works even without LLM).
-    await this.applyDeterministicWorkspaceRules(probe, dryRun, nowIso, actions);
+    await this.applyDeterministicWorkspaceRules(probe, dryRun, nowIso, turnId, actions, runOutcome);
 
     // Stage 2B: background LLM semantic reconciliation (only when justified and background agent is available).
     const needSemantic = hasCodeChange || hasOpenDesigns || hasActiveTasks || hasExplicitSignal;
+    let planApplied = false;
     if (needSemantic) {
       const plan = await this.runSemanticPlanner(probe, pools, input.paseo);
       if (plan) {
-        await this.applyReconcilePlan(probe, plan, pools, dryRun, nowIso, input.turnId ?? undefined, actions);
+        planApplied = true;
+        await this.applyReconcilePlan(probe, plan, pools, dryRun, nowIso, turnId, actions, runOutcome);
       }
+    }
+
+    // If deterministic transitions happened without a semantic plan, refresh the checklist summaryDigest too.
+    if (!dryRun && !planApplied && this.deps.checklists && runOutcome.newSummaryText) {
+      const upserted = await this.deps.checklists.upsertFromReconciler({
+        workspaceId: input.workspaceId,
+        ...(turnId ? { turnId } : {}),
+        ...(probe.git?.headCommit ? { headCommit: probe.git.headCommit } : {}),
+        summaryText: runOutcome.newSummaryText,
+      }).catch(() => null);
+      if (upserted) {
+        runOutcome.latestChecklist = upserted.file;
+        if (upserted.changed) runOutcome.checklistChanged = true;
+      }
+    }
+
+    // Archive trigger: clean up unlocked AI draft/suggested items while preserving human-authored/locked items.
+    let archivedCleaned = false;
+    if (!dryRun && input.trigger === "workspace.archive.after" && this.deps.checklists) {
+      const cleaned = await this.deps.checklists.archiveCleanup(input.workspaceId).catch(() => null);
+      if (cleaned) {
+        runOutcome.latestChecklist = cleaned.file;
+        runOutcome.checklistChanged = true;
+        archivedCleaned = true;
+      }
+    }
+
+    // Sync Paseo native workspace.metadata so sidebar badges and composer pills reflect live checklist & digest with 0 polling.
+    const hasChanges = actions.some(a => a.applied) || runOutcome.checklistChanged || archivedCleaned;
+    if (!dryRun && this.deps.checklists && input.paseo && hasChanges) {
+      const checklistFile = runOutcome.latestChecklist ?? await this.deps.checklists.read(input.workspaceId).catch(() => null);
+      if (checklistFile) {
+        runOutcome.latestChecklist = checklistFile;
+        await this.deps.checklists.syncWorkspaceMetadata(input.paseo, input.workspaceId, {
+          [WORKSPACE_META_KEYS.CHECKLIST_STATS]: computeChecklistStats(checklistFile),
+          [WORKSPACE_META_KEYS.SUMMARY_DIGEST]: checklistFile.summaryDigest ?? null,
+        });
+      }
+    }
+
+    // Append idempotent turn-digest timeline card when substantive transitions or new summary occurred.
+    const effectiveAgentId = input.agentId ?? probe.agentId;
+    const hasSubstantiveDigest =
+      runOutcome.taskTransitions.length > 0
+      || runOutcome.designTransitions.length > 0
+      || Boolean(runOutcome.newSummaryText);
+    if (!dryRun && input.trigger !== "workspace.archive.after" && effectiveAgentId && turnId && input.paseo && hasSubstantiveDigest) {
+      await this.appendTurnDigestIfNeeded({
+        paseo: input.paseo,
+        agentId: effectiveAgentId,
+        cachedMetadata: probe.agentMetadata ?? null,
+        turnId,
+        headCommit: probe.git?.headCommit ?? undefined,
+        runOutcome,
+        nowIso,
+      });
     }
 
     if (!dryRun && actions.some(a => a.applied)) {
@@ -891,7 +1094,18 @@ export class StateReconciler {
               type: "update",
               id: task.id,
               expectedRevision: task.revision,
-              fields: { status: "done" },
+              fields: {
+                status: "done",
+                lastActor: "reconciler",
+                autoSummary: reason.slice(0, 240),
+                lastAutoTransition: {
+                  from: task.status,
+                  to: "done",
+                  at: nowIso,
+                  reason: reason.slice(0, 300),
+                },
+                reconcileCursor: { at: nowIso },
+              },
             },
           }).catch(() => null);
           if (!written) continue;
@@ -926,10 +1140,11 @@ export class StateReconciler {
   }
 
   private async probeWorkspace(workspaceId: string, agentId: string | undefined, paseo: Paseo | undefined): Promise<WorkspaceProbe> {
-    const [boards, linkIndex, legacyTaskIds] = await Promise.all([
+    const [boards, linkIndex, legacyTaskIds, checklist] = await Promise.all([
       this.deps.boards.readAll().catch(() => []),
       this.deps.links.snapshotIndex(),
       this.deps.launchTaskIdsForWorkspace ? this.deps.launchTaskIdsForWorkspace(workspaceId).catch(() => []) : Promise.resolve([]),
+      this.deps.checklists ? this.deps.checklists.read(workspaceId).catch(() => null) : Promise.resolve(null),
     ]);
     const allItems = boards.flatMap(b => b.items).filter(item => item.deletedAt === null && item.kind === "task");
     const taskById = new Map(allItems.map(item => [item.id, item]));
@@ -943,6 +1158,7 @@ export class StateReconciler {
     let cwd: string | null = null;
     let repoId: string | null = null;
     let resolvedAgentId = agentId ?? null;
+    let agentMetadata: Record<string, unknown> | null = null;
     const excerpts: TurnExcerpt[] = [];
 
     if (paseo) {
@@ -965,22 +1181,35 @@ export class StateReconciler {
           if (candidate) {
             resolvedAgentId = candidate.id;
             if (!cwd && candidate.cwd) cwd = candidate.cwd;
+            const candidateMeta = (candidate as { metadata?: Record<string, unknown> | null }).metadata;
+            if (candidateMeta && typeof candidateMeta === "object") agentMetadata = candidateMeta;
           }
         } catch { /* ignore */ }
       }
 
       if (resolvedAgentId) {
         try {
-          const page = await withTimeout(
-            Promise.resolve(paseo.agents.ref(resolvedAgentId).timeline.refetch({ direction: "tail", limit: 16, projection: "projected" })),
-            5_000,
-          ) as { entries?: unknown[]; rows?: unknown[] } | null;
-          for (const row of page?.entries ?? page?.rows ?? []) {
-            const item = (row as { item?: { type?: unknown; text?: unknown } } | null)?.item;
-            if (item?.type === "user_message" && typeof item.text === "string" && item.text.trim()) {
-              excerpts.push({ role: "user", text: item.text.trim().slice(0, 800) });
-            } else if (item?.type === "assistant_message" && typeof item.text === "string" && item.text.trim()) {
-              excerpts.push({ role: "assistant", text: item.text.trim().slice(0, 600) });
+          const handle = paseo.agents.ref(resolvedAgentId) as unknown as {
+            metadata?: Record<string, unknown> | null;
+            current?: () => { metadata?: Record<string, unknown> | null } | null;
+            timeline?: { refetch?: (opts: unknown) => unknown };
+          };
+          if (!agentMetadata) {
+            const currentMeta = handle?.current?.()?.metadata ?? handle?.metadata ?? null;
+            if (currentMeta && typeof currentMeta === "object") agentMetadata = currentMeta;
+          }
+          if (typeof handle?.timeline?.refetch === "function") {
+            const page = await withTimeout(
+              Promise.resolve(handle.timeline.refetch({ direction: "tail", limit: 16, projection: "projected" })),
+              5_000,
+            ) as { entries?: unknown[]; rows?: unknown[] } | null;
+            for (const row of page?.entries ?? page?.rows ?? []) {
+              const item = (row as { item?: { type?: unknown; text?: unknown } } | null)?.item;
+              if (item?.type === "user_message" && typeof item.text === "string" && item.text.trim()) {
+                excerpts.push({ role: "user", text: item.text.trim().slice(0, 800) });
+              } else if (item?.type === "assistant_message" && typeof item.text === "string" && item.text.trim()) {
+                excerpts.push({ role: "assistant", text: item.text.trim().slice(0, 600) });
+              }
             }
           }
         } catch { /* ignore timeline fetch error */ }
@@ -1031,11 +1260,13 @@ export class StateReconciler {
     return {
       workspaceId,
       agentId: resolvedAgentId,
+      agentMetadata,
       cwd,
       repoId,
       git,
       commitChanged,
       excerpts: excerpts.slice(-8),
+      checklist,
       linkedTasks,
       linkedDesigns,
     };
@@ -1045,43 +1276,82 @@ export class StateReconciler {
     probe: WorkspaceProbe,
     dryRun: boolean,
     nowIso: string,
+    turnId: string | undefined,
     actions: ReconcileActionItem[],
+    runOutcome: WorkspaceRunOutcome,
   ): Promise<void> {
     const hasWork = Boolean(probe.git && (probe.git.changedFiles >= 1 || probe.commitChanged));
 
-    // 1. Active coding in Space advances linked `todo` task → `doing` (respecting user lock).
+    // 1. Active coding advances ONLY a single targeted `todo` task (sole primary bound task or unique evidence match).
     if (hasWork) {
-      for (const task of probe.linkedTasks) {
-        if (task.status !== "todo" || lockedSetOf(task).has("status")) continue;
-        const snapshot = mergeSnapshot(task.snapshot, undefined, probe.git, probe.linkedDesigns.map(d => d.designId), nowIso);
+      const targetTask = pickTargetedTodoTask(probe);
+      if (targetTask && targetTask.status === "todo" && !lockedSetOf(targetTask).has("status")) {
+        const changedFiles = probe.git?.changedFiles ?? 0;
+        const reason = probe.commitChanged
+          ? t("reconciler.workspaceChangesWithCommitToDoing", { count: changedFiles })
+          : t("reconciler.workspaceChangesToDoing", { count: changedFiles });
+        const autoSummary = reason.slice(0, 240);
+        const snapshot = mergeSnapshot(targetTask.snapshot, undefined, probe.git, probe.linkedDesigns.map(d => d.designId), nowIso);
+        const reconcileCursor = {
+          ...(turnId ? { turnId } : {}),
+          ...(probe.git?.headCommit ? { headCommit: probe.git.headCommit } : {}),
+          at: nowIso,
+        };
+        let persisted = dryRun;
         if (!dryRun) {
           const written = await this.deps.boards.write({
-            projectId: task.projectId,
+            projectId: targetTask.projectId,
             requestId: `reconcile-doing-${randomUUID()}`,
             operation: {
               type: "update",
-              id: task.id,
-              expectedRevision: task.revision,
-              fields: { status: "doing", ...(snapshot ? { snapshot } : {}) },
+              id: targetTask.id,
+              expectedRevision: targetTask.revision,
+              fields: {
+                status: "doing",
+                lastActor: "reconciler",
+                autoSummary,
+                lastAutoTransition: {
+                  from: "todo",
+                  to: "doing",
+                  at: nowIso,
+                  reason: reason.slice(0, 300),
+                },
+                reconcileCursor,
+                ...(snapshot ? { snapshot } : {}),
+              },
             },
           }).catch(() => null);
-          if (!written) continue;
-          task.status = "doing";
-          task.revision += 1;
+          if (written) {
+            persisted = true;
+            targetTask.status = "doing";
+            targetTask.revision += 1;
+            targetTask.autoSummary = autoSummary;
+            targetTask.lastActor = "reconciler";
+          }
         }
-        const changedFiles = probe.git?.changedFiles ?? 0;
-        actions.push({
-          entity: "task",
-          id: task.id,
-          title: task.title,
-          action: "transitioned",
-          from: "todo",
-          to: "doing",
-          reason: probe.commitChanged
-            ? t("reconciler.workspaceChangesWithCommitToDoing", { count: changedFiles })
-            : t("reconciler.workspaceChangesToDoing", { count: changedFiles }),
-          applied: !dryRun,
-        });
+        if (persisted) {
+          actions.push({
+            entity: "task",
+            id: targetTask.id,
+            title: targetTask.title,
+            action: "transitioned",
+            from: "todo",
+            to: "doing",
+            reason,
+            applied: !dryRun,
+          });
+          if (!dryRun) {
+            runOutcome.taskTransitions.push({
+              projectId: targetTask.projectId,
+              itemId: targetTask.id,
+              title: targetTask.title,
+              from: "todo",
+              to: "doing",
+              undoable: true,
+            });
+            runOutcome.newSummaryText ??= autoSummary;
+          }
+        }
       }
     }
 
@@ -1109,6 +1379,15 @@ export class StateReconciler {
           ).catch(() => null);
           if (!res?.changed) continue;
           design.workflow = res.workflow;
+          runOutcome.designTransitions.push({
+            workspaceId: `pn:key:${design.key}`,
+            slug: design.slug,
+            title: design.title,
+            from: "approved",
+            to: "implementing",
+            undoable: true,
+          });
+          runOutcome.newSummaryText ??= reason.slice(0, 240);
         }
         actions.push({
           entity: "design",
@@ -1171,94 +1450,64 @@ export class StateReconciler {
     nowIso: string,
     turnId: string | undefined,
     actions: ReconcileActionItem[],
+    runOutcome: WorkspaceRunOutcome,
   ): Promise<void> {
     const validPoolIds = new Set(pools.map(p => p.id));
     const poolById = new Map(pools.map(p => [p.id, p]));
     const designIds = probe.linkedDesigns.map(d => d.designId);
 
-    // 1. Auto-register task only when Space currently has zero active tasks and plan explicitly requests it.
+    // 1. Route turn summary & follow-up ideas into the Space's live checklist instead of creating permanent board cards.
     const hasActiveTask = probe.linkedTasks.some(t => t.status !== "done");
-    if (plan.shouldRegisterTask && plan.taskCreate && !hasActiveTask) {
-      const rawPool = plan.taskCreate.poolId;
-      const poolId = rawPool && validPoolIds.has(rawPool)
-        ? rawPool
-        : (probe.repoId ? pools.find(p => p.repoIds.includes(probe.repoId!))?.id ?? null : null);
-      const repoId = probe.repoId ?? (poolId ? poolById.get(poolId)?.repoIds[0] ?? null : null);
-      const snapshot = mergeSnapshot(null, plan.taskCreate.snapshot, probe.git, designIds, nowIso);
-      const fields = fieldsSchema.parse({
-        kind: "task",
-        title: plan.taskCreate.title,
-        body: plan.taskCreate.summary || "",
-        status: "doing",
-        priority: plan.taskCreate.priority,
-        pinned: false,
-        poolId,
-        repoId,
-        workType: plan.taskCreate.workType,
-        origin: "auto",
-        ...(snapshot ? { snapshot } : {}),
-      });
-      if (!dryRun) {
-        const written = await this.deps.boards.write({
-          projectId: INBOX_PROJECT_ID,
-          requestId: `reconcile-create-${randomUUID()}`,
-          operation: { type: "create", fields },
-        });
-        // Only adopt unowned designs from this Space (never hijack designs already owned by prior completed tasks).
-        const [metaNow, idxNow] = await Promise.all([
-          readDesignMeta(this.env()).catch(() => ({} as Record<string, DesignMeta>)),
-          this.deps.links.snapshotIndex(),
-        ]);
-        const unownedDesigns = probe.linkedDesigns.filter(d => {
-          const hasTaskLink = (idxNow.tasksByDesign.get(d.designId)?.length ?? 0) > 0;
-          const hasNoteMeta = Boolean(metaNow[d.designId]?.noteId);
-          return !hasTaskLink && !hasNoteMeta;
-        });
-        await this.deps.links.link({
-          relation: "space_task",
-          fromType: "space",
-          fromId: probe.workspaceId,
-          toType: "task",
-          toId: written.itemId,
-        }).catch(() => undefined);
-        for (const design of unownedDesigns) {
-          await this.deps.links.link({
-            relation: "design_task",
-            fromType: "design",
-            fromId: design.designId,
-            toType: "task",
-            toId: written.itemId,
-            role: "primary",
-          }).catch(() => undefined);
-          await updateDesignMeta(design.key, design.slug, {
-            noteId: written.itemId,
-            ...(poolId ? { poolId } : {}),
-          }, this.env()).catch(() => undefined);
-        }
-        actions.push({
-          entity: "task",
-          id: written.itemId,
-          title: fields.title,
-          action: "created",
-          to: "doing",
-          reason: plan.taskCreate.reason?.trim() || t("reconciler.autoRegisterTaskReason"),
-          applied: true,
-        });
-      } else {
-        actions.push({
-          entity: "task",
-          id: "(new)",
-          title: fields.title,
-          action: "created",
-          to: "doing",
-          reason: plan.taskCreate.reason?.trim() || t("reconciler.autoRegisterTaskDryRunReason"),
-          applied: false,
-        });
+    const summaryText =
+      plan.summaryText?.trim()
+      || plan.taskCreate?.summary?.trim()
+      || plan.taskCreate?.snapshot?.goal?.trim()
+      || (!hasActiveTask ? plan.taskCreate?.title?.trim() : undefined)
+      || plan.taskUpdates.find(u => u.autoSummary?.trim())?.autoSummary?.trim()
+      || plan.taskUpdates.find(u => u.reason?.trim())?.reason?.trim()
+      || plan.designUpdates.find(u => u.reason?.trim())?.reason?.trim()
+      || undefined;
+
+    const completedMatches = [
+      ...(plan.completedChecklistMatches ?? []),
+      ...(plan.taskCreate?.snapshot?.completed ?? []),
+      ...plan.taskUpdates.flatMap(u => u.snapshot?.completed ?? []),
+    ].map(text => text.trim()).filter(Boolean);
+
+    const suggestedTexts: string[] = [...(plan.suggestedChecklistItems ?? [])];
+    if (!hasActiveTask && plan.taskCreate) {
+      if (plan.taskCreate.snapshot?.nextSteps?.length) {
+        suggestedTexts.push(...plan.taskCreate.snapshot.nextSteps);
+      } else if (suggestedTexts.length === 0 && plan.taskCreate.title.trim()) {
+        suggestedTexts.push(plan.taskCreate.title.trim());
+      }
+    }
+
+    if (summaryText) runOutcome.newSummaryText = summaryText.slice(0, 400);
+
+    if (!dryRun && this.deps.checklists && (summaryText || completedMatches.length > 0 || suggestedTexts.length > 0)) {
+      const upserted = await this.deps.checklists.upsertFromReconciler({
+        workspaceId: probe.workspaceId,
+        ...(turnId ? { turnId } : {}),
+        ...(probe.git?.headCommit ? { headCommit: probe.git.headCommit } : {}),
+        ...(summaryText ? { summaryText } : {}),
+        ...(completedMatches.length > 0 ? { completedMatches } : {}),
+        ...(suggestedTexts.length > 0 ? { suggestedTexts } : {}),
+      }).catch(() => null);
+      if (upserted) {
+        runOutcome.latestChecklist = upserted.file;
+        if (upserted.changed) runOutcome.checklistChanged = true;
       }
     }
 
     // 2. Apply guarded task updates (strictly honoring `lockedFields`).
     const taskById = new Map(probe.linkedTasks.map(t => [t.id, t]));
+    const reconcileCursor = {
+      ...(turnId ? { turnId } : {}),
+      ...(probe.git?.headCommit ? { headCommit: probe.git.headCommit } : {}),
+      at: nowIso,
+    };
+
     for (const upd of plan.taskUpdates) {
       const task = taskById.get(upd.taskId);
       if (!task) continue;
@@ -1298,7 +1547,23 @@ export class StateReconciler {
           changes.push("snapshot updated");
         }
       }
+      const candidateAutoSummary = (
+        upd.autoSummary?.trim()
+        || upd.reason?.trim()
+        || upd.snapshot?.verified?.trim()
+        || upd.snapshot?.completed?.[0]?.trim()
+        || summaryText
+        || ""
+      ).slice(0, 240);
+      if (candidateAutoSummary && (Object.keys(patch).length > 0 || upd.autoSummary?.trim())) {
+        patch.autoSummary = candidateAutoSummary;
+        if (!changes.length) changes.push("autoSummary updated");
+      }
       if (!Object.keys(patch).length) continue;
+
+      let appliedFrom: TaskStatus | null = null;
+      let appliedTo: TaskStatus | null = null;
+      const effectiveReason = (upd.reason || candidateAutoSummary || changes.join(", ")).slice(0, 300);
 
       if (!dryRun) {
         const latestBoard = await this.deps.boards.read(task.projectId).catch(() => null);
@@ -1310,6 +1575,19 @@ export class StateReconciler {
           if (freshLocked.has(field)) delete patch[field];
         }
         if (!Object.keys(patch).length) continue;
+        const nextStatus = patch.status as TaskStatus | undefined;
+        if (nextStatus && nextStatus !== fresh.status) {
+          appliedFrom = fresh.status;
+          appliedTo = nextStatus;
+          patch.lastAutoTransition = {
+            from: fresh.status,
+            to: nextStatus,
+            at: nowIso,
+            reason: effectiveReason,
+          };
+        }
+        patch.lastActor = "reconciler";
+        patch.reconcileCursor = reconcileCursor;
         const written = await this.deps.boards.write({
           projectId: fresh.projectId,
           requestId: `reconcile-upd-${randomUUID()}`,
@@ -1321,14 +1599,24 @@ export class StateReconciler {
           },
         }).catch(() => null);
         if (!written) continue;
+        if (appliedFrom && appliedTo) {
+          runOutcome.taskTransitions.push({
+            projectId: fresh.projectId,
+            itemId: fresh.id,
+            title: (patch.title as string | undefined) ?? fresh.title,
+            from: appliedFrom,
+            to: appliedTo,
+            undoable: true,
+          });
+        }
       }
       actions.push({
         entity: "task",
         id: task.id,
         title: (patch.title as string | undefined) ?? task.title,
         action: patch.status ? "transitioned" : "updated",
-        ...(patch.status ? { from: task.status, to: patch.status as string } : {}),
-        reason: upd.reason || changes.join(", "),
+        ...(patch.status ? { from: appliedFrom ?? task.status, to: (appliedTo ?? patch.status) as string } : {}),
+        reason: effectiveReason,
         applied: !dryRun,
       });
     }
@@ -1346,6 +1634,7 @@ export class StateReconciler {
       const stateWillChange = Boolean(targetState && targetState !== design.workflow.state);
       if (!stateWillChange && !decisionUpdates.length && !(upd.convergeRemainingOpen && targetState === "delivered")) continue;
 
+      const prevState = design.workflow.state;
       const evidence: StateEvidence = {
         ...(turnId ? { turnId } : {}),
         ...(upd.evidenceQuote ? { quote: upd.evidenceQuote } : {}),
@@ -1382,17 +1671,137 @@ export class StateReconciler {
           this.env(),
         ).catch(() => null);
         if (!res?.changed) continue;
+        if (stateWillChange && targetState) {
+          runOutcome.designTransitions.push({
+            workspaceId: `pn:key:${design.key}`,
+            slug: design.slug,
+            title: design.title,
+            from: prevState,
+            to: targetState,
+            undoable: true,
+          });
+        }
       }
       actions.push({
         entity: "design",
         id: design.designId,
         title: design.title,
         action: stateWillChange ? "transitioned" : "converged",
-        from: design.workflow.state,
-        to: targetState ?? design.workflow.state,
+        from: prevState,
+        to: targetState ?? prevState,
         reason: upd.reason,
         applied: !dryRun,
       });
+    }
+  }
+
+  private async readAgentMetadata(
+    paseo: Paseo,
+    agentId: string,
+    cachedMetadata: Record<string, unknown> | null,
+  ): Promise<Record<string, unknown> | null> {
+    try {
+      const handle = (paseo as unknown as {
+        agents?: {
+          ref?: (id: string) => {
+            metadata?: Record<string, unknown> | null;
+            current?: () => { metadata?: Record<string, unknown> | null } | null;
+            get?: () => Promise<unknown>;
+          };
+          list?: (opts: unknown) => Promise<{ entries?: Array<{ agent?: { id?: string; metadata?: Record<string, unknown> | null } }> }>;
+        };
+      }).agents;
+      const ref = typeof handle?.ref === "function" ? handle.ref(agentId) : null;
+      const fromCurrent = ref?.current?.()?.metadata;
+      if (fromCurrent && typeof fromCurrent === "object") return fromCurrent;
+      if (ref?.metadata && typeof ref.metadata === "object") return ref.metadata;
+      if (cachedMetadata) return cachedMetadata;
+      if (typeof handle?.list === "function") {
+        const listed = await withTimeout(
+          Promise.resolve(handle.list({ filter: { includeArchived: false }, page: { limit: 200 } })),
+          3_000,
+        ).catch(() => null);
+        const found = listed?.entries?.find(entry => entry.agent?.id === agentId)?.agent?.metadata;
+        if (found && typeof found === "object") return found;
+      }
+    } catch {
+      /* ignore metadata probe failure */
+    }
+    return cachedMetadata;
+  }
+
+  private async appendTurnDigestIfNeeded(input: {
+    paseo: Paseo;
+    agentId: string;
+    cachedMetadata: Record<string, unknown> | null;
+    turnId: string;
+    headCommit?: string;
+    runOutcome: WorkspaceRunOutcome;
+    nowIso: string;
+  }): Promise<void> {
+    try {
+      if (this.lastDigestTurnByAgent.get(input.agentId) === input.turnId) return;
+      const metadata = await this.readAgentMetadata(input.paseo, input.agentId, input.cachedMetadata);
+      if (metadata?.[AGENT_META_KEYS.LAST_DIGEST_TURN] === input.turnId) {
+        this.rememberDigestTurn(input.agentId, input.turnId);
+        return;
+      }
+
+      const refFn = (input.paseo as unknown as { agents?: { ref?: (id: string) => unknown } }).agents?.ref;
+      if (typeof refFn !== "function") return;
+      const handle = refFn.call(
+        (input.paseo as unknown as { agents: unknown }).agents,
+        input.agentId,
+      ) as {
+        timeline?: { append?: (item: unknown) => Promise<unknown> };
+        setMetadata?: (patch: Record<string, unknown>) => Promise<unknown>;
+      } | null | undefined;
+      if (typeof handle?.timeline?.append !== "function") return;
+
+      const stats = input.runOutcome.latestChecklist
+        ? computeChecklistStats(input.runOutcome.latestChecklist)
+        : { open: 0, done: 0, suggested: 0, updatedAt: input.nowIso };
+      const summary = (
+        input.runOutcome.newSummaryText
+        || input.runOutcome.latestChecklist?.summaryDigest?.text
+        || input.runOutcome.taskTransitions[0]?.title
+        || input.runOutcome.designTransitions[0]?.title
+        || "Turn reconciled"
+      ).slice(0, 400);
+
+      const data = turnDigestTimelineSchema.parse({
+        turnId: input.turnId,
+        summary,
+        ...(input.headCommit ? { headCommit: input.headCommit } : {}),
+        checklistDoneCount: stats.done,
+        checklistOpenCount: stats.open,
+        taskTransitions: input.runOutcome.taskTransitions,
+        designTransitions: input.runOutcome.designTransitions,
+        at: input.nowIso,
+      });
+
+      await handle.timeline.append({
+        type: "plugin",
+        id: `turn-digest:${input.turnId}`,
+        kind: TURN_DIGEST_TIMELINE_KIND,
+        version: 1,
+        data,
+      });
+      this.rememberDigestTurn(input.agentId, input.turnId);
+      if (typeof handle.setMetadata === "function") {
+        await handle.setMetadata({ [AGENT_META_KEYS.LAST_DIGEST_TURN]: input.turnId }).catch(() => undefined);
+      }
+    } catch {
+      /* Host without timeline.append / entityMetadata must never break reconciliation */
+    }
+  }
+
+  private rememberDigestTurn(agentId: string, turnId: string): void {
+    this.lastDigestTurnByAgent.delete(agentId);
+    this.lastDigestTurnByAgent.set(agentId, turnId);
+    if (this.lastDigestTurnByAgent.size > 256) {
+      const oldest = this.lastDigestTurnByAgent.keys().next().value;
+      if (oldest !== undefined) this.lastDigestTurnByAgent.delete(oldest);
     }
   }
 
@@ -1403,6 +1812,7 @@ export class StateReconciler {
     this.timers.clear();
     this.rerunQueued.clear();
     this.lastHeadByWorkspace.clear();
+    this.lastDigestTurnByAgent.clear();
     await Promise.allSettled([...this.inFlight.values()]);
   }
 }

@@ -89,7 +89,7 @@ export class DesignStatusService {
   async statusForWorkspace(
     workspaceId: string,
     cwdDesignKey?: string | null,
-  ): Promise<{ design: SpaceDesignSummary | null; count: number }> {
+  ): Promise<{ design: SpaceDesignSummary | null; count: number; totalOpenDecisions?: number }> {
     const root = this.root();
     const linkIndex = await this.links.snapshotIndex().catch(() => null);
     const linkedRefs = new Set<string>(linkIndex?.designsBySpace.get(workspaceId) ?? []);
@@ -99,19 +99,31 @@ export class DesignStatusService {
       if (parsed) keys.add(parsed.key);
     }
     if (cwdDesignKey) keys.add(cwdDesignKey);
-    if (!keys.size) return { design: null, count: 0 };
-    const entries = await listDesignsForKeys([...keys], { root }).catch(() => []);
+    if (!keys.size) return { design: null, count: 0, totalOpenDecisions: 0 };
+    const [entries, meta] = await Promise.all([
+      listDesignsForKeys([...keys], { root }).catch(() => []),
+      readDesignMeta().catch(() => ({} as Record<string, { archived?: boolean }>)),
+    ]);
     const matched = entries.filter(entry => {
       if (entry.key === "reports") return false;
       const ref = designRef(entry.key, entry.slug);
+      if (meta[ref]?.archived) return false;
       return linkedRefs.has(ref) || (Boolean(cwdDesignKey) && entry.key === cwdDesignKey);
     });
-    if (!matched.length) return { design: null, count: 0 };
+    if (!matched.length) return { design: null, count: 0, totalOpenDecisions: 0 };
+    const states = await Promise.all(
+      matched.map(entry => readDesignState(join(root, entry.key, entry.slug)).catch(() => null)),
+    );
     const newest = matched[0]!;
-    const dir = join(root, newest.key, newest.slug);
-    const state = await readDesignState(dir).catch(() => null);
+    const state = states[0] ?? null;
+    let totalOpenDecisions = 0;
+    for (const s of states) {
+      if (!s) continue;
+      totalOpenDecisions += s.workflow.decisions.filter(decision => decision.status === "open").length;
+    }
     return {
       count: matched.length,
+      totalOpenDecisions,
       design: {
         key: newest.key,
         slug: newest.slug,

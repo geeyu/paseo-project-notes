@@ -9,8 +9,13 @@ import {
   type PmProjectInput,
   type PmTaskInput,
 } from "../../shared/admin-contract";
-import { designRef, parseDesignRef } from "../../shared/links";
+import { designRef, isValidLinkEndpoints, parseDesignRef } from "../../shared/links";
 import { INBOX_PROJECT_ID, fieldsSchema, type LockableTaskField } from "../../shared/schema";
+import {
+  WORKSPACE_META_KEYS,
+  computeChecklistStats,
+  type SpaceChecklistMutationOp,
+} from "../../shared/space-checklist-schema";
 import { keyFromDirectory } from "../canvas/paths";
 import { listDesigns, updateDesignMeta } from "../design-library";
 import { applyTaxonomyOperation } from "../taxonomy";
@@ -93,10 +98,103 @@ export async function mutateProject(runtime: AdminRuntime, raw: PmProjectInput, 
   return { deleted: input.id, revision: next.revision };
 }
 
+async function resolveChecklistTargetProject(
+  runtime: AdminRuntime,
+  workspaceId: string,
+  explicitPoolId?: string | null,
+): Promise<{ projectId: string; poolId: string | null; repoId?: string | null }> {
+  const tax = await runtime.taxonomy.read().catch(() => null);
+  const pools = tax?.pools ?? [];
+
+  let wsRepoId: string | null = null;
+  const liveWorkspaces = await runtime.loadWorkspaces().catch(() => []);
+  const liveWs = liveWorkspaces.find(w => w.workspaceId === workspaceId);
+  if (liveWs?.projectId) {
+    wsRepoId = liveWs.projectId;
+  } else {
+    const spacesFile = await runtime.spaces.read().catch(() => null);
+    const storedWs = spacesFile ? Object.values(spacesFile.entries).find(e => e.workspaceId === workspaceId) : undefined;
+    if (storedWs?.projectId) wsRepoId = storedWs.projectId;
+  }
+
+  let resolvedPoolId: string | null = null;
+  if (explicitPoolId && explicitPoolId !== "unassigned") {
+    resolvedPoolId = explicitPoolId;
+  } else if (explicitPoolId !== "unassigned") {
+    const linkedPoolId = await runtime.links.spaceProjectOf(workspaceId).catch(() => null);
+    if (linkedPoolId) {
+      resolvedPoolId = linkedPoolId;
+    } else if (wsRepoId) {
+      const matched = pools.filter(pool => pool.repoIds.includes(wsRepoId!));
+      if (matched.length === 1) resolvedPoolId = matched[0]!.id;
+    }
+  }
+
+  const pool = resolvedPoolId ? pools.find(p => p.id === resolvedPoolId) ?? null : null;
+  const repoId = wsRepoId ?? pool?.repoIds[0] ?? null;
+  return { projectId: INBOX_PROJECT_ID, poolId: resolvedPoolId, repoId };
+}
+
 // ---- 5. pm_task --------------------------------------------------------------------
 
 export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: AdminContext = {}) {
   const input = pmTaskInputSchema.parse(raw);
+
+  if (input.action === "checklist") {
+    const workspaceId = input.workspaceId ?? ctx.workspaceId ?? null;
+    if (!workspaceId) {
+      throw new AdminError("VALIDATION_ERROR", "checklist action requires workspaceId (or an active Paseo Space)");
+    }
+    const op = input.checklistOp ?? "list";
+    if (op === "list") {
+      const file = await runtime.checklists.read(workspaceId);
+      return { workspaceId, file, stats: computeChecklistStats(file) };
+    }
+    assertWritableActor(ctx, "space checklists");
+
+    let mutationOp: SpaceChecklistMutationOp;
+    if (op === "add") {
+      if (!input.text?.trim()) {
+        throw new AdminError("VALIDATION_ERROR", "checklist add requires non-empty text");
+      }
+      mutationOp = { type: "add", text: input.text.trim(), source: ctx.agentId ? "agent" : "user" };
+    } else if (op === "toggle") {
+      if (!input.checklistId) {
+        throw new AdminError("VALIDATION_ERROR", "checklist toggle requires checklistId");
+      }
+      mutationOp = {
+        type: "toggle",
+        id: input.checklistId,
+        ...(input.done !== undefined ? { done: input.done } : {}),
+      };
+    } else if (op === "promote_task") {
+      if (!input.checklistId) {
+        throw new AdminError("VALIDATION_ERROR", "checklist promote_task requires checklistId");
+      }
+      mutationOp = {
+        type: "promote_task",
+        id: input.checklistId,
+        ...(input.poolId !== undefined ? { poolId: input.poolId } : {}),
+      };
+    } else {
+      mutationOp = { type: "clear_done" };
+    }
+
+    const result = await runtime.checklists.mutate({
+      workspaceId,
+      op: mutationOp,
+      ...(op === "promote_task"
+        ? { resolveProjectId: (wsId, poolId) => resolveChecklistTargetProject(runtime, wsId, poolId) }
+        : {}),
+    });
+    if (ctx.paseo) {
+      void runtime.checklists.syncWorkspaceMetadata(ctx.paseo, workspaceId, {
+        [WORKSPACE_META_KEYS.CHECKLIST_STATS]: result.stats,
+      }).catch(() => undefined);
+    }
+    return { workspaceId, ...result };
+  }
+
   const requestId = input.requestId ?? `admin-${randomUUID()}`;
   assertWritableActor(ctx, "project tasks");
 
@@ -120,7 +218,6 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
       pinned: input.pinned,
       due: input.due ?? null,
       tags: input.tags ?? [],
-      parentId: input.parentId ?? null,
       poolId,
       repoId,
       workType: input.workType,
@@ -235,7 +332,6 @@ export async function mutateTask(runtime: AdminRuntime, raw: PmTaskInput, ctx: A
     if (input.pinned !== undefined) patch.pinned = input.pinned;
     if (input.due !== undefined) patch.due = input.due;
     if (input.tags !== undefined) patch.tags = input.tags;
-    if (input.parentId !== undefined) patch.parentId = input.parentId;
     if (input.snapshot !== undefined) patch.snapshot = input.snapshot;
   }
   const written = await runtime.boards.write({
@@ -455,6 +551,22 @@ export async function mutateLink(runtime: AdminRuntime, raw: PmLinkInput, ctx: A
   if (input.action === "link") {
     let fromId = input.fromId;
     let toId = input.toId;
+    if (!isValidLinkEndpoints(input.relation, input.fromType, input.toType)) {
+      throw new AdminError("VALIDATION_ERROR", `Invalid link endpoints for ${input.relation}: ${input.fromType} -> ${input.toType}`);
+    }
+    if (input.relation === "space_project") {
+      const existingEdges = await runtime.links.list({ relation: "space_project", fromType: "space", fromId });
+      const alreadyLinked = existingEdges.some(edge => edge.toId === toId);
+      await runtime.links.setSpaceProject(fromId, toId);
+      if (ctx.paseo) {
+        void runtime.checklists.syncWorkspaceMetadata(ctx.paseo, fromId, {
+          [WORKSPACE_META_KEYS.POOL_ID]: toId,
+        }).catch(() => undefined);
+      }
+      runtime.stateBus?.emit([fromId, "*"], "link");
+      const [edge] = await runtime.links.list({ relation: "space_project", fromType: "space", fromId, toType: "project", toId });
+      return { edge, created: !alreadyLinked };
+    }
     if (input.fromType === "design") fromId = (await resolveDesign(runtime, fromId, ctx)).designId;
     if (input.toType === "design") toId = (await resolveDesign(runtime, toId, ctx)).designId;
     const result = await runtime.links.link({
@@ -498,12 +610,23 @@ export async function mutateLink(runtime: AdminRuntime, raw: PmLinkInput, ctx: A
   });
   const touchedDesigns = new Set<string>();
   const touchedSpaces = new Set<string>(["*"]);
+  const unlinkedSpaceProjects = new Set<string>();
   if (ctx.workspaceId) touchedSpaces.add(ctx.workspaceId);
   for (const edge of removed.removedEdges) {
     if (edge.fromType === "space") touchedSpaces.add(edge.fromId);
     if (edge.toType === "space") touchedSpaces.add(edge.toId);
+    if (edge.relation === "space_project" && edge.fromType === "space") {
+      unlinkedSpaceProjects.add(edge.fromId);
+    }
     if (edge.fromType === "design" && (edge.relation === "design_project" || edge.relation === "design_task")) {
       touchedDesigns.add(edge.fromId);
+    }
+  }
+  if (ctx.paseo && unlinkedSpaceProjects.size > 0) {
+    for (const wsId of unlinkedSpaceProjects) {
+      void runtime.checklists.syncWorkspaceMetadata(ctx.paseo, wsId, {
+        [WORKSPACE_META_KEYS.POOL_ID]: null,
+      }).catch(() => undefined);
     }
   }
   if (touchedDesigns.size > 0) {

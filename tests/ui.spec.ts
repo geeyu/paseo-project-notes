@@ -241,9 +241,10 @@ test("library: a pool name follows the typed Chinese text and creates the pool",
 test("layout: first item near the top and no horizontal overflow", async ({ page }, info) => {
   await open(page);
   const phone = info.project.name === "mobile";
+  await expect(page.getByTestId("needs-you-strip")).toBeVisible();
   const first = button(page, phone ? "重写 infra-monitor 的告警分级" : "弱网时给购物车加上重试提示");
   await expect(first).toBeVisible();
-  expect((await first.boundingBox())!.y).toBeLessThanOrEqual(phone ? 210 : 210);
+  expect((await first.boundingBox())!.y).toBeLessThanOrEqual(phone ? 245 : 230);
   // Evaluated as a string: this tsconfig has no DOM lib.
   expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth && document.getElementById('root').scrollWidth <= innerWidth")).toBe(true);
 });
@@ -547,4 +548,33 @@ test("design canvas: desktop topbar switches modes and command palette closes on
     await page.getByRole("button", { name: "返回" }).click();
     await expect(button(page, "打开设计白板：核心链路架构")).toBeVisible();
   }
+});
+
+test("zero-burden flow: Needs You strip, Active Space checklist tray promote/toggle, auto-flow undo, and zero legacy subtask UI", async ({ page }) => {
+  await open(page);
+  // 1. Pure blocker Needs You strip renders and stays overflow-free.
+  await expect(page.getByTestId("needs-you-strip")).toBeVisible();
+  expect(await page.evaluate("document.documentElement.scrollWidth <= innerWidth && document.getElementById('root').scrollWidth <= innerWidth")).toBe(true);
+
+  // 2. Active Space Tray expands, toggles an open checklist item, and promotes another into a flat board task.
+  await expect(page.getByTestId("active-space-tray")).toBeVisible();
+  await page.getByTestId("active-space-tray-toggle").click();
+  await expect(page.getByTestId("active-space-tray-body")).toBeVisible();
+  await page.getByTestId("tray-promote-chk-rel-1").click();
+  await expect.poll(async () => (await calls(page)).some(call => call.method === "project-notes.space.checklist-mutate")).toBe(true);
+  await page.getByTestId("tray-check-chk-mon-1").click();
+  await page.getByTestId("active-space-tray-toggle").click();
+  await expect(page.getByTestId("active-space-tray-body")).toHaveCount(0);
+
+  // 3. Auto-flow card displays summary + one-tap undo that calls undo-auto-transition.
+  const undoBtn = page.getByRole("button", { name: "撤回: 重写 infra-monitor 的告警分级" });
+  await expect(undoBtn).toBeVisible();
+  await undoBtn.click();
+  await expect.poll(async () => (await calls(page)).some(call => call.method === "project-notes.task.undo-auto-transition")).toBe(true);
+
+  // 4. Flat task detail has zero legacy parent/subtask chrome.
+  await button(page, "排查 release-pipeline 夜间构建偶发失败").click();
+  await expect(page.getByTestId("detail-parent-chain")).toHaveCount(0);
+  await expect(page.getByTestId("detail-subtasks")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "新建子任务" })).toHaveCount(0);
 });

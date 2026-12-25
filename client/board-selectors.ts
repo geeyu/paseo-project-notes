@@ -179,27 +179,6 @@ export function defaultRepoId(poolId: string | null | undefined, poolById: Reado
   return reposForPool(poolId, poolById, repos)[0]?.id ?? null;
 }
 
-/** Ancestors from the nearest up to five; `missing` when a parentId points at a purged card. */
-export function ancestorTree(item: BoardItem, allItems: readonly BoardItem[]) {
-  const chain: BoardItem[] = [], seen = new Set([item.id]);
-  let parentId = item.parentId ?? null, missing = false, more = false;
-  while (parentId) {
-    if (chain.length >= 5) { more = true; break; }
-    if (seen.has(parentId)) break;
-    const parent = allItems.find(entry => entry.id === parentId);
-    if (!parent) { missing = true; break; }
-    chain.push(parent); seen.add(parentId);
-    if (parent.deletedAt !== null) break;
-    parentId = parent.parentId ?? null;
-  }
-  return { chain, missing, more };
-}
-
-export function detailChildrenOf(item: BoardItem, allItems: readonly BoardItem[]): BoardItem[] {
-  return allItems.filter(entry => entry.parentId === item.id && entry.deletedAt === null)
-    .sort((a, b) => Number(a.status === "done") - Number(b.status === "done") || b.updatedAt.localeCompare(a.updatedAt));
-}
-
 export function selectedItemsOf(activeItems: readonly BoardItem[], selectedIds: ReadonlySet<string> | null): BoardItem[] {
   return selectedIds ? activeItems.filter(item => selectedIds.has(item.id)) : [];
 }
@@ -230,10 +209,10 @@ export function inferDraftFields(input: { creating: boolean; fields: NoteFields;
   const task = fields.kind === "task";
   if (!fields.title && inferred.title) { fill.title = true; fields = { ...fields, title: inferred.title }; }
   if (task) {
-    // A subtask inherits its parent's type. A root create hides type, so the agent may refine it, but a local
-    // "requirement" is only a default: a bug word in the body should show immediately.
-    fill.workType = !fields.parentId;
-    if (!fields.parentId && (!fields.workType || fields.workType === "requirement") && inferred.workType !== fields.workType) {
+    // A new flat task lets the background agent refine workType, while a local "requirement" default immediately
+    // yields when the body signals a bug or chore.
+    fill.workType = true;
+    if ((!fields.workType || fields.workType === "requirement") && inferred.workType !== fields.workType) {
       fields = { ...fields, workType: inferred.workType };
     }
   }
@@ -285,16 +264,7 @@ export function boardViewFlags(input: {
   return { boardView, mobileBoard, showPool, activePoolId };
 }
 
-/** A new subtask lives in the parent's board, pool and work type; its status starts at 待办. */
-export function subtaskDraft(parent: BoardItem, defaultRepoFor: (poolId: string | null | undefined) => string | null): { projectId: string; fields: NoteFields } {
-  const poolId = poolIdOf(parent);
-  return {
-    projectId: parent.projectId,
-    fields: { ...newFields("task", "todo", { poolId, workType: parent.workType }), parentId: parent.id, repoId: parent.repoId ?? defaultRepoFor(poolId) },
-  };
-}
-
-/** A new root note starts in the visible pool or the suggested project, with that pool's default repository. */
+/** A new note starts in the visible pool or the suggested project, with that pool's default repository. */
 export function rootDraft(input: {
   kind: NoteKind;
   status: TaskStatus;

@@ -20,6 +20,7 @@ import { DesignDialog, TaskDialog, closeOwnerDialog, openDesignDialog, openLates
 /** Paseo 0.22 chat footer props (`PluginChatFooterItemProps`). */
 export type ChatFooterProps = PluginChatFooterItemProps;
 type WorkType = (typeof workTypeSchema.options)[number];
+type FooterNote = ChatNote & { lastActor?: BoardItem["lastActor"] };
 
 const TYPE_LABEL = { requirement: "boot.chatFooterRequirement", bug: "boot.chatFooterBug", chore: "boot.chatFooterChore" } as const;
 const TYPE_TONE = { requirement: "accent", bug: "warning", chore: "neutral" } as const;
@@ -101,8 +102,16 @@ function DialogQueryBoundary({ children }: { children: ReactNode }) {
 }
 
 /** A board item narrowed to what the footer shows; the active item is always kept, not just the latest launch. */
-function chatNote(item: BoardItem): ChatNote {
-  return { projectId: item.projectId, itemId: item.id, title: item.title, status: item.status, workType: item.workType ?? null };
+function chatNote(item: BoardItem): FooterNote {
+  return {
+    projectId: item.projectId,
+    itemId: item.id,
+    title: item.title,
+    status: item.status,
+    workType: item.workType ?? null,
+    ...(item.origin ? { origin: item.origin } : {}),
+    ...(item.lastActor ? { lastActor: item.lastActor } : {}),
+  };
 }
 
 /**
@@ -116,7 +125,7 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
   const workspaceId = agent?.workspaceId ?? null;
   const itemId = agent?.itemId ?? null;
   const agentStatus = agent?.status ?? null;
-  const [note, setNote] = useState<ChatNote | null>(null), [notes, setNotes] = useState<ChatNote[]>([]), [picker, setPicker] = useState(false);
+  const [note, setNote] = useState<FooterNote | null>(null), [notes, setNotes] = useState<FooterNote[]>([]), [picker, setPicker] = useState(false);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [spaceDesign, setSpaceDesign] = useState<SpaceDesignSummary | null>(null);
   const [spaceDesignCount, setSpaceDesignCount] = useState(0);
@@ -364,7 +373,7 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
         </Pressable>
       </View>
     </View>
-    <BindPicker theme={theme} client={client} agentId={agentId} workspaceId={workspaceId} spaceDesignCount={spaceDesignCount} open={picker} onOpenChange={setPicker}
+    <BindPicker theme={theme} client={client} agentId={agentId} workspaceId={workspaceId} compact={layout.compact} spaceDesignCount={spaceDesignCount} open={picker} onOpenChange={setPicker}
       onBound={bound => {
         setNote(bound);
         setNotes(prev => (prev.some(n => n.itemId === bound.itemId) ? prev : [bound, ...prev]));
@@ -391,7 +400,7 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
       style={state => ({ ...row, opacity: state.pressed ? 0.7 : 1 })}>
       <Icon name="NotebookPen" size={13} color={colors.foregroundMuted} />
       <Text style={{ fontSize: small, fontWeight: "600", color: typeColor }}>{t(TYPE_LABEL[type])}</Text>
-      {activeNote.origin === "auto" ? <View style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: colors.surface2 }}>
+      {(activeNote.origin === "auto" || activeNote.lastActor === "reconciler") ? <View testID="chat-footer-auto-badge" style={{ paddingHorizontal: 5, paddingVertical: 1, borderRadius: 4, backgroundColor: colors.surface2 }}>
         <Text style={{ fontSize: small, fontWeight: "600", color: colors.foregroundMuted }}>{t("boot.chatFooterAutoBadge")}</Text>
       </View> : null}
       <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, fontSize: base, color: colors.foreground }}>{activeNote.title}</Text>
@@ -423,9 +432,9 @@ export function ChatNoteFooter({ agentId, openScreen, theme, host, layout, clien
  * (fast local extraction first so the form is usable immediately, followed by non-blocking AI refinement),
  * with a clean secondary tab to link an existing task.
  */
-function BindPicker({ theme, client, agentId, workspaceId, spaceDesignCount = 0, open, onOpenChange, onBound }: {
-  theme: PluginTheme; client: PluginClientContext; agentId: string; workspaceId: string; spaceDesignCount?: number; open: boolean;
-  onOpenChange(open: boolean): void; onBound(note: ChatNote): void;
+function BindPicker({ theme, client, agentId, workspaceId, compact = false, spaceDesignCount = 0, open, onOpenChange, onBound }: {
+  theme: PluginTheme; client: PluginClientContext; agentId: string; workspaceId: string; compact?: boolean; spaceDesignCount?: number; open: boolean;
+  onOpenChange(open: boolean): void; onBound(note: FooterNote): void;
 }) {
   useI18n({ full: open });
   const { colors } = theme;
@@ -576,7 +585,7 @@ function BindPicker({ theme, client, agentId, workspaceId, spaceDesignCount = 0,
     borderColor: colors.border,
     backgroundColor: colors.surface2,
     color: colors.foreground,
-    fontSize: base,
+    fontSize: compact || Platform?.OS !== "web" ? Math.max(16, base) : base,
     lineHeight: 20,
   };
 
@@ -592,7 +601,7 @@ function BindPicker({ theme, client, agentId, workspaceId, spaceDesignCount = 0,
             return <Pressable key={option.id} accessibilityRole="tab" accessibilityLabel={option.label} accessibilityState={{ selected: active }}
               onPress={() => setTab(option.id)}
               style={({ pressed }) => ({
-                flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 36,
+                flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: compact ? 44 : 36,
                 paddingHorizontal: space.sm, borderRadius: radius.md,
                 backgroundColor: active ? colors.surface0 : pressed ? colors.surface1 : "transparent",
                 borderWidth: active ? hairline : 0, borderColor: colors.border,

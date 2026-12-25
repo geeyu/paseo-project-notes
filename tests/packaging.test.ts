@@ -85,6 +85,7 @@ describe("packaging", () => {
       "server/reconciler.ts",
       "server/report-server.ts",
       "server/report.ts",
+      "server/space-checklist.ts",
       "server/space-store.ts",
       "server/store.ts",
       "server/taxonomy.ts",
@@ -106,6 +107,7 @@ describe("packaging", () => {
       "shared/report.ts",
       "shared/schema.ts",
       "shared/share-hub-html.ts",
+      "shared/space-checklist-schema.ts",
       "shared/spaces-schema.ts",
       "shared/taxonomy-schema.ts",
     ]);
